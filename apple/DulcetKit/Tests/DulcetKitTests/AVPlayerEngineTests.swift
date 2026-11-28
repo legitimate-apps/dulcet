@@ -64,8 +64,64 @@ struct AVPlayerCrossfadeTests {
         #expect(engine.itemNotificationObserverCountForTesting() == baseline)
     }
 
+    @Test(arguments: [false, true])
+    func aStarvedObservationWindowRetriesOnce(overlapStartedLate: Bool) async throws {
+        let outgoing = DulcetPlaybackAttemptID("starved-outgoing")
+        let incoming = DulcetPlaybackAttemptID("starved-incoming")
+        let window = CrossfadeObservationWindow(outgoing: outgoing, incoming: incoming, start: 10,
+                                               end: overlapStartedLate ? 18 : 12)
+        func sample(_ id: DulcetPlaybackAttemptID, _ position: TimeInterval, at seconds: TimeInterval) -> DulcetPlaybackEvent {
+            .positionChanged(attemptID: id, mediaPosition: position,
+                             monotonicTime: .init(uptimeNanoseconds: UInt64(seconds * 1e9)))
+        }
+        // Replay the shapes of both tvOS failures. In the first, the outgoing clock jumped past
+        // the physical end. In the second, the engine began the fade late during the poll gap.
+        var events = [
+            sample(outgoing, 1.4, at: 101.4),
+            sample(outgoing, 8.65, at: 108.65),
+        ]
+        if !overlapStartedLate { events.append(sample(outgoing, 25.54, at: 125.54)) }
+        events += [
+            .endedNaturally(attemptID: outgoing, finalPosition: overlapStartedLate ? 12.04 : 12),
+            .advancedToPreloaded(oldAttemptID: outgoing, newAttemptID: incoming),
+            sample(incoming, 0.24, at: 126),
+        ]
+        let healthyPolls = Array(stride(from: 101.0, through: 126, by: 0.25))
+        #expect(window.starvation(events: events, pollTimes: healthyPolls) == nil)
+        #expect(window.starvation(events: events, pollTimes: [101, 108, 111, 126]) == nil,
+                "A gap that starts after the fade should have begun cannot excuse missing it")
+        let missedPolls: [TimeInterval] = [101, 108, 126]
+        var observedProgress = events
+        observedProgress.insert(sample(outgoing, 10.5, at: 110.5), at: 2)
+        #expect(window.starvation(events: observedProgress, pollTimes: missedPolls) == nil)
+        #expect(window.starvation(events: Array(events.dropLast()), pollTimes: missedPolls) == nil)
+
+        let diagnostic = try #require(window.starvation(events: events, pollTimes: missedPolls))
+        #expect(diagnostic.contains("DULCET_CROSSFADE_OBSERVATION_STARVED"))
+        let starvation = CrossfadeObservationStarved(description: diagnostic)
+        var attempts = 0
+        try await retryCrossfadeAfterStarvation {
+            attempts += 1
+            if attempts == 1 { throw starvation }
+        }
+        #expect(attempts == 2)
+
+        attempts = 0
+        await #expect(throws: CrossfadeObservationStarved.self) {
+            try await retryCrossfadeAfterStarvation {
+                attempts += 1
+                throw starvation
+            }
+        }
+        #expect(attempts == 2, "A second missed window must fail")
+    }
+
     @Test
     func crossfadeOverlapsRealPlayersAndEmitsOneBoundaryBeforeTheTailEnds() async throws {
+        try await retryCrossfadeAfterStarvation { try await verifyOverlapAndBoundary() }
+    }
+
+    private func verifyOverlapAndBoundary() async throws {
         // Arm while paused: the engine must prepare its own incoming decoder before the
         // boundary, without depending on AVQueuePlayer making a queued item ready.
         //
@@ -84,7 +140,8 @@ struct AVPlayerCrossfadeTests {
         let clock = ContinuousClock()
         // The state the wait observed, not a second read: a loaded host can end the overlap
         // between two reads.
-        let state = try await waitForCrossfadeState("crossfade did not start", engine: engine, events: fixture.events) {
+        let state = try await waitForCrossfadeState("crossfade did not start", engine: engine,
+                                                   events: fixture.events, window: fixture.observationWindow) {
             $0.incomingRate > 0 && $0.outgoingRate > 0 && $0.incomingVolume > 0.05 && $0.outgoingVolume > 0.05
         }
         #expect(abs(state.incomingRate - 1) < 0.01 && abs(state.outgoingRate - 1) < 0.01,
@@ -171,9 +228,15 @@ struct AVPlayerCrossfadeTests {
 
     @Test
     func aStreamWithoutByteRangesOverlapsWithoutReopeningTheOutgoingResource() async throws {
+        try await retryCrossfadeAfterStarvation { try await verifyNoRangeOverlap() }
+    }
+
+    private func verifyNoRangeOverlap() async throws {
         // The original stream cannot seek or reopen. Arm while paused and let the engine
         // prepare its incoming decoder without consuming the original's playback window.
-        let resource = WholeRepresentationPlaybackResource(data: makePCMWave(duration: 12))
+        let outgoingDuration: TimeInterval = 12
+        let fadeDuration: TimeInterval = 2
+        let resource = WholeRepresentationPlaybackResource(data: makePCMWave(duration: outgoingDuration))
         let incomingResource = WholeRepresentationPlaybackResource(data: makePCMWave(duration: 6))
         let player = AVQueuePlayer()
         let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
@@ -188,7 +251,7 @@ struct AVPlayerCrossfadeTests {
             .accepted(commandID: .init("preload")))
         let original = try #require(player.currentItem)
         try #require(await execute(engine, .setCrossfade(commandID: .init("crossfade"),
-            attemptID: first.attemptID, duration: 2)) ==
+            attemptID: first.attemptID, duration: fadeDuration)) ==
             .completed(commandID: .init("crossfade"), result: .withoutData))
         let ready = { @Sendable in
             original.status == .readyToPlay && player.currentItem === original &&
@@ -198,7 +261,8 @@ struct AVPlayerCrossfadeTests {
                             timeout: 30, mediaState: {
                                 "original-status=\(original.status.rawValue) rate=\(player.rate) position=\(CMTimeGetSeconds(player.currentTime())) prepared=\(String(describing: engine.preparedCrossfadeStateForTesting())) events=\(events.snapshot)"
                             }, condition: ready)
-        try #require(ready() && player.rate == 0 && CMTimeGetSeconds(player.currentTime()) < 10,
+        try #require(ready() && player.rate == 0 &&
+            CMTimeGetSeconds(player.currentTime()) < outgoingDuration - fadeDuration,
                      "Both actual decoders must be ready with the original paused before the boundary")
         let prepared = try #require(engine.preparedCrossfadeStateForTesting())
         try #require(prepared.rate == 0 && abs(prepared.position) < 0.05 && !events.containsProgressBegan)
@@ -208,7 +272,10 @@ struct AVPlayerCrossfadeTests {
         print("DULCET NO-RANGE PREPARATION ready-decoders=2 paused=true outgoing-position=\(CMTimeGetSeconds(player.currentTime())) requests=\(requestsBeforeBoundary)")
         try #require(await execute(engine, .play(commandID: .init("play"))) ==
             .accepted(commandID: .init("play")))
-        _ = try await waitForCrossfadeState("no-range stream did not overlap", engine: engine, events: events) {
+        let window = CrossfadeObservationWindow(outgoing: first.attemptID, incoming: next.attemptID,
+                                               start: outgoingDuration - fadeDuration, end: outgoingDuration)
+        _ = try await waitForCrossfadeState("no-range stream did not overlap", engine: engine,
+                                            events: events, window: window) {
             $0.incomingRate > 0 && $0.outgoingRate > 0 && $0.incomingVolume > 0 && $0.outgoingVolume > 0
         }
         #expect(resource.requestCount == requestsBeforeBoundary,
@@ -221,6 +288,10 @@ struct AVPlayerCrossfadeTests {
 
     @Test(arguments: ["pause", "stop", "seek", "replace", "release"])
     func transportChangesDisposeTheOutgoingTail(action: String) async throws {
+        try await retryCrossfadeAfterStarvation { try await verifyTransportDisposesTail(action: action) }
+    }
+
+    private func verifyTransportDisposesTail(action: String) async throws {
         // The command runs in the engine-queue turn that finds the overlap active. Otherwise a
         // loaded host can let the two-second tail end on its own first, and every expectation
         // below would pass without the command having disposed anything. When the overlap ends
@@ -232,7 +303,8 @@ struct AVPlayerCrossfadeTests {
                 engine.execute(.release(commandID: .init("cleanup"))) { _ in }
                 try? FileManager.default.removeItem(at: fixture.localURL)
             }
-            let overlap = try await waitForCrossfadeState("no overlap sample reached incoming gain above 0.05", engine: engine, events: fixture.events) {
+            let overlap = try await waitForCrossfadeState("no overlap sample reached incoming gain above 0.05", engine: engine,
+                                                         events: fixture.events, window: fixture.observationWindow) {
                 $0.incomingVolume > 0.05
             }
             let command: DulcetPlaybackCommand
@@ -1049,6 +1121,9 @@ private struct CrossfadeFixture {
     let crossfadeDuration: TimeInterval
     /// Outgoing media position at which the overlap begins and the first attempt ends naturally.
     var boundaryPosition: TimeInterval { outgoingDuration - crossfadeDuration }
+    var observationWindow: CrossfadeObservationWindow {
+        .init(outgoing: first.attemptID, incoming: next.attemptID, start: boundaryPosition, end: outgoingDuration)
+    }
 
     /// Playback always starts four seconds of media before the boundary, so a longer
     /// `crossfadeDuration` lengthens the outgoing file (and the incoming one) rather than
@@ -3567,42 +3642,108 @@ private func executeDuringOverlap(
 private typealias CrossfadeState = (incomingRate: Float, outgoingRate: Float,
                                     incomingVolume: Float, outgoingVolume: Float, outgoingPosition: Double)
 
-/// The first overlap state that satisfies `predicate`, as that one read observed it. Waiting for a
-/// condition and then reading the state again races the end of the overlap.
+private struct CrossfadeObservationStarved: Error, CustomStringConvertible {
+    let description: String
+}
+
+private func retryCrossfadeAfterStarvation(_ scenario: () async throws -> Void) async throws {
+    do {
+        try await scenario()
+    } catch let starvation as CrossfadeObservationStarved {
+        print("\(starvation); retrying with fresh players")
+        try await scenario()
+    }
+}
+
+private struct CrossfadeObservationWindow {
+    let outgoing: DulcetPlaybackAttemptID
+    let incoming: DulcetPlaybackAttemptID
+    let start: TimeInterval
+    let end: TimeInterval
+
+    /// The real players can advance through the fade while the test receives neither an
+    /// overlap poll nor an outgoing position sample. Project the window at 1x from the last
+    /// pre-boundary sample, then require both the poll gap and progress after the handover.
+    /// A media sample gap alone can also occur when the engine is broken.
+    func starvation(events: [DulcetPlaybackEvent], pollTimes: [TimeInterval]) -> String? {
+        guard let endIndex = events.firstIndex(where: {
+            if case let .endedNaturally(id, _) = $0 { id == outgoing } else { false }
+        }), events.dropFirst(endIndex + 1).first == .advancedToPreloaded(
+            oldAttemptID: outgoing, newAttemptID: incoming
+        ) else { return nil }
+
+        var anchor: (position: TimeInterval, uptime: TimeInterval)?
+        for event in events.prefix(endIndex) where event.attemptID == outgoing {
+            switch event {
+            case let .positionChanged(_, position, time):
+                if position >= start && position < end { return nil }
+                if position < start { anchor = (position, Double(time.uptimeNanoseconds) / 1e9) }
+            case .buffering, .paused, .seekCompleted:
+                anchor = nil
+            default:
+                break
+            }
+        }
+        guard let anchor else { return nil }
+        let windowStart = anchor.uptime + (start - anchor.position)
+        let windowEnd = anchor.uptime + (end - anchor.position)
+        guard let gap = zip(pollTimes, pollTimes.dropFirst()).first(where: {
+            $0.0 <= windowStart && $0.1 >= windowEnd
+        }), let resumedAt = events.dropFirst(endIndex + 2).lazy.compactMap({ event -> TimeInterval? in
+            guard case let .positionChanged(id, _, time) = event, id == incoming else { return nil }
+            return Double(time.uptimeNanoseconds) / 1e9
+        }).first, resumedAt >= windowEnd else { return nil }
+        return "DULCET_CROSSFADE_OBSERVATION_STARVED; poll_gap_seconds=\(formatSeconds(gap.1 - gap.0)); " +
+            "missed_media_window=\(start)..<\(end); last_outgoing_position=\(formatSeconds(anchor.position))"
+    }
+}
+
+/// Return the first matching read. A second read could race the end of the overlap.
 private func waitForCrossfadeState(
     _ failure: String,
     engine: DulcetAVPlayerEngine,
     timeout: TimeInterval = 30,
-    events: PlaybackEventRecorder? = nil,
+    events: PlaybackEventRecorder,
+    window: CrossfadeObservationWindow,
     where predicate: @escaping @Sendable (CrossfadeState) -> Bool
 ) async throws -> CrossfadeState {
     let observed = ObservedCrossfadeState()
-    let mediaState: @Sendable () -> String = {
-        "crossfade_samples=\(observed.diagnostic) events=\(events?.snapshot ?? [])"
-    }
-    try await waitUntil(failure, engine: engine, timeout: timeout, mediaState: mediaState) {
-        if observed.value != nil { return true }
+    let clock = ContinuousClock()
+    let started = clock.now
+    if try await pollUntil(deadline: started.advanced(by: .seconds(timeout)), condition: {
         let state = engine.crossfadeStateForTesting()
         observed.record(state)
         guard let state, predicate(state) else { return false }
         observed.set(state)
         return true
+    }) {
+        return try #require(observed.value)
     }
-    return try #require(observed.value, Comment(rawValue: failure))
+
+    let snapshot = events.snapshot
+    if let starvation = window.starvation(events: snapshot, pollTimes: observed.pollTimes) {
+        throw CrossfadeObservationStarved(description: "\(starvation); \(failure); \(observed.diagnostic)")
+    }
+    let diagnostic = await waitFailureDiagnostic(
+        failure, engine: engine, waitBudget: timeout, waited: durationSeconds(started.duration(to: clock.now))
+    )
+    return try #require(observed.value,
+        Comment(rawValue: "\(diagnostic); media_state=crossfade_samples=\(observed.diagnostic) events=\(snapshot)"))
 }
 
 private final class ObservedCrossfadeState: @unchecked Sendable {
     private let lock = NSLock()
     private var state: CrossfadeState?
-    private var polls = 0
+    private var pollUptimes: [TimeInterval] = []
     private var overlapSamples = 0
     private var firstSample: String?
     private var recentSamples: [String] = []
     var value: CrossfadeState? { lock.withLock { state } }
+    var pollTimes: [TimeInterval] { lock.withLock { pollUptimes } }
     func set(_ newValue: CrossfadeState) { lock.withLock { if state == nil { state = newValue } } }
     func record(_ sample: CrossfadeState?) {
         lock.withLock {
-            polls += 1
+            pollUptimes.append(Double(DispatchTime.now().uptimeNanoseconds) / 1e9)
             guard let sample else { return }
             overlapSamples += 1
             let description = "incomingRate=\(sample.incomingRate),outgoingRate=\(sample.outgoingRate),incomingGain=\(sample.incomingVolume),outgoingGain=\(sample.outgoingVolume),outgoingPosition=\(sample.outgoingPosition)"
@@ -3612,7 +3753,7 @@ private final class ObservedCrossfadeState: @unchecked Sendable {
         }
     }
     var diagnostic: String {
-        lock.withLock { "polls=\(polls) overlap=\(overlapSamples) first=\(firstSample ?? "none") recent=\(recentSamples)" }
+        lock.withLock { "polls=\(pollUptimes.count) overlap=\(overlapSamples) first=\(firstSample ?? "none") recent=\(recentSamples)" }
     }
 }
 
@@ -3654,14 +3795,9 @@ private func waitUntil(
 ) async throws {
     let clock = ContinuousClock()
     let started = clock.now
-    let deadline = clock.now.advanced(by: .seconds(timeout))
-    // Return on the first true evaluation. Evaluating again after the loop would fail a
-    // condition that held only briefly, such as an overlap a loaded host let end in between.
-    while clock.now < deadline {
-        if condition() { return }
-        try await Task.sleep(for: .milliseconds(20))
+    if try await pollUntil(deadline: started.advanced(by: .seconds(timeout)), condition: condition) {
+        return
     }
-    guard !condition() else { return }
 
     var diagnostic = await waitFailureDiagnostic(
         failure,
@@ -3673,6 +3809,18 @@ private func waitUntil(
         diagnostic += "; media_state=\(mediaState())"
     }
     #expect(Bool(false), Comment(rawValue: diagnostic))
+}
+
+private func pollUntil(
+    deadline: ContinuousClock.Instant,
+    condition: @Sendable () -> Bool
+) async throws -> Bool {
+    // A second evaluation after a match could miss a state that held only briefly.
+    while ContinuousClock.now < deadline {
+        if condition() { return true }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    return condition()
 }
 
 private func waitFailureDiagnostic(
