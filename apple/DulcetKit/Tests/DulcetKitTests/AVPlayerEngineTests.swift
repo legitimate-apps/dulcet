@@ -3649,8 +3649,7 @@ private struct CrossfadeObservationStarved: Error, CustomStringConvertible {
 private func retryCrossfadeAfterStarvation(_ scenario: () async throws -> Void) async throws {
     do {
         try await scenario()
-    } catch let starvation as CrossfadeObservationStarved {
-        print("\(starvation); retrying with fresh players")
+    } catch is CrossfadeObservationStarved {
         try await scenario()
     }
 }
@@ -3722,7 +3721,9 @@ private func waitForCrossfadeState(
 
     let snapshot = events.snapshot
     if let starvation = window.starvation(events: snapshot, pollTimes: observed.pollTimes) {
-        throw CrossfadeObservationStarved(description: "\(starvation); \(failure); \(observed.diagnostic)")
+        let diagnostic = "\(starvation); \(failure); \(observed.diagnostic)"
+        print(diagnostic)
+        throw CrossfadeObservationStarved(description: diagnostic)
     }
     let diagnostic = await waitFailureDiagnostic(
         failure, engine: engine, waitBudget: timeout, waited: durationSeconds(started.duration(to: clock.now))
