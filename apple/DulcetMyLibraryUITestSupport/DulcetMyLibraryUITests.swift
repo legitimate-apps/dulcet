@@ -1052,7 +1052,15 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try select("browse")
         let songs = app.buttons["dulcet.library.songs"].firstMatch
         XCTAssertTrue(songs.waitForExistence(timeout: 10))
+#if os(iOS)
+        // The hosted iPhone stayed on Browse after a tap on the full-width Songs row.
+        let songsTitle = songs.staticTexts["Songs"].firstMatch
+        XCTAssertTrue(songsTitle.waitForExistence(timeout: 10))
+        XCTAssertTrue(songsTitle.isHittable)
+        activate(songsTitle)
+#else
         activate(songs)
+#endif
 #if os(tvOS)
         // On TV the sort is a menu naming its choice. Restrict the query rather than collecting
         // every accessibility descendant in the cached Songs list.
