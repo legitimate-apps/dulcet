@@ -430,9 +430,16 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         let album = app.buttons["dulcet.library.album"].firstMatch
         XCTAssertTrue(album.waitForExistence(timeout: 30), app.debugDescription)
         XCTAssertTrue(scrollIntoView(album, in: app), app.debugDescription)
+        let label = album.label
+        let chosen = app.buttons.matching(identifier: "dulcet.library.album")
+            .matching(NSPredicate(format: "label == %@", label)).firstMatch
         shoot("listen-now", app)
-        album.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
-        XCTAssertTrue(app.staticTexts["dulcet.album.title"].firstMatch.waitForExistence(timeout: 20))
+        // A partially visible tile can have its top covered by the Listen Now bar.
+        // Tap the visible part after the capture, using the same album identity.
+        XCTAssertTrue(tapVisibleFrame(chosen, in: app), "The selected album must have a visible hit region")
+        let title = app.staticTexts["dulcet.album.title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(label.hasPrefix(title.label + ","), "The tap must open the selected album")
         shoot("listen-now-album", app)
         app.terminate()
         app.launchArguments = []
