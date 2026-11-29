@@ -1,0 +1,41 @@
+# Artist release sections design
+
+## Outcome
+
+An artist page keeps its existing artwork, Play and Shuffle header, then shows at most four Top Songs, a See All action, and releases ordered newest first. Albums appear near the top instead of below the complete Top Songs response. Album tiles expose the same Add to My Library action as Server Albums tiles.
+
+## Approaches considered
+
+1. **Shared core grouping plus shared Apple presentation (chosen).** Preserve one release-classification policy across platforms, use the existing Apple artist components for the compact list and membership action, and add focused core and Swift tests. This keeps iPhone, iPad and Mac behavior aligned without changing the wire contract.
+2. **Apple-only release classification.** This would be a smaller diff but would let Android and Apple classify the same untyped release differently. Rejected.
+3. **Server-side inference.** This would require each server implementation to adopt the same heuristic and would not help other OpenSubsonic servers consistently. Rejected.
+
+## Presentation
+
+The artist header and native track-row interactions remain unchanged. Top Songs initially renders `prefix(4)` in its existing order. When more songs exist, See All expands the section in place with a native animation; Show Less restores the compact section without changing the artist navigation stack. No additional latest-release shelf duplicates a release already present in the discography.
+
+On this artist's own page, a Top Song's secondary line names its album, not the artist again. Other track-row contexts retain their existing artist/album metadata.
+
+Release sections are Albums, Singles & EPs, and, where explicitly identified by the server, Live Albums and Compilations. Existing guest-credit grouping remains intact. Grids and rows keep the shared adaptive and accessibility-size behavior. The tile membership button uses the existing Server Albums control, optimistic mutation state, accessibility labels, and minimum touch target.
+
+## Classification and ordering
+
+OpenSubsonic `releaseTypes` is authoritative whenever it supplies a recognized classification. Existing explicit-type behavior remains unchanged; explicit live releases gain their own section. Only a release with no recognized type uses the fallback:
+
+- one through six songs: Singles & EPs;
+- seven or more songs: Albums;
+- unknown or zero song count: Albums, because the release's size is not evidence for a small-release classification.
+
+The fallback is a presentation classification, not a claim that the server supplied an EP or single type. Existing original-release-date, year, title, and undated-last ordering is unchanged.
+
+## Data flow and compatibility
+
+The reader already carries release types, original release dates, song counts, and ordered artist discographies. The change extends the existing grouping policy and consumes those values in the shared Apple artist presentation. It adds no endpoint, server request, dependency, persisted schema, or membership mutation. Add to My Library continues through the established reader mutation path.
+
+## Verification
+
+- Core regression: explicit types take precedence; the 1/6/7/zero-count boundaries group correctly; date ordering and guest credits remain unchanged.
+- Apple regression: the compact Top Songs list contains four rows while See All exposes the rest; the artist prefix is omitted only in artist context.
+- Native UI proof: a disposable local fixture supplies more than four Top Songs and mixed typed and untyped releases; the test observes compact rows, section names, newest-first membership, and a working tile Add to My Library action.
+- Visual proof: shrunk JPEGs at default and largest text on iPhone, with before/after comparisons. iPad and Mac artist pages are exercised through their existing native paths and builds.
+- The existing design-token, XCUITest type-check, Xcode project generation, required PR checks, and independent screenshot design review must pass.
