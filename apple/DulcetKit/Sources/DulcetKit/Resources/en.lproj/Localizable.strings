@@ -483,7 +483,7 @@
 "libraryDepth.libraryTopSongs" = "Top Songs";
 "libraryDepth.libraryTopSongsHint" = "Server top songs when available; otherwise your played and favorited songs on this device.";
 "libraryDepth.libraryDiscography" = "Discography · Newest First";
-"libraryDepth.libraryNoReleaseTypes" = "This server does not provide release types. Albums are listed together using available release dates or years.";
+"libraryDepth.libraryNoReleaseTypes" = "With no server release types, one to six songs appear under Singles & EPs; larger releases appear under Albums.";
 "libraryDepth.libraryServerCatalog" = "Server Catalog";
 "libraryDepth.libraryBrowseHint" = "Browse all music on your server. Use Add to Library to keep favorites in your personal collection.";
 "libraryDepth.libraryPersonalTitle" = "My Library";
@@ -493,7 +493,7 @@
 "libraryDepth.searchRecentTitle" = "Recent Searches";
 "libraryDepth.searchRecentClear" = "Clear";
 "libraryDepth.searchAllResults" = "All Results";
-"libraryDepth.libraryEpsSingles" = "EPs & Singles";
+"libraryDepth.libraryEpsSingles" = "Singles & EPs";
 "libraryDepth.libraryCompilations" = "Compilations";
 "libraryDepth.libraryAppearsOn" = "Appears On";
 "libraryDepth.libraryDateUnknown" = "Release date unavailable";

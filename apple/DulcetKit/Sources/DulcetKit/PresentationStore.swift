@@ -126,6 +126,7 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     case section(DulcetLibrarySection)
     case album(DulcetProviderItemID)
     case artist(DulcetProviderItemID)
+    case artistTopSongs(DulcetProviderItemID)
     case playlist(DulcetProviderItemID)
     case genre(String)
     /// One album list in one order: a home row's "See All".

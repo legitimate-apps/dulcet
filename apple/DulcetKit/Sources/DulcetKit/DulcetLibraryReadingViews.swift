@@ -1131,6 +1131,7 @@ struct DulcetReaderTrackRow: View {
     let index: Int
     var showsIndex = true
     var showsAlbum = true
+    var showsArtist = true
     var showsArtwork = true
     var showsDuration = true
     var albumArtists: [String] = []
@@ -1248,9 +1249,10 @@ struct DulcetReaderTrackRow: View {
     /// What the row can still say about the track: its artists, and its album where the list
     /// names albums. Either side may be missing; an empty pair is no line at all.
     private var unplayableSubtitle: String {
-        let artists = DulcetStrings.artistNames(item.artistName.map { [$0] } ?? [])
+        let artistList = item.artistName.map { [$0] } ?? []
+        let artists = showsArtist ? DulcetStrings.artistNames(artistList) : ""
         if showsAlbum, let album = item.albumTitle, !album.isEmpty {
-            return artists.isEmpty ? album : DulcetStrings.trackSubtitle(artists: artists, album: album)
+            return artists.isEmpty ? album : dulcetTrackSubtitle(artists: artistList, album: album, showsArtist: showsArtist)
         }
         return artists
     }
@@ -1274,6 +1276,7 @@ struct DulcetReaderTrackRow: View {
             // Identify the play control, not the parent shared with its More menu.
             activationIdentifier: "dulcet.reader.track"
         )
+        .showingArtist(showsArtist)
         .showingDuration(showsDuration)
         .libraryQuickAction(showsLibraryQuickAction ? item.favouriteTarget : nil)
     }
@@ -2265,6 +2268,7 @@ struct DulcetReaderRouteView: View {
         case let .album(id): DulcetReaderTrackListPage(query: .album(rawID: id.rawID), kind: .album, id: id)
         case let .playlist(id): DulcetPlaylistPage(id: id)
         case let .artist(id): DulcetReaderArtistPage(id: id)
+        case let .artistTopSongs(id): DulcetArtistTopSongsPage(id: id)
         case let .genre(name): DulcetReaderTrackListPage(query: .songsByGenre(name), kind: .genre, id: nil, genreName: name)
         case let .albumList(type): DulcetReaderAlbumGridView(type: type, title: type.title)
         case let .myLibrarySection(section): DulcetMyLibrarySectionPage(section: section)

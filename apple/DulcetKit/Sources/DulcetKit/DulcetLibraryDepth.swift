@@ -539,12 +539,33 @@ private struct DulcetDownloadedCollection: View {
 }
 
 enum DulcetArtistTopSongs {
+    static let previewLimit = 4
+#if os(tvOS)
     static let displayLimit = 10
+#else
+    static let displayLimit = 20
+#endif
 
     /// Top Songs shows itself only once it has a song to show.
     nonisolated static func showsSection(_ window: DulcetLibraryWindow?) -> Bool {
         guard let window else { return false }
         return !window.items.isEmpty
+    }
+
+    nonisolated static func previewItems(_ items: [DulcetReaderItem]) -> [DulcetReaderItem] {
+        Array(items.prefix(previewLimit))
+    }
+
+    nonisolated static func displayItems(_ items: [DulcetReaderItem]) -> [DulcetReaderItem] {
+        Array(items.prefix(displayLimit))
+    }
+
+    nonisolated static func showsSeeAll(_ items: [DulcetReaderItem]) -> Bool {
+#if os(tvOS)
+        false
+#else
+        items.count > previewLimit
+#endif
     }
 }
 
@@ -558,22 +579,70 @@ struct DulcetArtistTopSongsSection: View {
         // An artist page leaves out a section with nothing in it, as Music does: no heading
         // over a spinner or an empty-state view in the middle of a page that has albums.
         if DulcetArtistTopSongs.showsSection(model.window) {
+#if os(tvOS)
+            let limit = DulcetArtistTopSongs.displayLimit
+#else
+            let limit = DulcetArtistTopSongs.previewLimit
+#endif
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-                Text(DulcetStrings.libraryTopSongs).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                DulcetReaderListBody(model: model, displayLimit: DulcetArtistTopSongs.displayLimit) { window in
+                if DulcetArtistTopSongs.showsSeeAll(model.window?.items ?? []) {
+                    DulcetShelfHeader(title: DulcetStrings.libraryTopSongs,
+                                      identifier: "dulcet.artist.topSongs.seeAll") {
+                        store.pushReaderPage(.artistTopSongs(id))
+                    }
+                } else {
+                    Text(DulcetStrings.libraryTopSongs).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                }
+                DulcetReaderListBody(model: model, displayLimit: limit) { window in
+#if os(tvOS)
+                    let items = DulcetArtistTopSongs.displayItems(window.items)
+#else
+                    let items = DulcetArtistTopSongs.previewItems(window.items)
+#endif
                     // One row pitch with every other song list: no stack spacing between rows.
                     VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(window.items.prefix(DulcetArtistTopSongs.displayLimit).enumerated()), id: \.element.id) { index, item in
-                        DulcetReaderTrackRow(item: item, index: index + 1) { track in
-                            store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .artist,
-                                                   sourceID: id, sourceName: DulcetStrings.libraryTopSongs)
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            DulcetReaderTrackRow(item: item, index: index + 1, showsArtist: false) { track in
+                                store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .artist,
+                                                       sourceID: id, sourceName: DulcetStrings.libraryTopSongs)
+                            }
+                            .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)
                         }
-                        .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)
-                    }
                     }
                 }
             }
             .padding(.bottom, DulcetSpacing.md)
+        }
+    }
+}
+
+struct DulcetArtistTopSongsPage: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let id: DulcetProviderItemID
+
+    var body: some View {
+        DulcetReaderScreen(query: .artistTopSongs(rawID: id.rawID), showsDestinationStatus: true) { model in
+            DulcetReaderListPage(title: DulcetStrings.libraryTopSongs) { _ in
+#if os(iOS)
+                DulcetReaderListRows(model: model, displayLimit: DulcetArtistTopSongs.displayLimit) { window in
+                    rows(window)
+                }
+#else
+                DulcetReaderListBody(model: model, displayLimit: DulcetArtistTopSongs.displayLimit) { window in
+                    rows(window)
+                }
+#endif
+            }
+        }
+    }
+
+    @ViewBuilder private func rows(_ window: DulcetLibraryWindow) -> some View {
+        ForEach(Array(DulcetArtistTopSongs.displayItems(window.items).enumerated()), id: \.element.id) { index, item in
+            DulcetReaderTrackRow(item: item, index: index + 1, showsArtist: false) { track in
+                store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .artist,
+                                       sourceID: id, sourceName: DulcetStrings.libraryTopSongs)
+            }
+            .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)
         }
     }
 }
@@ -661,7 +730,7 @@ struct DulcetArtistDiscography: View {
 #endif
         return DulcetReaderTile(item: item, width: width,
                                 subtitle: item.originalReleaseDate ?? item.year.map(String.init) ?? DulcetStrings.libraryDateUnknown,
-                                titleLineLimit: titleLineLimit)
+                                titleLineLimit: titleLineLimit, showsLibraryQuickAction: true)
     }
 }
 #endif
