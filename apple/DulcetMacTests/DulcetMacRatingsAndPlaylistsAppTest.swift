@@ -50,7 +50,9 @@ final class DulcetMacRatingsAndPlaylistsAppTest: XCTestCase {
         XCTAssertEqual(written, elsewhere, "The other client's rating must be on the server before the reopen")
         let reopened = try await HostedApp(serverURL: server.baseURL, username: username, password: password, run: run, toolbar: true)
         defer { reopened.close() }
-        try await reopened.play(query: "Twenty Nine", track: track)
+        // The saved Search row can play before the server responds. Opening Now Playing
+        // unmounts Search, so select the freshly read row when proving a cross-client update.
+        try await reopened.play(query: "Twenty Nine", track: track, requiresServerResult: true)
         let reread = try await reopened.windowElement(identifiedBy: "dulcet.now-playing.toolbar.more", timeout: .seconds(10))
         try await waitForShown(elsewhere, in: reopened, timeout: .seconds(30))
 
