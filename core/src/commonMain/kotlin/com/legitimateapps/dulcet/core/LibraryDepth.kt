@@ -90,12 +90,14 @@ internal fun decodeAlbumMetadata(encoded: String?): Pair<List<String>, String?> 
     return value.getValue("types").jsonArray.map { it.jsonPrimitive.content } to value["date"]?.jsonPrimitive?.contentOrNull
 }
 
-internal fun discographyGroup(types: List<String>): String {
+internal fun discographyGroup(types: List<String>, songCount: Int? = null): String {
     val normalized = types.map { it.lowercase().replace("-", "").replace(" ", "") }
     return when {
         normalized.any { it in setOf("appearson", "appears_on") } -> "appearsOn"
         "compilation" in normalized -> "compilations"
         normalized.any { it in setOf("ep", "single") } -> "epsSingles"
+        normalized.isNotEmpty() -> "albums"
+        songCount in 1..6 -> "epsSingles"
         else -> "albums"
     }
 }
