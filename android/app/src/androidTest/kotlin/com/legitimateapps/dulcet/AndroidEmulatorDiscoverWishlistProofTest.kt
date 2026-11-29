@@ -772,11 +772,21 @@ class AndroidEmulatorDiscoverWishlistProofTest {
             capture("cached-failure")
             val offline=fixture.arm("offline")
             click("discover.home.refresh");fixture.effect(offline,"getDulcetDiscoverShelf")
-            ensureDisplayed("discover.home.status.age")
+            val status = "discover.home.status.age"
+            ensureDisplayed(status)
+            // The fixture acknowledges the request before Compose renders its result. The same
+            // tag can still show the saved age while that request is in flight.
+            val offlineMessage = "Couldn’t reach your server"
+            val offlineStatus = hasTestTag(status) and SemanticsMatcher(offlineMessage) {
+                nodeText(it).contains(offlineMessage)
+            }
+            await("Discover Home to show ‘$offlineMessage’") {
+                compose.onNode(offlineStatus, useUnmergedTree = true).assertIsDisplayed()
+                true
+            }
             check(!exists("discover.home.status.retry")) {"Offline home offered a retry that cannot work"}
             check(!exists("discover.shelf.trendingArtists.error")) {"Offline status was repeated under its shelf"}
             check(text("discover.shelf.trendingArtists").contains("Fixture Artist"))
-            check(text("discover.home.status.age").contains("Couldn’t reach your server")) {"Offline home did not say it couldn't reach the server"}
             capture("cached-offline")
             fixture.arm("normal");reconnect(activity);click("discover.home.refresh")
             await("reconnected shelf settled") {!exists("discover.shelf.trendingArtists.loading") && !exists("discover.home.status.error") && !exists("discover.home.status.age")}
