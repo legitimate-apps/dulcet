@@ -1200,6 +1200,122 @@ final class DulcetMyLibraryUITests: XCTestCase {
 #endif
     }
 
+    @MainActor
+    func testCatalogBrowseSpeedIndexAndNoUnreachableBanner() throws {
+        continueAfterFailure = false
+#if os(iOS)
+        let serverURL = ProcessInfo.processInfo.environment["DULCET_CATALOG_PROOF_SERVER"] ?? base
+        try launch(server: serverURL)
+
+        func openBrowseSection(_ identifier: String) throws {
+            try select("browse")
+            // If already pushed on the Browse stack, tap Browse again to pop to root.
+            let target = app.buttons[identifier].firstMatch
+            if !target.waitForExistence(timeout: 3) {
+                try select("browse")
+            }
+            try reveal(target)
+            activate(target)
+        }
+
+        // 1. Browse > Server Songs: fast load, no unreachable banner, no prose notes, A-Z jump.
+        let songsStart = Date()
+        try openBrowseSection("dulcet.library.songs")
+        let songsIndex = app.descendants(matching: .any)["dulcet.catalog.index"].firstMatch
+        XCTAssertTrue(songsIndex.waitForExistence(timeout: 15), "Server Songs A-Z index must appear once rows load")
+        let songsLoadSeconds = Date().timeIntervalSince(songsStart)
+        XCTAssertFalse(app.descendants(matching: .any)["dulcet.reader.status.connection"].firstMatch.exists,
+                       "Server Songs must not show Can't reach your server while the server answers")
+        XCTAssertFalse(app.staticTexts["Songs in this account. Sorting and filtering apply to the loaded songs; scroll to load more."].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["Starts a queue of up to 500 random server songs. Offline, shuffles the songs available on this device."].firstMatch.exists)
+        XCTAssertTrue(app.buttons["dulcet.songs.shuffleAll"].firstMatch.exists)
+        try capture("catalog-01-songs-top")
+
+        let songsJumpStart = Date()
+        let songsP = app.descendants(matching: .any)["dulcet.catalog.index.P"].firstMatch
+        XCTAssertTrue(songsP.waitForExistence(timeout: 5))
+        songsP.tap()
+        let pTrack = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "P Track")).firstMatch
+        let songsJumped = pTrack.waitForExistence(timeout: 10)
+        let songsJumpSeconds = Date().timeIntervalSince(songsJumpStart)
+        if ProcessInfo.processInfo.environment["DULCET_CATALOG_PROOF_SERVER"] != nil {
+            XCTAssertTrue(songsJumped, "Jumping to P on the 3,000-song catalog must land on P tracks")
+        }
+        try capture("catalog-02-songs-jump-P")
+
+        // 2. Browse > Genres and opening a genre.
+        let genresStart = Date()
+        try openBrowseSection("dulcet.reader.section.genres")
+        let hipHop = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Abstract Hip Hop")).firstMatch
+        let genreReady = hipHop.waitForExistence(timeout: 10)
+        let genresLoadSeconds = Date().timeIntervalSince(genresStart)
+        if ProcessInfo.processInfo.environment["DULCET_CATALOG_PROOF_SERVER"] != nil {
+            XCTAssertTrue(genreReady, "Genres must load fast on the 3,000-song catalog")
+        }
+        try capture("catalog-03-genres")
+
+        var genreDetailLoadSeconds = -1.0
+        if hipHop.exists {
+            let detailStart = Date()
+            activate(hipHop)
+            let genreTrack = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Track")).firstMatch
+            XCTAssertTrue(genreTrack.waitForExistence(timeout: 10), "Genre detail tracks must load fast")
+            genreDetailLoadSeconds = Date().timeIntervalSince(detailStart)
+            try capture("catalog-04-genre-detail")
+        }
+
+        // 3. Browse > Artists: fast load, server artist images, A-Z jump.
+        let artistsStart = Date()
+        try openBrowseSection("dulcet.reader.section.artists")
+        let artistsIndex = app.descendants(matching: .any)["dulcet.catalog.index"].firstMatch
+        XCTAssertTrue(artistsIndex.waitForExistence(timeout: 15), "Artists A-Z index must appear once rows load")
+        let artistsLoadSeconds = Date().timeIntervalSince(artistsStart)
+        RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+        try capture("catalog-05-artists-top")
+
+        let artistsJumpStart = Date()
+        let artistsM = app.descendants(matching: .any)["dulcet.catalog.index.M"].firstMatch
+        XCTAssertTrue(artistsM.waitForExistence(timeout: 5))
+        artistsM.tap()
+        let mArtist = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "M Artist")).firstMatch
+        let artistsJumped = mArtist.waitForExistence(timeout: 5)
+        let artistsJumpSeconds = Date().timeIntervalSince(artistsJumpStart)
+        if ProcessInfo.processInfo.environment["DULCET_CATALOG_PROOF_SERVER"] != nil {
+            XCTAssertTrue(artistsJumped, "Jumping to M in Artists must scroll to M artists")
+        }
+        try capture("catalog-06-artists-jump-M")
+
+        // 4. Browse > Server Albums: fast load, A-Z jump.
+        let albumsStart = Date()
+        try openBrowseSection("dulcet.reader.section.albums")
+        let albumsIndex = app.descendants(matching: .any)["dulcet.catalog.index"].firstMatch
+        XCTAssertTrue(albumsIndex.waitForExistence(timeout: 15), "Albums A-Z index must appear once tiles load")
+        let albumsLoadSeconds = Date().timeIntervalSince(albumsStart)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        try capture("catalog-07-albums-top")
+
+        let albumsJumpStart = Date()
+        let albumsM = app.descendants(matching: .any)["dulcet.catalog.index.M"].firstMatch
+        XCTAssertTrue(albumsM.waitForExistence(timeout: 5))
+        albumsM.tap()
+        let mAlbum = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "M Album")).firstMatch
+        let albumsJumped = mAlbum.waitForExistence(timeout: 10)
+        let albumsJumpSeconds = Date().timeIntervalSince(albumsJumpStart)
+        if ProcessInfo.processInfo.environment["DULCET_CATALOG_PROOF_SERVER"] != nil {
+            XCTAssertTrue(albumsJumped, "Jumping to M in Server Albums must land on M albums")
+        }
+        try capture("catalog-08-albums-jump-M")
+
+        print(String(
+            format: "CATALOG PROOF TIMINGS songs=%.2fs songsJumpP=%.2fs genres=%.2fs genreDetail=%.2fs artists=%.2fs artistsJumpM=%.2fs albums=%.2fs albumsJumpM=%.2fs",
+            songsLoadSeconds, songsJumpSeconds, genresLoadSeconds, genreDetailLoadSeconds,
+            artistsLoadSeconds, artistsJumpSeconds, albumsLoadSeconds, albumsJumpSeconds
+        ))
+#else
+        throw XCTSkip("iPhone catalog proof")
+#endif
+    }
+
 #if os(iOS)
     @MainActor private func reveal(_ element: XCUIElement) throws {
         for _ in 0..<12 {

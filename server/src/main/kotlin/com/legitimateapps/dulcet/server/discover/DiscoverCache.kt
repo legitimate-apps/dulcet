@@ -21,6 +21,7 @@ class DiscoverCache(private val db:Db,private val clock:DiscoverClock=SystemDisc
         const val HOUR=3_600_000L
         const val DAY=24*HOUR
         const val MAX_AGE=90*DAY
+        private const val ACCESS_TOUCH_INTERVAL=60_000L
     }
     // Fixed stripes bound memory even under arbitrarily many search strings.
     private val locks=Array(64) { Mutex() }
@@ -29,22 +30,25 @@ class DiscoverCache(private val db:Db,private val clock:DiscoverClock=SystemDisc
         db.write {
             execute("CREATE TABLE IF NOT EXISTS discover_cache (key TEXT PRIMARY KEY,status INTEGER NOT NULL,body BLOB NOT NULL,fetched INTEGER NOT NULL,accessed INTEGER NOT NULL,generation TEXT NOT NULL,bytes INTEGER NOT NULL)")
             execute("CREATE INDEX IF NOT EXISTS discover_cache_lru ON discover_cache(accessed)")
+            execute("CREATE INDEX IF NOT EXISTS discover_cache_fetched ON discover_cache(fetched)")
         }
     }
-    private data class Entry(val status:Int,val body:ByteArray,val fetched:Long,val generation:String)
+    private data class Entry(val status:Int,val body:ByteArray,val fetched:Long,val accessed:Long,val generation:String)
     suspend fun <T> read(key:CacheKey,ttlMillis:Long,decode:(ByteArray)->T,fetch:suspend ()->UpstreamResponse):Cached<T> {
         require(ttlMillis>0)
         val digest=key.digest()
         return locks[(digest.hashCode() and Int.MAX_VALUE)%locks.size].withLock {
             val now=clock.wallMillis()
-            val entry=db.read { single("SELECT * FROM discover_cache WHERE key=?",digest) { Entry(it.int("status"),it.bytes("body")!!,it.long("fetched"),it.string("generation")) } }
+            val entry=db.read { single("SELECT status,body,fetched,accessed,generation FROM discover_cache WHERE key=?",digest) { Entry(it.int("status"),it.bytes("body")!!,it.long("fetched"),it.long("accessed"),it.string("generation")) } }
                 ?.takeIf { (now-it.fetched).coerceAtLeast(0)<=MAX_AGE }
             val age=entry?.let { (now-it.fetched).coerceAtLeast(0) }
             val previous=if(entry?.status==200) try { decode(entry.body) } catch(e:CancellationException) { throw e } catch(_:Exception) { null } else null
             if(entry!=null && age!! < if(entry.status==404) DAY else ttlMillis) {
                 if(entry.status==404) throw UpstreamNotFound()
                 if(previous!=null) {
-                    db.write { execute("UPDATE discover_cache SET accessed=? WHERE key=?",now,digest) }
+                    if (now - entry.accessed >= ACCESS_TOUCH_INTERVAL) {
+                        db.write { execute("UPDATE discover_cache SET accessed=? WHERE key=?",now,digest) }
+                    }
                     return@withLock Cached(previous,CacheAge(entry.fetched,age/1000,false),entry.generation,mapOf(digest to entry.generation))
                 }
             }
@@ -100,7 +104,7 @@ class DiscoverCache(private val db:Db,private val clock:DiscoverClock=SystemDisc
      */
     fun <T> peek(key:CacheKey,ttlMillis:Long,decode:(ByteArray)->T):Cached<T>? {
         val digest=key.digest(); val now=clock.wallMillis()
-        val entry=db.read { single("SELECT * FROM discover_cache WHERE key=?",digest) { Entry(it.int("status"),it.bytes("body")!!,it.long("fetched"),it.string("generation")) } } ?: return null
+        val entry=db.read { single("SELECT status,body,fetched,accessed,generation FROM discover_cache WHERE key=?",digest) { Entry(it.int("status"),it.bytes("body")!!,it.long("fetched"),it.long("accessed"),it.string("generation")) } } ?: return null
         val age=(now-entry.fetched).coerceAtLeast(0)
         if(entry.status!=200 || age>MAX_AGE) return null
         val value=try { decode(entry.body) } catch(e:CancellationException) { throw e } catch(_:Exception) { return null }

@@ -1689,6 +1689,13 @@ internal interface LibraryWindowHandle {
      */
     fun refresh()
 
+    /**
+     * Moves a sorted alphabetical list to the first item at or after [letter] (`"A"`..`"Z"` or
+     * `"#"`): anchors immediately when the loaded window already covers it, or locates its server
+     * offset with bounded probes and rebases the window under the bracketed scan-status rules.
+     */
+    fun jumpToLetter(letter: String) = Unit
+
     /** Idempotent; cancels this handle's in-flight reads. Nothing is published after it. */
     fun close()
 }
