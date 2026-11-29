@@ -2578,9 +2578,11 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
                 let liftPoint = CGPoint(x: frame.midX, y: frame.midY)
                 guard !frame.isEmpty, app.frame.contains(frame), !marker.frame.intersects(frame) else { return false }
                 if let playlistName {
-                    // UIKit exposes only the platter for a playlist row. Its own menu names the
-                    // playlist in the Pin action, and the platter remains over the named row.
-                    let pin = app.cells.buttons.matching(NSPredicate(format: "label == %@", "Pin " + playlistName)).firstMatch
+                    // UIKit exposes only the platter for a playlist row. Its Pin action can use
+                    // the visible title or the accessibility label. The platter must still be
+                    // positioned over the named row whose long press opened the menu.
+                    let pinLabels = ["Pin to Library", "Pin " + playlistName]
+                    let pin = app.cells.buttons.matching(NSPredicate(format: "label IN %@", pinLabels)).firstMatch
                     return pin.exists && pin.isHittable && rowFrame.contains(liftPoint)
                 }
                 // UIKit can expose the track as a button or a label inside the Preview.
