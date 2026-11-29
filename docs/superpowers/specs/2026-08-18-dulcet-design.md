@@ -8110,6 +8110,16 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-11-29 — Artist pages lead with compact Top Songs and usable release groups (§16.14, §16.18).**
+On iPhone, iPad and Mac an artist's Top Songs shows four rows, with See All pushing a native page over
+the same bounded 20-song reader query; tvOS keeps its ten-row focus path. On the artist's own page a
+song's subtitle names its album without repeating the artist. Release tiles reuse the existing direct
+Add to My Library control and its account-scoped optimistic mutation. Discography keeps its
+original-date/year newest-first order and four-group vocabulary: Albums, Singles & EPs, Compilations
+and Appears On. Server `releaseTypes` remains authoritative whenever present. With no types, one to
+six songs classifies as Singles & EPs, seven or more as Albums, and zero or an unknown count stays
+Albums. Explicit live and other non-EP types stay Albums; no platform-specific group is invented.
+
 **2026-11-28 — Up Next shows more of the queue, and a held row carries the list past its edge (§14.1).**
 OBSERVED on the test iPhone, 2026-11-28 (round 9): a 14-song Up Next showed four rows and a fifth under
 the controls, each about 90 points with title, artist and album; a row held at the lower edge for six
@@ -9793,8 +9803,9 @@ Albums retain the existing `getAlbumList2` window and scan-stamp rules: title, a
 pages; they never claim whole-library coverage. `byYear` excludes albums whose server supplies no
 year. Optional OpenSubsonic `releaseTypes` and `originalReleaseDate` survive the cache and both
 bridges. An artist's discography is newest first, using original date then year, with Albums,
-EPs & Singles, Compilations and Appears On groups when the server supplies the corresponding
-metadata/credits; untyped releases remain Albums, and undated releases follow dated ones.
+Singles & EPs, Compilations and Appears On groups when the server supplies the corresponding
+metadata/credits. With no release types, one to six songs classifies as Singles & EPs and seven
+or more as Albums; zero or an unknown count stays Albums. Undated releases follow dated ones.
 
 Songs uses empty-query `search3`, requesting only songs and paging with `songCount`/`songOffset`
 through the same guarded reader window. A server that rejects this enumeration leaves explicitly

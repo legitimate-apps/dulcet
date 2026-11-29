@@ -137,13 +137,19 @@ songs ranked by the caller's own listening and, for songs nobody has played, spr
 records rather than alphabetically (`TopSongsRankingTest`). If the server does not answer
 with songs, the fallback ranks known tracks for that artist using the account's plays
 and favorites. It is limited to metadata seen on the device, not a global popularity list.
+iPhone, iPad and Mac show four rows initially; See All opens a native page over the same bounded
+20-song query. tvOS keeps its ten-row focus path. On an artist's own page the subtitle names the
+album without repeating the artist.
 
 Discography is newest-first using `originalReleaseDate`, with year as the fallback.
 Albums with neither have an unknown date and follow dated releases. `releaseTypes`
-supports Albums, EPs & Singles and Compilations; albums credited to another artist can
-appear under Appears On. Missing release types cannot be reconstructed reliably, so the
-UI states the limitation and leaves those releases under Albums. The server's artist
-response determines which releases are available to group.
+supports Albums, Singles & EPs and Compilations; albums credited to another artist can
+appear under Appears On. Explicit live and other non-EP types remain Albums. Only when
+the server supplies no release types, one to six songs classifies as Singles & EPs and
+seven or more as Albums; zero or an unknown count stays Albums. This is a presentation
+fallback, not a claim about the server's metadata. The server's artist response determines
+which releases are available to group. Artist release tiles reuse the direct Add to My
+Library control and its account-scoped optimistic mutation.
 
 ## Search groups and recent queries
 
