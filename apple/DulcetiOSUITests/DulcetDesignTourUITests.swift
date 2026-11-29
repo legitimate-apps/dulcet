@@ -1191,7 +1191,12 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
 
         let artistCaptureNames: Set<String> = ["artist", "artist-discography"]
         if !requested.isEmpty && requested.isSubset(of: artistCaptureNames) {
+            let topSongs = ((rest("getTopSongs", [URLQueryItem(name: "artist", value: "Dulcet Fixtures"),
+                URLQueryItem(name: "count", value: "20")], server)?["topSongs"] as? [String: Any])?["song"] as? [[String: Any]] ?? [])
+            XCTAssertGreaterThanOrEqual(topSongs.count, 4, "The artist fixture must establish Top Songs before capture")
             step("artist", app) {
+                self.openArtist("Dulcet Fixtures", in: app, compact: compact)
+                    && app.staticTexts["Top Songs"].firstMatch.waitForExistence(timeout: 30)
                 self.openArtist("Dulcet Fixtures", in: app, compact: compact)
                     && app.buttons["dulcet.artist.play"].firstMatch.waitForExistence(timeout: 20)
                     && app.buttons["dulcet.artist.shuffle"].firstMatch.exists
