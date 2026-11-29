@@ -77,7 +77,9 @@ enum DulcetDiscoverHomeRoute: Hashable {
     private(set) var answerQuery = ""
     var loading = false
     var error: DulcetDiscoverFailure?
-    var scrollID: String?
+    // The scroll binding tracks position continuously. Retain the anchor across navigation
+    // without invalidating the observable page and its lazy rows on each scroll update.
+    @ObservationIgnored var scrollID: String?
     @ObservationIgnored private var operation: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private let selection = DulcetDiscoverDetailSelection()
     init(reader: any DulcetDiscoverReading, route: DulcetDiscoverHomeRoute) { self.reader = reader; self.route = route }
