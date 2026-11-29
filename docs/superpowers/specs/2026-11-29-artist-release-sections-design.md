@@ -12,15 +12,15 @@ An artist page keeps its existing artwork, Play and Shuffle header, then shows a
 
 ## Presentation
 
-The artist header and native track-row interactions remain unchanged. Top Songs initially renders `prefix(4)` in its existing order. When more songs exist, See All expands the section in place with a native animation; Show Less restores the compact section without changing the artist navigation stack. No additional latest-release shelf duplicates a release already present in the discography.
+The artist header and native track-row interactions remain unchanged. Top Songs initially renders `prefix(4)` in its existing order. When more songs exist, See All pushes a native Top Songs route backed by the same reader query. The full page renders the response's first 20 songs, which suppresses a Load More control that could not fetch beyond the existing bounded query. No additional latest-release shelf duplicates a release already present in the discography.
 
 On this artist's own page, a Top Song's secondary line names its album, not the artist again. Other track-row contexts retain their existing artist/album metadata.
 
-Release sections are Albums, Singles & EPs, and, where explicitly identified by the server, Live Albums and Compilations. Existing guest-credit grouping remains intact. Grids and rows keep the shared adaptive and accessibility-size behavior. The tile membership button uses the existing Server Albums control, optimistic mutation state, accessibility labels, and minimum touch target.
+Release sections are Albums, Singles & EPs, Compilations and Appears On, preserving the existing cross-platform group vocabulary. Explicit live and other non-EP release types remain Albums rather than introducing an Apple-only group. Grids and rows keep the shared adaptive and accessibility-size behavior. The tile membership button uses the existing Server Albums control, optimistic mutation state, accessibility labels, and minimum touch target.
 
 ## Classification and ordering
 
-OpenSubsonic `releaseTypes` is authoritative whenever it supplies a recognized classification. Existing explicit-type behavior remains unchanged; explicit live releases gain their own section. Only a release with no recognized type uses the fallback:
+OpenSubsonic `releaseTypes` is authoritative whenever present. Existing explicit-type behavior remains unchanged. Only a release with no `releaseTypes` uses the fallback:
 
 - one through six songs: Singles & EPs;
 - seven or more songs: Albums;
