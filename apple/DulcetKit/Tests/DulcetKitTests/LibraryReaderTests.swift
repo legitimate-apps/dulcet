@@ -767,7 +767,17 @@ func myLibraryDetectionStartsAfterTheFirstSuccessfulConnectionOfEachReader() thr
 
     session.reconnect()
     first.answerConnections(live)
-    #expect(first.libraryRefreshes == 1, "The reader revalidates My Library on subsequent reconnects")
+    #expect(first.libraryRefreshes == 2, "Reconnect retries My Library detection while availability is still unknown")
+
+    first.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
+    session.reconnect()
+    first.answerConnections(live)
+    #expect(first.libraryRefreshes == 3, "Reconnect refreshes My Library again when the server supports it")
+
+    first.libraryHandler?(DulcetMyLibrarySnapshot(availability: .unavailable))
+    session.reconnect()
+    first.answerConnections(live)
+    #expect(first.libraryRefreshes == 3, "Reconnect skips My Library once the server is known to lack it")
 
     let other = DulcetLibraryReaderAccount(
         providerInstanceID: "provider-reader",

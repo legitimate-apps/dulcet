@@ -770,9 +770,10 @@ public final class DulcetLibrarySession {
             rejectServerIdentity()
             onServerIdentityChanged?()
         }
-        // The shell starts the first detection. The core owns subsequent revalidation and
-        // skips it for servers already known to lack My Library (§29.9).
-        if connection.error == nil, !requestedInitialMyLibraryRefresh,
+        // Start My Library detection on the first successful connection of each reader, and
+        // refresh again on reconnect unless the server is already known to lack My Library (§29.9).
+        if connection.error == nil,
+           !requestedInitialMyLibraryRefresh || myLibrary.availability != .unavailable,
            let library = reader as? any DulcetMyLibraryReading {
             requestedInitialMyLibraryRefresh = true
             library.refreshMyLibrary()
