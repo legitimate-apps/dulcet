@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
@@ -93,8 +94,7 @@ class PhoneMyLibraryIntegrationTest {
 
         click("browse.open")
         click("library.view.albums")
-        await("the catalog's albums") { exists("library.albums.item.0") }
-        click("library.albums.item.0")
+        openTheCatalogsFirstAlbum()
         click("album.menu")
         await("the album's Add to library") { exists("album.library") }
         click("album.library")
@@ -116,8 +116,7 @@ class PhoneMyLibraryIntegrationTest {
         await("the split") { exists("browse.open") }
         click("browse.open")
         click("library.view.albums")
-        await("the catalog's albums") { exists("library.albums.item.0") }
-        click("library.albums.item.0")
+        openTheCatalogsFirstAlbum()
         click("album.menu")
         await("the album's Add") { exists("album.library") }
         click("album.library")
@@ -150,8 +149,7 @@ class PhoneMyLibraryIntegrationTest {
         await("the split") { exists("browse.open") }
         click("browse.open")
         click("library.view.albums")
-        await("the catalog's albums") { exists("library.albums.item.0") }
-        click("library.albums.item.0")
+        openTheCatalogsFirstAlbum()
         click("album.menu")
         await("the album's Add") { exists("album.library") }
 
@@ -201,6 +199,21 @@ class PhoneMyLibraryIntegrationTest {
         assertFalse(exists("library.reconnect"), "a connected account has no reconnect banner")
         assertTrue(server.requests("addToDulcetLibrary").isEmpty(), "discovery does not mutate membership")
         assertTrue(server.requests("removeFromDulcetLibrary").isEmpty())
+    }
+
+    /**
+     * The title-sorted catalog first shows a device preview of albums this account has already seen,
+     * Discover's shelves among them, and then the checked first page, which sets the real order. Its
+     * first row is tapped only once the checked page is showing, so the album opened is the catalog's
+     * first, not whichever seen album the preview happened to put on top.
+     */
+    private fun openTheCatalogsFirstAlbum() {
+        val first = server.albumTitle("alphabeticalByName", 1)
+        await("the catalog's checked first page") {
+            compose.onAllNodes(hasTestTag("library.albums.item.0") and hasText(first, substring = true))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        click("library.albums.item.0")
     }
 
     private fun exists(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
