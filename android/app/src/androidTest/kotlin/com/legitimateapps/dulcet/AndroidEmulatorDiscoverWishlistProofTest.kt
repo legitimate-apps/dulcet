@@ -786,7 +786,8 @@ class AndroidEmulatorDiscoverWishlistProofTest {
                 check(cachedCopy.contains(offlineMessage)) { "Old assertion read saved copy before the disconnect" }
             }.exceptionOrNull()
             check(oldAssertion?.message == "Old assertion read saved copy before the disconnect")
-            println("DISCOVER OFFLINE CONTROL old-wait failures=1 observed=$cachedCopy")
+            val controlLog = File(context.getExternalFilesDir(null), "discover-wishlist-proof/offline-control.txt")
+            controlLog.appendText("DISCOVER OFFLINE CONTROL old-wait failures=1 observed=$cachedCopy\n")
             fun awaitOffline(timeoutSeconds: Long = 30) {
                 await("Discover Home to show ‘$offlineMessage’", timeoutSeconds) {
                     compose.onNode(offlineStatus, useUnmergedTree = true).assertIsDisplayed()
@@ -794,7 +795,7 @@ class AndroidEmulatorDiscoverWishlistProofTest {
                 }
             }
             awaitOffline()
-            println("DISCOVER OFFLINE CONTROL new-wait delayed passed=1")
+            controlLog.appendText("DISCOVER OFFLINE CONTROL new-wait delayed passed=1\n")
             check(!exists("discover.home.status.retry")) {"Offline home offered a retry that cannot work"}
             check(!exists("discover.shelf.trendingArtists.error")) {"Offline status was repeated under its shelf"}
             check(text("discover.shelf.trendingArtists").contains("Fixture Artist"))
@@ -812,7 +813,7 @@ class AndroidEmulatorDiscoverWishlistProofTest {
             check(negative?.message == "Did not observe Discover Home to show ‘$offlineMessage’") {
                 "The new wait did not reject the settled stale copy: $negative"
             }
-            println("DISCOVER OFFLINE CONTROL new-wait wrong-status failures=1 observed=${text(status)}")
+            controlLog.appendText("DISCOVER OFFLINE CONTROL new-wait wrong-status failures=1 observed=${text(status)}\n")
             println("DISCOVER SHELVES mixed-effects=6 stale-age=7200 empty-distinct=true upstream-unavailable=true cached-rows-retained=true offline-reconnect=true")
         }
     }

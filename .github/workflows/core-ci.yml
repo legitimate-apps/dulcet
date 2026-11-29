@@ -129,7 +129,7 @@ jobs:
           script: |
             python3 tools/ci/android-system-image verify-booted --api-level "$EMULATOR_API_LEVEL" --target "$EMULATOR_TARGET" --arch "$EMULATOR_ARCH" --emulator-pin "$EMULATOR_PIN"
             ANDROID_SERIAL=emulator-5554 tools/ci/with-discover-wishlist-fixture --evidence "$RUNNER_TEMP/discover-android/shelves-fixture" -- tools/ci/run-discover-wishlist-android --no-build --shelves --method shelvesMixedAndCachedOffline --output "$RUNNER_TEMP/discover-android/control"
-            grep 'DISCOVER OFFLINE CONTROL' "$RUNNER_TEMP/discover-android/control/shelvesMixedAndCachedOffline-normal/instrumentation.log"
+            grep 'DISCOVER OFFLINE CONTROL' "$RUNNER_TEMP/discover-android/control/shelvesMixedAndCachedOffline-normal/captures/offline-control.txt"
       - name: Upload native proof and captures
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
