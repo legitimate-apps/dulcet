@@ -332,6 +332,12 @@ internal data class MyLibrarySnapshot(
         complete -> MyLibraryMembership.NotAdded
         else -> MyLibraryMembership.Unknown
     }
+
+    fun trackHasOnlyAlbumMembership(rawId: String, albumRawId: String?): Boolean {
+        if (availability != MyLibraryAvailability.Available || rawId in memberIds[CacheItemKind.Track].orEmpty()) return false
+        return rawId in tracksOfMemberAlbums ||
+            (albumRawId != null && albumRawId in memberIds[CacheItemKind.Album].orEmpty())
+    }
 }
 
 internal sealed interface MyLibraryRefreshOutcome {
@@ -432,11 +438,10 @@ internal class MyLibrary(
 
     /**
      * Removes [target]. An album also takes its member songs out, so an album shown because of
-     * its songs leaves My Library when the person removes it. Removing one song whose album is an
-     * explicit member splits the album into its remaining songs (when the complete track list is
-     * cached) so only the chosen song leaves My Library.
+     * its songs leaves My Library when the person removes it. A track whose membership comes only
+     * from its album removes that album; an explicit track member keeps its own remove operation.
      */
-    fun remove(target: LibraryEntityRef): MutationRecord {
+    fun remove(target: LibraryEntityRef, albumRawId: String? = null): MutationRecord {
         reader.checkConfined()
         if (target.kind == LibraryEntityKind.Album) {
             val snapshot = snapshot(MyLibrarySort.RecentlyAdded)
@@ -451,22 +456,9 @@ internal class MyLibrary(
             }
         } else if (target.kind == LibraryEntityKind.Track) {
             val snapshot = snapshot(MyLibrarySort.RecentlyAdded)
-            val albumId = guarded(null) { reader.cache.track(target.rawId)?.record?.albumRawId }
-            val explicitTrack = target.rawId in snapshot.memberIds[CacheItemKind.Track].orEmpty()
-            if (albumId != null && albumId in snapshot.memberIds[CacheItemKind.Album].orEmpty()) {
-                val cachedAlbum = guarded(null) { reader.cache.album(albumId) }
-                val albumTracks = guarded(emptyList()) { reader.cache.albumTracks(albumId).mapNotNull { it.record?.rawId } }
-                val completeAlbumTracks = cachedAlbum?.detailComplete == true && albumTracks.isNotEmpty()
-                val singleTrackAlbum = cachedAlbum?.record?.songCount == 1 && (albumTracks.isEmpty() || albumTracks == listOf(target.rawId))
-                if (!completeAlbumTracks && !singleTrackAlbum) {
-                    return MutationRecord.NotRecorded
-                }
-                albumTracks.filter { it != target.rawId && it !in snapshot.memberIds[CacheItemKind.Track].orEmpty() }
-                    .forEach { favourites.setInLibrary(LibraryEntityRef(LibraryEntityKind.Track, it), true) }
-                val albumRecord = favourites.setInLibrary(LibraryEntityRef(LibraryEntityKind.Album, albumId), false)
-                if (explicitTrack) favourites.setInLibrary(target, false)
-                changed()
-                return albumRecord
+            val albumId = albumRawId ?: guarded(null) { reader.cache.track(target.rawId)?.record?.albumRawId }
+            if (albumId != null && snapshot.trackHasOnlyAlbumMembership(target.rawId, albumId)) {
+                return remove(LibraryEntityRef(LibraryEntityKind.Album, albumId))
             }
         }
         return favourites.setInLibrary(target, false).also { changed() }

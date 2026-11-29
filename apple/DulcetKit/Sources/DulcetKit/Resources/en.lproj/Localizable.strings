@@ -401,6 +401,7 @@
 
 "action.library.add" = "Add to Library";
 "action.library.remove" = "Remove from Library";
+"action.library.removeAlbum" = "Remove Album from Library";
 "myLibrary.songs" = "Songs";
 "myLibrary.title" = "My Library";
 "myLibrary.albums" = "Library Albums";

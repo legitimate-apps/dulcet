@@ -39,6 +39,7 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
     var libraryHandler: (@MainActor (DulcetMyLibrarySnapshot) -> Void)?
     var libraryMembership: DulcetMyLibraryMembership = .notAdded
     var libraryMemberAlbumIDs: Set<String> = []
+    var libraryAlbumOnlyTrackIDs: Set<String> = []
     var libraryMembershipQueries: [(DulcetFavouriteTarget, String?)] = []
     var libraryChanges: [(DulcetFavouriteTarget, Bool)] = []
     var libraryRefreshes = 0
@@ -57,6 +58,9 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
             return .added
         }
         return libraryMembership
+    }
+    func myLibraryTrackHasOnlyAlbumMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> Bool {
+        target.kind == .track && libraryAlbumOnlyTrackIDs.contains(target.id.rawID)
     }
     func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool) -> Bool {
         libraryChanges.append((target, added)); libraryMembership = added ? .added : .notAdded
@@ -2572,6 +2576,36 @@ func myLibraryMembershipForwardsAlbumRawIDForTracksAndSearchRowsCarryAlbumID() t
     ))
     #expect(searchRow.result.albumID == DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "al-1"))
     #expect(searchRow.result.playableTrack?.albumID == DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "al-1"))
+}
+
+@Test @MainActor
+func inheritedAlbumMembershipNamesTheAlbumRemovalAndExplicitSongKeepsItsOwnTitle() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .deviceOnly)
+    let reader = try #require(factory.made.first)
+    reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
+    reader.libraryMembership = .added
+    reader.libraryAlbumOnlyTrackIDs = ["inherited"]
+    let inherited = DulcetFavouriteTarget(
+        kind: .track,
+        id: DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "inherited")
+    )
+    let explicit = DulcetFavouriteTarget(
+        kind: .track,
+        id: DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "explicit")
+    )
+
+    #expect(session.myLibraryTrackHasOnlyAlbumMembership(inherited, albumRawID: "al-1"),
+            "catch losing the inherited-only distinction")
+    #expect(!session.myLibraryTrackHasOnlyAlbumMembership(explicit, albumRawID: "al-1"),
+            "catch treating an explicit song member as album-only")
+    #expect(DulcetMyLibraryButton.title(membership: .added, trackHasOnlyAlbumMembership: true)
+            == DulcetStrings.removeAlbumFromLibrary, "catch the generic song Remove title on an inherited track")
+    #expect(DulcetMyLibraryButton.title(membership: .added, trackHasOnlyAlbumMembership: false)
+            == DulcetStrings.removeFromLibrary, "explicit song removal keeps its existing title")
+    #expect(DulcetMyLibraryButton.title(membership: .notAdded, trackHasOnlyAlbumMembership: true)
+            == DulcetStrings.addToLibrary, "a nonmember still adds")
 }
 
 // External surfaces hold transient subscriptions only for their request, and cannot cross accounts.

@@ -8110,6 +8110,9 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-11-29 — Album membership covers its songs; Library Artists bridge and Now Playing actions (§29.9).**
+OBSERVED on the test iPhone, 2026-11-29: ORQUÍDEAS was present only through downloads, so its mixed marks were not an added-album membership case. OBSERVED on an iPhone 17 Pro simulator against a disposable Dulcet Server: an explicitly added album's header and track rows agreed, including after an offline relaunch. The wire contract stores membership per item (`addToDulcetLibrary(albumId=...)` adds only the album row). Rule now: an album in My Library (persisted or pending) makes all of its songs members (`added`) across the album header, track rows, Search and Now Playing, online, offline and after relaunch, both through cached album tracks (`tracksOfMemberAlbums`) and through a track's `albumRawId` before its album detail is cached. Confirmed and pending member albums' complete cached details are exempt from seen-cache detail release. A track whose membership comes only from its album says **Remove Album from Library** and targets that album through the existing album-removal operation; an explicitly added song keeps **Remove from Library** and its own song operation. There is no client-side expansion into independent sibling mutations. A future server-side operation can own an atomic exception for one song of an album. Apple's `AppleLibrarySearchRow` carries `albumRawId` into `DulcetReaderSearchRow` and `DulcetSearchResult.playableTrack`. On iPhone, iPad and Mac, Library > Artists uses the title `Library Artists` and links empty or sparse views directly to Server Artists (`showServerArtists()`), matching Library Albums. Now Playing's More (`...`) menu exposes the membership action and Download. Android inherits the shared presentation and core removal rule; its UI wording and additional controls are a follow-up.
+
 **2026-11-28 — Up Next shows more of the queue, and a held row carries the list past its edge (§14.1).**
 OBSERVED on the test iPhone, 2026-11-28 (round 9): a 14-song Up Next showed four rows and a fifth under
 the controls, each about 90 points with title, artist and album; a row held at the lower edge for six
@@ -8129,9 +8132,6 @@ It restores the account's existing shelf pages from the device cache on the read
 Opening the destination uses that publication in its first render. A shelf awaiting its first
 answer reserves the tile row and shows progress. Opening Home starts the usual age-based refresh.
 A definitive loss of Discover support or account authorization removes the shelves.
-
-**2026-11-29 — Album membership covers its songs across every surface; Library Artists bridge and Now Playing actions (§29.9).**
-OBSERVED on the test iPhone, 2026-11-29: adding an album switched its header button to a checkmark while every track row stayed `+`, Library > Artists had no bridge to Server Artists, and Now Playing's `...` menu omitted Add to Library and Download. Because the `dulcetLibrary` v1 wire contract stores membership per item (`addToDulcetLibrary(albumId=...)` adds only the album row), `MyLibrarySnapshot.membership` previously checked only explicit track rows and never inherited membership from a member album. Rule now: an album in My Library (persisted or pending) makes all of its songs members (`added`) across the album header, track rows, Search and Now Playing, online, offline and after relaunch, both through cached album tracks (`tracksOfMemberAlbums`) and through a track's `albumRawId` before its album detail is cached. Member albums' complete cached details are exempt from seen-cache detail release. Removing one song of an explicitly added album splits the album into its remaining songs (when the album's complete track list is cached, or it is a single-track album) so only that song leaves My Library and the album becomes `partial`; without the complete track list, the single-song removal is refused (`NotRecorded`) rather than silently dropping sibling songs. Apple's `AppleLibrarySearchRow` carries `albumRawId` into `DulcetReaderSearchRow` and `DulcetSearchResult.playableTrack`. On iPhone, iPad and Mac, Library > Artists uses the title `Library Artists` and links empty or sparse views directly to Server Artists (`showServerArtists()`), matching Library Albums. Now Playing's More (`...`) menu exposes Add to Library / Remove from Library and Download. Android core compiles with the shared `tracksOfMemberAlbums` inheritance and `albumRawId` overload; Android UI adoption is a follow-up.
 
 **2026-11-28 — Make My Library and the server catalog distinct (§16.14, §29.9).**
 iPhone, iPad and Mac label the personal and server album grids Library Albums and Server Albums. The empty
@@ -15772,7 +15772,8 @@ without touching the read model, the outbox or the presentation.
 seen-cache namespace, so a rebind to another user purges them and sign-out removes them with the
 rest of the account's data (§14.7); the launch sweep counts them. Items keep a member flag, a local
 rank and the seen-cache issue sequence of what last wrote them, so an older read never overwrites a
-newer read or acknowledgement. Member items are exempt from seen-cache eviction. Lists paint from
+newer read or acknowledgement. Member items are exempt from seen-cache eviction. Confirmed and
+pending member albums also retain complete cached details under track pressure. Lists paint from
 the device, offline included.
 
 **Refresh.** The reader traps hold (TRAPS 18–19): there is no change token, `changed` is compared
@@ -15805,10 +15806,12 @@ waits; once the server is known not to advertise the extension the change is ref
 the waiting changes' flush whether the extension is available or unavailable; withdrawal by a
 previously advertising server therefore resolves queued adds and removes with that same refusal,
 without sending membership requests. Outcomes use the favourite outcome stream with field
-`inLibrary`. Removing an album also removes its member songs. Removing one song whose album is an
-explicit member splits the album into its remaining songs when the complete track list is cached
-(leaving the album `partial`), and is refused (`NotRecorded`) otherwise so uncached sibling songs
-are never dropped silently.
+`inLibrary`. Removing an album also removes its member songs. Removing a track whose membership
+comes only from its album targets that album through the existing album-removal operation, and the
+action says **Remove Album from Library** with the album clear from its row or player context. An
+explicitly added song keeps **Remove from Library** and its own song operation. The client never
+expands this into independent sibling additions; an atomic single-song exception needs a later
+server-side operation.
 
 **Presentation.** Albums are the explicit members plus the albums of member songs; artists are the
 explicit members plus the artists of member albums and songs; songs are the explicit members. Each

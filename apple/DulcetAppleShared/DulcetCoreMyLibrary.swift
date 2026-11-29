@@ -45,9 +45,15 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
             DulcetMyLibraryMembership(rawValue: $0.membership(kind: target.kind.rawValue, rawId: target.id.rawID, albumRawId: albumRawID)) ?? .unknown
         } ?? .unknown
     }
+    func myLibraryTrackHasOnlyAlbumMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> Bool {
+        myLibraryPublication?.trackHasOnlyAlbumMembership(rawId: target.id.rawID, albumRawId: albumRawID) == true
+    }
     func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool) -> Bool {
+        setMyLibraryMembership(target, added: added, albumRawID: nil)
+    }
+    func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool, albumRawID: String?) -> Bool {
         guard let library = myLibraryClient else { return false }
-        return added ? library.add(kind: target.kind.rawValue, rawId: target.id.rawID) : library.remove(kind: target.kind.rawValue, rawId: target.id.rawID)
+        return added ? library.add(kind: target.kind.rawValue, rawId: target.id.rawID) : library.remove(kind: target.kind.rawValue, rawId: target.id.rawID, albumRawId: albumRawID)
     }
 
     func warmAutomaticDownloadDetails() {

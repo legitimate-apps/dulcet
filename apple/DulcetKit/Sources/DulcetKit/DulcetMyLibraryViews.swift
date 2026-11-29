@@ -23,13 +23,22 @@ struct DulcetMyLibraryButton: View {
     var quickAction = false
     var itemTitle: String? = nil
 
+    static func title(membership: DulcetMyLibraryMembership, trackHasOnlyAlbumMembership: Bool) -> String {
+        if membership == .added {
+            return trackHasOnlyAlbumMembership ? DulcetStrings.removeAlbumFromLibrary : DulcetStrings.removeFromLibrary
+        }
+        return DulcetStrings.addToLibrary
+    }
+
     var body: some View {
         if let session = store.librarySession, session.myLibrary.availability == .available {
             // Read the observable publication so a membership change invalidates this control.
             let _ = session.myLibrary
             let membership = session.myLibraryMembership(target, albumRawID: albumRawID)
             let on = membership == .added
-            let title = on ? DulcetStrings.removeFromLibrary : DulcetStrings.addToLibrary
+            let inheritedOnly = on && target.kind == .track &&
+                session.myLibraryTrackHasOnlyAlbumMembership(target, albumRawID: albumRawID)
+            let title = Self.title(membership: membership, trackHasOnlyAlbumMembership: inheritedOnly)
             let identifier = quickAction ? "dulcet.membership.quick" : "dulcet.membership"
             if quickAction {
                 Button { session.toggleMyLibrary(target, albumRawID: albumRawID) } label: {

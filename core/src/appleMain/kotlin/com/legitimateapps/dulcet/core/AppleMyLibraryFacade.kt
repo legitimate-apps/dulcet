@@ -101,8 +101,12 @@ public class AppleMyLibraryClient(private val reader: AppleLibraryReaderClient) 
     /** Adds an `artist`, `album` or `track`. False for any other kind, a blank id or a closed client. */
     public fun add(kind: String, rawId: String): Boolean = reader.changeInLibrary(kind, rawId, member = true)
 
-    /** Removes one; an album also takes out its member songs. False as for [add]. */
-    public fun remove(kind: String, rawId: String): Boolean = reader.changeInLibrary(kind, rawId, member = false)
+    /** Removes one; an album also takes out its member songs, and an album-only track removes that album. False as for [add]. */
+    public fun remove(kind: String, rawId: String): Boolean = remove(kind, rawId, null)
+
+    /** Supplies the album identity used by an album-only track's label to the same write decision. */
+    public fun remove(kind: String, rawId: String, albumRawId: String?): Boolean =
+        reader.changeInLibrary(kind, rawId, member = false, albumRawId = albumRawId)
 
     // ---- Internals ----------------------------------------------------------------------------------
 
@@ -206,6 +210,10 @@ public class AppleMyLibraryPublication internal constructor(
         val entity = LibraryEntityKind.fromWireName(kind) ?: return "unknown"
         return snapshot.membership(entity.cacheKind, rawId, albumRawId).appleKind()
     }
+
+    /** True when removing the track means removing its member album, not an explicit song row. */
+    public fun trackHasOnlyAlbumMembership(rawId: String, albumRawId: String?): Boolean =
+        snapshot.trackHasOnlyAlbumMembership(rawId, albumRawId)
 }
 
 public class AppleMyLibraryAlbum internal constructor(
