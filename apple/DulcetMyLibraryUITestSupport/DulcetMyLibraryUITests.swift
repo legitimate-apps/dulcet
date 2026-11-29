@@ -1127,6 +1127,19 @@ final class DulcetMyLibraryUITests: XCTestCase {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Compact library proof") }
         continueAfterFailure = false
         try setOffline(false)
+        let album = try fixtureAlbum()
+        try removeAlbum(album.id)
+        defer { try? removeAlbum(album.id) }
+        let search = try rest("search3", params: ["query": "Dulcet", "songCount": "40", "albumCount": "0", "artistCount": "0"])
+        let result = try XCTUnwrap(search["searchResult3"] as? [String: Any])
+        let songsToPlay = try XCTUnwrap(result["song"] as? [[String: Any]])
+        let artistSongIDs = songsToPlay.filter { $0["artist"] as? String == "Dulcet Fixtures" }.compactMap { $0["id"] as? String }
+        var plays = 0
+        for id in artistSongIDs.prefix(10) {
+            _ = try rest("scrobble", params: ["id": id, "submission": "true"])
+            plays += 1
+        }
+        XCTAssertEqual(plays, 10, "The disposable artist must have ten real Top Songs")
         try launch()
         try select("browse")
         let albums = app.buttons["dulcet.reader.section.albums"].firstMatch
@@ -1183,7 +1196,27 @@ final class DulcetMyLibraryUITests: XCTestCase {
             "dulcet.library.artist", "Dulcet Fixtures,")).firstMatch
         try reveal(creditedArtist); activate(creditedArtist)
         XCTAssertTrue(app.staticTexts["Top Songs"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(app.buttons.matching(identifier: "dulcet.reader.track").count, 4, app.debugDescription)
         try capture("Library-Depth-Artist-Top-Songs")
+        let seeAll = app.buttons["dulcet.artist.topSongs.seeAll"].firstMatch
+        XCTAssertTrue(seeAll.waitForExistence(timeout: 20))
+        activate(seeAll)
+        XCTAssertTrue(app.navigationBars["Top Songs"].firstMatch.waitForExistence(timeout: 20))
+        let allTopSongs = app.buttons.matching(identifier: "dulcet.reader.track")
+        XCTAssertTrue(allTopSongs.element(boundBy: 9).waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertEqual(allTopSongs.count, 10, app.debugDescription)
+        try capture("Library-Depth-Artist-All-Top-Songs")
+        app.navigationBars.buttons.firstMatch.tap()
+        let add = app.buttons["dulcet.membership.quick.album.\(album.id)"].firstMatch
+        revealPhoneAlbumTile(add)
+        XCTAssertTrue(add.waitForExistence(timeout: 20) && add.isHittable, app.debugDescription)
+        XCTAssertGreaterThanOrEqual(add.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(add.frame.height, 44)
+        XCTAssertTrue(add.label.contains("Add to Library"), add.label)
+        activate(add)
+        awaitLabel(add, "Remove from Library, " + album.title)
+        try awaitServerMembership(album.id, added: true)
+        try capture("Library-Depth-Artist-Quick-Add")
         // This proof shuffles the complete server catalog. Its destination is Browse;
         // Library's Songs category contains only personal membership.
         try select("browse")
@@ -1194,7 +1227,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         activate(shuffle)
         XCTAssertTrue(app.buttons["dulcet.mini-player.open"].firstMatch.waitForExistence(timeout: 30), "Shuffle All creates a real playback queue")
         try capture("Library-Depth-Shuffle-All")
-        print("LIBRARY DEPTH IPHONE sort=releaseDate persisted=true artistTopSongs=true discography=true shuffleQueue=true")
+        print("LIBRARY DEPTH IPHONE sort=releaseDate persisted=true artistTopSongs=4/10 artistQuickAdd=true discography=true shuffleQueue=true")
 #else
         throw XCTSkip("iPhone library proof")
 #endif

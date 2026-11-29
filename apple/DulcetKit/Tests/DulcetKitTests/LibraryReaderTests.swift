@@ -2983,6 +2983,20 @@ func artistTopSongsShowsOnlyWithASong() {
     #expect(DulcetArtistTopSongs.showsSection(window([item("track", "t1")], coverage: "open")))
 }
 
+@Test func artistTopSongsPreviewShowsFourAndSeeAllOnlyWhenMoreExist() {
+    let songs = (0..<25).map { item("track", "song-\($0)") }
+    #expect(DulcetArtistTopSongs.previewItems(songs).map(\.id.rawID) == ["song-0", "song-1", "song-2", "song-3"])
+    #expect(DulcetArtistTopSongs.displayItems(songs).count == 20)
+    #expect(DulcetArtistTopSongs.showsSeeAll(songs))
+    #expect(!DulcetArtistTopSongs.showsSeeAll(Array(songs.prefix(4))))
+}
+
+@Test func artistContextSubtitleDropsOnlyTheArtistPrefix() {
+    #expect(dulcetTrackSubtitle(artists: ["Pavement"], album: "Crooked Rain, Crooked Rain", showsArtist: false) == "Crooked Rain, Crooked Rain")
+    #expect(dulcetTrackSubtitle(artists: ["Pavement"], album: "Crooked Rain, Crooked Rain", showsArtist: true) == "Pavement · Crooked Rain, Crooked Rain")
+    #expect(dulcetTrackSubtitle(artists: ["A", "B"], album: "Album", showsArtist: true) == "A, B · Album")
+}
+
 // MARK: - Library row labels
 
 /// A one-word Library row ("Downloaded", "Favorites") stays whole instead of hyphenating at the
