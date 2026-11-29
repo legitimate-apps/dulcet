@@ -8130,6 +8130,9 @@ Opening the destination uses that publication in its first render. A shelf await
 answer reserves the tile row and shows progress. Opening Home starts the usual age-based refresh.
 A definitive loss of Discover support or account authorization removes the shelves.
 
+**2026-11-29 — Album membership covers its songs across every surface; Library Artists bridge and Now Playing actions (§29.9).**
+OBSERVED on the test iPhone, 2026-11-29: adding an album switched its header button to a checkmark while every track row stayed `+`, Library > Artists had no bridge to Server Artists, and Now Playing's `...` menu omitted Add to Library and Download. Because the `dulcetLibrary` v1 wire contract stores membership per item (`addToDulcetLibrary(albumId=...)` adds only the album row), `MyLibrarySnapshot.membership` previously checked only explicit track rows and never inherited membership from a member album. Rule now: an album in My Library (persisted or pending) makes all of its songs members (`added`) across the album header, track rows, Search and Now Playing, online, offline and after relaunch, both through cached album tracks (`tracksOfMemberAlbums`) and through a track's `albumRawId` before its album detail is cached. Member albums' complete cached details are exempt from seen-cache detail release. Removing one song of an explicitly added album splits the album into its remaining songs (when the album's complete track list is cached, or it is a single-track album) so only that song leaves My Library and the album becomes `partial`; without the complete track list, the single-song removal is refused (`NotRecorded`) rather than silently dropping sibling songs. Apple's `AppleLibrarySearchRow` carries `albumRawId` into `DulcetReaderSearchRow` and `DulcetSearchResult.playableTrack`. On iPhone, iPad and Mac, Library > Artists uses the title `Library Artists` and links empty or sparse views directly to Server Artists (`showServerArtists()`), matching Library Albums. Now Playing's More (`...`) menu exposes Add to Library / Remove from Library and Download. Android core compiles with the shared `tracksOfMemberAlbums` inheritance and `albumRawId` overload; Android UI adoption is a follow-up.
+
 **2026-11-28 — Make My Library and the server catalog distinct (§16.14, §29.9).**
 iPhone, iPad and Mac label the personal and server album grids Library Albums and Server Albums. The empty
 and sparse personal album pages link directly to the server grid. On iPhone and iPad, album
@@ -15802,7 +15805,10 @@ waits; once the server is known not to advertise the extension the change is ref
 the waiting changes' flush whether the extension is available or unavailable; withdrawal by a
 previously advertising server therefore resolves queued adds and removes with that same refusal,
 without sending membership requests. Outcomes use the favourite outcome stream with field
-`inLibrary`. Removing an album also removes its member songs.
+`inLibrary`. Removing an album also removes its member songs. Removing one song whose album is an
+explicit member splits the album into its remaining songs when the complete track list is cached
+(leaving the album `partial`), and is refused (`NotRecorded`) otherwise so uncached sibling songs
+are never dropped silently.
 
 **Presentation.** Albums are the explicit members plus the albums of member songs; artists are the
 explicit members plus the artists of member albums and songs; songs are the explicit members. Each
@@ -15810,15 +15816,18 @@ list also holds this device's downloads that are not members — the downloaded 
 their artists — marked `deviceOnly`, online and offline, without a server write (§28, 2026-11-26).
 Offline, the state is `offline` rather than a refresh failure. An
 album is `added` when it is a member, `partial` when only some of its songs are, `notAdded` when a
-complete read says neither, and `unknown` before any complete read or flag. Items the device has no
-details for count toward membership but are left out of the lists until a read brings them. Sorts:
+complete read says neither, and `unknown` before any complete read or flag. A song is `added` when
+it is an explicit member or belongs to an `added` album (online, offline and after relaunch). Items
+the device has no details for count toward membership but are left out of the lists until a read
+brings them. Sorts:
 newest added (by local rank; a pending add is newest) and alphabetical (case-folded, then id).
 
 A new account starts with no explicit My Library members. On iPhone, iPad and Mac, Library shows
-My Library and its Library Albums page; Browse shows the server catalog. An empty or sparse
-Library Albums page explains how saved albums appear and links directly to Server Albums. On
-iPhone and iPad, add controls in Browse, Search results and the album page show the existing
-membership state and write through the same outbox as the corresponding menus.
+My Library and its Library Albums and Library Artists pages; Browse shows the server catalog. Empty
+or sparse Library Albums and Library Artists pages explain how saved items appear and link directly
+to Server Albums and Server Artists. On iPhone and iPad, add controls in Browse, Search results,
+the album page and Now Playing's More menu show the existing membership state and write through the
+same outbox as the corresponding menus.
 
 **Limits, ASSUMED until the server says otherwise.** The wire carries no added time, and each list
 is ordered within its kind only. Ranks from one full read are aligned from the newest of each kind,

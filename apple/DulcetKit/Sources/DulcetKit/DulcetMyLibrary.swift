@@ -33,22 +33,26 @@ public protocol DulcetMyLibraryReading: AnyObject {
     func setMyLibrarySort(_ sort: DulcetMyLibrarySort)
     func refreshMyLibrary()
     func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership
+    func myLibraryMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> DulcetMyLibraryMembership
     func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool) -> Bool
 }
 
 public extension DulcetMyLibraryReading {
     func setMyLibrarySort(_ sort: DulcetMyLibrarySort) {}
+    func myLibraryMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> DulcetMyLibraryMembership {
+        myLibraryMembership(target)
+    }
 }
 
 public extension DulcetLibrarySession {
-    func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership {
+    func myLibraryMembership(_ target: DulcetFavouriteTarget, albumRawID: String? = nil) -> DulcetMyLibraryMembership {
         guard account?.providerInstanceID == target.id.providerInstanceID else { return .unknown }
-        return (reader as? any DulcetMyLibraryReading)?.myLibraryMembership(target) ?? .unknown
+        return (reader as? any DulcetMyLibraryReading)?.myLibraryMembership(target, albumRawID: albumRawID) ?? .unknown
     }
 
     @discardableResult
-    func toggleMyLibrary(_ target: DulcetFavouriteTarget) -> Bool {
-        setMyLibraryMembership(target, added: myLibraryMembership(target) != .added)
+    func toggleMyLibrary(_ target: DulcetFavouriteTarget, albumRawID: String? = nil) -> Bool {
+        setMyLibraryMembership(target, added: myLibraryMembership(target, albumRawID: albumRawID) != .added)
     }
 
     @discardableResult

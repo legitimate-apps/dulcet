@@ -18,6 +18,7 @@ struct DulcetReaderCollectionRoot: View {
 struct DulcetMyLibraryButton: View {
     @Environment(DulcetPresentationStore.self) private var store
     let target: DulcetFavouriteTarget
+    var albumRawID: String? = nil
     var menu = false
     var quickAction = false
     var itemTitle: String? = nil
@@ -26,12 +27,12 @@ struct DulcetMyLibraryButton: View {
         if let session = store.librarySession, session.myLibrary.availability == .available {
             // Read the observable publication so a membership change invalidates this control.
             let _ = session.myLibrary
-            let membership = session.myLibraryMembership(target)
+            let membership = session.myLibraryMembership(target, albumRawID: albumRawID)
             let on = membership == .added
             let title = on ? DulcetStrings.removeFromLibrary : DulcetStrings.addToLibrary
             let identifier = quickAction ? "dulcet.membership.quick" : "dulcet.membership"
             if quickAction {
-                Button { session.toggleMyLibrary(target) } label: {
+                Button { session.toggleMyLibrary(target, albumRawID: albumRawID) } label: {
                     Image(systemName: on ? "checkmark.circle.fill" : "plus.circle")
                         .font(.body.weight(.medium))
                         .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget)
@@ -41,7 +42,7 @@ struct DulcetMyLibraryButton: View {
                 .accessibilityLabel(itemTitle.map { DulcetStrings.readerRowAccessibility(title, $0) } ?? title)
                 .accessibilityIdentifier("\(identifier).\(target.kind.rawValue).\(target.id.rawID)")
             } else {
-                Button { session.toggleMyLibrary(target) } label: {
+                Button { session.toggleMyLibrary(target, albumRawID: albumRawID) } label: {
                     if menu { Label(title, systemImage: on ? "minus.circle" : "plus.circle") }
                     else { Image(systemName: on ? "checkmark.circle.fill" : "plus.circle") }
                 }
@@ -254,7 +255,11 @@ struct DulcetMyLibrarySectionPage: View {
 #if os(tvOS)
         section.title
 #else
-        section == .albums ? DulcetStrings.myLibraryAlbums : section.title
+        switch section {
+        case .albums: DulcetStrings.myLibraryAlbums
+        case .artists: DulcetStrings.myLibraryArtists
+        default: section.title
+        }
 #endif
     }
 
@@ -341,12 +346,31 @@ struct DulcetMyLibrarySectionPage: View {
         if section == .albums {
             DulcetMyLibraryCollection(library: library, section: section, width: width)
             if library.albums.count <= 2 && (library.syncState != "syncing" || !library.albums.isEmpty) {
-                browseInvitation(DulcetStrings.myLibraryAlbumHint, identifier: "dulcet.myLibrary.albums.browse") {
+                browseInvitation(
+                    DulcetStrings.myLibraryAlbumHint,
+                    buttonTitle: DulcetStrings.browseServerAlbums,
+                    identifier: "dulcet.myLibrary.albums.browse"
+                ) {
                     store.showServerAlbums()
                 }
             }
+        } else if section == .artists {
+            DulcetMyLibraryCollection(library: library, section: section, width: width)
+            if library.artists.count <= 2 && (library.syncState != "syncing" || !library.artists.isEmpty) {
+                browseInvitation(
+                    DulcetStrings.myLibraryArtistHint,
+                    buttonTitle: DulcetStrings.browseServerArtists,
+                    identifier: "dulcet.myLibrary.artists.browse"
+                ) {
+                    store.showServerArtists()
+                }
+            }
         } else if section == .songs && library.songs.isEmpty && library.syncState != "syncing" {
-            browseInvitation(DulcetStrings.myLibrarySongHint, identifier: "dulcet.myLibrary.songs.empty") {
+            browseInvitation(
+                DulcetStrings.myLibrarySongHint,
+                buttonTitle: DulcetStrings.browseSection,
+                identifier: "dulcet.myLibrary.songs.empty"
+            ) {
                 store.navigate(to: .browse)
             }
         } else if library.albums.isEmpty && library.artists.isEmpty && library.songs.isEmpty {
@@ -368,13 +392,18 @@ struct DulcetMyLibrarySectionPage: View {
     }
 
 #if !os(tvOS)
-    private func browseInvitation(_ hint: String, identifier: String, action: @escaping () -> Void) -> some View {
+    private func browseInvitation(
+        _ hint: String,
+        buttonTitle: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
             Text(hint)
                 .font(.subheadline)
                 .dulcetForeground(.secondaryTextOnWindow)
             Button(action: action) {
-                Label(section == .albums ? DulcetStrings.browseServerAlbums : DulcetStrings.browseSection, systemImage: "globe")
+                Label(buttonTitle, systemImage: "globe")
                     .dulcetForeground(.accentTextOnWindow)
                     .frame(minHeight: DulcetMetrics.minimumTouchTarget)
                     .contentShape(Rectangle())

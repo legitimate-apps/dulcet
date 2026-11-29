@@ -346,6 +346,10 @@ SELECT * FROM cache_track
 WHERE server_id = ? AND album_raw_id = ? AND album_ordinal IS NOT NULL AND gone = 0
 ORDER BY album_ordinal, raw_id;
 
+selectTrackIdsForAlbum:
+SELECT raw_id FROM cache_track
+WHERE server_id = ? AND album_raw_id = ? AND gone = 0;
+
 -- Playlists ---------------------------------------------------------------------------------------
 
 selectPlaylistSequences:
@@ -605,6 +609,7 @@ selectReleasableDetails:
 SELECT raw_id FROM cache_album
 WHERE server_id = :server_id AND detail_complete = 1
   AND raw_id NOT IN (SELECT raw_id FROM cache_pin WHERE server_id = :server_id AND item_kind = 'album')
+  AND raw_id NOT IN (SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'album' AND member = 1)
 ORDER BY last_access_wall, raw_id
 LIMIT :limit;
 

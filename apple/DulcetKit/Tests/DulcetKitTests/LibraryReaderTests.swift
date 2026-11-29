@@ -38,6 +38,8 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
 
     var libraryHandler: (@MainActor (DulcetMyLibrarySnapshot) -> Void)?
     var libraryMembership: DulcetMyLibraryMembership = .notAdded
+    var libraryMemberAlbumIDs: Set<String> = []
+    var libraryMembershipQueries: [(DulcetFavouriteTarget, String?)] = []
     var libraryChanges: [(DulcetFavouriteTarget, Bool)] = []
     var libraryRefreshes = 0
     var libraryCancelled = false
@@ -46,7 +48,16 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
         return RecordingCancellable { [weak self] in self?.libraryCancelled = true }
     }
     func refreshMyLibrary() { libraryRefreshes += 1 }
-    func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership { libraryMembership }
+    func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership {
+        myLibraryMembership(target, albumRawID: nil)
+    }
+    func myLibraryMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> DulcetMyLibraryMembership {
+        libraryMembershipQueries.append((target, albumRawID))
+        if target.kind == .track, let albumRawID, libraryMemberAlbumIDs.contains(albumRawID) {
+            return .added
+        }
+        return libraryMembership
+    }
     func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool) -> Bool {
         libraryChanges.append((target, added)); libraryMembership = added ? .added : .notAdded
         libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
@@ -2453,8 +2464,14 @@ func myLibraryCapabilityAddsBrowseAndKeepsEachNavigationStack() throws {
     #expect(store.readerPath == [.section(.albums)])
     store.navigate(to: .library)
     #expect(store.readerPath == [.myLibrarySection(.albums)])
+    store.selectMyLibrarySection(.artists)
+    store.showServerArtists()
+    #expect(store.selectedDestination == .browse)
+    #expect(store.readerPath == [.section(.artists)])
+    store.navigate(to: .library)
+    #expect(store.readerPath == [.myLibrarySection(.artists)])
     store.navigate(to: .browse)
-    #expect(store.readerPath == [.section(.albums)])
+    #expect(store.readerPath == [.section(.artists)])
     store.navigate(to: .browse)
     #expect(store.readerPath.isEmpty)
     store.navigate(to: .search)
@@ -2511,6 +2528,50 @@ func myLibraryMembershipUsesOnlyTheCurrentAccountAndClosesItsPublication() throw
     reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
     #expect(session.myLibrary.availability == .unknown)
     #expect(DulcetFavouriteOutcome(kind: "notSaved", targetKind: "album", rawID: "album", field: "inLibrary", errorKind: "forbidden").field == .inLibrary)
+}
+
+@Test @MainActor
+func myLibraryMembershipForwardsAlbumRawIDForTracksAndSearchRowsCarryAlbumID() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .deviceOnly)
+    let reader = try #require(factory.made.first)
+    reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
+    reader.libraryMembership = .notAdded
+    reader.libraryMemberAlbumIDs = ["al-1"]
+
+    let trackTarget = DulcetFavouriteTarget(
+        kind: .track,
+        id: DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "tr-1")
+    )
+    #expect(session.myLibraryMembership(trackTarget) == .notAdded)
+    #expect(session.myLibraryMembership(trackTarget, albumRawID: "al-1") == .added)
+    #expect(session.toggleMyLibrary(trackTarget, albumRawID: "al-1"))
+    #expect(reader.libraryChanges.last?.0 == trackTarget)
+    #expect(reader.libraryChanges.last?.1 == false)
+
+    let searchRow = try #require(DulcetReaderSearchRow(
+        kind: "track",
+        providerInstanceID: readerAccount.providerInstanceID,
+        rawID: "tr-1",
+        title: "Track One",
+        credits: [],
+        albumTitle: "Album One",
+        year: 2024,
+        durationMilliseconds: 180_000,
+        discNumber: 1,
+        trackNumber: 1,
+        sourceContainer: "Flac",
+        mediaSourceID: nil,
+        artworkKey: nil,
+        source: "server",
+        favourite: false,
+        rating: nil,
+        playability: "streamable",
+        albumRawID: "al-1"
+    ))
+    #expect(searchRow.result.albumID == DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "al-1"))
+    #expect(searchRow.result.playableTrack?.albumID == DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "al-1"))
 }
 
 // External surfaces hold transient subscriptions only for their request, and cannot cross accounts.

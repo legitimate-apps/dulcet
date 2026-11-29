@@ -511,11 +511,17 @@ internal class BoundSeenCache internal constructor(
      * only while the account's server advertises the extension; null otherwise, so on any other
      * server the flag's absence is never read as "not a member".
      */
-    var membershipSink: ((kind: CacheItemKind, rawId: String, member: Boolean, issueSeq: Long) -> Unit)? = null
+    var membershipSink: ((kind: CacheItemKind, rawId: String, member: Boolean, issueSeq: Long, albumRawId: String?) -> Unit)? = null
 
-    private fun noteMembership(kind: CacheItemKind, rawId: String, state: CacheUserState, issueSeq: Long) {
+    private fun noteMembership(
+        kind: CacheItemKind,
+        rawId: String,
+        state: CacheUserState,
+        issueSeq: Long,
+        albumRawId: String? = null,
+    ) {
         val member = state.inLibrary ?: return
-        membershipSink?.invoke(kind, rawId, member, issueSeq)
+        membershipSink?.invoke(kind, rawId, member, issueSeq, albumRawId)
     }
 
     /**
@@ -658,7 +664,7 @@ internal class BoundSeenCache internal constructor(
     ): Boolean {
         val existing = queries.selectTrackIssueSeq(serverId, track.rawId).executeAsOneOrNull()
         val state = track.userState
-        noteMembership(CacheItemKind.Track, track.rawId, state, stamp.issueSeq)
+        noteMembership(CacheItemKind.Track, track.rawId, state, stamp.issueSeq, track.albumRawId)
         val artist = track.credits.firstOrNull()
         if (existing == null) {
             queries.insertTrack(
@@ -944,6 +950,10 @@ internal class BoundSeenCache internal constructor(
     /** The album's present tracks in server order (gone tracks excluded). */
     fun albumTracks(albumRawId: String): List<CachedTrack> =
         queries.selectAlbumTracks(serverId, albumRawId, ::Cache_track).executeAsList().map { it.toCached(credits("track", it.raw_id)) }
+
+    /** Every cached track referencing [albumRawId], including tracks seen via search or playlists. */
+    fun trackIdsForAlbum(albumRawId: String): List<String> =
+        queries.selectTrackIdsForAlbum(serverId, albumRawId).executeAsList()
 
     /** Every cached album, for the local "Available offline" view (§16.14), sorted locally. */
     fun localAlbums(): List<CachedAlbum> =

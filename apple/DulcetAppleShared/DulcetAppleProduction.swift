@@ -1352,7 +1352,8 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
                 source: row.source,
                 favourite: row.favourite?.boolValue,
                 rating: row.rating?.intValue,
-                playability: row.playability
+                playability: row.playability,
+                albumRawID: row.albumRawId
             ) else { continue }
             if index == coreTop { top = rows.count }
             rows.append(copy)

@@ -38,8 +38,11 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
     func setMyLibrarySort(_ sort: DulcetMyLibrarySort) { myLibraryCoreSubscription?.setSort(sort: sort.rawValue) }
     func refreshMyLibrary() { myLibraryClient?.refresh { _ in } }
     func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership {
+        myLibraryMembership(target, albumRawID: nil)
+    }
+    func myLibraryMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> DulcetMyLibraryMembership {
         myLibraryPublication.map {
-            DulcetMyLibraryMembership(rawValue: $0.membership(kind: target.kind.rawValue, rawId: target.id.rawID)) ?? .unknown
+            DulcetMyLibraryMembership(rawValue: $0.membership(kind: target.kind.rawValue, rawId: target.id.rawID, albumRawId: albumRawID)) ?? .unknown
         } ?? .unknown
     }
     func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool) -> Bool {

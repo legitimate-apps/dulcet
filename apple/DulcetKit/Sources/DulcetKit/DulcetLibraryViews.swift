@@ -1007,7 +1007,12 @@ struct DulcetTrackRow<Trailing: View>: View {
             }
 #else
             if let libraryQuickTarget {
-                DulcetMyLibraryButton(target: libraryQuickTarget, quickAction: true, itemTitle: track.title)
+                DulcetMyLibraryButton(
+                    target: libraryQuickTarget,
+                    albumRawID: store.libraryAlbumID(for: track)?.rawID,
+                    quickAction: true,
+                    itemTitle: track.title
+                )
             }
             Menu {
                 trackMenuItems
@@ -2069,7 +2074,11 @@ struct DulcetTrackMenuItems: View {
                     EmptyView()
                 }
             }
-            DulcetMyLibraryButton(target: DulcetFavouriteTarget(kind: .track, id: track.id), menu: true)
+            DulcetMyLibraryButton(
+                target: DulcetFavouriteTarget(kind: .track, id: track.id),
+                albumRawID: store.libraryAlbumID(for: track)?.rawID,
+                menu: true
+            )
             DulcetAddTrackToPlaylistMenuItem(track: track)
         }
         Section {

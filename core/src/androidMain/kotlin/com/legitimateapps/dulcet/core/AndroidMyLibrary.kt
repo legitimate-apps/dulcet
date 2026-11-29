@@ -189,6 +189,9 @@ public class AndroidMyLibraryPublication internal constructor(
 ) {
     public fun membership(target: AndroidLibraryEntity): AndroidMyLibraryMembership =
         snapshot.membership(target.kind.toCore().cacheKind, target.rawId).toAndroid()
+
+    public fun membership(target: AndroidLibraryEntity, albumRawId: String?): AndroidMyLibraryMembership =
+        snapshot.membership(target.kind.toCore().cacheKind, target.rawId, albumRawId).toAndroid()
 }
 
 private fun AndroidMyLibrarySort.toCore(): MyLibrarySort = when (this) {

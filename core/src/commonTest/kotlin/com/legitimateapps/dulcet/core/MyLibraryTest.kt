@@ -796,6 +796,146 @@ class MyLibraryTest {
         assertEquals(MyLibraryMembership.NotAdded, session.myLibrary.membership(album3))
     }
 
+    @Test
+    fun addingAnAlbumMarksItsSongsAsAddedOnlineOfflineAndAfterRelaunch() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        val first = online(session(env, server))
+        first.myLibrary.refresh()
+        val track0 = LibraryEntityRef(LibraryEntityKind.Track, "${albumId(3)}-track-0")
+        val track1 = LibraryEntityRef(LibraryEntityKind.Track, "${albumId(3)}-track-1")
+        assertEquals(MyLibraryMembership.NotAdded, first.myLibrary.membership(album3))
+        assertEquals(MyLibraryMembership.NotAdded, first.myLibrary.membership(track0, albumRawId = album3.rawId))
+
+        // Add album before its tracks are cached: surfaces supplying albumRawId agree at once.
+        first.myLibrary.add(album3)
+        assertEquals(MyLibraryMembership.Added, first.myLibrary.membership(album3))
+        assertEquals(MyLibraryMembership.Added, first.myLibrary.membership(track0, albumRawId = album3.rawId))
+        assertEquals(MyLibraryMembership.Added, first.myLibrary.membership(track1, albumRawId = album3.rawId))
+        advanceUntilIdle()
+        assertEquals(1, server.count("addToDulcetLibrary"))
+
+        // Opening the album caches its tracks and republishes so callers without albumRawId also see Added.
+        var notifications = 0
+        first.myLibrary.addChangeListener { notifications += 1 }
+        first.reader.open(LibraryQuery.Album(album3.rawId), Recorder(server.inner))
+        advanceUntilIdle()
+        assertTrue(notifications >= 1, "caching tracks of a member album notifies subscribers")
+        assertEquals(MyLibraryMembership.Added, first.myLibrary.membership(track0))
+        assertEquals(MyLibraryMembership.Added, first.myLibrary.membership(track1))
+
+        // Relaunch offline: album and every track still read as Added.
+        val offline = session(env, server)
+        offline.setOnline(false)
+        assertEquals(MyLibraryMembership.Added, offline.myLibrary.membership(album3))
+        assertEquals(MyLibraryMembership.Added, offline.myLibrary.membership(track0))
+        assertEquals(MyLibraryMembership.Added, offline.myLibrary.membership(track1))
+        assertEquals(MyLibraryMembership.Added, offline.myLibrary.membership(track0, albumRawId = album3.rawId))
+
+        // Remove the album offline: album and every track flip to NotAdded and stay so across relaunch.
+        offline.myLibrary.remove(album3)
+        assertEquals(MyLibraryMembership.NotAdded, offline.myLibrary.membership(album3))
+        assertEquals(MyLibraryMembership.NotAdded, offline.myLibrary.membership(track0))
+        assertEquals(MyLibraryMembership.NotAdded, offline.myLibrary.membership(track1, albumRawId = album3.rawId))
+
+        val offlineAfterRemove = session(env, server)
+        offlineAfterRemove.setOnline(false)
+        assertEquals(MyLibraryMembership.NotAdded, offlineAfterRemove.myLibrary.membership(album3))
+        assertEquals(MyLibraryMembership.NotAdded, offlineAfterRemove.myLibrary.membership(track0))
+        assertEquals(MyLibraryMembership.NotAdded, offlineAfterRemove.myLibrary.membership(track1))
+    }
+
+    @Test
+    fun removingOneSongFromAnAddedAlbumSplitsTheAlbumAndKeepsItsSiblings() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        session.reader.open(LibraryQuery.Album(album3.rawId), Recorder(server.inner))
+        advanceUntilIdle()
+        val track0 = LibraryEntityRef(LibraryEntityKind.Track, "${albumId(3)}-track-0")
+        val track1 = LibraryEntityRef(LibraryEntityKind.Track, "${albumId(3)}-track-1")
+
+        session.myLibrary.add(album3)
+        advanceUntilIdle()
+        assertEquals(MyLibraryMembership.Added, session.myLibrary.membership(album3))
+        assertEquals(MyLibraryMembership.Added, session.myLibrary.membership(track0))
+        assertEquals(MyLibraryMembership.Added, session.myLibrary.membership(track1))
+
+        // Remove track 0: only track 0 leaves My Library; track 1 stays Added and the album becomes Partial.
+        assertEquals(MutationRecord.Pending, session.myLibrary.remove(track0))
+        assertEquals(MyLibraryMembership.NotAdded, session.myLibrary.membership(track0))
+        assertEquals(MyLibraryMembership.Added, session.myLibrary.membership(track1))
+        assertEquals(MyLibraryMembership.Partial, session.myLibrary.membership(album3))
+        advanceUntilIdle()
+        assertTrue(server.members.none { it.kind == "album" && it.id == album3.rawId })
+        assertTrue(server.members.none { it.kind == "song" && it.id == track0.rawId })
+        assertTrue(server.members.any { it.kind == "song" && it.id == track1.rawId })
+
+        session.myLibrary.refresh()
+        assertEquals(MyLibraryMembership.NotAdded, session.myLibrary.membership(track0))
+        assertEquals(MyLibraryMembership.Added, session.myLibrary.membership(track1))
+        assertEquals(MyLibraryMembership.Partial, session.myLibrary.membership(album3))
+
+        // Re-adding the album restores Added on the album and every track.
+        session.myLibrary.add(album3)
+        advanceUntilIdle()
+        assertEquals(MyLibraryMembership.Added, session.myLibrary.membership(album3))
+        assertEquals(MyLibraryMembership.Added, session.myLibrary.membership(track0))
+        assertEquals(MyLibraryMembership.Added, session.myLibrary.membership(track1))
+    }
+
+    @Test
+    fun removingOneSongFromAnAddedAlbumWithoutCachedTrackListRefusesRatherThanDroppingSiblings() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        session.myLibrary.add(album3)
+        advanceUntilIdle()
+        val track0 = LibraryEntityRef(LibraryEntityKind.Track, "${albumId(3)}-track-0")
+        // Cache only one track without opening the full album detail (detailComplete stays false).
+        session.reader.cache.writeEntities(
+            CacheWriteStamp(session.reader.cache.issue(), session.reader.cache.now(), null),
+            CacheEntitySource.SongLookup,
+            CacheEntities(tracks = listOf(CacheTrackRecord(rawId = track0.rawId, albumRawId = album3.rawId, title = "Track 0"))),
+        )
+        assertEquals(MyLibraryMembership.Added, session.myLibrary.membership(track0))
+        assertEquals(MutationRecord.NotRecorded, session.myLibrary.remove(track0))
+        assertEquals(MyLibraryMembership.Added, session.myLibrary.membership(album3))
+        assertEquals(MyLibraryMembership.Added, session.myLibrary.membership(track0))
+    }
+
+    @Test
+    fun offlineAlbumAddMarksItsCachedSongsImmediatelyAndAcrossOfflineRelaunch() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        val first = online(session(env, server))
+        first.myLibrary.refresh()
+        first.reader.open(LibraryQuery.Album(album5.rawId), Recorder(server.inner))
+        advanceUntilIdle()
+        val track0 = LibraryEntityRef(LibraryEntityKind.Track, "${albumId(5)}-track-0")
+        val track1 = LibraryEntityRef(LibraryEntityKind.Track, "${albumId(5)}-track-1")
+
+        first.setOnline(false)
+        assertEquals(MutationRecord.Pending, first.myLibrary.add(album5))
+        assertEquals(MyLibraryMembership.Added, first.myLibrary.membership(album5))
+        assertEquals(MyLibraryMembership.Added, first.myLibrary.membership(track0))
+        assertEquals(MyLibraryMembership.Added, first.myLibrary.membership(track1))
+
+        val relaunched = session(env, server)
+        relaunched.setOnline(false)
+        assertEquals(MyLibraryMembership.Added, relaunched.myLibrary.membership(album5))
+        assertEquals(MyLibraryMembership.Added, relaunched.myLibrary.membership(track0))
+        assertEquals(MyLibraryMembership.Added, relaunched.myLibrary.membership(track1))
+        assertEquals(0, server.count("addToDulcetLibrary"))
+
+        relaunched.setOnline(true)
+        relaunched.reader.connect()
+        relaunched.reader.reconnect()
+        advanceUntilIdle()
+        assertEquals(1, server.count("addToDulcetLibrary"))
+        assertEquals(MyLibraryMembership.Added, relaunched.myLibrary.membership(album5))
+        assertEquals(MyLibraryMembership.Added, relaunched.myLibrary.membership(track0))
+        assertEquals(MyLibraryMembership.Added, relaunched.myLibrary.membership(track1))
+    }
+
     // ---- Accounts ---------------------------------------------------------------------------------
 
     @Test

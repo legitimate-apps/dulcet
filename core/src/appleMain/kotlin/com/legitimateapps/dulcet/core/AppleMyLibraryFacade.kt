@@ -192,12 +192,19 @@ public class AppleMyLibraryPublication internal constructor(
     private val snapshot: MyLibrarySnapshot,
 ) {
     /**
-     * `added` (a member, a pending add included), `partial` (an album some of whose songs are
-     * members), `notAdded` or `unknown`, for an `artist`, `album` or `track`; `unknown` for any other kind.
+     * `added` (a member, a pending add, or a track belonging to a member album), `partial` (an
+     * album some of whose songs are members), `notAdded` or `unknown`, for an `artist`, `album` or
+     * `track`; `unknown` for any other kind.
      */
-    public fun membership(kind: String, rawId: String): String {
+    public fun membership(kind: String, rawId: String): String = membership(kind, rawId, null)
+
+    /**
+     * Like [membership], using [albumRawId] when supplied so a track on a member album reads as
+     * `added` even before that album's tracks are cached locally.
+     */
+    public fun membership(kind: String, rawId: String, albumRawId: String?): String {
         val entity = LibraryEntityKind.fromWireName(kind) ?: return "unknown"
-        return snapshot.membership(entity.cacheKind, rawId).appleKind()
+        return snapshot.membership(entity.cacheKind, rawId, albumRawId).appleKind()
     }
 }
 
