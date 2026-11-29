@@ -1619,7 +1619,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         // Other destinations still require the selected state of their existing control.
         func destinationReached() -> Bool {
             if section == "search", app.searchFields.firstMatch.exists { return true }
-            return control.exists && control.isSelected
+            return (try? control.snapshot())?.isSelected == true
         }
         let deadline = Date().addingTimeInterval(10)
         var retries = 0
