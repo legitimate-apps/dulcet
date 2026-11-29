@@ -54,7 +54,8 @@
 #   DULCET_DESIGN_TOUR_VARIANT       optional exact iOS variant label for an edit-and-reshoot loop
 #   DULCET_DESIGN_TOUR_SKIP_VARIANTS space-separated iOS labels whose verified shots are preserved
 #   DULCET_DESIGN_TOUR_PHASE         all (default), account or connected; account scopes all platforms
-#   DULCET_DESIGN_TOUR_SCREENS       optional space-separated capture names; all state proofs still run
+#   DULCET_DESIGN_TOUR_SCREENS       optional space-separated capture names; artist-only and other
+#                                    isolated selections skip unrelated navigation; the full tour otherwise runs
 #                                    tv-reader-proof instead runs the two existing TV remote reader
 #                                    proofs, capturing only after each successful endpoint.
 #   DULCET_DESIGN_TOUR_PORT          server port (default 4861)

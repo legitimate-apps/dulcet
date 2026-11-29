@@ -1189,6 +1189,28 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             return
         }
 
+        let artistCaptureNames: Set<String> = ["artist", "artist-discography"]
+        if !requested.isEmpty && requested.isSubset(of: artistCaptureNames) {
+            step("artist", app) {
+                self.openArtist("Dulcet Fixtures", in: app, compact: compact)
+                    && app.buttons["dulcet.artist.play"].firstMatch.waitForExistence(timeout: 20)
+                    && app.buttons["dulcet.artist.shuffle"].firstMatch.exists
+                    && app.buttons["dulcet.artist.more"].firstMatch.exists
+                    && self.settle(app)
+            }
+            if environment["DULCET_DESIGN_TOUR_TEXT_SIZE"] == "UICTContentSizeCategoryAccessibilityXXXL"
+                && requested.contains("artist-discography") {
+                step("artist-discography", app) {
+                    let title = app.staticTexts["dulcet.artist.title"].firstMatch
+                    guard title.waitForExistence(timeout: 10), title.label == "Dulcet Fixtures",
+                          app.buttons["dulcet.artist.play"].firstMatch.exists else { return false }
+                    let album = app.buttons["dulcet.library.album"].firstMatch
+                    return self.scrollIntoView(album, in: app) && album.exists && self.settle(app)
+                }
+            }
+            return
+        }
+
         if searchOnly {
             let compactAccessibility = compact
                 && environment["DULCET_DESIGN_TOUR_TEXT_SIZE"]?.hasPrefix("UICTContentSizeCategoryAccessibility") == true

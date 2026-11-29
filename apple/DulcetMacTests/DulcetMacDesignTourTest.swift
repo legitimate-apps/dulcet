@@ -168,6 +168,26 @@ final class DulcetMacDesignTourTest: XCTestCase {
             return
         }
 
+        if requestedScreens == ["artist"] {
+            store.accountServerURL = serverURL
+            store.accountUsername = username
+            store.accountPassword = password
+            store.accountAllowLocalHTTP = true
+            store.submitAccountConnection()
+            guard await waitFor(seconds: 45, { store.snapshot.accountConnected && session.mode == .connected }) else {
+                XCTFail("The artist tour must connect to its disposable server")
+                return
+            }
+            await step("artist") {
+                store.selectDestination(.library)
+                store.selectLibrarySection(.artists)
+                guard await self.press("dulcet.library.artist", label: "Dulcet Fixtures") else { return false }
+                return await self.find("dulcet.artist.play") != nil
+                    && await self.find("dulcet.artist.shuffle") != nil
+            }
+            return
+        }
+
         if environment["DULCET_DESIGN_TOUR_PLAYER_ONLY"] == "1" {
             let listening = DulcetCoreListeningSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: defaultsSuite)))
             playback.listeningSettings = listening
