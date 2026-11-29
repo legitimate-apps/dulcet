@@ -38,6 +38,10 @@ final class DulcetMyLibraryUITests: XCTestCase {
 #endif
     }
     private let navidrome = "http://127.0.0.1:4785"
+    private var libraryOfflineStatus: XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@",
+            ["dulcet.reader.deviceOnly", "dulcet.myLibrary.offline"])).firstMatch
+    }
 
     /// MP-09 uses the shipping account actions and request selector. The control server only
     /// changes its owned listeners and reports receipts; it never supplies app presentation state.
@@ -1015,6 +1019,11 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try setOffline(true)
         try launch(connect: false)
         try select("library")
+#if os(iOS)
+        // The offline banner can arrive after the saved pin and move every List row
+        // between XCTest measuring Downloaded and delivering its touch.
+        XCTAssertTrue(libraryOfflineStatus.waitForExistence(timeout: 60), "Library must say it is offline: " + app.debugDescription)
+#endif
 #if os(macOS)
         // On the hosted Mac, this exact query reports firstMatch=false but count=1 and
         // indexed.exists=true. Avoid the firstMatch shortcut without changing the target.
@@ -1121,9 +1130,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["dulcet.myLibrary.section.albums"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
         // A relaunch that has not reconnected states it once in the account banner; a session that
         // drops offline states it in My Library's own status line.
-        let offlineLine = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@",
-            ["dulcet.reader.deviceOnly", "dulcet.myLibrary.offline"])).firstMatch
-        XCTAssertTrue(offlineLine.waitForExistence(timeout: 60), "Library must say it is offline: " + app.debugDescription)
+        XCTAssertTrue(libraryOfflineStatus.waitForExistence(timeout: 60), "Library must say it is offline: " + app.debugDescription)
         try capture("Downloads-Library-Offline")
         activate(app.buttons["dulcet.myLibrary.section.albums"].firstMatch)
         XCTAssertTrue(albumTile(album.title).waitForExistence(timeout: 20), "Offline, the downloaded album is in Library > Albums")
