@@ -1033,7 +1033,18 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertFalse(downloaded.exists, "Apple TV has no durable user-managed media downloads in v1")
 #else
         XCTAssertTrue(downloaded.waitForExistence(timeout: 10))
+#if os(iOS)
+        // Tap the visible title inside the full-width List row. On iPad the retained
+        // failure stayed on My Library after XCTest's default activation of the row.
+        let downloadedTitle = downloaded.staticTexts["Downloaded"].firstMatch
+        XCTAssertTrue(downloadedTitle.waitForExistence(timeout: 10))
+        XCTAssertTrue(downloadedTitle.isHittable)
+        activate(downloadedTitle)
+#else
         activate(downloaded)
+#endif
+        let sectionPicker = app.descendants(matching: .any)["dulcet.downloaded.section"].firstMatch
+        XCTAssertTrue(sectionPicker.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Music stored on this device, ready to play offline."].firstMatch.waitForExistence(timeout: 20))
         try capture("Library-Depth-Downloaded")
         try select("library")
@@ -1600,8 +1611,8 @@ final class DulcetMyLibraryUITests: XCTestCase {
         }
         XCTFail("Remote could not reach \(section): \(app.debugDescription)")
 #else
-        activateDestination(control)
 #if os(iOS)
+        _ = activateDestination(control)
         // Adaptable tabs can be top-bar Buttons or sidebar Cells on iPad. Observe
         // the destination returned by the native query instead of assuming the legacy
         // sidebar identifier exists. Immediate Search replaces its tab button with a field.
@@ -1617,14 +1628,18 @@ final class DulcetMyLibraryUITests: XCTestCase {
             let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in destinationReached() }, object: nil)
             if XCTWaiter.wait(for: [selected], timeout: min(3, remaining)) == .completed { return }
             guard Date() < deadline else { break }
-            if retries < 2, Date() < deadline, control.exists, control.isHittable {
-                retries += 1
-                print("MY LIBRARY IOS unacknowledged-destination-tap target=\(section) retry=\(retries)")
-                activateDestination(control)
+            if retries < 2, Date() < deadline, !destinationReached() {
+                let current = destination(section)
+                if activateDestination(current) {
+                    retries += 1
+                    print("MY LIBRARY IOS unacknowledged-destination-tap target=\(section) retry=\(retries)")
+                }
                 if destinationReached() { return }
             }
         } while Date() < deadline
         XCTAssertTrue(destinationReached(), "The native destination tap must select \(section): \(app.debugDescription)")
+#else
+        activate(control)
 #endif
 #if os(macOS)
         // A macOS List does not write its selection binding when its selected row is clicked
@@ -1780,24 +1795,21 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(opened, "The activated tile must open its album page")
         XCTAssertEqual(header.label, title, "The album page must name the activated tile")
     }
-    @MainActor private func activateDestination(_ element: XCUIElement) {
 #if os(iOS)
-        if element.identifier.hasPrefix("dulcet.tab.") {
-            // A native tab can report an invalid synthesized hit point (-1, -1)
-            // despite publishing its visible frame. Tap that frame, then require selection.
-            let frame = element.frame
-            guard frame.width > 0, frame.height > 0, app.frame.contains(frame) else {
-                XCTFail("The native destination must have an on-screen frame: " + element.debugDescription)
-                return
-            }
-            let origin = app.coordinate(withNormalizedOffset: .zero)
-            origin.withOffset(CGVector(dx: frame.midX - app.frame.minX,
-                                       dy: frame.midY - app.frame.minY)).tap()
-            return
-        }
-#endif
-        activate(element)
+    @MainActor private func activateDestination(_ element: XCUIElement) -> Bool {
+        // Search can replace its native tab with a field during activation. If the
+        // snapshot disappears, let the caller observe arrival or resolve the control again.
+        guard let snapshot = try? element.snapshot(), snapshot.isEnabled else { return false }
+        let frame = snapshot.frame
+        let window = app.frame
+        guard !frame.isEmpty, window.contains(frame) else { return false }
+        // Adaptable tabs can report invalid synthesized hit points despite valid frames.
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: frame.midX - window.minX,
+                                   dy: frame.midY - window.minY)).tap()
+        return true
     }
+#endif
     @MainActor private func activate(_ element: XCUIElement) {
 #if os(tvOS)
         focus(element)
