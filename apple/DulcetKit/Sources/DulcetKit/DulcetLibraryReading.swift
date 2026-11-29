@@ -206,6 +206,7 @@ public final class DulcetLibrarySession {
     private var heldUnreachable: (timer: any DulcetLibraryReaderCancellable, since: ContinuousClock.Instant)?
     private var recoveryGrace: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var connectionAttempt = 0
+    @ObservationIgnored private var requestedInitialMyLibraryRefresh = false
     @ObservationIgnored private var serverAnswerRevision = 0
     @ObservationIgnored private var surfaceFailureRevision = 0
     @ObservationIgnored private var surfaceFailedDuringHeldLoss = false
@@ -447,6 +448,7 @@ public final class DulcetLibrarySession {
         }
 #endif
         myLibrary = DulcetMyLibrarySnapshot()
+        requestedInitialMyLibraryRefresh = false
         if let library = made as? any DulcetMyLibraryReading {
             myLibrarySubscription = library.subscribeMyLibrary { [weak self] publication in
                 guard let self, self.readerGeneration == generation else { return }
@@ -768,7 +770,13 @@ public final class DulcetLibrarySession {
             rejectServerIdentity()
             onServerIdentityChanged?()
         }
-        if connection.error == nil { (reader as? any DulcetMyLibraryReading)?.refreshMyLibrary() }
+        // The shell starts the first detection. The core owns subsequent revalidation and
+        // skips it for servers already known to lack My Library (§29.9).
+        if connection.error == nil, !requestedInitialMyLibraryRefresh,
+           let library = reader as? any DulcetMyLibraryReading {
+            requestedInitialMyLibraryRefresh = true
+            library.refreshMyLibrary()
+        }
         if connection.epochKnown {
             connectionFailure = nil
             serverReportsNoEpoch = connection.serverReportsNoEpoch
