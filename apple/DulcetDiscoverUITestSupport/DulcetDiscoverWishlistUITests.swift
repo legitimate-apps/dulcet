@@ -472,13 +472,14 @@ import UIKit
                     // outside the title, and its frame can change before a second live query.
                     let title = descendants(destination).first { $0.elementType == .staticText && $0.label == "Wishlist" }
                     let target = title?.frame ?? destination.frame
-                    let point = CGPoint(x: target.midX, y: target.midY)
-                    if !root.frame.contains(point) || point.y <= top || point.y >= bottom {
-                        scrollContent(up: point.y > top, nodes: nodes)
+                    let viewport = CGRect(x: root.frame.minX, y: top, width: root.frame.width, height: max(0, bottom - top))
+                    let visible = target.intersection(viewport)
+                    if visible.isEmpty {
+                        scrollContent(up: target.midY > top, nodes: nodes)
                     } else {
                         let origin = app.coordinate(withNormalizedOffset: .zero)
-                        origin.withOffset(CGVector(dx: point.x - root.frame.minX,
-                                                   dy: point.y - root.frame.minY)).tap()
+                        origin.withOffset(CGVector(dx: visible.midX - root.frame.minX,
+                                                   dy: visible.midY - root.frame.minY)).tap()
                     }
                 } else if libraryTabSelected,
                           nodes.contains(where: { $0.elementType == .navigationBar && $0.identifier == "Library" }),
