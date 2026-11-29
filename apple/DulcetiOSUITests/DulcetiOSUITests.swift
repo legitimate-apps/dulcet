@@ -2568,17 +2568,15 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             let marker = app.cells.buttons.matching(NSPredicate(format: "label == %@", "Add to Playlist\u{2026}")).firstMatch
             let previews = app.otherElements.matching(NSPredicate(format: "label == %@", "Preview"))
             let preview = previews.element(boundBy: 0)
-            let previewTrack = preview.buttons.matching(identifier: "dulcet.reader.track")
-                .matching(NSPredicate(format: "label == %@", title)).firstMatch
             let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 guard marker.exists, marker.isHittable, previews.count == 1,
-                      let frame = (try? preview.snapshot())?.frame,
-                      let row = (try? previewTrack.snapshot())?.frame else { return false }
-                // UIKit can expose the native Preview as a non-hittable container even
-                // though it draws this exact track inside it. The drag uses screen input.
+                      let snapshot = try? preview.snapshot() else { return false }
+                let frame = snapshot.frame
                 let liftPoint = CGPoint(x: frame.midX, y: frame.midY)
-                return !frame.isEmpty && app.frame.contains(frame) && row.contains(liftPoint)
-                    && !marker.frame.intersects(frame)
+                // UIKit draws this exact track as a Button or a label inside the Preview.
+                // The Preview container's own hittability does not describe screen input.
+                return !frame.isEmpty && app.frame.contains(frame) && !marker.frame.intersects(frame)
+                    && self.snapshotElements(in: snapshot).contains { $0.label == title && $0.frame.contains(liftPoint) }
             }, object: nil)
             guard XCTWaiter.wait(for: [settled], timeout: 10) == .completed else {
                 XCTFail("The native menu and its separate on-screen Preview must contain the exact track before dragging: "
