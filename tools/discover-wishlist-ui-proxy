@@ -156,7 +156,10 @@ class Handler(BaseHTTPRequestHandler):
             query=params.get('query',[''])[0].strip().lower()
             query_role='old' if query=='old' else 'new' if query in {'new','fixture'} else 'other'
             if not nav:
-                if name=='offline':state.effect(endpoint,revision,name);return self.disconnect()
+                if name=='offline':
+                    state.effect(endpoint,revision,name)
+                    time.sleep(8)
+                    return self.disconnect()
                 if name=='delayed-old-query' and endpoint=='searchDulcetDiscover' and query_role=='old':
                     state.effect(endpoint,revision,name,held=True)
                     if not query_release.wait(90):

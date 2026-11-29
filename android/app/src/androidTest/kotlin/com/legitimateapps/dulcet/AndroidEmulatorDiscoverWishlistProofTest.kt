@@ -780,10 +780,21 @@ class AndroidEmulatorDiscoverWishlistProofTest {
             val offlineStatus = hasTestTag(status) and SemanticsMatcher(offlineMessage) {
                 nodeText(it).contains(offlineMessage)
             }
-            await("Discover Home to show ‘$offlineMessage’") {
-                compose.onNode(offlineStatus, useUnmergedTree = true).assertIsDisplayed()
-                true
+            val cachedCopy = text(status)
+            check(cachedCopy.contains("Showing saved results")) { "Expected the prior saved copy while the disconnect is held, saw $cachedCopy" }
+            val oldAssertion = runCatching {
+                check(cachedCopy.contains(offlineMessage)) { "Old assertion read saved copy before the disconnect" }
+            }.exceptionOrNull()
+            check(oldAssertion?.message == "Old assertion read saved copy before the disconnect")
+            println("DISCOVER OFFLINE CONTROL old-wait failures=1 observed=$cachedCopy")
+            fun awaitOffline(timeoutSeconds: Long = 30) {
+                await("Discover Home to show ‘$offlineMessage’", timeoutSeconds) {
+                    compose.onNode(offlineStatus, useUnmergedTree = true).assertIsDisplayed()
+                    true
+                }
             }
+            awaitOffline()
+            println("DISCOVER OFFLINE CONTROL new-wait delayed passed=1")
             check(!exists("discover.home.status.retry")) {"Offline home offered a retry that cannot work"}
             check(!exists("discover.shelf.trendingArtists.error")) {"Offline status was repeated under its shelf"}
             check(text("discover.shelf.trendingArtists").contains("Fixture Artist"))
@@ -792,6 +803,16 @@ class AndroidEmulatorDiscoverWishlistProofTest {
             await("reconnected shelf settled") {!exists("discover.shelf.trendingArtists.loading") && !exists("discover.home.status.error") && !exists("discover.home.status.age")}
             ensureDisplayed("discover.shelf.trendingArtists.items")
             capture("reconnected")
+            val noOffline = fixture.arm("shelves-stale")
+            click("discover.home.refresh")
+            fixture.shelfEffect(noOffline,"trendingArtists")
+            ensureDisplayed(status)
+            check(text(status).contains("Showing saved results"))
+            val negative = runCatching { awaitOffline(4) }.exceptionOrNull()
+            check(negative?.message == "Did not observe Discover Home to show ‘$offlineMessage’") {
+                "The new wait did not reject the settled stale copy: $negative"
+            }
+            println("DISCOVER OFFLINE CONTROL new-wait wrong-status failures=1 observed=${text(status)}")
             println("DISCOVER SHELVES mixed-effects=6 stale-age=7200 empty-distinct=true upstream-unavailable=true cached-rows-retained=true offline-reconnect=true")
         }
     }
