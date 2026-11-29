@@ -1041,7 +1041,18 @@ import UIKit
         activate(app.buttons["discover.wish"].firstMatch)
         XCTAssertTrue(app.staticTexts["Not synced yet"].waitForExistence(timeout: 15))
         try capture("Pending")
-        app.terminate(); try launch(connect: false); wishlist()
+        app.terminate()
+        try launch(connect: false)
+#if os(iOS)
+        if app.tabBars.firstMatch.exists {
+            // On the compact Library root, the offline banner moves the Wishlist row.
+            select("library")
+            let offlineStatus = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@",
+                ["dulcet.reader.deviceOnly", "dulcet.myLibrary.offline"])).firstMatch
+            XCTAssertTrue(offlineStatus.waitForExistence(timeout: 60), "Library must show its offline status before opening Wishlist")
+        }
+#endif
+        wishlist()
         XCTAssertTrue(app.staticTexts["Not synced yet"].waitForExistence(timeout: 15))
         app.terminate(); _ = try scenario("normal"); try launch(); wishlist()
         try waitForWish(title, count: 1)
