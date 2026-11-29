@@ -2561,21 +2561,29 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         }
         // A draggable native preview stays animation-armed (TRAPS 48). Keep its
         // readiness polling in the same idle-wait bypass as the opening gesture.
+        let title = track.label
         var readyPreview: XCUIElement?
         withoutIdleWaits(app) {
             track.press(forDuration: 1.2)
             let marker = app.cells.buttons.matching(NSPredicate(format: "label == %@", "Add to Playlist\u{2026}")).firstMatch
             let previews = app.otherElements.matching(NSPredicate(format: "label == %@", "Preview"))
             let preview = previews.element(boundBy: 0)
+            let previewTrack = preview.buttons.matching(identifier: "dulcet.reader.track")
+                .matching(NSPredicate(format: "label == %@", title)).firstMatch
             let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                marker.exists && marker.isHittable && previews.count == 1
-                    && preview.exists && preview.isHittable
-                    && !marker.frame.intersects(preview.frame)
+                guard marker.exists, marker.isHittable, previews.count == 1,
+                      let frame = (try? preview.snapshot())?.frame,
+                      let row = (try? previewTrack.snapshot())?.frame else { return false }
+                // UIKit can expose the native Preview as a non-hittable container even
+                // though it draws this exact track inside it. The drag uses screen input.
+                let liftPoint = CGPoint(x: frame.midX, y: frame.midY)
+                return !frame.isEmpty && app.frame.contains(frame) && row.contains(liftPoint)
+                    && !marker.frame.intersects(frame)
             }, object: nil)
             guard XCTWaiter.wait(for: [settled], timeout: 10) == .completed else {
-                XCTFail("The track's native menu and separate hittable Preview must be open before every drag: "
+                XCTFail("The native menu and its separate on-screen Preview must contain the exact track before dragging: "
                     + "marker=\(marker.exists)/\(marker.isHittable) previews=\(previews.count) "
-                    + "preview=\(preview.exists)/\(preview.isHittable): " + app.debugDescription)
+                    + "track=\(title): " + app.debugDescription)
                 return
             }
             print("DULCET TRACK MENU READY attempt=\(attempt) preview=\(preview.frame) marker=\(marker.frame)")
