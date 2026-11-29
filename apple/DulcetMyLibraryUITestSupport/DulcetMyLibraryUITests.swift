@@ -1139,7 +1139,14 @@ final class DulcetMyLibraryUITests: XCTestCase {
             _ = try rest("scrobble", params: ["id": id, "submission": "true"])
             plays += 1
         }
-        XCTAssertEqual(plays, 10, "The disposable artist must have ten real Top Songs")
+        XCTAssertEqual(plays, 10, "The disposable artist must have ten real played songs")
+        let topSongsResponse = try rest("getTopSongs", params: ["artist": "Dulcet Fixtures", "count": "20"])
+        let topSongsBody = try XCTUnwrap(topSongsResponse["topSongs"] as? [String: Any])
+        let topSongs = try XCTUnwrap(topSongsBody["song"] as? [[String: Any]])
+        XCTAssertEqual(topSongs.count, 20, "The reader's bounded Top Songs request must return twenty songs")
+        let finalTopSongTitle = try XCTUnwrap(topSongs.last?["title"] as? String)
+        XCTAssertEqual(topSongs.filter { $0["title"] as? String == finalTopSongTitle }.count, 1,
+                       "The final Top Song must have a unique visible title")
         try launch()
         try select("browse")
         let albums = app.buttons["dulcet.reader.section.albums"].firstMatch
@@ -1202,10 +1209,14 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(seeAll.waitForExistence(timeout: 20))
         activate(seeAll)
         XCTAssertTrue(app.navigationBars["Top Songs"].firstMatch.waitForExistence(timeout: 20))
-        let allTopSongs = app.buttons.matching(identifier: "dulcet.reader.track")
-        XCTAssertTrue(allTopSongs.element(boundBy: 9).waitForExistence(timeout: 20), app.debugDescription)
-        XCTAssertEqual(allTopSongs.count, 10, app.debugDescription)
         try capture("Library-Depth-Artist-All-Top-Songs")
+        let finalTopSong = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@",
+            "dulcet.reader.track", finalTopSongTitle)).firstMatch
+        try reveal(finalTopSong)
+        XCTAssertTrue(finalTopSong.exists && finalTopSong.isHittable,
+                      "See All must reach the server oracle's final song: \(finalTopSongTitle)")
+        XCTAssertFalse(app.buttons["dulcet.library.loadMore"].exists,
+                       "The bounded full page must not offer a read that cannot add rows")
         app.navigationBars.buttons.firstMatch.tap()
         let add = app.buttons["dulcet.membership.quick.album.\(album.id)"].firstMatch
         revealPhoneAlbumTile(add)
@@ -1227,7 +1238,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         activate(shuffle)
         XCTAssertTrue(app.buttons["dulcet.mini-player.open"].firstMatch.waitForExistence(timeout: 30), "Shuffle All creates a real playback queue")
         try capture("Library-Depth-Shuffle-All")
-        print("LIBRARY DEPTH IPHONE sort=releaseDate persisted=true artistTopSongs=4/10 artistQuickAdd=true discography=true shuffleQueue=true")
+        print("LIBRARY DEPTH IPHONE sort=releaseDate persisted=true artistTopSongs=4/\(topSongs.count) finalSongReached=true artistQuickAdd=true discography=true shuffleQueue=true")
 #else
         throw XCTSkip("iPhone library proof")
 #endif

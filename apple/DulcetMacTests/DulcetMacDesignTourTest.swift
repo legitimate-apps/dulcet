@@ -1533,8 +1533,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
             ])?["searchResult3"] as? [String: Any])?["song"] as? [[String: Any]] ?? []
             ids += songs.compactMap { $0["id"] as? String }
         }
-        // Ten played songs by the corpus's artist fill the artist page's Top Songs, so its rank
-        // column is photographed at two digits.
+        // Ten played songs give the artist a four-song preview and a populated native See All page.
         let artistSongs = ((await call("search3", [
             URLQueryItem(name: "query", value: "Dulcet"), URLQueryItem(name: "songCount", value: "40"),
             URLQueryItem(name: "albumCount", value: "0"), URLQueryItem(name: "artistCount", value: "0"),

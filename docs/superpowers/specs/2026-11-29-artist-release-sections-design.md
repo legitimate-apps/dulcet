@@ -36,6 +36,6 @@ The reader already carries release types, original release dates, song counts, a
 
 - Core regression: explicit types take precedence; the 1/6/7/zero-count boundaries group correctly; date ordering and guest credits remain unchanged.
 - Apple regression: the compact Top Songs list contains four rows while See All exposes the rest; the artist prefix is omitted only in artist context.
-- Native UI proof: a disposable local fixture supplies more than four Top Songs and mixed typed and untyped releases; the test observes compact rows, section names, newest-first membership, and a working tile Add to My Library action.
+- Native UI proof: a disposable local fixture supplies a 20-song Top Songs oracle; the test observes four compact rows, opens See All and scrolls to the oracle's unique final song, then exercises tile Add to My Library with server read-back. Core owns the grouping/order oracle; the paired artist/discography captures expose the release sections for visual review.
 - Visual proof: shrunk JPEGs at default and largest text on iPhone, with before/after comparisons. iPad and Mac artist pages are exercised through their existing native paths and builds.
 - The existing design-token, XCUITest type-check, Xcode project generation, required PR checks, and independent screenshot design review must pass.

@@ -103,31 +103,40 @@ Run the same command. Expected: 21 tests, zero failures/errors/skips in `TEST-co
 - [ ] **Step 1: Add Swift preview and subtitle tests**
 
 ```swift
-@Test func artistTopSongsPreviewShowsFourAndSeeAllOnlyWhenMoreExist() {
+@Test func artistTopSongsLimitAndSeeAllMatchPlatform() {
     let songs = (0..<25).map { item("track", "song-\($0)") }
+#if os(tvOS)
+    #expect(DulcetArtistTopSongs.displayItems(songs).count == 10)
+    #expect(!DulcetArtistTopSongs.showsSeeAll(songs))
+#else
     #expect(DulcetArtistTopSongs.previewItems(songs).map(\.id.rawID) == ["song-0", "song-1", "song-2", "song-3"])
     #expect(DulcetArtistTopSongs.displayItems(songs).count == 20)
     #expect(DulcetArtistTopSongs.showsSeeAll(songs))
     #expect(!DulcetArtistTopSongs.showsSeeAll(Array(songs.prefix(4))))
+#endif
 }
 
 @Test func artistContextSubtitleDropsOnlyTheArtistPrefix() {
     #expect(dulcetTrackSubtitle(artists: ["Pavement"], album: "Crooked Rain, Crooked Rain", showsArtist: false) == "Crooked Rain, Crooked Rain")
     #expect(dulcetTrackSubtitle(artists: ["Pavement"], album: "Crooked Rain, Crooked Rain", showsArtist: true) == "Pavement · Crooked Rain, Crooked Rain")
-    #expect(dulcetTrackSubtitle(artists: ["A", "B"], album: "Album", showsArtist: true) == "A, B · Album")
+    #expect(dulcetTrackSubtitle(artists: ["A", "B"], album: "Album", showsArtist: true) == "A and B · Album")
 }
 ```
 
 - [ ] **Step 2: Extend the existing native artist proof**
 
-Before launch, remove `Threshold Boundary` from My Library with `defer` cleanup, scrobble ten disposable `Dulcet Fixtures` songs through `search3`/`scrobble`, and require `plays == 10`. After opening the credited artist, require:
+Before launch, remove `Threshold Boundary` from My Library with `defer` cleanup and scrobble ten disposable `Dulcet Fixtures` songs through `search3`/`scrobble`. Read `getTopSongs` with `count=20`, require 20 songs and a unique final title, then use that response—not a lazy cell count—as the full-page oracle. After opening the credited artist, require:
 
 ```swift
-XCTAssertEqual(app.buttons["dulcet.reader.track"].count, 4)
+XCTAssertEqual(app.buttons.matching(identifier: "dulcet.reader.track").count, 4)
 let seeAll = app.buttons["dulcet.artist.topSongs.seeAll"].firstMatch
 XCTAssertTrue(seeAll.waitForExistence(timeout: 20))
 activate(seeAll)
-XCTAssertEqual(app.buttons["dulcet.reader.track"].count, 10)
+let finalTopSong = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@",
+    "dulcet.reader.track", finalTopSongTitle)).firstMatch
+try reveal(finalTopSong)
+XCTAssertTrue(finalTopSong.exists && finalTopSong.isHittable)
+XCTAssertFalse(app.buttons["dulcet.library.loadMore"].exists)
 app.navigationBars.buttons.firstMatch.tap()
 let album = try fixtureAlbum()
 let add = app.buttons["dulcet.membership.quick.album.\(album.id)"].firstMatch
@@ -140,7 +149,7 @@ try awaitServerMembership(album.id, added: true)
 
 - [ ] **Step 3: Watch the Swift tests fail and type-check the native test**
 
-Run: `CLANG_MODULE_CACHE_PATH=/tmp/r10-artist-swift-mc swift test --package-path apple/DulcetKit --no-parallel --filter 'artistTopSongsPreviewShowsFourAndSeeAllOnlyWhenMoreExist|artistContextSubtitleDropsOnlyTheArtistPrefix'`
+Run: `CLANG_MODULE_CACHE_PATH=/tmp/r10-artist-swift-mc swift test --package-path apple/DulcetKit --no-parallel --filter 'artistTopSongsLimitAndSeeAllMatchPlatform|artistContextSubtitleDropsOnlyTheArtistPrefix'`
 Expected: compilation fails because the two Top Songs helpers and subtitle helper do not exist.
 
 Run: `CLANG_MODULE_CACHE_PATH=/tmp/r10-artist-mc tools/typecheck-xcuitest-sources --self-test`
@@ -262,7 +271,7 @@ Run `swift test --package-path apple/DulcetKit --no-parallel` with a fresh clang
 
 - [ ] **Step 1: Push and run the final native artist proof**
 
-Run `apple-ci.yml` with `conformance_only=true` on the final head. Require `testIPhoneLibrarySortShuffleAndArtistDepth` to execute once and pass, including four preview rows, ten full rows, quick Add, and server membership read-back. Also require the existing tvOS artist controls to remain green.
+Run `apple-ci.yml` with `conformance_only=true` on the final head. Require `testIPhoneLibrarySortShuffleAndArtistDepth` to execute once and pass, including four preview rows, the 20-song oracle's reachable final row, quick Add, and server membership read-back. Also require the existing tvOS artist controls to remain green.
 
 - [ ] **Step 2: Capture paired iPhone, iPad, and Mac screenshots**
 
