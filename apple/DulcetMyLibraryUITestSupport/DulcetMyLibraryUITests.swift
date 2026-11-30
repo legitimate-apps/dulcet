@@ -949,6 +949,10 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(miniPlayerOpen.waitForExistence(timeout: 30))
         let miniFrame = miniPlayerOpen.frame
         XCTAssertFalse(miniFrame.isEmpty, "Mini player must have a visible frame")
+        let pause = app.buttons["dulcet.mini-player.play-pause"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 10) && pause.label == "Pause", "Hold this track before it can advance")
+        activate(pause)
+        awaitLabel(pause, "Play")
         app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: miniFrame.midX - app.frame.minX, dy: miniFrame.midY - app.frame.minY))
             .tap()
