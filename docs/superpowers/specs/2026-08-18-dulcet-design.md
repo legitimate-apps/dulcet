@@ -8121,7 +8121,9 @@ six songs classifies as Singles & EPs, seven or more as Albums, and zero or an u
 Albums. Explicit live and other non-EP types stay Albums; no platform-specific group is invented.
 At accessibility text sizes the iPhone hero grows to fit the stacked title and actions instead of
 clipping or fading them out at rest. Hero symbols cap at XXXL and offer the Large Content Viewer;
-page text colour is scoped below the hero so the native glass controls keep their own contrast.
+page text colour is scoped below the hero, and Play's glyph uses the registered `labelOnAccentFill`
+pair, so native prominent controls keep their contrast in both schemes. The pre-iOS-26 prominent
+fallback uses the shared `dulcetProminent` style.
 
 **2026-11-28 — Up Next shows more of the queue, and a held row carries the list past its edge (§14.1).**
 OBSERVED on the test iPhone, 2026-11-28 (round 9): a 14-song Up Next showed four rows and a fifth under

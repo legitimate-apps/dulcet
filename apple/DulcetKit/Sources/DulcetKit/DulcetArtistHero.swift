@@ -328,6 +328,7 @@ struct DulcetArtistHeroActions: View {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                     .font(.title2.weight(.semibold))
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .dulcetForeground(.labelOnAccentFill)
                     .frame(width: DulcetMetrics.heroPlayGlyphFrame, height: DulcetMetrics.heroPlayGlyphFrame)
             }
             .modifier(DulcetHeroButtonStyle(prominent: true))
@@ -352,7 +353,7 @@ private struct DulcetHeroButtonStyle: ViewModifier {
                 content.buttonStyle(.glass).buttonBorderShape(.circle).environment(\.colorScheme, .dark)
             }
         } else if prominent {
-            content.buttonStyle(.borderedProminent).buttonBorderShape(.circle)
+            content.buttonStyle(.dulcetProminent).buttonBorderShape(.circle)
         } else {
             content.buttonStyle(.bordered).buttonBorderShape(.circle).tint(.white).environment(\.colorScheme, .dark)
         }
