@@ -363,9 +363,12 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     func testBusyStaleAndNavidromeControl() async throws {
         let app = try await launch()
         let stale = try await scenario("stale-answer"); try await search(in: app)
-        _ = try await item("Fixture Album 00", in: app)
+        try await effect("stale-answer", revision: stale)
+        // Reveal the freshness row before scrolling to the result farther down the lazy list.
         let age = try await app.element(identifiedBy: "discover.age", timeout: .seconds(20))
-        XCTAssertTrue((app.label(age) ?? "").contains("Showing results from 2 hours ago")); try await effect("stale-answer", revision: stale)
+        XCTAssertEqual(app.label(age), "Showing results from 2 hours ago")
+        try await capture("Search-Stale", app)
+        _ = try await item("Fixture Album 00", in: app)
         let busy = try await scenario("rate-limit-120")
         try await type("Fixture new", in: app)
         let retry = try await reveal("rate-limit Retry", in: app) { app.identifier($0) == "discover.retry" }
@@ -483,7 +486,14 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         try await discoverHome(app)
         _ = try await app.element(identifiedBy: "discover.shelf.trendingArtists.all", timeout: .seconds(30))
         try await effect("shelves-mixed", revision: revision)
-        _ = try await shelfElement("discover.home.error", in: app)
+        let age = try await app.element(identifiedBy: "discover.home.age", timeout: .seconds(20))
+        XCTAssertEqual(app.label(age), "Showing results from 2 hours ago")
+        XCTAssertNil(app.firstElement { app.identifier($0) == "discover.home.error" })
+        let refresh = try await scenario("shelves-mixed")
+        try await press("discover.home.refresh", in: app)
+        try await effect("shelves-mixed", revision: refresh, flag: "unavailable")
+        let error = try await app.element(identifiedBy: "discover.home.error", timeout: .seconds(20))
+        XCTAssertEqual(app.label(error), "Could not refresh. Your last results are still here.")
         try await waitUntil(timeout: .seconds(20), "Artists, stale Albums and failed Songs have settled independently") {
             guard let shelves = app.session.discoverPublication?.home?.shelves else { return false }
             return shelves.first { $0.id == "trendingAlbums" }?.page?.age.stale == true
