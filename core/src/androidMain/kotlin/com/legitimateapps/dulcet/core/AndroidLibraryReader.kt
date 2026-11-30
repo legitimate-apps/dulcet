@@ -896,7 +896,7 @@ public class AndroidLibraryReader internal constructor(
     }
 
     /** My Library's add or remove (§29.9), as [change] does a favourite; [AndroidMyLibrary] is the entry point. */
-    internal fun changeInLibrary(target: AndroidLibraryEntity, member: Boolean): Boolean {
+    internal fun changeInLibrary(target: AndroidLibraryEntity, member: Boolean, albumRawId: String? = null): Boolean {
         if (target.rawId.isBlank() || closed.get()) return false
         val ref = LibraryEntityRef(target.kind.toCore(), target.rawId)
         onReader {
@@ -906,7 +906,7 @@ public class AndroidLibraryReader internal constructor(
                 return@onReader
             }
             try {
-                if (member) library.add(ref) else library.remove(ref)
+                if (member) library.add(ref) else library.remove(ref, albumRawId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {

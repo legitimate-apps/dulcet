@@ -101,8 +101,12 @@ public class AppleMyLibraryClient(private val reader: AppleLibraryReaderClient) 
     /** Adds an `artist`, `album` or `track`. False for any other kind, a blank id or a closed client. */
     public fun add(kind: String, rawId: String): Boolean = reader.changeInLibrary(kind, rawId, member = true)
 
-    /** Removes one; an album also takes out its member songs. False as for [add]. */
-    public fun remove(kind: String, rawId: String): Boolean = reader.changeInLibrary(kind, rawId, member = false)
+    /** Removes one; an album also takes out its member songs, and an album-only track removes that album. False as for [add]. */
+    public fun remove(kind: String, rawId: String): Boolean = remove(kind, rawId, null)
+
+    /** Supplies the album identity used by an album-only track's label to the same write decision. */
+    public fun remove(kind: String, rawId: String, albumRawId: String?): Boolean =
+        reader.changeInLibrary(kind, rawId, member = false, albumRawId = albumRawId)
 
     // ---- Internals ----------------------------------------------------------------------------------
 
@@ -192,13 +196,24 @@ public class AppleMyLibraryPublication internal constructor(
     private val snapshot: MyLibrarySnapshot,
 ) {
     /**
-     * `added` (a member, a pending add included), `partial` (an album some of whose songs are
-     * members), `notAdded` or `unknown`, for an `artist`, `album` or `track`; `unknown` for any other kind.
+     * `added` (a member, a pending add, or a track belonging to a member album), `partial` (an
+     * album some of whose songs are members), `notAdded` or `unknown`, for an `artist`, `album` or
+     * `track`; `unknown` for any other kind.
      */
-    public fun membership(kind: String, rawId: String): String {
+    public fun membership(kind: String, rawId: String): String = membership(kind, rawId, null)
+
+    /**
+     * Like [membership], using [albumRawId] when supplied so a track on a member album reads as
+     * `added` even before that album's tracks are cached locally.
+     */
+    public fun membership(kind: String, rawId: String, albumRawId: String?): String {
         val entity = LibraryEntityKind.fromWireName(kind) ?: return "unknown"
-        return snapshot.membership(entity.cacheKind, rawId).appleKind()
+        return snapshot.membership(entity.cacheKind, rawId, albumRawId).appleKind()
     }
+
+    /** True when removing the track means removing its member album, not an explicit song row. */
+    public fun trackHasOnlyAlbumMembership(rawId: String, albumRawId: String?): Boolean =
+        snapshot.trackHasOnlyAlbumMembership(rawId, albumRawId)
 }
 
 public class AppleMyLibraryAlbum internal constructor(

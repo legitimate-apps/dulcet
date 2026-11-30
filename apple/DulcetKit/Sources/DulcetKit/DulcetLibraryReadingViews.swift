@@ -1155,7 +1155,9 @@ struct DulcetReaderTrackRow: View {
                     offersAlbum: showsAlbum, publishedRating: item.rating)
 #else
                 .contextMenu {
-                    if let target = item.favouriteTarget { DulcetMyLibraryButton(target: target, menu: true) }
+                    if let target = item.favouriteTarget {
+                        DulcetMyLibraryButton(target: target, albumRawID: item.albumID?.rawID, menu: true)
+                    }
                 }
 #endif
 #if os(iOS)
@@ -1182,7 +1184,9 @@ struct DulcetReaderTrackRow: View {
             // never handed to the player, so no play action and no bright title.
             unplayableRow
                 .contextMenu {
-                    if let target = item.favouriteTarget { DulcetMyLibraryButton(target: target, menu: true) }
+                    if let target = item.favouriteTarget {
+                        DulcetMyLibraryButton(target: target, albumRawID: item.albumID?.rawID, menu: true)
+                    }
                 }
         }
     }

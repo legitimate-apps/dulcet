@@ -33,30 +33,45 @@ public protocol DulcetMyLibraryReading: AnyObject {
     func setMyLibrarySort(_ sort: DulcetMyLibrarySort)
     func refreshMyLibrary()
     func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership
+    func myLibraryMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> DulcetMyLibraryMembership
+    func myLibraryTrackHasOnlyAlbumMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> Bool
     func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool) -> Bool
+    func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool, albumRawID: String?) -> Bool
 }
 
 public extension DulcetMyLibraryReading {
     func setMyLibrarySort(_ sort: DulcetMyLibrarySort) {}
+    func myLibraryMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> DulcetMyLibraryMembership {
+        myLibraryMembership(target)
+    }
+    func myLibraryTrackHasOnlyAlbumMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> Bool { false }
+    func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool, albumRawID: String?) -> Bool {
+        setMyLibraryMembership(target, added: added)
+    }
 }
 
 public extension DulcetLibrarySession {
-    func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership {
+    func myLibraryMembership(_ target: DulcetFavouriteTarget, albumRawID: String? = nil) -> DulcetMyLibraryMembership {
         guard account?.providerInstanceID == target.id.providerInstanceID else { return .unknown }
-        return (reader as? any DulcetMyLibraryReading)?.myLibraryMembership(target) ?? .unknown
+        return (reader as? any DulcetMyLibraryReading)?.myLibraryMembership(target, albumRawID: albumRawID) ?? .unknown
+    }
+
+    func myLibraryTrackHasOnlyAlbumMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> Bool {
+        guard target.kind == .track, account?.providerInstanceID == target.id.providerInstanceID else { return false }
+        return (reader as? any DulcetMyLibraryReading)?.myLibraryTrackHasOnlyAlbumMembership(target, albumRawID: albumRawID) ?? false
     }
 
     @discardableResult
-    func toggleMyLibrary(_ target: DulcetFavouriteTarget) -> Bool {
-        setMyLibraryMembership(target, added: myLibraryMembership(target) != .added)
+    func toggleMyLibrary(_ target: DulcetFavouriteTarget, albumRawID: String? = nil) -> Bool {
+        setMyLibraryMembership(target, added: myLibraryMembership(target, albumRawID: albumRawID) != .added, albumRawID: albumRawID)
     }
 
     @discardableResult
-    func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool) -> Bool {
+    func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool, albumRawID: String? = nil) -> Bool {
         guard myLibrary.availability == .available,
               account?.providerInstanceID == target.id.providerInstanceID,
               let library = reader as? any DulcetMyLibraryReading else { return false }
-        let accepted = library.setMyLibraryMembership(target, added: added)
+        let accepted = library.setMyLibraryMembership(target, added: added, albumRawID: albumRawID)
         if !accepted { post(DulcetStrings.readerChangeNotRecorded) }
         return accepted
     }

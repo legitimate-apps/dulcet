@@ -873,6 +873,126 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try capture("r9-04-library-album-added")
         try awaitServerMembership(album.id, added: true)
     }
+
+    /// Adding an album marks the album header and every track row as in My Library, keeps them
+    /// in agreement after an offline relaunch, names album removal on inherited tracks, exposes
+    /// that action and Download in Now Playing, and links Library Artists to Server Artists.
+    func testAlbumMembershipAgreesOnTracksOfflineNowPlayingAndArtistsBridge() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone membership consistency proof") }
+        continueAfterFailure = false
+        try setOffline(false)
+        let album = try fixtureAlbum()
+        let albumResponse = try rest("getAlbum", params: ["id": album.id])
+        let detail = try XCTUnwrap(albumResponse["album"] as? [String: Any])
+        let songs = try XCTUnwrap(detail["song"] as? [[String: Any]])
+        let trackIDs = try songs.map { try XCTUnwrap($0["id"] as? String) }
+        let trackTitles = try songs.map { try XCTUnwrap($0["title"] as? String) }
+        XCTAssertGreaterThanOrEqual(trackIDs.count, 2, "Fixture album must hold at least two tracks")
+        defer {
+            try? setOffline(false)
+            try? removeAlbum(album.id)
+        }
+        try removeAlbum(album.id)
+
+        try launch()
+
+        // 1. Library > Artists shows Library Artists and bridges directly to Server Artists.
+        try select("library")
+        let artistsSection = app.buttons["dulcet.myLibrary.section.artists"].firstMatch
+        XCTAssertTrue(artistsSection.waitForExistence(timeout: 30))
+        activate(artistsSection)
+        XCTAssertTrue(app.navigationBars["Library Artists"].firstMatch.waitForExistence(timeout: 20))
+        let browseArtists = app.buttons["dulcet.myLibrary.artists.browse"].firstMatch
+        XCTAssertTrue(browseArtists.waitForExistence(timeout: 20))
+        try capture("r10-01-library-artists-bridge")
+        activate(browseArtists)
+        XCTAssertTrue(app.buttons["dulcet.library.artist"].firstMatch.waitForExistence(timeout: 30))
+
+        // 2. Open the fixture album from Browse, add it from the header, and verify header + every track agree.
+        try select("browse")
+        // Return to Browse root if Browse is sitting on Artists.
+        for _ in 0..<4 {
+            if app.buttons["dulcet.reader.section.albums"].firstMatch.exists { break }
+            let back = app.navigationBars.buttons.element(boundBy: 0)
+            guard back.exists else { break }
+            back.tap()
+        }
+        try openAlbum(album.title)
+        let headerButton = app.buttons["dulcet.membership.quick.album.\(album.id)"].firstMatch
+        XCTAssertTrue(headerButton.waitForExistence(timeout: 20))
+        XCTAssertTrue(headerButton.label.contains("Add to Library"), headerButton.label)
+        for (index, trackID) in trackIDs.enumerated() {
+            let trackButton = app.buttons["dulcet.membership.quick.track.\(trackID)"].firstMatch
+            XCTAssertTrue(trackButton.waitForExistence(timeout: 20), "Track \(index) quick membership button must exist")
+            XCTAssertTrue(trackButton.label.contains("Add to Library"), trackButton.label)
+        }
+
+        activate(headerButton)
+        awaitLabel(headerButton, "Remove from Library, " + album.title)
+        for (index, trackID) in trackIDs.enumerated() {
+            let trackButton = app.buttons["dulcet.membership.quick.track.\(trackID)"].firstMatch
+            awaitLabel(trackButton, "Remove Album from Library, " + trackTitles[index])
+        }
+        try capture("r10-02-album-added-tracks-agree")
+        try awaitServerMembership(album.id, added: true)
+
+        // 3. Search finds the same inherited membership; playing that row carries it to Now Playing.
+        try select("search")
+        let searchField = dulcetSearchField(in: app)
+        XCTAssertTrue(searchField.waitForExistence(timeout: 20))
+        activate(searchField)
+        searchField.typeText(trackTitles[0])
+        searchField.typeText("\n")
+        let searchMembership = app.buttons["dulcet.membership.quick.track.\(trackIDs[0])"].firstMatch
+        XCTAssertTrue(searchMembership.waitForExistence(timeout: 30), app.debugDescription)
+        awaitLabel(searchMembership, "Remove Album from Library, " + trackTitles[0])
+        let firstTrack = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", trackTitles[0])).firstMatch
+        XCTAssertTrue(firstTrack.waitForExistence(timeout: 20))
+        activate(firstTrack)
+        let miniPlayerOpen = app.buttons["dulcet.mini-player.open"].firstMatch
+        XCTAssertTrue(miniPlayerOpen.waitForExistence(timeout: 30))
+        let miniFrame = miniPlayerOpen.frame
+        XCTAssertFalse(miniFrame.isEmpty, "Mini player must have a visible frame")
+        let pause = app.buttons["dulcet.mini-player.play-pause"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 10) && pause.label == "Pause", "Hold this track before it can advance")
+        activate(pause)
+        awaitLabel(pause, "Play")
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: miniFrame.midX - app.frame.minX, dy: miniFrame.midY - app.frame.minY))
+            .tap()
+        let nowPlayingMore = app.buttons["dulcet.now-playing.more"].firstMatch
+        XCTAssertTrue(nowPlayingMore.waitForExistence(timeout: 20))
+        activate(nowPlayingMore)
+        let nowPlayingRemove = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ OR label == %@", "dulcet.membership.track.\(trackIDs[0])", "Remove Album from Library")).firstMatch
+        XCTAssertTrue(nowPlayingRemove.waitForExistence(timeout: 15), app.debugDescription)
+        let nowPlayingDownload = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'dulcet.now-playing.download' OR label IN %@", ["Download", "Keep Download", "Retry Download"])).firstMatch
+        XCTAssertTrue(nowPlayingDownload.waitForExistence(timeout: 15), app.debugDescription)
+        try capture("r10-03-now-playing-menu")
+
+        // 4. Cut the route, relaunch offline, open the album from Library > Albums, and verify header + every track still agree.
+        app.terminate()
+        try setOffline(true)
+        try launch(connect: false)
+        try select("library")
+        let albumsSection = app.buttons["dulcet.myLibrary.section.albums"].firstMatch
+        XCTAssertTrue(albumsSection.waitForExistence(timeout: 20))
+        activate(albumsSection)
+        let offlineTile = albumTile(album.title)
+        XCTAssertTrue(offlineTile.waitForExistence(timeout: 20))
+        activate(offlineTile)
+        XCTAssertTrue(app.staticTexts["dulcet.album.title"].firstMatch.waitForExistence(timeout: 20))
+        let offlineHeader = app.buttons["dulcet.membership.quick.album.\(album.id)"].firstMatch
+        XCTAssertTrue(offlineHeader.waitForExistence(timeout: 20))
+        awaitLabel(offlineHeader, "Remove from Library, " + album.title)
+        for (index, trackID) in trackIDs.enumerated() {
+            let trackButton = app.buttons["dulcet.membership.quick.track.\(trackID)"].firstMatch
+            XCTAssertTrue(trackButton.waitForExistence(timeout: 20))
+            awaitLabel(trackButton, "Remove Album from Library, " + trackTitles[index])
+        }
+        try capture("r10-04-offline-relaunch-album-agrees")
+    }
 #endif
 
     @MainActor
