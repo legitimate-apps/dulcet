@@ -145,7 +145,7 @@ final class HostedApp {
 
     /// Search from the sidebar, the query typed into the field, the track's row selected and
     /// Return pressed; then the now-playing bar pressed, opening Now Playing on that track.
-    func play(query: String, track: String) async throws {
+    func play(query: String, track: String, requiresServerResult: Bool = false) async throws {
         let destination = try await element(identifiedBy: "dulcet.sidebar.search", timeout: .seconds(10))
         _ = try selectTableRow(destination)
         try await waitUntil(timeout: .seconds(5), "search destination: \(store.selectedDestination)") {
@@ -161,8 +161,12 @@ final class HostedApp {
             self.store.searchQuery == query
         }
         let row = try await element(timeout: .seconds(30), described: "the \(track) search row") {
-            (self.identifier($0) ?? "").hasPrefix("dulcet.search.result.")
-                && (self.label($0) ?? "").hasPrefix("\(track), ") && (self.label($0) ?? "").hasSuffix(", Song")
+            guard (self.identifier($0) ?? "").hasPrefix("dulcet.search.result."),
+                  (self.label($0) ?? "").hasPrefix("\(track), "),
+                  (self.label($0) ?? "").hasSuffix(", Song") else { return false }
+            guard requiresServerResult else { return true }
+            guard let value = self.value("accessibilityValue", of: $0) as? String else { return false }
+            return !value.contains(DulcetStrings.readerSearchRowDevice)
         }
         let table = try selectTableRow(row)
         XCTAssertTrue(window.makeFirstResponder(table), "The results must take focus")
