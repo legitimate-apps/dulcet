@@ -29,6 +29,9 @@ enum DulcetArtistHeroLayout {
     static func resolvedHeight(heroHeight: CGFloat, identityHeight: CGFloat, barBottom: CGFloat) -> CGFloat {
         max(heroHeight, identityHeight + barBottom + fadeDistance)
     }
+    static func prominentGlyphPair(isEnabled: Bool) -> DulcetRegisteredContrastPair? {
+        isEnabled ? .labelOnAccentFill : nil
+    }
     static func identityOpacity(identityTop: CGFloat, barBottom: CGFloat) -> Double {
         Double(min(1, max(0, (identityTop - barBottom) / fadeDistance)))
     }
@@ -324,13 +327,7 @@ struct DulcetArtistHeroActions: View {
             .accessibilityLabel(DulcetStrings.shuffle)
             .accessibilityIdentifier("dulcet.artist.shuffle")
             .accessibilitySortPriority(0)
-            Button(action: play) {
-                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                    .font(.title2.weight(.semibold))
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .dulcetForeground(.labelOnAccentFill)
-                    .frame(width: DulcetMetrics.heroPlayGlyphFrame, height: DulcetMetrics.heroPlayGlyphFrame)
-            }
+            Button(action: play) { playGlyph }
             .modifier(DulcetHeroButtonStyle(prominent: true))
             .accessibilityShowsLargeContentViewer()
             .accessibilityLabel(isPlaying ? DulcetStrings.pause : DulcetStrings.play)
@@ -339,6 +336,20 @@ struct DulcetArtistHeroActions: View {
             .accessibilitySortPriority(1)
         }
         .disabled(!isEnabled)
+    }
+
+    private var playGlyph: some View {
+        let glyph = Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+            .font(.title2.weight(.semibold))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        return Group {
+            if let pair = DulcetArtistHeroLayout.prominentGlyphPair(isEnabled: isEnabled) {
+                glyph.dulcetForeground(pair)
+            } else {
+                glyph
+            }
+        }
+        .frame(width: DulcetMetrics.heroPlayGlyphFrame, height: DulcetMetrics.heroPlayGlyphFrame)
     }
 }
 

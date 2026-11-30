@@ -82,6 +82,12 @@ func theAccessibilityIdentityKeepsItsOwnHeightAtRest() {
     #expect(DulcetArtistHeroLayout.resolvedHeight(heroHeight: 402, identityHeight: 120, barBottom: 116) == 402)
 }
 
+@Test
+func theHeroPlayGlyphUsesTheAccentPairOnlyWhileEnabled() {
+    #expect(DulcetArtistHeroLayout.prominentGlyphPair(isEnabled: true) == .labelOnAccentFill)
+    #expect(DulcetArtistHeroLayout.prominentGlyphPair(isEnabled: false) == nil)
+}
+
 /// As tall as the phone is wide in portrait; in landscape no more than half the screen and more.
 @Test
 func theHeroIsSquareOnAPhoneAndShortInLandscape() {
