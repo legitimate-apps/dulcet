@@ -1203,9 +1203,15 @@ final class DulcetMyLibraryUITests: XCTestCase {
             "dulcet.library.artist", "Dulcet Fixtures,")).firstMatch
         try reveal(creditedArtist); activate(creditedArtist)
         XCTAssertTrue(app.staticTexts["Top Songs"].firstMatch.waitForExistence(timeout: 20))
-        XCTAssertEqual(app.buttons.matching(identifier: "dulcet.reader.track").count, 4, app.debugDescription)
+        // The surrounding section's identifier reaches its row and More controls; their own
+        // identifiers do not replace it on iOS. Count only the four play controls, not its header.
+        let previewRows = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ AND label != %@ AND NOT label BEGINSWITH %@",
+            "dulcet.artist.topSongs", "Top Songs, See All", "More, "))
+        XCTAssertEqual(previewRows.count, 4, app.debugDescription)
         try capture("Library-Depth-Artist-Top-Songs")
-        let seeAll = app.buttons["dulcet.artist.topSongs.seeAll"].firstMatch
+        let seeAll = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+            "dulcet.artist.topSongs", "Top Songs, See All")).firstMatch
         XCTAssertTrue(seeAll.waitForExistence(timeout: 20))
         activate(seeAll)
         XCTAssertTrue(app.navigationBars["Top Songs"].firstMatch.waitForExistence(timeout: 20))
