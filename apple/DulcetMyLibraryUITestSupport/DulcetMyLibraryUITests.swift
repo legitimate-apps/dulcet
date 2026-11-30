@@ -38,6 +38,10 @@ final class DulcetMyLibraryUITests: XCTestCase {
 #endif
     }
     private let navidrome = "http://127.0.0.1:4785"
+    private var libraryOfflineStatus: XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@",
+            ["dulcet.reader.deviceOnly", "dulcet.myLibrary.offline"])).firstMatch
+    }
 
     /// MP-09 uses the shipping account actions and request selector. The control server only
     /// changes its owned listeners and reports receipts; it never supplies app presentation state.
@@ -1135,6 +1139,11 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try setOffline(true)
         try launch(connect: false)
         try select("library")
+#if os(iOS)
+        // The offline banner can arrive after the saved pin and move every List row
+        // between XCTest measuring Downloaded and delivering its touch.
+        XCTAssertTrue(libraryOfflineStatus.waitForExistence(timeout: 60), "Library must say it is offline: " + app.debugDescription)
+#endif
 #if os(macOS)
         // On the hosted Mac, this exact query reports firstMatch=false but count=1 and
         // indexed.exists=true. Avoid the firstMatch shortcut without changing the target.
@@ -1153,7 +1162,18 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertFalse(downloaded.exists, "Apple TV has no durable user-managed media downloads in v1")
 #else
         XCTAssertTrue(downloaded.waitForExistence(timeout: 10))
+#if os(iOS)
+        // Tap the visible title inside the full-width List row. On iPad the retained
+        // failure stayed on My Library after XCTest's default activation of the row.
+        let downloadedTitle = downloaded.staticTexts["Downloaded"].firstMatch
+        XCTAssertTrue(downloadedTitle.waitForExistence(timeout: 10))
+        XCTAssertTrue(downloadedTitle.isHittable)
+        activate(downloadedTitle)
+#else
         activate(downloaded)
+#endif
+        let sectionPicker = app.descendants(matching: .any)["dulcet.downloaded.section"].firstMatch
+        XCTAssertTrue(sectionPicker.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Music stored on this device, ready to play offline."].firstMatch.waitForExistence(timeout: 20))
         try capture("Library-Depth-Downloaded")
         try select("library")
@@ -1161,7 +1181,15 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try select("browse")
         let songs = app.buttons["dulcet.library.songs"].firstMatch
         XCTAssertTrue(songs.waitForExistence(timeout: 10))
+#if os(iOS)
+        // The hosted iPhone stayed on Browse after a tap on the full-width Songs row.
+        let songsTitle = songs.staticTexts["Songs"].firstMatch
+        XCTAssertTrue(songsTitle.waitForExistence(timeout: 10))
+        XCTAssertTrue(songsTitle.isHittable)
+        activate(songsTitle)
+#else
         activate(songs)
+#endif
 #if os(tvOS)
         // On TV the sort is a menu naming its choice. Restrict the query rather than collecting
         // every accessibility descendant in the cached Songs list.
@@ -1222,9 +1250,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["dulcet.myLibrary.section.albums"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
         // A relaunch that has not reconnected states it once in the account banner; a session that
         // drops offline states it in My Library's own status line.
-        let offlineLine = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@",
-            ["dulcet.reader.deviceOnly", "dulcet.myLibrary.offline"])).firstMatch
-        XCTAssertTrue(offlineLine.waitForExistence(timeout: 60), "Library must say it is offline: " + app.debugDescription)
+        XCTAssertTrue(libraryOfflineStatus.waitForExistence(timeout: 60), "Library must say it is offline: " + app.debugDescription)
         try capture("Downloads-Library-Offline")
         activate(app.buttons["dulcet.myLibrary.section.albums"].firstMatch)
         XCTAssertTrue(albumTile(album.title).waitForExistence(timeout: 20), "Offline, the downloaded album is in Library > Albums")
@@ -1720,15 +1746,15 @@ final class DulcetMyLibraryUITests: XCTestCase {
         }
         XCTFail("Remote could not reach \(section): \(app.debugDescription)")
 #else
-        activateDestination(control)
 #if os(iOS)
+        _ = activateDestination(control)
         // Adaptable tabs can be top-bar Buttons or sidebar Cells on iPad. Observe
         // the destination returned by the native query instead of assuming the legacy
         // sidebar identifier exists. Immediate Search replaces its tab button with a field.
         // Other destinations still require the selected state of their existing control.
         func destinationReached() -> Bool {
             if section == "search", app.searchFields.firstMatch.exists { return true }
-            return control.exists && control.isSelected
+            return (try? control.snapshot())?.isSelected == true
         }
         let deadline = Date().addingTimeInterval(10)
         var retries = 0
@@ -1737,14 +1763,18 @@ final class DulcetMyLibraryUITests: XCTestCase {
             let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in destinationReached() }, object: nil)
             if XCTWaiter.wait(for: [selected], timeout: min(3, remaining)) == .completed { return }
             guard Date() < deadline else { break }
-            if retries < 2, Date() < deadline, control.exists, control.isHittable {
-                retries += 1
-                print("MY LIBRARY IOS unacknowledged-destination-tap target=\(section) retry=\(retries)")
-                activateDestination(control)
+            if retries < 2, Date() < deadline, !destinationReached() {
+                let current = destination(section)
+                if activateDestination(current) {
+                    retries += 1
+                    print("MY LIBRARY IOS unacknowledged-destination-tap target=\(section) retry=\(retries)")
+                }
                 if destinationReached() { return }
             }
         } while Date() < deadline
         XCTAssertTrue(destinationReached(), "The native destination tap must select \(section): \(app.debugDescription)")
+#else
+        activate(control)
 #endif
 #if os(macOS)
         // A macOS List does not write its selection binding when its selected row is clicked
@@ -1900,24 +1930,21 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(opened, "The activated tile must open its album page")
         XCTAssertEqual(header.label, title, "The album page must name the activated tile")
     }
-    @MainActor private func activateDestination(_ element: XCUIElement) {
 #if os(iOS)
-        if element.identifier.hasPrefix("dulcet.tab.") {
-            // A native tab can report an invalid synthesized hit point (-1, -1)
-            // despite publishing its visible frame. Tap that frame, then require selection.
-            let frame = element.frame
-            guard frame.width > 0, frame.height > 0, app.frame.contains(frame) else {
-                XCTFail("The native destination must have an on-screen frame: " + element.debugDescription)
-                return
-            }
-            let origin = app.coordinate(withNormalizedOffset: .zero)
-            origin.withOffset(CGVector(dx: frame.midX - app.frame.minX,
-                                       dy: frame.midY - app.frame.minY)).tap()
-            return
-        }
-#endif
-        activate(element)
+    @MainActor private func activateDestination(_ element: XCUIElement) -> Bool {
+        // Search can replace its native tab with a field during activation. If the
+        // snapshot disappears, let the caller observe arrival or resolve the control again.
+        guard let snapshot = try? element.snapshot(), snapshot.isEnabled else { return false }
+        let frame = snapshot.frame
+        let window = app.frame
+        guard !frame.isEmpty, window.contains(frame) else { return false }
+        // Adaptable tabs can report invalid synthesized hit points despite valid frames.
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: frame.midX - window.minX,
+                                   dy: frame.midY - window.minY)).tap()
+        return true
     }
+#endif
     @MainActor private func activate(_ element: XCUIElement) {
 #if os(tvOS)
         focus(element)
