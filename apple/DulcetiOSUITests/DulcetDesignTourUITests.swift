@@ -1197,7 +1197,6 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             step("artist", app) {
                 self.openArtist("Dulcet Fixtures", in: app, compact: compact)
                     && app.staticTexts["Top Songs"].firstMatch.waitForExistence(timeout: 30)
-                self.openArtist("Dulcet Fixtures", in: app, compact: compact)
                     && app.buttons["dulcet.artist.play"].firstMatch.waitForExistence(timeout: 20)
                     && app.buttons["dulcet.artist.shuffle"].firstMatch.exists
                     && app.buttons["dulcet.artist.more"].firstMatch.exists
