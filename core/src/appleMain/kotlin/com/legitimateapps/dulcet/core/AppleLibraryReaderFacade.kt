@@ -868,6 +868,11 @@ public class AppleLibraryWindowSubscription internal constructor(
         call { it.loadBefore() }
     }
 
+    /** Moves an alphabetical list to [letter] (`"A"`..`"Z"` or `"#"`), anchoring in place or rebasing. */
+    public fun jumpToLetter(letter: String) {
+        call(publishFailure = false) { it.jumpToLetter(letter) }
+    }
+
     /**
      * Re-reads the visible pages whatever their age, then makes any [loadMore] or [loadBefore]
      * still owed — so a "Try again" for a screen saying `failed` retries a failed "load more" too.

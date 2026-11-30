@@ -194,6 +194,17 @@ object Schema {
         // Every artist id of a multi-artist tag, so each credit is paired with its own id; rows from earlier scans
         // stay NULL and keep only their first id, which stays with the lead credit alone.
         "ALTER TABLE track ADD COLUMN mbz_artist_ids TEXT; ALTER TABLE track ADD COLUMN mbz_album_artist_ids TEXT;",
+        // Catalog browse and scan-status indexes: avoid full table scans and temp-B-tree sorts on large libraries.
+        """
+        CREATE INDEX IF NOT EXISTS track_title_nocase ON track(title COLLATE NOCASE, id);
+        CREATE INDEX IF NOT EXISTS track_folder_parent ON track(folder_id, parent_dir);
+        CREATE INDEX IF NOT EXISTS track_id_album_folder ON track(id, album_id, folder_id);
+        CREATE INDEX IF NOT EXISTS track_genre_genre ON track_genre(genre, track_id);
+        CREATE INDEX IF NOT EXISTS album_sort_name ON album(sort_name COLLATE NOCASE, id);
+        CREATE INDEX IF NOT EXISTS album_artist_sort ON album(album_artist COLLATE NOCASE, year, sort_name COLLATE NOCASE, id);
+        CREATE INDEX IF NOT EXISTS album_created ON album(created DESC, sort_name COLLATE NOCASE, id);
+        CREATE INDEX IF NOT EXISTS artist_sort_name ON artist(sort_name COLLATE NOCASE, id);
+        """.trimIndent(),
     )
 
     private fun installJournal(s: Db.Session) = with(s) {

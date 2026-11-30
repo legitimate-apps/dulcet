@@ -21,7 +21,11 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
     // ---- songs -------------------------------------------------------------------------------
 
     private val songSelect = """
-        SELECT t.*, a.starred AS u_starred, a.rating AS u_rating, a.play_count AS u_play_count, a.played AS u_played,
+        SELECT t.id, t.path, t.title, t.sort_title, t.album, t.album_id, t.artist, t.artist_id, t.album_artist, t.album_artist_id,
+               t.track_no, t.disc_no, t.year, t.release_date, t.genre, t.duration, t.bitrate, t.sample_rate, t.channels, t.bit_depth,
+               t.suffix, t.content_type, t.size, t.created, t.mbz_recording_id, t.mbz_track_id, t.has_embedded_art, t.comment, t.bpm,
+               t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak, t.codec,
+               a.starred AS u_starred, a.rating AS u_rating, a.play_count AS u_play_count, a.played AS u_played,
                li.added AS u_added, al.art_track_id AS al_art_track, al.folder_art AS al_folder_art
         FROM track t
         LEFT JOIN annotation a ON a.user_id = ? AND a.item_type = 'song' AND a.item_id = t.id
@@ -34,6 +38,10 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
             query("$songSelect WHERE ($where) AND ${access.catalogPredicate(userId,"track","t")} ORDER BY $order LIMIT ? OFFSET ?", userId, userId, *args.toTypedArray(), limit, offset) { SongRow.from(it) }
         }
         return songNodes(rows, elementName)
+    }
+
+    fun countSongs(userId: String, where: String = "1=1", args: List<Any?> = emptyList()): Long = db.read {
+        long("SELECT COUNT(*) FROM track t WHERE ($where) AND ${access.catalogPredicate(userId, "track", "t")}", *args.toTypedArray())
     }
 
     fun song(userId: String, id: String, elementName: String = "song"): Node? = songs(userId, "t.id = ?", listOf(id), elementName = elementName).firstOrNull()
@@ -165,8 +173,14 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
 
     fun albums(userId: String, where: String = "1=1", args: List<Any?> = emptyList(), order: String = "al.sort_name COLLATE NOCASE, al.id", limit: Int = -1, offset: Int = 0, elementName: String = "album", legacyChild: Boolean = false): List<Node> {
         data class AlbumRow(val v: Map<String, Any?>)
+        val unrestricted = access.isUnrestricted(userId) && access.sourceIds(userId).isNotEmpty()
+        val albumProjection = if (unrestricted) {
+            "SELECT al.*, al.song_count AS visible_count, al.duration AS visible_duration"
+        } else {
+            "SELECT al.*, (SELECT COUNT(*) FROM track vt WHERE vt.album_id=al.id AND ${access.catalogPredicate(userId,"track","vt")}) AS visible_count, (SELECT COALESCE(SUM(vt.duration),0) FROM track vt WHERE vt.album_id=al.id AND ${access.catalogPredicate(userId,"track","vt")}) AS visible_duration"
+        }
         val rows = db.read {
-            query("${albumSelect.replace("SELECT al.*", "SELECT al.*, (SELECT COUNT(*) FROM track vt WHERE vt.album_id=al.id AND ${access.catalogPredicate(userId,"track","vt")}) AS visible_count, (SELECT COALESCE(SUM(vt.duration),0) FROM track vt WHERE vt.album_id=al.id AND ${access.catalogPredicate(userId,"track","vt")}) AS visible_duration")} WHERE ($where) AND ${access.catalogPredicate(userId,"album","al")} ORDER BY $order LIMIT ? OFFSET ?", userId, userId, *args.toTypedArray(), limit, offset) { row ->
+            query("${albumSelect.replace("SELECT al.*", albumProjection)} WHERE ($where) AND ${access.catalogPredicate(userId,"album","al")} ORDER BY $order LIMIT ? OFFSET ?", userId, userId, *args.toTypedArray(), limit, offset) { row ->
                 AlbumRow(
                     mapOf(
                         "id" to row.string("id"), "name" to row.string("name"), "sort_name" to row.string("sort_name"),
@@ -239,7 +253,11 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
     }
 
     fun countAlbums(userId: String, where: String, args: List<Any?>): Long = db.read {
-        long("SELECT COUNT(*) FROM ($albumSelect WHERE ($where) AND ${access.catalogPredicate(userId,"album","al")})", userId, userId, *args.toTypedArray())
+        if (where == "1=1" && args.isEmpty() && access.isUnrestricted(userId) && access.sourceIds(userId).isNotEmpty()) {
+            long("SELECT COUNT(*) FROM album")
+        } else {
+            long("SELECT COUNT(*) FROM ($albumSelect WHERE ($where) AND ${access.catalogPredicate(userId,"album","al")})", userId, userId, *args.toTypedArray())
+        }
     }
 
     fun album(userId: String, id: String): Node? = albums(userId, "al.id = ?", listOf(id)).firstOrNull()
@@ -247,10 +265,16 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
     // ---- artists -----------------------------------------------------------------------------
 
     fun artists(userId: String, where: String = "ar.album_count > 0", args: List<Any?> = emptyList(), order: String = "ar.sort_name COLLATE NOCASE, ar.id", limit: Int = -1, offset: Int = 0, elementName: String = "artist"): List<Node> = db.read {
+        val unrestricted = access.isUnrestricted(userId) && access.sourceIds(userId).isNotEmpty()
+        val countProjection = if (unrestricted) {
+            "ar.album_count AS visible_album_count, ar.song_count AS visible_song_count,"
+        } else {
+            """(SELECT COUNT(DISTINCT vt.album_id) FROM track vt WHERE vt.album_id IN (SELECT album_id FROM album_artist WHERE artist_id=ar.id) AND ${access.catalogPredicate(userId,"track","vt")}) AS visible_album_count,
+               (SELECT COUNT(DISTINCT vt.id) FROM track vt JOIN track_artist va ON va.track_id=vt.id WHERE va.artist_id=ar.id AND ${access.catalogPredicate(userId,"track","vt")}) AS visible_song_count,"""
+        }
         query(
             """SELECT ar.*,
-               (SELECT COUNT(DISTINCT vt.album_id) FROM track vt WHERE vt.album_id IN (SELECT album_id FROM album_artist WHERE artist_id=ar.id) AND ${access.catalogPredicate(userId,"track","vt")}) AS visible_album_count,
-               (SELECT COUNT(DISTINCT vt.id) FROM track vt JOIN track_artist va ON va.track_id=vt.id WHERE va.artist_id=ar.id AND ${access.catalogPredicate(userId,"track","vt")}) AS visible_song_count,
+               $countProjection
                a.starred AS u_starred, a.rating AS u_rating, li.added AS u_added FROM artist ar
                LEFT JOIN annotation a ON a.user_id = ? AND a.item_type = 'artist' AND a.item_id = ar.id
                LEFT JOIN library_item li ON li.user_id = ? AND li.item_type = 'artist' AND li.item_id = ar.id
