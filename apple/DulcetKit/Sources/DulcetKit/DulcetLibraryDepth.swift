@@ -602,7 +602,7 @@ struct DulcetArtistTopSongsSection: View {
                     // One row pitch with every other song list: no stack spacing between rows.
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            DulcetReaderTrackRow(item: item, index: index + 1, showsArtist: false) { track in
+                            DulcetReaderTrackRow(item: item, index: index + 1, showsArtist: false, showsDuration: false) { track in
                                 store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .artist,
                                                        sourceID: id, sourceName: DulcetStrings.libraryTopSongs)
                             }
