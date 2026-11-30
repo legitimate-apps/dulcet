@@ -184,6 +184,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
                 guard await self.press("dulcet.library.artist", label: "Dulcet Fixtures") else { return false }
                 return await self.find("dulcet.artist.play") != nil
                     && await self.find("dulcet.artist.shuffle") != nil
+                    && await self.find("dulcet.artist.topSongs") != nil
             }
             return
         }

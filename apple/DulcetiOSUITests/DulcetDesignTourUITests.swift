@@ -1191,6 +1191,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
 
         let artistCaptureNames: Set<String> = ["artist", "artist-discography"]
         if !requested.isEmpty && requested.isSubset(of: artistCaptureNames) {
+            if environment["DULCET_DESIGN_TOUR_PHASE"] == "foundation" { preparePlaylist(on: server) }
             let topSongs = ((rest("getTopSongs", [URLQueryItem(name: "artist", value: "Dulcet Fixtures"),
                 URLQueryItem(name: "count", value: "20")], server)?["topSongs"] as? [String: Any])?["song"] as? [[String: Any]] ?? [])
             XCTAssertGreaterThanOrEqual(topSongs.count, 4, "The artist fixture must establish Top Songs before capture")
