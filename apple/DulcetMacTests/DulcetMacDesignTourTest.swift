@@ -168,7 +168,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
             return
         }
 
-        if requestedScreens == ["artist"] {
+        if !requestedScreens.isEmpty && requestedScreens.isSubset(of: ["artist", "artist-discography"]) {
             store.accountServerURL = serverURL
             store.accountUsername = username
             store.accountPassword = password
