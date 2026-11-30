@@ -182,9 +182,10 @@ final class DulcetMacDesignTourTest: XCTestCase {
                 store.selectDestination(.library)
                 store.selectLibrarySection(.artists)
                 guard await self.press("dulcet.library.artist", label: "Dulcet Fixtures") else { return false }
-                return await self.find("dulcet.artist.play") != nil
-                    && await self.find("dulcet.artist.shuffle") != nil
-                    && await self.find("dulcet.artist.topSongs") != nil
+                guard await self.find("dulcet.artist.play") != nil,
+                      await self.find("dulcet.artist.shuffle") != nil,
+                      await self.find("dulcet.artist.topSongs") != nil else { return false }
+                return true
             }
             return
         }
@@ -1562,10 +1563,12 @@ final class DulcetMacDesignTourTest: XCTestCase {
             .filter { $0["artist"] as? String == "Dulcet Fixtures" }.compactMap { $0["id"] as? String }
         var plays = 0
         for id in artistSongs.prefix(10) {
+            // Navidrome's local Top Songs admits starred or five-star songs, not plays alone.
+            let starred = await call("star", [URLQueryItem(name: "id", value: id)])
             let played = await call("scrobble", [
                 URLQueryItem(name: "id", value: id), URLQueryItem(name: "submission", value: "true"),
             ])
-            if played != nil { plays += 1 }
+            if starred != nil && played != nil { plays += 1 }
         }
         print("DULCET DESIGN TOUR top-songs plays=\(plays)")
         let created = await call("createPlaylist", [URLQueryItem(name: "name", value: playlistName)]

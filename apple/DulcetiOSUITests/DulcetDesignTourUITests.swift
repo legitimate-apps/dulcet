@@ -2858,10 +2858,12 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             .filter { $0["artist"] as? String == "Dulcet Fixtures" }.compactMap { $0["id"] as? String }
         var plays = 0
         for id in artistSongs.prefix(10) {
+            // Navidrome's local Top Songs admits starred or five-star songs, not plays alone.
+            let starred = rest("star", [URLQueryItem(name: "id", value: id)], server)
             let played = rest("scrobble", [
                 URLQueryItem(name: "id", value: id), URLQueryItem(name: "submission", value: "true"),
             ], server)
-            if played != nil { plays += 1 }
+            if starred != nil && played != nil { plays += 1 }
         }
         print("DULCET DESIGN TOUR top-songs plays=\(plays)")
         let created = rest("createPlaylist", [URLQueryItem(name: "name", value: Self.playlistName)]
