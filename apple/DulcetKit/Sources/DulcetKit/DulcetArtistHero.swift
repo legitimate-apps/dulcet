@@ -125,6 +125,7 @@ struct DulcetArtistHeroPage<Hero: View, Content: View>: View {
                     // At least a screen of page under the hero, so the hero can always scroll
                     // away and hand the name to the bar, even for an artist with one album.
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .topLeading)
+                    .dulcetForeground(.primaryTextOnWindow)
                 }
             }
             .modifier(DulcetSystemScrollChrome())
@@ -137,7 +138,6 @@ struct DulcetArtistHeroPage<Hero: View, Content: View>: View {
             }
         }
         .background(Color.dulcetWindow)
-        .dulcetForeground(.primaryTextOnWindow)
         .modifier(DulcetArtistHeroBar(title: title, titleInBar: titleInBar))
     }
 }
@@ -316,18 +316,22 @@ struct DulcetArtistHeroActions: View {
             Button(action: shuffle) {
                 Image(systemName: "shuffle")
                     .font(.title3.weight(.semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .frame(width: DulcetMetrics.heroSecondaryGlyphFrame, height: DulcetMetrics.heroSecondaryGlyphFrame)
             }
             .modifier(DulcetHeroButtonStyle(prominent: false))
+            .accessibilityShowsLargeContentViewer()
             .accessibilityLabel(DulcetStrings.shuffle)
             .accessibilityIdentifier("dulcet.artist.shuffle")
             .accessibilitySortPriority(0)
             Button(action: play) {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                     .font(.title2.weight(.semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .frame(width: DulcetMetrics.heroPlayGlyphFrame, height: DulcetMetrics.heroPlayGlyphFrame)
             }
             .modifier(DulcetHeroButtonStyle(prominent: true))
+            .accessibilityShowsLargeContentViewer()
             .accessibilityLabel(isPlaying ? DulcetStrings.pause : DulcetStrings.play)
             .accessibilityIdentifier("dulcet.artist.play")
             // VoiceOver reaches Play before Shuffle, as it reads every other page's pair.

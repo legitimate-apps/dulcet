@@ -16,7 +16,7 @@ The artist header and native track-row interactions remain unchanged. Top Songs 
 
 On this artist's own page, a Top Song's secondary line names its album, not the artist again. Other track-row contexts retain their existing artist/album metadata.
 
-Release sections are Albums, Singles & EPs, Compilations and Appears On, preserving the existing cross-platform group vocabulary. Explicit live and other non-EP release types remain Albums rather than introducing an Apple-only group. Grids and rows keep the shared adaptive and accessibility-size behavior. At accessibility text sizes the iPhone hero grows to fit the stacked title and actions instead of clipping or fading them out at rest. The tile membership button uses the existing Server Albums control, optimistic mutation state, accessibility labels, and minimum touch target.
+Release sections are Albums, Singles & EPs, Compilations and Appears On, preserving the existing cross-platform group vocabulary. Explicit live and other non-EP release types remain Albums rather than introducing an Apple-only group. Grids and rows keep the shared adaptive and accessibility-size behavior. At accessibility text sizes the iPhone hero grows to fit the stacked title and actions instead of clipping or fading them out at rest. Hero symbols cap at XXXL and offer the Large Content Viewer; page text colour is scoped below the hero so native glass controls keep their own contrast. The tile membership button uses the existing Server Albums control, optimistic mutation state, accessibility labels, and minimum touch target.
 
 ## Classification and ordering
 
