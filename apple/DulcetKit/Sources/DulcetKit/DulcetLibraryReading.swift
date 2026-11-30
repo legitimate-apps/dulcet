@@ -16,9 +16,14 @@ import os
 public protocol DulcetLibraryWindowSubscribing: AnyObject {
     func loadMore()
     func loadBefore()
+    func jumpToLetter(_ letter: String)
     /// Indexes into the latest publication this subscription delivered.
     func setViewport(first: Int, last: Int)
     func close()
+}
+
+public extension DulcetLibraryWindowSubscribing {
+    func jumpToLetter(_ letter: String) {}
 }
 
 @MainActor
@@ -1221,6 +1226,8 @@ public final class DulcetLibraryWindowModel {
         lastWindowSequence = window.sequence
         if window.freshness.isConnectionFailure {
             session?.noteSurfaceTransportFailure()
+        } else if window.freshness == .live, self.window?.freshness != .live {
+            session?.noteFreshServerAnswer()
         }
         session?.observe(window.items)
         if let header = window.header { session?.observe([header]) }
@@ -1238,6 +1245,8 @@ public final class DulcetLibraryWindowModel {
     }
 
     public func loadMore() { subscription?.loadMore() }
+
+    public func jumpToLetter(_ letter: String) { subscription?.jumpToLetter(letter) }
 
     // MARK: Scrolling
 

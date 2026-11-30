@@ -346,6 +346,10 @@ SELECT * FROM cache_track
 WHERE server_id = ? AND album_raw_id = ? AND album_ordinal IS NOT NULL AND gone = 0
 ORDER BY album_ordinal, raw_id;
 
+selectTrackIdsForAlbum:
+SELECT raw_id FROM cache_track
+WHERE server_id = ? AND album_raw_id = ? AND gone = 0;
+
 -- Playlists ---------------------------------------------------------------------------------------
 
 selectPlaylistSequences:
@@ -601,10 +605,14 @@ LIMIT :limit;
 
 -- Under track pressure the least recently accessed complete details are released (§16.13): the
 -- album keeps its summary, and its tracks stop being members and become evictable orphans.
+-- Confirmed member albums and pending album adds retain their complete details for offline membership.
+-- The outbox encodes a numeric `value` field; matching it needs no JSON1 on the oldest supported SQLite.
 selectReleasableDetails:
 SELECT raw_id FROM cache_album
 WHERE server_id = :server_id AND detail_complete = 1
   AND raw_id NOT IN (SELECT raw_id FROM cache_pin WHERE server_id = :server_id AND item_kind = 'album')
+  AND raw_id NOT IN (SELECT raw_id FROM my_library_item WHERE server_id = :server_id AND item_kind = 'album' AND member = 1)
+  AND raw_id NOT IN (SELECT target_id FROM mutation_outbox WHERE server_id = :server_id AND field = 'album.inLibrary' AND instr(value, '"value":1') > 0)
 ORDER BY last_access_wall, raw_id
 LIMIT :limit;
 

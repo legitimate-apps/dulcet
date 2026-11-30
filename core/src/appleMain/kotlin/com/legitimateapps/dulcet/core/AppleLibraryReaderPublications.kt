@@ -155,6 +155,7 @@ public class AppleLibrarySearchRow internal constructor(
     public val favourite: Boolean?,
     public val rating: Int?,
     public val playability: String?,
+    public val albumRawId: String? = null,
 )
 
 /**
@@ -461,6 +462,7 @@ internal fun LibrarySearchRow.toApple(): AppleLibrarySearchRow = AppleLibrarySea
     favourite = favourite,
     rating = rating,
     playability = playability?.appleKind(),
+    albumRawId = item.albumRawId,
 )
 
 internal fun MutationOutcome.toApple(): AppleLibraryFavouriteOutcome {

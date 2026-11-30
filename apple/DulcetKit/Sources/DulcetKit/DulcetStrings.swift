@@ -16,6 +16,7 @@ enum DulcetStrings {
     static let appName = text("app.name", "Dulcet")
     static let addToLibrary = text("action.library.add", "Add to Library")
     static let removeFromLibrary = text("action.library.remove", "Remove from Library")
+    static let removeAlbumFromLibrary = text("action.library.removeAlbum", "Remove Album from Library")
     static let myLibraryRefresh = text("myLibrary.refresh", "Refresh Library")
     static let myLibraryRefreshFailedTitle = text("myLibrary.refreshFailedTitle", "Couldn\u{2019}t Refresh")
     static func myLibraryRefreshFailed(_ phrase: String) -> String {
@@ -23,10 +24,13 @@ enum DulcetStrings {
     }
     static let myLibraryTitle = text("myLibrary.title", "My Library")
     static let myLibraryAlbums = text("myLibrary.albums", "Library Albums")
+    static let myLibraryArtists = text("myLibrary.artists", "Library Artists")
     static let loadingServerAlbums = text("reader.loadingServerAlbums", "Loading all server albums…")
     static let serverAlbums = text("reader.serverAlbums", "Server Albums")
     static let browseServerAlbums = text("myLibrary.browseServerAlbums", "Browse Server Albums")
+    static let browseServerArtists = text("myLibrary.browseServerArtists", "Browse Server Artists")
     static let myLibraryAlbumHint = text("myLibrary.albumHint", "Albums you add show up here.")
+    static let myLibraryArtistHint = text("myLibrary.artistHint", "Artists you add show up here.")
     static let myLibrarySongHint = text("myLibrary.songHint", "Songs you add show up here.")
     static let myLibrarySongs = text("myLibrary.songs", "Songs")
     static let offlineMusic = text("offline.music", "Offline Music")

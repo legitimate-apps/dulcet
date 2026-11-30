@@ -467,13 +467,19 @@ import UIKit
                     let bottom = nodes.filter {
                         ($0.elementType == .tabBar || $0.identifier == "dulcet.mini-player.open") && presented($0, in: root)
                     }.map { $0.frame.minY }.min() ?? root.frame.maxY
-                    let control = app.descendants(matching: .any)["wishlist.destination"].firstMatch
-                    // A row's center can be inside the window but behind native chrome.
-                    // At large text sizes scroll it into the actual content viewport first.
-                    if destination.frame.midY <= top || destination.frame.midY >= bottom || !control.isHittable {
-                        scrollContent(up: destination.frame.midY > top, nodes: nodes)
+                    // Use the row's visible title when a compact List publishes a full-width
+                    // cell underneath the floating tab bar. Its default hit point can land
+                    // outside the title, and its frame can change before a second live query.
+                    let title = descendants(destination).first { $0.elementType == .staticText && $0.label == "Wishlist" }
+                    let target = title?.frame ?? destination.frame
+                    let viewport = CGRect(x: root.frame.minX, y: top, width: root.frame.width, height: max(0, bottom - top))
+                    let visible = target.intersection(viewport)
+                    if visible.isEmpty {
+                        scrollContent(up: target.midY > top, nodes: nodes)
                     } else {
-                        activate(control)
+                        let origin = app.coordinate(withNormalizedOffset: .zero)
+                        origin.withOffset(CGVector(dx: visible.midX - root.frame.minX,
+                                                   dy: visible.midY - root.frame.minY)).tap()
                     }
                 } else if libraryTabSelected,
                           nodes.contains(where: { $0.elementType == .navigationBar && $0.identifier == "Library" }),
@@ -695,7 +701,18 @@ import UIKit
         discover()
         XCTAssertTrue(app.buttons["discover.shelf.trendingArtists.all"].waitForExistence(timeout: 30))
         try effect("shelves-mixed", revision: revision)
-        _ = shelfReveal("discover.home.error")
+        // A populated automatic load keeps a partial failure quiet. An explicit refresh
+        // of the same mix must show the failed shelf's recovery status.
+        let age = app.staticTexts["discover.home.age"]
+        XCTAssertTrue(age.waitForExistence(timeout: 30))
+        XCTAssertEqual(age.label, "Showing results from 2 hours ago")
+        let error = app.staticTexts["discover.home.error"]
+        XCTAssertFalse(error.exists, "Automatic loading must keep usable shelves quiet")
+        let refresh = try scenario("shelves-mixed")
+        activate(app.buttons["discover.home.refresh"])
+        try effect("shelves-mixed", revision: refresh, flag: "unavailable")
+        XCTAssertTrue(error.waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertEqual(error.label, "Could not refresh. Your last results are still here.")
         XCTAssertEqual(app.staticTexts.matching(identifier: "discover.home.error").count, 1)
         XCTAssertFalse(app.staticTexts["discover.home.age"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["discover.shelf.trendingSongs.empty"].exists)
@@ -1024,7 +1041,18 @@ import UIKit
         activate(app.buttons["discover.wish"].firstMatch)
         XCTAssertTrue(app.staticTexts["Not synced yet"].waitForExistence(timeout: 15))
         try capture("Pending")
-        app.terminate(); try launch(connect: false); wishlist()
+        app.terminate()
+        try launch(connect: false)
+#if os(iOS)
+        if app.tabBars.firstMatch.exists {
+            // On the compact Library root, the offline banner moves the Wishlist row.
+            select("library")
+            let offlineStatus = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@",
+                ["dulcet.reader.deviceOnly", "dulcet.myLibrary.offline"])).firstMatch
+            XCTAssertTrue(offlineStatus.waitForExistence(timeout: 60), "Library must show its offline status before opening Wishlist")
+        }
+#endif
+        wishlist()
         XCTAssertTrue(app.staticTexts["Not synced yet"].waitForExistence(timeout: 15))
         app.terminate(); _ = try scenario("normal"); try launch(); wishlist()
         try waitForWish(title, count: 1)
@@ -1097,9 +1125,14 @@ import UIKit
     func busyStaleAndNavidromeControl() throws {
         try launch()
         let stale = try scenario("stale-answer"); try search()
-        XCTAssertTrue(item("album", 200).waitForExistence(timeout: 30))
-        XCTAssertTrue(app.staticTexts["discover.age"].firstMatch.label.contains("Showing results from 2 hours ago"))
         try effect("stale-answer", revision: stale)
+        // Freshness is the first row of a lazy scroll view. Read it before revealing the
+        // named album farther down, which can remove the freshness row from accessibility.
+        let age = app.staticTexts["discover.age"].firstMatch
+        XCTAssertTrue(age.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertEqual(age.label, "Showing results from 2 hours ago")
+        try capture("Search-Stale")
+        XCTAssertTrue(item("album", 200).waitForExistence(timeout: 30))
         let busy = try scenario("rate-limit-120")
         app.terminate(); try launch(); try search()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Server is busy")).firstMatch.waitForExistence(timeout: 20))

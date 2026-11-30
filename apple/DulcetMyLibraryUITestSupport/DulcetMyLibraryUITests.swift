@@ -38,6 +38,10 @@ final class DulcetMyLibraryUITests: XCTestCase {
 #endif
     }
     private let navidrome = "http://127.0.0.1:4785"
+    private var libraryOfflineStatus: XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@",
+            ["dulcet.reader.deviceOnly", "dulcet.myLibrary.offline"])).firstMatch
+    }
 
     /// MP-09 uses the shipping account actions and request selector. The control server only
     /// changes its owned listeners and reports receipts; it never supplies app presentation state.
@@ -869,6 +873,126 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try capture("r9-04-library-album-added")
         try awaitServerMembership(album.id, added: true)
     }
+
+    /// Adding an album marks the album header and every track row as in My Library, keeps them
+    /// in agreement after an offline relaunch, names album removal on inherited tracks, exposes
+    /// that action and Download in Now Playing, and links Library Artists to Server Artists.
+    func testAlbumMembershipAgreesOnTracksOfflineNowPlayingAndArtistsBridge() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone membership consistency proof") }
+        continueAfterFailure = false
+        try setOffline(false)
+        let album = try fixtureAlbum()
+        let albumResponse = try rest("getAlbum", params: ["id": album.id])
+        let detail = try XCTUnwrap(albumResponse["album"] as? [String: Any])
+        let songs = try XCTUnwrap(detail["song"] as? [[String: Any]])
+        let trackIDs = try songs.map { try XCTUnwrap($0["id"] as? String) }
+        let trackTitles = try songs.map { try XCTUnwrap($0["title"] as? String) }
+        XCTAssertGreaterThanOrEqual(trackIDs.count, 2, "Fixture album must hold at least two tracks")
+        defer {
+            try? setOffline(false)
+            try? removeAlbum(album.id)
+        }
+        try removeAlbum(album.id)
+
+        try launch()
+
+        // 1. Library > Artists shows Library Artists and bridges directly to Server Artists.
+        try select("library")
+        let artistsSection = app.buttons["dulcet.myLibrary.section.artists"].firstMatch
+        XCTAssertTrue(artistsSection.waitForExistence(timeout: 30))
+        activate(artistsSection)
+        XCTAssertTrue(app.navigationBars["Library Artists"].firstMatch.waitForExistence(timeout: 20))
+        let browseArtists = app.buttons["dulcet.myLibrary.artists.browse"].firstMatch
+        XCTAssertTrue(browseArtists.waitForExistence(timeout: 20))
+        try capture("r10-01-library-artists-bridge")
+        activate(browseArtists)
+        XCTAssertTrue(app.buttons["dulcet.library.artist"].firstMatch.waitForExistence(timeout: 30))
+
+        // 2. Open the fixture album from Browse, add it from the header, and verify header + every track agree.
+        try select("browse")
+        // Return to Browse root if Browse is sitting on Artists.
+        for _ in 0..<4 {
+            if app.buttons["dulcet.reader.section.albums"].firstMatch.exists { break }
+            let back = app.navigationBars.buttons.element(boundBy: 0)
+            guard back.exists else { break }
+            back.tap()
+        }
+        try openAlbum(album.title)
+        let headerButton = app.buttons["dulcet.membership.quick.album.\(album.id)"].firstMatch
+        XCTAssertTrue(headerButton.waitForExistence(timeout: 20))
+        XCTAssertTrue(headerButton.label.contains("Add to Library"), headerButton.label)
+        for (index, trackID) in trackIDs.enumerated() {
+            let trackButton = app.buttons["dulcet.membership.quick.track.\(trackID)"].firstMatch
+            XCTAssertTrue(trackButton.waitForExistence(timeout: 20), "Track \(index) quick membership button must exist")
+            XCTAssertTrue(trackButton.label.contains("Add to Library"), trackButton.label)
+        }
+
+        activate(headerButton)
+        awaitLabel(headerButton, "Remove from Library, " + album.title)
+        for (index, trackID) in trackIDs.enumerated() {
+            let trackButton = app.buttons["dulcet.membership.quick.track.\(trackID)"].firstMatch
+            awaitLabel(trackButton, "Remove Album from Library, " + trackTitles[index])
+        }
+        try capture("r10-02-album-added-tracks-agree")
+        try awaitServerMembership(album.id, added: true)
+
+        // 3. Search finds the same inherited membership; playing that row carries it to Now Playing.
+        try select("search")
+        let searchField = dulcetSearchField(in: app)
+        XCTAssertTrue(searchField.waitForExistence(timeout: 20))
+        activate(searchField)
+        searchField.typeText(trackTitles[0])
+        searchField.typeText("\n")
+        let searchMembership = app.buttons["dulcet.membership.quick.track.\(trackIDs[0])"].firstMatch
+        XCTAssertTrue(searchMembership.waitForExistence(timeout: 30), app.debugDescription)
+        awaitLabel(searchMembership, "Remove Album from Library, " + trackTitles[0])
+        let firstTrack = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", trackTitles[0])).firstMatch
+        XCTAssertTrue(firstTrack.waitForExistence(timeout: 20))
+        activate(firstTrack)
+        let miniPlayerOpen = app.buttons["dulcet.mini-player.open"].firstMatch
+        XCTAssertTrue(miniPlayerOpen.waitForExistence(timeout: 30))
+        let miniFrame = miniPlayerOpen.frame
+        XCTAssertFalse(miniFrame.isEmpty, "Mini player must have a visible frame")
+        let pause = app.buttons["dulcet.mini-player.play-pause"].firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 10) && pause.label == "Pause", "Hold this track before it can advance")
+        activate(pause)
+        awaitLabel(pause, "Play")
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: miniFrame.midX - app.frame.minX, dy: miniFrame.midY - app.frame.minY))
+            .tap()
+        let nowPlayingMore = app.buttons["dulcet.now-playing.more"].firstMatch
+        XCTAssertTrue(nowPlayingMore.waitForExistence(timeout: 20))
+        activate(nowPlayingMore)
+        let nowPlayingRemove = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ OR label == %@", "dulcet.membership.track.\(trackIDs[0])", "Remove Album from Library")).firstMatch
+        XCTAssertTrue(nowPlayingRemove.waitForExistence(timeout: 15), app.debugDescription)
+        let nowPlayingDownload = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'dulcet.now-playing.download' OR label IN %@", ["Download", "Keep Download", "Retry Download"])).firstMatch
+        XCTAssertTrue(nowPlayingDownload.waitForExistence(timeout: 15), app.debugDescription)
+        try capture("r10-03-now-playing-menu")
+
+        // 4. Cut the route, relaunch offline, open the album from Library > Albums, and verify header + every track still agree.
+        app.terminate()
+        try setOffline(true)
+        try launch(connect: false)
+        try select("library")
+        let albumsSection = app.buttons["dulcet.myLibrary.section.albums"].firstMatch
+        XCTAssertTrue(albumsSection.waitForExistence(timeout: 20))
+        activate(albumsSection)
+        let offlineTile = albumTile(album.title)
+        XCTAssertTrue(offlineTile.waitForExistence(timeout: 20))
+        activate(offlineTile)
+        XCTAssertTrue(app.staticTexts["dulcet.album.title"].firstMatch.waitForExistence(timeout: 20))
+        let offlineHeader = app.buttons["dulcet.membership.quick.album.\(album.id)"].firstMatch
+        XCTAssertTrue(offlineHeader.waitForExistence(timeout: 20))
+        awaitLabel(offlineHeader, "Remove from Library, " + album.title)
+        for (index, trackID) in trackIDs.enumerated() {
+            let trackButton = app.buttons["dulcet.membership.quick.track.\(trackID)"].firstMatch
+            XCTAssertTrue(trackButton.waitForExistence(timeout: 20))
+            awaitLabel(trackButton, "Remove Album from Library, " + trackTitles[index])
+        }
+        try capture("r10-04-offline-relaunch-album-agrees")
+    }
 #endif
 
     @MainActor
@@ -1015,6 +1139,11 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try setOffline(true)
         try launch(connect: false)
         try select("library")
+#if os(iOS)
+        // The offline banner can arrive after the saved pin and move every List row
+        // between XCTest measuring Downloaded and delivering its touch.
+        XCTAssertTrue(libraryOfflineStatus.waitForExistence(timeout: 60), "Library must say it is offline: " + app.debugDescription)
+#endif
 #if os(macOS)
         // On the hosted Mac, this exact query reports firstMatch=false but count=1 and
         // indexed.exists=true. Avoid the firstMatch shortcut without changing the target.
@@ -1033,7 +1162,18 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertFalse(downloaded.exists, "Apple TV has no durable user-managed media downloads in v1")
 #else
         XCTAssertTrue(downloaded.waitForExistence(timeout: 10))
+#if os(iOS)
+        // Tap the visible title inside the full-width List row. On iPad the retained
+        // failure stayed on My Library after XCTest's default activation of the row.
+        let downloadedTitle = downloaded.staticTexts["Downloaded"].firstMatch
+        XCTAssertTrue(downloadedTitle.waitForExistence(timeout: 10))
+        XCTAssertTrue(downloadedTitle.isHittable)
+        activate(downloadedTitle)
+#else
         activate(downloaded)
+#endif
+        let sectionPicker = app.descendants(matching: .any)["dulcet.downloaded.section"].firstMatch
+        XCTAssertTrue(sectionPicker.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Music stored on this device, ready to play offline."].firstMatch.waitForExistence(timeout: 20))
         try capture("Library-Depth-Downloaded")
         try select("library")
@@ -1041,7 +1181,15 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try select("browse")
         let songs = app.buttons["dulcet.library.songs"].firstMatch
         XCTAssertTrue(songs.waitForExistence(timeout: 10))
+#if os(iOS)
+        // The hosted iPhone stayed on Browse after a tap on the full-width Songs row.
+        let songsTitle = songs.staticTexts["Songs"].firstMatch
+        XCTAssertTrue(songsTitle.waitForExistence(timeout: 10))
+        XCTAssertTrue(songsTitle.isHittable)
+        activate(songsTitle)
+#else
         activate(songs)
+#endif
 #if os(tvOS)
         // On TV the sort is a menu naming its choice. Restrict the query rather than collecting
         // every accessibility descendant in the cached Songs list.
@@ -1102,9 +1250,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["dulcet.myLibrary.section.albums"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
         // A relaunch that has not reconnected states it once in the account banner; a session that
         // drops offline states it in My Library's own status line.
-        let offlineLine = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@",
-            ["dulcet.reader.deviceOnly", "dulcet.myLibrary.offline"])).firstMatch
-        XCTAssertTrue(offlineLine.waitForExistence(timeout: 60), "Library must say it is offline: " + app.debugDescription)
+        XCTAssertTrue(libraryOfflineStatus.waitForExistence(timeout: 60), "Library must say it is offline: " + app.debugDescription)
         try capture("Downloads-Library-Offline")
         activate(app.buttons["dulcet.myLibrary.section.albums"].firstMatch)
         XCTAssertTrue(albumTile(album.title).waitForExistence(timeout: 20), "Offline, the downloaded album is in Library > Albums")
@@ -1197,6 +1343,122 @@ final class DulcetMyLibraryUITests: XCTestCase {
         print("LIBRARY DEPTH IPHONE sort=releaseDate persisted=true artistTopSongs=true discography=true shuffleQueue=true")
 #else
         throw XCTSkip("iPhone library proof")
+#endif
+    }
+
+    @MainActor
+    func testCatalogBrowseSpeedIndexAndNoUnreachableBanner() throws {
+        continueAfterFailure = false
+#if os(iOS)
+        let serverURL = ProcessInfo.processInfo.environment["DULCET_CATALOG_PROOF_SERVER"] ?? base
+        try launch(server: serverURL)
+
+        func openBrowseSection(_ identifier: String) throws {
+            try select("browse")
+            // If already pushed on the Browse stack, tap Browse again to pop to root.
+            let target = app.buttons[identifier].firstMatch
+            if !target.waitForExistence(timeout: 3) {
+                try select("browse")
+            }
+            try reveal(target)
+            activate(target)
+        }
+
+        // 1. Browse > Server Songs: fast load, no unreachable banner, no prose notes, A-Z jump.
+        let songsStart = Date()
+        try openBrowseSection("dulcet.library.songs")
+        let songsIndex = app.descendants(matching: .any)["dulcet.catalog.index"].firstMatch
+        XCTAssertTrue(songsIndex.waitForExistence(timeout: 15), "Server Songs A-Z index must appear once rows load")
+        let songsLoadSeconds = Date().timeIntervalSince(songsStart)
+        XCTAssertFalse(app.descendants(matching: .any)["dulcet.reader.status.connection"].firstMatch.exists,
+                       "Server Songs must not show Can't reach your server while the server answers")
+        XCTAssertFalse(app.staticTexts["Songs in this account. Sorting and filtering apply to the loaded songs; scroll to load more."].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["Starts a queue of up to 500 random server songs. Offline, shuffles the songs available on this device."].firstMatch.exists)
+        XCTAssertTrue(app.buttons["dulcet.songs.shuffleAll"].firstMatch.exists)
+        try capture("catalog-01-songs-top")
+
+        let songsJumpStart = Date()
+        let songsP = app.descendants(matching: .any)["dulcet.catalog.index.P"].firstMatch
+        XCTAssertTrue(songsP.waitForExistence(timeout: 5))
+        songsP.tap()
+        let pTrack = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "P Track")).firstMatch
+        let songsJumped = pTrack.waitForExistence(timeout: 10)
+        let songsJumpSeconds = Date().timeIntervalSince(songsJumpStart)
+        if ProcessInfo.processInfo.environment["DULCET_CATALOG_PROOF_SERVER"] != nil {
+            XCTAssertTrue(songsJumped, "Jumping to P on the 3,000-song catalog must land on P tracks")
+        }
+        try capture("catalog-02-songs-jump-P")
+
+        // 2. Browse > Genres and opening a genre.
+        let genresStart = Date()
+        try openBrowseSection("dulcet.reader.section.genres")
+        let hipHop = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Abstract Hip Hop")).firstMatch
+        let genreReady = hipHop.waitForExistence(timeout: 10)
+        let genresLoadSeconds = Date().timeIntervalSince(genresStart)
+        if ProcessInfo.processInfo.environment["DULCET_CATALOG_PROOF_SERVER"] != nil {
+            XCTAssertTrue(genreReady, "Genres must load fast on the 3,000-song catalog")
+        }
+        try capture("catalog-03-genres")
+
+        var genreDetailLoadSeconds = -1.0
+        if hipHop.exists {
+            let detailStart = Date()
+            activate(hipHop)
+            let genreTrack = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Track")).firstMatch
+            XCTAssertTrue(genreTrack.waitForExistence(timeout: 10), "Genre detail tracks must load fast")
+            genreDetailLoadSeconds = Date().timeIntervalSince(detailStart)
+            try capture("catalog-04-genre-detail")
+        }
+
+        // 3. Browse > Artists: fast load, server artist images, A-Z jump.
+        let artistsStart = Date()
+        try openBrowseSection("dulcet.reader.section.artists")
+        let artistsIndex = app.descendants(matching: .any)["dulcet.catalog.index"].firstMatch
+        XCTAssertTrue(artistsIndex.waitForExistence(timeout: 15), "Artists A-Z index must appear once rows load")
+        let artistsLoadSeconds = Date().timeIntervalSince(artistsStart)
+        RunLoop.current.run(until: Date().addingTimeInterval(1.0))
+        try capture("catalog-05-artists-top")
+
+        let artistsJumpStart = Date()
+        let artistsM = app.descendants(matching: .any)["dulcet.catalog.index.M"].firstMatch
+        XCTAssertTrue(artistsM.waitForExistence(timeout: 5))
+        artistsM.tap()
+        let mArtist = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "M Artist")).firstMatch
+        let artistsJumped = mArtist.waitForExistence(timeout: 5)
+        let artistsJumpSeconds = Date().timeIntervalSince(artistsJumpStart)
+        if ProcessInfo.processInfo.environment["DULCET_CATALOG_PROOF_SERVER"] != nil {
+            XCTAssertTrue(artistsJumped, "Jumping to M in Artists must scroll to M artists")
+        }
+        try capture("catalog-06-artists-jump-M")
+
+        // 4. Browse > Server Albums: fast load, A-Z jump.
+        let albumsStart = Date()
+        try openBrowseSection("dulcet.reader.section.albums")
+        let albumsIndex = app.descendants(matching: .any)["dulcet.catalog.index"].firstMatch
+        XCTAssertTrue(albumsIndex.waitForExistence(timeout: 15), "Albums A-Z index must appear once tiles load")
+        let albumsLoadSeconds = Date().timeIntervalSince(albumsStart)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        try capture("catalog-07-albums-top")
+
+        let albumsJumpStart = Date()
+        let albumsM = app.descendants(matching: .any)["dulcet.catalog.index.M"].firstMatch
+        XCTAssertTrue(albumsM.waitForExistence(timeout: 5))
+        albumsM.tap()
+        let mAlbum = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "M Album")).firstMatch
+        let albumsJumped = mAlbum.waitForExistence(timeout: 10)
+        let albumsJumpSeconds = Date().timeIntervalSince(albumsJumpStart)
+        if ProcessInfo.processInfo.environment["DULCET_CATALOG_PROOF_SERVER"] != nil {
+            XCTAssertTrue(albumsJumped, "Jumping to M in Server Albums must land on M albums")
+        }
+        try capture("catalog-08-albums-jump-M")
+
+        print(String(
+            format: "CATALOG PROOF TIMINGS songs=%.2fs songsJumpP=%.2fs genres=%.2fs genreDetail=%.2fs artists=%.2fs artistsJumpM=%.2fs albums=%.2fs albumsJumpM=%.2fs",
+            songsLoadSeconds, songsJumpSeconds, genresLoadSeconds, genreDetailLoadSeconds,
+            artistsLoadSeconds, artistsJumpSeconds, albumsLoadSeconds, albumsJumpSeconds
+        ))
+#else
+        throw XCTSkip("iPhone catalog proof")
 #endif
     }
 
@@ -1600,15 +1862,15 @@ final class DulcetMyLibraryUITests: XCTestCase {
         }
         XCTFail("Remote could not reach \(section): \(app.debugDescription)")
 #else
-        activateDestination(control)
 #if os(iOS)
+        _ = activateDestination(control)
         // Adaptable tabs can be top-bar Buttons or sidebar Cells on iPad. Observe
         // the destination returned by the native query instead of assuming the legacy
         // sidebar identifier exists. Immediate Search replaces its tab button with a field.
         // Other destinations still require the selected state of their existing control.
         func destinationReached() -> Bool {
             if section == "search", app.searchFields.firstMatch.exists { return true }
-            return control.exists && control.isSelected
+            return (try? control.snapshot())?.isSelected == true
         }
         let deadline = Date().addingTimeInterval(10)
         var retries = 0
@@ -1617,14 +1879,18 @@ final class DulcetMyLibraryUITests: XCTestCase {
             let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in destinationReached() }, object: nil)
             if XCTWaiter.wait(for: [selected], timeout: min(3, remaining)) == .completed { return }
             guard Date() < deadline else { break }
-            if retries < 2, Date() < deadline, control.exists, control.isHittable {
-                retries += 1
-                print("MY LIBRARY IOS unacknowledged-destination-tap target=\(section) retry=\(retries)")
-                activateDestination(control)
+            if retries < 2, Date() < deadline, !destinationReached() {
+                let current = destination(section)
+                if activateDestination(current) {
+                    retries += 1
+                    print("MY LIBRARY IOS unacknowledged-destination-tap target=\(section) retry=\(retries)")
+                }
                 if destinationReached() { return }
             }
         } while Date() < deadline
         XCTAssertTrue(destinationReached(), "The native destination tap must select \(section): \(app.debugDescription)")
+#else
+        activate(control)
 #endif
 #if os(macOS)
         // A macOS List does not write its selection binding when its selected row is clicked
@@ -1780,24 +2046,21 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(opened, "The activated tile must open its album page")
         XCTAssertEqual(header.label, title, "The album page must name the activated tile")
     }
-    @MainActor private func activateDestination(_ element: XCUIElement) {
 #if os(iOS)
-        if element.identifier.hasPrefix("dulcet.tab.") {
-            // A native tab can report an invalid synthesized hit point (-1, -1)
-            // despite publishing its visible frame. Tap that frame, then require selection.
-            let frame = element.frame
-            guard frame.width > 0, frame.height > 0, app.frame.contains(frame) else {
-                XCTFail("The native destination must have an on-screen frame: " + element.debugDescription)
-                return
-            }
-            let origin = app.coordinate(withNormalizedOffset: .zero)
-            origin.withOffset(CGVector(dx: frame.midX - app.frame.minX,
-                                       dy: frame.midY - app.frame.minY)).tap()
-            return
-        }
-#endif
-        activate(element)
+    @MainActor private func activateDestination(_ element: XCUIElement) -> Bool {
+        // Search can replace its native tab with a field during activation. If the
+        // snapshot disappears, let the caller observe arrival or resolve the control again.
+        guard let snapshot = try? element.snapshot(), snapshot.isEnabled else { return false }
+        let frame = snapshot.frame
+        let window = app.frame
+        guard !frame.isEmpty, window.contains(frame) else { return false }
+        // Adaptable tabs can report invalid synthesized hit points despite valid frames.
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: frame.midX - window.minX,
+                                   dy: frame.midY - window.minY)).tap()
+        return true
     }
+#endif
     @MainActor private func activate(_ element: XCUIElement) {
 #if os(tvOS)
         focus(element)

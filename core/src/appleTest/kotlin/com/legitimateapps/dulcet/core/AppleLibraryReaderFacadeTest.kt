@@ -234,8 +234,8 @@ class AppleLibraryReaderFacadeTest {
                 AudioContainer.Flac to "Flac", AudioContainer.Ogg to "Ogg", AudioContainer.AdtsAac to "AdtsAac",
             ),
         )
-        fun searchRow(type: SearchResultType, playability: LibraryPlayability?) = LibrarySearchRow(
-            SearchResultItem(ProviderItemId("server:x", "r1"), type, "Title", emptyList(), null, null, null, null, null, AudioContainer.Ogg, null, null),
+        fun searchRow(type: SearchResultType, playability: LibraryPlayability?, albumRawId: String? = null) = LibrarySearchRow(
+            SearchResultItem(ProviderItemId("server:x", "r1"), type, "Title", emptyList(), null, null, null, null, null, AudioContainer.Ogg, null, null, albumRawId),
             SearchResultSource.Device, favourite = null, rating = null, playability = playability,
         ).toApple()
         assertEquals(
@@ -244,6 +244,8 @@ class AppleLibraryReaderFacadeTest {
         )
         assertEquals(null, searchRow(SearchResultType.Album, null).playability)
         assertEquals("Ogg", searchRow(SearchResultType.Track, LibraryPlayability.Streamable).sourceContainer)
+        assertEquals("album:search", searchRow(SearchResultType.Track, null, albumRawId = "album:search").albumRawId,
+            "dropping this mapping leaves Search and its playable track without the album identity")
     }
 
     // ---- Threading ------------------------------------------------------------------------------------------

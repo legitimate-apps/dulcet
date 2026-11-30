@@ -306,6 +306,8 @@ internal data class MyLibrarySnapshot(
     val memberIds: Map<CacheItemKind, Set<String>>,
     /** Albums with at least one effective member song. */
     val albumsWithMemberSongs: Set<String>,
+    /** Cached tracks belonging to an effective member album. */
+    val tracksOfMemberAlbums: Set<String> = emptySet(),
     /** True when the device has a complete read, so absence means "not a member". */
     val complete: Boolean,
 ) {
@@ -319,12 +321,22 @@ internal data class MyLibrarySnapshot(
             albums.count { album -> album.record.credits.any { it.artistRawId == artist.record.rawId } }
         } else artist.record.albumCount
 
-    fun membership(kind: CacheItemKind, rawId: String): MyLibraryMembership = when {
+    fun membership(kind: CacheItemKind, rawId: String, albumRawId: String? = null): MyLibraryMembership = when {
         availability != MyLibraryAvailability.Available -> MyLibraryMembership.Unknown
         rawId in memberIds[kind].orEmpty() -> MyLibraryMembership.Added
+        kind == CacheItemKind.Track && (
+            rawId in tracksOfMemberAlbums ||
+                (albumRawId != null && albumRawId in memberIds[CacheItemKind.Album].orEmpty())
+            ) -> MyLibraryMembership.Added
         kind == CacheItemKind.Album && rawId in albumsWithMemberSongs -> MyLibraryMembership.Partial
         complete -> MyLibraryMembership.NotAdded
         else -> MyLibraryMembership.Unknown
+    }
+
+    fun trackHasOnlyAlbumMembership(rawId: String, albumRawId: String?): Boolean {
+        if (availability != MyLibraryAvailability.Available || rawId in memberIds[CacheItemKind.Track].orEmpty()) return false
+        return rawId in tracksOfMemberAlbums ||
+            (albumRawId != null && albumRawId in memberIds[CacheItemKind.Album].orEmpty())
     }
 }
 
@@ -426,9 +438,10 @@ internal class MyLibrary(
 
     /**
      * Removes [target]. An album also takes its member songs out, so an album shown because of
-     * its songs leaves My Library when the person removes it. Returns the album's own record.
+     * its songs leaves My Library when the person removes it. A track whose membership comes only
+     * from its album removes that album; an explicit track member keeps its own remove operation.
      */
-    fun remove(target: LibraryEntityRef): MutationRecord {
+    fun remove(target: LibraryEntityRef, albumRawId: String? = null): MutationRecord {
         reader.checkConfined()
         if (target.kind == LibraryEntityKind.Album) {
             val snapshot = snapshot(MyLibrarySort.RecentlyAdded)
@@ -441,13 +454,19 @@ internal class MyLibrary(
             ) {
                 return MutationRecord.Unchanged
             }
+        } else if (target.kind == LibraryEntityKind.Track) {
+            val snapshot = snapshot(MyLibrarySort.RecentlyAdded)
+            val albumId = albumRawId ?: guarded(null) { reader.cache.track(target.rawId)?.record?.albumRawId }
+            if (albumId != null && snapshot.trackHasOnlyAlbumMembership(target.rawId, albumId)) {
+                return remove(LibraryEntityRef(LibraryEntityKind.Album, albumId))
+            }
         }
         return favourites.setInLibrary(target, false).also { changed() }
     }
 
-    fun membership(target: LibraryEntityRef): MyLibraryMembership {
+    fun membership(target: LibraryEntityRef, albumRawId: String? = null): MyLibraryMembership {
         reader.checkConfined()
-        return snapshot(MyLibrarySort.RecentlyAdded).membership(target.kind.cacheKind, target.rawId)
+        return snapshot(MyLibrarySort.RecentlyAdded).membership(target.kind.cacheKind, target.rawId, albumRawId)
     }
 
     /**
@@ -483,7 +502,7 @@ internal class MyLibrary(
     fun snapshot(sort: MyLibrarySort): MyLibrarySnapshot {
         reader.checkConfined()
         return guarded(null) { buildSnapshot(sort) } ?: MyLibrarySnapshot(
-            availability(), MyLibrarySyncState.Failed, lastError, null, emptyList(), emptyList(), emptyList(), emptyMap(), emptySet(), false,
+            availability(), MyLibrarySyncState.Failed, lastError, null, emptyList(), emptyList(), emptyList(), emptyMap(), emptySet(), emptySet(), false,
         )
     }
 
@@ -592,12 +611,22 @@ internal class MyLibrary(
         reader.cache.writeEntities(CacheWriteStamp(page.issueSeq, reader.cache.now(), null), CacheEntitySource.ListPage, page.entities)
     }
 
+    private var publishedAlbumTrackIds = emptySet<String>()
+
     private fun installSink() {
-        reader.cache.membershipSink = { kind, rawId, member, issueSeq ->
+        reader.cache.membershipSink = { kind, rawId, member, issueSeq, albumRawId ->
             if (kind != CacheItemKind.Playlist && kind != CacheItemKind.Genre) {
                 val before = store.isMember(kind, rawId)
                 store.noteFlag(kind, rawId, member, issueSeq)
-                if (before != member) scheduleChanged()
+                if (before != member) {
+                    scheduleChanged()
+                } else if (kind == CacheItemKind.Track && rawId !in publishedAlbumTrackIds && albumRawId != null) {
+                    if (store.isMember(CacheItemKind.Album, albumRawId) == true ||
+                        outbox.pendingFor(LibraryEntityRef(LibraryEntityKind.Album, albumRawId), MutationField.InLibrary)?.value == 1
+                    ) {
+                        scheduleChanged()
+                    }
+                }
             }
         }
     }
@@ -656,6 +685,12 @@ internal class MyLibrary(
         val memberSongsByAlbum = memberSongs.filter { it.record.albumRawId != null }.groupBy { it.record.albumRawId!! }
         val songsByAlbum = songs.filter { it.record.albumRawId != null }.groupBy { it.record.albumRawId!! }
         val memberTrackAlbums = members[CacheItemKind.Track].orEmpty().mapNotNullTo(mutableSetOf()) { cache.track(it)?.record?.albumRawId }
+        val tracksOfMemberAlbums = buildSet {
+            members[CacheItemKind.Album].orEmpty().forEach { albumId ->
+                addAll(cache.trackIdsForAlbum(albumId))
+            }
+        }
+        publishedAlbumTrackIds = tracksOfMemberAlbums
 
         val albumIds = members[CacheItemKind.Album].orEmpty() + songsByAlbum.keys
         val albums = albumIds.mapNotNull { id ->
@@ -722,6 +757,7 @@ internal class MyLibrary(
             },
             memberIds = members,
             albumsWithMemberSongs = memberTrackAlbums,
+            tracksOfMemberAlbums = tracksOfMemberAlbums,
             complete = state?.complete == true,
         )
     }

@@ -1155,7 +1155,9 @@ struct DulcetReaderTrackRow: View {
                     offersAlbum: showsAlbum, publishedRating: item.rating)
 #else
                 .contextMenu {
-                    if let target = item.favouriteTarget { DulcetMyLibraryButton(target: target, menu: true) }
+                    if let target = item.favouriteTarget {
+                        DulcetMyLibraryButton(target: target, albumRawID: item.albumID?.rawID, menu: true)
+                    }
                 }
 #endif
 #if os(iOS)
@@ -1182,7 +1184,9 @@ struct DulcetReaderTrackRow: View {
             // never handed to the player, so no play action and no bright title.
             unplayableRow
                 .contextMenu {
-                    if let target = item.favouriteTarget { DulcetMyLibraryButton(target: target, menu: true) }
+                    if let target = item.favouriteTarget {
+                        DulcetMyLibraryButton(target: target, albumRawID: item.albumID?.rawID, menu: true)
+                    }
                 }
         }
     }
@@ -1500,6 +1504,7 @@ struct DulcetReaderGrid: View {
             DulcetReaderTile(item: item, width: size, subtitle: tileSubtitle?(item),
                 rank: model.query == .albums(.frequent) ? index + 1 : nil,
                 takesFocusOnArrival: index == 0, showsLibraryQuickAction: showsLibraryQuickActions)
+                .id(item.id)
                 .dulcetReaderRow(index, in: model)
         }
     }
@@ -1644,31 +1649,47 @@ struct DulcetReaderListPage<Content: View>: View {
     var titleInHeader = false
     var sectionSpacing: CGFloat = DulcetSpacing.md
     var freshness: DulcetReaderFreshness? = nil
+    var anchorRequest: (id: DulcetProviderItemID, sequence: Int)? = nil
+    var catalogIndexModel: DulcetLibraryWindowModel? = nil
     @State private var titleAboveViewport = false
     @ViewBuilder let content: (CGFloat) -> Content
 
     var body: some View {
 #if os(iOS)
+        let showsIndexBar = catalogIndexModel != nil
         let page = GeometryReader { geometry in
             let inset = DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width)
-            List {
-                content(geometry.size.width)
-                    .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+            let trailingInset = inset + (showsIndexBar ? DulcetCatalogIndexMetrics.trailingContentReserve : 0)
+            ScrollViewReader { proxy in
+                List {
+                    content(geometry.size.width)
+                        .listRowInsets(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: trailingInset))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.defaultMinListRowHeight, 0)
+                .contentMargins(.vertical, DulcetSpacing.md, for: .scrollContent)
+                .modifier(DulcetSystemScrollChrome())
+                .coordinateSpace(name: "dulcet.detail.scroll")
+                .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
+                    if bottom.isFinite {
+                        titleAboveViewport = bottom < 0
+                    }
+                }
+                .onChange(of: anchorRequest?.sequence) { _, _ in
+                    if let id = anchorRequest?.id {
+                        proxy.scrollTo(id, anchor: .top)
+                    }
+                }
+                .dulcetReaderFreshness(freshness)
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .environment(\.defaultMinListRowHeight, 0)
-            .contentMargins(.vertical, DulcetSpacing.md, for: .scrollContent)
-            .modifier(DulcetSystemScrollChrome())
-            .coordinateSpace(name: "dulcet.detail.scroll")
-            .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
-                if bottom.isFinite {
-                    titleAboveViewport = bottom < 0
+            .overlay(alignment: .trailing) {
+                if let catalogIndexModel {
+                    DulcetCatalogIndexBar(model: catalogIndexModel)
                 }
             }
-            .dulcetReaderFreshness(freshness)
         }
         .background(Color.dulcetWindow)
         .dulcetForeground(.primaryTextOnWindow)
@@ -1683,6 +1704,8 @@ struct DulcetReaderListPage<Content: View>: View {
             keepsTVNavigationBar: keepsTVNavigationBar,
             titleInHeader: titleInHeader,
             sectionSpacing: sectionSpacing,
+            anchorRequest: anchorRequest,
+            catalogIndexModel: catalogIndexModel,
             content: content
         )
 #endif
@@ -1702,6 +1725,8 @@ struct DulcetReaderPage<Content: View>: View {
     /// Now hides a shelf with nothing in it) passes zero and spaces its visible sections itself,
     /// since a stack spaces an empty child like any other.
     var sectionSpacing: CGFloat = DulcetSpacing.md
+    var anchorRequest: (id: DulcetProviderItemID, sequence: Int)? = nil
+    var catalogIndexModel: DulcetLibraryWindowModel? = nil
     @State private var titleAboveViewport = false
 #if os(tvOS)
     @State private var tvContentScrolled = false
@@ -1709,31 +1734,61 @@ struct DulcetReaderPage<Content: View>: View {
     @ViewBuilder let content: (CGFloat) -> Content
 
     var body: some View {
+#if !os(tvOS)
+        let showsIndexBar = catalogIndexModel != nil
+#else
+        let showsIndexBar = false
+#endif
         let page = GeometryReader { geometry in
-            ScrollView {
-                VStack(alignment: .leading, spacing: sectionSpacing) {
-                    content(geometry.size.width)
+            let horizontalInset = DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width)
+            let indexReserve = showsIndexBar ? DulcetCatalogIndexMetrics.trailingContentReserve : 0
+            let trailingInset = horizontalInset + indexReserve
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: sectionSpacing) {
+                        content(max(0, geometry.size.width - indexReserve))
+                    }
+                    .padding(.leading, horizontalInset)
+                    .padding(.trailing, trailingInset)
+                    .padding(.vertical, DulcetSpacing.md)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+#if os(tvOS)
+                    // Down from a control in the navigation bar (Albums' Sort) found nothing in this
+                    // scroll view, even directly beneath it: the focus engine made no move at all, every
+                    // time (run 42395056269, 0 of 80 presses, both Apple TV simulators). As a focus
+                    // section the content is a target the bar can move into (42399996061, 20 of 20).
+                    .focusSection()
+#endif
                 }
-                .padding(.horizontal, DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width))
-                .padding(.vertical, DulcetSpacing.md)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(DulcetSystemScrollChrome())
 #if os(tvOS)
-                // Down from a control in the navigation bar (Albums' Sort) found nothing in this
-                // scroll view, even directly beneath it: the focus engine made no move at all, every
-                // time (run 42395056269, 0 of 80 presses, both Apple TV simulators). As a focus
-                // section the content is a target the bar can move into (42399996061, 20 of 20).
-                .focusSection()
+                .modifier(DulcetTVScrolledAwayReader(scrolled: $tvContentScrolled))
 #endif
+                .coordinateSpace(name: "dulcet.detail.scroll")
+                .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
+                    titleAboveViewport = bottom < 0
+                }
+                .onChange(of: anchorRequest?.sequence) { _, _ in
+                    if let id = anchorRequest?.id {
+                        proxy.scrollTo(id, anchor: .top)
+                        // A second scroll on the next main-actor turn re-aligns after a large title
+                        // collapses or LazyVStack materialises newly reached rows.
+                        Task { @MainActor in
+                            await Task.yield()
+                            proxy.scrollTo(id, anchor: .top)
+                        }
+                    }
+                }
             }
-            .modifier(DulcetSystemScrollChrome())
-#if os(tvOS)
-            .modifier(DulcetTVScrolledAwayReader(scrolled: $tvContentScrolled))
-#endif
-            .coordinateSpace(name: "dulcet.detail.scroll")
-            .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
-                titleAboveViewport = bottom < 0
+            .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+#if !os(tvOS)
+        .overlay(alignment: .trailing) {
+            if let catalogIndexModel {
+                DulcetCatalogIndexBar(model: catalogIndexModel)
             }
         }
+#endif
         .background(Color.dulcetWindow)
         .dulcetForeground(.primaryTextOnWindow)
 #if os(tvOS)
@@ -2063,7 +2118,12 @@ struct DulcetReaderAlbumGridView: View {
 
     var body: some View {
         DulcetReaderScreen(query: .albums(type), showsDestinationStatus: true) { model in
-            DulcetReaderPage(title: title, keepsTVNavigationBar: keepsTVNavigationBar) { width in
+            DulcetReaderPage(
+                title: title,
+                keepsTVNavigationBar: keepsTVNavigationBar,
+                anchorRequest: model.anchorRequest,
+                catalogIndexModel: DulcetCatalogIndex.isAvailable(for: .albums(type)) ? model : nil
+            ) { width in
 #if os(tvOS)
                 // A menu in Apple TV's navigation bar takes focus and never opens (the tour pressed
                 // it three times on a tvOS 27 simulator); the same control in the page does.
@@ -2119,20 +2179,43 @@ struct DulcetReaderSimpleListView: View {
     let query: DulcetLibraryQuery
     let title: String
 
+    private var artistsSort: String {
+        store.librarySession?.libraryDepth.sorts["artists"] ?? "title"
+    }
+
     var body: some View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
-            DulcetReaderPage(title: title) { _ in
+            let showsIndex = DulcetCatalogIndex.isAvailable(for: query, artistsSort: artistsSort)
+            DulcetReaderPage(
+                title: title,
+                anchorRequest: model.anchorRequest,
+                catalogIndexModel: showsIndex ? model : nil
+            ) { _ in
+#if os(tvOS)
                 if query == .artists { DulcetLibraryCategoryControls(category: "artists", offersArtist: false) }
+#endif
                 DulcetReaderListBody(model: model) { window in
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
                             DulcetReaderListRow(item: item, takesFocusOnArrival: index == 0)
+                                .id(item.id)
                                 .dulcetReaderRow(index, in: model)
                             DulcetTrackListSeparator()
                         }
                     }
                 }
             }
+#if !os(tvOS)
+            .toolbar {
+                if query == .artists {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu { DulcetLibraryCategoryControls(category: "artists", offersArtist: false, menuPresentation: true) }
+                        label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+                        .accessibilityIdentifier("dulcet.library.artists.sort")
+                    }
+                }
+            }
+#endif
         }
     }
 }
