@@ -1234,6 +1234,13 @@ final class DulcetMyLibraryUITests: XCTestCase {
         awaitLabel(add, "Remove from Library, " + album.title)
         try awaitServerMembership(album.id, added: true)
         try capture("Library-Depth-Artist-Quick-Add")
+        // The unrelated Songs proof starts at the catalog root, not a retained artist page.
+        for _ in 0..<3 {
+            if app.buttons["dulcet.library.songs"].exists { break }
+            let back = app.navigationBars.buttons.firstMatch
+            guard back.exists else { break }
+            back.tap()
+        }
         // This proof shuffles the complete server catalog. Its destination is Browse;
         // Library's Songs category contains only personal membership.
         try select("browse")
