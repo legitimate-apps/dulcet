@@ -1,6 +1,8 @@
 package com.legitimateapps.dulcet.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal enum class ArtworkSizeBucket(val pixels: Int) {
     Px96(96),
@@ -78,9 +80,7 @@ internal class ArtworkFetcher private constructor(
         logSink: LogSink? = null,
         hostResolver: HostResolver = systemHostResolver(),
     ) : this(
-        transportFactory = { request ->
-            KtorArtworkEndpointTransport(request, saltSource, logSink, hostResolver)
-        },
+        transportFactory = SharedArtworkEndpointTransportFactory(saltSource, logSink, hostResolver)::transportFor,
     )
 
     internal constructor(transport: ArtworkEndpointTransport) : this({ transport })
@@ -139,37 +139,51 @@ private interface AutoCloseableArtworkTransport {
     fun close()
 }
 
-private class KtorArtworkEndpointTransport(
-    request: ArtworkFetchRequest,
-    saltSource: SaltSource?,
-    logSink: LogSink?,
-    hostResolver: HostResolver,
-) : ArtworkEndpointTransport, AutoCloseableArtworkTransport {
-    private val client = AuthenticatedEndpointClient(
-        credentials = AuthenticatedEndpointCredentials(
+/**
+ * Reuses one [AuthenticatedEndpointClient] (and its underlying HTTP/2 / keep-alive session) across
+ * artwork requests for the same account credentials instead of creating a new session per thumbnail.
+ */
+private class SharedArtworkEndpointTransportFactory(
+    private val saltSource: SaltSource?,
+    private val logSink: LogSink?,
+    private val hostResolver: HostResolver,
+) {
+    private val lock = Mutex()
+    private var cachedCredentials: AuthenticatedEndpointCredentials? = null
+    private var cachedClient: AuthenticatedEndpointClient? = null
+
+    fun transportFor(request: ArtworkFetchRequest): ArtworkEndpointTransport {
+        val credentials = AuthenticatedEndpointCredentials(
             normalizedBaseUrl = request.normalizedBaseUrl,
             username = request.username,
             password = request.password,
             allowLocalHttp = request.allowLocalHttp,
-        ),
-        operationName = "artwork.fetch",
-        saltSource = saltSource,
-        logSink = logSink,
-        hostResolver = hostResolver,
-    )
-
-    override suspend fun request(parameters: Map<String, String>): ArtworkEndpointResponse {
-        val response = client.request("getCoverArt", parameters)
-        return ArtworkEndpointResponse(
-            statusCode = response.statusCode,
-            body = response.body,
-            redactedUrl = response.redactedUrl,
-            cacheControl = response.headers.cacheControl,
         )
-    }
-
-    override fun close() {
-        client.close()
+        return ArtworkEndpointTransport { parameters ->
+            val client = lock.withLock {
+                if (cachedCredentials == credentials && cachedClient != null) {
+                    cachedClient!!
+                } else {
+                    AuthenticatedEndpointClient(
+                        credentials = credentials,
+                        operationName = "artwork.fetch",
+                        saltSource = saltSource,
+                        logSink = logSink,
+                        hostResolver = hostResolver,
+                    ).also {
+                        cachedCredentials = credentials
+                        cachedClient = it
+                    }
+                }
+            }
+            val response = client.request("getCoverArt", parameters)
+            ArtworkEndpointResponse(
+                statusCode = response.statusCode,
+                body = response.body,
+                redactedUrl = response.redactedUrl,
+                cacheControl = response.headers.cacheControl,
+            )
+        }
     }
 }
 

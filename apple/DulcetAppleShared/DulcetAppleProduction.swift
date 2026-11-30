@@ -752,6 +752,8 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
     private var operations: [DulcetCoreArtworkFetchOperation] = []
     private var rejectedServers: Set<String> = []
     private var authorityGenerations: [String: UInt64] = [:]
+    private var reconcilingServers: Set<String> = []
+    private var pendingReconcileServers: Set<String> = []
 
     func rejectServerIdentity(serverID: String) {
         guard rejectedServers.insert(serverID).inserted else { return }
@@ -792,7 +794,7 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
             cache: cache,
             request: request,
             reconcileCacheBudget: { [weak self] in
-                await self?.reconcileSharedCacheBudget(serverID: request.reference.serverID)
+                await self?.scheduleBudgetReconcile(serverID: request.reference.serverID)
             },
             completion: completion
         )
@@ -800,6 +802,21 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
         operations.append(operation)
         operation.start()
         return operation
+    }
+
+    /// Coalesces post-insert budget trims across concurrent artwork loads on the same screen.
+    private func scheduleBudgetReconcile(serverID: String) async {
+        guard cacheBudgetPlan != nil else { return }
+        if reconcilingServers.contains(serverID) {
+            pendingReconcileServers.insert(serverID)
+            return
+        }
+        reconcilingServers.insert(serverID)
+        defer { reconcilingServers.remove(serverID) }
+        repeat {
+            pendingReconcileServers.remove(serverID)
+            await reconcileSharedCacheBudget(serverID: serverID)
+        } while pendingReconcileServers.contains(serverID)
     }
 
     func reconcileSharedCacheBudget(serverID: String, intent: DulcetArtworkCacheIntent = .reconcile(reservationBytes: 0, budgetBytesOverride: nil)) async {
@@ -863,7 +880,6 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
         let key = cacheKey
         task = Task { [weak self] in
             guard let self else { return }
-            await reconcileCacheBudget()
             guard !Task.isCancelled, !cancelled else { return }
             var fallback: DulcetArtworkFetchOutcome?
             if let cached = await cache.saved(for: key) {
@@ -1438,6 +1454,7 @@ private final class DulcetCoreWindowSubscription: DulcetLibraryWindowSubscribing
 
     func loadMore() { subscription.loadMore() }
     func loadBefore() { subscription.loadBefore() }
+    func jumpToLetter(_ letter: String) { subscription.jumpToLetter(letter: letter) }
     func setViewport(first: Int, last: Int) {
         subscription.setViewport(first: Int32(clamping: first), last: Int32(clamping: last))
     }

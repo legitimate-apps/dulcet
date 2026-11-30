@@ -119,7 +119,9 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
         },
         "getGenres" to { call ->
             val genres = db.read {
-                query("SELECT g.genre, COUNT(DISTINCT g.track_id) AS songs, COUNT(DISTINCT t.album_id) AS albums FROM track_genre g JOIN track t ON t.id = g.track_id WHERE ${ctx.access.catalogPredicate(call.user.id,"track","t")} GROUP BY g.genre ORDER BY g.genre COLLATE NOCASE") {
+                // (track_id, genre) is PRIMARY KEY on track_genre, so COUNT(g.track_id) == COUNT(DISTINCT g.track_id)
+                // without a second temp B-tree; track_id_album_folder covers the track join.
+                query("SELECT g.genre, COUNT(g.track_id) AS songs, COUNT(DISTINCT t.album_id) AS albums FROM track_genre g JOIN track t ON t.id = g.track_id WHERE ${ctx.access.catalogPredicate(call.user.id,"track","t")} GROUP BY g.genre ORDER BY g.genre COLLATE NOCASE") {
                     Triple(it.string("genre"), it.int("songs"), it.int("albums"))
                 }
             }
@@ -229,9 +231,12 @@ fun userNode(name: String, admin: Boolean, download: Boolean = true, sources: Li
 
 fun scanStatus(ctx: ServerContext, userId: String): Node = Node("scanStatus").apply {
     this["scanning"] = ctx.scanner.isScanning
-    this["count"] = ctx.db.read { long("SELECT COUNT(*) FROM track t WHERE ${ctx.access.catalogPredicate(userId,"track","t")}") }
-    this["folderCount"] = ctx.db.read { long("SELECT COUNT(DISTINCT parent_dir) FROM track t WHERE ${ctx.access.catalogPredicate(userId,"track","t")}") }
-    ctx.db.read { string("SELECT value FROM meta WHERE key = 'last_scan'") }?.let { this["lastScan"] = it }
+    ctx.db.read {
+        val predicate = ctx.access.catalogPredicate(userId, "track", "t")
+        this@apply["count"] = long("SELECT COUNT(*) FROM track t WHERE $predicate")
+        this@apply["folderCount"] = long("SELECT COUNT(DISTINCT parent_dir) FROM track t WHERE $predicate")
+        string("SELECT value FROM meta WHERE key = 'last_scan'")?.let { this@apply["lastScan"] = it }
+    }
 }
 
 private fun albumList(ctx: ServerContext, call: Call, container: String, legacy: Boolean): Reply {
@@ -319,7 +324,11 @@ private suspend fun search(ctx: ServerContext, call: Call, container: String): R
     val artists = if (artistCount == 0) emptyList() else ctx.catalog.artists(userId, "ar.album_count > 0 AND $artistWhere", artistArgs, limit = artistCount, offset = call.int("artistOffset", 0))
     val albums = if (albumCount == 0) emptyList() else ctx.catalog.albums(userId, albumWhere, albumArgs, limit = albumCount, offset = call.int("albumOffset", 0))
     val songs = if (songCount == 0) emptyList() else ctx.catalog.songs(userId, songWhere, songArgs, order = "t.title COLLATE NOCASE, t.id", limit = songCount, offset = call.int("songOffset", 0))
-    withListens(ctx, songs)
+    if (words.isEmpty() && artistCount == 0 && albumCount == 0 && songCount > 0) {
+        call.ktor.response.headers.append("X-Total-Count", ctx.catalog.countSongs(userId).toString())
+    } else {
+        withListens(ctx, songs)
+    }
     return ok {
         child(container) {
             artists.forEach { add(it) }
