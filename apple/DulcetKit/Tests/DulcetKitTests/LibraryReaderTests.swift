@@ -38,6 +38,9 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
 
     var libraryHandler: (@MainActor (DulcetMyLibrarySnapshot) -> Void)?
     var libraryMembership: DulcetMyLibraryMembership = .notAdded
+    var libraryMemberAlbumIDs: Set<String> = []
+    var libraryAlbumOnlyTrackIDs: Set<String> = []
+    var libraryMembershipQueries: [(DulcetFavouriteTarget, String?)] = []
     var libraryChanges: [(DulcetFavouriteTarget, Bool)] = []
     var libraryRefreshes = 0
     var libraryCancelled = false
@@ -46,7 +49,19 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
         return RecordingCancellable { [weak self] in self?.libraryCancelled = true }
     }
     func refreshMyLibrary() { libraryRefreshes += 1 }
-    func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership { libraryMembership }
+    func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership {
+        myLibraryMembership(target, albumRawID: nil)
+    }
+    func myLibraryMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> DulcetMyLibraryMembership {
+        libraryMembershipQueries.append((target, albumRawID))
+        if target.kind == .track, let albumRawID, libraryMemberAlbumIDs.contains(albumRawID) {
+            return .added
+        }
+        return libraryMembership
+    }
+    func myLibraryTrackHasOnlyAlbumMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> Bool {
+        target.kind == .track && libraryAlbumOnlyTrackIDs.contains(target.id.rawID)
+    }
     func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool) -> Bool {
         libraryChanges.append((target, added)); libraryMembership = added ? .added : .notAdded
         libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
@@ -747,6 +762,51 @@ func tryAgainIsTheReconnectNeverAScreensOwnRead() throws {
         epochKnown: true, serverReportsNoEpoch: true, discardedPendingChanges: 0, errorKind: nil))
     #expect(session.connectionFailure == nil)
     #expect(session.serverReportsNoEpoch)
+}
+
+@Test @MainActor
+func myLibraryDetectionStartsAfterTheFirstSuccessfulConnectionOfEachReader() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    let live = DulcetReaderConnection(
+        epochKnown: true, serverReportsNoEpoch: true, discardedPendingChanges: 0, errorKind: nil)
+    session.open(account: readerAccount, mode: .connected)
+    let first = try #require(factory.made.first)
+    first.answerConnections(DulcetReaderConnection(
+        epochKnown: false, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: "unreachable"))
+    #expect(first.libraryRefreshes == 0)
+
+    session.reconnect()
+    first.answerConnections(live)
+    #expect(first.libraryRefreshes == 1, "The first successful connection starts My Library detection")
+
+    session.reconnect()
+    first.answerConnections(live)
+    #expect(first.libraryRefreshes == 2, "Reconnect retries My Library detection while availability is still unknown")
+
+    first.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
+    session.reconnect()
+    first.answerConnections(live)
+    #expect(first.libraryRefreshes == 3, "Reconnect refreshes My Library again when the server supports it")
+
+    first.libraryHandler?(DulcetMyLibrarySnapshot(availability: .unavailable))
+    session.reconnect()
+    first.answerConnections(live)
+    #expect(first.libraryRefreshes == 3, "Reconnect skips My Library once the server is known to lack it")
+
+    let other = DulcetLibraryReaderAccount(
+        providerInstanceID: "provider-reader",
+        normalizedServerURL: "https://music.example.invalid",
+        username: "another-listener",
+        password: "changed-password",
+        allowLocalHTTP: false
+    )
+    session.open(account: other, mode: .connected)
+    first.finishClose()
+    let second = try #require(factory.made.last)
+    #expect(second !== first)
+    second.answerConnections(live)
+    #expect(second.libraryRefreshes == 1, "A newly opened reader starts its own detection")
 }
 
 @Test @MainActor
@@ -2453,8 +2513,14 @@ func myLibraryCapabilityAddsBrowseAndKeepsEachNavigationStack() throws {
     #expect(store.readerPath == [.section(.albums)])
     store.navigate(to: .library)
     #expect(store.readerPath == [.myLibrarySection(.albums)])
+    store.selectMyLibrarySection(.artists)
+    store.showServerArtists()
+    #expect(store.selectedDestination == .browse)
+    #expect(store.readerPath == [.section(.artists)])
+    store.navigate(to: .library)
+    #expect(store.readerPath == [.myLibrarySection(.artists)])
     store.navigate(to: .browse)
-    #expect(store.readerPath == [.section(.albums)])
+    #expect(store.readerPath == [.section(.artists)])
     store.navigate(to: .browse)
     #expect(store.readerPath.isEmpty)
     store.navigate(to: .search)
@@ -2511,6 +2577,80 @@ func myLibraryMembershipUsesOnlyTheCurrentAccountAndClosesItsPublication() throw
     reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
     #expect(session.myLibrary.availability == .unknown)
     #expect(DulcetFavouriteOutcome(kind: "notSaved", targetKind: "album", rawID: "album", field: "inLibrary", errorKind: "forbidden").field == .inLibrary)
+}
+
+@Test @MainActor
+func myLibraryMembershipForwardsAlbumRawIDForTracksAndSearchRowsCarryAlbumID() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .deviceOnly)
+    let reader = try #require(factory.made.first)
+    reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
+    reader.libraryMembership = .notAdded
+    reader.libraryMemberAlbumIDs = ["al-1"]
+
+    let trackTarget = DulcetFavouriteTarget(
+        kind: .track,
+        id: DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "tr-1")
+    )
+    #expect(session.myLibraryMembership(trackTarget) == .notAdded)
+    #expect(session.myLibraryMembership(trackTarget, albumRawID: "al-1") == .added)
+    #expect(session.toggleMyLibrary(trackTarget, albumRawID: "al-1"))
+    #expect(reader.libraryChanges.last?.0 == trackTarget)
+    #expect(reader.libraryChanges.last?.1 == false)
+
+    let searchRow = try #require(DulcetReaderSearchRow(
+        kind: "track",
+        providerInstanceID: readerAccount.providerInstanceID,
+        rawID: "tr-1",
+        title: "Track One",
+        credits: [],
+        albumTitle: "Album One",
+        year: 2024,
+        durationMilliseconds: 180_000,
+        discNumber: 1,
+        trackNumber: 1,
+        sourceContainer: "Flac",
+        mediaSourceID: nil,
+        artworkKey: nil,
+        source: "server",
+        favourite: false,
+        rating: nil,
+        playability: "streamable",
+        albumRawID: "al-1"
+    ))
+    #expect(searchRow.result.albumID == DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "al-1"))
+    #expect(searchRow.result.playableTrack?.albumID == DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "al-1"))
+}
+
+@Test @MainActor
+func inheritedAlbumMembershipNamesTheAlbumRemovalAndExplicitSongKeepsItsOwnTitle() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .deviceOnly)
+    let reader = try #require(factory.made.first)
+    reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
+    reader.libraryMembership = .added
+    reader.libraryAlbumOnlyTrackIDs = ["inherited"]
+    let inherited = DulcetFavouriteTarget(
+        kind: .track,
+        id: DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "inherited")
+    )
+    let explicit = DulcetFavouriteTarget(
+        kind: .track,
+        id: DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "explicit")
+    )
+
+    #expect(session.myLibraryTrackHasOnlyAlbumMembership(inherited, albumRawID: "al-1"),
+            "catch losing the inherited-only distinction")
+    #expect(!session.myLibraryTrackHasOnlyAlbumMembership(explicit, albumRawID: "al-1"),
+            "catch treating an explicit song member as album-only")
+    #expect(DulcetMyLibraryButton.title(membership: .added, trackHasOnlyAlbumMembership: true)
+            == DulcetStrings.removeAlbumFromLibrary, "catch the generic song Remove title on an inherited track")
+    #expect(DulcetMyLibraryButton.title(membership: .added, trackHasOnlyAlbumMembership: false)
+            == DulcetStrings.removeFromLibrary, "explicit song removal keeps its existing title")
+    #expect(DulcetMyLibraryButton.title(membership: .notAdded, trackHasOnlyAlbumMembership: true)
+            == DulcetStrings.addToLibrary, "a nonmember still adds")
 }
 
 // External surfaces hold transient subscriptions only for their request, and cannot cross accounts.

@@ -583,7 +583,8 @@ public struct DulcetReaderSearchRow: Identifiable, Sendable, Hashable {
         source: String,
         favourite: Bool?,
         rating: Int?,
-        playability: String?
+        playability: String?,
+        albumRawID: String? = nil
     ) {
         guard let resultKind = DulcetSearchResultKind(rawValue: kind) else { return nil }
         result = DulcetSearchResult(
@@ -604,7 +605,8 @@ public struct DulcetReaderSearchRow: Identifiable, Sendable, Hashable {
             artwork: DulcetArtwork.derived(seed: rawID, serverID: providerInstanceID, artworkKey: artworkKey),
             discNumber: discNumber,
             trackNumber: trackNumber,
-            sourceContainer: sourceContainer.flatMap(DulcetAudioContainer.init(coreName:))
+            sourceContainer: sourceContainer.flatMap(DulcetAudioContainer.init(coreName:)),
+            albumID: albumRawID.map { DulcetProviderItemID(providerInstanceID: providerInstanceID, rawID: $0) }
         )
         self.source = source == "device" ? .device : .server
         isFavourite = favourite

@@ -117,8 +117,14 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         // a slow tool must never hold the lock every other request and the scanner wait on.
         val ref = com.legitimateapps.dulcet.server.integrations.ArtistRef(row.second, row.first)
         val reach = com.legitimateapps.dulcet.server.integrations.Reach.Library
-        val image = if (db.heldByCurrentThread()) source.cachedArtistImage(ref, reach)
-            else runCatching { kotlinx.coroutines.runBlocking { source.artistImage(ref, reach) } }.getOrNull()
+        val held = db.heldByCurrentThread()
+        val image = when (val cached = source.cachedArtistImageLookup(ref, reach, queueRefresh = held)) {
+            is com.legitimateapps.dulcet.server.integrations.Integrations.CachedLookup.Hit -> cached.image
+            com.legitimateapps.dulcet.server.integrations.Integrations.CachedLookup.NoPhoto -> null
+            com.legitimateapps.dulcet.server.integrations.Integrations.CachedLookup.Miss ->
+                if (held) null
+                else runCatching { kotlinx.coroutines.runBlocking { source.artistImage(ref, reach) } }.getOrNull()
+        }
         image ?: return null
         return Source.Remote(image.key, Image(image.bytes, image.contentType))
     }

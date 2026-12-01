@@ -505,15 +505,23 @@ public final class DulcetPresentationStore {
         selectDestination(destination)
     }
 
-    /// A Library shortcut always goes to the catalog grid, including after leaving Browse
+    /// A Library shortcut always goes to the catalog section, including after leaving Browse
     /// on an artist or album. The regular Browse tab still remembers its current page.
     func showServerAlbums() {
+        showServerSection(.albums, writer: "showServerAlbums")
+    }
+
+    func showServerArtists() {
+        showServerSection(.artists, writer: "showServerArtists")
+    }
+
+    private func showServerSection(_ section: DulcetLibrarySection, writer: String) {
         let previousWriter = navigationWriter
-        navigationWriter = "showServerAlbums"
+        navigationWriter = writer
         defer { navigationWriter = previousWriter }
         guard !isApplyingSourceSnapshot, readerOwnsLibrary else { return }
         if selectedDestination != .browse { selectDestination(.browse) }
-        let route = DulcetReaderRoute.section(.albums)
+        let route = DulcetReaderRoute.section(section)
         readerReturn = nil
         readerArrival = route
         readerPath = [route]

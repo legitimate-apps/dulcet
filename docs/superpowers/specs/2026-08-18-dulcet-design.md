@@ -8126,6 +8126,9 @@ glyph pair, so native prominent controls keep their contrast in both schemes. Di
 the system glyph colour. The pre-iOS-26 prominent
 fallback uses the shared `dulcetProminent` style.
 
+**2026-11-29 — Album membership covers its songs; Library Artists bridge and Now Playing actions (§29.9).**
+OBSERVED on the test iPhone, 2026-11-29: ORQUÍDEAS was present only through downloads, so its mixed marks were not an added-album membership case. OBSERVED on an iPhone 17 Pro simulator against a disposable Dulcet Server: an explicitly added album's header and track rows agreed, including after an offline relaunch. The wire contract stores membership per item (`addToDulcetLibrary(albumId=...)` adds only the album row). Rule now: an album in My Library (persisted or pending) makes all of its songs members (`added`) across the album header, track rows, Search and Now Playing, online, offline and after relaunch, both through cached album tracks (`tracksOfMemberAlbums`) and through a track's `albumRawId` before its album detail is cached. Confirmed and pending member albums' complete cached details are exempt from seen-cache detail release. A track whose membership comes only from its album says **Remove Album from Library** and targets that album through the existing album-removal operation; an explicitly added song keeps **Remove from Library** and its own song operation. There is no client-side expansion into independent sibling mutations. A future server-side operation can own an atomic exception for one song of an album. Apple's `AppleLibrarySearchRow` carries `albumRawId` into `DulcetReaderSearchRow` and `DulcetSearchResult.playableTrack`. On iPhone, iPad and Mac, Library > Artists uses the title `Library Artists` and links empty or sparse views directly to Server Artists (`showServerArtists()`), matching Library Albums. Now Playing's More (`...`) menu exposes the membership action and Download. Android inherits the shared presentation and core removal rule; its UI wording and additional controls are a follow-up.
+
 **2026-11-28 — Up Next shows more of the queue, and a held row carries the list past its edge (§14.1).**
 OBSERVED on the test iPhone, 2026-11-28 (round 9): a 14-song Up Next showed four rows and a fifth under
 the controls, each about 90 points with title, artist and album; a row held at the lower edge for six
@@ -15786,7 +15789,8 @@ without touching the read model, the outbox or the presentation.
 seen-cache namespace, so a rebind to another user purges them and sign-out removes them with the
 rest of the account's data (§14.7); the launch sweep counts them. Items keep a member flag, a local
 rank and the seen-cache issue sequence of what last wrote them, so an older read never overwrites a
-newer read or acknowledgement. Member items are exempt from seen-cache eviction. Lists paint from
+newer read or acknowledgement. Member items are exempt from seen-cache eviction. Confirmed and
+pending member albums also retain complete cached details under track pressure. Lists paint from
 the device, offline included.
 
 **Refresh.** The reader traps hold (TRAPS 18–19): there is no change token, `changed` is compared
@@ -15819,7 +15823,12 @@ waits; once the server is known not to advertise the extension the change is ref
 the waiting changes' flush whether the extension is available or unavailable; withdrawal by a
 previously advertising server therefore resolves queued adds and removes with that same refusal,
 without sending membership requests. Outcomes use the favourite outcome stream with field
-`inLibrary`. Removing an album also removes its member songs.
+`inLibrary`. Removing an album also removes its member songs. Removing a track whose membership
+comes only from its album targets that album through the existing album-removal operation, and the
+action says **Remove Album from Library** with the album clear from its row or player context. An
+explicitly added song keeps **Remove from Library** and its own song operation. The client never
+expands this into independent sibling additions; an atomic single-song exception needs a later
+server-side operation.
 
 **Presentation.** Albums are the explicit members plus the albums of member songs; artists are the
 explicit members plus the artists of member albums and songs; songs are the explicit members. Each
@@ -15827,15 +15836,18 @@ list also holds this device's downloads that are not members — the downloaded 
 their artists — marked `deviceOnly`, online and offline, without a server write (§28, 2026-11-26).
 Offline, the state is `offline` rather than a refresh failure. An
 album is `added` when it is a member, `partial` when only some of its songs are, `notAdded` when a
-complete read says neither, and `unknown` before any complete read or flag. Items the device has no
-details for count toward membership but are left out of the lists until a read brings them. Sorts:
+complete read says neither, and `unknown` before any complete read or flag. A song is `added` when
+it is an explicit member or belongs to an `added` album (online, offline and after relaunch). Items
+the device has no details for count toward membership but are left out of the lists until a read
+brings them. Sorts:
 newest added (by local rank; a pending add is newest) and alphabetical (case-folded, then id).
 
 A new account starts with no explicit My Library members. On iPhone, iPad and Mac, Library shows
-My Library and its Library Albums page; Browse shows the server catalog. An empty or sparse
-Library Albums page explains how saved albums appear and links directly to Server Albums. On
-iPhone and iPad, add controls in Browse, Search results and the album page show the existing
-membership state and write through the same outbox as the corresponding menus.
+My Library and its Library Albums and Library Artists pages; Browse shows the server catalog. Empty
+or sparse Library Albums and Library Artists pages explain how saved items appear and link directly
+to Server Albums and Server Artists. On iPhone and iPad, add controls in Browse, Search results,
+the album page and Now Playing's More menu show the existing membership state and write through the
+same outbox as the corresponding menus.
 
 **Limits, ASSUMED until the server says otherwise.** The wire carries no added time, and each list
 is ordered within its kind only. Ranks from one full read are aligned from the newest of each kind,

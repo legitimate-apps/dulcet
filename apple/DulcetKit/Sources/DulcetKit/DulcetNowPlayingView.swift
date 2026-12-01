@@ -1308,7 +1308,15 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
                 ? DulcetStrings.audioFormat(codec: audioFormat.codec,
                     sampleRateKilohertz: audioFormat.sampleRateKilohertz)
                 : audioFormat.codec) {
+                DulcetMyLibraryButton(
+                    target: DulcetFavouriteTarget(kind: .track, id: track.id),
+                    albumRawID: store.libraryAlbumID(for: track)?.rawID,
+                    menu: true
+                )
+                downloadMenuItem
                 DulcetAddTrackToPlaylistMenuItem(track: track)
+            }
+            Section {
                 if let albumID = store.libraryAlbumID(for: track) {
                     Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {
                         onNavigate()
@@ -1335,6 +1343,37 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 #endif
         .accessibilityLabel(DulcetStrings.more)
         .accessibilityIdentifier("dulcet.now-playing.more")
+    }
+
+    @ViewBuilder
+    private var downloadMenuItem: some View {
+        if store.downloadsEnabled, track.availability == .playable {
+            let state = store.downloadState(for: track)
+            let offline = store.librarySession?.isDeviceOffline == true
+            switch state {
+            case .notDownloaded, .cached:
+                if !offline {
+                    Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
+                        store.requestDownload(track)
+                    }
+                    .accessibilityIdentifier("dulcet.now-playing.download")
+                }
+            case .interrupted, .failed:
+                if !offline {
+                    Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise") {
+                        store.requestDownload(track)
+                    }
+                    .accessibilityIdentifier("dulcet.now-playing.download")
+                }
+            case .downloaded, .stale:
+                Button(DulcetStrings.keepDownload, systemImage: "arrow.down.circle.fill") {
+                    store.requestDownload(track)
+                }
+                .accessibilityIdentifier("dulcet.now-playing.download")
+            case .queued, .downloading:
+                EmptyView()
+            }
+        }
     }
 
     @ViewBuilder

@@ -495,7 +495,7 @@ public class AppleLibraryReaderClient internal constructor(
      * My Library's add or remove (§29.9), with the same input checks, NotRecorded fallback and
      * outcome stream as a favourite; [AppleMyLibraryClient] is the public entry point.
      */
-    internal fun changeInLibrary(kind: String, rawId: String, member: Boolean): Boolean {
+    internal fun changeInLibrary(kind: String, rawId: String, member: Boolean, albumRawId: String? = null): Boolean {
         val entity = LibraryEntityKind.fromWireName(kind) ?: return false
         if (rawId.isBlank()) return false
         val target = LibraryEntityRef(entity, rawId)
@@ -506,7 +506,7 @@ public class AppleLibraryReaderClient internal constructor(
                 return@onReader
             }
             try {
-                if (member) library.add(target) else library.remove(target)
+                if (member) library.add(target) else library.remove(target, albumRawId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {
@@ -866,6 +866,11 @@ public class AppleLibraryWindowSubscription internal constructor(
      */
     public fun loadBefore() {
         call { it.loadBefore() }
+    }
+
+    /** Moves an alphabetical list to [letter] (`"A"`..`"Z"` or `"#"`), anchoring in place or rebasing. */
+    public fun jumpToLetter(letter: String) {
+        call(publishFailure = false) { it.jumpToLetter(letter) }
     }
 
     /**

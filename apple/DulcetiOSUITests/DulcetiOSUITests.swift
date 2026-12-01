@@ -2531,7 +2531,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         guard let result = dragOntoTheBar(
             dragged, bar: bar, before: before, adding: 1, menuMarker: "Add to Playlist\u{2026}",
             in: app, compact: true, prepareSource: { attempt in
-                guard let preview = self.nativeTrackMenuPreview(on: dragged, attempt: attempt, in: app) else { return nil }
+                guard let preview = self.nativeRowMenuPreview(on: dragged, menuItem: "Add to Playlist\u{2026}", attempt: attempt, in: app) else { return nil }
                 nativeMenuReady += 1
                 return preview
             }
@@ -2554,31 +2554,47 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
     }
 
     @MainActor
-    private func nativeTrackMenuPreview(on track: XCUIElement, attempt: Int, in app: XCUIApplication) -> XCUIElement? {
-        guard track.exists, track.isHittable else {
-            XCTFail("The named track must be hittable before opening its menu")
+    private func nativeRowMenuPreview(
+        on row: XCUIElement, menuItem: String, playlistName: String? = nil, attempt: Int, in app: XCUIApplication
+    ) -> XCUIElement? {
+        guard row.exists, row.isHittable else {
+            XCTFail("The named row must be hittable before opening its menu")
             return nil
         }
         // A draggable native preview stays animation-armed (TRAPS 48). Keep its
         // readiness polling in the same idle-wait bypass as the opening gesture.
+        let title = row.label
+        let rowFrame = row.frame
         var readyPreview: XCUIElement?
         withoutIdleWaits(app) {
-            track.press(forDuration: 1.2)
-            let marker = app.cells.buttons.matching(NSPredicate(format: "label == %@", "Add to Playlist\u{2026}")).firstMatch
+            row.press(forDuration: 1.2)
+            let marker = app.cells.buttons.matching(NSPredicate(format: "label == %@", menuItem)).firstMatch
             let previews = app.otherElements.matching(NSPredicate(format: "label == %@", "Preview"))
             let preview = previews.element(boundBy: 0)
             let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                marker.exists && marker.isHittable && previews.count == 1
-                    && preview.exists && preview.isHittable
-                    && !marker.frame.intersects(preview.frame)
+                guard marker.exists, marker.isHittable, previews.count == 1,
+                      let snapshot = try? preview.snapshot() else { return false }
+                let frame = snapshot.frame
+                let liftPoint = CGPoint(x: frame.midX, y: frame.midY)
+                guard !frame.isEmpty, app.frame.contains(frame), !marker.frame.intersects(frame) else { return false }
+                if let playlistName {
+                    // UIKit exposes only the platter for a playlist row. Its Pin action can use
+                    // the visible title or the accessibility label. The platter must still be
+                    // positioned over the named row whose long press opened the menu.
+                    let pinLabels = ["Pin to Library", "Pin " + playlistName]
+                    let pin = app.cells.buttons.matching(NSPredicate(format: "label IN %@", pinLabels)).firstMatch
+                    return pin.exists && pin.isHittable && rowFrame.contains(liftPoint)
+                }
+                // UIKit can expose the track as a button or a label inside the Preview.
+                return self.snapshotElements(in: snapshot).contains { $0.label == title && $0.frame.contains(liftPoint) }
             }, object: nil)
             guard XCTWaiter.wait(for: [settled], timeout: 10) == .completed else {
-                XCTFail("The track's native menu and separate hittable Preview must be open before every drag: "
+                XCTFail("The native menu and its separate on-screen Preview must contain the exact row before dragging: "
                     + "marker=\(marker.exists)/\(marker.isHittable) previews=\(previews.count) "
-                    + "preview=\(preview.exists)/\(preview.isHittable): " + app.debugDescription)
+                    + "row=\(title): " + app.debugDescription)
                 return
             }
-            print("DULCET TRACK MENU READY attempt=\(attempt) preview=\(preview.frame) marker=\(marker.frame)")
+            print("DULCET ROW MENU READY attempt=\(attempt) row=\(title) preview=\(preview.frame) marker=\(marker.frame)")
             readyPreview = preview
         }
         return readyPreview
@@ -2697,11 +2713,16 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             .matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch }
         guard row().waitForExistence(timeout: 30), scrollIntoView(row(), in: app),
               requireContextMenu(on: row(), marker: "Add to Queue", in: app),
-              let before = awaitSettledUpNext(openingFrom: bar, in: app, compact: compact),
-              let result = dragOntoTheBar(
-                  row(), bar: bar, before: before, adding: playlistOrder.count, menuMarker: "Add to Queue",
-                  in: app, compact: compact
-              ) else { return }
+              let before = awaitSettledUpNext(openingFrom: bar, in: app, compact: compact) else { return }
+        // On iPhone, the single press-and-drag can finish with the menu still open and no
+        // lifted row. Start the drag on the visible system Preview, as the track proof does.
+        let prepareSource: ((Int) -> XCUIElement?)? = compact ? { attempt in
+            self.nativeRowMenuPreview(on: row(), menuItem: "Add to Queue", playlistName: name, attempt: attempt, in: app)
+        } : nil
+        guard let result = dragOntoTheBar(
+            row(), bar: bar, before: before, adding: playlistOrder.count, menuMarker: "Add to Queue",
+            in: app, compact: compact, prepareSource: prepareSource, keepingClearOfMenu: compact
+        ) else { return }
         attachScreenshot(named: "playlist-row-dragged-onto-the-bar", app: app)
         XCTAssertEqual(result.after.count, before.count + playlistOrder.count,
                        "The dragged playlist must join Up Next once; before=\(before) after=\(result.after)"
@@ -2990,7 +3011,8 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         menuMarker: String,
         in app: XCUIApplication,
         compact: Bool,
-        prepareSource: ((Int) -> XCUIElement?)? = nil
+        prepareSource: ((Int) -> XCUIElement?)? = nil,
+        keepingClearOfMenu: Bool = false
     ) -> (after: [String], drags: Int, menuLeftOpen: Int)? {
         // Counted only while paused: a track that ends under the proof takes the head off Up
         // Next, and a drop that landed reads as one that did not.
@@ -3033,8 +3055,24 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             if let targetFrame {
                 let window = app.frame
                 let preview = dragSource.frame
-                let startPoint = CGPoint(x: preview.midX, y: preview.midY)
-                let endPoint = CGPoint(x: targetFrame.midX, y: targetFrame.midY)
+                var startPoint = CGPoint(x: preview.midX, y: preview.midY)
+                var endPoint = CGPoint(x: targetFrame.midX, y: targetFrame.midY)
+                if keepingClearOfMenu {
+                    let menuColumn = app.buttons[menuMarker].firstMatch.frame
+                    let left = max(preview.minX, targetFrame.minX)
+                    let right = min(preview.maxX, targetFrame.maxX)
+                    let roomOnLeft = min(menuColumn.minX, right) - left
+                    let roomOnRight = right - max(menuColumn.maxX, left)
+                    guard !menuColumn.isEmpty, max(roomOnLeft, roomOnRight) > 0 else {
+                        XCTFail("The preview and bar must share a path beside the menu: \(menuColumn)")
+                        return nil
+                    }
+                    // The playlist's menu opens between its row and the bar. Keep the touch
+                    // beside the menu's actions along the entire path to the drop target.
+                    let x = roomOnLeft >= roomOnRight ? left + roomOnLeft / 2 : right - roomOnRight / 2
+                    startPoint.x = x
+                    endPoint.x = x
+                }
                 guard bar.exists, bar.frame == targetFrame,
                       !preview.isEmpty, !preview.isInfinite, !preview.isNull,
                       preview.contains(startPoint), window.contains(startPoint),

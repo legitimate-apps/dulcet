@@ -106,21 +106,42 @@ class Integrations(
         return null
     }
 
+    sealed interface CachedLookup {
+        class Hit(val image: RemoteImage) : CachedLookup
+        data object NoPhoto : CachedLookup
+        data object Miss : CachedLookup
+    }
+
+    /**
+     * The last answer for [artist] from the shared cache only: never the network and never a refresh lock, so it is
+     * safe inside a database transaction. Distinguishes a cached positive ([CachedLookup.Hit]), a cached negative
+     * ([CachedLookup.NoPhoto]), and an uncached entry ([CachedLookup.Miss]).
+     */
+    fun cachedArtistImageLookup(artist: ArtistRef, reach: Reach, queueRefresh: Boolean = true): CachedLookup {
+        val cache = cache ?: return CachedLookup.Miss
+        val mbid = canonical(artist) ?: return CachedLookup.NoPhoto
+        val pointer = cache.peek(pointerKey(mbid, reach))
+        if (pointer == null) {
+            if (queueRefresh) refresh(artist.copy(musicBrainzId = mbid), reach)
+            return CachedLookup.Miss
+        }
+        if (pointer.status == 404) return CachedLookup.NoPhoto
+        if (pointer.status != 200) return CachedLookup.Miss
+        if (pointer.ageMillis > POINTER_REFRESH_MILLIS) refresh(artist.copy(musicBrainzId = mbid), reach)
+        val (digest, key) = pointer.body.decodeToString().split('\n', limit = 2).takeIf { it.size == 2 } ?: return CachedLookup.Miss
+        val stored = cache.peek(digest)?.takeIf { it.status == 200 } ?: return CachedLookup.Miss.also {
+            if (queueRefresh) refresh(artist.copy(musicBrainzId = mbid), reach)
+        }
+        val type = runCatching { com.legitimateapps.dulcet.server.discover.CoverArtClient.imageType(stored.body) }.getOrNull() ?: return CachedLookup.Miss
+        return CachedLookup.Hit(RemoteImage(stored.body, type, key, digest))
+    }
+
     /**
      * The last answer for [artist] from the shared cache only: never the network and never a refresh lock, so it is
      * safe inside a database transaction. Queues a background refresh when the answer is missing or stale.
      */
-    fun cachedArtistImage(artist: ArtistRef, reach: Reach): RemoteImage? {
-        val cache = cache ?: return null
-        val mbid = canonical(artist) ?: return null
-        val pointer = cache.peek(pointerKey(mbid, reach))
-        if (pointer == null || (pointer.status == 200 && pointer.ageMillis > POINTER_REFRESH_MILLIS)) refresh(artist.copy(musicBrainzId = mbid), reach)
-        if (pointer?.status != 200) return null
-        val (digest, key) = pointer.body.decodeToString().split('\n', limit = 2).takeIf { it.size == 2 } ?: return null
-        val stored = cache.peek(digest)?.takeIf { it.status == 200 } ?: return null.also { refresh(artist.copy(musicBrainzId = mbid), reach) }
-        val type = runCatching { com.legitimateapps.dulcet.server.discover.CoverArtClient.imageType(stored.body) }.getOrNull() ?: return null
-        return RemoteImage(stored.body, type, key, digest)
-    }
+    fun cachedArtistImage(artist: ArtistRef, reach: Reach): RemoteImage? =
+        (cachedArtistImageLookup(artist, reach, queueRefresh = true) as? CachedLookup.Hit)?.image
 
     /**
      * A short token naming the Library-reach photo [cachedArtistImage] would answer for [artist], or null when none is

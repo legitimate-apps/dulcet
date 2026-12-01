@@ -3063,10 +3063,10 @@ extension DulcetAccountDataSource: DulcetLibraryNavigating {
         return named.count == 1 ? named[0].id : nil
     }
 
-    /// A track carries its album's title, not its album's identity. It resolves only when the
-    /// answer is unambiguous: an album already holding the track, or exactly one album with that
-    /// title — narrowed by shared artist names when titles repeat. "Greatest Hits" by two artists
-    /// resolves to neither rather than to the wrong one.
+    /// The reader supplies the album's identity directly. Older or ambiguous sources fall back to
+    /// an album already holding the track, or exactly one album with that title — narrowed by shared
+    /// artist names when titles repeat. "Greatest Hits" by two artists resolves to neither rather
+    /// than to the wrong one.
     public func libraryAlbumID(for track: DulcetTrack) -> DulcetProviderItemID? {
         if readerOwnsLibrary, let albumID = track.albumID {
             return albumID

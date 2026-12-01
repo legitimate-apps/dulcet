@@ -53,8 +53,12 @@ public class AndroidMyLibrary(private val reader: AndroidLibraryReader) {
     /** Adds [target]; false for a blank id or a closed reader. */
     public fun add(target: AndroidLibraryEntity): Boolean = reader.changeInLibrary(target, member = true)
 
-    /** Removes [target]; an album also takes out its member songs. */
+    /** Removes [target]; an album also takes out its member songs, and an album-only track removes that album. */
     public fun remove(target: AndroidLibraryEntity): Boolean = reader.changeInLibrary(target, member = false)
+
+    /** Supplies the album identity used for an album-only track's removal. */
+    public fun remove(target: AndroidLibraryEntity, albumRawId: String?): Boolean =
+        reader.changeInLibrary(target, member = false, albumRawId = albumRawId)
 
     // ---- Internals ----------------------------------------------------------------------------------
 
@@ -189,6 +193,9 @@ public class AndroidMyLibraryPublication internal constructor(
 ) {
     public fun membership(target: AndroidLibraryEntity): AndroidMyLibraryMembership =
         snapshot.membership(target.kind.toCore().cacheKind, target.rawId).toAndroid()
+
+    public fun membership(target: AndroidLibraryEntity, albumRawId: String?): AndroidMyLibraryMembership =
+        snapshot.membership(target.kind.toCore().cacheKind, target.rawId, albumRawId).toAndroid()
 }
 
 private fun AndroidMyLibrarySort.toCore(): MyLibrarySort = when (this) {

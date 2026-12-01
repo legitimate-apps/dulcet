@@ -135,10 +135,15 @@ internal abstract class ReaderHandle(
 
     /**
      * Records why a read failed — unless it was refused unsent because the reader went offline
-     * ([ReaderSendRefused]): that read is owed, and the screen keeps saying what it said.
+     * ([ReaderSendRefused]) or cancelled by a route change ([DomainError.Transport.Cancelled]):
+     * neither proves the server is unreachable, so the read is owed and no error banner is shown.
      */
     protected fun readFailed(thrown: Throwable) {
-        if (thrown is ReaderSendRefused) readOwed = true else failure = thrown.asReaderError()
+        if (thrown is ReaderSendRefused || thrown.asReaderError() == DomainError.Transport.Cancelled) {
+            readOwed = true
+        } else {
+            failure = thrown.asReaderError()
+        }
     }
 
     /**
@@ -250,11 +255,12 @@ internal abstract class ReaderHandle(
         }
     }
 
-    protected fun launchRead(block: suspend () -> Unit) {
-        if (closed) return
+    protected fun launchRead(block: suspend () -> Unit): Job? {
+        if (closed) return null
         val job = reader.scope.launch { guarded { lock.withLock { block() } } }
         jobs += job
         job.invokeOnCompletion { jobs -= job }
+        return job
     }
 
     /** Runs one live read, publishing `revalidating` while it is in flight. */
@@ -566,6 +572,7 @@ internal class ListWindow(
     override fun owedFailure(): DomainError? = owedExtends.firstNotNullOfOrNull { extendFailures[it] }
 
     private var pendingAnchor: LibraryAnchor? = null
+    private var activeJumpJob: Job? = null
 
     /**
      * Whether this list was read live in this session — by this handle or an earlier one for the
@@ -880,7 +887,8 @@ internal class ListWindow(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (thrown: Throwable) {
-            if (thrown is ReaderSendRefused) owe() else fail(thrown.asReaderError())
+            val error = thrown.asReaderError()
+            if (thrown is ReaderSendRefused || error == DomainError.Transport.Cancelled) owe() else fail(error)
             return null
         }
         val parsed = try {
@@ -959,6 +967,16 @@ internal class ListWindow(
             entities = read.parsed.entities,
         )
         reader.liveListReads[spec.listKey] = now
+        if (mode == PageMode.Prepend) {
+            val anchorId = viewportFirstRawId
+            if (anchorId != null) {
+                val updated = cache.listMembers(spec.listKey)
+                val newIdx = updated.indexOfFirst { it.member.rawId == anchorId }
+                if (newIdx >= 0) {
+                    pendingAnchor = LibraryAnchor(anchorId, newIdx)
+                }
+            }
+        }
         cache.evictIfNeeded()
     }
 
@@ -1139,6 +1157,153 @@ internal class ListWindow(
         }
     }
 
+    /**
+     * Moves an alphabetical catalog list to [letter] (`"A"`..`"Z"` or `"#"`). When the loaded
+     * window already covers [letter] (or the list is unpaged / complete / offline), anchors
+     * immediately without network traffic; otherwise locates the letter's server offset with
+     * bounded `size=1` probes and rebases the window under the bracketed scan-status rules.
+     */
+    override fun jumpToLetter(letter: String) {
+        reader.checkConfined()
+        if (closed) return
+        val target = normalizeCatalogIndexLetter(letter) ?: return
+        val mode = letterJumpMode() ?: return
+        val current = published
+        val state = cache.listState(spec.listKey)
+        val localIdx = findLocalIndexForLetter(current, target, mode)
+        val coversLocally = !spec.paged || !reader.online || state?.coverage == CacheCoverage.Complete ||
+            (current.isNotEmpty() && windowCoversLetter(current, target, state?.firstLoadedOffset ?: 0, mode))
+        if (coversLocally) {
+            val chosen = localIdx ?: if (target == "#") current.indices.firstOrNull() else current.indices.lastOrNull()
+            if (chosen != null) {
+                pendingAnchor = LibraryAnchor(current[chosen].rawId, chosen)
+                emitSnapshot()
+            }
+            return
+        }
+        activeJumpJob?.cancel()
+        activeJumpJob = launchRead {
+            performServerLetterJump(target, mode)
+        }
+    }
+
+    private fun letterJumpMode(): LetterJumpMode? = when (val current = query) {
+        is LibraryQuery.Artists -> {
+            val sort = cache.libraryDepthState().sort("artists").lowercase()
+            if (sort == "title") LetterJumpMode.ArtistName else null
+        }
+        is LibraryQuery.AlbumList -> when (current.type) {
+            AlbumListType.AlphabeticalByName -> LetterJumpMode.AlbumSortTitle
+            AlbumListType.AlphabeticalByArtist -> LetterJumpMode.AlbumArtist
+            else -> null
+        }
+        is LibraryQuery.Songs -> {
+            val sort = cache.libraryDepthState().sort("songs").lowercase()
+            if (sort == "title") LetterJumpMode.TrackTitle else null
+        }
+        else -> null
+    }
+
+    private suspend fun performServerLetterJump(target: String, mode: LetterJumpMode) {
+        if (closed || !reader.online || !spec.paged) return
+        val sizeParameter = spec.sizeParameter ?: return
+        val targetRank = catalogLetterRank(target)
+        live {
+            val epoch = reader.ensureEpoch() ?: run {
+                if (!reader.online) readOwed = true
+                return@live
+            }
+            val targetOffset = if (targetRank == 0) {
+                0
+            } else {
+                locateOffsetForLetter(targetRank, sizeParameter, mode) ?: return@live
+            }
+            if (closed || !reader.online) return@live
+            viewport = targetOffset..targetOffset
+            viewportFirstRawId = null
+            viewportSerial += 1
+            rebase(epoch, attempt = 0, anchorBefore = null)
+            if (closed || !reader.online) return@live
+            // If the binary search stopped slightly before the target letter's first item and that
+            // item landed on the next page, step forward one page so the target letter is in view.
+            val rowsAfter = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
+            val stateAfter = cache.listState(spec.listKey)
+            val lastRank = rowsAfter.lastOrNull()?.let { catalogLetterRank(itemIndexLetter(it, mode)) }
+            if (lastRank != null && lastRank < targetRank &&
+                stateAfter != null && stateAfter.coverage != CacheCoverage.Complete &&
+                (stateAfter.total == null || stateAfter.endLoadedOffset < stateAfter.total)
+            ) {
+                viewport = stateAfter.endLoadedOffset..stateAfter.endLoadedOffset
+                viewportFirstRawId = null
+                viewportSerial += 1
+                rebase(reader.sessionEpoch ?: epoch, attempt = 0, anchorBefore = null)
+            }
+            val finalRows = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
+            val anchorIdx = findLocalIndexForLetter(finalRows, target, mode) ?: finalRows.indices.firstOrNull()
+            if (anchorIdx != null) {
+                viewportFirstRawId = finalRows[anchorIdx].rawId
+                pendingAnchor = LibraryAnchor(finalRows[anchorIdx].rawId, anchorIdx)
+            }
+        }
+        emitSnapshot()
+    }
+
+    /** Bounded binary search on single-row probes (size=1) to find the first offset at or past [targetRank]. */
+    private suspend fun locateOffsetForLetter(targetRank: Int, sizeParameter: String, mode: LetterJumpMode): Int? {
+        suspend fun probeRank(offset: Int): Int? {
+            if (closed || !reader.online) return null
+            val params = spec.parameters + (sizeParameter to "1") + (spec.offsetParameter to offset.toString())
+            val sent = try {
+                reader.sendChecked(spec.endpoint, params)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                return null
+            }
+            val parsed = try {
+                spec.parse(sent.response.body)
+            } catch (_: LibraryRequestFailure) {
+                return null
+            }
+            val first = parsed.entities.tracks.firstOrNull()?.let {
+                catalogLetterRank(catalogIndexLetter(it.title, stripArticles = false))
+            } ?: parsed.entities.albums.firstOrNull()?.let {
+                val text = if (mode == LetterJumpMode.AlbumArtist) it.credits.firstOrNull()?.name.orEmpty() else it.title
+                catalogLetterRank(catalogIndexLetter(text, stripArticles = mode == LetterJumpMode.AlbumSortTitle))
+            }
+            return first ?: Int.MAX_VALUE // empty page means past end of list
+        }
+
+        val state = cache.listState(spec.listKey)
+        var lo = 0
+        var hi = state?.total?.takeIf { it > 0 } ?: run {
+            // No X-Total-Count yet: bracket the upper bound exponentially (bounded to 12 probes).
+            var bound = maxOf(pageSize, state?.endLoadedOffset ?: pageSize)
+            var probes = 0
+            while (probes < 12) {
+                val rank = probeRank(bound) ?: return null
+                if (rank >= targetRank) break
+                lo = bound + 1
+                bound = minOf(bound * 2, 500_000)
+                probes += 1
+            }
+            bound
+        }
+        val tolerance = maxOf(1, pageSize / 2)
+        var steps = 0
+        while (hi - lo > tolerance && steps < 12) {
+            val mid = lo + (hi - lo) / 2
+            val rank = probeRank(mid) ?: return null
+            if (rank < targetRank) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+            steps += 1
+        }
+        return lo
+    }
+
     // ---- Presentation -------------------------------------------------------------------------------
 
     private fun markLive() {
@@ -1249,6 +1414,7 @@ internal class ListWindow(
         } else {
             emptyFreshness()
         }
+        val anchor = pendingAnchor.also { pendingAnchor = null }
         return LibraryPublication(
             query = query,
             sequence = 0,
@@ -1259,6 +1425,7 @@ internal class ListWindow(
             items = local,
             itemsState = if (local.isEmpty() && freshness == LibraryFreshness.Loading) LibraryItemsState.Loading else LibraryItemsState.Present,
             order = if (local.isNotEmpty()) LibraryItemsOrder.LocalView else LibraryItemsOrder.Server,
+            anchor = anchor,
         )
     }
 
@@ -1306,6 +1473,72 @@ private fun stampOfEpochKey(key: String): String? = try {
     (array?.firstOrNull() as? kotlinx.serialization.json.JsonPrimitive)?.content
 } catch (_: IllegalArgumentException) {
     null
+}
+
+private enum class LetterJumpMode {
+    ArtistName,
+    AlbumSortTitle,
+    AlbumArtist,
+    TrackTitle,
+}
+
+private val IGNORED_SORT_ARTICLES = listOf("The ", "El ", "La ", "Los ", "Las ", "Le ", "Les ")
+
+internal fun normalizeCatalogIndexLetter(raw: String): String? {
+    val trimmed = raw.trim().uppercase()
+    if (trimmed == "#") return "#"
+    val first = trimmed.firstOrNull() ?: return null
+    return if (first in 'A'..'Z') first.toString() else null
+}
+
+internal fun catalogIndexLetter(text: String, stripArticles: Boolean): String {
+    val trimmed = text.trim()
+    val effective = if (stripArticles) {
+        IGNORED_SORT_ARTICLES.firstOrNull { article ->
+            trimmed.length > article.length && trimmed.startsWith(article, ignoreCase = true)
+        }?.let { trimmed.substring(it.length).trimStart() } ?: trimmed
+    } else {
+        trimmed
+    }
+    val folded = normalizeSearchText(effective)
+    val first = folded.firstOrNull() ?: return "#"
+    return if (first in 'a'..'z') first.uppercase() else "#"
+}
+
+private fun catalogLetterRank(letter: String): Int =
+    if (letter.length == 1 && letter[0] in 'A'..'Z') (letter[0] - 'A') + 1 else 0
+
+private fun itemIndexLetter(item: LibraryItem, mode: LetterJumpMode): String = when (mode) {
+    LetterJumpMode.ArtistName -> catalogIndexLetter((item as? LibraryItem.Artist)?.name.orEmpty(), stripArticles = true)
+    LetterJumpMode.AlbumSortTitle -> catalogIndexLetter((item as? LibraryItem.Album)?.title.orEmpty(), stripArticles = true)
+    LetterJumpMode.AlbumArtist -> catalogIndexLetter((item as? LibraryItem.Album)?.artistName.orEmpty(), stripArticles = false)
+    LetterJumpMode.TrackTitle -> catalogIndexLetter((item as? LibraryItem.Track)?.title.orEmpty(), stripArticles = false)
+}
+
+private fun findLocalIndexForLetter(items: List<LibraryItem>, target: String, mode: LetterJumpMode): Int? {
+    if (items.isEmpty()) return null
+    if (mode == LetterJumpMode.ArtistName) {
+        // Artists may put "#" at the end (Subsonic getArtists) or beginning (local sort).
+        val exact = items.indexOfFirst { itemIndexLetter(it, mode) == target }
+        if (exact >= 0) return exact
+        if (target == "#") return items.indices.lastOrNull()
+        val targetRank = catalogLetterRank(target)
+        return items.indexOfFirst {
+            val r = catalogLetterRank(itemIndexLetter(it, mode))
+            r >= targetRank
+        }.takeIf { it >= 0 }
+    }
+    val targetRank = catalogLetterRank(target)
+    return items.indexOfFirst { catalogLetterRank(itemIndexLetter(it, mode)) >= targetRank }.takeIf { it >= 0 }
+}
+
+private fun windowCoversLetter(items: List<LibraryItem>, target: String, firstLoadedOffset: Int, mode: LetterJumpMode): Boolean {
+    if (items.isEmpty()) return false
+    val targetRank = catalogLetterRank(target)
+    val firstRank = catalogLetterRank(itemIndexLetter(items.first(), mode))
+    val lastRank = catalogLetterRank(itemIndexLetter(items.last(), mode))
+    val coversStart = firstLoadedOffset == 0 || targetRank > firstRank
+    return coversStart && targetRank <= lastRank
 }
 
 private fun List<CacheEntities>.merge(): CacheEntities = CacheEntities(

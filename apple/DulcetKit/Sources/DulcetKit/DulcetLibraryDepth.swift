@@ -174,7 +174,6 @@ struct DulcetLibraryDepthHome: View {
             }
             .buttonStyle(.dulcetProminent)
             .accessibilityIdentifier("dulcet.library.shuffleAll")
-            Text(DulcetStrings.libraryRandomQueueHint).font(.caption).dulcetForeground(.secondaryTextOnWindow)
         }
     }
 }
@@ -372,16 +371,32 @@ struct DulcetLibrarySongsPage: View {
 #endif
     }
 
+    private var songsSort: String {
+        store.librarySession?.libraryDepth.sorts["songs"] ?? "title"
+    }
+
     var body: some View {
         DulcetReaderScreen(query: downloaded ? .downloaded : .songs, showsDestinationStatus: !scrollsStatus) { model in
-            DulcetReaderListPage(title: title, freshness: model.window?.freshness) { _ in
+            let showsIndex = !downloaded && DulcetCatalogIndex.isAvailable(for: .songs, songsSort: songsSort)
+            DulcetReaderListPage(
+                title: title,
+                freshness: model.window?.freshness,
+                anchorRequest: model.anchorRequest,
+                catalogIndexModel: showsIndex ? model : nil
+            ) { _ in
                 // Keep the Downloaded status in the scrolling document. Its intrinsic text
                 // height must not become a minimum height for the Mac split-view column.
                 DulcetReaderListHeader {
                     if scrollsStatus { DulcetReaderStatusView(window: model.window, localCollection: true) }
-                    Text(downloaded ? DulcetStrings.libraryDownloadedHint : DulcetStrings.librarySongsHint)
-                        .font(.subheadline).dulcetForeground(.secondaryTextOnWindow)
-                    DulcetLibraryCategoryControls(category: downloaded ? "downloaded" : "songs")
+                    if downloaded {
+                        Text(DulcetStrings.libraryDownloadedHint)
+                            .font(.subheadline).dulcetForeground(.secondaryTextOnWindow)
+                        DulcetLibraryCategoryControls(category: "downloaded")
+                    } else {
+#if os(tvOS)
+                        DulcetLibraryCategoryControls(category: "songs")
+#endif
+                    }
                     Button(DulcetStrings.libraryShuffleAll, systemImage: "shuffle") {
                         if downloaded {
                             store.playReaderTracks(model.window?.playableTracks ?? [], shuffle: true, sourceKind: .library, sourceID: nil, sourceName: title)
@@ -390,9 +405,6 @@ struct DulcetLibrarySongsPage: View {
                     .buttonStyle(.dulcetProminent)
                     .disabled((downloaded || store.librarySession?.isOnline != true) && (model.window?.playableTracks.isEmpty ?? true))
                     .accessibilityIdentifier("dulcet.songs.shuffleAll")
-                    if !downloaded && store.librarySession?.isOnline == true {
-                        Text(DulcetStrings.libraryRandomQueueHint).font(.caption).dulcetForeground(.secondaryTextOnWindow)
-                    }
                 }
 #if os(iOS)
                 DulcetReaderListRows(model: model) { window in
@@ -408,15 +420,27 @@ struct DulcetLibrarySongsPage: View {
                 }
 #endif
             }
+#if !os(tvOS)
+            .toolbar {
+                if !downloaded {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu { DulcetLibraryCategoryControls(category: "songs", menuPresentation: true) }
+                        label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+                        .accessibilityIdentifier("dulcet.library.songs.sort")
+                    }
+                }
+            }
+#endif
         }
     }
 
     @ViewBuilder
     private func songRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-            DulcetReaderTrackRow(item: item, index: index + 1, showsLibraryQuickAction: !downloaded) { track in
+            DulcetReaderTrackRow(item: item, index: window.leadingOffset + index + 1, showsLibraryQuickAction: !downloaded) { track in
                 store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: title)
             }
+            .id(item.id)
             .dulcetReaderRow(index, in: model)
             .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)
         }

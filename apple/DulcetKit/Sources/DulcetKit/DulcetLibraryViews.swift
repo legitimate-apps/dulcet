@@ -460,26 +460,48 @@ private struct DulcetDetailBarColorScheme: ViewModifier {
 }
 #endif
 
-/// Two actions of equal width across the available space, side by side; stacked when either
-/// label cannot fit on one line at half the width (large Dynamic Type on a narrow screen).
-/// Every header pair -- Play and Shuffle -- uses it, with one `DulcetSpacing.xs` gap either way.
+/// Two actions of equal width across the available space. Stack them at iOS accessibility sizes
+/// and whenever the horizontal arrangement cannot fit both labels on one line.
 struct DulcetEqualWidthActions<Primary: View, Secondary: View>: View {
+#if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+#endif
     @ViewBuilder let primary: Primary
     @ViewBuilder let secondary: Secondary
 
     var body: some View {
+        Group {
+#if os(iOS)
+            // A native List can accept the horizontal arrangement during measurement and
+            // give it narrower bounds at placement, truncating the two button titles.
+            if dynamicTypeSize.isAccessibilitySize {
+                stackedActions
+            } else {
+                fittingActions
+            }
+#else
+            fittingActions
+#endif
+        }
+        .lineLimit(1)
+        .controlSize(.large)
+    }
+
+    private var fittingActions: some View {
         ViewThatFits(in: .horizontal) {
             DulcetEqualWidthHStack(spacing: DulcetSpacing.xs) {
                 primary
                 secondary
             }
-            VStack(spacing: DulcetSpacing.xs) {
-                primary
-                secondary
-            }
+            stackedActions
         }
-        .lineLimit(1)
-        .controlSize(.large)
+    }
+
+    private var stackedActions: some View {
+        VStack(spacing: DulcetSpacing.xs) {
+            primary
+            secondary
+        }
     }
 }
 
@@ -1019,7 +1041,12 @@ struct DulcetTrackRow<Trailing: View>: View {
             }
 #else
             if let libraryQuickTarget {
-                DulcetMyLibraryButton(target: libraryQuickTarget, quickAction: true, itemTitle: track.title)
+                DulcetMyLibraryButton(
+                    target: libraryQuickTarget,
+                    albumRawID: store.libraryAlbumID(for: track)?.rawID,
+                    quickAction: true,
+                    itemTitle: track.title
+                )
             }
             Menu {
                 trackMenuItems
@@ -2082,7 +2109,11 @@ struct DulcetTrackMenuItems: View {
                     EmptyView()
                 }
             }
-            DulcetMyLibraryButton(target: DulcetFavouriteTarget(kind: .track, id: track.id), menu: true)
+            DulcetMyLibraryButton(
+                target: DulcetFavouriteTarget(kind: .track, id: track.id),
+                albumRawID: store.libraryAlbumID(for: track)?.rawID,
+                menu: true
+            )
             DulcetAddTrackToPlaylistMenuItem(track: track)
         }
         Section {
