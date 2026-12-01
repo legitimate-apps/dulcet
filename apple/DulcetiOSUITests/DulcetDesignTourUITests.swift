@@ -1197,6 +1197,33 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             return
         }
 
+        let artistCaptureNames: Set<String> = ["artist", "artist-discography"]
+        if !requested.isEmpty && requested.isSubset(of: artistCaptureNames) {
+            if environment["DULCET_DESIGN_TOUR_PHASE"] == "foundation" { preparePlaylist(on: server) }
+            let topSongs = ((rest("getTopSongs", [URLQueryItem(name: "artist", value: "Dulcet Fixtures"),
+                URLQueryItem(name: "count", value: "20")], server)?["topSongs"] as? [String: Any])?["song"] as? [[String: Any]] ?? [])
+            XCTAssertGreaterThanOrEqual(topSongs.count, 4, "The artist fixture must establish Top Songs before capture")
+            step("artist", app) {
+                self.openArtist("Dulcet Fixtures", in: app, compact: compact)
+                    && app.staticTexts["Top Songs"].firstMatch.waitForExistence(timeout: 30)
+                    && app.buttons["dulcet.artist.play"].firstMatch.waitForExistence(timeout: 20)
+                    && app.buttons["dulcet.artist.shuffle"].firstMatch.exists
+                    && app.buttons["dulcet.artist.more"].firstMatch.exists
+                    && self.settle(app)
+            }
+            if environment["DULCET_DESIGN_TOUR_TEXT_SIZE"] == "UICTContentSizeCategoryAccessibilityXXXL"
+                && requested.contains("artist-discography") {
+                step("artist-discography", app) {
+                    let title = app.staticTexts["dulcet.artist.title"].firstMatch
+                    guard title.waitForExistence(timeout: 10), title.label == "Dulcet Fixtures",
+                          app.buttons["dulcet.artist.play"].firstMatch.exists else { return false }
+                    let album = app.buttons["dulcet.library.album"].firstMatch
+                    return self.scrollIntoView(album, in: app) && album.exists && self.settle(app)
+                }
+            }
+            return
+        }
+
         if searchOnly {
             let compactAccessibility = compact
                 && environment["DULCET_DESIGN_TOUR_TEXT_SIZE"]?.hasPrefix("UICTContentSizeCategoryAccessibility") == true
@@ -2831,8 +2858,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             XCTAssertNotNil(rest("scrobble", [URLQueryItem(name: "id", value: id), URLQueryItem(name: "submission", value: "true")], server),
                             "A disposable play populates the reachable Recently Played and Most Played shelves")
         }
-        // Ten played songs by the corpus's artist fill the artist page's Top Songs, so its rank
-        // column is photographed at two digits.
+        // Ten played songs give the artist a four-song preview and a populated native See All page.
         let artistSongs = ((rest("search3", [
             URLQueryItem(name: "query", value: "Dulcet"), URLQueryItem(name: "songCount", value: "40"),
             URLQueryItem(name: "albumCount", value: "0"), URLQueryItem(name: "artistCount", value: "0"),
@@ -2840,10 +2866,12 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             .filter { $0["artist"] as? String == "Dulcet Fixtures" }.compactMap { $0["id"] as? String }
         var plays = 0
         for id in artistSongs.prefix(10) {
+            // Navidrome's local Top Songs admits starred or five-star songs, not plays alone.
+            let starred = rest("star", [URLQueryItem(name: "id", value: id)], server)
             let played = rest("scrobble", [
                 URLQueryItem(name: "id", value: id), URLQueryItem(name: "submission", value: "true"),
             ], server)
-            if played != nil { plays += 1 }
+            if starred != nil && played != nil { plays += 1 }
         }
         print("DULCET DESIGN TOUR top-songs plays=\(plays)")
         let created = rest("createPlaylist", [URLQueryItem(name: "name", value: Self.playlistName)]

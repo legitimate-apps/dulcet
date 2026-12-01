@@ -74,6 +74,20 @@ func anArtistWithNoPhotoBorrowsItsNewestCoveredAlbum() {
     #expect(DulcetArtistHeroLayout.newestAlbum([ArtistHeroFixture.album("bare", year: 2020, cover: false)]) == nil)
 }
 
+@Test
+func theAccessibilityIdentityKeepsItsOwnHeightAtRest() {
+    let resolved = DulcetArtistHeroLayout.resolvedHeight(heroHeight: 402, identityHeight: 640, barBottom: 116)
+    #expect(resolved == 812)
+    #expect(DulcetArtistHeroLayout.identityOpacity(identityTop: resolved - 640, barBottom: 116) == 1)
+    #expect(DulcetArtistHeroLayout.resolvedHeight(heroHeight: 402, identityHeight: 120, barBottom: 116) == 402)
+}
+
+@Test
+func theHeroPlayGlyphUsesTheAccentPairOnlyWhileEnabled() {
+    #expect(DulcetArtistHeroLayout.prominentGlyphPair(isEnabled: true) == .labelOnAccentFill)
+    #expect(DulcetArtistHeroLayout.prominentGlyphPair(isEnabled: false) == nil)
+}
+
 /// As tall as the phone is wide in portrait; in landscape no more than half the screen and more.
 @Test
 func theHeroIsSquareOnAPhoneAndShortInLandscape() {

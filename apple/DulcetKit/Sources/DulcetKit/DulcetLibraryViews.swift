@@ -817,6 +817,11 @@ struct DulcetMacRowMore<Items: View>: View {
 }
 #endif
 
+func dulcetTrackSubtitle(artists: [String], album: String, showsArtist: Bool) -> String {
+    guard showsArtist else { return album }
+    return DulcetStrings.trackSubtitle(artists: DulcetStrings.artistNames(artists), album: album)
+}
+
 struct DulcetTrackRow<Trailing: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(DulcetPresentationStore.self) private var store
@@ -829,6 +834,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     /// Album pages number their rows and leave artwork to the header, as a track listing does.
     var showsArtwork = true
     var showsIndex = true
+    var showsArtist = true
     /// A compact Top Songs row leaves the duration out so its title and album stay readable.
     private var showsDuration = true
     /// The album's own artists, for a row without artwork: the row names its artists only when
@@ -885,6 +891,12 @@ struct DulcetTrackRow<Trailing: View>: View {
         var copy = self
         copy.libraryQuickTarget = target
         return copy
+    }
+
+    func showingArtist(_ shows: Bool) -> Self {
+        var row = self
+        row.showsArtist = shows
+        return row
     }
 
     /// Leaves the duration off the row's trailing edge.
@@ -1380,14 +1392,15 @@ struct DulcetTrackRow<Trailing: View>: View {
     /// An album listing repeats the album artist on every row only when this track's artists
     /// differ from it, which is when the line carries information.
     private var showsArtistLine: Bool {
-        !track.artistNames.isEmpty && Set(track.artistNames) != Set(albumArtists)
+        showsArtist && !track.artistNames.isEmpty && Set(track.artistNames) != Set(albumArtists)
     }
 
     private var trackSubtitle: String {
-        let artists = DulcetStrings.artistNames(track.artistNames)
+        let artists = showsArtist ? DulcetStrings.artistNames(track.artistNames) : ""
         if showAlbum, let album = track.albumTitle {
-            return DulcetStrings.trackSubtitle(artists: artists, album: album)
+            return dulcetTrackSubtitle(artists: track.artistNames, album: album, showsArtist: showsArtist)
         }
+        if !showsArtist { return "" }
         if track.albumTitle == nil {
             return DulcetStrings.trackSubtitle(artists: artists, album: DulcetStrings.withoutAlbum)
         }

@@ -26,6 +26,12 @@ enum DulcetArtistHeroLayout {
     /// The hero's name and buttons are fully drawn until their top comes within `fadeDistance`
     /// of the bar's bottom edge, then fade out linearly, gone as they reach it.
     static let fadeDistance: CGFloat = 56 // design-token: allow scroll threshold, not layout
+    static func resolvedHeight(heroHeight: CGFloat, identityHeight: CGFloat, barBottom: CGFloat) -> CGFloat {
+        max(heroHeight, identityHeight + barBottom + fadeDistance)
+    }
+    static func prominentGlyphPair(isEnabled: Bool) -> DulcetRegisteredContrastPair? {
+        isEnabled ? .labelOnAccentFill : nil
+    }
     static func identityOpacity(identityTop: CGFloat, barBottom: CGFloat) -> Double {
         Double(min(1, max(0, (identityTop - barBottom) / fadeDistance)))
     }
@@ -122,6 +128,7 @@ struct DulcetArtistHeroPage<Hero: View, Content: View>: View {
                     // At least a screen of page under the hero, so the hero can always scroll
                     // away and hand the name to the bar, even for an artist with one album.
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .topLeading)
+                    .dulcetForeground(.primaryTextOnWindow)
                 }
             }
             .modifier(DulcetSystemScrollChrome())
@@ -134,7 +141,6 @@ struct DulcetArtistHeroPage<Hero: View, Content: View>: View {
             }
         }
         .background(Color.dulcetWindow)
-        .dulcetForeground(.primaryTextOnWindow)
         .modifier(DulcetArtistHeroBar(title: title, titleInBar: titleInBar))
     }
 }
@@ -184,6 +190,10 @@ struct DulcetArtistHero<Actions: View>: View {
     /// The hero's top edge in the scroll view: 0 at rest, positive pulled, negative scrolled.
     @State private var heroMinY: CGFloat = 0
 
+    private var resolvedHeight: CGFloat {
+        DulcetArtistHeroLayout.resolvedHeight(heroHeight: height, identityHeight: identityHeight, barBottom: barBottom)
+    }
+
     var body: some View {
         GeometryReader { proxy in
             let minY = proxy.frame(in: .named(DulcetArtistHeroLayout.scrollSpace)).minY
@@ -192,19 +202,19 @@ struct DulcetArtistHero<Actions: View>: View {
             // Scrolled up: the picture drifts at a third of the scroll, so the page slides over it.
             let drift = reduceMotion ? 0 : max(0, -minY) / 3
             backdrop
-                .frame(width: proxy.size.width, height: height + pull)
+                .frame(width: proxy.size.width, height: resolvedHeight + pull)
                 .clipped()
                 .offset(y: -pull + drift)
         }
-        .frame(height: height)
+        .frame(height: resolvedHeight)
         // Clip the drifting picture at the hero's bottom edge only; above, the stretch shows.
-        .mask(alignment: .bottom) { Rectangle().frame(height: height + 2000) } // design-token: allow headroom for the pull, not layout
+        .mask(alignment: .bottom) { Rectangle().frame(height: resolvedHeight + 2000) } // design-token: allow headroom for the pull, not layout
         .overlay(alignment: .bottom) { bottomScrim }
         .overlay(alignment: .bottomLeading) {
             // The name and buttons fade as they reach the bar, rather than passing under the
             // back button; the bar takes the name as they go.
             identity.opacity(DulcetArtistHeroLayout.identityOpacity(
-                identityTop: heroMinY + height - identityHeight, barBottom: barBottom))
+                identityTop: heroMinY + resolvedHeight - identityHeight, barBottom: barBottom))
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.frame(in: .named(DulcetArtistHeroLayout.scrollSpace)).minY
@@ -244,7 +254,7 @@ struct DulcetArtistHero<Actions: View>: View {
     /// Sized from the text block it sits under, and as dark as the picture under it needs.
     private var bottomScrim: some View {
         let opacity = DulcetArtistHeroLayout.scrimOpacity(luminance: picture.bottomLuminance)
-        let band = min(height, identityHeight + DulcetSpacing.xl * 2)
+        let band = min(resolvedHeight, identityHeight + DulcetSpacing.xl * 2)
         let solid = max(0, min(1, identityHeight / band))
         return LinearGradient(
             stops: [
@@ -309,24 +319,37 @@ struct DulcetArtistHeroActions: View {
             Button(action: shuffle) {
                 Image(systemName: "shuffle")
                     .font(.title3.weight(.semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .frame(width: DulcetMetrics.heroSecondaryGlyphFrame, height: DulcetMetrics.heroSecondaryGlyphFrame)
             }
             .modifier(DulcetHeroButtonStyle(prominent: false))
+            .accessibilityShowsLargeContentViewer()
             .accessibilityLabel(DulcetStrings.shuffle)
             .accessibilityIdentifier("dulcet.artist.shuffle")
             .accessibilitySortPriority(0)
-            Button(action: play) {
-                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                    .font(.title2.weight(.semibold))
-                    .frame(width: DulcetMetrics.heroPlayGlyphFrame, height: DulcetMetrics.heroPlayGlyphFrame)
-            }
+            Button(action: play) { playGlyph }
             .modifier(DulcetHeroButtonStyle(prominent: true))
+            .accessibilityShowsLargeContentViewer()
             .accessibilityLabel(isPlaying ? DulcetStrings.pause : DulcetStrings.play)
             .accessibilityIdentifier("dulcet.artist.play")
             // VoiceOver reaches Play before Shuffle, as it reads every other page's pair.
             .accessibilitySortPriority(1)
         }
         .disabled(!isEnabled)
+    }
+
+    private var playGlyph: some View {
+        let glyph = Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+            .font(.title2.weight(.semibold))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        return Group {
+            if let pair = DulcetArtistHeroLayout.prominentGlyphPair(isEnabled: isEnabled) {
+                glyph.dulcetForeground(pair)
+            } else {
+                glyph
+            }
+        }
+        .frame(width: DulcetMetrics.heroPlayGlyphFrame, height: DulcetMetrics.heroPlayGlyphFrame)
     }
 }
 
@@ -341,7 +364,7 @@ private struct DulcetHeroButtonStyle: ViewModifier {
                 content.buttonStyle(.glass).buttonBorderShape(.circle).environment(\.colorScheme, .dark)
             }
         } else if prominent {
-            content.buttonStyle(.borderedProminent).buttonBorderShape(.circle)
+            content.buttonStyle(.dulcetProminent).buttonBorderShape(.circle)
         } else {
             content.buttonStyle(.bordered).buttonBorderShape(.circle).tint(.white).environment(\.colorScheme, .dark)
         }

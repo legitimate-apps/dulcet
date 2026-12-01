@@ -325,6 +325,38 @@ class AndroidTvProductionLibraryReaderAppConformanceTest {
      */
     @Test fun albumsAndArtistsOpenFromTheRemoteAndBackReturnsFocusToWhatOpenedThem() {
         environment.proxy.unpark()
+        val artistAlbums = environment.server.get("getArtist", mapOf("id" to environment.server.artistId(ARTIST)))
+            .getJSONObject("artist").getJSONArray("album")
+        fun releaseDate(album: org.json.JSONObject): String {
+            val original = album.optJSONObject("originalReleaseDate")
+            if (original != null) {
+                return "%04d-%02d-%02d".format(original.optInt("year"), original.optInt("month"), original.optInt("day"))
+            }
+            return album.optString("year")
+        }
+        val orderedAlbums = (0 until artistAlbums.length()).map { artistAlbums.getJSONObject(it) }
+            .sortedWith(
+                compareByDescending<org.json.JSONObject>(::releaseDate)
+                    .thenBy { it.optString("name").lowercase() }
+                    .thenBy { it.optString("id") },
+            )
+        fun isAlbumGroup(album: org.json.JSONObject): Boolean {
+            val types = album.optJSONArray("releaseTypes")
+            if (types != null && types.length() > 0) {
+                for (index in 0 until types.length()) {
+                    when (types.getString(index).lowercase().replace("-", "").replace(" ", "")) {
+                        "ep", "single", "compilation" -> return false
+                    }
+                }
+                return true
+            }
+            return album.optInt("songCount") !in 1..6
+        }
+        val artistAlbumIndex = assertNotNull(orderedAlbums.indices.drop(1).firstOrNull {
+            isAlbumGroup(orderedAlbums[it])
+        }, "The artist must have a non-first release in the Albums group")
+        val artistAlbumTag = "artist.album.$artistAlbumIndex"
+        println("TV ARTIST ORACLE tag=$artistAlbumTag title=${orderedAlbums[artistAlbumIndex].optString("name")}")
         // Listen Now opens first; Browse gives focus to its catalog categories beside its shelves.
         await("Listen Now at launch") { exists("listenNow.surface") }
         show("browse.open")
@@ -350,13 +382,13 @@ class AndroidTvProductionLibraryReaderAppConformanceTest {
         focus(artist)
         key(Key.DirectionCenter)
         await("artist $ARTIST open, focus on Play") { titleIs("artist.title", ARTIST) && focused("artist.play") }
-        await("the artist's albums") { exists("artist.album.1") }
-        val second = texts("artist.album.1").first()
-        focus("artist.album.1")
+        await("the artist's albums") { exists(artistAlbumTag) }
+        val second = texts(artistAlbumTag).first()
+        focus(artistAlbumTag)
         key(Key.DirectionCenter)
         await("album $second open from the artist") { titleIs("album.title", second) && focused("album.play") }
         back()
-        await("Back to the artist, on that album") { focused("artist.album.1") }
+        await("Back to the artist, on that album") { focused(artistAlbumTag) }
         back()
         await("Back to the artists, on $ARTIST") { focused(artist) }
         back()

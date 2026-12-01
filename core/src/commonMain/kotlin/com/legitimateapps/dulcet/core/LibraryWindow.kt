@@ -1918,7 +1918,7 @@ internal fun CachedAlbum.toItem(pending: PendingUserState?): LibraryItem.Album {
         detailComplete = detailComplete,
         releaseTypes = record.releaseTypes,
         originalReleaseDate = record.originalReleaseDate,
-        discographyGroup = discographyGroup(record.releaseTypes),
+        discographyGroup = discographyGroup(record.releaseTypes, record.songCount),
     )
 }
 

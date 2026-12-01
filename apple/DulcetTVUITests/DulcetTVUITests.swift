@@ -1356,16 +1356,14 @@ final class DulcetTVUITests: XCTestCase {
             restCall("getArtist", [URLQueryItem(name: "id", value: artists[artistIndex].id)], server: server)?["artist"] as? [String: Any],
             "The server must read \(artistName)")
         let artistAlbumRecords = try XCTUnwrap(artistPage["album"] as? [[String: Any]])
-        // This corpus has one release year, only the Albums group and no more precise original
-        // dates. Prove those conditions before using title order as the newest-first tie break;
+        // This corpus has one release year and no more precise original dates. Prove those
+        // conditions before using group order and then title as the newest-first tie break;
         // getArtist's raw response order is no longer the artist-page ordering contract.
         let artistYears = artistAlbumRecords.compactMap { $0["year"] as? Int }
         XCTAssertFalse(artistYears.isEmpty)
         XCTAssertEqual(artistYears.count, artistAlbumRecords.count)
         XCTAssertEqual(Set(artistYears).count, 1, "This proof needs albums tied on release year")
         for album in artistAlbumRecords {
-            XCTAssertTrue((album["releaseTypes"] as? [String] ?? []).allSatisfy { $0.lowercased() == "album" },
-                "This proof needs only the Albums group, including the untyped fallback")
             let original = album["originalReleaseDate"] as? [String: Any] ?? [:]
             let year = original["year"] as? Int ?? 0
             XCTAssertTrue(year == 0 || year == artistYears.first,
@@ -1375,7 +1373,19 @@ final class DulcetTVUITests: XCTestCase {
             XCTAssertEqual(album["artistId"] as? String, artists[artistIndex].id,
                 "This proof needs this artist's own albums, with no Appears On group")
         }
+        func groupIndex(_ album: [String: Any]) -> Int {
+            let types = (album["releaseTypes"] as? [String] ?? []).map {
+                $0.lowercased().replacingOccurrences(of: "-", with: "").replacingOccurrences(of: " ", with: "")
+            }
+            if types.contains("compilation") { return 2 }
+            if types.contains(where: { $0 == "ep" || $0 == "single" }) { return 1 }
+            if !types.isEmpty { return 0 }
+            let songCount = album["songCount"] as? Int ?? 0
+            return (1...6).contains(songCount) ? 1 : 0
+        }
         let artistAlbums = artistAlbumRecords.sorted { lhs, rhs in
+            let groupDifference = groupIndex(lhs) - groupIndex(rhs)
+            if groupDifference != 0 { return groupDifference < 0 }
             let left = (lhs["name"] as? String ?? "").lowercased()
             let right = (rhs["name"] as? String ?? "").lowercased()
             return left == right ? (lhs["id"] as? String ?? "") < (rhs["id"] as? String ?? "") : left < right

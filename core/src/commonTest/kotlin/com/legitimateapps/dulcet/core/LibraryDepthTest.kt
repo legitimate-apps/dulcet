@@ -67,6 +67,27 @@ class LibraryDepthTest {
         assertEquals("epsSingles", store.bind(binding).album("new")!!.toItem(null).discographyGroup)
     }
 
+    @Test fun untypedDiscographyUsesSongCountFallbackWithoutOverridingServerTypes() = withSeenCache { store, _ ->
+        val cache = store.bind(binding)
+        val records = listOf(
+            CacheAlbumRecord("single", "Single", songCount = 1),
+            CacheAlbumRecord("ep", "EP", songCount = 6),
+            CacheAlbumRecord("album", "Album", songCount = 7),
+            CacheAlbumRecord("empty", "Empty", songCount = 0),
+            CacheAlbumRecord("unknown", "Unknown"),
+            CacheAlbumRecord("typed", "Typed", songCount = 1, releaseTypes = listOf("album")),
+            CacheAlbumRecord("live", "Live", songCount = 1, releaseTypes = listOf("live")),
+            CacheAlbumRecord("typed-ep", "Typed EP", songCount = 12, releaseTypes = listOf("ep")),
+            CacheAlbumRecord("compilation", "Compilation", songCount = 1, releaseTypes = listOf("compilation")),
+        )
+        cache.writeEntities(stamp(cache), CacheEntitySource.ListPage, CacheEntities(albums = records))
+        val groups = records.map { cache.album(it.rawId)!!.toItem(null).discographyGroup }
+        assertEquals(
+            listOf("epsSingles", "epsSingles", "albums", "albums", "albums", "albums", "albums", "epsSingles", "compilations"),
+            groups,
+        )
+    }
+
     @Test fun discographyUsesDateThenYearAndGroupsCompilationAndGuestCredits() = withSeenCache { store, _ ->
         val cache = store.bind(binding)
         val records = listOf(

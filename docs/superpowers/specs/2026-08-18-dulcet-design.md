@@ -8110,6 +8110,22 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-11-29 — Artist pages lead with compact Top Songs and usable release groups (§16.14, §16.18).**
+On iPhone, iPad and Mac an artist's Top Songs shows four rows, with See All pushing a native page over
+the same bounded 20-song reader query; tvOS keeps its ten-row focus path. On the artist's own page a
+song's subtitle names its album without repeating the artist. Release tiles reuse the existing direct
+Add to My Library control and its account-scoped optimistic mutation. Discography keeps its
+original-date/year newest-first order and four-group vocabulary: Albums, Singles & EPs, Compilations
+and Appears On. Server `releaseTypes` remains authoritative whenever present. With no types, one to
+six songs classifies as Singles & EPs, seven or more as Albums, and zero or an unknown count stays
+Albums. Explicit live and other non-EP types stay Albums; no platform-specific group is invented.
+At accessibility text sizes the iPhone hero grows to fit the stacked title and actions instead of
+clipping or fading them out at rest. Hero symbols cap at XXXL and offer the Large Content Viewer;
+page text colour is scoped below the hero, and enabled Play uses the registered `labelOnAccentFill`
+glyph pair, so native prominent controls keep their contrast in both schemes. Disabled Play retains
+the system glyph colour. The pre-iOS-26 prominent
+fallback uses the shared `dulcetProminent` style.
+
 **2026-11-29 — Album membership covers its songs; Library Artists bridge and Now Playing actions (§29.9).**
 OBSERVED on the test iPhone, 2026-11-29: ORQUÍDEAS was present only through downloads, so its mixed marks were not an added-album membership case. OBSERVED on an iPhone 17 Pro simulator against a disposable Dulcet Server: an explicitly added album's header and track rows agreed, including after an offline relaunch. The wire contract stores membership per item (`addToDulcetLibrary(albumId=...)` adds only the album row). Rule now: an album in My Library (persisted or pending) makes all of its songs members (`added`) across the album header, track rows, Search and Now Playing, online, offline and after relaunch, both through cached album tracks (`tracksOfMemberAlbums`) and through a track's `albumRawId` before its album detail is cached. Confirmed and pending member albums' complete cached details are exempt from seen-cache detail release. A track whose membership comes only from its album says **Remove Album from Library** and targets that album through the existing album-removal operation; an explicitly added song keeps **Remove from Library** and its own song operation. There is no client-side expansion into independent sibling mutations. A future server-side operation can own an atomic exception for one song of an album. Apple's `AppleLibrarySearchRow` carries `albumRawId` into `DulcetReaderSearchRow` and `DulcetSearchResult.playableTrack`. On iPhone, iPad and Mac, Library > Artists uses the title `Library Artists` and links empty or sparse views directly to Server Artists (`showServerArtists()`), matching Library Albums. Now Playing's More (`...`) menu exposes the membership action and Download. Android inherits the shared presentation and core removal rule; its UI wording and additional controls are a follow-up.
 
@@ -9796,8 +9812,9 @@ Albums retain the existing `getAlbumList2` window and scan-stamp rules: title, a
 pages; they never claim whole-library coverage. `byYear` excludes albums whose server supplies no
 year. Optional OpenSubsonic `releaseTypes` and `originalReleaseDate` survive the cache and both
 bridges. An artist's discography is newest first, using original date then year, with Albums,
-EPs & Singles, Compilations and Appears On groups when the server supplies the corresponding
-metadata/credits; untyped releases remain Albums, and undated releases follow dated ones.
+Singles & EPs, Compilations and Appears On groups when the server supplies the corresponding
+metadata/credits. With no release types, one to six songs classifies as Singles & EPs and seven
+or more as Albums; zero or an unknown count stays Albums. Undated releases follow dated ones.
 
 Songs uses empty-query `search3`, requesting only songs and paging with `songCount`/`songOffset`
 through the same guarded reader window. A server that rejects this enumeration leaves explicitly

@@ -168,6 +168,28 @@ final class DulcetMacDesignTourTest: XCTestCase {
             return
         }
 
+        if !requestedScreens.isEmpty && requestedScreens.isSubset(of: ["artist", "artist-discography"]) {
+            store.accountServerURL = serverURL
+            store.accountUsername = username
+            store.accountPassword = password
+            store.accountAllowLocalHTTP = true
+            store.submitAccountConnection()
+            guard await waitFor(seconds: 45, { store.snapshot.accountConnected && session.mode == .connected }) else {
+                XCTFail("The artist tour must connect to its disposable server")
+                return
+            }
+            await step("artist") {
+                store.selectDestination(.library)
+                store.selectLibrarySection(.artists)
+                guard await self.press("dulcet.library.artist", label: "Dulcet Fixtures") else { return false }
+                guard await self.find("dulcet.artist.play") != nil,
+                      await self.find("dulcet.artist.shuffle") != nil,
+                      await self.find("dulcet.artist.topSongs") != nil else { return false }
+                return true
+            }
+            return
+        }
+
         if environment["DULCET_DESIGN_TOUR_PLAYER_ONLY"] == "1" {
             let listening = DulcetCoreListeningSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: defaultsSuite)))
             playback.listeningSettings = listening
@@ -1533,8 +1555,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
             ])?["searchResult3"] as? [String: Any])?["song"] as? [[String: Any]] ?? []
             ids += songs.compactMap { $0["id"] as? String }
         }
-        // Ten played songs by the corpus's artist fill the artist page's Top Songs, so its rank
-        // column is photographed at two digits.
+        // Ten played songs give the artist a four-song preview and a populated native See All page.
         let artistSongs = ((await call("search3", [
             URLQueryItem(name: "query", value: "Dulcet"), URLQueryItem(name: "songCount", value: "40"),
             URLQueryItem(name: "albumCount", value: "0"), URLQueryItem(name: "artistCount", value: "0"),
@@ -1542,10 +1563,12 @@ final class DulcetMacDesignTourTest: XCTestCase {
             .filter { $0["artist"] as? String == "Dulcet Fixtures" }.compactMap { $0["id"] as? String }
         var plays = 0
         for id in artistSongs.prefix(10) {
+            // Navidrome's local Top Songs admits starred or five-star songs, not plays alone.
+            let starred = await call("star", [URLQueryItem(name: "id", value: id)])
             let played = await call("scrobble", [
                 URLQueryItem(name: "id", value: id), URLQueryItem(name: "submission", value: "true"),
             ])
-            if played != nil { plays += 1 }
+            if starred != nil && played != nil { plays += 1 }
         }
         print("DULCET DESIGN TOUR top-songs plays=\(plays)")
         let created = await call("createPlaylist", [URLQueryItem(name: "name", value: playlistName)]

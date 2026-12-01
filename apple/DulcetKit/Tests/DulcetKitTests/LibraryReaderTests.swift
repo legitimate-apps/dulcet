@@ -3098,7 +3098,7 @@ func discoverSongPlaybackUsesAnExactScopedLookupWithoutATitleSearch(duration: In
 
 // MARK: - Capped lists
 
-/// Top Songs draws its first ten rows and nothing more. The device fallback behind it reports an
+/// Full Top Songs draws only the bounded reader response. The device fallback behind it reports an
 /// open end it never reads past, so the screen offered a Load More that did nothing; a capped list
 /// never offers one, while an uncapped open list still does.
 #if os(macOS)
@@ -3121,6 +3121,25 @@ func artistTopSongsShowsOnlyWithASong() {
     #expect(!DulcetArtistTopSongs.showsSection(window([], coverage: "complete")))
     #expect(!DulcetArtistTopSongs.showsSection(window([], freshness: .loading, coverage: "open")))
     #expect(DulcetArtistTopSongs.showsSection(window([item("track", "t1")], coverage: "open")))
+}
+
+@Test func artistTopSongsLimitAndSeeAllMatchPlatform() {
+    let songs = (0..<25).map { item("track", "song-\($0)") }
+#if os(tvOS)
+    #expect(DulcetArtistTopSongs.displayItems(songs).count == 10)
+    #expect(!DulcetArtistTopSongs.showsSeeAll(songs))
+#else
+    #expect(DulcetArtistTopSongs.previewItems(songs).map(\.id.rawID) == ["song-0", "song-1", "song-2", "song-3"])
+    #expect(DulcetArtistTopSongs.displayItems(songs).count == 20)
+    #expect(DulcetArtistTopSongs.showsSeeAll(songs))
+    #expect(!DulcetArtistTopSongs.showsSeeAll(Array(songs.prefix(4))))
+#endif
+}
+
+@Test func artistContextSubtitleDropsOnlyTheArtistPrefix() {
+    #expect(dulcetTrackSubtitle(artists: ["Pavement"], album: "Crooked Rain, Crooked Rain", showsArtist: false) == "Crooked Rain, Crooked Rain")
+    #expect(dulcetTrackSubtitle(artists: ["Pavement"], album: "Crooked Rain, Crooked Rain", showsArtist: true) == "Pavement · Crooked Rain, Crooked Rain")
+    #expect(dulcetTrackSubtitle(artists: ["A", "B"], album: "Album", showsArtist: true) == "A and B · Album")
 }
 
 // MARK: - Library row labels
