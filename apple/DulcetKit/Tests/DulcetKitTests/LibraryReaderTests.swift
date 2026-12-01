@@ -765,6 +765,51 @@ func tryAgainIsTheReconnectNeverAScreensOwnRead() throws {
 }
 
 @Test @MainActor
+func myLibraryDetectionStartsAfterTheFirstSuccessfulConnectionOfEachReader() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    let live = DulcetReaderConnection(
+        epochKnown: true, serverReportsNoEpoch: true, discardedPendingChanges: 0, errorKind: nil)
+    session.open(account: readerAccount, mode: .connected)
+    let first = try #require(factory.made.first)
+    first.answerConnections(DulcetReaderConnection(
+        epochKnown: false, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: "unreachable"))
+    #expect(first.libraryRefreshes == 0)
+
+    session.reconnect()
+    first.answerConnections(live)
+    #expect(first.libraryRefreshes == 1, "The first successful connection starts My Library detection")
+
+    session.reconnect()
+    first.answerConnections(live)
+    #expect(first.libraryRefreshes == 2, "Reconnect retries My Library detection while availability is still unknown")
+
+    first.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
+    session.reconnect()
+    first.answerConnections(live)
+    #expect(first.libraryRefreshes == 3, "Reconnect refreshes My Library again when the server supports it")
+
+    first.libraryHandler?(DulcetMyLibrarySnapshot(availability: .unavailable))
+    session.reconnect()
+    first.answerConnections(live)
+    #expect(first.libraryRefreshes == 3, "Reconnect skips My Library once the server is known to lack it")
+
+    let other = DulcetLibraryReaderAccount(
+        providerInstanceID: "provider-reader",
+        normalizedServerURL: "https://music.example.invalid",
+        username: "another-listener",
+        password: "changed-password",
+        allowLocalHTTP: false
+    )
+    session.open(account: other, mode: .connected)
+    first.finishClose()
+    let second = try #require(factory.made.last)
+    #expect(second !== first)
+    second.answerConnections(live)
+    #expect(second.libraryRefreshes == 1, "A newly opened reader starts its own detection")
+}
+
+@Test @MainActor
 func rejectedReaderIgnoresHeldSuccessAndRequiresNegotiationBeforeANewLifetime() throws {
     let factory = RecordingReaderFactory()
     let session = DulcetLibrarySession(factory: factory)
