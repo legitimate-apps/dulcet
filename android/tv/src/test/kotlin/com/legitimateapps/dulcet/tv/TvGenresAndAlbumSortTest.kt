@@ -21,9 +21,12 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import com.legitimateapps.dulcet.core.AndroidAlbumListType
 import com.legitimateapps.dulcet.core.AndroidLibraryItemsOrder
+import com.legitimateapps.dulcet.core.AndroidLibraryCachedReason
+import com.legitimateapps.dulcet.core.AndroidLibraryFreshness
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.PlaybackEndpointAccount
+import com.legitimateapps.dulcet.library.LibraryObservation
 import com.legitimateapps.dulcet.library.toReaderAccount
 import com.legitimateapps.dulcet.library.AlbumSort
 import com.legitimateapps.dulcet.playback.PlaybackIntents
@@ -140,9 +143,14 @@ class TvGenresAndAlbumSortTest {
         var moves = 0
         while (!focused("genre.track.${end - 1}") && moves < 60) { key(Key.DirectionDown); moves += 1 }
         assertFocused("genre.track.${end - 1}")
-        await("the page read, its status read failing") { end in offsets() }
-        awaitQuiet(::offsets)
-        assertTrue(!exists("genre.track.$end"), "a page whose status read failed is not used")
+        val list = compose.onNodeWithTag("genre.surface")
+        fun failedPublication(): Boolean {
+            val frame = list.fetchSemanticsNode().config[LibraryObservation].surfaces["genre:Jazz"]?.lastOrNull()
+            return (frame?.freshness as? AndroidLibraryFreshness.Cached)?.reason is AndroidLibraryCachedReason.Failed
+        }
+        val nextTag = "genre.track.$end"
+        await("the page read and its failed status published") { end in offsets() && failedPublication() }
+        assertTrue(!exists(nextTag), "a page whose status read failed is not used")
 
         val lastTag = "genre.track.${end - 1}"
         val previousTag = "genre.track.${end - 2}"
@@ -150,7 +158,7 @@ class TvGenresAndAlbumSortTest {
         // A failed read can complete while the last row is still clipped by the bottom edge.
         // Park at the list's end with the fault still armed so both rows fit before taking the
         // geometry baseline. The lazy list has a header, so the last track's item index is end.
-        compose.onNodeWithTag("genre.surface").performScrollToIndex(end)
+        list.performScrollToIndex(end)
         await("both end rows fully inside the viewport") {
             listOf(lastTag, previousTag).all { tag ->
                 val row = compose.onNodeWithTag(tag).fetchSemanticsNode()
@@ -158,20 +166,27 @@ class TvGenresAndAlbumSortTest {
             }
         }
         assertFocused(lastTag)
-        awaitQuiet(::offsets)
         val before = lastRowBounds()
-        val asked = offsets().size
         key(Key.DirectionUp)
         assertFocused(previousTag)
         assertEquals(before, lastRowBounds(), "condition: moving up did not scroll")
-        assertEquals(asked, offsets().size, "moving away from the last row did not ask for its page")
-        server.scanFailureCode = null
-        key(Key.DirectionDown)
-        assertFocused(lastTag)
-        assertEquals(before, lastRowBounds(), "condition: moving down did not scroll")
-        await("the owed page, made when the remote reached the end again") {
-            offsets().drop(asked).contains(end) && exists("genre.track.$end")
+        // The setup scroll can ask for an owed page. Keep its refusal in force
+        // until the reader has published the failed result with focus away from the end.
+        awaitQuiet(::offsets)
+        await("failed page with focus away from the last row") { failedPublication() && !exists(nextTag) }
+        val asked = offsets().size
+        server.holdScanStatus = true
+        try {
+            key(Key.DirectionDown)
+            assertFocused(lastTag)
+            await("a new request for the owed page after Down") { end in offsets().drop(asked) }
+            assertEquals(before, lastRowBounds(), "condition: moving down did not scroll")
+            assertTrue(!exists(nextTag), "the requested page must await its status read")
+            server.scanFailureCode = null
+        } finally {
+            server.releaseScanStatus()
         }
+        await("the owed page published after its successful status read") { exists(nextTag) }
     }
 
     /** With no notice to show, a genre's title starts at the page inset every other titled page uses. */
