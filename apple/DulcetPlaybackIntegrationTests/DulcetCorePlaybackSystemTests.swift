@@ -249,9 +249,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await fixture.waitFor { center.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String == "Track a" }
         XCTAssertEqual(center.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String, "Track a")
         XCTAssertNil(center.nowPlayingInfo?[MPMediaItemPropertyArtwork])
-        engine.reportCurrentItemReadyForTesting(duration: 120, seekability: .seekable)
-        await fixture.waitFor { controller.currentPresentation.nowPlaying?.phase == .ready }
         controller.send(.pause)
+        engine.reportCurrentItemReadyForTesting(duration: 120, seekability: .seekable)
         await fixture.waitFor { controller.currentPresentation.nowPlaying?.phase == .paused }
         XCTAssertEqual(controller.currentPresentation.nowPlaying?.phase, .paused)
 
