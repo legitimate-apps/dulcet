@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.pressKey
@@ -143,15 +144,31 @@ class TvGenresAndAlbumSortTest {
         awaitQuiet(::offsets)
         assertTrue(!exists("genre.track.$end"), "a page whose status read failed is not used")
 
-        server.scanFailureCode = null
-        val before = compose.onNodeWithTag("genre.track.${end - 1}").fetchSemanticsNode().boundsInRoot
+        val lastTag = "genre.track.${end - 1}"
+        val previousTag = "genre.track.${end - 2}"
+        fun lastRowBounds() = compose.onNodeWithTag(lastTag).fetchSemanticsNode().boundsInRoot
+        // A failed read can complete while the last row is still clipped by the bottom edge.
+        // Park at the list's end with the fault still armed so both rows fit before taking the
+        // geometry baseline. The lazy list has a header, so the last track's item index is end.
+        compose.onNodeWithTag("genre.surface").performScrollToIndex(end)
+        await("both end rows fully inside the viewport") {
+            listOf(lastTag, previousTag).all { tag ->
+                val row = compose.onNodeWithTag(tag).fetchSemanticsNode()
+                row.boundsInRoot.height == row.size.height.toFloat()
+            }
+        }
+        assertFocused(lastTag)
+        awaitQuiet(::offsets)
+        val before = lastRowBounds()
         val asked = offsets().size
         key(Key.DirectionUp)
-        assertFocused("genre.track.${end - 2}")
-        assertEquals(before, compose.onNodeWithTag("genre.track.${end - 1}").fetchSemanticsNode().boundsInRoot,
-            "condition: the list did not move, so no scroll asked")
+        assertFocused(previousTag)
+        assertEquals(before, lastRowBounds(), "condition: moving up did not scroll")
+        assertEquals(asked, offsets().size, "moving away from the last row did not ask for its page")
+        server.scanFailureCode = null
         key(Key.DirectionDown)
-        assertFocused("genre.track.${end - 1}")
+        assertFocused(lastTag)
+        assertEquals(before, lastRowBounds(), "condition: moving down did not scroll")
         await("the owed page, made when the remote reached the end again") {
             offsets().drop(asked).contains(end) && exists("genre.track.$end")
         }
