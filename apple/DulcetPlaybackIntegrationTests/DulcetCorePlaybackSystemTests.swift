@@ -172,7 +172,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertNotEqual(attempt.rawValue, before.currentSession?.attemptId)
         // Before Ready, the core uses -1 for an as-yet-unreported engine position.
         fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .notSeekable))
-        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .paused }
+        await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Ready" }
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.phase, "Ready")
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused)
         XCTAssertEqual(fixture.engine.count("play"), plays)
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.elapsed, .zero)

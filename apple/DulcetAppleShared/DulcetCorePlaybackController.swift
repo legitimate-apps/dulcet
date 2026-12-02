@@ -705,6 +705,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 requiresSeekable: false
             ) else { return }
             routePlaybackWanted = false
+            if routeRecoveryTask != nil {
+                engine.withdrawPausedSelection(for: .init(session.attemptId))
+            }
             routeRecoveryTask?.cancel(); routeRecoveryTask = nil
             execute(.pause(commandID: commandID("pause")))
         case .toggle:
@@ -2223,6 +2226,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if recoverable {
             heldRouteFailureAttempt = attemptId
             scheduleRouteRecovery(attemptID: attemptId, error: .transport)
+            if routeRecoveryTask == nil {
+                engine.withdrawPausedSelection(for: .init(attemptId))
+            }
             if routePlaybackWanted { publishPreparing() }
             else { publish(transition) }
             return
@@ -2259,7 +2265,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if routeRecoveryBegan == nil { routeRecoveryBegan = clock.now }
         let delay = client.routeRecoveryRetryDelay(errorKind: error.coreName,
             elapsedMilliseconds: routeRecoveryElapsedMilliseconds(), previousDelayMilliseconds: routeRecoveryDelayMilliseconds)
-        guard delay >= 0 else { routePlaybackWanted = false; publishFailure(); return }
+        guard delay >= 0 else {
+            routePlaybackWanted = false
+            engine.withdrawPausedSelection(for: .init(attemptID))
+            publishFailure()
+            return
+        }
         routeRecoveryDelayMilliseconds = min(60_000, routeRecoveryDelayMilliseconds * 2)
         let binding = mediaBindingGeneration
         routeRecoveryTask = Task { @MainActor [weak self] in
@@ -2267,11 +2278,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             guard let self, !Task.isCancelled, mediaBindingGeneration == binding else { return }
             routeRecoveryTask = nil
             guard routePlaybackWanted, hasIdentityAuthority, wireClient != nil,
-                  queueClient.snapshot().snapshot?.currentSession?.attemptId == attemptID else { return }
+                  queueClient.snapshot().snapshot?.currentSession?.attemptId == attemptID else {
+                engine.withdrawPausedSelection(for: .init(attemptID))
+                return
+            }
             guard networkAvailable else { scheduleRouteRecovery(attemptID: attemptID, error: error); return }
             let transition = queueClient.retryCurrentForRouteRecovery(shouldAutoPlay: routePlaybackWanted)
             guard transition.errorKind == nil, let directive = transition.startDirective else {
-                routePlaybackWanted = false; publish(transition); return
+                routePlaybackWanted = false
+                engine.withdrawPausedSelection(for: .init(attemptID))
+                publish(transition)
+                return
             }
             publishPreparing()
             start(directive, allowsUnavailableServerProbe: true, preservingRouteRecovery: true)
