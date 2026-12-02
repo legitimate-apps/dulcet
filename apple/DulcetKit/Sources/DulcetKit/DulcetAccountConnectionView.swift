@@ -170,7 +170,8 @@ struct DulcetAccountConnectionView: View {
         moveFocus(to: target)
 #else
         // onChange does not replay focus assigned during the first appearance.
-        focusDidChange?(moveFocus(to: target))
+        let initialFocus = moveFocus(to: target)
+        focusDidChange?(initialFocus)
 #endif
     }
 
