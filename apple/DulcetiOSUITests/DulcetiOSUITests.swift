@@ -5153,22 +5153,23 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             control.tap()
             return true
         }
-        func pause(startIfNeeded: Bool = false) -> Bool {
+        func startAndPause() -> Bool {
             // Selecting the final row keeps its title stable even if a slow host lets it end.
             // Play in that case starts it again; Previous must then step from its paused start.
-            if startIfNeeded, button("Play") != nil, !press("Play") { return false }
-            let deadline = Date().addingTimeInterval(10)
-            while button("Pause") == nil, Date() < deadline {
+            if button("Play") != nil, !press("Play") { return false }
+            let startDeadline = Date().addingTimeInterval(10)
+            while button("Pause") == nil, Date() < startDeadline {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.1))
             }
             guard press("Pause") else { return false }
-            while button("Play") == nil, Date() < deadline {
+            let pauseDeadline = Date().addingTimeInterval(10)
+            while button("Play") == nil, Date() < pauseDeadline {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.1))
             }
             XCTAssertNotNil(button("Play"), "The current song must pause")
             return button("Play") != nil
         }
-        guard pause(startIfNeeded: true) else { return }
+        guard startAndPause() else { return }
         XCTAssertEqual(title.label, "UI Playback Canary", "The control must start on the paused third song")
         print("DULCET PAUSED PREVIOUS CONTROL old-label-matches=\(app.buttons.matching(NSPredicate(format: "label == %@", "Previous")).count)"
             + " actual-label=Previous Song title=\(title.label.debugDescription)")
@@ -5176,10 +5177,11 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         // a slow host gets there before it pauses (OBSERVED in runs 42319950297 and 42334175464).
         guard press("Previous Song") else { return }
         if !waitForLabel("Thirty One Seconds", of: title, timeout: 4), !press("Previous Song") { return }
-        guard waitForLabel("Thirty One Seconds", of: title, timeout: 10), pause() else {
+        guard waitForLabel("Thirty One Seconds", of: title, timeout: 10) else {
             XCTFail("Previous from the paused third song must select the second; title=\(title.label)")
             return
         }
+        guard awaitPausedTransport(in: app) else { return }
         print("DULCET PAUSED PREVIOUS CONTROL actual-press=third-to-second paused=true")
         guard bringPausedNowPlaying(to: "Twenty Nine Seconds", in: app) else { return }
         XCTAssertEqual(title.label, "Twenty Nine Seconds")
@@ -5704,65 +5706,49 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
     /// Re-query all transport copies, skipping departed or untappable hidden-bar copies.
     @MainActor
     private func visiblePlayerButton(_ label: String, in app: XCUIApplication) -> XCUIElement? {
-        app.buttons.matching(NSPredicate(format: "label == %@", label))
+        let controls = label == "Play" || label == "Pause"
+            ? app.buttons.matching(identifier: "dulcet.now-playing.play-pause")
+            : app.buttons
+        return controls.matching(NSPredicate(format: "label == %@", label))
             .allElementsBoundByIndex.first { self.playerElementIsHittable($0) }
     }
 
-    /// Returns to the proof's song through actual transport presses, then leaves it paused so
-    /// a delayed heart or stars tap cannot reach a song that advanced automatically. Previous
-    /// starts the song it steps back to, so pause again after that press. Past a song's opening
-    /// it only rewinds, and a held song stays held (OBSERVED in run 42245919600: the same title,
-    /// Elapsed 0:00, Play), so the next press steps back. Four presses also cover a finished
-    /// queue's first Previous replaying its final selection before stepping backward.
+    @MainActor
+    private func awaitPausedTransport(in app: XCUIApplication) -> Bool {
+        let play = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.visiblePlayerButton("Play", in: app) != nil
+        }, object: nil)
+        guard XCTWaiter.wait(for: [play], timeout: 10) == .completed else {
+            XCTFail("Now Playing must show its Play control while paused: " + app.debugDescription)
+            return false
+        }
+        return true
+    }
+
+    /// Returns through actual transport presses before a heart or stars tap. As specified in
+    /// §14.1, Previous from a paused track keeps the next selection paused. A press may first
+    /// rewind the current song; a finished queue can likewise replay its final selection.
     @MainActor
     private func bringPausedNowPlaying(to track: String, in app: XCUIApplication) -> Bool {
         closeNowPlayingMenu(in: app)
-        // Re-query by label: Pause becomes Play, and the hidden bar has another transport row.
-        func playerButton(_ label: String) -> XCUIElement? { visiblePlayerButton(label, in: app) }
-        func pauseCurrent(waitForStart: Bool) -> Bool {
-            let startedDeadline = Date().addingTimeInterval(10)
-            var pause = playerButton("Pause")
-            while pause == nil, Date() < startedDeadline {
-                if !waitForStart, playerButton("Play") != nil { return true }
-                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-                pause = playerButton("Pause")
-            }
-            guard let pause else {
-                XCTFail("The selected song must start before it can be paused: " + app.debugDescription)
-                return false
-            }
-            pause.tap()
-            let pausedDeadline = Date().addingTimeInterval(10)
-            while playerButton("Play") == nil, Date() < pausedDeadline {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-            }
-            guard playerButton("Play") != nil else {
-                XCTFail("Now Playing must pause before its heart or stars are tapped: " + app.debugDescription)
-                return false
-            }
-            return true
-        }
-        guard pauseCurrent(waitForStart: false) else { return false }
+        if let pause = visiblePlayerButton("Pause", in: app) { pause.tap() }
+        guard awaitPausedTransport(in: app) else { return false }
         let title = app.staticTexts["dulcet.now-playing.title"].firstMatch
         for press in 1...4 {
             let before = title.label
             if before == track { return true }
             // OBSERVED in run 38519386586: the old label "Previous" matched no buttons, so all
             // four optional taps were skipped. The actual accessible label is "Previous Song".
-            guard let previous = playerButton("Previous Song"), previous.isEnabled else {
+            guard let previous = visiblePlayerButton("Previous Song", in: app), previous.isEnabled else {
                 XCTFail("Now Playing must offer tappable Previous Song while returning to \(track): " + app.debugDescription)
                 return false
             }
             previous.tap()
             let answerDeadline = Date().addingTimeInterval(3)
-            while title.label == before, playerButton("Pause") == nil, Date() < answerDeadline {
+            while title.label == before, Date() < answerDeadline {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.1))
             }
-            if title.label == before, playerButton("Pause") == nil {
-                print("DULCET PAUSED NOW PLAYING previous-press=\(press) rewound=\(before.debugDescription)")
-                continue
-            }
-            guard pauseCurrent(waitForStart: true) else { return false }
+            guard awaitPausedTransport(in: app) else { return false }
             print("DULCET PAUSED NOW PLAYING previous-press=\(press) from=\(before.debugDescription) to=\(title.label.debugDescription)")
         }
         guard title.label == track else {
