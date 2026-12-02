@@ -484,6 +484,10 @@ enum DulcetStrings {
         formatted("album.accessibility", "%1$@, %2$@, %3$@", title, artists, tracks)
     }
 
+    static func playlistLength(songs: String, runtime: String) -> String {
+        formatted("playlist.length", "%1$@, %2$@", songs, runtime)
+    }
+
     static func albumMetadata(year: Int, tracks: String, duration: String) -> String {
         formatted(
             "album.metadata",
