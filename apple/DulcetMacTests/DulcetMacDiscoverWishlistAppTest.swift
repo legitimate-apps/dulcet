@@ -1,4 +1,6 @@
 import AppKit
+import DulcetCore
+import SQLite3
 import SwiftUI
 import XCTest
 @testable import DulcetKit
@@ -224,78 +226,144 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
 
     /// The receiver photographs this owned window with the compositor, preserving system glass.
     private func nativeBaselineTour() async throws {
-        let query = URLComponents(string: try required("CAPTURE_UPLOAD_URL"))?.queryItems
-        let requested = Set((query?.first(where: { $0.name == "screens" })?.value ?? "").split(separator: " ").map(String.init))
-        for style in ["light", "dark"] {
-            _ = try await control("reset", [:])
-            let app = try await launch(variant: style)
-            var number = 80
-            func photo(_ screen: String) async throws {
-                guard requested.isEmpty || requested.contains(screen) else { return }
-                number += 1
-                NSApp.activate(ignoringOtherApps: true); app.window.makeKeyAndOrderFront(nil)
-                app.window.display()
-                try await Task.sleep(for: .milliseconds(800))
-                let ack = try await request(required("CAPTURE_UPLOAD_URL"), body: [
-                    "name": "mac-\(style)-\(number)-\(screen)", "windowNumber": app.window.windowNumber,
-                ])
-                XCTAssertEqual(ack["stored"] as? Bool, true)
+        continueAfterFailure = false
+        let server = try server()
+        let run = UUID().uuidString
+        let name = "dulcet-mac-hosted-reader-\(run).db"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-feedback-\(run)")
+        let credentials = HostedCredentialStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        func open() async throws -> (HostedApp, DulcetCoreDownloadController) {
+            let downloads = DulcetCoreDownloadController(databaseName: name,
+                downloadRootURL: root, sessionConfiguration: .ephemeral)
+            let app = try await HostedApp(serverURL: server.baseURL, username: server.username,
+                password: server.password, run: run, toolbar: true,
+                downloadController: downloads, credentialStore: credentials, colorScheme: .light)
+            try await waitUntil(timeout: .seconds(30), "Dulcet My Library is Online") {
+                app.session.myLibrary.availability == .available && app.session.isOnline
             }
+            return (app, downloads)
+        }
+        func verifyDownloadedCopy(_ app: HostedApp) {
+            for phrase in ["age unknown", "your library has changed since"] {
+                XCTAssertNil(app.firstElement { (app.label($0) ?? "").localizedCaseInsensitiveContains(phrase) })
+            }
+        }
+        func shot(_ screen: String, window: NSWindow) async throws {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.display()
+            let result = try await request(required("CAPTURE_UPLOAD_URL"), body: [
+                "name": screen, "windowNumber": window.windowNumber,
+            ])
+            XCTAssertEqual(result["stored"] as? Bool, true)
+        }
+
+        do {
+            let (app, downloads) = try await open()
+            defer { app.close(); downloads.disconnect() }
             try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.library")
             _ = try await app.element(identifiedBy: "dulcet.myLibrary.browse", timeout: .seconds(20))
-            try await photo("library-empty")
+            app.store.showReaderPage(.downloaded)
+            _ = try await app.element(timeout: .seconds(20), described: "settled empty Downloaded") {
+                app.label($0) == "Nothing Downloaded Yet"
+            }
+            XCTAssertTrue(app.session.isOnline)
+            verifyDownloadedCopy(app)
+            try await shot("mac-light-01-downloaded-empty", window: app.window)
+
             try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.browse")
-            _ = try await app.element(identifiedBy: "dulcet.library.album", timeout: .seconds(30))
-            try await photo("browse")
-            let album = try await app.element(identifiedBy: "dulcet.library.album", timeout: .seconds(20))
-            try app.press(album, named: "Album")
-            // The album exposes membership in its native toolbar More menu.
-            // Finding a menu item in the closed window hierarchy can never witness it.
-            let offered = try await app.chooseMenuItem("Add to Library", described: "album membership") {
+            try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.section.albums")
+            let album = try await app.element(timeout: .seconds(30), described: "Fixture Album 00") {
+                app.identifier($0) == "dulcet.library.album" && (app.label($0) ?? "").hasPrefix("Fixture Album 00")
+            }
+            try app.press(album, named: "Fixture Album 00")
+            try await app.chooseMenuItem("Download", described: "album Download") {
                 let more = try await app.windowElement(identifiedBy: "dulcet.album.more", timeout: .seconds(20))
                 try app.press(more, named: "Album More")
             }
-            XCTAssertTrue(offered.contains("Add to Library"), "The album menu must offer the membership action")
-            try await waitUntil(timeout: .seconds(20), "album added") { !app.session.myLibrary.albums.isEmpty }
-            let personalSeed = try await control("populate-personal", [:])
-            XCTAssertEqual(personalSeed["populated"] as? Bool, true)
-            try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.library"); try await photo("library-personal")
-            try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.myLibrary.recent")
-            try await waitUntil(timeout: .seconds(15), "Recently Added section selected") { app.store.myLibrarySection == .recent }
-            try await photo("recently-added")
-            if requested == ["recently-added"] { app.close(); continue }
-            try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.myLibrary.songs")
-            try await waitUntil(timeout: .seconds(15), "Songs page opened") { app.store.readerPath.last == .myLibrarySection(.songs) }
-            _ = try await app.element(identifiedBy: "dulcet.reader.track", timeout: .seconds(30))
-            try await photo("songs")
+            let rawID = try await server.songID("Fixture Song 10", album: "Fixture Album 00")
+            let id = DulcetProviderItemID(providerInstanceID: "macos-hosted-\(run)", rawID: rawID)
+            try await waitUntil(timeout: .seconds(60), "manual Download writes a real local audio file") {
+                downloads.status(for: id) == .downloaded
+            }
+            XCTAssertTrue(app.session.myLibrary.albums.isEmpty)
             try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.library")
-            try await press("dulcet.reader.section.favourites", in: app)
-            _ = try await app.element(identifiedBy: "dulcet.library.album", timeout: .seconds(30))
-            _ = try await app.element(identifiedBy: "dulcet.library.artist", timeout: .seconds(30))
-            try await photo("favourites-populated")
-            try await search(in: app)
-            _ = try await item("Fixture Artist 00", in: app); try await photo("discover-search")
-            try await open("Fixture Artist 00", in: app)
-            _ = try await app.element(identifiedBy: "discover.artist.title", timeout: .seconds(20)); try await photo("discover-artist")
-            try await open("Fixture Album 00", in: app)
-            _ = try await app.element(identifiedBy: "discover.album.title", timeout: .seconds(20)); try await photo("discover-album")
-            try await scenario("offline"); try await press("discover.wish", in: app)
-            _ = try await app.element(identifiedBy: "wishlist.pending", timeout: .seconds(15))
-            try await photo("wishlist-pending")
-            try await wishlist(app)
-            _ = try await app.element(identifiedBy: "wishlist.pending", timeout: .seconds(15)); try await photo("wishlist")
-            try await scenario("normal")
-            let held = try await scenario("held-wishlist"); try await press("wishlist.refresh", in: app)
-            try await effect("held-wishlist", revision: held, flag: "held")
-            _ = try await app.element(identifiedBy: "wishlist.loading", timeout: .seconds(15)); try await photo("wishlist-loading")
-            _ = try await control("release-read", [:]); try await effect("held-wishlist", revision: held, flag: "released")
-            try await scenario("normal")
-            app.store.navigate(to: .search); app.store.popReader(to: [])
-            let busy = try await scenario("rate-limit-120"); try await search("BusyBaseline", in: app)
-            _ = try await app.element(timeout: .seconds(20), described: "busy error") { (app.label($0) ?? "").contains("Server is busy") }
-            try await effect("rate-limit-120", revision: busy); try await photo("discover-error")
-            try await scenario("normal"); app.close()
+            app.store.popReader(to: [])
+            _ = try await app.element(identifiedBy: "dulcet.myLibrary.home.downloaded", timeout: .seconds(20))
+            XCTAssertNil(app.firstElement { app.identifier($0) == "dulcet.myLibrary.browse" })
+            try await shot("mac-light-02-library-downloaded-only", window: app.window)
         }
+
+        do {
+            let (app, downloads) = try await open()
+            defer { app.close(); downloads.disconnect() }
+            try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.library")
+            _ = try await app.element(identifiedBy: "dulcet.myLibrary.home.downloaded", timeout: .seconds(20))
+            XCTAssertNil(app.firstElement { app.identifier($0) == "dulcet.myLibrary.browse" })
+            try await shot("mac-light-03-library-restored", window: app.window)
+            app.store.showReaderPage(.downloaded)
+            _ = try await app.element(timeout: .seconds(20), described: "downloaded album after reopening storage") {
+                app.identifier($0) == "dulcet.library.album" && (app.label($0) ?? "").hasPrefix("Fixture Album 00")
+            }
+            XCTAssertTrue(app.session.isOnline)
+            verifyDownloadedCopy(app)
+            try await shot("mac-light-04-downloaded-restored", window: app.window)
+        }
+
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let fm = FileManager.default
+        let databases = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/databases")
+        try fm.createDirectory(at: databases, withIntermediateDirectories: true)
+        let migration = try String(contentsOf: repo.appendingPathComponent("core/src/commonMain/sqldelight/migrations/13.sqm"), encoding: .utf8)
+        let fixture = repo.appendingPathComponent("tools/migration-fixtures/v12/database.db")
+        let dbName = "dulcet-feedback-\(UUID()).db"
+        let db = databases.appendingPathComponent(dbName)
+        defer { for suffix in ["", "-wal", "-shm"] { try? fm.removeItem(atPath: db.path + suffix) } }
+        try fm.copyItem(at: fixture, to: db)
+        func sqlite(_ sql: String) throws -> String {
+            let process = Process()
+            let out = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+            process.arguments = [db.path, sql]
+            process.standardOutput = out
+            try process.run()
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        _ = try sqlite("PRAGMA user_version=13; UPDATE schema_meta SET schema_version=13; " + migration)
+        let failedCredentials = HostedCredentialStore()
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(
+            connector: DulcetCoreAccountConnector(), credentialStore: failedCredentials,
+            acceptServerIdentity: { id, identity in
+                AppleMediaBindingClient.shared.acceptServerIdentity(databaseName: dbName,
+                    providerInstanceId: id, identity: identity)
+            }
+        ))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: DulcetAccountConnectionView().environment(store))
+        window.center()
+        defer { window.close() }
+        store.accountServerURL = server.baseURL
+        store.accountUsername = server.username
+        store.accountPassword = server.password
+        store.accountAllowLocalHTTP = true
+        store.submitAccountConnection()
+        try await waitUntil(timeout: .seconds(30), "persistence failure after connection") {
+            if case .failed(let error) = store.snapshot.accountConnection {
+                return error.kind == .localPersistenceFailed
+            }
+            return false
+        }
+        XCTAssertNotNil(try failedCredentials.load())
+        try await shot("mac-light-05-local-library-error", window: window)
+        print("R11 FEEDBACK UT-005 credentials saved before local SQLite failure")
     }
 
     func testOfflineWishRelaunchRemoveAndScanArrival() async throws {
