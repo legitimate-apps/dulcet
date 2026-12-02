@@ -30,12 +30,12 @@ struct DulcetPlayerBackdrop: View {
             case .player:
                 playerGradient
             case .album:
-                if contrast == .standard, let tint = colours.first {
-                    LinearGradient(
-                        colors: [tint.opacity(colorScheme == .dark ? 0.25 : 0.14), .clear],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                }
+                // Keep the backdrop mounted while the sample is loading so onAppear can start it.
+                let tint = contrast == .standard ? colours.first : nil
+                LinearGradient(
+                    colors: [tint?.opacity(colorScheme == .dark ? 0.25 : 0.14) ?? .clear, .clear],
+                    startPoint: .top, endPoint: .bottom
+                )
             }
         }
         .allowsHitTesting(false)
