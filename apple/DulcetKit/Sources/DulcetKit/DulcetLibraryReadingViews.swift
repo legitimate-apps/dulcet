@@ -2600,16 +2600,16 @@ struct DulcetReaderTrackListPage: View {
 #endif
 
     private func playbackActions(_ window: DulcetLibraryWindow) -> some View {
-        DulcetEqualWidthActions {
-            playButton(window, fills: true)
+        DulcetCollectionActions {
+            playButton(window)
         } secondary: {
-            shuffleButton(window, fills: true)
+            shuffleButton(window)
         }
     }
 
-    private func playButton(_ window: DulcetLibraryWindow, fills: Bool) -> some View {
+    private func playButton(_ window: DulcetLibraryWindow) -> some View {
         let playable = window.playableTracks
-        return DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, fillsWidth: fills, isPlaying: store.playsTarget(playTarget)) {
+        return DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, isCollectionAction: true, isPlaying: store.playsTarget(playTarget)) {
             store.pressPlay(playTarget) {
                 store.playReaderTracks(playable, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
             }
@@ -2618,17 +2618,11 @@ struct DulcetReaderTrackListPage: View {
         .accessibilityIdentifier("dulcet.\(kind.rawValue).play")
     }
 
-    private func shuffleButton(_ window: DulcetLibraryWindow, fills: Bool) -> some View {
+    private func shuffleButton(_ window: DulcetLibraryWindow) -> some View {
         let playable = window.playableTracks
-        return Button {
+        return DulcetHeaderShuffleAction(isEnabled: !playable.isEmpty) {
             store.playReaderTracks(playable, shuffle: true, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
-        } label: {
-            Label(DulcetStrings.shuffle, systemImage: "shuffle")
-                .lineLimit(1)
-                .frame(maxWidth: fills ? .infinity : nil)
         }
-        .buttonStyle(.bordered)
-        .disabled(playable.isEmpty)
         .accessibilityIdentifier("dulcet.\(kind.rawValue).shuffle")
     }
 
@@ -2859,8 +2853,8 @@ struct DulcetReaderArtistPage: View {
     private func playbackActions(
         _ header: DulcetReaderItem, playable: [DulcetTrack], albums: [DulcetReaderItem], hasMusic: Bool
     ) -> some View {
-        DulcetEqualWidthActions {
-            DulcetHeaderPlayAction(isEnabled: hasMusic, fillsWidth: true, isPlaying: store.playsTarget(artistTarget)) {
+        DulcetCollectionActions {
+            DulcetHeaderPlayAction(isEnabled: hasMusic, isCollectionAction: true, isPlaying: store.playsTarget(artistTarget)) {
                 store.pressPlay(artistTarget) {
                     store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: false)
                 }
@@ -2868,15 +2862,9 @@ struct DulcetReaderArtistPage: View {
             .dulcetTakesFocusOnArrival(isEnabled: hasMusic)
             .accessibilityIdentifier("dulcet.artist.play")
         } secondary: {
-            Button {
+            DulcetHeaderShuffleAction(isEnabled: hasMusic) {
                 store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: true)
-            } label: {
-                Label(DulcetStrings.shuffle, systemImage: "shuffle")
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
-            .disabled(!hasMusic)
             .accessibilityIdentifier("dulcet.artist.shuffle")
         }
     }
