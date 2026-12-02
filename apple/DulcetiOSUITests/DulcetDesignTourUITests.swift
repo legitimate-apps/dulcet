@@ -2218,7 +2218,21 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                       field.waitForExistence(timeout: 10) else { return false }
                 field.tap()
                 field.typeText(" " + search)
+                let typingTip = app.staticTexts.containing(NSPredicate(
+                    format: "label CONTAINS[c] %@", "Speed up your typing"
+                )).firstMatch
+                let continueTyping = app.buttons["Continue"].firstMatch
+                if continueTyping.waitForExistence(timeout: 3), continueTyping.isHittable {
+                    continueTyping.tap()
+                } else if typingTip.exists {
+                    // The QuickPath tutorial can leave Search visible in the keyboard's
+                    // accessibility tree while intercepting the Search key's touch.
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+                }
                 dismissKeyboard(in: app)
+                if app.keyboards.firstMatch.exists, field.isHittable {
+                    field.typeText("\n")
+                }
                 let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "dulcet.search.result."))
                 let top = app.buttons["dulcet.search.topResult"].firstMatch
                 let hasResults = waitFor(timeout: 20) { rows.firstMatch.exists || top.exists }
