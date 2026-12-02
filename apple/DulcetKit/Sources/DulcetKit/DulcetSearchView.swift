@@ -589,6 +589,12 @@ struct DulcetSearchView: View {
     private var resultsTable: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
             searchTypeChips
+            if selectedGroup != nil {
+                Text(DulcetStrings.searchResultCount(results.count))
+                    .font(.footnote)
+                    .dulcetForeground(.secondaryTextOnWindow)
+                    .accessibilityIdentifier("dulcet.search.resultCount")
+            }
             if let label = reader?.scopeLabel {
                 Label(label, systemImage: "iphone")
                     .font(.caption.weight(.medium))
