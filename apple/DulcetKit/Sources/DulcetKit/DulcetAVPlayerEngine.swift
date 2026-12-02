@@ -1261,11 +1261,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             tail.fraction = Float(min(1, max(0, position / tail.duration)))
             overlap = tail
             applyFadeVolumes()
-            if tail.fraction >= 1 || tail.player.currentItem == nil {
-                endOverlap()
-                // The next fade can be configured while the preceding tail is winding down.
-                installCrossfadeTimeObserver()
-            }
+            if tail.fraction >= 1 || tail.player.currentItem == nil { endOverlap() }
             return
         }
         guard crossfadeDuration > 0, let duration = current.duration,
@@ -1318,7 +1314,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func endOverlap() {
-        if let tail = overlap {
+        let tail = overlap
+        if let tail {
             tail.player.pause()
             tail.player.removeAllItems()
             tail.context.invalidate()
@@ -1326,6 +1323,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         applyFadeVolumes()
         if crossfadeDuration == 0 { removeCrossfadeTimeObserver() }
+        else if tail != nil {
+            // The next fade can be configured while the preceding tail is winding down.
+            installCrossfadeTimeObserver()
+        }
     }
 
     private func installCrossfadeTimeObserver() {
@@ -1349,11 +1350,17 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         // periodic samples are sparse. Periodic observation still drives gains and handles
         // a seek past the boundary or a decoder whose preroll completes after it.
         let start = CMTime(seconds: duration - crossfadeDuration, preferredTimescale: 1_000_000)
-        crossfadeBoundaryObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: start)], queue: queue) {
-            [weak self, weak observedPlayer] in
-            guard let self, let observedPlayer, self.player === observedPlayer,
-                  self.crossfadeObservationGeneration == generation else { return }
-            self.updateCrossfade(at: CMTimeGetSeconds(observedPlayer.currentTime()))
+        crossfadeBoundaryObserver = player.addBoundaryTimeObserver(
+            forTimes: [NSValue(time: start)], queue: mediaSamplingQueue
+        ) { [weak self, weak observedPlayer] in
+            guard let self, let observedPlayer else { return }
+            // A native media-time read may block while the decoder or host is overloaded.
+            let position = CMTimeGetSeconds(observedPlayer.currentTime())
+            self.enqueue { [weak observedPlayer] engine in
+                guard engine.player === observedPlayer,
+                      engine.crossfadeObservationGeneration == generation else { return }
+                engine.updateCrossfade(at: position)
+            }
         }
     }
 
