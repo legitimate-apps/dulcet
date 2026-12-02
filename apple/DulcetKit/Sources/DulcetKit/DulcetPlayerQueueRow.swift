@@ -32,7 +32,14 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
                     // at this size so the title and artist fit beside More.
                     HStack(alignment: .top, spacing: DulcetSpacing.sm) {
                         DulcetPlayerQueueArtwork(artwork: track.artwork, size: 48)
+#if os(iOS)
                         activation
+#else
+                        VStack(alignment: .leading, spacing: 4) {
+                            activation
+                            Text(track.duration.dulcetDuration).font(.caption).dulcetForeground(.primaryTextOnWindow)
+                        }
+#endif
                         more
                     }
                 }
