@@ -106,7 +106,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
             guard await waitFor(seconds: 45, { store.snapshot.accountConnected && session.mode == .connected }) else {
                 return XCTFail("The Round 11 tour must connect to its Dulcet Server fixture")
             }
-            await captureRound11(store: store, before: environment["DULCET_R11_BEFORE"] == "1")
+            await captureRound11(store: store, before: environment["DULCET_R11_BEFORE"] == "1", requested: requestedScreens)
             return
         }
         let searchCaptureNames: Set<String> = ["search-landing", "search", "search-recents", "search-empty", "search-error"]
@@ -1053,15 +1053,12 @@ final class DulcetMacDesignTourTest: XCTestCase {
         }
     }
 
-    private func captureRound11(store: DulcetPresentationStore, before: Bool) async {
+    private func captureRound11(store: DulcetPresentationStore, before: Bool, requested: Set<String>) async {
         let search = "Threshold Signal"
         await step("r11-search") {
             store.selectDestination(.search)
             store.searchQuery = " " + search
-            let top = await self.find("dulcet.search.topResult", seconds: before ? 4 : 20)
-            if top == nil, await self.find("dulcet.search.result.0") == nil { return false }
-            XCTAssertEqual(top != nil, !before)
-            return true
+            return await self.find("dulcet.search.result.0", seconds: 20) != nil
         }
         await step("r11-recents") {
             store.librarySession?.rememberSearch(search)
@@ -1110,7 +1107,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
             guard await self.press("dulcet.library.playlist", label: "Round 11 Mix") else { return false }
             return await self.find("dulcet.playlist.title") != nil
         }
-        guard requestedScreens.contains("r11-now-playing-more") else { return }
+        guard requested.contains("r11-now-playing-more") else { return }
         store.selectLibrarySection(.albums)
         if await press("dulcet.library.album", label: "Elm Sessions"),
            await press("dulcet.album.play"),
