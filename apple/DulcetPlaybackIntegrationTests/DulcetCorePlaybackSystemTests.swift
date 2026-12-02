@@ -232,7 +232,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         defer { controller.disconnect(); queue.close() }
 
         let cover = try XCTUnwrap(Data(base64Encoded:
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+TmJ0AAAAASUVORK5CYII="))
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGMwTZgNRAwQCgAftgTBdUWg4wAAAABJRU5ErkJggg=="))
         controller.cachedSystemArtwork = { $0.artworkKey == "cover-b" ? cover : nil }
         var holdsNextResolve = false
         controller.resolvePlayback = { client, request, completion in
