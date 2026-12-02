@@ -4,8 +4,8 @@ import Foundation
 
 protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     func stopForAccountChange()
-    func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?) -> Bool
-    func withdrawPausedSelection()
+    func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool
+    func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?)
     func setRemoteCommandRouter(_ router: (any DulcetRemotePlaybackCommandRouting)?)
     @discardableResult
     func updateRemoteCommandCapabilities(
@@ -16,8 +16,8 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
 }
 
 extension DulcetCorePlaybackEngine {
-    func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?) -> Bool { false }
-    func withdrawPausedSelection() {}
+    func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool { false }
+    func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?) {}
     func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID) {}
 }
 
@@ -693,6 +693,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         case .pause:
             if attemptAwaitingLocalMedia == session.attemptId {
                 localMediaPlaybackIntent = (session.attemptId, false)
+                _ = queueClient.recordStartPauseRequested(playbackSessionId: sessionID, attemptId: session.attemptId)
                 return
             }
             // A skip names its entry while the media opens, with Pause on offer; the engine has no
@@ -726,8 +727,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     shouldAutoPlay: skipKeepsPlaying))
             case "replay":
                 pendingPreviousRestart = nil
-                _ = queueClient.recordPlayRequested(playbackSessionId: sessionID)
-                startOrStop(queueClient.replayCurrent())
+                startOrStop(queueClient.replayCurrent(shouldAutoPlay: skipKeepsPlaying))
             default:
                 return
             }
@@ -819,6 +819,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// stop too, or the audio would keep playing under a stopped presentation.
     private func startOrStop(_ transition: ApplePlaybackQueueTransitionDto) {
         if transition.startDirective == nil, transition.snapshot?.currentSession == nil {
+            retireStart()
+            engine.withdrawPausedSelection(for: nil)
             abandonPreload(reason: "queue-finished")
             execute(.stop(commandID: commandID("queue-finished")))
         }
@@ -921,6 +923,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         invalidatePlaybackForMediaBindingChange()
     }
 
+    private func retireStart() {
+        if let activeDirectiveIdentity { pendingStarts[activeDirectiveIdentity] = nil }
+        activeDirectiveIdentity = nil
+        resolveOperation?.cancel()
+        resolveOperation = nil
+    }
+
+    private func isCurrentStart(_ attemptID: String) -> Bool {
+        activeDirectiveIdentity == attemptID &&
+            queueClient.snapshot().snapshot?.currentSession?.attemptId == attemptID
+    }
+
     private func start(_ directive: ApplePlaybackStartDirectiveDto?, allowsUnavailableServerProbe: Bool = false,
         preservingRouteRecovery: Bool = false, presentsPausedSelection: Bool = false) {
         attemptAwaitingLocalMedia = nil
@@ -928,20 +942,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             publish(queueClient.snapshot())
             return
         }
+        retireStart()
+        activeDirectiveIdentity = directive.attemptId
         if !preservingRouteRecovery { resetRouteRecovery() }
         routePlaybackWanted = directive.shouldAutoPlay
         currentRemoteAttemptID = nil
         // Replacing the engine item also removes its preloaded item. The core discarded its
         // registration when it began this session.
         abandonPreload(reason: "start")
-        // The stop also clears the engine's artwork. A retry keeps its session (§12.1), so the
-        // session's earlier delivery is no longer on the engine: forget it, and the next
-        // publication fetches the artwork for the new attempt's item.
+        // A replacement retires the engine's artwork. A retry keeps its session (§12.1);
+        // let the next attempt fetch artwork for that session again.
         cancelArtwork(sessionID: directive.playbackSessionId)
         let shouldAutoPlay = localMediaPlaybackIntent?.attemptID == directive.attemptId
             ? localMediaPlaybackIntent!.play : directive.shouldAutoPlay
         let stagesPausedSelection = presentsPausedSelection && !shouldAutoPlay
-        if !stagesPausedSelection { engine.withdrawPausedSelection() }
+        if !stagesPausedSelection { engine.withdrawPausedSelection(for: nil) }
         if shouldAutoPlay {
             restoredPausedSessions.remove(directive.playbackSessionId)
         } else {
@@ -972,10 +987,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         if let offline = downloadController?.offlinePlaybackAsset(for: track) {
-            resolveOperation?.cancel()
-            resolveOperation = nil
             currentPlanIsTranscoded = false
-            activeDirectiveIdentity = directive.attemptId
             pendingStarts[directive.attemptId] = PendingStart(
                 shouldAutoPlay: shouldAutoPlay,
                 resumePositionMilliseconds: directive.resumePositionMilliseconds
@@ -1000,7 +1012,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 prepare(plan)
             } else {
                 execute(.stop(commandID: commandID("replace"))) { [weak self] _ in
-                    guard let self, activeDirectiveIdentity == directive.attemptId else { return }
+                    guard let self, isCurrentStart(directive.attemptId) else { return }
                     prepare(plan)
                 }
             }
@@ -1043,8 +1055,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             recordStartFailure(attemptId: directive.attemptId, errorKind: "transport")
             return
         }
-        resolveOperation?.cancel()
-        activeDirectiveIdentity = directive.attemptId
         pendingStarts[directive.attemptId] = PendingStart(
             shouldAutoPlay: shouldAutoPlay,
             resumePositionMilliseconds: directive.resumePositionMilliseconds
@@ -1080,7 +1090,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             Task { @MainActor [weak self] in
                 guard let self,
                       !self.identityRejected, identityAccess?.authorized != false,
-                      self.activeDirectiveIdentity == directive.attemptId else { return }
+                      self.isCurrentStart(directive.attemptId) else { return }
                 self.resolveOperation = nil
                 guard let corePlan = outcome.plan else {
                     // A withdrawn request is not a failure: it is neither presented nor skipped
@@ -1097,9 +1107,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 }
                 self.serverOffsetAttempt = corePlan.mediaTimeOffsetMilliseconds > 0
                     ? (directive.attemptId, corePlan.mediaTimeOffsetMilliseconds) : nil
-                if corePlan.mediaTimeOffsetMilliseconds > 0 {
+                if corePlan.mediaTimeOffsetMilliseconds > 0, let pending = self.pendingStarts[directive.attemptId] {
                     self.pendingStarts[directive.attemptId] = PendingStart(
-                        shouldAutoPlay: directive.shouldAutoPlay, resumePositionMilliseconds: 0)
+                        shouldAutoPlay: pending.shouldAutoPlay, resumePositionMilliseconds: 0)
                 }
                 self.currentRemoteAttemptID = directive.attemptId
                 self.currentPlanIsTranscoded = corePlan.isTranscoded
@@ -1120,7 +1130,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 } else {
                     self.execute(.stop(commandID: self.commandID("replace"))) { [weak self] _ in
                         guard let self, !identityRejected, identityAccess?.authorized != false,
-                              activeDirectiveIdentity == directive.attemptId else { return }
+                              isCurrentStart(directive.attemptId) else { return }
                         prepare(plan)
                     }
                 }
@@ -1132,7 +1142,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 #if os(iOS) || os(macOS)
         guard let snapshot = queueClient.snapshot().snapshot, let session = snapshot.currentSession,
               session.attemptId == directive.attemptId else { return false }
-        guard let track else { return engine.presentPausedSelection(nil) }
+        let attemptID = DulcetPlaybackAttemptID(directive.attemptId)
+        guard let track else { return engine.presentPausedSelection(nil, attemptID: attemptID) }
         let artwork = track.artwork.remoteReference.flatMap { cachedSystemArtwork?($0) }
         return engine.presentPausedSelection(DulcetSystemNowPlayingState(
             sessionID: .init(directive.playbackSessionId),
@@ -1144,7 +1155,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             seekability: .unknown,
             remoteCapabilities: remoteCapabilities(snapshot, session: session),
             artworkImageData: artwork
-        ))
+        ), attemptID: attemptID)
 #else
         return false
 #endif
@@ -1266,7 +1277,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             completePendingStart(attemptID: attemptID, seekability: seekability)
         }
         if let directive = transition.startDirective {
-            start(directive)
+            start(directive, presentsPausedSelection: recoveryError != nil && !directive.shouldAutoPlay)
         } else if case let .playbackProgressBegan(attemptID, _, _) = event,
                   transition.snapshot?.currentSession?.attemptId == attemptID.rawValue {
             // Current playback is established before its successor may compete for the server
@@ -1751,6 +1762,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard pendingStarts[session.attemptId] != nil,
               session.phase != Self.failedPhase, session.phase != Self.stoppedPhase else { return false }
         pendingStarts[session.attemptId]?.shouldAutoPlay = false
+        _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: session.attemptId)
         routePlaybackWanted = false
         routeRecoveryTask?.cancel(); routeRecoveryTask = nil
         restoredPausedSessions.insert(session.playbackSessionId)
@@ -2217,8 +2229,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         noteSkippedAfterFailure(transition)
         if transition.errorKind == nil, let directive = transition.startDirective {
-            start(directive)
+            start(directive, presentsPausedSelection: directive.shouldAutoPlay == false)
         } else {
+            engine.withdrawPausedSelection(for: .init(attemptId))
             publishFailure()
         }
     }
