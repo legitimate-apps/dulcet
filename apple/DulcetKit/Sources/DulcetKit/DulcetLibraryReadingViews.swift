@@ -2502,6 +2502,22 @@ struct DulcetReaderTrackListPage: View {
 #endif
     }
 
+    private static func showsTrackDuration(_ kind: DulcetReaderItemKind) -> Bool {
+#if os(iOS)
+        kind != .album
+#else
+        true
+#endif
+    }
+
+    private static func showsLibraryQuickAction(_ kind: DulcetReaderItemKind) -> Bool {
+#if os(iOS)
+        kind == .genre
+#else
+        kind == .album || kind == .genre
+#endif
+    }
+
     private var sourceKind: DulcetPlaybackQueueSourceKind {
         switch kind {
         case .album: .album
@@ -2649,8 +2665,9 @@ struct DulcetReaderTrackListPage: View {
                 showsIndex: Self.numbersTracks(kind),
                 showsAlbum: kind != .album,
                 showsArtwork: kind != .album,
+                showsDuration: Self.showsTrackDuration(kind),
                 albumArtists: albumArtists,
-                showsLibraryQuickAction: kind == .album || kind == .genre
+                showsLibraryQuickAction: Self.showsLibraryQuickAction(kind)
             ) { track in
                 store.playReaderTracks(playable, startingAt: track, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
             }
