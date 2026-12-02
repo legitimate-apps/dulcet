@@ -2208,7 +2208,9 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
 
     @MainActor
     private func driveRound11(_ app: XCUIApplication, compact: Bool, before: Bool, requested: Set<String>) {
-        let search = requested.contains("r11-search") ? "Threshold Signal" : "Elm"
+        // This reaches the same long track title and leaves a distinct blank end on
+        // the Recent Searches row at the largest text size.
+        let search = "Threshold"
         if requested.contains("r11-search") || requested.contains("r11-recents") {
             let field = dulcetSearchField(in: app)
             step("r11-search", app) {
