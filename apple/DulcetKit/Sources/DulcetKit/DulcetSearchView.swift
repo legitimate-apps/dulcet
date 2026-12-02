@@ -640,13 +640,31 @@ struct DulcetSearchView: View {
     }
 
     private var searchTypeChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let availableKinds = groupKinds.filter { kind in allResults.contains { $0.kind == kind } }
+        return ViewThatFits(in: .horizontal) {
             HStack(spacing: DulcetSpacing.xs) {
                 searchTypeChip(nil, title: DulcetStrings.searchAllResults, suffix: "all")
-                ForEach(groupKinds.filter { kind in allResults.contains { $0.kind == kind } }, id: \.rawValue) { kind in
+                ForEach(availableKinds, id: \.rawValue) { kind in
                     searchTypeChip(kind, title: groupTitle(kind), suffix: kind.rawValue)
                 }
             }
+            Menu {
+                Picker(DulcetStrings.searchAllResults, selection: $selectedGroup) {
+                    Text(DulcetStrings.searchAllResults).tag(DulcetSearchResultKind?.none)
+                    ForEach(availableKinds, id: \.rawValue) { kind in
+                        Text(groupTitle(kind)).tag(Optional(kind))
+                    }
+                }
+            } label: {
+                Label(selectedGroup.map(groupTitle) ?? DulcetStrings.searchAllResults, systemImage: "chevron.up.chevron.down")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, DulcetSpacing.sm)
+                    .frame(minHeight: DulcetMetrics.minimumTouchTarget)
+                    .dulcetForeground(.primaryTextOnControl)
+                    .background(Color.dulcetControl, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("dulcet.search.group.menu")
         }
     }
 
