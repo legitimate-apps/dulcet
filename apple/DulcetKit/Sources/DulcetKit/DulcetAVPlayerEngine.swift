@@ -1261,7 +1261,11 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             tail.fraction = Float(min(1, max(0, position / tail.duration)))
             overlap = tail
             applyFadeVolumes()
-            if tail.fraction >= 1 || tail.player.currentItem == nil { endOverlap() }
+            if tail.fraction >= 1 || tail.player.currentItem == nil {
+                endOverlap()
+                // The next fade can be configured while the preceding tail is winding down.
+                installCrossfadeTimeObserver()
+            }
             return
         }
         guard crossfadeDuration > 0, let duration = current.duration,
