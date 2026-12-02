@@ -1825,7 +1825,7 @@ struct DulcetAlbumHeader: View {
         } accessory: {
             EmptyView()
         } actions: {
-            DulcetEqualWidthActions { playButton } secondary: { shuffleButton }
+            DulcetCollectionActions { playButton } secondary: { shuffleButton }
         }
     }
 
@@ -1833,7 +1833,7 @@ struct DulcetAlbumHeader: View {
         DulcetHeaderPlayAction(
             isEnabled: !album.tracks.isEmpty,
             isDefaultAction: true,
-            fillsWidth: true,
+            isCollectionAction: true,
             isPlaying: isPlaying,
             action: onPlay
         )
@@ -1842,14 +1842,7 @@ struct DulcetAlbumHeader: View {
     }
 
     private var shuffleButton: some View {
-        Button(action: onShuffle) {
-            Label(DulcetStrings.shuffle, systemImage: "shuffle")
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.bordered)
-        .disabled(album.tracks.isEmpty)
-        .accessibilityLabel(DulcetStrings.shuffle)
+        DulcetHeaderShuffleAction(isEnabled: !album.tracks.isEmpty, action: onShuffle)
         .accessibilityIdentifier("dulcet.album.shuffle")
     }
 }

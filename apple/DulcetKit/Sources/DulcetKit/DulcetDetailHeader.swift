@@ -31,6 +31,29 @@ enum DulcetDetailHeaderArrangement: Equatable {
     }
 }
 
+/// Collection playback leads with the filled Play control, beside a smaller Shuffle.
+struct DulcetCollectionActions<Primary: View, Secondary: View>: View {
+    @ViewBuilder let primary: Primary
+    @ViewBuilder let secondary: Secondary
+
+    var body: some View {
+#if os(tvOS)
+        DulcetEqualWidthActions { primary } secondary: { secondary }
+#else
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: DulcetSpacing.sm) {
+                primary
+                secondary
+            }
+            VStack(spacing: DulcetSpacing.xs) {
+                primary
+                secondary
+            }
+        }
+#endif
+    }
+}
+
 /// The one header of a collection page: album, artist, playlist and genre, on iPhone, iPad and
 /// Mac (Apple TV draws it only at accessibility sizes; otherwise `DulcetTVDetailHeader`).
 ///
@@ -41,7 +64,7 @@ enum DulcetDetailHeaderArrangement: Equatable {
 /// - Stacked: one centred column; the title is `.title2` bold.
 ///
 /// The actions slot holds the paired Play and Shuffle and nothing else: pass them through
-/// `DulcetEqualWidthActions`, each button with `fillsWidth: true`. Page-level secondary actions --
+/// `DulcetCollectionActions`. Page-level secondary actions --
 /// Edit, Rename, Delete, Pin, Favorite, Add to Library -- belong in the toolbar's More menu, never
 /// in the header (Apple TV, whose pages hide the navigation bar, puts its More here instead).
 struct DulcetDetailHeader<Artwork: View, Credit: View, Accessory: View, Actions: View>: View {
@@ -95,7 +118,7 @@ struct DulcetDetailHeader<Artwork: View, Credit: View, Accessory: View, Actions:
                 VStack(alignment: .leading, spacing: DulcetSpacing.md) {
                     identity(alignment: .leading)
                     Spacer(minLength: 0)
-                    actions().frame(maxWidth: DulcetMetrics.detailHeaderActionsMaxWidth)
+                    actions().frame(maxWidth: DulcetMetrics.detailHeaderActionsMaxWidth, alignment: .leading)
                 }
                 .frame(maxWidth: .infinity, minHeight: artworkSize, alignment: .topLeading)
                 // Its ideal height (the artwork's, or the text's when taller) is all it takes:
