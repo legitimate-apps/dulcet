@@ -327,14 +327,18 @@ final class DulcetAppleConnectionIntegrationTest: XCTestCase {
             let selected = try XCTUnwrap(queue.snapshot().snapshot?.currentSession)
             XCTAssertEqual(queue.snapshot().snapshot?.currentIndex, 1)
             let center = MPNowPlayingInfoCenter.default()
+            let commands = MPRemoteCommandCenter.shared()
             XCTAssertEqual(center.nowPlayingInfo?[MPNowPlayingInfoPropertyExternalContentIdentifier] as? String,
                 selected.playbackSessionId, "The paused skip publishes its newly selected session during resolution")
+            XCTAssertTrue(commands.playCommand.isEnabled)
             try await eventually("The paused skip did not expose its failure for manual retry") {
                 controller.currentPresentation.status == .failed
             }
             XCTAssertEqual(queue.snapshot().snapshot?.currentSession?.attemptId, selected.attemptId)
             XCTAssertEqual(controller.currentPresentation.failure?.track?.id, next.id)
+            XCTAssertEqual(controller.currentPresentation.failure?.canRetry, true)
             XCTAssertNil(center.nowPlayingInfo, "The staged system card must withdraw when no route retry will run")
+            XCTAssertFalse(commands.playCommand.isEnabled)
             _ = try await fixture.control("outage", method: "POST", query: ["routeId": "allHttps", "state": "off"])
         }
         #endif
