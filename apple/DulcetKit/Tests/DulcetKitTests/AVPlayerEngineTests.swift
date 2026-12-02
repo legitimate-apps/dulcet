@@ -2794,11 +2794,16 @@ struct AVPlayerEngineTests {
         #expect(engine.presentPausedSelection(selection, attemptID: next.attemptID))
         audioSession.failActivations()
 
-        let outcome = await execute(engine, .prepare(commandID: .init("next"), plan: next))
+        let (outcome, clears, deactivations): (DulcetPlaybackCommandOutcome, Int, Int) =
+            await withCheckedContinuation { continuation in
+                engine.execute(.prepare(commandID: .init("next"), plan: next)) { outcome in
+                    continuation.resume(returning: (outcome, controls.clearCount, audioSession.deactivationCount))
+                }
+            }
 
         #expect(outcome == .rejected(commandID: .init("next"), reason: .failed(.engine)))
-        #expect(controls.clearCount == 1)
-        #expect(audioSession.deactivationCount == 1)
+        #expect(clears == 1, "the staged entry is already withdrawn when preparation is rejected")
+        #expect(deactivations == 1)
         #expect(!controls.send(.next(sessionID: next.playbackSessionID)))
         _ = await execute(engine, .release(commandID: .init("release")))
     }

@@ -642,10 +642,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             completion(.rejected(commandID: commandID, reason: .invalidState))
             return
         }
-        guard activateAudioSessionIfNeeded(for: plan, commandID: commandID, completion: completion) else {
-            withdrawPausedSelection(for: plan.attemptID)
-            return
-        }
+        guard activateAudioSessionIfNeeded(for: plan, commandID: commandID, completion: completion) else { return }
         endOverlap()
         returnPreparedIncomingToNativeQueue()
         removeCrossfadeTimeObserver()
@@ -1605,6 +1602,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             cancelAudioSessionGrace = nil
             return true
         } catch {
+            withdrawPausedSelection(for: plan.attemptID)
             emit(.failedBeforeStart(attemptID: plan.attemptID, error: .engine))
             completion(.rejected(commandID: commandID, reason: .failed(.engine)))
             return false
