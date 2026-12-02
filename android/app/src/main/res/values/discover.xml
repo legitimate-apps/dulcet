@@ -32,6 +32,8 @@
     </plurals>
     <string name="discover_busy_over">Server is busy.</string>
     <string name="discover_failed">Could not load this music</string>
+    <string name="discover_search_partial_failure">Search results are incomplete</string>
+    <string name="discover_search_affected_results">Search couldn’t finish loading %1$s.</string>
     <string name="discover_request_failed_explanation">The server didn’t return these results.</string>
     <string name="discover_retry">Try again</string>
     <string name="discover_device_age">Cached on this device %1$d seconds ago</string>
