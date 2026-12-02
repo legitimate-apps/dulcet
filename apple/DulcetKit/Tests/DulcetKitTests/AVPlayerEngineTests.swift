@@ -2728,6 +2728,51 @@ struct AVPlayerEngineTests {
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
+    @Test
+    func pausedSelectionPublishesBeforePrepareAndRejectsSupersededCommandsAndArtwork() async {
+        let clock = ManualAVPlayerEngineClock()
+        let audioSession = RecordingAudioSession()
+        let controls = RecordingSystemMediaControls()
+        let router = RecordingRemoteCommandRouter()
+        let engine = DulcetAVPlayerEngine(clock: clock, usesAVFoundationMediaStack: false,
+            audioSession: audioSession, systemMediaControls: controls, remoteCommandRouter: router)
+        let first = plan(session: "first", attempt: "first-attempt", title: "First")
+        let second = plan(session: "second", attempt: "second-attempt", title: "Second")
+        let third = plan(session: "third", attempt: "third-attempt", title: "Third")
+        let secondCover = Data([1])
+        let thirdCover = Data([2])
+        func selection(_ plan: DulcetPlaybackPlan, cover: Data) -> DulcetSystemNowPlayingState {
+            DulcetSystemNowPlayingState(sessionID: plan.playbackSessionID, metadata: plan.metadata,
+                duration: 120, position: 0, rate: 0, isPlaying: false, seekability: .unknown,
+                remoteCapabilities: .init(allowsNext: true), artworkImageData: cover)
+        }
+
+        _ = await execute(engine, .prepare(commandID: .init("first"), plan: first))
+        #expect(controls.publications.last?.sessionID == first.playbackSessionID)
+        #expect(engine.presentPausedSelection(selection(second, cover: secondCover)))
+        #expect(controls.publications.last == selection(second, cover: secondCover),
+                "the first write for the next song includes its own cover and duration")
+        #expect(!controls.send(.next(sessionID: first.playbackSessionID)))
+        #expect(controls.send(.next(sessionID: second.playbackSessionID)))
+        #expect(router.commands == [.next(sessionID: second.playbackSessionID)])
+
+        #expect(engine.presentPausedSelection(selection(third, cover: thirdCover)))
+        engine.setNowPlayingArtwork(secondCover, for: second.playbackSessionID)
+        #expect(controls.publications.last == selection(third, cover: thirdCover))
+        #expect(audioSession.deactivationCount == 0)
+        #expect(controls.clearCount == 0)
+        #expect(!clock.fireScheduledDeadline())
+
+        _ = await execute(engine, .prepare(commandID: .init("third"), plan: third))
+        #expect(controls.publications.last?.sessionID == third.playbackSessionID)
+        #expect(controls.publications.last?.artworkImageData == thirdCover)
+        #expect(controls.publications.last?.duration == 120)
+        engine.reportCurrentItemReadyForTesting(duration: 118, seekability: .seekable)
+        #expect(controls.publications.last?.duration == 118)
+        #expect(controls.publications.last?.isPlaying == false)
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
     /// A stop's handover outlives a next prepare whose session cannot activate: the old entry is
     /// still withdrawn when the handover ends, instead of staying on the lock screen for good.
     @Test
