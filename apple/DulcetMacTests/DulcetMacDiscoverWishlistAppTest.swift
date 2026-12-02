@@ -1,6 +1,5 @@
 import AppKit
 import DulcetCore
-import SQLite3
 import SwiftUI
 import XCTest
 @testable import DulcetKit
@@ -347,7 +346,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: DulcetAccountConnectionView().environment(store))
+        window.contentView = NSHostingView(rootView: DulcetAccountConnectionView(store: store).environment(store))
         window.center()
         defer { window.close() }
         store.accountServerURL = server.baseURL
@@ -364,6 +363,23 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         XCTAssertNotNil(try failedCredentials.load())
         try await shot("mac-light-05-local-library-error", window: window)
         print("R11 FEEDBACK UT-005 credentials saved before local SQLite failure")
+
+        // Start from the released schema layout, with one later DDL statement forced to fail.
+        let queueMigration = try String(contentsOf: repo.appendingPathComponent(
+            "core/src/commonMain/sqldelight/migrations/12.sqm"), encoding: .utf8)
+        _ = try sqlite(queueMigration + """
+            DROP TABLE discover_read;
+            DROP TABLE wishlist_snapshot;
+            DROP TABLE wish_clock;
+            DROP TABLE wish_receipt;
+            """)
+        let binding = AppleMediaBindingClient.shared
+        XCTAssertNil(binding.acceptedServerIdentity(databaseName: dbName, providerInstanceId: "migration-probe"))
+        XCTAssertEqual(try sqlite("PRAGMA user_version; SELECT count(*) FROM sqlite_schema WHERE name = 'discover_read';"), "13\n0")
+        _ = try sqlite("DROP TABLE wish_intent")
+        XCTAssertNotNil(binding.acceptedServerIdentity(databaseName: dbName, providerInstanceId: "migration-probe"))
+        XCTAssertEqual(try sqlite("PRAGMA user_version; SELECT count(*) FROM sqlite_schema WHERE name = 'discover_read';"), "15\n1")
+        print("R11 FEEDBACK native migration rolled back discover_read and user_version, then upgraded successfully")
     }
 
     func testOfflineWishRelaunchRemoveAndScanArrival() async throws {
