@@ -73,6 +73,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
     }
     private var crossfadeTimeObserver: Any?
+    private var crossfadeBoundaryObserver: Any?
     private var crossfadeObservationGeneration: UInt64 = 0
 
     private struct CrossfadeTail {
@@ -970,6 +971,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             )
         )
         if current === context {
+            installCrossfadeTimeObserver()
             publishNowPlaying(context)
             updateStartupRecovery(context)
         }
@@ -997,7 +999,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             // Resync the existing attempt without sending another Ready or resetting progress.
             emit(.observationResynced(attemptID: context.plan.attemptID, snapshot: context.snapshot()))
         }
-        if current === context, context.readyEmitted { publishNowPlaying(context) }
+        if current === context {
+            if durationChanged { installCrossfadeTimeObserver() }
+            if context.readyEmitted { publishNowPlaying(context) }
+        }
     }
 
     private func itemEnded(_ context: PlayerItemContext) {
@@ -1320,23 +1325,44 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func installCrossfadeTimeObserver() {
-        guard !released, crossfadeTimeObserver == nil, current?.isSeeking != true,
+        guard usesAVFoundationMediaStack, !released, current?.isSeeking != true,
               crossfadeDuration > 0 || overlap != nil else { return }
         let observedPlayer = player
         let generation = crossfadeObservationGeneration
-        crossfadeTimeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.05, preferredTimescale: 1_000), queue: queue
-        ) { [weak self, weak observedPlayer] time in
-            guard let self, self.player === observedPlayer,
+        if crossfadeTimeObserver == nil {
+            crossfadeTimeObserver = player.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: 0.05, preferredTimescale: 1_000), queue: queue
+            ) { [weak self, weak observedPlayer] time in
+                guard let self, self.player === observedPlayer,
+                      self.crossfadeObservationGeneration == generation else { return }
+                self.updateCrossfade(at: CMTimeGetSeconds(time))
+            }
+        }
+        removeCrossfadeBoundaryObserver()
+        guard overlap == nil, crossfadeDuration > 0, let duration = current?.duration,
+              duration > crossfadeDuration else { return }
+        // A decoder crossing a known media-time boundary can notify the engine even when
+        // periodic samples are sparse. Periodic observation still drives gains and handles
+        // a seek past the boundary or a decoder whose preroll completes after it.
+        let start = CMTime(seconds: duration - crossfadeDuration, preferredTimescale: 1_000_000)
+        crossfadeBoundaryObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: start)], queue: queue) {
+            [weak self, weak observedPlayer] in
+            guard let self, let observedPlayer, self.player === observedPlayer,
                   self.crossfadeObservationGeneration == generation else { return }
-            self.updateCrossfade(at: CMTimeGetSeconds(time))
+            self.updateCrossfade(at: CMTimeGetSeconds(observedPlayer.currentTime()))
         }
     }
 
+    private func removeCrossfadeBoundaryObserver() {
+        guard let observer = crossfadeBoundaryObserver else { return }
+        player.removeTimeObserver(observer)
+        crossfadeBoundaryObserver = nil
+    }
+
     private func removeCrossfadeTimeObserver() {
-        // AVFoundation seek completion and periodic callbacks have separate producers. Removing
-        // and regenerating the observer also rejects an old timestamp delivered after the seek.
+        // A seek or player change fences both queued observations from the old timeline.
         crossfadeObservationGeneration &+= 1
+        removeCrossfadeBoundaryObserver()
         if let observer = crossfadeTimeObserver {
             player.removeTimeObserver(observer)
             crossfadeTimeObserver = nil
