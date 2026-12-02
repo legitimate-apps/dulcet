@@ -1197,6 +1197,11 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             return
         }
 
+        if requested.contains(where: { $0.hasPrefix("r11-") }) {
+            driveRound11(app, compact: compact, before: environment["DULCET_R11_BEFORE"] == "1", requested: requested)
+            return
+        }
+
         let artistCaptureNames: Set<String> = ["artist", "artist-discography"]
         if !requested.isEmpty && requested.isSubset(of: artistCaptureNames) {
             if environment["DULCET_DESIGN_TOUR_PHASE"] == "foundation" { preparePlaylist(on: server) }
@@ -2202,6 +2207,159 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
     }
 
     @MainActor
+    private func driveRound11(_ app: XCUIApplication, compact: Bool, before: Bool, requested: Set<String>) {
+        let search = "Threshold Signal"
+        if requested.contains("r11-search") || requested.contains("r11-recents") {
+            let field = dulcetSearchField(in: app)
+            step("r11-search", app) {
+                guard openDestination("Search", sidebar: "dulcet.sidebar.search", in: app, compact: compact),
+                      field.waitForExistence(timeout: 10) else { return false }
+                field.tap()
+                field.typeText(" " + search)
+                dismissKeyboard(in: app)
+                let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "dulcet.search.result."))
+                let top = app.buttons["dulcet.search.topResult"].firstMatch
+                let hasResults = waitFor(timeout: 20) { rows.firstMatch.exists || top.exists }
+                _ = settle(app, seconds: 1)
+                XCTAssertEqual(field.value as? String, " " + search)
+                XCTAssertEqual(top.exists, !before)
+                return hasResults
+            }
+            step("r11-recents", app) {
+                guard field.exists else { return false }
+                field.tap()
+                field.typeText("\n")
+                let clear = app.buttons["dulcet.search.clearQuery"].firstMatch
+                if clear.exists {
+                    clear.tap()
+                } else {
+                    field.tap()
+                    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: search.count + 1))
+                }
+                dismissKeyboard(in: app)
+                return app.buttons["dulcet.search.recent." + search].firstMatch.waitForExistence(timeout: 15) && settle(app)
+            }
+            let recent = app.buttons["dulcet.search.recent." + search].firstMatch
+            if recent.exists {
+                let viewport = contentViewport(in: app)
+                app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                    dx: viewport.minX + viewport.width * 0.84, dy: recent.frame.midY
+                )).tap()
+                let reopens = waitFor(timeout: 3) { (field.value as? String) == search }
+                XCTAssertEqual(reopens, !before, "Recent Searches trailing row tap")
+                if !before { shoot("r11-recents-opened", app) }
+            }
+        }
+
+        if requested.contains("r11-artists") || requested.contains("r11-server-artists") {
+            let shortcut = app.buttons["dulcet.myLibrary.artists.browse"].firstMatch
+            step("r11-artists", app) {
+                guard openDestination("Library", sidebar: "dulcet.sidebar.library", in: app, compact: compact) else { return false }
+                let link = app.buttons["dulcet.myLibrary.section.artists"].firstMatch
+                guard openSectionLink(link, in: app),
+                      app.buttons["dulcet.library.artist"].firstMatch.waitForExistence(timeout: 15) else { return false }
+                XCTAssertEqual(shortcut.exists, !before, "The seeded library has four saved artists")
+                return settle(app)
+            }
+            if !before {
+                step("r11-server-artists", app) {
+                    guard scrollIntoView(shortcut, in: app) else { return false }
+                    shortcut.tap()
+                    return app.staticTexts["Server Artists"].firstMatch.waitForExistence(timeout: 15)
+                        && app.buttons["dulcet.library.artist"].firstMatch.waitForExistence(timeout: 15)
+                        && settle(app)
+                }
+            }
+        }
+
+        if requested.contains("r11-favorites") {
+            step("r11-favorites", app) {
+                guard openSection("favourites", in: app, compact: compact),
+                      app.buttons["dulcet.reader.track"].firstMatch.waitForExistence(timeout: 20) else { return false }
+                if !before {
+                    XCTAssertTrue(app.buttons["dulcet.favourites.play"].firstMatch.exists)
+                    XCTAssertTrue(app.buttons["dulcet.favourites.shuffle"].firstMatch.exists)
+                }
+                return settle(app)
+            }
+        }
+        if requested.contains("r11-daily-mix") {
+            step("r11-daily-mix", app) {
+                guard openDestination("Listen Now", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact) else { return false }
+                let shelf = app.buttons["dulcet.listenNow.dailyMix.all"].firstMatch
+                guard scrollIntoView(shelf, in: app) else { return false }
+                shelf.tap()
+                guard app.buttons["dulcet.reader.track"].firstMatch.waitForExistence(timeout: 20) else { return false }
+                if !before {
+                    XCTAssertTrue(app.buttons["dulcet.dailyMix.play"].firstMatch.exists)
+                    XCTAssertTrue(app.buttons["dulcet.dailyMix.shuffle"].firstMatch.exists)
+                }
+                return settle(app, seconds: 1.5)
+            }
+        }
+        if requested.contains("r11-playlist") || requested.contains("r11-paused-before-next") {
+            step("r11-playlist", app) {
+                guard openPlaylist("Round 11 Mix", in: app, compact: compact) else { return false }
+                return settle(app, seconds: 2)
+            }
+        }
+        if requested.contains("r11-paused-before-next"), compact {
+            captureRound11PausedSkip(app)
+        }
+        if requested.contains("r11-now-playing-more") {
+            step("r11-now-playing-more", app) {
+                guard openAlbum("Elm Sessions", in: app, compact: compact) else { return false }
+                let play = app.buttons["dulcet.album.play"].firstMatch
+                guard scrollIntoView(play, in: app) else { return false }
+                play.tap()
+                let mini = app.buttons["dulcet.mini-player.open"].firstMatch
+                let transport = app.buttons["dulcet.mini-player.play-pause"].firstMatch
+                guard mini.waitForExistence(timeout: 20),
+                      waitFor(timeout: 20, { mini.label.contains("Evening Walk") && transport.label == "Pause" }) else { return false }
+                transport.tap()
+                mini.tap()
+                let more = app.buttons["dulcet.now-playing.more"].firstMatch
+                guard more.waitForExistence(timeout: 10) else { return false }
+                more.tap()
+                let add = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Add to Library")).firstMatch
+                let download = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Download")).firstMatch
+                return add.waitForExistence(timeout: 10) && download.waitForExistence(timeout: 10) && settle(app)
+            }
+        }
+    }
+
+    @MainActor
+    private func captureRound11PausedSkip(_ app: XCUIApplication) {
+        let play = app.buttons["dulcet.playlist.play"].firstMatch
+        let transport = app.buttons["dulcet.mini-player.play-pause"].firstMatch
+        let mini = app.buttons["dulcet.mini-player.open"].firstMatch
+        guard scrollIntoView(play, in: app) else { return XCTFail("Round 11 playback fixture has no Play action") }
+        play.tap()
+        guard waitFor(timeout: 30, { mini.label.contains("Threshold Signal") && transport.label == "Pause" }) else {
+            return XCTFail("Round 11 playback fixture did not start its first track")
+        }
+        transport.tap()
+        guard waitFor(timeout: 10, { transport.label == "Play" }) else { return XCTFail("Fixture did not pause") }
+        let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.003))
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.62)))
+        let next = board.buttons.matching(NSPredicate(format: "label IN %@", ["Next Track", "Next", "Skip Forward"])).firstMatch
+        let first = board.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Threshold Signal")).firstMatch
+        guard waitFor(timeout: 8, { next.exists && next.isHittable && first.exists }) else {
+            print("DULCET R11 simulator media controls unavailable: " + board.debugDescription)
+            app.activate()
+            return
+        }
+        shoot("r11-paused-before-next", board, includeMetadata: false)
+        next.tap()
+        shoot("r11-paused-after-next", board, includeMetadata: false)
+        let second = board.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Riverside")).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 12))
+        shoot("r11-paused-next-settled", board, includeMetadata: false)
+        app.activate()
+    }
+
+    @MainActor
     private func searchScreens(_ app: XCUIApplication, compact: Bool, captureAccessibilitySong: Bool = false) {
         step("search-landing", app) {
             self.openDestination("Search", sidebar: "dulcet.sidebar.search", in: app, compact: compact)
@@ -2297,7 +2455,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         // The screen request preserves the whole iPad display and its orientation metadata.
         // Portrait uses the element request: whole-display capture has stalled after grid navigation.
         let landscape = ProcessInfo.processInfo.environment["DULCET_DESIGN_TOUR_ORIENTATION"] == "landscape"
-        let screenshot = landscape ? XCUIScreen.main.screenshot() : app.screenshot()
+        let screenshot = landscape || screen.hasPrefix("r11-paused-") ? XCUIScreen.main.screenshot() : app.screenshot()
         let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways

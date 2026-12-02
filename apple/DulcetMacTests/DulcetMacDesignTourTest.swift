@@ -97,6 +97,18 @@ final class DulcetMacDesignTourTest: XCTestCase {
         self.window = window
 
         let requestedScreens = Set((environment["DULCET_DESIGN_TOUR_SCREENS"] ?? "").split(separator: " ").map(String.init))
+        if requestedScreens.contains(where: { $0.hasPrefix("r11-") }) {
+            store.accountServerURL = serverURL
+            store.accountUsername = username
+            store.accountPassword = password
+            store.accountAllowLocalHTTP = true
+            store.submitAccountConnection()
+            guard await waitFor(seconds: 45, { store.snapshot.accountConnected && session.mode == .connected }) else {
+                return XCTFail("The Round 11 tour must connect to its Dulcet Server fixture")
+            }
+            await captureRound11(store: store, before: environment["DULCET_R11_BEFORE"] == "1")
+            return
+        }
         let searchCaptureNames: Set<String> = ["search-landing", "search", "search-recents", "search-empty", "search-error"]
         if !requestedScreens.isEmpty && requestedScreens.isSubset(of: searchCaptureNames) {
             guard let proxy = environment["DULCET_UI_TEST_LYRICS_FAULT_PROXY_URL"], isLoopback(proxy) else {
@@ -1038,6 +1050,77 @@ final class DulcetMacDesignTourTest: XCTestCase {
             window.setContentSize(NSSize(width: 1280, height: 650))
             await step("downloads-offline-short") { await self.find("dulcet.reader.track") != nil }
             window.setContentSize(NSSize(width: 1280, height: 800))
+        }
+    }
+
+    private func captureRound11(store: DulcetPresentationStore, before: Bool) async {
+        let search = "Threshold Signal"
+        await step("r11-search") {
+            store.selectDestination(.search)
+            store.searchQuery = " " + search
+            let top = await self.find("dulcet.search.topResult", seconds: before ? 4 : 20)
+            if top == nil, await self.find("dulcet.search.result.0") == nil { return false }
+            XCTAssertEqual(top != nil, !before)
+            return true
+        }
+        await step("r11-recents") {
+            store.librarySession?.libraryDepth.rememberSearch(search)
+            store.searchQuery = ""
+            return await self.find("dulcet.search.recent." + search) != nil
+        }
+        await step("r11-artists") {
+            store.selectDestination(.library)
+            store.pushReaderPage(.myLibrarySection(.artists))
+            guard await self.find("dulcet.library.artist") != nil else { return false }
+            let shortcut = await self.find("dulcet.myLibrary.artists.browse", seconds: 2)
+            XCTAssertEqual(shortcut != nil, !before)
+            return true
+        }
+        if !before {
+            await step("r11-server-artists") {
+                guard await self.press("dulcet.myLibrary.artists.browse") else { return false }
+                return await self.find("dulcet.library.artist", label: "Elm") != nil
+            }
+        }
+        await step("r11-favorites") {
+            store.selectLibrarySection(.favourites)
+            guard await self.find("dulcet.reader.track") != nil else { return false }
+            if !before {
+                let play = await self.find("dulcet.favourites.play")
+                let shuffle = await self.find("dulcet.favourites.shuffle")
+                XCTAssertNotNil(play)
+                XCTAssertNotNil(shuffle)
+            }
+            return true
+        }
+        await step("r11-daily-mix") {
+            store.selectDestination(.listenNow)
+            store.pushReaderPage(.listenNowShelf(.dailyMix))
+            guard await self.find("dulcet.reader.track") != nil else { return false }
+            if !before {
+                let play = await self.find("dulcet.dailyMix.play")
+                let shuffle = await self.find("dulcet.dailyMix.shuffle")
+                XCTAssertNotNil(play)
+                XCTAssertNotNil(shuffle)
+            }
+            return true
+        }
+        await step("r11-playlist") {
+            store.selectLibrarySection(.playlists)
+            guard await self.press("dulcet.library.playlist", label: "Round 11 Mix") else { return false }
+            return await self.find("dulcet.playlist.title") != nil
+        }
+        store.selectLibrarySection(.albums)
+        if await press("dulcet.library.album", label: "Elm Sessions"),
+           await press("dulcet.album.play"),
+           await waitFor(seconds: 20, { store.snapshot.nowPlaying?.phase == .playing }) {
+            store.sendPlaybackControl(.pause)
+            store.selectDestination(.nowPlaying)
+            await photographMenu("r11-now-playing-more", expectedItem: "Download") {
+                await self.press("dulcet.now-playing.more")
+            }
+        } else {
+            XCTFail("The Round 11 Mac tour needs Evening Walk playing to verify the track menu")
         }
     }
 

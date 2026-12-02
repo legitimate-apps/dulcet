@@ -116,13 +116,12 @@ if [[ "${DULCET_DESIGN_TOUR_SCREENS:-}" == tv-reader-proof ]]; then
     --ffmpeg "${DULCET_FFMPEG:-/opt/homebrew/bin/ffmpeg}"
   SERVER_ARGS+=(--corpus "$WORK/tv-reader-corpus")
 fi
-SERVER_LINE=$("$REPO/tools/design-tour-server" "${SERVER_ARGS[@]}" | tail -1)
-SERVER_URL=$(sed -n 's/.*url=\([^ ]*\).*/\1/p' <<<"$SERVER_LINE")
-[[ -n "$SERVER_URL" ]] || { echo "server did not start: $SERVER_LINE" >&2; exit 1; }
 BOOTED_BY_US=()
 FAULT_PID=
+NATIVE_SERVER_PID=
 XCB_PID=
 cleanup() {
+  [[ -z "$NATIVE_SERVER_PID" ]] || kill "$NATIVE_SERVER_PID" 2>/dev/null || true
   [[ -z "$FAULT_PID" ]] || kill "$FAULT_PID" 2>/dev/null || true
   [[ -n "$XCB_PID" ]] && kill "$XCB_PID" 2>/dev/null || true
   [[ $KEEP_SIMULATOR -eq 1 ]] || for udid in "${BOOTED_BY_US[@]:-}"; do
@@ -132,6 +131,86 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+if [[ " ${DULCET_DESIGN_TOUR_SCREENS:-} " == *" r11-"* ]]; then
+  export TEST_RUNNER_DULCET_R11_BEFORE=0 DULCET_R11_BEFORE=0
+  if [[ "${WORK##*/}" == before-work ]]; then
+    export TEST_RUNNER_DULCET_R11_BEFORE=1 DULCET_R11_BEFORE=1
+  fi
+  if [[ "$DEVICE" == iphone && -z "$VARIANT" ]]; then
+    SKIP_VARIANTS="$SKIP_VARIANTS iphone-light-increase-contrast iphone-light-reduce-transparency"
+  fi
+  FFMPEG="${DULCET_FFMPEG:-ffmpeg}"
+  FFPROBE="$(command -v ffprobe)"
+  (cd "$REPO" && "$REPO/tools/run-gradle-exclusive" --no-daemon --max-workers=2 :server:installDist) > "$LOGS/r11-gradle.log" 2>&1 || {
+    tail -60 "$LOGS/r11-gradle.log"
+    exit 1
+  }
+  music="$WORK/r11-music"
+  make_track() {
+    local artist="$1" title="$2" seconds="$3" color="$4" directory="$music/$1"
+    mkdir -p "$directory"
+    "$FFMPEG" -hide_banner -loglevel error -f lavfi -i anullsrc=r=44100:cl=mono -t "$seconds" \
+      -metadata "artist=$artist" -metadata "album_artist=$artist" -metadata "album=$artist Sessions" \
+      -metadata "title=$title" -metadata track=1 -metadata genre=Electronic -c:a flac -y "$directory/01.flac" &&
+    "$FFMPEG" -hide_banner -loglevel error -f lavfi -i "color=c=$color:s=384x384" -frames:v 1 \
+      -vf 'drawbox=x=50:y=50:w=284:h=284:t=24:color=white@0.55' -threads 1 -y "$directory/cover.png"
+  }
+  make_track Alder "Threshold Signal" 911 0x305477 || exit 1
+  make_track Birch "Riverside" 915 0x8A3D37 || exit 1
+  make_track Cedar "Field Notes" 901 0x78683B || exit 1
+  make_track Dogwood "Overlook" 913 0x365F50 || exit 1
+  make_track Elm "Evening Walk" 125 0x483863 || exit 1
+  binary="$REPO/server/build/install/dulcet-server/bin/dulcet-server"
+  settings=("--music=$music" "--data=$WORK/r11-data" --bind=127.0.0.1 "--port=$PORT" --lrclib=off
+            --scan-on-start=false "--ffmpeg=$FFMPEG" "--ffprobe=$FFPROBE")
+  export JAVA_OPTS=-Xmx256m
+  "$binary" user add dulcet-admin dulcet-ci-canary-password "${settings[@]}" > "$LOGS/r11-server-setup.log" 2>&1 &&
+    "$binary" scan "${settings[@]}" >> "$LOGS/r11-server-setup.log" 2>&1 || {
+      tail -60 "$LOGS/r11-server-setup.log"
+      exit 1
+    }
+  "$binary" serve "${settings[@]}" > "$LOGS/r11-server.log" 2>&1 &
+  NATIVE_SERVER_PID=$!
+  SERVER_URL="http://127.0.0.1:$PORT"
+  python3 - "$SERVER_URL" <<'PYTHON' || exit 1
+import hashlib, json, sys, time, urllib.parse, urllib.request
+
+def rest(endpoint, **parameters):
+    salt = "r11-proof"
+    query = urllib.parse.urlencode(dict(u="dulcet-admin", s=salt,
+        t=hashlib.md5(("dulcet-ci-canary-password" + salt).encode()).hexdigest(),
+        v="1.16.1", c="dulcet-design-tour", f="json", **parameters), doseq=True)
+    with urllib.request.urlopen(f"{sys.argv[1]}/rest/{endpoint}?{query}", timeout=3) as response:
+        result = json.load(response)["subsonic-response"]
+    if result["status"] != "ok":
+        raise RuntimeError(f"{endpoint} fixture failed")
+    return result
+
+for attempt in range(30):
+    try:
+        albums = rest("getAlbumList2", type="alphabeticalByName", size=10)["albumList2"]["album"]
+        break
+    except OSError:
+        if attempt == 29:
+            raise RuntimeError("Fixture did not start") from None
+        time.sleep(1)
+assert len(albums) == 5
+by_name = {album["name"]: rest("getAlbum", id=album["id"])["album"] for album in albums}
+mix = [by_name[f"{name} Sessions"] for name in ("Alder", "Birch", "Cedar", "Dogwood")]
+songs = [album["song"][0]["id"] for album in mix]
+rest("createPlaylist", name="Round 11 Mix", songId=songs)
+for album, song in zip(mix, songs):
+    rest("addToDulcetLibrary", artistId=album["artistId"])
+    rest("star", id=song)
+    rest("scrobble", id=song, submission="true")
+print("Round 11 fixture seeded with four different albums and four saved artists")
+PYTHON
+  SERVER_LINE="Dulcet Server r11 fixture"
+else
+  SERVER_LINE=$("$REPO/tools/design-tour-server" "${SERVER_ARGS[@]}" | tail -1)
+  SERVER_URL=$(sed -n 's/.*url=\([^ ]*\).*/\1/p' <<<"$SERVER_LINE")
+  [[ -n "$SERVER_URL" ]] || { echo "server did not start: $SERVER_LINE" >&2; exit 1; }
+fi
 note "server $SERVER_URL ($SERVER_LINE)"
 
 # Error fixtures use ephemeral loopback ports and an untrusted one-day local certificate.
