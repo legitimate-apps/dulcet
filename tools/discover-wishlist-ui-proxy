@@ -176,7 +176,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200,{'subsonic-response':{'status':'failed','version':'1.16.1','error':{'code':0,'reason':'upstream-unavailable','retryAfterSeconds':60}}})
                 if name=='search-artist-unavailable' and endpoint=='searchDulcetDiscover' and kind=='artist':
                     state.effect(endpoint,revision,name,kind=kind)
-                    return self.reply(200,{'subsonic-response':{'status':'failed','version':'1.16.1','error':{'code':0,'reason':'upstream-unavailable'}}})
+                    return self.reply(200,{'subsonic-response':{'status':'failed','version':'1.16.1','error':{'code':0,'reason':'upstream-unavailable','retryAfterSeconds':0}}})
                 if name=='rate-limit-120' and endpoint=='searchDulcetDiscover':
                     state.effect(endpoint,revision,name);return self.reply(429,{'error':'fixture rate limit'},{'Retry-After':'120','Content-Type':'application/json'})
                 if name=='remove-before-add':

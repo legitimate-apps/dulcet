@@ -748,6 +748,8 @@ class AndroidEmulatorDiscoverWishlistProofTest {
             query("Fixture")
             val endpoint = "searchDulcetDiscover"
             fixture.effect(fault, endpoint)
+            awaitTag("discover.item.album.0")
+            designStateShots.step("search-everywhere", "fixture-fault") { designStateShots.settle() }
             requireText("Could not load this music")
             compose.onNodeWithTag("discover.item.album.0").assertIsDisplayed().assertHasClickAction()
             designStateShots.step("search-everywhere", "partial-result") { designStateShots.settle() }
