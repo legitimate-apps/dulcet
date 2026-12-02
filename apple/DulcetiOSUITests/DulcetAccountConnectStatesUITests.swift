@@ -678,13 +678,16 @@ final class DulcetAccountConnectStatesUITests: XCTestCase {
         defer { _ = proxy.control("POST", "state=off", path: "/__dulcet/outage") }
         app.terminate()
         launchInInteractionScope(app)
-        XCTAssertTrue(reconnectInLibrary.waitForExistence(timeout: 20), "Offline library keeps manual Reconnect")
-        // A page with something to show keeps the offline status row; a page with nothing (Listen
-        // Now on an account whose library never reached this device) says so in one message that
-        // carries the same Reconnect, and the row steps aside.
-        XCTAssertTrue(app.otherElements["dulcet.reader.deviceOnly"].firstMatch.exists
-                      || app.descendants(matching: .any)["dulcet.listenNow.unreachable"].firstMatch.exists,
-                      "The offline state must keep a stable identity: " + app.debugDescription)
+        // A saved launch can briefly publish cached shelves between the reconnect indication
+        // and its final offline state. Both the status identity and its manual action must arrive.
+        let offline = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier IN %@", ["dulcet.reader.deviceOnly", "dulcet.listenNow.unreachable"]
+        )).firstMatch
+        let offlineWithReconnect = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            offline.exists && reconnectInLibrary.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [offlineWithReconnect], timeout: 20), .completed,
+                       "The offline state must have a stable identity and manual Reconnect: " + app.debugDescription)
         tourPhotograph("connection-saved-disconnected")
         let observations = proxy.control("GET", "", path: "/__dulcet/outage")
         let dropped = observations?["dropped"] as? [String: Int] ?? [:]
