@@ -414,7 +414,9 @@ struct DulcetDetailTitleBottom: PreferenceKey {
 
 extension View {
     @ViewBuilder
-    func dulcetDetailNavigationTitle(_ title: String, visible: Bool, enabled: Bool = true) -> some View {
+    func dulcetDetailNavigationTitle(
+        _ title: String, visible: Bool, enabled: Bool = true, showsArtworkUnderBar: Bool = false
+    ) -> some View {
         if enabled {
 #if os(macOS)
             if #available(macOS 15.0, *) {
@@ -428,7 +430,7 @@ extension View {
             navigationTitle(visible ? title : "")
                 .toolbarTitleDisplayMode(.inline)
                 .toolbarBackground(visible ? Color.dulcetWindow : .clear, for: .navigationBar)
-                .toolbarBackground(visible ? .visible : .automatic, for: .navigationBar)
+                .toolbarBackground(visible ? .visible : (showsArtworkUnderBar ? .hidden : .automatic), for: .navigationBar)
                 .modifier(DulcetDetailBarColorScheme(visible: visible))
 #else
             self
@@ -1662,11 +1664,14 @@ struct DulcetAlbumDetailView: View {
 #endif
         }
 #if os(iOS)
-        .background { DulcetPlayerBackdrop(artwork: album.artwork, style: .album) }
+        .background {
+            DulcetPlayerBackdrop(artwork: album.artwork, style: .album)
+                .ignoresSafeArea(.container, edges: .top)
+        }
 #endif
         .background(Color.dulcetWindow)
         .dulcetForeground(.primaryTextOnWindow)
-        .dulcetDetailNavigationTitle(album.title, visible: titleAboveViewport)
+        .dulcetDetailNavigationTitle(album.title, visible: titleAboveViewport, showsArtworkUnderBar: true)
 #if os(iOS)
         .toolbarTitleDisplayMode(.inline)
 #endif

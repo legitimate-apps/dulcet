@@ -1698,12 +1698,13 @@ struct DulcetReaderListPage<Content: View>: View {
         .background {
             if let albumArtwork {
                 DulcetPlayerBackdrop(artwork: albumArtwork, style: .album)
+                    .ignoresSafeArea(.container, edges: .top)
             }
         }
         .background(Color.dulcetWindow)
         .dulcetForeground(.primaryTextOnWindow)
         if titleInHeader {
-            page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport)
+            page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport, showsArtworkUnderBar: albumArtwork != nil)
         } else {
             page.dulcetNavigationTitle(title, keepsTVNavigationBar: keepsTVNavigationBar)
         }
