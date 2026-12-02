@@ -1661,6 +1661,9 @@ struct DulcetAlbumDetailView: View {
             .onPreferenceChange(DulcetDetailTitleBottom.self) { titleAboveViewport = $0 < 0 }
 #endif
         }
+#if os(iOS)
+        .background { DulcetPlayerBackdrop(artwork: album.artwork, style: .album) }
+#endif
         .background(Color.dulcetWindow)
         .dulcetForeground(.primaryTextOnWindow)
         .dulcetDetailNavigationTitle(album.title, visible: titleAboveViewport)
@@ -1806,11 +1809,7 @@ struct DulcetAlbumHeader: View {
         DulcetDetailHeader(
             title: album.title,
             titleIdentifier: "dulcet.album.title",
-            metadata: DulcetStrings.albumMetadata(
-                year: album.year,
-                tracks: DulcetStrings.trackCount(album.trackCount),
-                duration: album.totalDuration.dulcetDuration
-            ),
+            metadata: DulcetStrings.albumMetadata(year: album.year, trackCount: album.trackCount),
             arrangement: layout,
             artworkSize: artworkSize
         ) { size in
