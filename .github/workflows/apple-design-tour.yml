@@ -104,7 +104,7 @@ jobs:
   capture:
     needs: plan
     name: capture-${{ matrix.variant }}
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 150
     strategy:
       fail-fast: false
@@ -125,10 +125,10 @@ jobs:
                 ( "$REQUESTED_DEVICE" == mobile-mac && "$MATRIX_DEVICE" != tvos ) ]]; then
             echo 'enabled=true' >> "$GITHUB_OUTPUT"
           fi
-      - name: Select Xcode 27.0 and record provenance
+      - name: Select Xcode 26.6 and record provenance
         if: steps.selection.outputs.enabled == 'true'
         run: |
-          sudo xcode-select -s /Applications/Xcode_27.0.app/Contents/Developer
+          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
           mkdir -p "$RUNNER_TEMP/captures"
           xcodebuild -version > "$RUNNER_TEMP/captures/toolchain.txt"
           git rev-parse HEAD > "$RUNNER_TEMP/captures/revision.txt"

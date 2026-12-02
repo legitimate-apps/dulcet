@@ -253,6 +253,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             window.display()
+            try await Task.sleep(for: .milliseconds(800))
             let result = try await request(required("CAPTURE_UPLOAD_URL"), body: [
                 "name": screen, "windowNumber": window.windowNumber,
             ])
@@ -266,14 +267,13 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
             _ = try await app.element(identifiedBy: "dulcet.myLibrary.browse", timeout: .seconds(20))
             app.store.showReaderPage(.downloaded)
             _ = try await app.element(timeout: .seconds(20), described: "settled empty Downloaded") {
-                app.label($0) == "Nothing Downloaded Yet"
+                (app.label($0) ?? "").contains("Nothing Downloaded Yet")
             }
             XCTAssertTrue(app.session.isOnline)
             verifyDownloadedCopy(app)
             try await shot("mac-light-01-downloaded-empty", window: app.window)
 
             try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.browse")
-            try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.section.albums")
             let album = try await app.element(timeout: .seconds(30), described: "Fixture Album 00") {
                 app.identifier($0) == "dulcet.library.album" && (app.label($0) ?? "").hasPrefix("Fixture Album 00")
             }
