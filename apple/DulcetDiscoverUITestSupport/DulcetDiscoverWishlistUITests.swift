@@ -375,7 +375,11 @@ import UIKit
         let hasList = nodes.contains { $0.elementType == .collectionView && $0.label != "Sidebar" }
         let body = hasScroll ? app.scrollViews.firstMatch : app.collectionViews.matching(NSPredicate(format: "label != %@", "Sidebar")).firstMatch
         if hasScroll || hasList {
-            if up { body.swipeUp() } else { body.swipeDown() }
+            // Search result scrolling can leave XCTest waiting for two animation-idle
+            // notifications per gesture. The next fresh viewport snapshot proves progress.
+            withoutIdleWaits(app) {
+                if up { body.swipeUp() } else { body.swipeDown() }
+            }
         }
 #endif
     }
