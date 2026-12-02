@@ -749,18 +749,23 @@ class AndroidEmulatorDiscoverWishlistProofTest {
             val endpoint = "searchDulcetDiscover"
             fixture.effect(fault, endpoint)
             awaitTag("discover.item.album.0")
-            designStateShots.step("search-everywhere", "fixture-fault") { designStateShots.settle() }
-            requireText("Could not load this music")
+            requireText("Search results are incomplete")
+            requireText("Search couldn’t finish loading Artists.")
+            check(!allVisibleText().contains("Could not load this music"))
             compose.onNodeWithTag("discover.item.album.0").assertIsDisplayed().assertHasClickAction()
             designStateShots.step("search-everywhere", "partial-result") { designStateShots.settle() }
+            fixture.arm("normal")
             val beforeRetry = fixture.cursor()
             click("discover.retry")
             await("retry sends another artist request") {
                 fixture.requests(beforeRetry).any { it.optString("endpoint") == endpoint && it.optString("kind") == "artist" }
             }
-            requireText("Could not load this music")
-            compose.onNodeWithTag("discover.item.album.0").assertIsDisplayed()
-            designStateShots.step("search-everywhere", "retry-still-partial") { designStateShots.settle() }
+            awaitTag("discover.item.artist.0")
+            await("partial banner clears") { !allVisibleText().contains("Search results are incomplete") }
+            compose.onNodeWithTag("discover.item.album.0").assertIsDisplayed().assertHasClickAction()
+            designStateShots.step("search-everywhere", "retry-recovered") { designStateShots.settle() }
+            click("discover.item.album.0")
+            awaitTag("discover.album.surface")
         }
     }
 
