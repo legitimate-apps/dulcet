@@ -28,6 +28,7 @@ enum DulcetStrings {
     static let loadingServerAlbums = text("reader.loadingServerAlbums", "Loading all server albums…")
     static let serverAlbums = text("reader.serverAlbums", "Server Albums")
     static let browseServerAlbums = text("myLibrary.browseServerAlbums", "Browse Server Albums")
+    static let serverArtists = text("myLibrary.serverArtists", "Server Artists")
     static let browseServerArtists = text("myLibrary.browseServerArtists", "Browse Server Artists")
     static let myLibraryAlbumHint = text("myLibrary.albumHint", "Albums you add show up here.")
     static let myLibraryArtistHint = text("myLibrary.artistHint", "Artists you add show up here.")

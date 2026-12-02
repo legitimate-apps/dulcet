@@ -1891,7 +1891,12 @@ struct DulcetReaderSectionView: View {
         switch section {
         case .home: DulcetReaderHomeView()
         case .albums: DulcetReaderAlbumsView()
-        case .artists: DulcetReaderSimpleListView(query: .artists, title: section.title)
+        case .artists:
+#if os(tvOS)
+            DulcetReaderSimpleListView(query: .artists, title: section.title)
+#else
+            DulcetReaderSimpleListView(query: .artists, title: DulcetStrings.serverArtists)
+#endif
         case .genres: DulcetReaderSimpleListView(query: .genres, title: section.title)
         case .playlists: DulcetPlaylistsView()
         case .favourites: DulcetReaderFavouritesView()
