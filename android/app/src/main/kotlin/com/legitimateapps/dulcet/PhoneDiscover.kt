@@ -430,7 +430,7 @@ internal fun DiscoverPageNotices(
                 body = affectedResults,
                 retryTag = "discover.retry",
                 retry = retry.takeUnless { offlineStatus },
-                tone = if (affectedResults == null) NoticeTone.Error else NoticeTone.Info,
+                tone = if (affectedResults == null) NoticeTone.Error else NoticeTone.Warning,
             )
         }
     }
