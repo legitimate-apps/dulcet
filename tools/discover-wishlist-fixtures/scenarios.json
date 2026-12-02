@@ -17,6 +17,7 @@
     "shelves-mixed": "Trending artists and public playlists non-empty; trending albums stale at 7200 seconds; trending songs unavailable; similar artists empty. Each injected shelf has a revision-bound effect.",
     "shelves-empty": "Shelf and playlist list/entries answer successful explicit empty arrays.",
     "shelves-stale": "Shelf and playlist list/entries retain rows and carry stale=true, ageSeconds=7200.",
-    "shelves-unavailable": "Shelf and playlist reads fail with upstream-unavailable, never empty success."
+    "shelves-unavailable": "Shelf and playlist reads fail with upstream-unavailable, never empty success.",
+    "search-artist-unavailable": "Fail only the artist group; deliver album and song responses normally."
   }
 }

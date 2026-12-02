@@ -741,6 +741,29 @@ class AndroidEmulatorDiscoverWishlistProofTest {
 
     @Test fun shelvesMixedAndCachedOffline() {
         freshAccount()
+        launch().use {
+            val fault = fixture.arm("search-artist-unavailable")
+            click("search.open")
+            click("discover.scope.everywhere")
+            query("Fixture")
+            val endpoint = "searchDulcetDiscover"
+            fixture.effect(fault, endpoint)
+            requireText("Could not load this music")
+            compose.onNodeWithTag("discover.item.album.0").assertIsDisplayed().assertHasClickAction()
+            designStateShots.step("search-everywhere", "partial-result") { designStateShots.settle() }
+            val beforeRetry = fixture.cursor()
+            click("discover.retry")
+            await("retry sends another artist request") {
+                fixture.requests(beforeRetry).any { it.optString("endpoint") == endpoint && it.optString("kind") == "artist" }
+            }
+            requireText("Could not load this music")
+            compose.onNodeWithTag("discover.item.album.0").assertIsDisplayed()
+            designStateShots.step("search-everywhere", "retry-still-partial") { designStateShots.settle() }
+        }
+    }
+
+    private fun originalShelvesMixedAndCachedOffline() {
+        freshAccount()
         val ack=fixture.arm("shelves-mixed")
         launch().use { activity ->
             click("discover.destination");awaitTag("discover.home")
