@@ -434,7 +434,48 @@ run_ios_variant() { # label destination appearance text-size orientation
   export TEST_RUNNER_DULCET_DESIGN_TOUR_TEXT_SIZE="$size" DULCET_DESIGN_TOUR_TEXT_SIZE="$size"
   export TEST_RUNNER_DULCET_DESIGN_TOUR_ORIENTATION="$orientation" DULCET_DESIGN_TOUR_ORIENTATION="$orientation"
   if [[ "$PHASE" != connected && "$PHASE" != foundation ]]; then run_tour "$label-account" "$RUN" "$ACCOUNT_ONLY" -destination "id=$udid"; fi
-  if [[ "$PHASE" != account ]]; then run_tour "$label" "$RUN" "$IOS_ONLY" -destination "id=$udid"; fi
+  if [[ "$PHASE" != account ]]; then
+    if [[ "$label" == iphone-light-default && "$OUT" == */after && " ${DULCET_DESIGN_TOUR_SCREENS:-} " == *" r11-album "* ]]; then
+      local recording="$WORK/r11-motion.mp4" video_pid capture_start
+      capture_start=$(python3 -c 'import time; print(time.time())')
+      xcrun simctl io "$udid" recordVideo --codec=h264 --force "$recording" > "$LOGS/r11-record-video.log" 2>&1 &
+      video_pid=$!
+      export TEST_RUNNER_DULCET_R11_RECORD=1 DULCET_R11_RECORD=1
+      run_tour "$label" "$RUN" "$IOS_ONLY" -destination "id=$udid"
+      kill -INT "$video_pid" 2>/dev/null || true
+      wait "$video_pid" || true
+      unset TEST_RUNNER_DULCET_R11_RECORD DULCET_R11_RECORD
+      mkdir -p "$OUT/clips"
+      python3 - "$LOGS/$label.log" "$capture_start" "$recording" "$OUT/clips" <<'PYTHON'
+import pathlib, re, subprocess, sys
+log, capture_start, video, output = sys.argv[1:]
+text = pathlib.Path(log).read_text(errors="replace")
+times = {}
+for stage, name, stamp in re.findall(r"R11-MOTION (start|end) ([a-z-]+) ([0-9.]+)", text):
+    times.setdefault(name, {})[stage] = float(stamp) - float(capture_start)
+for name, interval in times.items():
+    if "start" in interval and "end" in interval:
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", str(max(0, interval["start"] - 0.55)), "-i", video,
+            "-t", str(interval["end"] - interval["start"] + 0.8),
+            "-vf", "scale=480:-2,fps=15", "-an", "-c:v", "libx264",
+            "-crf", "24", "-movflags", "+faststart", str(pathlib.Path(output) / (name + ".mp4")),
+        ], check=True)
+expected = {
+    "album-scroll", "artist-scroll", "mini-player-tap", "mini-player-swipe-up", "mini-player-cancelled-swipe-up",
+    "player-drag-down", "mini-player-skip", "mini-player-previous",
+    "album-row-swipe", "album-row-long-press", "playlist-row-swipe", "playlist-row-long-press",
+}
+missing = sorted(name for name in expected if not (pathlib.Path(output) / (name + ".mp4")).is_file())
+if missing:
+    raise SystemExit("Missing gesture clips: " + ", ".join(missing))
+PYTHON
+      rm -f "$recording"
+    else
+      run_tour "$label" "$RUN" "$IOS_ONLY" -destination "id=$udid"
+    fi
+  fi
 }
 if want iphone; then
   IPHONE=$(simulator "${DULCET_DESIGN_TOUR_IPHONE_UDID:-}" "Dulcet Design Tour iPhone" "iPhone 17 Pro")

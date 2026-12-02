@@ -195,7 +195,7 @@ jobs:
           fi
           DULCET_FFMPEG="$(command -v ffmpeg)"
           export DULCET_FFMPEG
-          if [[ "$DULCET_DESIGN_TOUR_PHASE" == foundation && -n "$BASELINE_REF" &&
+          if [[ -n "$BASELINE_REF" &&
                 ( -z "$PAIRED_VARIANTS" || " $PAIRED_VARIANTS " == *" $CAPTURE_VARIANT "* ) ]]; then
             git fetch --no-tags origin "$BASELINE_REF"
             git worktree add --detach "$RUNNER_TEMP/before-source" FETCH_HEAD

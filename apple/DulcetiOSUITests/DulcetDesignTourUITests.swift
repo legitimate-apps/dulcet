@@ -1197,6 +1197,11 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             return
         }
 
+        if requested.contains("r11-album") {
+            r11Tour(app, compact: compact, motion: environment["DULCET_R11_RECORD"] == "1")
+            return
+        }
+
         let artistCaptureNames: Set<String> = ["artist", "artist-discography"]
         if !requested.isEmpty && requested.isSubset(of: artistCaptureNames) {
             if environment["DULCET_DESIGN_TOUR_PHASE"] == "foundation" { preparePlaylist(on: server) }
@@ -2269,6 +2274,120 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             field.tap(); field.typeText("BaselineAbsentQuery75319")
             self.dismissKeyboard(in: app)
             return app.staticTexts["No Results"].firstMatch.waitForExistence(timeout: 20) && self.settle(app)
+        }
+    }
+
+    @MainActor
+    private func r11Tour(_ app: XCUIApplication, compact: Bool, motion: Bool) {
+        step("r11-album", app) {
+            self.openAlbum("Threshold Boundary", in: app, compact: compact) && self.settle(app)
+        }
+        let track = app.buttons["dulcet.reader.track"].firstMatch
+        step("r11-album-tracks", app) {
+            self.scrollIntoView(track, in: app) && self.settle(app)
+        }
+        if motion {
+            r11RowGestures(track, page: "album", in: app)
+            r11Motion("album-scroll", in: app) { app.swipeUp(velocity: .slow) }
+        }
+
+        let play = app.buttons["dulcet.album.play"].firstMatch
+        let bar = app.buttons["dulcet.mini-player.open"].firstMatch
+        let playerTitle = app.staticTexts["dulcet.now-playing.title"].firstMatch
+        step("r11-up-next", app) {
+            guard self.scrollIntoView(play, in: app) else { return false }
+            play.tap()
+            guard bar.waitForExistence(timeout: 15), self.settle(app) else { return false }
+            self.r11Motion("mini-player-tap", in: app, enabled: motion) { bar.tap() }
+            guard playerTitle.waitForExistence(timeout: 10) else { return false }
+            if motion {
+                let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.34))
+                let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.77))
+                self.r11Motion("player-drag-down", in: app) {
+                    from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0)
+                }
+                XCTAssertTrue(playerTitle.waitForNonExistence(timeout: 8))
+                let mini = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5))
+                let short = mini.withOffset(CGVector(dx: 0, dy: -50))
+                self.r11Motion("mini-player-cancelled-swipe-up", in: app) {
+                    mini.press(forDuration: 0.05, thenDragTo: short, withVelocity: .slow, thenHoldForDuration: 0.25)
+                }
+                XCTAssertFalse(playerTitle.exists)
+                let high = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.31))
+                self.r11Motion("mini-player-swipe-up", in: app) {
+                    mini.press(forDuration: 0.05, thenDragTo: high, withVelocity: .slow, thenHoldForDuration: 0)
+                }
+                XCTAssertTrue(playerTitle.waitForExistence(timeout: 10))
+                self.closePlayer(in: app)
+                guard bar.waitForExistence(timeout: 10) else { return false }
+                let before = bar.label
+                self.r11Motion("mini-player-skip", in: app) { bar.swipeLeft() }
+                XCTAssertTrue(self.waitFor(timeout: 5) { bar.label != before && bar.label.contains("Thirty One Seconds") })
+                XCTAssertFalse(playerTitle.exists)
+                self.r11Motion("mini-player-previous", in: app) { bar.swipeRight() }
+                XCTAssertTrue(self.waitFor(timeout: 5) { bar.label.contains("Twenty Nine Seconds") })
+                bar.tap()
+            }
+            let toggle = app.buttons["dulcet.now-playing.up-next"].firstMatch
+            guard toggle.waitForExistence(timeout: 12) else { return false }
+            toggle.tap()
+            return app.descendants(matching: .any)["dulcet.upNext"].firstMatch.waitForExistence(timeout: 10)
+                && self.settle(app)
+        }
+        closePlayer(in: app)
+        let pause = app.buttons["dulcet.mini-player.play-pause"].firstMatch
+        if pause.exists, pause.label == "Pause" { pause.tap() }
+
+        step("r11-playlist", app) {
+            guard self.openPlaylists(in: app, compact: compact) else { return false }
+            let row = app.buttons.matching(identifier: "dulcet.library.playlist")
+                .matching(NSPredicate(format: "label BEGINSWITH %@", Self.playlistName)).firstMatch
+            guard row.waitForExistence(timeout: 20), self.scrollIntoView(row, in: app) else { return false }
+            row.tap()
+            return app.staticTexts["dulcet.playlist.title"].firstMatch.waitForExistence(timeout: 10)
+                && self.settle(app)
+        }
+        if motion {
+            if scrollIntoView(track, in: app) {
+                r11RowGestures(track, page: "playlist", in: app)
+            } else {
+                XCTFail("Playlist must reach its first song for the row gestures")
+            }
+        }
+        step("r11-artist", app) {
+            self.openArtist("Dulcet Fixtures", in: app, compact: compact) && self.settle(app)
+        }
+        if motion {
+            r11Motion("artist-scroll", in: app) { app.swipeUp(velocity: .slow) }
+        }
+        searchScreens(app, compact: compact, captureAccessibilitySong: false)
+    }
+
+    @MainActor
+    private func r11RowGestures(_ row: XCUIElement, page: String, in app: XCUIApplication) {
+        guard row.exists, scrollIntoView(row, in: app, verticalMargin: 14) else {
+            XCTFail("The \(page) row must be reachable")
+            return
+        }
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
+        let end = start.withOffset(CGVector(dx: -100, dy: 0))
+        r11Motion("\(page)-row-swipe", in: app) {
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        dismissOverlay(in: app)
+        guard scrollIntoView(row, in: app, verticalMargin: 14) else { return }
+        r11Motion("\(page)-row-long-press", in: app) { row.press(forDuration: 1.0) }
+        XCTAssertTrue(app.buttons["Play Next"].firstMatch.waitForExistence(timeout: 4))
+        dismissOverlay(in: app)
+    }
+
+    @MainActor
+    private func r11Motion(_ name: String, in app: XCUIApplication, enabled: Bool = true, _ action: () -> Void) {
+        if enabled { print("R11-MOTION start \(name) \(Date().timeIntervalSince1970)") }
+        action()
+        if enabled {
+            _ = settle(app, seconds: 0.65)
+            print("R11-MOTION end \(name) \(Date().timeIntervalSince1970)")
         }
     }
 
