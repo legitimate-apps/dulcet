@@ -705,10 +705,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 requiresSeekable: false
             ) else { return }
             routePlaybackWanted = false
-            if routeRecoveryTask != nil {
+            if let recovery = routeRecoveryTask {
+                recovery.cancel()
+                routeRecoveryTask = nil
                 engine.withdrawPausedSelection(for: .init(session.attemptId))
+                publishFailure()
             }
-            routeRecoveryTask?.cancel(); routeRecoveryTask = nil
             execute(.pause(commandID: commandID("pause")))
         case .toggle:
             send(currentPresentation.nowPlaying?.isPlaying == true ? .pause : .play)
