@@ -1064,7 +1064,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
             return true
         }
         await step("r11-recents") {
-            store.librarySession?.libraryDepth.rememberSearch(search)
+            store.librarySession?.rememberSearch(search)
             store.searchQuery = ""
             return await self.find("dulcet.search.recent." + search) != nil
         }
