@@ -1717,6 +1717,7 @@ struct DulcetAlbumDetailView: View {
                         { handler(track) }
                     }
                 )
+                .showingDuration(false)
                 .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: false)
             }
         }
