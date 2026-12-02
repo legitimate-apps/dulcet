@@ -127,11 +127,17 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
         }
         .buttonStyle(.plain)
 #if os(iOS)
-        .accessibilityValue([compact ? albumLine : nil, track.duration.map { $0.dulcetDuration }]
-            .compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue(spokenDetails)
 #endif
         .accessibilityIdentifier(activationIdentifier)
     }
+
+#if os(iOS)
+    private var spokenDetails: String {
+        [compact ? albumLine : nil, track.duration.map { $0.dulcetDuration }]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
+#endif
 
     private var more: some View {
         Menu { actions } label: {
