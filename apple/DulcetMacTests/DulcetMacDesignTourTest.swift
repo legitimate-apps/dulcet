@@ -1110,10 +1110,11 @@ final class DulcetMacDesignTourTest: XCTestCase {
             guard await self.press("dulcet.library.playlist", label: "Round 11 Mix") else { return false }
             return await self.find("dulcet.playlist.title") != nil
         }
+        guard requestedScreens.contains("r11-now-playing-more") else { return }
         store.selectLibrarySection(.albums)
         if await press("dulcet.library.album", label: "Elm Sessions"),
            await press("dulcet.album.play"),
-           await waitFor(seconds: 20, { store.snapshot.nowPlaying?.phase == .playing }) {
+           await waitFor(seconds: 20, { store.snapshot.nowPlaying?.isPlaying == true }) {
             store.sendPlaybackControl(.pause)
             store.selectDestination(.nowPlaying)
             await photographMenu("r11-now-playing-more", expectedItem: "Download") {
