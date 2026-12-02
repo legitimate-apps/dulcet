@@ -2288,7 +2288,6 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         }
         if motion {
             r11RowGestures(track, page: "album", in: app)
-            r11Motion("album-scroll", in: app) { app.swipeUp(velocity: .slow) }
         }
 
         let play = app.buttons["dulcet.album.play"].firstMatch
@@ -2308,7 +2307,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                 }
                 XCTAssertTrue(playerTitle.waitForNonExistence(timeout: 8))
                 let mini = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5))
-                let short = mini.withOffset(CGVector(dx: 0, dy: -50))
+                let short = mini.withOffset(CGVector(dx: 0, dy: -90))
                 self.r11Motion("mini-player-cancelled-swipe-up", in: app) {
                     mini.press(forDuration: 0.05, thenDragTo: short, withVelocity: .slow, thenHoldForDuration: 0.25)
                 }
@@ -2328,11 +2327,13 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                 XCTAssertTrue(self.waitFor(timeout: 5) { bar.label.contains("Twenty Nine Seconds") })
                 bar.tap()
             }
-            let toggle = app.buttons["dulcet.now-playing.up-next"].firstMatch
-            guard toggle.waitForExistence(timeout: 12) else { return false }
-            toggle.tap()
-            return app.descendants(matching: .any)["dulcet.upNext"].firstMatch.waitForExistence(timeout: 10)
-                && self.settle(app)
+            let queue = app.descendants(matching: .any)["dulcet.upNext"].firstMatch
+            if !queue.exists {
+                let toggle = app.buttons["dulcet.now-playing.up-next"].firstMatch
+                guard toggle.waitForExistence(timeout: 12) else { return false }
+                toggle.tap()
+            }
+            return queue.waitForExistence(timeout: 10) && self.settle(app)
         }
         closePlayer(in: app)
         let pause = app.buttons["dulcet.mini-player.play-pause"].firstMatch
@@ -2359,8 +2360,32 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         }
         if motion {
             r11Motion("artist-scroll", in: app) { app.swipeUp(velocity: .slow) }
+            if openAlbum("Paging Atlas", in: app, compact: compact) {
+                r11Motion("album-scroll", in: app) { app.swipeUp(velocity: .slow) }
+            } else {
+                XCTFail("Paging Atlas must open for the scroll recording")
+            }
         }
-        searchScreens(app, compact: compact, captureAccessibilitySong: false)
+        step("search", app) {
+            guard self.openDestination("Search", sidebar: "dulcet.sidebar.search", in: app, compact: compact)
+            else { return false }
+            let field = dulcetSearchField(in: app)
+            guard field.waitForExistence(timeout: 10) else { return false }
+            field.tap()
+            field.typeText("Dulcet")
+            let typingTip = app.staticTexts.containing(NSPredicate(
+                format: "label CONTAINS[c] %@", "Speed up your typing"
+            )).firstMatch
+            let continueTyping = app.buttons["Continue"].firstMatch
+            if continueTyping.exists, continueTyping.isHittable {
+                continueTyping.tap()
+            } else if typingTip.exists {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+            }
+            self.dismissKeyboard(in: app)
+            let result = app.buttons["dulcet.search.result.0"].firstMatch
+            return result.waitForExistence(timeout: 20) && self.settle(app)
+        }
     }
 
     @MainActor
