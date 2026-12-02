@@ -2770,6 +2770,9 @@ struct AVPlayerEngineTests {
         engine.reportCurrentItemReadyForTesting(duration: 118, seekability: .seekable)
         #expect(controls.publications.last?.duration == 118)
         #expect(controls.publications.last?.isPlaying == false)
+        #expect(!engine.presentPausedSelection(nil), "an unread entry cannot be published")
+        #expect(controls.clearCount == 1, "the retired entry must be withdrawn immediately")
+        #expect(!controls.send(.next(sessionID: third.playbackSessionID)))
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 

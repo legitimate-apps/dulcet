@@ -382,10 +382,17 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// The queue accepted a paused skip. Replace the system entry before stream resolution,
     /// keeping the audio session that owns the system controls throughout the handover.
     @discardableResult
-    public func presentPausedSelection(_ selection: DulcetSystemNowPlayingState) -> Bool {
+    public func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?) -> Bool {
         var presented = false
         performOnQueueSynchronously { [self] in
-            guard !released, activeAudioSessionID != nil, !selection.isPlaying else { return }
+            guard !released, activeAudioSessionID != nil else { return }
+            // The queue can restore entries before their library metadata has been read.
+            // Withdraw the retired entry when the new one cannot be named yet.
+            guard let selection else {
+                stop(reason: .user, withdrawsSystemEntry: .immediately)
+                return
+            }
+            guard !selection.isPlaying else { return }
             if pendingPausedSelection?.sessionID == selection.sessionID {
                 presented = true
                 return
@@ -782,13 +789,16 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             let position = currentPosition(for: current)
             player.pause()
             emit(.skipped(attemptID: current.plan.attemptID, position: position, reason: reason))
-            // The audio stopped: until the entry is replaced or withdrawn it reads paused.
-            systemMediaControls.updateTransport(
-                sessionID: current.plan.playbackSessionID,
-                position: position,
-                rate: 0,
-                isPlaying: false
-            )
+            if withdrawal == .afterHandover {
+                // During the normal handover grace interval the retained entry reads paused.
+                // An immediate replacement or withdrawal has no need to write the old entry again.
+                systemMediaControls.updateTransport(
+                    sessionID: current.plan.playbackSessionID,
+                    position: position,
+                    rate: 0,
+                    isPlaying: false
+                )
+            }
             current.invalidate()
             self.current = nil
         } else {
