@@ -791,6 +791,11 @@ jobs:
           DULCET_TV_UDID="$(python3 tools/resolve-tvos-destination --print udid)"
           echo "Apple TV destination: udid=$DULCET_TV_UDID"
           echo "DULCET_TV_UDID=$DULCET_TV_UDID" >> "$GITHUB_ENV"
+      - name: Leave only the Apple TV booted before playback conformance
+        timeout-minutes: 15
+        run: |
+          python3 tools/ci/isolate-simulator --phase platform-tvos-isolation \
+            --keep "$DULCET_TV_UDID" --require-isolation
       - name: Build DulcetTV and test DulcetKit plus stored Keychain attributes on tvOS
         # Passing runs take 14.2–16.6 minutes; the 18-minute cap expired in
         # runs 39131842852 and 39160676413. Preserve the individual test bounds.
