@@ -544,12 +544,18 @@ enum DulcetStrings {
         formatted("player.playingFrom", "Playing from %@", sourceName)
     }
 
+    static func searchResultSubtitle(kind: String, detail: String) -> String {
+        guard !detail.isEmpty else { return kind }
+        return formatted("search.result.subtitle", "%1$@ · %2$@", kind, detail)
+    }
+
     static func searchResultAccessibility(
         title: String,
         subtitle: String,
         kind: String
     ) -> String {
-        formatted(
+        guard !subtitle.isEmpty else { return readerRowAccessibility(title, kind) }
+        return formatted(
             "search.result.accessibility",
             "%1$@, %2$@, %3$@",
             title,

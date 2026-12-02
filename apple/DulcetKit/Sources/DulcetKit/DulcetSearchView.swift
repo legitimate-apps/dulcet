@@ -68,14 +68,8 @@ struct DulcetSearchView: View {
 
     private var results: [DulcetSearchResult] {
 #if os(iOS)
-        let available = allResults
-        if let selectedGroup { return available.filter { $0.kind == selectedGroup } }
-        // Server ranking is per kind. Preserve that ranking and give each kind a row before
-        // showing its second match. The core's overall match keeps its own compact lead row.
-        let groups = [DulcetSearchResultKind.artist, .track, .album].map { kind in
-            Array(available.lazy.filter { $0.kind == kind }.prefix(5))
-        }
-        return (0..<5).flatMap { rank in groups.compactMap { $0.indices.contains(rank) ? $0[rank] : nil } }
+        if let selectedGroup { return allResults.filter { $0.kind == selectedGroup } }
+        return reader?.publication?.mixedResults ?? allResults
 #else
         return groupKinds.filter { selectedGroup == nil || selectedGroup == $0 }.flatMap { kind in
             let rows = allResults.filter { $0.kind == kind }
@@ -701,7 +695,9 @@ struct DulcetSearchView: View {
                     store.playSearchTopResult(row, in: publication)
                 },
                 isPlaying: store.playsTopResult(row)
-            )
+            ) {
+                DulcetSearchResultMenuItems(result: row.result, readerRow: row) { activate(row.id) }
+            }
         }
     }
 
@@ -709,14 +705,17 @@ struct DulcetSearchView: View {
     private var resultRows: some View {
         ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
             if let track = result.playableTrack {
-                songRow(track, result: result, rank: index)
+                songRow(track, result: result, rank: index,
+                        subtitleKind: selectedGroup == nil ? result.kind.displayTitle : nil)
                     .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: false, artwork: true)
             } else {
                 let row = readerRow(result.id)
                 Button {
                     activate(result.id)
                 } label: {
-                    DulcetSearchResultRowLabel(result: result, readerRow: row)
+                    DulcetSearchResultRowLabel(
+                        result: result, readerRow: row, showsKind: selectedGroup == nil
+                    )
                 }
                 .dulcetRowButtonStyle()
                 .accessibilityIdentifier("dulcet.search.result.\(index)")
@@ -736,7 +735,8 @@ struct DulcetSearchView: View {
         _ track: DulcetTrack,
         result: DulcetSearchResult,
         rank: Int,
-        tableSelection: Bool? = nil
+        tableSelection: Bool? = nil,
+        subtitleKind: String? = nil
     ) -> some View {
         let row = readerRow(result.id)
         let downloadState = store.downloadState(for: track)
@@ -760,7 +760,8 @@ struct DulcetSearchView: View {
         .searchPresentation(
             deviceOnly: row?.source == .device,
             label: resultAccessibilityLabel(result),
-            tableSelection: tableSelection
+            tableSelection: tableSelection,
+            subtitleKind: subtitleKind
         ) {
             DulcetSearchResultMenuItems(result: result, readerRow: row) { activate(result.id) }
                 .environment(store)
@@ -850,7 +851,7 @@ struct DulcetSearchView: View {
 /// A track in the results drags as itself; an album drags whole, its tracks read when it is
 /// dropped. An artist has no tracks of its own and lifts a card that says so. Chosen by the
 /// result's kind, which a row never changes.
-private struct DulcetSearchRowQueueDrag: ViewModifier {
+struct DulcetSearchRowQueueDrag: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     let result: DulcetSearchResult
     let isUnavailableOffline: Bool
@@ -961,11 +962,13 @@ private struct DulcetSearchResultRowLabel: View {
     private var metrics = DulcetSongRowMetrics()
     let result: DulcetSearchResult
     var readerRow: DulcetReaderSearchRow?
+    let showsKind: Bool
 
     private var unavailableOffline: Bool { readerRow?.isUnavailableOffline == true }
 
     private var detail: String {
-        [result.kind.displayTitle, result.subtitle].filter { !$0.isEmpty }.joined(separator: " · ")
+        showsKind ? DulcetStrings.searchResultSubtitle(kind: result.kind.displayTitle, detail: result.subtitle)
+                  : result.subtitle
     }
 
     var body: some View {
@@ -985,8 +988,8 @@ private struct DulcetSearchResultRowLabel: View {
                         .font(.body)
                         .dulcetForeground(.primaryTextOnWindow)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                    if !result.subtitle.isEmpty {
-                        Text(result.subtitle)
+                    if !detail.isEmpty {
+                        Text(detail)
                             .font(.footnote)
                             .dulcetForeground(.secondaryTextOnWindow)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)

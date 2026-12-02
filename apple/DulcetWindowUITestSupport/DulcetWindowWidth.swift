@@ -82,3 +82,12 @@ func dulcetSearchField(in app: XCUIApplication, identifier: String = "dulcet.sea
 #endif
     return field
 }
+
+/// Top Result and the ranked rows share one set of search identities. The card's Play is separate.
+@MainActor
+func dulcetSearchResults(in app: XCUIApplication) -> XCUIElementQuery {
+    app.buttons.matching(NSPredicate(
+        format: "identifier == %@ OR identifier BEGINSWITH %@",
+        "dulcet.search.topResult", "dulcet.search.result."
+    ))
+}

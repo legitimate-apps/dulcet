@@ -362,9 +362,9 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                     }
                     field.typeText(query)
                     self.dismissKeyboard(in: app)
-                    return app.buttons["dulcet.search.result.0"].firstMatch.waitForExistence(timeout: 20) && self.settle(app)
+                    return dulcetSearchResults(in: app).firstMatch.waitForExistence(timeout: 20) && self.settle(app)
                 }
-                let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "dulcet.search.result."))
+                let rows = dulcetSearchResults(in: app)
                 for row in rows.allElementsBoundByIndex {
                     print("DULCET OFFLINE SEARCH query=\(query) label=\(row.label) value=\(String(describing: row.value))")
                 }
@@ -581,7 +581,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         field.tap()
         field.typeText(query)
         dismissKeyboard(in: app)
-        let firstResult = app.buttons["dulcet.search.result.0"].firstMatch
+        let firstResult = dulcetSearchResults(in: app).firstMatch
         XCTAssertTrue(firstResult.waitForExistence(timeout: 20), app.debugDescription)
         _ = settle(app)
         print("DULCET SEARCH STACK result0=\(firstResult.label)")
@@ -651,7 +651,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         field.tap()
         field.typeText(album)
         dismissKeyboard(in: app)
-        let albumResult = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'dulcet.search.result.' AND label CONTAINS %@", album)).firstMatch
+        let albumResult = dulcetSearchResults(in: app).matching(NSPredicate(format: "label BEGINSWITH %@", album + ",")).firstMatch
         XCTAssertTrue(albumResult.waitForExistence(timeout: 20), app.debugDescription)
         _ = settle(app)
         albumResult.tap()
@@ -717,8 +717,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             XCTAssertTrue(topResult.label.contains(lead) && !topResult.label.contains("Like a Version"),
                           "the Top Result leads with \(lead): \(topResult.label)")
         }
-        let songs = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH 'dulcet.search.result.' AND label ENDSWITH ', Song'"))
+        let songs = dulcetSearchResults(in: app).matching(NSPredicate(format: "label ENDSWITH %@", ", Song"))
         XCTAssertTrue(songs.firstMatch.waitForExistence(timeout: 20), app.debugDescription)
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.exists, "control: the keyboard is up while typing")
@@ -756,12 +755,11 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         let field = dulcetSearchField(in: app)
         let scope = app.descendants(matching: .any).matching(identifier: "dulcet.search.scope").firstMatch
         let top = app.buttons["dulcet.search.topResult"].firstMatch
-        let songs = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH 'dulcet.search.result.' AND label ENDSWITH ', Song'"))
+        let songs = dulcetSearchResults(in: app).matching(NSPredicate(format: "label ENDSWITH %@", ", Song"))
         let studio = songs.matching(NSPredicate(format: "label CONTAINS %@", "Original Artist")).firstMatch
         let cover = songs.matching(NSPredicate(format: "label CONTAINS %@", "Cover Artist")).firstMatch
-        let coverRelease = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH 'dulcet.search.result.' AND label BEGINSWITH %@",
+        let coverRelease = dulcetSearchResults(in: app).matching(NSPredicate(
+            format: "label BEGINSWITH %@",
             "Harbor Signal (triple j Like a Version),")).firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
@@ -2214,7 +2212,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             field.tap()
             field.typeText("Threshold")
             self.dismissKeyboard(in: app)
-            guard app.buttons["dulcet.search.result.0"].firstMatch.waitForExistence(timeout: 20) else { return false }
+            guard dulcetSearchResults(in: app).firstMatch.waitForExistence(timeout: 20) else { return false }
             _ = self.settle(app)
             // Results stand for what the field says: it must not fall back to its placeholder.
             let shown = field.value as? String
@@ -2224,8 +2222,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         }
         if captureAccessibilitySong {
             step("search-ax-song", app) {
-                let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
-                                                            "dulcet.search.result."))
+                let rows = dulcetSearchResults(in: app)
                 let field = app.textFields["dulcet.search.field"].firstMatch
                 guard field.exists else { return false }
                 let results = app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : app.scrollViews.firstMatch

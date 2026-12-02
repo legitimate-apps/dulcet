@@ -2,7 +2,7 @@
 import SwiftUI
 
 /// The core's best match leads the mixed list and offers direct Play for songs and albums.
-struct DulcetSearchTopResultCard: View {
+struct DulcetSearchTopResultCard<MenuItems: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let row: DulcetReaderSearchRow
     let accessibilityLabel: String
@@ -10,6 +10,7 @@ struct DulcetSearchTopResultCard: View {
     let onPlay: () -> Void
     /// The card's own music is sounding: its button reads Pause and pauses.
     var isPlaying = false
+    @ViewBuilder let menuItems: () -> MenuItems
 
     private var result: DulcetSearchResult { row.result }
     private var unavailableOffline: Bool { row.isUnavailableOffline }
@@ -49,7 +50,10 @@ struct DulcetSearchTopResultCard: View {
             }
             .dulcetRowButtonStyle()
             .accessibilityLabel(accessibilityLabel)
+            .accessibilityValue(trackAccessibilityValue)
             .accessibilityIdentifier("dulcet.search.topResult")
+            .contextMenu(menuItems: menuItems)
+            .modifier(DulcetSearchRowQueueDrag(result: result, isUnavailableOffline: unavailableOffline))
             if hasPlay {
                 Button(action: onPlay) {
                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
@@ -68,7 +72,16 @@ struct DulcetSearchTopResultCard: View {
 
     /// What it is, then whose: "Song · Pavement", "Album · Soccer Mommy", "Artist".
     private var detail: String {
-        [result.kind.displayTitle, result.subtitle].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
+        DulcetStrings.searchResultSubtitle(kind: result.kind.displayTitle, detail: result.subtitle)
+    }
+
+    private var trackAccessibilityValue: String {
+        guard result.kind == .track else { return "" }
+        if unavailableOffline { return DulcetStrings.readerNotAvailableOffline }
+        return [
+            result.duration == nil ? nil : result.duration.dulcetDuration,
+            row.source == .device ? DulcetStrings.readerSearchRowDevice : nil,
+        ].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
