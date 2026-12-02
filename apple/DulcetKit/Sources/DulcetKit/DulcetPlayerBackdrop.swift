@@ -10,21 +10,34 @@ struct DulcetPlayerBackdrop: View {
     /// the registered artwork-tint contrast pairs are measured against.
     static let brightestField = Color(.sRGB, white: 0.41, opacity: 1)
 
+    enum Style {
+        case player
+        case album
+    }
+
     let artwork: DulcetArtwork
+    var style: Style = .player
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(DulcetPresentationStore.self) private var store
     @State private var colours: [Color] = []
     @State private var operation: (any DulcetArtworkFetchOperation)?
     @State private var generation = 0
 
     var body: some View {
-        let palette = colours.isEmpty
-            ? [Color(red: 0.08, green: 0.16, blue: 0.25), Color(red: 0.18, green: 0.09, blue: 0.24)]
-            : colours
-        LinearGradient(colors: palette, startPoint: .topLeading, endPoint: .bottomTrailing)
-            .overlay {
-                RadialGradient(colors: [palette[0], .clear], center: .topTrailing,
-                    startRadius: 0, endRadius: 700)
+        Group {
+            switch style {
+            case .player:
+                playerGradient
+            case .album:
+                if contrast == .standard, let tint = colours.first {
+                    LinearGradient(
+                        colors: [tint.opacity(colorScheme == .dark ? 0.25 : 0.14), .clear],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                }
             }
+        }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .onAppear(perform: load)
@@ -34,6 +47,17 @@ struct DulcetPlayerBackdrop: View {
             operation?.cancel()
             operation = nil
         }
+    }
+
+    private var playerGradient: some View {
+        let palette = colours.isEmpty
+            ? [Color(red: 0.08, green: 0.16, blue: 0.25), Color(red: 0.18, green: 0.09, blue: 0.24)]
+            : colours
+        return LinearGradient(colors: palette, startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay {
+                RadialGradient(colors: [palette[0], .clear], center: .topTrailing,
+                    startRadius: 0, endRadius: 700)
+            }
     }
 
     private func load() {
