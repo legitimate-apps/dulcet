@@ -2208,7 +2208,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
 
     @MainActor
     private func driveRound11(_ app: XCUIApplication, compact: Bool, before: Bool, requested: Set<String>) {
-        let search = "Threshold Signal"
+        let search = requested.contains("r11-search") ? "Threshold Signal" : "Elm"
         if requested.contains("r11-search") || requested.contains("r11-recents") {
             let field = dulcetSearchField(in: app)
             step("r11-search", app) {
@@ -2227,27 +2227,23 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             }
             step("r11-recents", app) {
                 guard field.exists else { return false }
-                field.tap()
-                field.typeText("\n")
-                let clear = app.buttons["dulcet.search.clearQuery"].firstMatch
-                if clear.exists {
-                    clear.tap()
-                } else {
-                    field.tap()
-                    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: search.count + 1))
-                }
-                dismissKeyboard(in: app)
-                return app.buttons["dulcet.search.recent." + search].firstMatch.waitForExistence(timeout: 15) && settle(app)
+                let clear = [app.buttons["dulcet.search.clearQuery"].firstMatch,
+                             field.buttons["Clear text"].firstMatch,
+                             app.buttons["Clear text"].firstMatch]
+                guard let clear = clear.first(where: { $0.exists && $0.isHittable }) else { return false }
+                clear.tap()
+                let recent = app.buttons["dulcet.search.recent." + search].firstMatch
+                return recent.waitForExistence(timeout: 12) && settle(app)
             }
             let recent = app.buttons["dulcet.search.recent." + search].firstMatch
             if recent.exists {
-                let viewport = contentViewport(in: app)
+                let window = app.windows.firstMatch.frame
                 app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
-                    dx: viewport.minX + viewport.width * 0.84, dy: recent.frame.midY
+                    dx: window.width * 0.93, dy: recent.frame.midY - window.minY
                 )).tap()
                 let reopens = waitFor(timeout: 3) { (field.value as? String) == search }
                 XCTAssertEqual(reopens, !before, "Recent Searches trailing row tap")
-                if !before { shoot("r11-recents-opened", app) }
+                if !before { shoot("r11-recents-opened", app, includeMetadata: false) }
             }
         }
 
@@ -2263,7 +2259,8 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             }
             if !before {
                 step("r11-server-artists", app) {
-                    guard scrollIntoView(shortcut, in: app) else { return false }
+                    guard shortcut.waitForExistence(timeout: 8),
+                          shortcut.isHittable || scrollIntoView(shortcut, in: app) else { return false }
                     shortcut.tap()
                     return app.staticTexts["Server Artists"].firstMatch.waitForExistence(timeout: 15)
                         && app.buttons["dulcet.library.artist"].firstMatch.waitForExistence(timeout: 15)
