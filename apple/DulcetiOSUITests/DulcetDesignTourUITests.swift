@@ -2341,11 +2341,23 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         transport.tap()
         guard waitFor(timeout: 10, { transport.label == "Play" }) else { return XCTFail("Fixture did not pause") }
         let board = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.003))
-        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.62)))
-        let next = board.buttons.matching(NSPredicate(format: "label IN %@", ["Next Track", "Next", "Skip Forward"])).firstMatch
-        let first = board.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Threshold Signal")).firstMatch
-        guard waitFor(timeout: 8, { next.exists && next.isHittable && first.exists }) else {
+        let title = board.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] %@", "Threshold Signal")).firstMatch
+        let next = board.buttons.matching(NSPredicate(
+            format: "label LIKE[c] 'Next*' OR identifier CONTAINS[c] 'NextTrack'"
+        )).firstMatch
+        // Cover Sheet uses the system media card and is reachable without pressing
+        // the hardware lock button. Control Center is the fallback system surface.
+        func openSystemSurface(at x: Double) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.002))
+                .press(forDuration: 0.03, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.66)))
+        }
+        openSystemSurface(at: 0.37)
+        if !waitFor(timeout: 6, { next.exists && next.isHittable && title.exists }) {
+            app.activate()
+            openSystemSurface(at: 0.97)
+        }
+        guard waitFor(timeout: 6, { next.exists && next.isHittable && title.exists }) else {
             print("DULCET R11 simulator media controls unavailable: " + board.debugDescription)
             app.activate()
             return
@@ -2353,7 +2365,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         shoot("r11-paused-before-next", board, includeMetadata: false)
         next.tap()
         shoot("r11-paused-after-next", board, includeMetadata: false)
-        let second = board.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Riverside")).firstMatch
+        let second = board.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", "Riverside")).firstMatch
         XCTAssertTrue(second.waitForExistence(timeout: 12))
         shoot("r11-paused-next-settled", board, includeMetadata: false)
         app.activate()
