@@ -483,14 +483,18 @@ enum DulcetStrings {
         formatted("album.accessibility", "%1$@, %2$@, %3$@", title, artists, tracks)
     }
 
-    static func albumMetadata(year: Int, tracks: String, duration: String) -> String {
-        formatted(
-            "album.metadata",
-            "%1$@ · %2$@ · %3$@",
-            identifierNumber(year),
-            tracks,
-            duration
-        )
+    static func albumMetadata(
+        genre: String? = nil, year: Int?, originalReleaseDate: String? = nil, trackCount: Int?
+    ) -> String? {
+        let validYear = 1000...9999
+        let releaseYear = originalReleaseDate.flatMap { Int($0.split(separator: "-").first ?? "") }
+        let displayYear = [year, releaseYear].compactMap { $0 }.first(where: validYear.contains)
+        let parts = [
+            genre?.trimmingCharacters(in: .whitespacesAndNewlines),
+            displayYear.map { identifierNumber($0) },
+            trackCount.map { readerCount(.tracks, $0) },
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     static func trackSubtitle(artists: String, album: String) -> String {

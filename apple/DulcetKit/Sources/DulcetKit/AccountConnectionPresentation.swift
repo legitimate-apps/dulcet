@@ -3102,6 +3102,12 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             artworkKey: reference.artworkKey, sizeBucket: sizeBucket), allowingOtherSizes: allowingOtherSizes)
     }
 
+    public func cachedSystemArtwork(_ reference: DulcetArtworkReference) -> Data? {
+        guard reference.serverID == providerInstanceID, accountRemovalID == nil else { return nil }
+        return artworkMemoryCache.data(for: DulcetArtworkCacheKey(serverID: reference.serverID,
+            artworkKey: reference.artworkKey, sizeBucket: .pixels512), allowingOtherSizes: true)
+    }
+
     public func loadArtwork(
         _ reference: DulcetArtworkReference,
         sizeBucket: DulcetArtworkSizeBucket,
