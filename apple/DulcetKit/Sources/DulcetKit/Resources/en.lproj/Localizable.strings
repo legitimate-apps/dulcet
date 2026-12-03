@@ -257,6 +257,7 @@
 "library.summary" = "%1$@ · %2$@";
 "library.musicFolders" = "Music folders: %@";
 "album.accessibility" = "%1$@, %2$@, %3$@";
+"playlist.length" = "%1$@, %2$@";
 "album.metadata" = "%1$@ · %2$@ · %3$@";
 "track.subtitle" = "%1$@ · %2$@";
 "track.accessibility" = "%1$@, %2$@, %3$@";
@@ -409,6 +410,7 @@
 "reader.loadingServerAlbums" = "Loading all server albums…";
 "reader.serverAlbums" = "Server Albums";
 "myLibrary.browseServerAlbums" = "Browse Server Albums";
+"myLibrary.serverArtists" = "Server Artists";
 "myLibrary.browseServerArtists" = "Browse Server Artists";
 "myLibrary.albumHint" = "Albums you add show up here.";
 "myLibrary.artistHint" = "Artists you add show up here.";
