@@ -1654,6 +1654,7 @@ struct DulcetReaderListPage<Content: View>: View {
     var freshness: DulcetReaderFreshness? = nil
     var anchorRequest: (id: DulcetProviderItemID, sequence: Int)? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
+    var albumArtwork: DulcetArtwork? = nil
     @State private var titleAboveViewport = false
     @ViewBuilder let content: (CGFloat) -> Content
 
@@ -1694,10 +1695,16 @@ struct DulcetReaderListPage<Content: View>: View {
                 }
             }
         }
+        .background {
+            if let albumArtwork {
+                DulcetPlayerBackdrop(artwork: albumArtwork, style: .album)
+                    .ignoresSafeArea(.container, edges: .top)
+            }
+        }
         .background(Color.dulcetWindow)
         .dulcetForeground(.primaryTextOnWindow)
         if titleInHeader {
-            page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport)
+            page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport, showsArtworkUnderBar: albumArtwork != nil)
         } else {
             page.dulcetNavigationTitle(title, keepsTVNavigationBar: keepsTVNavigationBar)
         }
@@ -2390,7 +2397,8 @@ struct DulcetReaderTrackListPage: View {
             title: title(model.window),
             keepsTVNavigationBar: !(kind == .album && model.window?.header != nil),
             titleInHeader: kind == .album && model.window?.header != nil,
-            freshness: model.window?.freshness
+            freshness: model.window?.freshness,
+            albumArtwork: kind == .album ? model.window?.header?.artwork : nil
         ) { width in
             if let window = model.window {
                 header(window, width: width)
@@ -2610,6 +2618,14 @@ struct DulcetReaderTrackListPage: View {
     }
 
     private func detailLine(_ item: DulcetReaderItem?, window: DulcetLibraryWindow) -> String? {
+        if kind == .album {
+            return DulcetStrings.albumMetadata(
+                genre: item?.genre,
+                year: item?.year,
+                originalReleaseDate: item?.originalReleaseDate,
+                trackCount: item?.songCount ?? window.total
+            )
+        }
         var parts: [String] = []
         if let genre = item?.genre, !genre.isEmpty { parts.append(genre) }
         if let year = item?.year { parts.append(String(year)) }
