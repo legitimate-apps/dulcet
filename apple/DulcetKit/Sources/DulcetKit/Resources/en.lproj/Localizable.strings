@@ -409,6 +409,7 @@
 "reader.loadingServerAlbums" = "Loading all server albums…";
 "reader.serverAlbums" = "Server Albums";
 "myLibrary.browseServerAlbums" = "Browse Server Albums";
+"myLibrary.serverArtists" = "Server Artists";
 "myLibrary.browseServerArtists" = "Browse Server Artists";
 "myLibrary.albumHint" = "Albums you add show up here.";
 "myLibrary.artistHint" = "Artists you add show up here.";
