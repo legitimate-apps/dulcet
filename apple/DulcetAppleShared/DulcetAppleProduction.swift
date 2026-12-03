@@ -151,83 +151,85 @@ enum DulcetAppleProduction {
         playbackController.listeningSettings = listening
         let connections = DulcetCoreConnectionsManager(databaseName: databaseName, credentialStore: credentialStore)
         _ = connections.restore()
-        let store = DulcetPresentationStore(
-            source: DulcetAccountDataSource(
-                connector: DulcetCoreAccountConnector(),
-                credentialStore: credentialStore,
-                libraryBrowser: DulcetCoreLibraryBrowser(databaseName: databaseName),
-                artworkFetcher: artworkFetcher,
-                serverSearch: DulcetCoreServerSearch(databaseName: databaseName),
-                playbackController: playbackController,
-                downloadController: downloads,
-                providerInstanceIDFactory: {
-                    UUID().uuidString
-                },
-                localNetworkAccess: DulcetNetworkLocalNetworkAccessProbe(),
-                librarySession: DulcetLibrarySession(
-                    factory: DulcetCoreLibraryReaderFactory(
-                        databaseName: databaseName,
-                        readsDownloads: downloads != nil,
-                        offlineLibraryHydration: {
-                            #if os(macOS) || os(iOS)
-                            (downloads as? DulcetCoreDownloadController)?.missingAutomaticDownloadDetails()
-                            #else
-                            nil
-                            #endif
-                        },
-                        offlineLibraryChanged: {
-                            #if os(macOS) || os(iOS)
-                            (downloads as? DulcetCoreDownloadController)?.reconcileMyLibrary()
-                            #endif
-                        }
-                    ),
-                    reachability: DulcetNetworkReachability(),
-                    foreground: initialForeground
-                ),
-                acceptServerIdentity: { id, identity in
-                    let accepted = AppleMediaBindingClient.shared.acceptServerIdentity(databaseName: databaseName,
-                        providerInstanceId: id, identity: identity)
-                    if accepted {
-                        #if os(tvOS)
-                        // tvOS has no download controller to establish the fresh account's
-                        // media epoch. Do so before enrollment and the first reader opens.
-                        connections.initializeFreshOwnershipIfNeeded(providerInstanceID: id, serverIdentity: identity)
+        let accountSource = DulcetAccountDataSource(
+            connector: DulcetCoreAccountConnector(),
+            credentialStore: credentialStore,
+            libraryBrowser: DulcetCoreLibraryBrowser(databaseName: databaseName),
+            artworkFetcher: artworkFetcher,
+            serverSearch: DulcetCoreServerSearch(databaseName: databaseName),
+            playbackController: playbackController,
+            downloadController: downloads,
+            providerInstanceIDFactory: {
+                UUID().uuidString
+            },
+            localNetworkAccess: DulcetNetworkLocalNetworkAccessProbe(),
+            librarySession: DulcetLibrarySession(
+                factory: DulcetCoreLibraryReaderFactory(
+                    databaseName: databaseName,
+                    readsDownloads: downloads != nil,
+                    offlineLibraryHydration: {
+                        #if os(macOS) || os(iOS)
+                        (downloads as? DulcetCoreDownloadController)?.missingAutomaticDownloadDetails()
+                        #else
+                        nil
                         #endif
-                        connections.enrollCurrentIfNeeded()
+                    },
+                    offlineLibraryChanged: {
+                        #if os(macOS) || os(iOS)
+                        (downloads as? DulcetCoreDownloadController)?.reconcileMyLibrary()
+                        #endif
                     }
-                    return accepted
-                },
-                readServerIdentity: { id in
-                    AppleMediaBindingClient.shared.acceptedServerIdentity(databaseName: databaseName, providerInstanceId: id)
-                },
-                seedServerIdentity: { id, identity in
-                    let seeded = AppleMediaBindingClient.shared.seedServerIdentity(databaseName: databaseName, providerInstanceId: id, identity: identity)
-                    _ = connections.restore()
-                    return seeded
-                },
-                identityPolicy: DulcetAccountIdentityPolicy(samePrincipal: { oldURL, oldUser, newURL, newUser in
-                    SavedServerPolicy.shared.samePrincipal(savedUrl: oldURL, savedUsername: oldUser,
-                        connectedUrl: newURL, confirmedUsername: newUser)
-                }, isReplacement: { old, new in
-                    SavedServerPolicy.shared.isServerReplacement(savedServerIdentity: old, connectedServerIdentity: new)
-                }),
-                countAccountDownloads: { id in
-                    let count = Int(AppleMediaBindingClient.shared.downloadCount(databaseName: databaseName, providerInstanceId: id))
-                    return count >= 0 ? count : nil
-                },
-                removeSavedAccountData: { id in
-                    #if os(macOS) || os(iOS)
-                    if let downloads = downloads as? DulcetCoreDownloadController {
-                        return await downloads.removeSavedAccountData(providerInstanceID: id)
-                    }
+                ),
+                reachability: DulcetNetworkReachability(),
+                foreground: initialForeground
+            ),
+            acceptServerIdentity: { id, identity in
+                let accepted = AppleMediaBindingClient.shared.acceptServerIdentity(databaseName: databaseName,
+                    providerInstanceId: id, identity: identity)
+                if accepted {
+                    #if os(tvOS)
+                    // tvOS has no download controller to establish the fresh account's
+                    // media epoch. Do so before enrollment and the first reader opens.
+                    connections.initializeFreshOwnershipIfNeeded(providerInstanceID: id, serverIdentity: identity)
                     #endif
-                    let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                        .appendingPathComponent("Dulcet/Downloads", isDirectory: true)
-                    return AppleMediaBindingClient.shared.removeAccountData(databaseName: databaseName,
-                        downloadRootPath: root.path, providerInstanceId: id)
+                    connections.enrollCurrentIfNeeded()
                 }
-            )
+                return accepted
+            },
+            readServerIdentity: { id in
+                AppleMediaBindingClient.shared.acceptedServerIdentity(databaseName: databaseName, providerInstanceId: id)
+            },
+            seedServerIdentity: { id, identity in
+                let seeded = AppleMediaBindingClient.shared.seedServerIdentity(databaseName: databaseName, providerInstanceId: id, identity: identity)
+                _ = connections.restore()
+                return seeded
+            },
+            identityPolicy: DulcetAccountIdentityPolicy(samePrincipal: { oldURL, oldUser, newURL, newUser in
+                SavedServerPolicy.shared.samePrincipal(savedUrl: oldURL, savedUsername: oldUser,
+                    connectedUrl: newURL, confirmedUsername: newUser)
+            }, isReplacement: { old, new in
+                SavedServerPolicy.shared.isServerReplacement(savedServerIdentity: old, connectedServerIdentity: new)
+            }),
+            countAccountDownloads: { id in
+                let count = Int(AppleMediaBindingClient.shared.downloadCount(databaseName: databaseName, providerInstanceId: id))
+                return count >= 0 ? count : nil
+            },
+            removeSavedAccountData: { id in
+                #if os(macOS) || os(iOS)
+                if let downloads = downloads as? DulcetCoreDownloadController {
+                    return await downloads.removeSavedAccountData(providerInstanceID: id)
+                }
+                #endif
+                let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("Dulcet/Downloads", isDirectory: true)
+                return AppleMediaBindingClient.shared.removeAccountData(databaseName: databaseName,
+                    downloadRootPath: root.path, providerInstanceId: id)
+            }
         )
+        playbackController.cachedSystemArtwork = { [weak accountSource] reference in
+            accountSource?.cachedSystemArtwork(reference)
+        }
+        let store = DulcetPresentationStore(source: accountSource)
         DulcetSystemActions.shared.store = store
         DulcetSurfacePublisher.shared.attach(store)
         store.likeCommandDriver = DulcetLikeCommandDriver(store: store)

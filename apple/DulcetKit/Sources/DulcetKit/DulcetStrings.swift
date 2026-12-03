@@ -28,6 +28,7 @@ enum DulcetStrings {
     static let loadingServerAlbums = text("reader.loadingServerAlbums", "Loading all server albums…")
     static let serverAlbums = text("reader.serverAlbums", "Server Albums")
     static let browseServerAlbums = text("myLibrary.browseServerAlbums", "Browse Server Albums")
+    static let serverArtists = text("myLibrary.serverArtists", "Server Artists")
     static let browseServerArtists = text("myLibrary.browseServerArtists", "Browse Server Artists")
     static let myLibraryAlbumHint = text("myLibrary.albumHint", "Albums you add show up here.")
     static let myLibraryArtistHint = text("myLibrary.artistHint", "Artists you add show up here.")
@@ -483,14 +484,18 @@ enum DulcetStrings {
         formatted("album.accessibility", "%1$@, %2$@, %3$@", title, artists, tracks)
     }
 
-    static func albumMetadata(year: Int, tracks: String, duration: String) -> String {
-        formatted(
-            "album.metadata",
-            "%1$@ · %2$@ · %3$@",
-            identifierNumber(year),
-            tracks,
-            duration
-        )
+    static func albumMetadata(
+        genre: String? = nil, year: Int?, originalReleaseDate: String? = nil, trackCount: Int?
+    ) -> String? {
+        let validYear = 1000...9999
+        let releaseYear = originalReleaseDate.flatMap { Int($0.split(separator: "-").first ?? "") }
+        let displayYear = [year, releaseYear].compactMap { $0 }.first(where: validYear.contains)
+        let parts = [
+            genre?.trimmingCharacters(in: .whitespacesAndNewlines),
+            displayYear.map { identifierNumber($0) },
+            trackCount.map { readerCount(.tracks, $0) },
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     static func trackSubtitle(artists: String, album: String) -> String {
