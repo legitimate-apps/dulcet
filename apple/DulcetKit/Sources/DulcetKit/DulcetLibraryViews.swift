@@ -1722,6 +1722,7 @@ struct DulcetAlbumDetailView: View {
                         { handler(track) }
                     }
                 )
+                .showingDuration(false)
                 .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: false)
             }
         }
@@ -2074,6 +2075,11 @@ struct DulcetTrackMenuItems: View {
                 EmptyView()
             }
         }
+        DulcetMyLibraryButton(
+            target: DulcetFavouriteTarget(kind: .track, id: track.id),
+            albumRawID: store.libraryAlbumID(for: track)?.rawID,
+            menu: true
+        )
         Divider()
         DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
         DulcetRatingMenu(target: DulcetFavouriteTarget(kind: .track, id: track.id), published: publishedRating)
