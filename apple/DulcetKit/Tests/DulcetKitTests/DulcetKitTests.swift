@@ -42,8 +42,8 @@ func localizedIdentifierNumbersNeverUseQuantityGrouping() {
     }
 
     #expect(
-        DulcetStrings.albumMetadata(year: 2026, tracks: "4 songs", duration: "15:04")
-            == "2026 · 4 songs · 15:04"
+        DulcetStrings.albumMetadata(year: 2026, trackCount: 4)
+            == "2026 · 4 songs"
     )
     #expect(DulcetStrings.discTitle(2026) == "Disc 2026")
 }

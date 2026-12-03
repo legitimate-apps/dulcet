@@ -414,7 +414,9 @@ struct DulcetDetailTitleBottom: PreferenceKey {
 
 extension View {
     @ViewBuilder
-    func dulcetDetailNavigationTitle(_ title: String, visible: Bool, enabled: Bool = true) -> some View {
+    func dulcetDetailNavigationTitle(
+        _ title: String, visible: Bool, enabled: Bool = true, showsArtworkUnderBar: Bool = false
+    ) -> some View {
         if enabled {
 #if os(macOS)
             if #available(macOS 15.0, *) {
@@ -428,7 +430,7 @@ extension View {
             navigationTitle(visible ? title : "")
                 .toolbarTitleDisplayMode(.inline)
                 .toolbarBackground(visible ? Color.dulcetWindow : .clear, for: .navigationBar)
-                .toolbarBackground(visible ? .visible : .automatic, for: .navigationBar)
+                .toolbarBackground(visible ? .visible : (showsArtworkUnderBar ? .hidden : .automatic), for: .navigationBar)
                 .modifier(DulcetDetailBarColorScheme(visible: visible))
 #else
             self
@@ -1661,9 +1663,15 @@ struct DulcetAlbumDetailView: View {
             .onPreferenceChange(DulcetDetailTitleBottom.self) { titleAboveViewport = $0 < 0 }
 #endif
         }
+#if os(iOS)
+        .background {
+            DulcetPlayerBackdrop(artwork: album.artwork, style: .album)
+                .ignoresSafeArea(.container, edges: .top)
+        }
+#endif
         .background(Color.dulcetWindow)
         .dulcetForeground(.primaryTextOnWindow)
-        .dulcetDetailNavigationTitle(album.title, visible: titleAboveViewport)
+        .dulcetDetailNavigationTitle(album.title, visible: titleAboveViewport, showsArtworkUnderBar: true)
 #if os(iOS)
         .toolbarTitleDisplayMode(.inline)
 #endif
@@ -1714,6 +1722,7 @@ struct DulcetAlbumDetailView: View {
                         { handler(track) }
                     }
                 )
+                .showingDuration(false)
                 .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: false)
             }
         }
@@ -1806,11 +1815,7 @@ struct DulcetAlbumHeader: View {
         DulcetDetailHeader(
             title: album.title,
             titleIdentifier: "dulcet.album.title",
-            metadata: DulcetStrings.albumMetadata(
-                year: album.year,
-                tracks: DulcetStrings.trackCount(album.trackCount),
-                duration: album.totalDuration.dulcetDuration
-            ),
+            metadata: DulcetStrings.albumMetadata(year: album.year, trackCount: album.trackCount),
             arrangement: layout,
             artworkSize: artworkSize
         ) { size in
@@ -2070,6 +2075,11 @@ struct DulcetTrackMenuItems: View {
                 EmptyView()
             }
         }
+        DulcetMyLibraryButton(
+            target: DulcetFavouriteTarget(kind: .track, id: track.id),
+            albumRawID: store.libraryAlbumID(for: track)?.rawID,
+            menu: true
+        )
         Divider()
         DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
         DulcetRatingMenu(target: DulcetFavouriteTarget(kind: .track, id: track.id), published: publishedRating)
