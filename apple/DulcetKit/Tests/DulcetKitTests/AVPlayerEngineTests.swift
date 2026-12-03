@@ -203,7 +203,7 @@ struct AVPlayerCrossfadeTests {
             if case let .endedNaturally(id, _) = $0 { id == fixture.first.attemptID } else { false }
         })
         if case let .endedNaturally(_, position) = boundary[endIndex] {
-            // The 50 ms media observer allows 250 ms for decoder/queue scheduling on loaded hosts.
+            // Either media observer can trigger the handoff. Allow 250 ms for decoder and queue scheduling.
             #expect(abs(position - fixture.boundaryPosition) < 0.25)
         }
         #expect(boundary[endIndex + 1] == .advancedToPreloaded(
@@ -448,6 +448,64 @@ struct AVPlayerCrossfadeTests {
         try await waitUntil("seek did not rearm a fresh observer", engine: engine, timeout: 30) {
             engine.crossfadeStateForTesting()?.incomingRate ?? 0 > 0
         }
+    }
+
+    @Test
+    func aBoundarySampleHeldOnTheCommandQueueUsesTheAppliedPosition() async throws {
+        let proof = try await HeldCrossfadeBoundaryProof.start()
+        defer { proof.cleanUp() }
+        let originalPosition = proof.fixture.boundaryPosition + 0.01
+        let appliedPosition = proof.fixture.boundaryPosition + 0.82
+        // Hold the command queue once the sampler has obtained the first time. Only the
+        // outgoing media clock and its sample age advance during this controlled interval.
+        let commands = proof.commands
+        proof.player.setPosition(originalPosition, afterFirstRead: { commands.suspend() })
+        proof.boundary()
+        proof.samples.sync {}
+        let sampled = proof.player.didReadPosition
+        if sampled {
+            proof.clock.advanceMonotonic(by: 0.81)
+            proof.player.setPosition(appliedPosition)
+            proof.commands.resume()
+        }
+        try #require(sampled, "The old position must have entered the handoff")
+        try await waitUntil("fresh boundary did not start the incoming player", engine: proof.fixture.engine) { [player = proof.player] in
+            player.incomingPlayCount > 0
+        }
+        #expect(proof.player.incomingPlayCount == 1)
+        let ended = proof.fixture.events.snapshot.filter { event in
+            if case let .endedNaturally(id, _) = event { id == proof.fixture.first.attemptID } else { false }
+        }
+        #expect(ended == [.endedNaturally(attemptID: proof.fixture.first.attemptID, finalPosition: appliedPosition)])
+        let overlap = try #require(proof.fixture.engine.crossfadeStateForTesting())
+        #expect(abs(overlap.rampDuration - (proof.fixture.outgoingDuration - appliedPosition)) < 0.001)
+    }
+
+    @Test(arguments: ["pause", "seek", "policy change"])
+    func aHeldBoundaryDoesNotStartTheIncomingPlayerAfterTransportOrRegistrationChanges(change: String) async throws {
+        let proof = try await HeldCrossfadeBoundaryProof.start()
+        defer { proof.cleanUp() }
+        let command: DulcetPlaybackCommand
+        switch change {
+        case "pause":
+            command = .pause(commandID: .init(change))
+        case "seek":
+            command = .seek(commandID: .init(change), position: 0)
+        default:
+            command = .setCrossfade(commandID: .init(change), attemptID: proof.fixture.first.attemptID, duration: 2.5)
+        }
+        let engine = proof.fixture.engine
+        try #require(await execute(engine, command) == .completed(commandID: .init(change), result: .withoutData))
+        // The old position still qualifies under either positive fade policy. Supplying it
+        // with the held callback makes the seek and registration fences observable.
+        proof.player.setPosition(proof.fixture.boundaryPosition + 0.82)
+        proof.boundary()
+        proof.samples.sync {}
+        proof.commands.sync {}
+        #expect(!proof.player.didReadPosition, "A fenced callback must not even request a sample")
+        #expect(proof.player.incomingPlayCount == 0)
+        #expect(engine.crossfadeStateForTesting() == nil)
+        #expect(!proof.fixture.events.containsAdvance(old: proof.fixture.first.attemptID, new: proof.fixture.next.attemptID))
     }
 
     @Test
@@ -1095,6 +1153,102 @@ private final class DeferredCrossfadeSeekPlayer: AVQueuePlayer, @unchecked Senda
     }
 }
 
+/// Real decoders with manually delivered boundary observations and a scripted outgoing clock.
+private final class HeldCrossfadeBoundaryPlayer: AVQueuePlayer, @unchecked Sendable {
+    private nonisolated let lock = NSLock()
+    private nonisolated(unsafe) var boundary: (@Sendable () -> Void)?
+    private nonisolated(unsafe) var position: TimeInterval?
+    private nonisolated(unsafe) var afterFirstRead: (@Sendable () -> Void)?
+    private nonisolated(unsafe) var readPosition = false
+    private nonisolated(unsafe) var incoming: DeferredCrossfadeSeekPlayer?
+
+    nonisolated var capturedBoundary: (@Sendable () -> Void)? { lock.withLock { boundary } }
+    nonisolated var didReadPosition: Bool { lock.withLock { readPosition } }
+    nonisolated var incomingPlayCount: Int {
+        let incoming = lock.withLock { self.incoming }
+        return incoming?.transportTrace.count(where: { $0.hasPrefix("play(") }) ?? 0
+    }
+
+    nonisolated func makeIncoming(item: AVPlayerItem) -> AVQueuePlayer {
+        let player = DeferredCrossfadeSeekPlayer(items: [item])
+        lock.withLock { incoming = player }
+        return player
+    }
+
+    nonisolated func setPosition(_ position: TimeInterval, afterFirstRead: (@Sendable () -> Void)? = nil) {
+        lock.withLock {
+            self.position = position
+            self.afterFirstRead = afterFirstRead
+            readPosition = false
+        }
+    }
+
+    nonisolated override func currentTime() -> CMTime {
+        let (position, afterRead) = lock.withLock {
+            let action = afterFirstRead
+            afterFirstRead = nil
+            readPosition = position != nil
+            return (position, action)
+        }
+        afterRead?()
+        return position.map { CMTime(seconds: $0, preferredTimescale: 1_000) } ?? super.currentTime()
+    }
+
+    nonisolated override func addBoundaryTimeObserver(
+        forTimes times: [NSValue], queue: DispatchQueue?, using block: @escaping @Sendable () -> Void
+    ) -> Any {
+        if let queue { lock.withLock { boundary = { queue.sync(execute: block) } } }
+        return super.addBoundaryTimeObserver(forTimes: times, queue: queue, using: {})
+    }
+
+    nonisolated override func addPeriodicTimeObserver(
+        forInterval interval: CMTime, queue: DispatchQueue?, using block: @escaping @Sendable (CMTime) -> Void
+    ) -> Any {
+        // Prevent the live periodic fallback from winning the deliberately arranged race.
+        super.addPeriodicTimeObserver(forInterval: interval, queue: queue, using: { _ in })
+    }
+}
+
+private struct HeldCrossfadeBoundaryProof {
+    let fixture: CrossfadeFixture
+    let player: HeldCrossfadeBoundaryPlayer
+    let clock: ManualAVPlayerEngineClock
+    let commands: DispatchQueue
+    let samples: DispatchQueue
+    let boundary: @Sendable () -> Void
+
+    static func start() async throws -> Self {
+        let player = HeldCrossfadeBoundaryPlayer()
+        let clock = ManualAVPlayerEngineClock()
+        let commands = DispatchQueue(label: "crossfade-boundary-proof.commands")
+        let samples = DispatchQueue(label: "crossfade-boundary-proof.samples")
+        let fixture = try await CrossfadeFixture.start(player: player, playAfterPreparation: false) { _, controls in
+            DulcetAVPlayerEngine(
+                player: player, clock: clock, usesAVFoundationMediaStack: true,
+                makeCrossfadePlayer: { player.makeIncoming(item: $0) },
+                systemMediaControls: controls, queue: commands, mediaSamplingQueue: samples
+            )
+        }
+        var ready = false
+        defer {
+            if !ready {
+                fixture.engine.execute(.release(commandID: .init("cleanup"))) { _ in }
+                try? FileManager.default.removeItem(at: fixture.localURL)
+            }
+        }
+        let boundary = try #require(player.capturedBoundary)
+        try #require(await execute(fixture.engine, .play(commandID: .init("play"))) == .accepted(commandID: .init("play")))
+        try #require(player.rate > 0 && player.incomingPlayCount == 0)
+        ready = true
+        return Self(fixture: fixture, player: player, clock: clock, commands: commands, samples: samples, boundary: boundary)
+    }
+
+    func cleanUp() {
+        fixture.engine.execute(.release(commandID: .init("cleanup"))) { _ in }
+        try? FileManager.default.removeItem(at: fixture.localURL)
+    }
+}
+
 private extension DulcetPlaybackCommandOutcome {
     var isRejectedForCrossfadeTest: Bool {
         if case .rejected = self { return true }
@@ -1133,10 +1287,13 @@ private struct CrossfadeFixture {
         outgoingResource: (any DulcetPlaybackResourceLoading)? = nil,
         warmTransport: Bool = false,
         playAfterPreparation: Bool = true,
-        crossfadeDuration: TimeInterval = 2
+        crossfadeDuration: TimeInterval = 2,
+        makeEngine: (AVQueuePlayer, RecordingSystemMediaControls) -> DulcetAVPlayerEngine = {
+            DulcetAVPlayerEngine(player: $0, systemMediaControls: $1)
+        }
     ) async throws -> CrossfadeFixture {
         let controls = RecordingSystemMediaControls()
-        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: controls)
+        let engine = makeEngine(player, controls)
         let events = PlaybackEventRecorder()
         engine.setEventListener { events.append($0) }
         let remaining = 4 + crossfadeDuration
@@ -3640,7 +3797,8 @@ private func executeDuringOverlap(
 }
 
 private typealias CrossfadeState = (incomingRate: Float, outgoingRate: Float,
-                                    incomingVolume: Float, outgoingVolume: Float, outgoingPosition: Double)
+                                    incomingVolume: Float, outgoingVolume: Float,
+                                    outgoingPosition: Double, rampDuration: TimeInterval)
 
 private struct CrossfadeObservationStarved: Error, CustomStringConvertible {
     let description: String
