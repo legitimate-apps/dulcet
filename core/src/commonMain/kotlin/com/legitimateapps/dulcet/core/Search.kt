@@ -890,7 +890,7 @@ private fun matchRank(query: String, result: SearchResultItem): Int {
  * only starts a later word or sits inside one (`matchRank` above 5) leads nothing.
  */
 internal fun topResultIndex(query: String, rows: List<LibrarySearchRow>): Int? {
-    val normalizedQuery = normalizeSearchText(query)
+    val normalizedQuery = normalizeSearchText(query.trim())
     if (normalizedQuery.isEmpty()) return null
     data class Candidate(val index: Int, val row: LibrarySearchRow) {
         val title = normalizeSearchText(row.item.title)
