@@ -155,12 +155,16 @@ final class DulcetArtworkMemoryCache {
         }
     }
 
-    func data(for key: DulcetArtworkCacheKey) -> Data? {
-        touch(key)?.data
+    func data(for key: DulcetArtworkCacheKey, allowingOtherSizes: Bool = false) -> Data? {
+        entry(for: key, allowingOtherSizes: allowingOtherSizes)?.data
     }
 
     func image(for key: DulcetArtworkCacheKey, allowingOtherSizes: Bool = true) -> CGImage? {
-        if let exact = touch(key) { return exact.image }
+        entry(for: key, allowingOtherSizes: allowingOtherSizes)?.image
+    }
+
+    private func entry(for key: DulcetArtworkCacheKey, allowingOtherSizes: Bool) -> Entry? {
+        if let exact = touch(key) { return exact }
         guard allowingOtherSizes,
               let fallback = entries.keys.filter({
                   $0.serverID == key.serverID && $0.artworkKey == key.artworkKey
@@ -168,7 +172,7 @@ final class DulcetArtworkMemoryCache {
                   abs($0.sizeBucket.rawValue - key.sizeBucket.rawValue)
                     < abs($1.sizeBucket.rawValue - key.sizeBucket.rawValue)
               }) else { return nil }
-        return touch(fallback)?.image
+        return touch(fallback)
     }
 
     func remove(serverID: String) {

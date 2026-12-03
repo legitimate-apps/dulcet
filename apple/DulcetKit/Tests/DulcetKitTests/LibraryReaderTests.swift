@@ -3544,3 +3544,13 @@ func unavailableAlbumSongsUseTheDevicePathForTheirLabel() {
     #expect(DulcetReaderCopy.trackUnavailable(deviceOffline: true) == "Unavailable offline")
     #expect(DulcetReaderCopy.trackUnavailable(deviceOffline: false) == "Streaming unavailable")
 }
+
+
+@Test func albumSubtitlesOmitPlaceholderYearsAndMissingMetadata() {
+    let songs = DulcetStrings.readerCount(.tracks, 12)
+    #expect(DulcetStrings.albumMetadata(genre: "Lo-Fi", year: 1994, trackCount: 12) == "Lo-Fi · 1994 · \(songs)")
+    #expect(DulcetStrings.albumMetadata(genre: "Lo-Fi", year: 1, trackCount: 12) == "Lo-Fi · \(songs)")
+    #expect(DulcetStrings.albumMetadata(genre: " ", year: 0, originalReleaseDate: "1994-02-14", trackCount: nil) == "1994")
+    #expect(DulcetStrings.albumMetadata(year: nil, trackCount: 12) == songs)
+    #expect(DulcetStrings.albumMetadata(genre: "\n", year: nil, trackCount: nil) == nil)
+}

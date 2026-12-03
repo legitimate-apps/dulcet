@@ -918,6 +918,43 @@ class PlaybackAutoSkipTest {
         assertTrue(d.shouldAutoPlay, "the person pressed Play, so the queue plays on")
     }
 
+    @Test
+    fun theLatestPlayOrPauseDuringStartupDeterminesTheFailureContinuation() {
+        for (playLast in listOf(false, true)) {
+            rig(listOf("a", "b", "c", "d")) { rig ->
+                rig.start()
+                val b = assertNotNull(rig.apply(rig.controller.next(shouldAutoPlay = false)).startDirective)
+                if (!playLast) rig.apply(rig.controller.recordPlayRequested(b.playbackSessionId))
+                rig.apply(rig.controller.recordStartPauseRequested(b.playbackSessionId, b.attemptId))
+                if (playLast) rig.apply(rig.controller.recordPlayRequested(b.playbackSessionId))
+
+                val c = assertNotNull(rig.fail(b, DomainError.Playback.NoPlayableSource).startDirective)
+                assertEquals("c", c.itemId.rawId)
+                assertEquals(playLast, c.shouldAutoPlay)
+
+                // A delayed Pause referring to the retired attempt may not hold a newer start.
+                val replay = assertNotNull(rig.apply(rig.controller.replayCurrent()).startDirective)
+                rig.apply(rig.controller.recordStartPauseRequested(replay.playbackSessionId, b.attemptId))
+                val d = assertNotNull(rig.fail(replay, DomainError.Playback.NoPlayableSource).startDirective)
+                assertEquals("d", d.itemId.rawId)
+                assertTrue(d.shouldAutoPlay)
+            }
+        }
+    }
+
+    @Test
+    fun replayingTheFirstEntryWhilePausedAlsoStaysPausedPastItsFailure() =
+        rig(listOf("a", "b")) { rig ->
+            val a = rig.start()
+            val replay = assertNotNull(rig.apply(rig.controller.replayCurrent(shouldAutoPlay = false)).startDirective)
+            assertEquals("a", replay.itemId.rawId)
+            assertNotEquals(a.playbackSessionId, replay.playbackSessionId)
+            assertFalse(replay.shouldAutoPlay)
+            val b = assertNotNull(rig.fail(replay, DomainError.Playback.NoPlayableSource).startDirective)
+            assertEquals("b", b.itemId.rawId)
+            assertFalse(b.shouldAutoPlay)
+        }
+
     /** A skip addressed to a session that is no longer current changes nothing, paused or not. */
     @Test
     fun aPausedSkipForAStaleSessionChangesNothing() = rig(listOf("a", "b", "c")) { rig ->

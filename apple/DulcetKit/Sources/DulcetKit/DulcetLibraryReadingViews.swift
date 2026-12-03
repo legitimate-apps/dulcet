@@ -1654,6 +1654,7 @@ struct DulcetReaderListPage<Content: View>: View {
     var freshness: DulcetReaderFreshness? = nil
     var anchorRequest: (id: DulcetProviderItemID, sequence: Int)? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
+    var albumArtwork: DulcetArtwork? = nil
     @State private var titleAboveViewport = false
     @ViewBuilder let content: (CGFloat) -> Content
 
@@ -1694,10 +1695,16 @@ struct DulcetReaderListPage<Content: View>: View {
                 }
             }
         }
+        .background {
+            if let albumArtwork {
+                DulcetPlayerBackdrop(artwork: albumArtwork, style: .album)
+                    .ignoresSafeArea(.container, edges: .top)
+            }
+        }
         .background(Color.dulcetWindow)
         .dulcetForeground(.primaryTextOnWindow)
         if titleInHeader {
-            page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport)
+            page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport, showsArtworkUnderBar: albumArtwork != nil)
         } else {
             page.dulcetNavigationTitle(title, keepsTVNavigationBar: keepsTVNavigationBar)
         }
@@ -1891,7 +1898,12 @@ struct DulcetReaderSectionView: View {
         switch section {
         case .home: DulcetReaderHomeView()
         case .albums: DulcetReaderAlbumsView()
-        case .artists: DulcetReaderSimpleListView(query: .artists, title: section.title)
+        case .artists:
+#if os(tvOS)
+            DulcetReaderSimpleListView(query: .artists, title: section.title)
+#else
+            DulcetReaderSimpleListView(query: .artists, title: DulcetStrings.serverArtists)
+#endif
         case .genres: DulcetReaderSimpleListView(query: .genres, title: section.title)
         case .playlists: DulcetPlaylistsView()
         case .favourites: DulcetReaderFavouritesView()
@@ -2265,6 +2277,14 @@ struct DulcetReaderFavouritesView: View {
         let artists = items.filter { $0.element.kind == .artist }
         let albums = items.filter { $0.element.kind == .album }
         let tracks = items.filter { $0.element.kind == .track }
+        let playable = window.playableTracks
+#if !os(tvOS)
+        if !playable.isEmpty {
+            DulcetTrackCollectionActions(tracks: playable, sourceName: DulcetStrings.readerFavorites,
+                                         identifier: "dulcet.favourites")
+                .padding(.bottom, DulcetSpacing.md)
+        }
+#endif
         if !artists.isEmpty {
             header(DulcetStrings.readerArtists)
             ForEach(artists, id: \.element.id) { index, item in
@@ -2288,7 +2308,6 @@ struct DulcetReaderFavouritesView: View {
         }
         if !tracks.isEmpty {
             header(DulcetStrings.readerSongs)
-            let playable = tracks.compactMap(\.element.playableTrack).filter { $0.availability == .playable }
             ForEach(Array(tracks.enumerated()), id: \.element.element.id) { position, entry in
                 DulcetReaderTrackRow(item: entry.element, index: position + 1, showsIndex: false) { track in
                     store.playReaderTracks(
@@ -2390,7 +2409,8 @@ struct DulcetReaderTrackListPage: View {
             title: title(model.window),
             keepsTVNavigationBar: !(kind == .album && model.window?.header != nil),
             titleInHeader: kind == .album && model.window?.header != nil,
-            freshness: model.window?.freshness
+            freshness: model.window?.freshness,
+            albumArtwork: kind == .album ? model.window?.header?.artwork : nil
         ) { width in
             if let window = model.window {
                 header(window, width: width)
@@ -2502,6 +2522,22 @@ struct DulcetReaderTrackListPage: View {
 #endif
     }
 
+    private static func showsTrackDuration(_ kind: DulcetReaderItemKind) -> Bool {
+#if os(iOS)
+        kind != .album
+#else
+        true
+#endif
+    }
+
+    private static func showsLibraryQuickAction(_ kind: DulcetReaderItemKind) -> Bool {
+#if os(iOS)
+        kind == .genre
+#else
+        kind == .album || kind == .genre
+#endif
+    }
+
     private var sourceKind: DulcetPlaybackQueueSourceKind {
         switch kind {
         case .album: .album
@@ -2610,6 +2646,14 @@ struct DulcetReaderTrackListPage: View {
     }
 
     private func detailLine(_ item: DulcetReaderItem?, window: DulcetLibraryWindow) -> String? {
+        if kind == .album {
+            return DulcetStrings.albumMetadata(
+                genre: item?.genre,
+                year: item?.year,
+                originalReleaseDate: item?.originalReleaseDate,
+                trackCount: item?.songCount ?? window.total
+            )
+        }
         var parts: [String] = []
         if let genre = item?.genre, !genre.isEmpty { parts.append(genre) }
         if let year = item?.year { parts.append(String(year)) }
@@ -2649,8 +2693,9 @@ struct DulcetReaderTrackListPage: View {
                 showsIndex: Self.numbersTracks(kind),
                 showsAlbum: kind != .album,
                 showsArtwork: kind != .album,
+                showsDuration: Self.showsTrackDuration(kind),
                 albumArtists: albumArtists,
-                showsLibraryQuickAction: kind == .album || kind == .genre
+                showsLibraryQuickAction: Self.showsLibraryQuickAction(kind)
             ) { track in
                 store.playReaderTracks(playable, startingAt: track, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
             }
