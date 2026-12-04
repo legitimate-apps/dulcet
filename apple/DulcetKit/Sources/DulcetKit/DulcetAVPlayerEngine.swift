@@ -73,7 +73,11 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
     }
     private var crossfadeTimeObserver: Any?
+    private var crossfadeBoundaryObserver: Any?
     private var crossfadeObservationGeneration: UInt64 = 0
+    private var crossfadeBoundaryRegistration: UInt64 = 0
+    private var crossfadeStartRequest: UUID?
+    private static let crossfadeObservationInterval: TimeInterval = 0.05
 
     private struct CrossfadeTail {
         let player: AVQueuePlayer
@@ -96,12 +100,13 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     /// Transport/gain evidence from the actual players, read on the engine queue.
     func crossfadeStateForTesting() -> (incomingRate: Float, outgoingRate: Float,
-                                      incomingVolume: Float, outgoingVolume: Float, outgoingPosition: Double)? {
-        var state: (Float, Float, Float, Float, Double)?
+                                      incomingVolume: Float, outgoingVolume: Float,
+                                      outgoingPosition: Double, rampDuration: TimeInterval)? {
+        var state: (Float, Float, Float, Float, Double, TimeInterval)?
         performOnQueueSynchronously { [self] in
             guard let overlap else { return }
             state = (player.rate, overlap.player.rate, player.volume, overlap.player.volume,
-                     CMTimeGetSeconds(overlap.player.currentTime()))
+                     CMTimeGetSeconds(overlap.player.currentTime()), overlap.duration)
         }
         return state
     }
@@ -1050,6 +1055,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             )
         )
         if current === context {
+            installCrossfadeTimeObserver()
             publishNowPlaying(context)
             updateStartupRecovery(context)
         }
@@ -1077,7 +1083,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             // Resync the existing attempt without sending another Ready or resetting progress.
             emit(.observationResynced(attemptID: context.plan.attemptID, snapshot: context.snapshot()))
         }
-        if current === context, context.readyEmitted { publishNowPlaying(context) }
+        if current === context {
+            if durationChanged { installCrossfadeTimeObserver() }
+            if context.readyEmitted { publishNowPlaying(context) }
+        }
     }
 
     private func itemEnded(_ context: PlayerItemContext) {
@@ -1339,15 +1348,54 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             if tail.fraction >= 1 || tail.player.currentItem == nil { endOverlap() }
             return
         }
-        guard crossfadeDuration > 0, let duration = current.duration,
-              position >= duration - crossfadeDuration, position < duration,
+        guard isInCrossfadeWindow(position) else { return }
+        requestCrossfadeStart()
+    }
+
+    private func isInCrossfadeWindow(_ position: TimeInterval) -> Bool {
+        guard crossfadeDuration > 0, let duration = current?.duration else { return false }
+        return position >= duration - crossfadeDuration && position < duration
+    }
+
+    private var crossfadeStartItems: (outgoing: PlayerItemContext, incoming: PlayerItemContext)? {
+        guard !released, overlap == nil, crossfadeDuration > 0,
+              let current, current.playRequested, !current.failureEmitted, !current.isSeeking,
               player.rate > 0, !current.endEmitted,
               let incoming = preloaded, !incoming.failureEmitted, !incoming.waitingForRefresh,
               preparedCrossfadeIncoming?.context === incoming,
               preparedCrossfadeIncoming?.isPrerolled == true,
               incoming.item.status == .readyToPlay,
-              player.currentItem === current.item else { return }
-        promotePreparedIncoming(outgoing: current, incoming: incoming, retainingTail: true, position: position)
+              player.currentItem === current.item else { return nil }
+        return (current, incoming)
+    }
+
+    private func requestCrossfadeStart(boundaryRegistration: UInt64? = nil) {
+        guard crossfadeStartRequest == nil, crossfadeStartItems != nil else { return }
+        let request = UUID()
+        crossfadeStartRequest = request
+        let outgoing = player
+        // Both observers are triggers. Read the outgoing clock after the command queue
+        // receives the trigger, without making that queue wait on AVFoundation.
+        mediaSamplingQueue.async { [weak self, weak outgoing] in
+            guard let self, let outgoing else { return }
+            let position = CMTimeGetSeconds(outgoing.currentTime())
+            let sampledAt = self.clock.monotonicNow
+            self.enqueue { engine in
+                guard engine.crossfadeStartRequest == request else { return }
+                engine.crossfadeStartRequest = nil
+                guard boundaryRegistration == nil || engine.crossfadeBoundaryRegistration == boundaryRegistration,
+                      let items = engine.crossfadeStartItems, engine.isInCrossfadeWindow(position) else { return }
+                // If the return trip backed up, resample the same eligible handoff. An old
+                // position would make the reported boundary early and the ramp too long.
+                guard engine.clock.monotonicNow - sampledAt <= Self.crossfadeObservationInterval else {
+                    engine.requestCrossfadeStart(boundaryRegistration: boundaryRegistration)
+                    return
+                }
+                engine.promotePreparedIncoming(
+                    outgoing: items.outgoing, incoming: items.incoming, retainingTail: true, position: position
+                )
+            }
+        }
     }
 
     /// AVPlayer can drop a volume write: under audio-device load a newer value has been seen
@@ -1389,7 +1437,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func endOverlap() {
-        if let tail = overlap {
+        let tail = overlap
+        if let tail {
             tail.player.pause()
             tail.player.removeAllItems()
             tail.context.invalidate()
@@ -1397,26 +1446,56 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         applyFadeVolumes()
         if crossfadeDuration == 0 { removeCrossfadeTimeObserver() }
-    }
-
-    private func installCrossfadeTimeObserver() {
-        guard !released, crossfadeTimeObserver == nil, current?.isSeeking != true,
-              crossfadeDuration > 0 || overlap != nil else { return }
-        let observedPlayer = player
-        let generation = crossfadeObservationGeneration
-        crossfadeTimeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.05, preferredTimescale: 1_000), queue: queue
-        ) { [weak self, weak observedPlayer] time in
-            guard let self, self.player === observedPlayer,
-                  self.crossfadeObservationGeneration == generation else { return }
-            self.updateCrossfade(at: CMTimeGetSeconds(time))
+        else if tail != nil {
+            // The next fade can be configured while the preceding tail is winding down.
+            installCrossfadeTimeObserver()
         }
     }
 
+    private func installCrossfadeTimeObserver() {
+        guard usesAVFoundationMediaStack, !released, current?.isSeeking != true,
+              crossfadeDuration > 0 || overlap != nil else { return }
+        let observedPlayer = player
+        let generation = crossfadeObservationGeneration
+        if crossfadeTimeObserver == nil {
+            crossfadeTimeObserver = player.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: Self.crossfadeObservationInterval, preferredTimescale: 1_000),
+                queue: queue
+            ) { [weak self, weak observedPlayer] time in
+                guard let self, self.player === observedPlayer,
+                      self.crossfadeObservationGeneration == generation else { return }
+                self.updateCrossfade(at: CMTimeGetSeconds(time))
+            }
+        }
+        removeCrossfadeBoundaryObserver()
+        guard overlap == nil, crossfadeDuration > 0, let duration = current?.duration,
+              duration > crossfadeDuration else { return }
+        // A decoder crossing a known media-time boundary can notify the engine even when
+        // periodic samples are sparse. Periodic observation still drives gains and handles
+        // a seek past the boundary or a decoder whose preroll completes after it.
+        let start = CMTime(seconds: duration - crossfadeDuration, preferredTimescale: 1_000_000)
+        let registration = crossfadeBoundaryRegistration
+        crossfadeBoundaryObserver = player.addBoundaryTimeObserver(
+            forTimes: [NSValue(time: start)], queue: queue
+        ) { [weak self, weak observedPlayer] in
+            guard let self, self.player === observedPlayer,
+                  self.crossfadeBoundaryRegistration == registration else { return }
+            self.requestCrossfadeStart(boundaryRegistration: registration)
+        }
+    }
+
+    private func removeCrossfadeBoundaryObserver() {
+        guard let observer = crossfadeBoundaryObserver else { return }
+        crossfadeBoundaryRegistration &+= 1
+        player.removeTimeObserver(observer)
+        crossfadeBoundaryObserver = nil
+    }
+
     private func removeCrossfadeTimeObserver() {
-        // AVFoundation seek completion and periodic callbacks have separate producers. Removing
-        // and regenerating the observer also rejects an old timestamp delivered after the seek.
+        // A seek or player change fences both queued observations from the old timeline.
         crossfadeObservationGeneration &+= 1
+        crossfadeStartRequest = nil
+        removeCrossfadeBoundaryObserver()
         if let observer = crossfadeTimeObserver {
             player.removeTimeObserver(observer)
             crossfadeTimeObserver = nil
@@ -1541,8 +1620,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         interruptionWasPlaying = false
         endOverlap()
         context.playRequested = false
+        crossfadeStartRequest = nil
         context.cancelStartupRecovery()
         player.pause()
+        if crossfadeBoundaryObserver != nil { installCrossfadeTimeObserver() }
         updateSystemTransport(for: context, isPlaying: false)
         if context.progressBegan && !context.pausedAfterProgress {
             context.pausedAfterProgress = true
