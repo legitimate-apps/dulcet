@@ -291,9 +291,10 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             )
         }
         XCTAssertTrue(firstTrack.isHittable, "The first track must be on screen without scrolling")
-        XCTAssertEqual(play.frame.width, shuffle.frame.width, accuracy: 1,
-                       "Play and Shuffle must be equal-width buttons")
-        XCTAssertEqual(play.frame.minY, shuffle.frame.minY, accuracy: 1,
+        XCTAssertGreaterThan(play.frame.width, shuffle.frame.width,
+                             "The primary Play button must be wider than Shuffle")
+        XCTAssertGreaterThanOrEqual(shuffle.frame.width, 44, "Shuffle must have a touch target")
+        XCTAssertEqual(play.frame.midY, shuffle.frame.midY, accuracy: 1,
                        "Play and Shuffle must sit side by side at the default text size")
         XCTAssertLessThan(play.frame.height, 70,
                           "A one-line button; a label wrapping letter by letter is far taller")
