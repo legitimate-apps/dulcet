@@ -1794,8 +1794,9 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                 print("DULCET PLAYLIST LAYOUT shuffle=\(shuffle.frame)")
                 XCTAssertLessThan(shuffle.frame.height, 110,
                                   "Shuffle must remain a single readable row, never a stack of letters")
-                XCTAssertGreaterThan(shuffle.frame.width, 100,
-                                     "Shuffle must have room for its whole label")
+                XCTAssertGreaterThanOrEqual(shuffle.frame.width, 44,
+                                            "Shuffle must have a touch target")
+                XCTAssertEqual(shuffle.label, "Shuffle", "The glyph has a spoken label")
             }
             return reached
         }

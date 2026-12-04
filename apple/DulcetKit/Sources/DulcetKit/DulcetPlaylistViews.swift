@@ -77,22 +77,16 @@ struct DulcetTrackCollectionActions: View {
     }
 
     var body: some View {
-        DulcetEqualWidthActions {
-            DulcetHeaderPlayAction(isEnabled: !tracks.isEmpty, fillsWidth: true, isPlaying: isPlaying) {
+        DulcetCollectionActions {
+            DulcetHeaderPlayAction(isEnabled: !tracks.isEmpty, isCollectionAction: true, isPlaying: isPlaying) {
                 if isPlaying { store.sendPlaybackControl(.pause) }
                 else { play(shuffle: false) }
             }
             .accessibilityIdentifier("\(identifier).play")
         } secondary: {
-            Button { play(shuffle: true) } label: {
-                Label(DulcetStrings.shuffle, systemImage: "shuffle")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .disabled(tracks.isEmpty)
+            DulcetHeaderShuffleAction(isEnabled: !tracks.isEmpty) { play(shuffle: true) }
             .accessibilityIdentifier("\(identifier).shuffle")
         }
-        .frame(maxWidth: DulcetMetrics.detailHeaderActionsMaxWidth)
     }
 
     private func play(shuffle: Bool) {
@@ -358,23 +352,17 @@ private struct DulcetPlaylistPageContent: View {
             }
             DulcetPlaylistDownloadStatus(id: id)
         } actions: {
-            DulcetEqualWidthActions {
-                DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, fillsWidth: true, isPlaying: store.playsTarget(playTarget(window))) {
+            DulcetCollectionActions {
+                DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, isCollectionAction: true, isPlaying: store.playsTarget(playTarget(window))) {
                     store.pressPlay(playTarget(window)) {
                         store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
                     }
                 }
                 .accessibilityIdentifier("dulcet.playlist.play")
             } secondary: {
-                Button {
+                DulcetHeaderShuffleAction(isEnabled: !playable.isEmpty) {
                     store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
-                } label: {
-                    Label(DulcetStrings.shuffle, systemImage: "shuffle")
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .disabled(playable.isEmpty)
                 .accessibilityIdentifier("dulcet.playlist.shuffle")
             }
         }
