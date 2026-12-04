@@ -390,7 +390,16 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     func testAccountSwitchAndIdentityReplacementFence() async throws {
         let credentials = DiscoverHostedCredentials(), run = UUID().uuidString
         let app = try await launch(run: run, credentials: credentials)
-        try await search(in: app); try await open("Fixture Song 01", in: app)
+        try await search(in: app)
+        // Wait for the exact song to publish before driving the lazy native result list.
+        try await waitUntil(timeout: .seconds(20), "Everywhere must publish Fixture Song 01") {
+            guard let publication = app.session.discoverPublication, publication.query == "Fixture",
+                  let songs = publication.groups.first(where: { $0.kind == "song" }), !songs.loading else {
+                return false
+            }
+            return songs.page?.items.contains { $0.title == "Fixture Song 01" } == true
+        }
+        try await open("Fixture Song 01", in: app)
         try await scenario("offline"); try await press("discover.wish", in: app)
         _ = try await app.element(identifiedBy: "wishlist.pending", timeout: .seconds(10))
         try await scenario("normal")
