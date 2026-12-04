@@ -19,6 +19,9 @@ struct DulcetSearchTopResultCard: View {
     private var hasPlay: Bool { result.kind != .artist && !unavailableOffline }
 
     var body: some View {
+        let identityLayout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: DulcetSpacing.xs))
+            : AnyLayout(HStackLayout(spacing: DulcetSpacing.md))
         VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
             Text(DulcetStrings.searchTopResult)
                 .font(.title2.bold())
@@ -26,7 +29,7 @@ struct DulcetSearchTopResultCard: View {
                 .accessibilityIdentifier("dulcet.search.topResult.header")
             HStack(spacing: DulcetSpacing.sm) {
                 Button(action: onOpen) {
-                    HStack(spacing: DulcetSpacing.md) {
+                    identityLayout {
                         DulcetArtworkView(
                             artwork: result.artwork, size: DulcetMetrics.topResultArtworkSize,
                             muted: unavailableOffline, role: result.kind == .artist ? .artist : .cover

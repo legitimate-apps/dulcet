@@ -280,6 +280,7 @@ struct DulcetSearchView: View {
                                     .frame(maxWidth: .infinity, minHeight: DulcetMetrics.rowMinHeight(artwork: true), alignment: .leading)
 #else
                                     .frame(maxWidth: .infinity, minHeight: DulcetMetrics.minimumTouchTarget, alignment: .leading)
+                                    .contentShape(Rectangle())
 #endif
                             }
                             .dulcetRowButtonStyle()
