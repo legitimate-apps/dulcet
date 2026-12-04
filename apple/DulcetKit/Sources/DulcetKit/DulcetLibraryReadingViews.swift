@@ -2277,6 +2277,14 @@ struct DulcetReaderFavouritesView: View {
         let artists = items.filter { $0.element.kind == .artist }
         let albums = items.filter { $0.element.kind == .album }
         let tracks = items.filter { $0.element.kind == .track }
+        let playable = window.playableTracks
+#if !os(tvOS)
+        if !playable.isEmpty {
+            DulcetTrackCollectionActions(tracks: playable, sourceName: DulcetStrings.readerFavorites,
+                                         identifier: "dulcet.favourites")
+                .padding(.bottom, DulcetSpacing.md)
+        }
+#endif
         if !artists.isEmpty {
             header(DulcetStrings.readerArtists)
             ForEach(artists, id: \.element.id) { index, item in
@@ -2300,7 +2308,6 @@ struct DulcetReaderFavouritesView: View {
         }
         if !tracks.isEmpty {
             header(DulcetStrings.readerSongs)
-            let playable = tracks.compactMap(\.element.playableTrack).filter { $0.availability == .playable }
             ForEach(Array(tracks.enumerated()), id: \.element.element.id) { position, entry in
                 DulcetReaderTrackRow(item: entry.element, index: position + 1, showsIndex: false) { track in
                     store.playReaderTracks(

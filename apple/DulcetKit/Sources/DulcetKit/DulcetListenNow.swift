@@ -289,12 +289,25 @@ private struct DulcetListenNowShelfView: View {
 }
 struct DulcetListenNowShelfPage: View {
     @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dulcetListenNowShown) private var shown
     let shelf: DulcetListenNowShelf
     var body: some View {
         DulcetReaderScreen(query: .listenNow(shelf), showsDestinationStatus: true) { model in
-            DulcetReaderListPage(title: DulcetListenNowPicks.shelfTitle(shelf, items: model.window?.items ?? handedOver),
-                                 freshness: model.window?.freshness) { width in
+            let items = model.window?.items ?? handedOver
+            let title = DulcetListenNowPicks.shelfTitle(shelf, items: items)
+#if os(tvOS)
+            let showsMixHeader = false
+#else
+            let showsMixHeader = shelf == .dailyMix && items.first?.kind == .track
+#endif
+            DulcetReaderListPage(title: title, titleInHeader: showsMixHeader, freshness: model.window?.freshness) { width in
+#if !os(tvOS)
+                if showsMixHeader, let first = items.first {
+                    mixHeader(title: title, fallback: first.artwork, items: items, width: width)
+                        .padding(.bottom, DulcetSpacing.md)
+                }
+#endif
 #if os(iOS)
                 if model.window == nil, !handedOver.isEmpty {
                     // The page opens as it zooms out of its card: the tracks Listen Now already
@@ -314,6 +327,29 @@ struct DulcetListenNowShelfPage: View {
             }
         }
     }
+
+#if !os(tvOS)
+    private func mixHeader(title: String, fallback: DulcetArtwork, items: [DulcetReaderItem], width: CGFloat) -> some View {
+        let accessibilitySize = dynamicTypeSize.isAccessibilitySize
+        let arrangement = DulcetDetailHeaderArrangement.forWidth(width, accessibilitySize: accessibilitySize)
+        return DulcetDetailHeader(
+            title: title,
+            titleIdentifier: "dulcet.dailyMix.title",
+            arrangement: arrangement,
+            artworkSize: arrangement.artworkSize(width: width, accessibilitySize: accessibilitySize)
+        ) { size in
+            DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.distinctAlbumCovers(in: items),
+                                    fallback: fallback, size: size)
+        } credit: {
+            EmptyView()
+        } accessory: {
+            EmptyView()
+        } actions: {
+            DulcetTrackCollectionActions(tracks: items.compactMap(\.playableTrack).filter { $0.availability == .playable },
+                                         sourceName: shelf.title, identifier: "dulcet.dailyMix")
+        }
+    }
+#endif
 
     /// What Listen Now showed of this shelf, when it is tracks.
     private var handedOver: [DulcetReaderItem] {
