@@ -108,3 +108,12 @@ func withoutIdleWaits(_ app: XCUIApplication, _ body: @escaping () -> Void) {
     perform(app, selector, 3, body)
 }
 #endif
+
+/// Top Result and the ranked rows share one set of search identities. The card's Play is separate.
+@MainActor
+func dulcetSearchResults(in app: XCUIApplication) -> XCUIElementQuery {
+    app.buttons.matching(NSPredicate(
+        format: "identifier == %@ OR identifier BEGINSWITH %@",
+        "dulcet.search.topResult", "dulcet.search.result."
+    ))
+}

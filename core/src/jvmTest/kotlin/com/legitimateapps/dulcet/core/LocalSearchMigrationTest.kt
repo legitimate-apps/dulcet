@@ -38,9 +38,9 @@ class LocalSearchMigrationTest {
                     val seen = SeenCacheStore(store, SeenCacheWallClock { 1L })
                         .bind(CacheBinding("account", "https://music.example", "listener"))
                     assertEquals(listOf("opaque:legacy/not-int"),
-                        SeenCacheSearch(seen).search("ecole strasse").map { it.id.rawId })
+                        SeenCacheSearch(seen).search("ecole strasse").items.map { it.id.rawId })
                     assertEquals(listOf("opaque:legacy/not-int"),
-                        SeenCacheSearch(seen).search("ÉCOLE").map { it.id.rawId })
+                        SeenCacheSearch(seen).search("ÉCOLE").items.map { it.id.rawId })
                     assertEquals(1L, SeenCacheSearch(seen).counts().artists)
                 } finally { store.close() }
             }

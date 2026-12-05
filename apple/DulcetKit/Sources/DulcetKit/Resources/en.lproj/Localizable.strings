@@ -120,6 +120,7 @@
 "search.kind.artist" = "Artist";
 "search.kind.track" = "Song";
 "search.result.accessibility" = "%1$@, %2$@, %3$@";
+"search.result.subtitle" = "%1$@ · %2$@";
 "tls.title" = "This Server’s Certificate Isn’t Trusted";
 "tls.body" = "Dulcet stopped before sending account credentials. There is no “continue anyway” option.";
 "tls.why" = "Why Dulcet stopped the connection";
@@ -257,6 +258,7 @@
 "library.summary" = "%1$@ · %2$@";
 "library.musicFolders" = "Music folders: %@";
 "album.accessibility" = "%1$@, %2$@, %3$@";
+"playlist.length" = "%1$@, %2$@";
 "album.metadata" = "%1$@ · %2$@ · %3$@";
 "track.subtitle" = "%1$@ · %2$@";
 "track.accessibility" = "%1$@, %2$@, %3$@";
@@ -375,6 +377,8 @@
 "reader.search.row.device" = "On this device";
 "reader.search.idle.body" = "Find artists, albums and songs on your server and on this device.";
 "reader.search.empty.title" = "No Matches";
+"reader.search.checking.device" = "Searching this device…";
+"reader.search.server.offline" = "Server results unavailable offline";
 "reader.search.offline.empty.title" = "No Matches on This Device";
 "reader.signOut.stay" = "Stay Signed In";
 "reader.signOut.discard" = "Sign Out and Discard";
@@ -409,6 +413,7 @@
 "reader.loadingServerAlbums" = "Loading all server albums…";
 "reader.serverAlbums" = "Server Albums";
 "myLibrary.browseServerAlbums" = "Browse Server Albums";
+"myLibrary.serverArtists" = "Server Artists";
 "myLibrary.browseServerArtists" = "Browse Server Artists";
 "myLibrary.albumHint" = "Albums you add show up here.";
 "myLibrary.artistHint" = "Artists you add show up here.";

@@ -1051,8 +1051,8 @@ public class AppleLibrarySearchSubscription internal constructor(
     private val listener = AtomicReference<AppleLibrarySearchListener?>(listener)
 
     /**
-     * The query last typed, for a `closed` answer made off the reader's thread: a keystroke on a
-     * closed client never reaches it.
+     * The query in the field. New typing can supersede a lookup already running on the reader,
+     * and a keystroke on a closed client can still be answered without entering the reader.
      */
     private val lastTyped = AtomicReference<String?>(null)
 
@@ -1067,7 +1067,13 @@ public class AppleLibrarySearchSubscription internal constructor(
     public fun updateQuery(text: String) {
         if (listener.load() == null) return
         lastTyped.store(text)
-        call(typed = text) { it.updateQuery(text) }
+        call(typed = text) { current ->
+            current.updateQuery(text) {
+                if (lastTyped.load() != text || listener.load() == null || client.isClosed) {
+                    throw CancellationException("Search superseded")
+                }
+            }
+        }
     }
 
     /**
@@ -1126,7 +1132,7 @@ public class AppleLibrarySearchSubscription internal constructor(
      * Runs [action] on the reader's thread with the search session; [typed], when given, is kept
      * first. With no session the call is answered with the reader's failure for the current query.
      */
-    private fun call(typed: String? = null, action: (LibrarySearchSession) -> Unit) {
+    private fun call(typed: String? = null, action: (LibrarySearchSession) -> Boolean) {
         if (listener.load() == null) return
         val queued = client.onReader {
             // Checked again when it RUNS: a call queued before a close of this subscription or of
@@ -1140,7 +1146,10 @@ public class AppleLibrarySearchSubscription internal constructor(
                 return@onReader
             }
             try {
-                action(current)
+                if (!action(current)) {
+                    AppleReaderDiagnostics.failed("search device lookup")
+                    emit(searchFailurePublication("internalFailure"))
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
@@ -1152,6 +1161,7 @@ public class AppleLibrarySearchSubscription internal constructor(
     }
 
     private fun publish(publication: LibrarySearchPublication) {
+        if (lastTyped.load() != publication.query) return
         val converted = try {
             publication.toApple()
         } catch (failure: Throwable) {

@@ -207,11 +207,39 @@ class PhoneDiscoverTest {
         assertEquals(serverChip.top,chip.top,"the chips moved when the scope changed")
     }
     @Test fun aFailureARetryCanAnswerOffersItEnabledAndOneItCannotOffersNothing() {
-        failedSearch(DiscoverFailure("server-error",null,true))
+        val failed = DiscoverGroup("album", null, false, DiscoverFailure("server-error", null, true))
+        source.state = source.state.copy(query = "music", groups = listOf(failed))
+        search()
+        compose.onNodeWithText("Could not load this music").assertIsDisplayed()
         compose.onNodeWithTag("discover.retry").assertIsEnabled()
-        source.publish(source.state.copy(groups=listOf(DiscoverGroup("album",source.page(listOf(source.item("album"))),false,DiscoverFailure("server-error",null,false)))))
-        compose.waitForIdle()
+        compose.runOnIdle {
+            source.publish(source.state.copy(groups = listOf(failed.copy(error = DiscoverFailure("server-error", null, false)))))
+        }
         compose.onNodeWithTag("discover.retry").assertDoesNotExist()
+    }
+    @Test fun partialSearchNamesFailedGroupsAndRetriesTheCurrentQuery() {
+        search()
+        compose.onNodeWithTag("discover.search.field").performTextInput("new")
+        val album = DiscoverGroup("album", source.page(listOf(source.item("album"))), false, null)
+        val failedArtist = DiscoverGroup("artist", null, false, DiscoverFailure("server-error", null, true))
+        compose.runOnIdle { source.publish(source.state.copy(groups = listOf(failedArtist, album))) }
+
+        compose.onNodeWithText("Search results are incomplete").assertIsDisplayed()
+        compose.onNodeWithText("Search couldn’t finish loading Artists.").assertIsDisplayed()
+        compose.onNodeWithText("Could not load this music").assertDoesNotExist()
+        compose.onNodeWithTag("discover.item.album.0").assertIsDisplayed().assertHasClickAction()
+        val previousQueries = compose.runOnIdle { source.queries.size }
+        compose.onNodeWithTag("discover.retry").performClick()
+        compose.runOnIdle {
+            assertEquals(previousQueries + 1, source.queries.size)
+            assertEquals("new", source.queries.last())
+            val artist = DiscoverGroup("artist", source.page(listOf(source.item("artist"))), false, null)
+            source.publish(source.state.copy(groups = listOf(artist, album)))
+        }
+
+        compose.onNodeWithText("Search results are incomplete").assertDoesNotExist()
+        compose.onNodeWithTag("discover.item.artist.0").assertIsDisplayed()
+        compose.onNodeWithTag("discover.item.album.0").assertHasClickAction()
     }
     @Test fun editionSelectionShowsOnlySelectedTracks() {
         source.albums[null]=DiscoverAlbum(source.item("album"),listOf(DiscoverEdition("one",null,12,emptyList()),DiscoverEdition("two",null,9,emptyList())),"one",source.page(listOf(source.item("song",title="First edition"))))
