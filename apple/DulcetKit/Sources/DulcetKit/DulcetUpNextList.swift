@@ -160,6 +160,8 @@ public struct DulcetUpNextSection: View {
                     Button(role: .destructive) { remove(entry.id) } label: {
                         Label(DulcetQueueStrings.remove, systemImage: "trash")
                     }
+                    // Now Playing's white tint would also color the native swipe action.
+                    .tint(.red)
                 }
             }
 #else
