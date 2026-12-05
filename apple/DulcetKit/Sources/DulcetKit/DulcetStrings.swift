@@ -31,7 +31,6 @@ enum DulcetStrings {
     static let serverArtists = text("myLibrary.serverArtists", "Server Artists")
     static let browseServerArtists = text("myLibrary.browseServerArtists", "Browse Server Artists")
     static let myLibraryAlbumHint = text("myLibrary.albumHint", "Albums you add show up here.")
-    static let myLibraryArtistHint = text("myLibrary.artistHint", "Artists you add show up here.")
     static let myLibrarySongHint = text("myLibrary.songHint", "Songs you add show up here.")
     static let myLibrarySongs = text("myLibrary.songs", "Songs")
     static let offlineMusic = text("offline.music", "Offline Music")

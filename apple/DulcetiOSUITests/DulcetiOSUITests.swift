@@ -2353,6 +2353,8 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         guard title.waitForExistence(timeout: 10), waitForLabel(name, of: title, timeout: 10) else { return }
         let add = app.buttons["dulcet.playlist.addSongs"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 10), "The empty playlist must offer Add Songs: " + app.debugDescription)
+        XCTAssertFalse(app.buttons["dulcet.playlist.play"].exists, "An empty playlist has nothing to play")
+        XCTAssertFalse(app.buttons["dulcet.playlist.shuffle"].exists, "An empty playlist has nothing to shuffle")
         guard add.exists else { return }
         attachScreenshot(named: "empty-playlist-add-songs", app: app)
         add.tap()
@@ -2367,6 +2369,11 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         editAdd.tap()
         guard addSongFromPicker(title: "Thirty One Seconds", in: app) else { return }
         app.buttons["dulcet.playlist.done"].firstMatch.tap()
+        let notice = app.staticTexts["Added to the playlist."].firstMatch
+        let edit = app.buttons["dulcet.playlist.edit"].firstMatch
+        if notice.exists && edit.exists {
+            XCTAssertFalse(notice.frame.intersects(edit.frame), "The confirmation must not cover Edit")
+        }
         attachScreenshot(named: "filled-playlist-from-add-songs", app: app)
         let entries = (restCall("getPlaylist", [URLQueryItem(name: "id", value: playlistID)], configuration: configuration)?[
             "playlist"] as? [String: Any])?["entry"] as? [[String: Any]]
@@ -7392,18 +7399,21 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         guard field.waitForExistence(timeout: 10) else { return }
         field.tap()
         field.typeText(title)
-        let result = dulcetSearchResults(in: app).matching(NSPredicate(
-            format: "label BEGINSWITH %@ AND label ENDSWITH %@", title + ", ", ", Song"
+        let result = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@ AND label ENDSWITH %@",
+            "dulcet.search.result.", title + ", ", ", Song"
         )).firstMatch
         guard result.waitForExistence(timeout: 30), dismissKeyboardBeforeActivation(in: app),
               scrollIntoView(result, in: app) else {
             XCTFail("Search must find \(title): " + app.debugDescription)
             return
         }
+        attachScreenshot(named: "search-before-song-menu", app: app)
         withoutIdleWaits(app) {
             result.press(forDuration: 1.2)
             XCTAssertTrue(app.buttons["Add to Playlist\u{2026}"].waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertTrue(app.buttons["Rating"].waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(app.buttons["Add to Favorites"].waitForExistence(timeout: 5), app.debugDescription)
             let create = app.buttons["Create Station"].firstMatch
             XCTAssertTrue(create.waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertTrue(self.waitForEnabled(create, timeout: 20), "Create Station must become enabled after its candidates arrive")
@@ -7468,6 +7478,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["Rating"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["Create Station"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.buttons["Add to Favorites"].waitForExistence(timeout: 5), app.debugDescription)
         attachScreenshot(named: "now-playing-song-menu", app: app)
         closeContextMenu(marker: "Add to Playlist\u{2026}", openedFrom: more.frame, in: app)
 
@@ -7501,18 +7512,21 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         var offered = false
         var rating = false
         var station = false
+        var favorite = false
         withoutIdleWaits(app) {
             row.press(forDuration: 1.2)
             offered = app.buttons["Add to Playlist\u{2026}"].waitForExistence(timeout: 10)
             rating = app.buttons["Rating"].waitForExistence(timeout: 5)
             station = self.waitForEnabled(app.buttons["Create Station"].firstMatch, timeout: 20)
+            favorite = app.buttons["Add to Favorites"].waitForExistence(timeout: 5)
         }
         XCTAssertTrue(offered, "\(title) must offer Add to Playlist: " + app.debugDescription)
         XCTAssertTrue(rating, "\(title) must offer Rating: " + app.debugDescription)
         XCTAssertTrue(station, "\(title) must offer Create Station: " + app.debugDescription)
+        XCTAssertTrue(favorite, "\(title) must offer Add to Favorites: " + app.debugDescription)
         attachScreenshot(named: screenshot, app: app)
         closeContextMenu(marker: "Add to Playlist\u{2026}", openedFrom: row.frame, in: app)
-        return offered && rating && station
+        return offered && rating && station && favorite
     }
 
     @MainActor

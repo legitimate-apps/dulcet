@@ -327,7 +327,7 @@ private struct DulcetPlaylistPageContent: View {
     // MARK: Header
 
     /// The shared detail header: artwork, name, the count and comment, the sync status, then Play
-    /// and Shuffle. Edit is a toolbar button that Done replaces in the same place; Rename, Delete
+    /// and Shuffle when songs exist. Edit is a toolbar button that Done replaces in the same place; Rename, Delete
     /// and the rest of the playlist's actions are in the toolbar's More.
     @ViewBuilder
     private func header(_ window: DulcetLibraryWindow, width: CGFloat) -> some View {
@@ -361,18 +361,20 @@ private struct DulcetPlaylistPageContent: View {
             }
             DulcetPlaylistDownloadStatus(id: id)
         } actions: {
-            DulcetCollectionActions {
-                DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, isCollectionAction: true, isPlaying: store.playsTarget(playTarget(window))) {
-                    store.pressPlay(playTarget(window)) {
-                        store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
+            if !playable.isEmpty {
+                DulcetCollectionActions {
+                    DulcetHeaderPlayAction(isCollectionAction: true, isPlaying: store.playsTarget(playTarget(window))) {
+                        store.pressPlay(playTarget(window)) {
+                            store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
+                        }
                     }
+                    .accessibilityIdentifier("dulcet.playlist.play")
+                } secondary: {
+                    DulcetHeaderShuffleAction(isEnabled: true) {
+                        store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
+                    }
+                    .accessibilityIdentifier("dulcet.playlist.shuffle")
                 }
-                .accessibilityIdentifier("dulcet.playlist.play")
-            } secondary: {
-                DulcetHeaderShuffleAction(isEnabled: !playable.isEmpty) {
-                    store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
-                }
-                .accessibilityIdentifier("dulcet.playlist.shuffle")
             }
         }
 #if os(macOS)
@@ -443,7 +445,7 @@ private struct DulcetPlaylistPageContent: View {
 #endif
         return DulcetReaderEmptyState(
             title: DulcetStrings.readerEmptyList,
-            hint: DulcetStrings.playlistAddSongsEmpty,
+            hint: nil,
             systemImage: "music.note.list",
             action: canAdd ? DulcetStateAction(
                 DulcetStrings.playlistAddSongs,

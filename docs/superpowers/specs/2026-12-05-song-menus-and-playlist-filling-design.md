@@ -18,7 +18,7 @@ Every playable song exposes the same applicable actions, including Add to Playli
 
 ### One song-action vocabulary
 
-`DulcetTrackMenuItems` remains the default for song rows and gains Create Station. Search's song case delegates to it with the search activation, queue addition, rating and download state; album and artist search behavior stays separate. Up Next keeps its queue commands in the row's shared menu, with no outer queue-only menu to replace them. All reader rows use the same vocabulary. Now Playing keeps its existing layout, download behavior, rating and sleep timer, and adds the same station item.
+`DulcetTrackMenuItems` remains the default for song rows and gains Create Station. Search's song case delegates to it with the search activation, queue addition, rating and download state; album and artist search behavior stays separate. Up Next keeps its queue commands in the row's shared menu, with no outer queue-only menu to replace them. All reader rows use the same vocabulary. Now Playing keeps its existing layout and uses the same builder without the redundant play/queue group; its specialized rating identifiers, download action and sleep timer remain intact.
 
 An unavailable-offline song keeps only actions that can work. A song or artist from another account never starts a station in the current account.
 
@@ -34,13 +34,13 @@ A seeded read reuses `ListenNowTransport` and `listenNowSpec`, calling `getSimil
 
 `DulcetPlaylistSongPicker` is a sheet with Search and Library choices. Search uses the existing `DulcetReaderSearchModel`; Library uses the existing `.songs` reader window. Song rows reuse the shared row presentation, but activation appends only that song through `DulcetPlaylistEditor.perform(.append(...))` and dismisses the picker. This is the same optimistic, durable editing path as Add to Playlist elsewhere.
 
-An editable playlist offers Add Songs from its empty state's prominent action, its More menu and Edit's toolbar. Read-only playlists expose none of these. The empty state uses `DulcetStateMessage`; no new layout tokens or search/ranking behavior are introduced.
+An editable playlist offers Add Songs from its empty state's prominent action, its More menu and Edit's toolbar. Read-only playlists expose none of these. The empty state uses `DulcetStateMessage` without a redundant helper caption, and Play and Shuffle stay hidden until the playlist has songs. On iPhone the resulting confirmation sits below the navigation bar rather than covering Edit. No new layout tokens or search/ranking behavior are introduced.
 
 ### Small presentation corrections
 
-- Artist headers use `header.albumCount` when supplied and otherwise count all releases in the discography, rendered with `artistReleaseCount`.
+- Artist headers use `header.albumCount` when supplied and otherwise count all releases in the discography, rendered with `artistReleaseCount`. The hero's Shuffle glyph uses the registered white-on-artwork pair, and the redundant Library Artists caption is gone.
 - Album-list reads select a cached, present track cover only for an album with no cover of its own. One batched fallback query per window preserves the existing per-kind read bound; explicit album art always wins.
-- iPhone playlist rows pass `showsDuration: false`; their combined accessibility label and value still speak duration.
+- iPhone playlist rows pass `showsDuration: false`; their combined accessibility label and value still speak duration. Play and Shuffle both use the large iOS control size.
 
 ## Verification
 

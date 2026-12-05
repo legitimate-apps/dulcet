@@ -1555,7 +1555,7 @@ struct DulcetReaderGrid: View {
 
 struct DulcetReaderEmptyState {
     let title: String
-    let hint: String
+    let hint: String?
     let systemImage: String
     var action: DulcetStateAction? = nil
 }
@@ -3193,7 +3193,11 @@ private struct DulcetLibraryNoticeOverlay: ViewModifier {
                     .padding(.horizontal, DulcetSpacing.md)
                     .padding(.vertical, DulcetSpacing.xs)
                     .background(.regularMaterial, in: Capsule())
+#if os(iOS)
+                    .padding(.top, DulcetSpacing.xxl + DulcetSpacing.xs)
+#else
                     .padding(.top, DulcetSpacing.sm)
+#endif
                     .padding(.horizontal, DulcetSpacing.md)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .onTapGesture { store.librarySession?.dismissNotice(notice.id) }

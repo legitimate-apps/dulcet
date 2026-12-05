@@ -200,6 +200,7 @@ struct DulcetHeaderShuffleAction: View {
         }
         .buttonStyle(.bordered)
 #if os(iOS)
+        .controlSize(.large)
         .buttonBorderShape(.circle)
         .accessibilityShowsLargeContentViewer()
 #endif

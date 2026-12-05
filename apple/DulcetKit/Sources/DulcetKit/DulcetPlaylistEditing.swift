@@ -660,7 +660,6 @@ extension DulcetStrings {
     static let playlistAddToEllipsis = dynamicText("playlist.addTo.ellipsis", fallback: "Add to Playlist\u{2026}")
     static let playlistAddSongs = dynamicText("playlist.addSongs", fallback: "Add Songs")
     static let playlistAddSongsSearch = dynamicText("playlist.addSongs.search", fallback: "Search Songs")
-    static let playlistAddSongsEmpty = dynamicText("playlist.addSongs.empty", fallback: "Search or browse your library for songs to add.")
     static let playlistRemove = dynamicText("playlist.remove", fallback: "Remove from Playlist")
     static let playlistMoveUp = dynamicText("playlist.moveUp", fallback: "Move Up")
     static let playlistMoveDown = dynamicText("playlist.moveDown", fallback: "Move Down")

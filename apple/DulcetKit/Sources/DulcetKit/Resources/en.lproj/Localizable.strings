@@ -416,7 +416,6 @@
 "myLibrary.serverArtists" = "Server Artists";
 "myLibrary.browseServerArtists" = "Browse Server Artists";
 "myLibrary.albumHint" = "Albums you add show up here.";
-"myLibrary.artistHint" = "Artists you add show up here.";
 "myLibrary.songHint" = "Songs you add show up here.";
 "myLibrary.empty.title" = "Your Library Starts Here";
 "myLibrary.empty.body" = "Find music in Browse and add the albums, artists and songs you want to keep here.";
@@ -445,7 +444,6 @@
 "station.name" = "%@ Station";
 "playlist.addSongs" = "Add Songs";
 "playlist.addSongs.search" = "Search Songs";
-"playlist.addSongs.empty" = "Search or browse your library for songs to add.";
 "home.play" = "Play %@";
 "home.topPicks" = "Top Picks for You";
 "home.pick.madeForYou" = "Made for You";
