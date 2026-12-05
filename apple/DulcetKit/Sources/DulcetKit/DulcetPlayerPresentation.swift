@@ -182,9 +182,10 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
     }
 
     static func commitsPan(distance: CGFloat, velocity: CGFloat, travel: CGFloat) -> Bool {
-        // A short vertical flick can commit independently of the window's height. Require
-        // intentional travel so a quick tap or a reversal does not close or open the player.
-        guard distance >= 22 else { return false }
+        // UIKit reports translation after the pan starts. A quick 36-point drag reported
+        // 19 points here in both directions on iPhone. Keep a small minimum so a tap or
+        // reversal cannot open or close the player.
+        guard distance >= 16 else { return false }
         return distance + velocity * 0.18 >= travel * 0.25 || velocity >= 550
     }
 

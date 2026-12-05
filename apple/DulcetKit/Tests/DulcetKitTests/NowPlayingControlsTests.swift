@@ -251,9 +251,9 @@ func theNowPlayingHeartIsTheRowsHeartPendingHeldAndSaved() throws {
 #if os(iOS)
 @Test @MainActor
 func playerPanCommitsAShortFlickButReturnsFromTheSameTravelAtRest() {
-    #expect(DulcetPlayerTransition.commitsPan(distance: 32, velocity: 950, travel: 850))
-    #expect(!DulcetPlayerTransition.commitsPan(distance: 32, velocity: 0, travel: 850))
-    #expect(!DulcetPlayerTransition.commitsPan(distance: 32, velocity: -950, travel: 850))
+    #expect(DulcetPlayerTransition.commitsPan(distance: 19, velocity: 845, travel: 850))
+    #expect(!DulcetPlayerTransition.commitsPan(distance: 26, velocity: 0, travel: 850))
+    #expect(!DulcetPlayerTransition.commitsPan(distance: 19, velocity: -845, travel: 850))
     #expect(!DulcetPlayerTransition.commitsPan(distance: 8, velocity: 950, travel: 850))
     #expect(DulcetPlayerTransition.commitsPan(distance: 225, velocity: 0, travel: 850))
 }
