@@ -5743,11 +5743,15 @@ counted against the response limit, and discarded. Highlighting each word or syl
 needs a cue model, its own caps, and a cursor over cues; the limit above already admits the cues of a
 document at every cap, so adopting them needs no change to what is downloaded.
 
-### 18.5 Similar / radio — deferred
+### 18.5 Similar / radio
 
-`sonicSimilarity` is negotiated and recorded. **No UI and no conformance test in v1** — its
-provider-configuration dependency would weaken the deterministic test environment (§20.2) for a feature
-not needed before browse, play and offline are correct.
+A song's and an artist's menu offers **Create Station** once the selected item's seeded read has returned
+playable songs. The read reuses Listen Now's persistent reader window and calls `getSimilarSongs2` with the
+opaque song or artist ID. The action replaces the queue with those songs in server order and starts the first.
+An unsupported endpoint (error 70, HTTP 404 or HTTP 501) or an empty answer leaves the action hidden rather
+than starting a failed playback. Other read failures keep the reader's ordinary cached/error behavior.
+`sonicSimilarity` remains negotiated and recorded; this local-library station path does not depend on an
+external similarity provider.
 
 ### 18.6 Playlists
 
@@ -8112,6 +8116,15 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-05 — Complete song menus, playlist filling and seeded stations (§18.5, §18.6).**
+Song rows in Search, Library, playlists, Home, Browse and Up Next share Add to Playlist, Rating and the
+applicable playback actions; Now Playing's More keeps its layout and adds Create Station. An editable playlist
+offers Add Songs from its empty state, More and Edit, with Search and Library rows appending through the existing
+playlist editor. Artist headers use the published release total or all loaded release groups, album-list rows
+may borrow a present cached track's cover only when their album has none, and iPhone playlist rows keep duration
+in VoiceOver rather than drawing it. Song and artist Create Station use the seeded `getSimilarSongs2` behavior
+in §18.5, with unsupported or empty stations hidden.
 
 **2026-12-05 — iOS player responds at selection and touch release (§14.1).**
 The mini-player sends the skip when the horizontal gesture commits. The full player shows the selected
