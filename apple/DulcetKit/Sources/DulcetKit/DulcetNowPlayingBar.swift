@@ -38,10 +38,10 @@ struct DulcetNowPlayingBar: View {
 #if os(iOS)
     /// How far the track's art and words follow a horizontal swipe, and which way the swipe was
     /// read when it began: a pan that starts upward belongs to the player's opening transition.
+    @State private var nearbyArtworkLoads: [DulcetArtworkReference: any DulcetArtworkFetchOperation] = [:]
     @State private var swipeOffset: CGFloat = 0
     @State private var swipeAxis: DulcetMiniPlayerSwipe.Axis?
     @State private var swipeWidth: CGFloat = 240 // design-token: allow gesture state, replaced by the measured bar width
-    @State private var swipeSettling = false
     /// True while a swipe is down. Gesture state resets on its own when the system cancels the
     /// swipe -- the player's opening pan taking over -- where `onEnded` never runs.
     @GestureState private var swipeInProgress = false
@@ -50,11 +50,17 @@ struct DulcetNowPlayingBar: View {
     @ViewBuilder
     var body: some View {
 #if os(iOS)
-        if #available(iOS 26.0, *) {
-            DulcetMiniPlayerAccessoryLayout { inline in bar(inline: inline) }
-        } else {
-            bar(inline: false)
+        Group {
+            if #available(iOS 26.0, *) {
+                DulcetMiniPlayerAccessoryLayout { inline in bar(inline: inline) }
+            } else {
+                bar(inline: false)
+            }
         }
+        .onChange(of: nearbyArtworkReferences, initial: true) { _, references in
+            warmNearbyArtwork(references)
+        }
+        .onDisappear { warmNearbyArtwork([]) }
 #else
         bar(inline: false)
 #endif
@@ -133,11 +139,21 @@ struct DulcetNowPlayingBar: View {
             Task { @MainActor in
                 guard !swipeInProgress else { return }
                 swipeAxis = nil
-                guard !swipeSettling, swipeOffset != 0 else { return }
+                guard swipeOffset != 0 else { return }
                 withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { swipeOffset = 0 }
             }
         }
         .dulcetPlayerGestureRegion(source: true)
+        .accessibilityActions {
+            if !store.snapshot.playbackFailed, let player = store.snapshot.nowPlaying {
+                if inline && player.canGoNext {
+                    Button(DulcetStrings.next) { store.sendPlaybackControl(.next) }
+                }
+                if (inline || !wideCompact) && player.canGoPrevious {
+                    Button(DulcetStrings.previous) { store.sendPlaybackControl(.previous) }
+                }
+            }
+        }
 #endif
         .dulcetHoverEffect()
         .accessibilityIdentifier("\(Self.identifier).open")
@@ -150,7 +166,7 @@ struct DulcetNowPlayingBar: View {
     private var artwork: some View {
         let size: CGFloat = style == .expanded ? 44 : 36
         if !store.snapshot.playbackFailed, let player = store.snapshot.nowPlaying {
-            DulcetArtworkView(artwork: player.current.artwork, size: size)
+            DulcetPlayerTrackArtwork(artwork: player.current.artwork, size: size)
                 .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
                 .overlay {
                     if isBuffering {
@@ -349,15 +365,42 @@ struct DulcetNowPlayingBar: View {
     }
 
 #if os(iOS)
+    // Warm only the neighbours the same queue can select. The full cover can then draw from
+    // the shared cache immediately while its larger rendition loads at the normal size.
+    private var nearbyArtworkReferences: [DulcetArtworkReference] {
+        guard store.snapshot.accountConnected, let player = store.snapshot.nowPlaying,
+              let index = player.currentEntryIndex else { return [] }
+        let entries = player.queueEntries
+        let next = index + 1 == entries.count && player.repeatMode == .all ? 0 : index + 1
+        var references: [DulcetArtworkReference] = []
+        for offset in [next, index - 1] where entries.indices.contains(offset) {
+            if let reference = entries[offset].track.artwork.remoteReference,
+               reference != player.current.artwork.remoteReference, !references.contains(reference) {
+                references.append(reference)
+            }
+        }
+        return references
+    }
+
+    private func warmNearbyArtwork(_ references: [DulcetArtworkReference]) {
+        for reference in nearbyArtworkLoads.keys.filter({ !references.contains($0) }) {
+            nearbyArtworkLoads.removeValue(forKey: reference)?.cancel()
+        }
+        for reference in references where nearbyArtworkLoads[reference] == nil {
+            if store.cachedArtwork(reference, sizeBucket: .pixels256) == nil {
+                nearbyArtworkLoads[reference] = store.loadArtwork(reference, sizeBucket: .pixels256) { _ in }
+            }
+        }
+    }
+
     private var swipeGesture: some Gesture {
         DragGesture(minimumDistance: 10)
             .updating($swipeInProgress) { _, down, _ in down = true }
             .onChanged { value in
-                guard !swipeSettling else { return }
                 if swipeAxis == nil { swipeAxis = DulcetMiniPlayerSwipe.axis(of: value.translation) }
                 guard swipeAxis == .horizontal, let player = store.snapshot.nowPlaying,
                       !store.snapshot.playbackFailed else { return }
-                swipeOffset = DulcetMiniPlayerSwipe.follow(
+                swipeOffset = reduceMotion ? 0 : DulcetMiniPlayerSwipe.follow(
                     value.translation.width,
                     canGoNext: player.canGoNext,
                     canGoPrevious: player.canGoPrevious
@@ -366,7 +409,7 @@ struct DulcetNowPlayingBar: View {
             .onEnded { value in
                 let axis = swipeAxis
                 swipeAxis = nil
-                guard !swipeSettling, axis == .horizontal else { return }
+                guard axis == .horizontal else { return }
                 let player = store.snapshot.nowPlaying
                 let action = store.snapshot.playbackFailed ? nil : DulcetMiniPlayerSwipe.action(
                     translation: value.translation,
@@ -383,31 +426,12 @@ struct DulcetNowPlayingBar: View {
             }
     }
 
-    /// The track leaves the way the finger sent it and the next one comes in from the other
-    /// side. The skip is sent while the bar is empty, so the old title never slides back in.
+    /// Commit before settling the bar: its new identity is visible on the first frame.
     private func commitSwipe(_ action: DulcetMiniPlayerSwipe) {
-        DulcetHaptic.swipeSkip.play()
         let intent: DulcetPlaybackControlIntent = action == .next ? .next : .previous
-        guard !reduceMotion else {
-            swipeOffset = 0
-            store.sendPlaybackControl(intent)
-            return
-        }
-        let exit = (action == .next ? -1 : 1) * swipeWidth * 0.6
-        swipeSettling = true
-        withAnimation(.easeIn(duration: 0.12)) {
-            swipeOffset = exit
-        } completion: {
-            store.sendPlaybackControl(intent)
-            var entry = Transaction()
-            entry.disablesAnimations = true
-            withTransaction(entry) { swipeOffset = -exit }
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
-                swipeOffset = 0
-            } completion: {
-                swipeSettling = false
-            }
-        }
+        swipeOffset = 0
+        store.sendPlaybackControl(intent)
+        DulcetHaptic.swipeSkip.play()
     }
 #endif
 

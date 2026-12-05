@@ -18,6 +18,7 @@ struct DulcetPlayerBackdrop: View {
     let artwork: DulcetArtwork
     var style: Style = .player
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(DulcetPresentationStore.self) private var store
     @State private var colours: [Color] = []
@@ -28,7 +29,15 @@ struct DulcetPlayerBackdrop: View {
         Group {
             switch style {
             case .player:
-                playerGradient
+                ZStack {
+                    playerGradient
+                        .id(colours)
+                        .transition(.opacity)
+                }
+                .background(Self.fallbackColours[0])
+#if os(iOS)
+                .animation(reduceMotion ? nil : DulcetPlayerTrackArtwork.dissolve, value: colours)
+#endif
             case .album:
                 // Keep the backdrop mounted while the sample is loading so onAppear can start it.
                 let tint = contrast == .standard ? colours.first : nil
@@ -49,10 +58,12 @@ struct DulcetPlayerBackdrop: View {
         }
     }
 
+    private static let fallbackColours = [
+        Color(red: 0.08, green: 0.16, blue: 0.25), Color(red: 0.18, green: 0.09, blue: 0.24)
+    ]
+
     private var playerGradient: some View {
-        let palette = colours.isEmpty
-            ? [Color(red: 0.08, green: 0.16, blue: 0.25), Color(red: 0.18, green: 0.09, blue: 0.24)]
-            : colours
+        let palette = colours.isEmpty ? Self.fallbackColours : colours
         return LinearGradient(colors: palette, startPoint: .topLeading, endPoint: .bottomTrailing)
             .overlay {
                 RadialGradient(colors: [palette[0], .clear], center: .topTrailing,
@@ -65,8 +76,12 @@ struct DulcetPlayerBackdrop: View {
         let requestedGeneration = generation
         operation?.cancel()
         operation = nil
-        colours = []
-        guard let reference = artwork.remoteReference else { return }
+        // Keep drawing the player's opaque field until the next palette is available.
+        if style == .album { colours = [] }
+        guard let reference = artwork.remoteReference else {
+            colours = []
+            return
+        }
         let bucket = DulcetArtworkSizeBucket.containing(pixelSize: 64)
         if let image = store.cachedArtwork(reference, sizeBucket: bucket) {
             colours = Self.sample(image)
@@ -78,6 +93,8 @@ struct DulcetPlayerBackdrop: View {
             if let data = result.imageData,
                let image = DulcetArtworkMemoryCache.decode(data, maximumPixelSize: 64) {
                 colours = Self.sample(image)
+            } else {
+                colours = []
             }
         }
     }

@@ -154,17 +154,17 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
         let distance = pan.translation(in: sourceWindow).y * direction
         var velocity = pan.velocity(in: sourceWindow).y * direction
         let now = ProcessInfo.processInfo.systemUptime
-        if pan.state == .began { lastMotionVelocity = 0; lastMotionTime = 0; lastMotionDistance = 0 }
-        if pan.state == .changed, abs(distance - lastMotionDistance) > 0.5 {
+        if pan.state == .began || (pan.state == .changed && abs(distance - lastMotionDistance) > 0.5) {
             lastMotionDistance = distance
             lastMotionVelocity = velocity
             lastMotionTime = now
         }
-        // The final touch-up can have zero velocity. Use the recent movement, but never a
-        // stale flick when the person has held still before releasing.
+        // UIKit can report zero on touch-up even if the finger was still moving. Use its last
+        // movement sample for a flick, including a short pan with no intervening changed event.
+        // A held finger has no release velocity.
         if pan.state == .ended {
-            if now - lastMotionTime >= 0.1 { velocity = 0 }
-            else if abs(velocity) < 10 { velocity = lastMotionVelocity }
+            if now - lastMotionTime >= 0.1 && abs(distance - lastMotionDistance) <= 0.5 { velocity = 0 }
+            else if abs(velocity) < 10 && now - lastMotionTime < 0.1 { velocity = lastMotionVelocity }
         }
         let travel = interactionTravel
         interaction?.update(min(1, max(0, distance / travel)))
@@ -172,13 +172,20 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
         if pan.state == .ended || pan.state == .cancelled || pan.state == .failed {
             transition.returnRubber()
             let finish = pan.state == .ended
-                && (distance + velocity * 0.18 > travel * 0.25 || (distance > 40 && velocity > 450))
+                && Self.commitsPan(distance: distance, velocity: velocity, travel: travel)
             DulcetPlayerFrameProbe.event("release presenting=\(presenting) distance=\(distance) velocity=\(velocity) finish=\(finish)")
             // Native percent-driven completion owns both finishing and cancellation. Faster
             // release velocities shorten the remaining animation without a second transition.
-            interaction?.completionSpeed = min(2, max(0.8, abs(velocity) / travel))
+            interaction?.completionSpeed = min(2, max(1, velocity / travel))
             if finish { interaction?.finish() } else { interaction?.cancel() }
         }
+    }
+
+    static func commitsPan(distance: CGFloat, velocity: CGFloat, travel: CGFloat) -> Bool {
+        // A short vertical flick can commit independently of the window's height. Require
+        // intentional travel so a quick tap or a reversal does not close or open the player.
+        guard distance >= 22 else { return false }
+        return distance + velocity * 0.18 >= travel * 0.25 || velocity >= 550
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {

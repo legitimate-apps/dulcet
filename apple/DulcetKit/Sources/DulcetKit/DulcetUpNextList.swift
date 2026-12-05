@@ -115,12 +115,14 @@ public struct DulcetUpNextSection: View {
                 onEdit(intent)
             }
         }
+#if os(macOS)
         .onDelete { offsets in
             let removals = model.removeIntents(atOffsets: offsets)
             if !removals.isEmpty { DulcetHaptic.remove.play() }
             removals.forEach(onEdit)
         }
         .deleteDisabled(dynamicTypeSize.isAccessibilitySize)
+#endif
         .moveDisabled(dynamicTypeSize.isAccessibilitySize)
         #endif
     }
@@ -153,6 +155,13 @@ public struct DulcetUpNextSection: View {
                 observeRowFrames()
             }
             .zIndex(lifted ? 1 : 0)
+            .swipeActions(edge: .trailing) {
+                if !isEditing && handleDrag == nil {
+                    Button(role: .destructive) { remove(entry.id) } label: {
+                        Label(DulcetQueueStrings.remove, systemImage: "trash")
+                    }
+                }
+            }
 #else
         baseRow(entry, offset: offset)
 #endif
@@ -243,7 +252,7 @@ public struct DulcetUpNextSection: View {
             menuActions: { rowActions(entry, offset: offset) },
             editingActions: {
                 HStack(spacing: DulcetSpacing.sm) {
-                    Button(role: .destructive) { DulcetHaptic.remove.play(); onEdit(.remove(entry.id)) } label: {
+                    Button(role: .destructive) { remove(entry.id) } label: {
                         Label(DulcetQueueStrings.remove, systemImage: "minus.circle.fill")
                             .dulcetForeground(.dangerIconOnTint)
                     }
@@ -270,12 +279,8 @@ public struct DulcetUpNextSection: View {
             },
             reorderHandle: platformReorderHandle(entryID: entry.id)
         )
-        // Reordering is a drag, which VoiceOver and Switch Control cannot perform on a row, so
-        // Move Up and Move Down are named actions. Removal needs one only where the platform does
-        // not already offer it: on iOS the row's swipe comes with a Delete action derived from
-        // `.onDelete` (OBSERVED on iOS 26.5, listed beside these), so a Remove there would be the
-        // same action twice. tvOS has no `.onDelete`; that the Mac derives no such action is
-        // ASSUMED, so it keeps Remove.
+        // Keep named moves available when a listener uses the row without its handle.
+        // On iOS the swipe action exposes Remove, and Edit has its own removal button.
         .accessibilityActions {
             if offset > 0,
                let intent = model.moveIntent(
@@ -292,7 +297,7 @@ public struct DulcetUpNextSection: View {
                 Button(DulcetQueueStrings.moveDown) { onEdit(intent) }
             }
             #if !os(iOS)
-            Button(DulcetQueueStrings.remove) { DulcetHaptic.remove.play(); onEdit(.remove(entry.id)) }
+            Button(DulcetQueueStrings.remove) { remove(entry.id) }
             #endif
         }
         .contextMenu { rowActions(entry, offset: offset) }
@@ -338,7 +343,12 @@ public struct DulcetUpNextSection: View {
                ) {
                 Button(DulcetQueueStrings.moveDown) { onEdit(intent) }
             }
-            Button(DulcetQueueStrings.remove, role: .destructive) { DulcetHaptic.remove.play(); onEdit(.remove(entry.id)) }
+            Button(DulcetQueueStrings.remove, role: .destructive) { remove(entry.id) }
+    }
+
+    private func remove(_ id: DulcetQueueEntryID) {
+        DulcetHaptic.remove.play()
+        onEdit(.remove(id))
     }
 }
 

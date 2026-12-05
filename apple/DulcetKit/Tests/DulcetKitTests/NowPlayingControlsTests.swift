@@ -246,3 +246,15 @@ func theNowPlayingHeartIsTheRowsHeartPendingHeldAndSaved() throws {
     #expect(saved.published == !wasFavourite, "a saved change stays on the heart")
 }
 #endif
+
+
+#if os(iOS)
+@Test @MainActor
+func playerPanCommitsAShortFlickButReturnsFromTheSameTravelAtRest() {
+    #expect(DulcetPlayerTransition.commitsPan(distance: 32, velocity: 950, travel: 850))
+    #expect(!DulcetPlayerTransition.commitsPan(distance: 32, velocity: 0, travel: 850))
+    #expect(!DulcetPlayerTransition.commitsPan(distance: 32, velocity: -950, travel: 850))
+    #expect(!DulcetPlayerTransition.commitsPan(distance: 8, velocity: 950, travel: 850))
+    #expect(DulcetPlayerTransition.commitsPan(distance: 225, velocity: 0, travel: 850))
+}
+#endif
