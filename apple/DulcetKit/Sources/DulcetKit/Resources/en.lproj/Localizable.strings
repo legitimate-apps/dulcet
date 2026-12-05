@@ -443,6 +443,9 @@
 "home.random" = "Explore Your Server";
 "station.create" = "Create Station";
 "station.name" = "%@ Station";
+"playlist.addSongs" = "Add Songs";
+"playlist.addSongs.search" = "Search Songs";
+"playlist.addSongs.empty" = "Search or browse your library for songs to add.";
 "home.play" = "Play %@";
 "home.topPicks" = "Top Picks for You";
 "home.pick.madeForYou" = "Made for You";

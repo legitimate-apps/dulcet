@@ -244,6 +244,14 @@ func playlistRuntimeIncludesRepeatedEntriesAndRequiresTheWholePlaylist() {
 // MARK: - The editor
 
 @Test @MainActor
+func addingSongsFromTheOpenPlaylistUsesTheExistingAppendEditor() {
+    let fake = RecordingPlaylists()
+    let editor = DulcetPlaylistEditor(editing: fake, session: nil)
+    editor.appendSongs(["song-1", "song-2"], to: "p1")
+    #expect(fake.edits == [.append(playlistID: "p1", songs: ["song-1", "song-2"])])
+}
+
+@Test @MainActor
 func theEditorKeepsProblemsQuestionsAndCreatedIDsFromOutcomes() {
     let fake = RecordingPlaylists()
     let editor = DulcetPlaylistEditor(editing: fake, session: nil)

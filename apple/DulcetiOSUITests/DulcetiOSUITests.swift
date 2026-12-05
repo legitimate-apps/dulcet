@@ -2318,6 +2318,67 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         return false
     }
 
+    /// An empty playlist offers Add Songs on its own page and in Edit, and both append through the real editor.
+    @MainActor
+    func testAnEmptyPlaylistAddsSongsFromItsOwnPageAndEditOnIPhone() {
+        guard requireSimulator(.phone, "The empty playlist Add Songs proof on iPhone"),
+              let configuration = livePlaybackConfiguration(),
+              let firstID = serverSongID("UI Playback Canary", album: "Threshold Boundary", configuration: configuration),
+              let secondID = serverSongID("Thirty One Seconds", album: "Threshold Boundary", configuration: configuration) else { return }
+        let name = "Dulcet Add Songs " + UUID().uuidString.prefix(8)
+        guard let playlistID = (restCall("createPlaylist", [URLQueryItem(name: "name", value: name)], configuration: configuration)?[
+            "playlist"] as? [String: Any])?["id"] as? String else {
+            XCTFail("The run's empty playlist could not be made on the disposable server")
+            return
+        }
+        afterTest.append { [configuration] in
+            _ = self.restCall("deletePlaylist", [URLQueryItem(name: "id", value: playlistID)], configuration: configuration)
+        }
+        guard let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true),
+              openLibraryPlaylists(in: app, compact: true), openPlaylistRow(name, in: app) else { return }
+        let title = app.staticTexts["dulcet.playlist.title"].firstMatch
+        guard title.waitForExistence(timeout: 10), waitForLabel(name, of: title, timeout: 10) else { return }
+        let add = app.buttons["dulcet.playlist.addSongs"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 10), "The empty playlist must offer Add Songs: " + app.debugDescription)
+        guard add.exists else { return }
+        attachScreenshot(named: "empty-playlist-add-songs", app: app)
+        add.tap()
+        guard addSongFromPicker(title: "UI Playback Canary", in: app) else { return }
+        XCTAssertTrue(app.buttons.matching(identifier: "dulcet.reader.track")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "UI Playback Canary, ")).firstMatch
+            .waitForExistence(timeout: 10), "The song must appear on the playlist at once: " + app.debugDescription)
+        app.buttons["dulcet.playlist.edit"].firstMatch.tap()
+        let editAdd = app.buttons["dulcet.playlist.addSongs"].firstMatch
+        XCTAssertTrue(editAdd.waitForExistence(timeout: 10), "Edit must offer Add Songs: " + app.debugDescription)
+        guard editAdd.exists else { return }
+        editAdd.tap()
+        guard addSongFromPicker(title: "Thirty One Seconds", in: app) else { return }
+        app.buttons["dulcet.playlist.done"].firstMatch.tap()
+        attachScreenshot(named: "filled-playlist-from-add-songs", app: app)
+        let entries = (restCall("getPlaylist", [URLQueryItem(name: "id", value: playlistID)], configuration: configuration)?[
+            "playlist"] as? [String: Any])?["entry"] as? [[String: Any]]
+        XCTAssertEqual(entries?.compactMap { $0["id"] as? String }, [firstID, secondID])
+    }
+
+    @MainActor
+    private func addSongFromPicker(title: String, in app: XCUIApplication) -> Bool {
+        let field = app.searchFields["dulcet.playlist.addSongs.search"].firstMatch
+        guard field.waitForExistence(timeout: 10) else {
+            XCTFail("Add Songs must open song search: " + app.debugDescription)
+            return false
+        }
+        field.tap()
+        field.typeText(title)
+        let song = app.buttons.matching(identifier: "dulcet.playlist.addSongs.song")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", title + ", ")).firstMatch
+        guard song.waitForExistence(timeout: 30) else {
+            XCTFail("Add Songs must find \(title): " + app.debugDescription)
+            return false
+        }
+        song.tap()
+        return true
+    }
+
     /// A playlist edit made while the server is unreachable shows as pending on iPhone, and is
     /// sent at the reconnect (spec §18.6).
     @MainActor
