@@ -706,27 +706,29 @@ struct DulcetSearchView: View {
     @ViewBuilder
     private var resultRows: some View {
         ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
-            if let track = result.playableTrack {
-                songRow(track, result: result, rank: index,
-                        subtitleKind: selectedGroup == nil ? result.kind.displayTitle : nil)
+            DulcetTouchSearchResultCell {
+                if let track = result.playableTrack {
+                    songRow(track, result: result, rank: index,
+                            subtitleKind: selectedGroup == nil ? result.kind.displayTitle : nil)
+                        .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: false, artwork: true)
+                } else {
+                    let row = readerRow(result.id)
+                    Button {
+                        activate(result.id)
+                    } label: {
+                        DulcetSearchResultRowLabel(
+                            result: result, readerRow: row, showsKind: selectedGroup == nil
+                        )
+                    }
+                    .dulcetRowButtonStyle()
+                    .accessibilityIdentifier("dulcet.search.result.\(index)")
+                    .accessibilityLabel(resultAccessibilityLabel(result))
+                    .contextMenu {
+                        DulcetSearchResultMenuItems(result: result, readerRow: row) { activate(result.id) }
+                    }
+                    .modifier(DulcetSearchRowQueueDrag(result: result, isUnavailableOffline: row?.isUnavailableOffline == true))
                     .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: false, artwork: true)
-            } else {
-                let row = readerRow(result.id)
-                Button {
-                    activate(result.id)
-                } label: {
-                    DulcetSearchResultRowLabel(
-                        result: result, readerRow: row, showsKind: selectedGroup == nil
-                    )
                 }
-                .dulcetRowButtonStyle()
-                .accessibilityIdentifier("dulcet.search.result.\(index)")
-                .accessibilityLabel(resultAccessibilityLabel(result))
-                .contextMenu {
-                    DulcetSearchResultMenuItems(result: result, readerRow: row) { activate(result.id) }
-                }
-                .modifier(DulcetSearchRowQueueDrag(result: result, isUnavailableOffline: row?.isUnavailableOffline == true))
-                .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: false, artwork: true)
             }
         }
     }
@@ -848,6 +850,18 @@ struct DulcetSearchView: View {
         )
     }
 }
+
+#if os(iOS)
+/// One list cell per result, regardless of kind. The list can find its cells without
+/// building every song row and looking up its download state on the main actor.
+private struct DulcetTouchSearchResultCell<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0, content: content)
+    }
+}
+#endif
 
 #if os(iOS) || os(macOS)
 /// A track in the results drags as itself; an album drags whole, its tracks read when it is
