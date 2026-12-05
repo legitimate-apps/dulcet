@@ -215,6 +215,7 @@ struct DulcetStateMessageAction: View {
                 accessibilityIdentifier: action.accessibilityIdentifier,
                 action: action.handler
             )
+            .labelStyle(.titleAndIcon)
             .accessibilityLabel(action.accessibilityLabel ?? action.title)
         }
     }

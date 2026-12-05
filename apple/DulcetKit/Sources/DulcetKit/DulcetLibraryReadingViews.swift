@@ -492,6 +492,7 @@ extension DulcetPresentationStore {
         guard kind == .track || kind == .artist else { return }
         resolveStation(seed: seed) { [weak self] tracks, _ in
             guard let self, !tracks.isEmpty else { return }
+            DulcetUIProofMarkers.record("station-play:\(tracks[0].id.rawID)")
             self.playReaderTracks(
                 tracks,
                 sourceKind: kind == .artist ? .artist : .library,
