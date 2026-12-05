@@ -207,12 +207,14 @@ struct DulcetConnectionStatus: View {
     let retry: () -> Void
     var accountBannerOpaque: Bool? = nil
     var freshness: String? = nil
+    var offlineTitle: String? = nil
     @State private var settled: DulcetConnectionIndicator?
 
     var body: some View {
         ZStack(alignment: .leading) {
             if let indicator, indicator.presentationDelay == .zero || indicator == settled {
-                let status = DulcetDestinationStatus(title: indicator.title, symbol: indicator.symbol, identifier: identifier,
+                let title = indicator.cause == .deviceOffline ? offlineTitle ?? indicator.title : indicator.title
+                let status = DulcetDestinationStatus(title: title, symbol: indicator.symbol, identifier: identifier,
                     retryIdentifier: retryIdentifier, retry: indicator.offersRetry ? retry : nil)
                 if let accountBannerOpaque {
                     status.modifier(DulcetAccountBannerFrame(opaque: accountBannerOpaque))
@@ -972,7 +974,7 @@ struct DulcetReaderTile: View {
     private var defaultSubtitle: String {
         switch item.kind {
         case .album: item.albumSubtitle
-        case .artist: item.albumCount.map { DulcetStrings.readerCount(.albums, $0) } ?? ""
+        case .artist: item.albumCount.map(DulcetStrings.artistReleaseCount) ?? ""
         case .playlist: item.songCount.map { DulcetStrings.readerCount(.tracks, $0) } ?? ""
         case .genre: DulcetStrings.readerGenreSummary(albums: item.albumCount, songs: item.songCount)
         case .track: DulcetStrings.artistNames(item.artistName.map { [$0] } ?? [])
@@ -1105,7 +1107,7 @@ struct DulcetReaderListRow: View {
 
     private var subtitle: String {
         switch item.kind {
-        case .artist: item.albumCount.map { DulcetStrings.readerCount(.albums, $0) } ?? ""
+        case .artist: item.albumCount.map(DulcetStrings.artistReleaseCount) ?? ""
         case .playlist:
             // Whose it is when not the person's, and what has yet to reach the server (§18.6).
             [item.songCount.map { DulcetStrings.readerCount(.tracks, $0) }, DulcetPlaylistPresentation.status(of: item)]
@@ -3101,6 +3103,7 @@ struct DulcetReaderSearchScreen: View {
             reader: DulcetReaderSearchContent(
                 query: model.query,
                 publication: model.current,
+                isDeviceOnly: store.librarySession?.mode == .deviceOnly || store.librarySession?.isDeviceOffline == true,
                 isSettlingConnection: store.librarySession?.isSettlingConnection == true,
                 onActivate: { row in store.activateReaderSearchRow(row, in: model.current) }
             )
@@ -3112,7 +3115,8 @@ struct DulcetReaderSearchScreen: View {
                     indicator: store.readerConnectionIndicator(serverReadFailed: model.current?.scope.isConnectionFailure == true),
                     identifier: "dulcet.search.connection",
                     retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
-                    retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerOpaque: true)
+                    retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerOpaque: true,
+                    offlineTitle: DulcetStrings.readerSearchServerOffline)
             }
         }
         .onAppear(perform: open)

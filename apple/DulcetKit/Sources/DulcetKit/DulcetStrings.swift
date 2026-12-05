@@ -378,6 +378,11 @@ enum DulcetStrings {
         pluralized("library.albumCount", fallback: "%d albums", count: count)
     }
 
+    /// An artist summary's server count includes singles, EPs and compilations.
+    static func artistReleaseCount(_ count: Int) -> String {
+        pluralized("library.artistReleaseCount", fallback: "%d releases", count: count)
+    }
+
     static func trackCount(_ count: Int) -> String {
         pluralized("library.trackCount", fallback: "%d songs", count: count)
     }
@@ -664,6 +669,8 @@ enum DulcetStrings {
     static let readerSearchRowDevice = text("reader.search.row.device", "On this device")
     static let readerSearchIdleBody = text("reader.search.idle.body", "Find artists, albums and songs on your server and on this device.")
     static let readerSearchEmptyTitle = text("reader.search.empty.title", "No Matches")
+    static let readerSearchCheckingDevice = text("reader.search.checking.device", "Searching this device…")
+    static let readerSearchServerOffline = text("reader.search.server.offline", "Server results unavailable offline")
     static let readerSearchOfflineEmptyTitle = text("reader.search.offline.empty.title", "No Matches on This Device")
     static let readerSignOutPendingStay = text("reader.signOut.stay", "Stay Signed In")
     static let readerSignOutDiscard = text("reader.signOut.discard", "Sign Out and Discard")

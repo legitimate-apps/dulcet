@@ -65,15 +65,32 @@ internal fun backfillSearchIndex(database: DulcetDatabase) = database.transactio
  * exclude them), and neither are identity-only tracks, which have no title to match.
  */
 internal class SeenCacheSearch(private val cache: BoundSeenCache) {
-    fun search(query: String): List<SearchResultItem> {
+    data class Matches(val items: List<SearchResultItem>, val userStates: Map<CacheListMember, CacheUserState>)
+
+    fun search(query: String, checkCurrent: () -> Unit = {}): Matches {
         val trimmed = query.trim()
         val normalized = normalizeSearchText(trimmed)
-        if (normalized.isEmpty()) return emptyList()
+        if (normalized.isEmpty()) return Matches(emptyList(), emptyMap())
         val provider = cache.serverId
-        val artists = cache.searchArtists(normalized).map { it.record.toSearchResult(provider) }
-        val albums = cache.searchAlbums(normalized).map { it.record.toSearchResult(provider) }
-        val tracks = cache.searchTracks(normalized).mapNotNull { it.record?.toSearchResult(provider) }
-        return rankResultsStably(trimmed, artists + albums + tracks)
+        val userStates = mutableMapOf<CacheListMember, CacheUserState>()
+        val artists = cache.searchArtists(normalized).map {
+            userStates[CacheListMember(CacheItemKind.Artist, it.record.rawId)] = it.record.userState
+            it.record.toSearchResult(provider)
+        }
+        checkCurrent()
+        val albums = cache.searchAlbums(normalized, checkCurrent).map {
+            userStates[CacheListMember(CacheItemKind.Album, it.record.rawId)] = it.record.userState
+            it.record.toSearchResult(provider)
+        }
+        checkCurrent()
+        val tracks = cache.searchTracks(normalized, checkCurrent).mapNotNull { cached ->
+            cached.record?.let {
+                userStates[CacheListMember(CacheItemKind.Track, it.rawId)] = cached.userState
+                it.toSearchResult(provider)
+            }
+        }
+        checkCurrent()
+        return Matches(rankResultsStably(trimmed, artists + albums + tracks), userStates)
     }
 
     /** What this device has seen, for the offline label: "1,204 albums and 9,870 tracks". */

@@ -377,6 +377,8 @@
 "reader.search.row.device" = "On this device";
 "reader.search.idle.body" = "Find artists, albums and songs on your server and on this device.";
 "reader.search.empty.title" = "No Matches";
+"reader.search.checking.device" = "Searching this device…";
+"reader.search.server.offline" = "Server results unavailable offline";
 "reader.search.offline.empty.title" = "No Matches on This Device";
 "reader.signOut.stay" = "Stay Signed In";
 "reader.signOut.discard" = "Sign Out and Discard";
