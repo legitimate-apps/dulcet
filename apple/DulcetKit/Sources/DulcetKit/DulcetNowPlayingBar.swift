@@ -37,6 +37,9 @@ struct DulcetNowPlayingBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 #if os(iOS)
     @State private var nearbyArtworkLoads: [DulcetArtworkReference: any DulcetArtworkFetchOperation] = [:]
+    /// The playing cover at the full player's size, so the player's opening morph carries a sharp
+    /// cover rather than an enlarged thumbnail.
+    @State private var playerSizeArtworkLoad: (any DulcetArtworkFetchOperation)?
     /// A horizontal drag compresses the cover slightly. The title stays readable throughout.
     @State private var swipeTravel: CGFloat = 0
     @State private var swipeAxis: DulcetMiniPlayerSwipe.Axis?
@@ -59,7 +62,13 @@ struct DulcetNowPlayingBar: View {
         .onChange(of: nearbyArtworkReferences, initial: true) { _, references in
             warmNearbyArtwork(references)
         }
-        .onDisappear { warmNearbyArtwork([]) }
+        .onChange(of: store.snapshot.nowPlaying?.current.artwork.remoteReference, initial: true) { _, reference in
+            warmPlayerSizeArtwork(reference)
+        }
+        .onDisappear {
+            warmNearbyArtwork([])
+            warmPlayerSizeArtwork(nil)
+        }
 #else
         bar(inline: false)
 #endif
@@ -97,6 +106,10 @@ struct DulcetNowPlayingBar: View {
         .padding(.leading, DulcetSpacing.sm)
         .padding(.trailing, DulcetSpacing.sm)
         .padding(.vertical, DulcetSpacing.xs)
+#if os(iOS)
+        // The capsule the full player grows out of and shrinks back into.
+        .dulcetPlayerMorphAnchor(.miniBar)
+#endif
         // A bar that grew with accessibility text sizes would cover the screen it floats over
         // and push its own controls off the edge; the full player is where large text goes.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -113,6 +126,7 @@ struct DulcetNowPlayingBar: View {
             HStack(spacing: DulcetSpacing.sm) {
                 artwork
 #if os(iOS)
+                    .dulcetPlayerMorphAnchor(.miniArtwork)
                     .scaleEffect(1 - min(0.12, abs(swipeTravel) / max(1, swipeWidth) * 0.32))
 #endif
                 identity(inline: inline)
@@ -381,6 +395,14 @@ struct DulcetNowPlayingBar: View {
             }
         }
         return references
+    }
+
+    private func warmPlayerSizeArtwork(_ reference: DulcetArtworkReference?) {
+        playerSizeArtworkLoad?.cancel()
+        playerSizeArtworkLoad = nil
+        guard let reference, store.snapshot.accountConnected,
+              store.cachedArtwork(reference, sizeBucket: .pixels1024, allowingOtherSizes: false) == nil else { return }
+        playerSizeArtworkLoad = store.loadArtwork(reference, sizeBucket: .pixels1024) { _ in }
     }
 
     private func warmNearbyArtwork(_ references: [DulcetArtworkReference]) {

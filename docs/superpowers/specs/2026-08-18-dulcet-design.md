@@ -403,7 +403,10 @@ horizontal size class**, never by the device:
   mini-player opens it. A downward drag on the player, outside sliders and scrolling lyrics/queue,
   closes it. UIKit's interactive transition context and interruptible spring animator track the
   finger; projected velocity decides completion, and an early release returns to the starting state.
-  Reduce Motion replaces the spatial transition with opacity. Public sheet and zoom APIs supply
+  The player grows out of the mini-player and shrinks back into it: a rounded mask moves between the
+  bar's capsule and the window while a copy of the cover moves between the two covers' frames, and
+  the player's title and controls arrive once the cover lands. With no mini-player on screen the
+  player slides instead. Reduce Motion replaces the spatial transition with opacity. Public sheet and zoom APIs supply
   interactive dismissal but do not expose presentation progress driven by an external mini-player
   pan, so this presentation uses a custom UIKit transition. Simulator behavior remains ASSUMED
   until the gesture acceptance tests run.

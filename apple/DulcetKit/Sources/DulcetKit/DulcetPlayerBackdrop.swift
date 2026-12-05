@@ -84,7 +84,11 @@ struct DulcetPlayerBackdrop: View {
         }
         let bucket = DulcetArtworkSizeBucket.containing(pixelSize: 64)
         if let image = store.cachedArtwork(reference, sizeBucket: bucket) {
-            colours = Self.sample(image)
+            // A player opening on a cover already in memory starts in its colours rather than
+            // dissolving from the fallback field as it grows out of the mini player.
+            var transaction = Transaction()
+            transaction.disablesAnimations = colours.isEmpty
+            withTransaction(transaction) { colours = Self.sample(image) }
             return
         }
         operation = store.loadArtwork(reference, sizeBucket: bucket) { result in

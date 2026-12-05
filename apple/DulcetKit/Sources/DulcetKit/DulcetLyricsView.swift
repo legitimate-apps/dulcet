@@ -240,28 +240,38 @@ struct DulcetLyricsFollow: Equatable, Sendable {
     }
 }
 
-/// How strongly a synced line reads `distance` rows from the current one: the current line at
-/// full strength, its neighbours dimmed and softly blurred, further lines quieter still -- the
-/// system player's reading falloff. While the person scrolls by hand every line is drawn plainly.
-/// Reduce Motion swaps the blur for opacity alone.
+/// How strongly a synced line reads `distance` rows from the current one: the sung line in full
+/// white, its neighbours dimmed but sharp, further lines quieter and softly blurred -- the system
+/// player's reading falloff. Every line is white on the cover's colour field, whose brightest
+/// field still holds white at 4.5:1 (``DulcetPlayerBackdrop/maximumLuminance``), so opacity and
+/// size separate the sung line from the rest; it must read at a glance. While the person
+/// scrolls by hand every line is drawn plainly. Reduce Motion swaps the blur for opacity alone.
 enum DulcetLyricsDimming {
     static func opacity(distance: Int, following: Bool) -> Double {
-        guard following else { return distance == 0 ? 1 : 0.75 }
+        guard following else { return distance == 0 ? 1 : 0.7 }
         switch distance {
         case 0: return 1
-        case 1: return 0.65
-        case 2: return 0.5
-        default: return 0.38
+        case 1: return 0.42
+        case 2: return 0.34
+        default: return 0.28
         }
+    }
+
+    /// Lines other than the sung one sit slightly smaller, so the sung line also stands out by
+    /// size, as the system player's does. Reduce Motion keeps every line at full size.
+    static func scale(distance: Int, following: Bool, reduceMotion: Bool) -> CGFloat {
+        guard following, !reduceMotion, distance != 0 else { return 1 }
+        return 0.94
     }
 
     static func blur(distance: Int, following: Bool, reduceMotion: Bool) -> CGFloat {
         guard following, !reduceMotion else { return 0 }
         switch distance {
-        case 0: return 0
-        case 1: return 0.9
-        case 2: return 1.8
-        default: return 2.8
+        // The lines either side of the sung one stay sharp enough to read ahead; only
+        // lines further off soften.
+        case 0, 1: return 0
+        case 2: return 0.8
+        default: return 1.6
         }
     }
 
@@ -427,10 +437,14 @@ private struct DulcetSyncedLyrics: View {
         let text = Text(line.text.isEmpty ? DulcetStrings.lyricsSyncedBlankLine : line.text)
             .modifier(DulcetLyricsLineTypography())
             .multilineTextAlignment(.leading)
-            .dulcetForeground(lit ? .primaryTextOnWindow : .secondaryTextOnWindow)
+            .dulcetForeground(.primaryTextOnArtworkTint)
             .opacity(Self.lineOpacity(distance: distance, following: following, focused: focused))
             .blur(radius: DulcetLyricsDimming.blur(distance: distance, following: following, reduceMotion: reduceMotion))
             .frame(maxWidth: .infinity, alignment: .leading)
+            .scaleEffect(
+                focused ? 1 : DulcetLyricsDimming.scale(distance: distance, following: following, reduceMotion: reduceMotion),
+                anchor: .leading
+            )
 #if os(tvOS)
         // A television has no tap: each line is a plain-styled button, so the remote's focus
         // scrolls the sheet line to line and Select seeks to the line's start. The button carries
