@@ -670,6 +670,7 @@ struct DulcetArtworkView: View {
     var muted = false
     var showsBorder = false
     var role: Role = .cover
+    var roundsCorners = true
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.displayScale) private var displayScale
     @State private var decodedImage: CGImage?
@@ -685,7 +686,7 @@ struct DulcetArtworkView: View {
 
     var body: some View {
         DulcetArtworkSurface(artwork: artwork, size: size, image: shownImage, role: role)
-        .clipShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: roundsCorners ? DulcetMetrics.artworkCornerRadius(forSize: size) : 0, style: .continuous))
         .overlay {
             if showsBorder {
                 RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous)
