@@ -345,36 +345,40 @@ internal class LibrarySearchSession(
 
     val isClosed: Boolean get() = closed
 
-    /** One keystroke: publishes the device's rows at once and schedules the server's. Never throws. */
-    fun updateQuery(value: String) {
+    /** One keystroke: publishes the device's rows and schedules the server's. Returns false on a local failure. */
+    fun updateQuery(value: String, checkCurrent: () -> Unit = {}): Boolean {
         reader.checkConfined()
         try {
-            query(value)
+            query(value, checkCurrent)
+            return true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
-            // A database failure: the rows already published stand. The facade must not see it.
+            return false
         }
     }
 
-    private fun query(value: String) {
+    private fun query(value: String, checkCurrent: () -> Unit = {}) {
         if (closed) return
+        checkCurrent()
         generation += 1
         cancelServerRead()
         text = value
         val trimmed = value.trim()
-        val device = local.search(trimmed)
+        val matches = local.search(trimmed, checkCurrent)
+        val device = matches.items
+        checkCurrent()
         serverIds = emptySet()
         serverReadAt = null
         serverReadEpoch = null
         items = device
         if (!reader.online) {
             scope = SearchScope.DeviceOffline(local.counts())
-            publish()
+            publish(matches.userStates, checkCurrent)
             return
         }
         scope = if (serverUnreachable) SearchScope.DeviceOffline(local.counts()) else SearchScope.DeviceWhileServerPending
-        publish()
+        publish(matches.userStates, checkCurrent)
         if (normalizeSearchText(trimmed).isEmpty() || trimmed.length < config.minimumServerQueryLength) return
         val submitted = generation
         serverJob = reader.scope.launch {
@@ -447,9 +451,9 @@ internal class LibrarySearchSession(
     }
 
     /** Runs the current query again, as if retyped: on request. */
-    fun refresh() {
+    fun refresh(): Boolean {
         reader.checkConfined()
-        updateQuery(text)
+        return updateQuery(text)
     }
 
     /**
@@ -510,7 +514,7 @@ internal class LibrarySearchSession(
             if (submitted != generation || closed) return@launch
             deadlineJob?.cancel()
             deadlineJob = null
-            adopt(outcome) { server -> keepPositions(local.search(trimmed), server) }
+            adopt(outcome) { server -> keepPositions(local.search(trimmed).items, server) }
             publish()
         }
     }
@@ -608,8 +612,12 @@ internal class LibrarySearchSession(
         )
     }
 
-    private fun publish() {
+    private fun publish(
+        userStates: Map<CacheListMember, CacheUserState> = emptyMap(),
+        checkCurrent: () -> Unit = {},
+    ) {
         if (closed) return
+        checkCurrent()
         val pending = reader.overlay.pending(cache.serverId, items.mapTo(mutableSetOf()) { it.member() })
         val downloaded = if (items.any { it.type == SearchResultType.Track }) {
             reader.downloads.localTrackRawIds(cache.serverId)
@@ -635,6 +643,7 @@ internal class LibrarySearchSession(
         }
         val albums = mutableMapOf<String, CacheAlbumRecord?>()
         val rows = items.map { result ->
+            checkCurrent()
             val item = if (result.type == SearchResultType.Track &&
                 (result.albumTitle.isNullOrBlank() || result.artworkKey == null)
             ) {
@@ -647,8 +656,9 @@ internal class LibrarySearchSession(
                     artworkKey = result.artworkKey ?: album?.artworkKey,
                 )
             } else result
-            val state = userState(item)
-            val overlay = pending[item.member()]
+            val member = item.member()
+            val state = userStates[member] ?: userState(item)
+            val overlay = pending[member]
             LibrarySearchRow(
                 item = item,
                 source = if (item.id in serverIds) SearchResultSource.Server else SearchResultSource.Device,
@@ -665,8 +675,11 @@ internal class LibrarySearchSession(
                 },
             )
         }
+        checkCurrent()
+        val top = topResultIndex(text, rows)
+        checkCurrent()
         sequence += 1
-        listener(LibrarySearchPublication(text, sequence, scope, rows, topResultIndex(text, rows)))
+        listener(LibrarySearchPublication(text, sequence, scope, rows, top))
     }
 
     private fun SearchResultItem.member(): CacheListMember = CacheListMember(
@@ -848,14 +861,11 @@ internal fun rankResults(query: String, results: List<SearchResultItem>): List<S
  */
 internal fun rankResultsStably(query: String, results: List<SearchResultItem>): List<SearchResultItem> {
     val normalizedQuery = normalizeSearchText(query)
-    return results.sortedWith(
-        compareBy<SearchResultItem>(
-            { matchRank(normalizedQuery, it) },
-            { typeRank(it.type) },
-            { normalizeSearchText(it.title) },
-            { it.id.rawId },
-        ),
-    )
+    data class Ranked(val item: SearchResultItem, val match: Int, val type: Int, val title: String)
+    return results.map {
+        Ranked(it, matchRank(normalizedQuery, it), typeRank(it.type), normalizeSearchText(it.title))
+    }.sortedWith(compareBy<Ranked>({ it.match }, { it.type }, { it.title }, { it.item.id.rawId }))
+        .map(Ranked::item)
 }
 
 /**

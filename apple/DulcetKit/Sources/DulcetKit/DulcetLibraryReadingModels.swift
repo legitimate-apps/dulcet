@@ -634,6 +634,7 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
     public let sequence: Int
     public let scope: DulcetReaderSearchScope
     public let rows: [DulcetReaderSearchRow]
+    let rowsByID: [DulcetSearchResult.ID: DulcetReaderSearchRow]
     /// The place in `rows` of the core's best match for the query, or nil when none leads. The
     /// core chooses it (`topResultIndex`); the rows keep their order.
     public let topResultIndex: Int?
@@ -646,6 +647,7 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
         self.sequence = sequence
         self.scope = scope
         self.rows = rows
+        self.rowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.topResultIndex = topResultIndex
     }
 

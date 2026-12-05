@@ -701,6 +701,24 @@ class AppleLibraryReaderFacadeTest {
         assertNotNull(failed.seenAlbumCount)
     }
 
+    @Test
+    fun offlineSearchSkipsAQueuedKeystrokeThatHasAlreadyBeenSuperseded() = facadeTest { h ->
+        val c = h.client()
+        c.client.setOnline(false)
+        val search = SearchRecorder()
+        val sub = c.client.subscribeSearch(search)
+        val release = c.holdReader()
+        try {
+            sub.updateQuery("A")
+            sub.updateQuery("Album 0042")
+        } finally {
+            release()
+        }
+
+        pumpUntil("the latest offline search") { search.any { it.query == "Album 0042" && it.scope == "deviceOffline" } }
+        assertEquals(listOf("Album 0042"), search.all.map { it.query })
+    }
+
     /** Reconnect alone re-runs an offline search without a keystroke: the core revalidates open searches. */
     @Test
     fun reconnectRerunsAnOfflineSearchAndReportsTheSession() = facadeTest { h ->
