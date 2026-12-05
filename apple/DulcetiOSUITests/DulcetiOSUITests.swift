@@ -2373,7 +2373,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
 
     @MainActor
     private func addSongFromPicker(title: String, in app: XCUIApplication) -> Bool {
-        let field = app.searchFields["dulcet.playlist.addSongs.search"].firstMatch
+        let field = app.textFields["dulcet.playlist.addSongs.search"].firstMatch
         guard field.waitForExistence(timeout: 10) else {
             XCTFail("Add Songs must open song search: " + app.debugDescription)
             return false
