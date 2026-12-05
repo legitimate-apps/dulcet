@@ -7533,7 +7533,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(favorite, "\(title) must offer Add to Favorites: " + app.debugDescription)
         attachScreenshot(named: screenshot, app: app)
         withoutIdleWaits(app) {
-            closeContextMenu(marker: "Add to Playlist\u{2026}", openedFrom: row.frame, in: app)
+            self.closeContextMenu(marker: "Add to Playlist\u{2026}", openedFrom: row.frame, in: app)
         }
         return offered && rating && station && favorite
     }
