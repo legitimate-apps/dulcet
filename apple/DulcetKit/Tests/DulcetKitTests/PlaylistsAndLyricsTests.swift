@@ -97,12 +97,12 @@ private func playlistItem(
     )!
 }
 
-private func track(_ rawID: String) -> DulcetReaderItem {
+private func track(_ rawID: String, album: String? = nil, cover: String? = nil) -> DulcetReaderItem {
     DulcetReaderItem(
         kind: "track", providerInstanceID: "provider-reader", rawID: rawID, title: rawID,
-        artistName: "Artist", artistRawID: nil, albumTitle: nil, albumRawID: nil, year: nil, genre: nil,
+        artistName: "Artist", artistRawID: nil, albumTitle: nil, albumRawID: album, year: nil, genre: nil,
         durationMilliseconds: 1_000, songCount: nil, albumCount: nil, discNumber: nil, trackNumber: nil,
-        sourceContainer: nil, artworkKey: nil, owner: nil, favourite: nil, rating: nil, playCount: nil,
+        sourceContainer: nil, artworkKey: cover, owner: nil, favourite: nil, rating: nil, playCount: nil,
         playability: "streamable", detailComplete: true, metadataMissing: false
     )!
 }
@@ -116,7 +116,7 @@ private func playlistWindow(
 ) -> DulcetLibraryWindow {
     DulcetLibraryWindow(
         sequence: 1, freshness: freshness, coverage: coverage, total: tracks.count,
-        leadingOffset: leadingOffset, header: header, items: tracks.map(track), itemsState: "present",
+        leadingOffset: leadingOffset, header: header, items: tracks.map { track($0) }, itemsState: "present",
         order: "server", anchorRawID: nil, anchorIndex: nil
     )
 }
@@ -213,6 +213,32 @@ func aPlaylistsStatusSaysWhoseItIsAndWhetherItIsOnTheServer() {
     // The playlist-only flags never leak onto another kind.
     let album = playlistItem(editable: true, pending: true, local: true, kind: "album")
     #expect(!album.isEditable && !album.hasPendingChanges && !album.isLocalPlaylist)
+}
+
+@Test
+func playlistCollageUsesTheFirstFourDistinctAlbumCoversInOrder() {
+    let tracks = [
+        track("one", album: "a", cover: "cover-a"),
+        track("two", album: "a", cover: "other-cover-for-a"),
+        track("three", album: "b"),
+        track("four", album: "b", cover: "cover-b"),
+        track("five", cover: "cover-b"),
+        track("six", cover: "cover-c"),
+        track("seven", album: "d", cover: "cover-d"),
+        track("eight", album: "e", cover: "cover-e"),
+    ]
+    #expect(DulcetPlaylistPresentation.distinctAlbumCovers(in: tracks).compactMap { $0.remoteReference?.artworkKey }
+        == ["cover-a", "cover-b", "cover-c", "cover-d"])
+    #expect(DulcetPlaylistPresentation.distinctAlbumCovers(in: [track("no-cover")]).isEmpty)
+}
+
+@Test
+func playlistRuntimeIncludesRepeatedEntriesAndRequiresTheWholePlaylist() {
+    let complete = playlistWindow(header: playlistItem(), tracks: ["first", "first", "last"])
+    #expect(DulcetPlaylistPresentation.duration(of: complete) == .seconds(3))
+    #expect(DulcetPlaylistPresentation.duration(of: playlistWindow(header: playlistItem(), tracks: ["first"])) == nil)
+    #expect(DulcetPlaylistPresentation.duration(of: playlistWindow(header: playlistItem(),
+        tracks: ["first", "first", "last"], coverage: "open")) == nil)
 }
 
 // MARK: - The editor

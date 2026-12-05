@@ -414,7 +414,9 @@ struct DulcetDetailTitleBottom: PreferenceKey {
 
 extension View {
     @ViewBuilder
-    func dulcetDetailNavigationTitle(_ title: String, visible: Bool, enabled: Bool = true) -> some View {
+    func dulcetDetailNavigationTitle(
+        _ title: String, visible: Bool, enabled: Bool = true, showsArtworkUnderBar: Bool = false
+    ) -> some View {
         if enabled {
 #if os(macOS)
             if #available(macOS 15.0, *) {
@@ -428,7 +430,7 @@ extension View {
             navigationTitle(visible ? title : "")
                 .toolbarTitleDisplayMode(.inline)
                 .toolbarBackground(visible ? Color.dulcetWindow : .clear, for: .navigationBar)
-                .toolbarBackground(visible ? .visible : .automatic, for: .navigationBar)
+                .toolbarBackground(visible ? .visible : (showsArtworkUnderBar ? .hidden : .automatic), for: .navigationBar)
                 .modifier(DulcetDetailBarColorScheme(visible: visible))
 #else
             self
@@ -868,6 +870,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         let label: String
         /// The native table drives row selection when it supplies this value.
         let tableSelection: Bool?
+        let subtitleKind: String?
         let menu: AnyView
     }
 
@@ -876,11 +879,13 @@ struct DulcetTrackRow<Trailing: View>: View {
         deviceOnly: Bool,
         label: String,
         tableSelection: Bool?,
+        subtitleKind: String?,
         @ViewBuilder menu: () -> MenuItems
     ) -> Self {
         var row = self
         row.searchPresentation = SearchPresentation(
-            deviceOnly: deviceOnly, label: label, tableSelection: tableSelection, menu: AnyView(menu())
+            deviceOnly: deviceOnly, label: label, tableSelection: tableSelection,
+            subtitleKind: subtitleKind, menu: AnyView(menu())
         )
         return row
     }
@@ -1327,7 +1332,9 @@ struct DulcetTrackRow<Trailing: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 ViewThatFits(in: .horizontal) {
-                    Text(trackSubtitle)
+                    Text(searchPresentation?.subtitleKind.map {
+                        DulcetStrings.searchResultSubtitle(kind: $0, detail: trackSubtitle)
+                    } ?? trackSubtitle)
                         .fixedSize(horizontal: true, vertical: false)
                     splitSearchSubtitle
                 }
@@ -1343,7 +1350,9 @@ struct DulcetTrackRow<Trailing: View>: View {
 #if os(iOS)
     private var splitSearchSubtitle: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !track.artistNames.isEmpty {
+            if let kind = searchPresentation?.subtitleKind {
+                Text(DulcetStrings.searchResultSubtitle(kind: kind, detail: DulcetStrings.artistNames(track.artistNames)))
+            } else if !track.artistNames.isEmpty {
                 Text(DulcetStrings.artistNames(track.artistNames))
             }
             Text(track.albumTitle ?? DulcetStrings.withoutAlbum)
@@ -1661,9 +1670,15 @@ struct DulcetAlbumDetailView: View {
             .onPreferenceChange(DulcetDetailTitleBottom.self) { titleAboveViewport = $0 < 0 }
 #endif
         }
+#if os(iOS)
+        .background {
+            DulcetPlayerBackdrop(artwork: album.artwork, style: .album)
+                .ignoresSafeArea(.container, edges: .top)
+        }
+#endif
         .background(Color.dulcetWindow)
         .dulcetForeground(.primaryTextOnWindow)
-        .dulcetDetailNavigationTitle(album.title, visible: titleAboveViewport)
+        .dulcetDetailNavigationTitle(album.title, visible: titleAboveViewport, showsArtworkUnderBar: true)
 #if os(iOS)
         .toolbarTitleDisplayMode(.inline)
 #endif
@@ -1714,6 +1729,7 @@ struct DulcetAlbumDetailView: View {
                         { handler(track) }
                     }
                 )
+                .showingDuration(false)
                 .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: false)
             }
         }
@@ -1806,11 +1822,7 @@ struct DulcetAlbumHeader: View {
         DulcetDetailHeader(
             title: album.title,
             titleIdentifier: "dulcet.album.title",
-            metadata: DulcetStrings.albumMetadata(
-                year: album.year,
-                tracks: DulcetStrings.trackCount(album.trackCount),
-                duration: album.totalDuration.dulcetDuration
-            ),
+            metadata: DulcetStrings.albumMetadata(year: album.year, trackCount: album.trackCount),
             arrangement: layout,
             artworkSize: artworkSize
         ) { size in
@@ -1825,7 +1837,7 @@ struct DulcetAlbumHeader: View {
         } accessory: {
             EmptyView()
         } actions: {
-            DulcetEqualWidthActions { playButton } secondary: { shuffleButton }
+            DulcetCollectionActions { playButton } secondary: { shuffleButton }
         }
     }
 
@@ -1833,7 +1845,7 @@ struct DulcetAlbumHeader: View {
         DulcetHeaderPlayAction(
             isEnabled: !album.tracks.isEmpty,
             isDefaultAction: true,
-            fillsWidth: true,
+            isCollectionAction: true,
             isPlaying: isPlaying,
             action: onPlay
         )
@@ -1842,14 +1854,7 @@ struct DulcetAlbumHeader: View {
     }
 
     private var shuffleButton: some View {
-        Button(action: onShuffle) {
-            Label(DulcetStrings.shuffle, systemImage: "shuffle")
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.bordered)
-        .disabled(album.tracks.isEmpty)
-        .accessibilityLabel(DulcetStrings.shuffle)
+        DulcetHeaderShuffleAction(isEnabled: !album.tracks.isEmpty, action: onShuffle)
         .accessibilityIdentifier("dulcet.album.shuffle")
     }
 }
@@ -2070,6 +2075,11 @@ struct DulcetTrackMenuItems: View {
                 EmptyView()
             }
         }
+        DulcetMyLibraryButton(
+            target: DulcetFavouriteTarget(kind: .track, id: track.id),
+            albumRawID: store.libraryAlbumID(for: track)?.rawID,
+            menu: true
+        )
         Divider()
         DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
         DulcetRatingMenu(target: DulcetFavouriteTarget(kind: .track, id: track.id), published: publishedRating)

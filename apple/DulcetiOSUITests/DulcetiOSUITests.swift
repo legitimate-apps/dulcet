@@ -291,9 +291,10 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             )
         }
         XCTAssertTrue(firstTrack.isHittable, "The first track must be on screen without scrolling")
-        XCTAssertEqual(play.frame.width, shuffle.frame.width, accuracy: 1,
-                       "Play and Shuffle must be equal-width buttons")
-        XCTAssertEqual(play.frame.minY, shuffle.frame.minY, accuracy: 1,
+        XCTAssertGreaterThan(play.frame.width, shuffle.frame.width,
+                             "The primary Play button must be wider than Shuffle")
+        XCTAssertGreaterThanOrEqual(shuffle.frame.width, 44, "Shuffle must have a touch target")
+        XCTAssertEqual(play.frame.midY, shuffle.frame.midY, accuracy: 1,
                        "Play and Shuffle must sit side by side at the default text size")
         XCTAssertLessThan(play.frame.height, 70,
                           "A one-line button; a label wrapping letter by letter is far taller")
@@ -1504,7 +1505,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         }
         field.tap()
         field.typeText("Dou")
-        let firstResult = app.buttons["dulcet.search.result.0"].firstMatch
+        let firstResult = dulcetSearchResults(in: app).firstMatch
         XCTAssertTrue(firstResult.waitForExistence(timeout: 10),
             "Connected search must answer: " + app.debugDescription)
         // The scope's icon carries the same identifier; the sentence is the text.
@@ -1515,9 +1516,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         let resultLabel = firstResult.exists ? firstResult.label : "<none>"
         // The ranker orders by match tier, then type (spec §16.15), so the album need not be rank 0:
         // it must be among the device's rows. Rank 0 is only reported.
-        let albumResult = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "dulcet.search.result.", album
-        )).firstMatch
+        let albumResult = dulcetSearchResults(in: app).matching(NSPredicate(format: "label BEGINSWITH %@", album + ",")).firstMatch
         // The list is lazy: a row below the fold is not in the hierarchy until it is scrolled to.
         _ = dismissKeyboardIfPresent(in: app)
         var swipes = 0
@@ -2842,11 +2841,14 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         }
         field.tap()
         field.typeText(album)
-        let result = { app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "dulcet.search.result.", album + ", "
-        )).firstMatch }
-        guard result().waitForExistence(timeout: 30), dismissKeyboardBeforeActivation(in: app),
-              scrollIntoView(result(), in: app),
+        let result = { app.buttons["dulcet.search.topResult"].firstMatch }
+        guard result().waitForExistence(timeout: 30), dismissKeyboardBeforeActivation(in: app) else { return }
+        XCTAssertTrue(result().label.hasPrefix(album + ", "), result().label)
+        let matchingAlbums = dulcetSearchResults(in: app).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label ENDSWITH %@", album + ", ", ", Album"
+        ))
+        XCTAssertEqual(matchingAlbums.count, 1, "The Top Result album must appear once")
+        guard scrollIntoView(result(), in: app),
               requireContextMenu(on: result(), marker: "Go to Album", in: app),
               let before = awaitSettledUpNext(openingFrom: bar, in: app, compact: true),
               let drag = dragOntoTheBar(
@@ -4648,8 +4650,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             return false
         }
         field.typeText(query)
-        let tracks = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label ENDSWITH %@", "dulcet.search.result.", ", Song"))
+        let tracks = dulcetSearchResults(in: app).matching(NSPredicate(format: "label ENDSWITH %@", ", Song"))
         let result = tracks.matching(NSPredicate(format: "label BEGINSWITH %@", query + ", ")).firstMatch
         guard result.waitForExistence(timeout: 30) else {
             XCTFail("Search must find \(query): " + app.debugDescription)
@@ -6285,7 +6286,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
                 + " polled \(settleSamples.count - 1) times over 10 s"
         )
 
-        let firstResult = app.buttons["dulcet.search.result.0"].firstMatch
+        let firstResult = dulcetSearchResults(in: app).firstMatch
         // The check above reads the text field, and MEASURED: with the field's binding replaced
         // by a constant empty string -- so the app can never hold the query -- it still reported
         // "Threshold" and passed, and this wait is where the run failed instead. A text field
@@ -6311,10 +6312,17 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         // and then fail to produce rank one at all.
         // Labels are read as each rank is reached: the list is lazy, so reaching a low rank can
         // scroll a high one out of the hierarchy, and re-reading it would throw.
+        let lead = app.buttons["dulcet.search.topResult"].firstMatch
+        let hasLead = lead.exists
+        func result(at rank: Int) -> XCUIElement {
+            if hasLead && rank == 0 { return lead }
+            let index = hasLead ? rank - 1 : rank
+            return app.buttons["dulcet.search.result.\(index)"].firstMatch
+        }
         var observedLabels: [String] = []
         var scrolledDuringWalk = false
         for rank in 0..<expectedLabels.count {
-            let result = app.buttons["dulcet.search.result.\(rank)"].firstMatch
+            let result = result(at: rank)
             if !result.waitForExistence(timeout: rank == 0 ? 10 : 5) {
                 scrolledDuringWalk = true
                 guard scrollIntoView(result, in: app) else {
@@ -6343,8 +6351,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         // The ranked list's rows. Asserting their number keeps the arity pinned, so a query that
         // starts matching a different number of rows fails here instead of quietly changing which
         // rank the canary occupies. Search's heading no longer states a count over all kinds.
-        let renderedResults = app.buttons.matching(
-            NSPredicate(format: "identifier BEGINSWITH %@", "dulcet.search.result."))
+        let renderedResults = dulcetSearchResults(in: app)
         XCTAssertTrue(
             renderedResults.count == renderedResultCount,
             "The results must list \(renderedResultCount) rows: " + app.debugDescription
@@ -6354,7 +6361,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         // The legacy letterboxed iPhone canvas needed this; a full-display iPhone may expose
         // every row already. Keep the reachability check for smaller windows and keyboards,
         // and preserve the rank assertions above independently of any scrolling.
-        let canaryResult = app.buttons["dulcet.search.result.\(canaryRank)"].firstMatch
+        let canaryResult = result(at: canaryRank)
         let resultsList = app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : app.scrollViews.firstMatch
         guard resultsList.waitForExistence(timeout: 5) else {
             XCTFail("The ranked results must render in a scrollable list: " + app.debugDescription)
@@ -7356,9 +7363,8 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         }
         field.tap()
         field.typeText(track)
-        let result = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@ AND label ENDSWITH %@",
-            "dulcet.search.result.", track + ", ", ", Song"
+        let result = dulcetSearchResults(in: app).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label ENDSWITH %@", track + ", ", ", Song"
         )).firstMatch
         guard result.waitForExistence(timeout: 30), dismissKeyboardBeforeActivation(in: app),
               scrollIntoView(result, in: app) else {
