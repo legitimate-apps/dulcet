@@ -2810,8 +2810,8 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             return
         }
         row.swipeLeft()
-        let delete = app.buttons["Delete"].firstMatch
-        if delete.waitForExistence(timeout: 3) { delete.tap() }
+        let remove = app.buttons["Remove"].firstMatch
+        if remove.waitForExistence(timeout: 3) { remove.tap() }
         attachScreenshot(named: "up-next-row-swiped-away", app: app)
         XCTAssertTrue(row.waitForNonExistence(timeout: 5),
                       "A row swiped away must leave Up Next: " + app.debugDescription)
