@@ -3576,30 +3576,6 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         return true
     }
 
-    /// Runs `body` without XCUITest's wait for the app to go idle before and after each event.
-    ///
-    /// While a context menu is open on a row that is also a drag source, UIKit keeps the drag's
-    /// lift armed: a paused animation stays on a view the app never draws (OBSERVED in an lldb
-    /// dump of the layer tree, iPhone 17 Pro simulator, iOS 26.5), so XCUITest's quiescence check
-    /// never passes and each event waits its full 60 s before going ahead. A menu item tapped
-    /// inside this block is tapped at once. The option is XCUIApplication's own private
-    /// interaction-options call (bit 0 skips the wait before the event, bit 1 the wait after); if
-    /// a later Xcode drops or changes it, `body` runs with the waits, which is slower but correct.
-    @MainActor
-    private func withoutIdleWaits(_ app: XCUIApplication, _ body: @escaping () -> Void) {
-        let selector = NSSelectorFromString("_performWithInteractionOptions:block:")
-        guard let method = class_getInstanceMethod(type(of: app), selector),
-              let encoding = method_getTypeEncoding(method).map({ String(cString: $0) }),
-              encoding.filter({ !$0.isNumber }) == "v@:I@?" else {
-            print("DULCET withoutIdleWaits: the interaction-options call is missing or changed; waiting for idle")
-            body()
-            return
-        }
-        typealias Perform = @convention(c) (AnyObject, Selector, UInt32, @convention(block) () -> Void) -> Void
-        let perform = unsafeBitCast(method_getImplementation(method), to: Perform.self)
-        perform(app, selector, 3, body)
-    }
-
     /// "Add to Playlist…" from the element's context menu, then the named playlist in the chooser,
     /// which closes once it is chosen.
     @MainActor
