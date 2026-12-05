@@ -8110,6 +8110,14 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-05 — iOS player responds at selection and touch release (§14.1).**
+The mini-player sends the skip when the horizontal gesture commits. The full player shows the selected
+entry's time row while audio opens, and a read-only indicator until the entry can seek. The cover and
+the backdrop dissolve between artwork, with the existing play/pause cover scale and Reduce Motion
+behavior. A short vertical flick can open or close Now Playing, and a slow short release returns to
+the starting surface. Up Next exposes the native trailing Remove action by queue entry ID, including at
+accessibility text sizes. Its reorder handle and named move actions keep their current behavior.
+
 **2026-11-29 — Artist pages lead with compact Top Songs and usable release groups (§16.14, §16.18).**
 On iPhone, iPad and Mac an artist's Top Songs shows four rows, with See All pushing a native page over
 the same bounded 20-song reader query; tvOS keeps its ten-row focus path. On the artist's own page a

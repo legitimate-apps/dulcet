@@ -3,6 +3,7 @@ import CryptoKit
 import DulcetCore
 @testable import DulcetKit
 import Foundation
+import MediaPlayer
 import XCTest
 import SQLite3
 
@@ -303,6 +304,44 @@ final class DulcetAppleConnectionIntegrationTest: XCTestCase {
         XCTAssertLessThanOrEqual(queue.snapshot().snapshot?.currentSession?.positionMilliseconds ?? .max, paused.positionMilliseconds + 250)
         _ = try await fixture.control("outage", method: "POST", query: ["routeId": "allHttps", "state": "off"])
         _ = try await fixture.control("throttle", method: "POST", query: ["routeId": "home", "endpoint": "stream", "bytesPerSecond": "0"])
+        #if !os(tvOS)
+        if pauseBeforeCut {
+            let next = fixture.track(2, provider: provider)
+            XCTAssertTrue(controller.edit(.playLater(.init(tracks: [next], sourceKind: .album,
+                sourceID: nil, sourceDisplayName: "Disposable handoff album"))))
+            controller.resolvePlayback = { client, request, completion in
+                XCTAssertTrue(client.connectionsEnrolled)
+                // Exercise a route failure during resolution, before a native item can own
+                // the published metadata. The legacy resolver only constructs a local plan.
+                let contactingRequest = PlaybackResolveRequest(playbackSessionId: request.playbackSessionId,
+                    attemptId: request.attemptId, itemId: request.itemId, sourceContainer: request.sourceContainer,
+                    supportsTranscodingExtension: true, deviceProfile: request.deviceProfile,
+                    legacyPreference: request.legacyPreference, legacyTimeOffset: nil)
+                return client.startResolve(request: contactingRequest) { outcome in
+                    XCTAssertEqual(outcome.errorKind, "transport")
+                    completion(outcome)
+                }
+            }
+            _ = try await fixture.control("outage", method: "POST", query: ["routeId": "allHttps", "state": "on"])
+            controller.send(.next)
+            let selected = try XCTUnwrap(queue.snapshot().snapshot?.currentSession)
+            XCTAssertEqual(queue.snapshot().snapshot?.currentIndex, 1)
+            let center = MPNowPlayingInfoCenter.default()
+            let commands = MPRemoteCommandCenter.shared()
+            XCTAssertEqual(center.nowPlayingInfo?[MPNowPlayingInfoPropertyExternalContentIdentifier] as? String,
+                selected.playbackSessionId, "The paused skip publishes its newly selected session during resolution")
+            XCTAssertTrue(commands.playCommand.isEnabled)
+            try await eventually("The paused skip did not expose its failure for manual retry") {
+                controller.currentPresentation.status == .failed
+            }
+            XCTAssertEqual(queue.snapshot().snapshot?.currentSession?.attemptId, selected.attemptId)
+            XCTAssertEqual(controller.currentPresentation.failure?.track?.id, next.id)
+            XCTAssertEqual(controller.currentPresentation.failure?.canRetry, true)
+            XCTAssertNil(center.nowPlayingInfo, "The staged system card must withdraw when no route retry will run")
+            XCTAssertFalse(commands.playCommand.isEnabled)
+            _ = try await fixture.control("outage", method: "POST", query: ["routeId": "allHttps", "state": "off"])
+        }
+        #endif
         print("DULCET MP-04 APPLE decoder=AVPlayer advancing-cut-advancing=true queue-session=preserved attempt=new paused=preserved explicit-paused-try-again=\(pauseBeforeCut)")
     }
 

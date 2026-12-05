@@ -1578,7 +1578,13 @@ final class DulcetTVUITests: XCTestCase {
             "This fixture must exercise the discography below Top Songs, not an already visible grid")
         let topSongControl = topSongActions.firstMatch
         XCTAssertTrue(topSongControl.waitForExistence(timeout: 15), "Top Songs must offer its track control")
-        XCTAssertTrue(focusByRemote(topSongControl, in: app),
+        // Right enters the track column alongside the header; Up walks to its first song.
+        // In run 44882504771 the remote really moved 005 → 004, but XCTest stopped
+        // reporting focus on 004. Guessing Down from that empty query undid the Up.
+        // As in the album proof, keep walking the known column toward the exact target.
+        XCTAssertTrue(pressUntilFocus(app, .right, limit: 6) { $0.id == "dulcet.artist.topSongs" },
+            "Right from the artist header must reach its Top Songs: " + app.debugDescription)
+        XCTAssertTrue(pressUntilFocused(app, topSongControl, .up, limit: topSongActions.count),
             "The Top Song track control must take remote focus: " + app.debugDescription)
         let traversedTopSongControl = isFocused(app, topSongControl)
         XCTAssertTrue(traversedTopSongControl,
@@ -2525,7 +2531,7 @@ final class DulcetTVUITests: XCTestCase {
     private func focusedElement(_ app: XCUIApplication) -> Focus? {
         guard let root = try? app.snapshot() else { return nil }
         let primaryRowIDs: Set<String> = ["dulcet.reader.track", "dulcet.library.artist",
-            "dulcet.library.playlist", "dulcet.library.album"]
+            "dulcet.library.playlist", "dulcet.library.album", "dulcet.artist.topSongs"]
         func control(_ node: XCUIElementSnapshot, button: XCUIElementSnapshot?) -> XCUIElementSnapshot? {
             let button = node.elementType == .button ? node : button
             for child in node.children {

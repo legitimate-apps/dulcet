@@ -28,6 +28,7 @@ enum DulcetStrings {
     static let loadingServerAlbums = text("reader.loadingServerAlbums", "Loading all server albums…")
     static let serverAlbums = text("reader.serverAlbums", "Server Albums")
     static let browseServerAlbums = text("myLibrary.browseServerAlbums", "Browse Server Albums")
+    static let serverArtists = text("myLibrary.serverArtists", "Server Artists")
     static let browseServerArtists = text("myLibrary.browseServerArtists", "Browse Server Artists")
     static let myLibraryAlbumHint = text("myLibrary.albumHint", "Albums you add show up here.")
     static let myLibraryArtistHint = text("myLibrary.artistHint", "Artists you add show up here.")
@@ -377,6 +378,11 @@ enum DulcetStrings {
         pluralized("library.albumCount", fallback: "%d albums", count: count)
     }
 
+    /// An artist summary's server count includes singles, EPs and compilations.
+    static func artistReleaseCount(_ count: Int) -> String {
+        pluralized("library.artistReleaseCount", fallback: "%d releases", count: count)
+    }
+
     static func trackCount(_ count: Int) -> String {
         pluralized("library.trackCount", fallback: "%d songs", count: count)
     }
@@ -483,14 +489,22 @@ enum DulcetStrings {
         formatted("album.accessibility", "%1$@, %2$@, %3$@", title, artists, tracks)
     }
 
-    static func albumMetadata(year: Int, tracks: String, duration: String) -> String {
-        formatted(
-            "album.metadata",
-            "%1$@ · %2$@ · %3$@",
-            identifierNumber(year),
-            tracks,
-            duration
-        )
+    static func playlistLength(songs: String, runtime: String) -> String {
+        formatted("playlist.length", "%1$@, %2$@", songs, runtime)
+    }
+
+    static func albumMetadata(
+        genre: String? = nil, year: Int?, originalReleaseDate: String? = nil, trackCount: Int?
+    ) -> String? {
+        let validYear = 1000...9999
+        let releaseYear = originalReleaseDate.flatMap { Int($0.split(separator: "-").first ?? "") }
+        let displayYear = [year, releaseYear].compactMap { $0 }.first(where: validYear.contains)
+        let parts = [
+            genre?.trimmingCharacters(in: .whitespacesAndNewlines),
+            displayYear.map { identifierNumber($0) },
+            trackCount.map { readerCount(.tracks, $0) },
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     static func trackSubtitle(artists: String, album: String) -> String {
@@ -544,12 +558,18 @@ enum DulcetStrings {
         formatted("player.playingFrom", "Playing from %@", sourceName)
     }
 
+    static func searchResultSubtitle(kind: String, detail: String) -> String {
+        guard !detail.isEmpty else { return kind }
+        return formatted("search.result.subtitle", "%1$@ · %2$@", kind, detail)
+    }
+
     static func searchResultAccessibility(
         title: String,
         subtitle: String,
         kind: String
     ) -> String {
-        formatted(
+        guard !subtitle.isEmpty else { return readerRowAccessibility(title, kind) }
+        return formatted(
             "search.result.accessibility",
             "%1$@, %2$@, %3$@",
             title,
@@ -649,6 +669,8 @@ enum DulcetStrings {
     static let readerSearchRowDevice = text("reader.search.row.device", "On this device")
     static let readerSearchIdleBody = text("reader.search.idle.body", "Find artists, albums and songs on your server and on this device.")
     static let readerSearchEmptyTitle = text("reader.search.empty.title", "No Matches")
+    static let readerSearchCheckingDevice = text("reader.search.checking.device", "Searching this device…")
+    static let readerSearchServerOffline = text("reader.search.server.offline", "Server results unavailable offline")
     static let readerSearchOfflineEmptyTitle = text("reader.search.offline.empty.title", "No Matches on This Device")
     static let readerSignOutPendingStay = text("reader.signOut.stay", "Stay Signed In")
     static let readerSignOutDiscard = text("reader.signOut.discard", "Sign Out and Discard")

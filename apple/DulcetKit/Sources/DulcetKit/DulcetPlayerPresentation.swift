@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 /// Public sheet and zoom transitions don't expose interactive *presentation* progress from an
 /// external mini-player pan. This bridge keeps UIKit's modal lifecycle and native spring
@@ -11,13 +12,10 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
     private var player: UIHostingController<AnyView>?
     private var regions = NSHashTable<DulcetPlayerGestureRegion>.weakObjects()
     private weak var sourceWindow: UIWindow?
-    private var sourcePan: UIPanGestureRecognizer?
+    private var sourcePan: DulcetPlayerPan?
     private var transition: DulcetPlayerAnimator?
     private var interaction: UIPercentDrivenInteractiveTransition?
     private var requestedPresented = false
-    private var lastMotionVelocity: CGFloat = 0
-    private var lastMotionTime: TimeInterval = 0
-    private var lastMotionDistance: CGFloat = 0
     private var interactionTravel: CGFloat = 1
     private weak var dismissalScrollView: UIScrollView?
     private var scrollWasEnabled = true
@@ -43,7 +41,7 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
         regions.add(region)
         guard region.isSource, let window = region.window, sourceWindow !== window else { return }
         if let sourcePan { sourceWindow?.removeGestureRecognizer(sourcePan) }
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(openPan(_:)))
+        let pan = DulcetPlayerPan(target: self, action: #selector(openPan(_:)))
         pan.maximumNumberOfTouches = 1
         pan.delegate = self
         window.addGestureRecognizer(pan)
@@ -81,7 +79,7 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
         host.transitioningDelegate = self
         host.view.backgroundColor = .clear
         host.view.accessibilityViewIsModal = true
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(closePan(_:)))
+        let pan = DulcetPlayerPan(target: self, action: #selector(closePan(_:)))
         pan.maximumNumberOfTouches = 1
         pan.delegate = self
         host.view.addGestureRecognizer(pan)
@@ -131,12 +129,12 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
         onPresentedChanged(false)
     }
 
-    @objc private func openPan(_ pan: UIPanGestureRecognizer) {
+    @objc private func openPan(_ pan: DulcetPlayerPan) {
         if pan.state == .began { open(interactive: true) }
         drive(pan, presenting: true)
     }
 
-    @objc private func closePan(_ pan: UIPanGestureRecognizer) {
+    @objc private func closePan(_ pan: DulcetPlayerPan) {
         if pan.state == .began, let player, transition == nil {
             if let scroll = dismissalScrollView {
                 scrollWasEnabled = scroll.isScrollEnabled
@@ -148,37 +146,31 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
         drive(pan, presenting: false)
     }
 
-    private func drive(_ pan: UIPanGestureRecognizer, presenting: Bool) {
+    private func drive(_ pan: DulcetPlayerPan, presenting: Bool) {
         guard let transition, transition.interactive, transition.presenting == presenting else { return }
         let direction: CGFloat = presenting ? -1 : 1
-        let distance = pan.translation(in: sourceWindow).y * direction
-        var velocity = pan.velocity(in: sourceWindow).y * direction
-        let now = ProcessInfo.processInfo.systemUptime
-        if pan.state == .began { lastMotionVelocity = 0; lastMotionTime = 0; lastMotionDistance = 0 }
-        if pan.state == .changed, abs(distance - lastMotionDistance) > 0.5 {
-            lastMotionDistance = distance
-            lastMotionVelocity = velocity
-            lastMotionTime = now
-        }
-        // The final touch-up can have zero velocity. Use the recent movement, but never a
-        // stale flick when the person has held still before releasing.
-        if pan.state == .ended {
-            if now - lastMotionTime >= 0.1 { velocity = 0 }
-            else if abs(velocity) < 10 { velocity = lastMotionVelocity }
-        }
+        let distance = pan.verticalTravel * direction
+        let velocity = pan.releaseVelocity * direction
         let travel = interactionTravel
         interaction?.update(min(1, max(0, distance / travel)))
         transition.updateRubber(distance: distance, travel: travel)
         if pan.state == .ended || pan.state == .cancelled || pan.state == .failed {
             transition.returnRubber()
             let finish = pan.state == .ended
-                && (distance + velocity * 0.18 > travel * 0.25 || (distance > 40 && velocity > 450))
+                && Self.commitsPan(distance: distance, velocity: velocity, travel: travel)
             DulcetPlayerFrameProbe.event("release presenting=\(presenting) distance=\(distance) velocity=\(velocity) finish=\(finish)")
             // Native percent-driven completion owns both finishing and cancellation. Faster
             // release velocities shorten the remaining animation without a second transition.
-            interaction?.completionSpeed = min(2, max(0.8, abs(velocity) / travel))
+            interaction?.completionSpeed = min(2, max(1, velocity / travel))
             if finish { interaction?.finish() } else { interaction?.cancel() }
         }
+    }
+
+    static func commitsPan(distance: CGFloat, velocity: CGFloat, travel: CGFloat) -> Bool {
+        // Require some travel in the intended direction before a high release speed can
+        // open or close the player.
+        guard distance >= 24 else { return false }
+        return distance + velocity * 0.18 >= travel * 0.25 || velocity >= 550
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -237,6 +229,66 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
         -> (any UIViewControllerInteractiveTransitioning)? { interaction }
     func interactionControllerForDismissal(using animator: any UIViewControllerAnimatedTransitioning)
         -> (any UIViewControllerInteractiveTransitioning)? { interaction }
+}
+
+/// Retain pre-recognition travel. A short flick can cross UIKit's recognition threshold
+/// on its last move, leaving almost no reported pan translation.
+@MainActor
+private final class DulcetPlayerPan: UIPanGestureRecognizer {
+    private var startY: CGFloat?
+    private var lastMove: (y: CGFloat, time: TimeInterval)?
+    private var lastVelocity: CGFloat = 0
+    private var releaseTime: TimeInterval?
+
+    var verticalTravel: CGFloat {
+        guard let startY, let lastMove else { return 0 }
+        return lastMove.y - startY
+    }
+
+    var releaseVelocity: CGFloat {
+        guard let releaseTime, let lastMove, releaseTime - lastMove.time < 0.1 else { return 0 }
+        return lastVelocity
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if startY == nil, let touch = touches.first {
+            let y = touch.location(in: nil).y
+            startY = y
+            lastMove = (y, touch.timestamp)
+        }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let touch = touches.first { recordMovement(touch) }
+        super.touchesMoved(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let touch = touches.first {
+            recordMovement(touch)
+            releaseTime = touch.timestamp
+        }
+        super.touchesEnded(touches, with: event)
+    }
+
+    override func reset() {
+        super.reset()
+        startY = nil
+        lastMove = nil
+        lastVelocity = 0
+        releaseTime = nil
+    }
+
+    private func recordMovement(_ touch: UITouch) {
+        guard let lastMove else { return }
+        let y = touch.location(in: nil).y
+        let distance = y - lastMove.y
+        let elapsed = touch.timestamp - lastMove.time
+        guard abs(distance) > 0.5, elapsed > 0 else { return }
+        lastVelocity = distance / elapsed
+        self.lastMove = (y, touch.timestamp)
+    }
 }
 
 @MainActor

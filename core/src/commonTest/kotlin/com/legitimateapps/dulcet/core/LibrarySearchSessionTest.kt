@@ -65,6 +65,31 @@ class LibrarySearchSessionTest {
     }
 
     @Test
+    fun outerWhitespaceKeepsTheTopResultAndInnerWhitespaceReachesTheServer() = sessionTest { env ->
+        val session = primed(env)
+        val pubs = Recorder<LibrarySearchPublication>(env.server)
+        val search = session.openSearch(listener = pubs)
+        val query = " \tAlbum 0042 \n"
+        search.updateQuery(query)
+        fun assertTopResult() {
+            assertEquals(query, pubs.last.query, "the publication still corresponds to the text field")
+            val top = pubs.last.rows[requireNotNull(pubs.last.topResultIndex)].item.id.rawId
+            assertEquals(albumId(42), top)
+        }
+        assertTopResult()
+        advanceUntilIdle()
+        assertEquals(SearchScope.ServerAndDevice, pubs.last.scope)
+        assertTopResult()
+
+        search.updateQuery(" Album  0042 ")
+        advanceUntilIdle()
+        assertEquals(
+            listOf("Album 0042", "Album  0042"),
+            env.server.log.filter { it.endpoint == "search3" }.map { it.parameters["query"] },
+        )
+    }
+
+    @Test
     fun theServersListenFigureDecidesTheTopResultBetweenSongsThatTieOnTheirTitle() = sessionTest { env ->
         val session = primed(env)
         val pubs = Recorder<LibrarySearchPublication>(env.server)

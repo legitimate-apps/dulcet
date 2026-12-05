@@ -10,21 +10,43 @@ struct DulcetPlayerBackdrop: View {
     /// the registered artwork-tint contrast pairs are measured against.
     static let brightestField = Color(.sRGB, white: 0.41, opacity: 1)
 
+    enum Style {
+        case player
+        case album
+    }
+
     let artwork: DulcetArtwork
+    var style: Style = .player
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(DulcetPresentationStore.self) private var store
     @State private var colours: [Color] = []
     @State private var operation: (any DulcetArtworkFetchOperation)?
     @State private var generation = 0
 
     var body: some View {
-        let palette = colours.isEmpty
-            ? [Color(red: 0.08, green: 0.16, blue: 0.25), Color(red: 0.18, green: 0.09, blue: 0.24)]
-            : colours
-        LinearGradient(colors: palette, startPoint: .topLeading, endPoint: .bottomTrailing)
-            .overlay {
-                RadialGradient(colors: [palette[0], .clear], center: .topTrailing,
-                    startRadius: 0, endRadius: 700)
+        Group {
+            switch style {
+            case .player:
+                ZStack {
+                    playerGradient
+                        .id(colours)
+                        .transition(.opacity)
+                }
+                .background(Self.fallbackColours[0])
+#if os(iOS)
+                .animation(reduceMotion ? nil : DulcetPlayerTrackArtwork.dissolve, value: colours)
+#endif
+            case .album:
+                // Keep the backdrop mounted while the sample is loading so onAppear can start it.
+                let tint = contrast == .standard ? colours.first : nil
+                LinearGradient(
+                    colors: [tint?.opacity(colorScheme == .dark ? 0.25 : 0.14) ?? .clear, .clear],
+                    startPoint: .top, endPoint: .bottom
+                )
             }
+        }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .onAppear(perform: load)
@@ -36,13 +58,30 @@ struct DulcetPlayerBackdrop: View {
         }
     }
 
+    private static let fallbackColours = [
+        Color(red: 0.08, green: 0.16, blue: 0.25), Color(red: 0.18, green: 0.09, blue: 0.24)
+    ]
+
+    private var playerGradient: some View {
+        let palette = colours.isEmpty ? Self.fallbackColours : colours
+        return LinearGradient(colors: palette, startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay {
+                RadialGradient(colors: [palette[0], .clear], center: .topTrailing,
+                    startRadius: 0, endRadius: 700)
+            }
+    }
+
     private func load() {
         generation += 1
         let requestedGeneration = generation
         operation?.cancel()
         operation = nil
-        colours = []
-        guard let reference = artwork.remoteReference else { return }
+        // Keep drawing the player's opaque field until the next palette is available.
+        if style == .album { colours = [] }
+        guard let reference = artwork.remoteReference else {
+            colours = []
+            return
+        }
         let bucket = DulcetArtworkSizeBucket.containing(pixelSize: 64)
         if let image = store.cachedArtwork(reference, sizeBucket: bucket) {
             colours = Self.sample(image)
@@ -54,6 +93,8 @@ struct DulcetPlayerBackdrop: View {
             if let data = result.imageData,
                let image = DulcetArtworkMemoryCache.decode(data, maximumPixelSize: 64) {
                 colours = Self.sample(image)
+            } else {
+                colours = []
             }
         }
     }
