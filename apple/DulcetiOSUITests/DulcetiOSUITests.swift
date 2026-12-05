@@ -291,9 +291,10 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             )
         }
         XCTAssertTrue(firstTrack.isHittable, "The first track must be on screen without scrolling")
-        XCTAssertEqual(play.frame.width, shuffle.frame.width, accuracy: 1,
-                       "Play and Shuffle must be equal-width buttons")
-        XCTAssertEqual(play.frame.minY, shuffle.frame.minY, accuracy: 1,
+        XCTAssertGreaterThan(play.frame.width, shuffle.frame.width,
+                             "The primary Play button must be wider than Shuffle")
+        XCTAssertGreaterThanOrEqual(shuffle.frame.width, 44, "Shuffle must have a touch target")
+        XCTAssertEqual(play.frame.midY, shuffle.frame.midY, accuracy: 1,
                        "Play and Shuffle must sit side by side at the default text size")
         XCTAssertLessThan(play.frame.height, 70,
                           "A one-line button; a label wrapping letter by letter is far taller")
@@ -1504,7 +1505,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         }
         field.tap()
         field.typeText("Dou")
-        let firstResult = app.buttons["dulcet.search.result.0"].firstMatch
+        let firstResult = dulcetSearchResults(in: app).firstMatch
         XCTAssertTrue(firstResult.waitForExistence(timeout: 10),
             "Connected search must answer: " + app.debugDescription)
         // The scope's icon carries the same identifier; the sentence is the text.
@@ -1515,9 +1516,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         let resultLabel = firstResult.exists ? firstResult.label : "<none>"
         // The ranker orders by match tier, then type (spec §16.15), so the album need not be rank 0:
         // it must be among the device's rows. Rank 0 is only reported.
-        let albumResult = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "dulcet.search.result.", album
-        )).firstMatch
+        let albumResult = dulcetSearchResults(in: app).matching(NSPredicate(format: "label BEGINSWITH %@", album + ",")).firstMatch
         // The list is lazy: a row below the fold is not in the hierarchy until it is scrolled to.
         _ = dismissKeyboardIfPresent(in: app)
         var swipes = 0
@@ -2842,11 +2841,14 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         }
         field.tap()
         field.typeText(album)
-        let result = { app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "dulcet.search.result.", album + ", "
-        )).firstMatch }
-        guard result().waitForExistence(timeout: 30), dismissKeyboardBeforeActivation(in: app),
-              scrollIntoView(result(), in: app),
+        let result = { app.buttons["dulcet.search.topResult"].firstMatch }
+        guard result().waitForExistence(timeout: 30), dismissKeyboardBeforeActivation(in: app) else { return }
+        XCTAssertTrue(result().label.hasPrefix(album + ", "), result().label)
+        let matchingAlbums = dulcetSearchResults(in: app).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label ENDSWITH %@", album + ", ", ", Album"
+        ))
+        XCTAssertEqual(matchingAlbums.count, 1, "The Top Result album must appear once")
+        guard scrollIntoView(result(), in: app),
               requireContextMenu(on: result(), marker: "Go to Album", in: app),
               let before = awaitSettledUpNext(openingFrom: bar, in: app, compact: true),
               let drag = dragOntoTheBar(
@@ -4648,8 +4650,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             return false
         }
         field.typeText(query)
-        let tracks = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label ENDSWITH %@", "dulcet.search.result.", ", Song"))
+        let tracks = dulcetSearchResults(in: app).matching(NSPredicate(format: "label ENDSWITH %@", ", Song"))
         let result = tracks.matching(NSPredicate(format: "label BEGINSWITH %@", query + ", ")).firstMatch
         guard result.waitForExistence(timeout: 30) else {
             XCTFail("Search must find \(query): " + app.debugDescription)
@@ -5153,22 +5154,23 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             control.tap()
             return true
         }
-        func pause(startIfNeeded: Bool = false) -> Bool {
+        func startAndPause() -> Bool {
             // Selecting the final row keeps its title stable even if a slow host lets it end.
             // Play in that case starts it again; Previous must then step from its paused start.
-            if startIfNeeded, button("Play") != nil, !press("Play") { return false }
-            let deadline = Date().addingTimeInterval(10)
-            while button("Pause") == nil, Date() < deadline {
+            if button("Play") != nil, !press("Play") { return false }
+            let startDeadline = Date().addingTimeInterval(10)
+            while button("Pause") == nil, Date() < startDeadline {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.1))
             }
             guard press("Pause") else { return false }
-            while button("Play") == nil, Date() < deadline {
+            let pauseDeadline = Date().addingTimeInterval(10)
+            while button("Play") == nil, Date() < pauseDeadline {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.1))
             }
             XCTAssertNotNil(button("Play"), "The current song must pause")
             return button("Play") != nil
         }
-        guard pause(startIfNeeded: true) else { return }
+        guard startAndPause() else { return }
         XCTAssertEqual(title.label, "UI Playback Canary", "The control must start on the paused third song")
         print("DULCET PAUSED PREVIOUS CONTROL old-label-matches=\(app.buttons.matching(NSPredicate(format: "label == %@", "Previous")).count)"
             + " actual-label=Previous Song title=\(title.label.debugDescription)")
@@ -5176,10 +5178,11 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         // a slow host gets there before it pauses (OBSERVED in runs 42319950297 and 42334175464).
         guard press("Previous Song") else { return }
         if !waitForLabel("Thirty One Seconds", of: title, timeout: 4), !press("Previous Song") { return }
-        guard waitForLabel("Thirty One Seconds", of: title, timeout: 10), pause() else {
+        guard waitForLabel("Thirty One Seconds", of: title, timeout: 10) else {
             XCTFail("Previous from the paused third song must select the second; title=\(title.label)")
             return
         }
+        guard awaitPausedTransport(in: app) else { return }
         print("DULCET PAUSED PREVIOUS CONTROL actual-press=third-to-second paused=true")
         guard bringPausedNowPlaying(to: "Twenty Nine Seconds", in: app) else { return }
         XCTAssertEqual(title.label, "Twenty Nine Seconds")
@@ -5704,65 +5707,49 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
     /// Re-query all transport copies, skipping departed or untappable hidden-bar copies.
     @MainActor
     private func visiblePlayerButton(_ label: String, in app: XCUIApplication) -> XCUIElement? {
-        app.buttons.matching(NSPredicate(format: "label == %@", label))
+        let controls = label == "Play" || label == "Pause"
+            ? app.buttons.matching(identifier: "dulcet.now-playing.play-pause")
+            : app.buttons
+        return controls.matching(NSPredicate(format: "label == %@", label))
             .allElementsBoundByIndex.first { self.playerElementIsHittable($0) }
     }
 
-    /// Returns to the proof's song through actual transport presses, then leaves it paused so
-    /// a delayed heart or stars tap cannot reach a song that advanced automatically. Previous
-    /// starts the song it steps back to, so pause again after that press. Past a song's opening
-    /// it only rewinds, and a held song stays held (OBSERVED in run 42245919600: the same title,
-    /// Elapsed 0:00, Play), so the next press steps back. Four presses also cover a finished
-    /// queue's first Previous replaying its final selection before stepping backward.
+    @MainActor
+    private func awaitPausedTransport(in app: XCUIApplication) -> Bool {
+        let play = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.visiblePlayerButton("Play", in: app) != nil
+        }, object: nil)
+        guard XCTWaiter.wait(for: [play], timeout: 10) == .completed else {
+            XCTFail("Now Playing must show its Play control while paused: " + app.debugDescription)
+            return false
+        }
+        return true
+    }
+
+    /// Returns through actual transport presses before a heart or stars tap. As specified in
+    /// §14.1, Previous from a paused track keeps the next selection paused. A press may first
+    /// rewind the current song; a finished queue can likewise replay its final selection.
     @MainActor
     private func bringPausedNowPlaying(to track: String, in app: XCUIApplication) -> Bool {
         closeNowPlayingMenu(in: app)
-        // Re-query by label: Pause becomes Play, and the hidden bar has another transport row.
-        func playerButton(_ label: String) -> XCUIElement? { visiblePlayerButton(label, in: app) }
-        func pauseCurrent(waitForStart: Bool) -> Bool {
-            let startedDeadline = Date().addingTimeInterval(10)
-            var pause = playerButton("Pause")
-            while pause == nil, Date() < startedDeadline {
-                if !waitForStart, playerButton("Play") != nil { return true }
-                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-                pause = playerButton("Pause")
-            }
-            guard let pause else {
-                XCTFail("The selected song must start before it can be paused: " + app.debugDescription)
-                return false
-            }
-            pause.tap()
-            let pausedDeadline = Date().addingTimeInterval(10)
-            while playerButton("Play") == nil, Date() < pausedDeadline {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-            }
-            guard playerButton("Play") != nil else {
-                XCTFail("Now Playing must pause before its heart or stars are tapped: " + app.debugDescription)
-                return false
-            }
-            return true
-        }
-        guard pauseCurrent(waitForStart: false) else { return false }
+        if let pause = visiblePlayerButton("Pause", in: app) { pause.tap() }
+        guard awaitPausedTransport(in: app) else { return false }
         let title = app.staticTexts["dulcet.now-playing.title"].firstMatch
         for press in 1...4 {
             let before = title.label
             if before == track { return true }
             // OBSERVED in run 38519386586: the old label "Previous" matched no buttons, so all
             // four optional taps were skipped. The actual accessible label is "Previous Song".
-            guard let previous = playerButton("Previous Song"), previous.isEnabled else {
+            guard let previous = visiblePlayerButton("Previous Song", in: app), previous.isEnabled else {
                 XCTFail("Now Playing must offer tappable Previous Song while returning to \(track): " + app.debugDescription)
                 return false
             }
             previous.tap()
             let answerDeadline = Date().addingTimeInterval(3)
-            while title.label == before, playerButton("Pause") == nil, Date() < answerDeadline {
+            while title.label == before, Date() < answerDeadline {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.1))
             }
-            if title.label == before, playerButton("Pause") == nil {
-                print("DULCET PAUSED NOW PLAYING previous-press=\(press) rewound=\(before.debugDescription)")
-                continue
-            }
-            guard pauseCurrent(waitForStart: true) else { return false }
+            guard awaitPausedTransport(in: app) else { return false }
             print("DULCET PAUSED NOW PLAYING previous-press=\(press) from=\(before.debugDescription) to=\(title.label.debugDescription)")
         }
         guard title.label == track else {
@@ -6299,7 +6286,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
                 + " polled \(settleSamples.count - 1) times over 10 s"
         )
 
-        let firstResult = app.buttons["dulcet.search.result.0"].firstMatch
+        let firstResult = dulcetSearchResults(in: app).firstMatch
         // The check above reads the text field, and MEASURED: with the field's binding replaced
         // by a constant empty string -- so the app can never hold the query -- it still reported
         // "Threshold" and passed, and this wait is where the run failed instead. A text field
@@ -6325,10 +6312,17 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         // and then fail to produce rank one at all.
         // Labels are read as each rank is reached: the list is lazy, so reaching a low rank can
         // scroll a high one out of the hierarchy, and re-reading it would throw.
+        let lead = app.buttons["dulcet.search.topResult"].firstMatch
+        let hasLead = lead.exists
+        func result(at rank: Int) -> XCUIElement {
+            if hasLead && rank == 0 { return lead }
+            let index = hasLead ? rank - 1 : rank
+            return app.buttons["dulcet.search.result.\(index)"].firstMatch
+        }
         var observedLabels: [String] = []
         var scrolledDuringWalk = false
         for rank in 0..<expectedLabels.count {
-            let result = app.buttons["dulcet.search.result.\(rank)"].firstMatch
+            let result = result(at: rank)
             if !result.waitForExistence(timeout: rank == 0 ? 10 : 5) {
                 scrolledDuringWalk = true
                 guard scrollIntoView(result, in: app) else {
@@ -6357,8 +6351,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         // The ranked list's rows. Asserting their number keeps the arity pinned, so a query that
         // starts matching a different number of rows fails here instead of quietly changing which
         // rank the canary occupies. Search's heading no longer states a count over all kinds.
-        let renderedResults = app.buttons.matching(
-            NSPredicate(format: "identifier BEGINSWITH %@", "dulcet.search.result."))
+        let renderedResults = dulcetSearchResults(in: app)
         XCTAssertTrue(
             renderedResults.count == renderedResultCount,
             "The results must list \(renderedResultCount) rows: " + app.debugDescription
@@ -6368,7 +6361,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         // The legacy letterboxed iPhone canvas needed this; a full-display iPhone may expose
         // every row already. Keep the reachability check for smaller windows and keyboards,
         // and preserve the rank assertions above independently of any scrolling.
-        let canaryResult = app.buttons["dulcet.search.result.\(canaryRank)"].firstMatch
+        let canaryResult = result(at: canaryRank)
         let resultsList = app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : app.scrollViews.firstMatch
         guard resultsList.waitForExistence(timeout: 5) else {
             XCTFail("The ranked results must render in a scrollable list: " + app.debugDescription)
@@ -7370,9 +7363,8 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         }
         field.tap()
         field.typeText(track)
-        let result = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@ AND label ENDSWITH %@",
-            "dulcet.search.result.", track + ", ", ", Song"
+        let result = dulcetSearchResults(in: app).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label ENDSWITH %@", track + ", ", ", Song"
         )).firstMatch
         guard result.waitForExistence(timeout: 30), dismissKeyboardBeforeActivation(in: app),
               scrollIntoView(result, in: app) else {

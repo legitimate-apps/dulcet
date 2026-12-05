@@ -330,6 +330,45 @@ public enum DulcetPlaylistPresentation {
         }
     }
 
+    /// The covers of the first four albums in queue order. Some servers supply a different
+    /// artwork key for each song on an album, and others omit the album ID entirely.
+    static func distinctAlbumCovers(in items: [DulcetReaderItem]) -> [DulcetArtwork] {
+        var albums = Set<DulcetProviderItemID>()
+        var references = Set<DulcetArtworkReference>()
+        var covers: [DulcetArtwork] = []
+        for item in items where item.kind == .track {
+            let artwork = item.artwork
+            guard let reference = artwork.remoteReference, !references.contains(reference) else { continue }
+            if let album = item.albumID, !albums.insert(album).inserted { continue }
+            references.insert(reference)
+            covers.append(artwork)
+            if covers.count == 4 { break }
+        }
+        return covers
+    }
+
+    static func duration(of window: DulcetLibraryWindow) -> Duration? {
+        if let duration = window.header?.duration { return duration }
+        // Only report a derived total when the full entry list and every duration are known.
+        guard window.itemsState == .present, window.leadingOffset == 0, !window.growsAtEnd,
+              (window.header?.songCount ?? window.total) == window.items.count else { return nil }
+        var total = Duration.zero
+        for item in window.items {
+            guard let duration = item.duration else { return nil }
+            total += duration
+        }
+        return total
+    }
+
+    static func runtime(_ duration: Duration?) -> String? {
+        guard let seconds = duration?.dulcetSeconds, seconds > 0 else { return nil }
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = seconds < 60 ? [.second] : [.hour, .minute]
+        formatter.unitsStyle = .short
+        formatter.zeroFormattingBehavior = .dropAll
+        return formatter.string(from: seconds)
+    }
+
     /// The words under a playlist's name: whose it is when not the person's, and whether an edit
     /// has yet to reach the server (§18.6 requires both).
     public static func status(of item: DulcetReaderItem) -> String? {

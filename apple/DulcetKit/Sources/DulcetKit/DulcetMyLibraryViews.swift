@@ -364,6 +364,12 @@ struct DulcetMyLibrarySectionPage: View {
                 }
             }
         } else if section == .artists {
+            if library.artists.count > 2 {
+                browseShortcut(DulcetStrings.browseServerArtists, identifier: "dulcet.myLibrary.artists.browse") {
+                    store.showServerArtists()
+                }
+                .padding(.bottom, DulcetSpacing.sm)
+            }
             DulcetMyLibraryCollection(library: library, section: section, width: width)
             if library.artists.count <= 2 && (library.syncState != "syncing" || !library.artists.isEmpty) {
                 browseInvitation(
@@ -411,17 +417,21 @@ struct DulcetMyLibrarySectionPage: View {
             Text(hint)
                 .font(.subheadline)
                 .dulcetForeground(.secondaryTextOnWindow)
-            Button(action: action) {
-                Label(buttonTitle, systemImage: "globe")
-                    .dulcetForeground(.accentTextOnWindow)
-                    .frame(minHeight: DulcetMetrics.minimumTouchTarget)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .accessibilityIdentifier(identifier)
+            browseShortcut(buttonTitle, identifier: identifier, action: action)
         }
         .padding(.top, DulcetSpacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func browseShortcut(_ title: String, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: "globe")
+                .dulcetForeground(.accentTextOnWindow)
+                .frame(minHeight: DulcetMetrics.minimumTouchTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier(identifier)
     }
 #endif
 
