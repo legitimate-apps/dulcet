@@ -7305,6 +7305,34 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         proveKilledProcessDownloadHandoff(compact: false, platform: "ipados")
     }
 
+    /// A song's Search menu carries the same playlist, rating and station actions as every other song row.
+    @MainActor
+    func testASearchSongMenuOffersPlaylistRatingAndStationOnIPhone() {
+        guard requireSimulator(.phone, "The complete search song menu proof on iPhone"),
+              let configuration = livePlaybackConfiguration(),
+              let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true),
+              openDestination("Search", sidebarIdentifier: "dulcet.sidebar.search", in: app, compact: true) else { return }
+        let title = "UI Playback Canary"
+        let field = dulcetSearchField(in: app)
+        guard field.waitForExistence(timeout: 10) else { return }
+        field.tap()
+        field.typeText(title)
+        let result = dulcetSearchResults(in: app).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label ENDSWITH %@", title + ", ", ", Song"
+        )).firstMatch
+        guard result.waitForExistence(timeout: 30), dismissKeyboardBeforeActivation(in: app),
+              scrollIntoView(result, in: app) else {
+            XCTFail("Search must find \(title): " + app.debugDescription)
+            return
+        }
+        withoutIdleWaits(app) {
+            result.press(forDuration: 1.2)
+            XCTAssertTrue(app.buttons["dulcet.track.addToPlaylist"].waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(app.buttons["Rating"].waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(app.buttons["Create Station"].waitForExistence(timeout: 5), app.debugDescription)
+        }
+    }
+
     /// A track's search result offers Download in its menu, and choosing it downloads that track:
     /// the probe's marker file records the promotion, the server's bytes, read back from the
     /// durable row. The run's downloads, session and database are the probe namespace's own, so

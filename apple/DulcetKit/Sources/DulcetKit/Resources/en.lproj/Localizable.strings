@@ -441,6 +441,8 @@
 "home.artistStation" = "From Your Artists";
 "home.genreStation" = "From Your Genres";
 "home.random" = "Explore Your Server";
+"station.create" = "Create Station";
+"station.name" = "%@ Station";
 "home.play" = "Play %@";
 "home.topPicks" = "Top Picks for You";
 "home.pick.madeForYou" = "Made for You";

@@ -75,6 +75,8 @@ enum DulcetStrings {
     static let homeArtistStation = text("home.artistStation", "From Your Artists")
     static let homeGenreStation = text("home.genreStation", "From Your Genres")
     static let homeRandom = text("home.random", "Explore Your Server")
+    static let createStation = dynamicText("station.create", fallback: "Create Station")
+    static func stationName(_ title: String) -> String { dynamicFormatted("station.name", fallback: "%@ Station", title) }
     static func homePlay(_ title: String) -> String { formatted("home.play", "Play %@", title) }
     static let homeTopPicks = text("home.topPicks", "Top Picks for You")
     static let homePickMadeForYou = text("home.pick.madeForYou", "Made for You")

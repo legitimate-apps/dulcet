@@ -1163,7 +1163,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         } else {
             DulcetTrackMenuItems(track: track, onPlay: unavailableOffline ? nil : onActivate,
                 queueAddition: queueAddition, offersAlbum: showAlbum, publishedRating: publishedRating,
-                onDownload: offline ? nil : onDownload, onNavigate: {})
+                onDownload: offline ? nil : onDownload, onNavigate: {}, unavailableOffline: unavailableOffline)
             extraMenuActions
         }
     }
@@ -2032,6 +2032,7 @@ struct DulcetTrackMenuItems: View {
     let publishedRating: Int?
     let onDownload: (() -> Void)?
     let onNavigate: () -> Void
+    var unavailableOffline = false
 
     var body: some View {
         Group { items }.dulcetMenuGlyphs()
@@ -2044,6 +2045,7 @@ struct DulcetTrackMenuItems: View {
             if let onPlay, track.availability == .playable {
                 Button(DulcetStrings.play, systemImage: "play", action: onPlay)
             }
+            DulcetCreateStationMenuItem(seed: track.id, title: track.title, kind: .track)
             DulcetAddTrackToPlaylistMenuItem(track: track)
             Menu { supplementalMenuItems } label: { Label(DulcetStrings.more, systemImage: "ellipsis.circle") }
         } else {
@@ -2057,7 +2059,7 @@ struct DulcetTrackMenuItems: View {
     @ViewBuilder private var supplementalMenuItems: some View {
         if store.queueEditingEnabled {
             Menu {
-                DulcetQueueInsertionMenuItems(addition: queueAddition ?? .track(track, in: store))
+                DulcetQueueInsertionMenuItems(addition: queueAddition ?? .track(track, in: store), unavailableOffline: unavailableOffline)
             } label: {
                 Label(DulcetStrings.addToQueue, systemImage: "text.badge.plus")
             }
@@ -2103,7 +2105,10 @@ struct DulcetTrackMenuItems: View {
             if let onPlay, track.availability == .playable {
                 Button(DulcetStrings.play, systemImage: "play", action: onPlay)
             }
-            DulcetQueueInsertionMenuItems(addition: queueAddition ?? .track(track, in: store))
+            DulcetQueueInsertionMenuItems(addition: queueAddition ?? .track(track, in: store), unavailableOffline: unavailableOffline)
+        }
+        Section {
+            DulcetCreateStationMenuItem(seed: track.id, title: track.title, kind: .track)
         }
         Section {
             if let onDownload, track.availability == .playable {
@@ -2262,6 +2267,7 @@ struct DulcetQueueInsertionMenuItems: View {
     let addition: DulcetQueueAddition
     var haptic: DulcetHaptic? = nil
     var tintsForSwipe = false
+    var unavailableOffline = false
 
     @MainActor
     static func isOffered(
@@ -2299,7 +2305,7 @@ struct DulcetQueueInsertionMenuItems: View {
     }
 
     var body: some View {
-        if Self.isOffered(addition: addition, in: store) {
+        if Self.isOffered(addition: addition, in: store, unavailableOffline: unavailableOffline) {
             if tintsForSwipe {
                 playNextButton.tint(.indigo)
                 addToQueueButton.tint(.orange)
@@ -2312,13 +2318,13 @@ struct DulcetQueueInsertionMenuItems: View {
 
     private var playNextButton: some View {
         Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") {
-            Self.playNext(addition, in: store, haptic: haptic)
+            Self.playNext(addition, in: store, unavailableOffline: unavailableOffline, haptic: haptic)
         }
     }
 
     private var addToQueueButton: some View {
         Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") {
-            Self.addToQueue(addition, in: store, haptic: haptic)
+            Self.addToQueue(addition, in: store, unavailableOffline: unavailableOffline, haptic: haptic)
         }
     }
 }

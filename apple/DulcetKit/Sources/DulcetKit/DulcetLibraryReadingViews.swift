@@ -470,6 +470,37 @@ extension DulcetPresentationStore {
         }
     }
 
+    func resolveStation(
+        seed: DulcetProviderItemID,
+        completion: @escaping @MainActor ([DulcetTrack]) -> Void
+    ) {
+        guard let session = librarySession, session.account?.providerInstanceID == seed.providerInstanceID else {
+            completion([])
+            return
+        }
+        session.resolveTracks(of: .listenNowStation(seed), waitForFresh: true) { [weak self, weak session] tracks, _ in
+            guard let self, let session, self.librarySession === session,
+                  session.account?.providerInstanceID == seed.providerInstanceID else {
+                completion([])
+                return
+            }
+            completion(tracks)
+        }
+    }
+
+    func playStation(seed: DulcetProviderItemID, title: String, kind: DulcetReaderItemKind) {
+        guard kind == .track || kind == .artist else { return }
+        resolveStation(seed: seed) { [weak self] tracks in
+            guard let self, !tracks.isEmpty else { return }
+            self.playReaderTracks(
+                tracks,
+                sourceKind: kind == .artist ? .artist : .library,
+                sourceID: kind == .artist ? seed : nil,
+                sourceName: DulcetStrings.stationName(title)
+            )
+        }
+    }
+
     /// Every track of `albums`, in their order, handed to the player once the last has answered.
     /// What an artist's Play means when the server knows no top songs for them.
     func resolveAndPlayAlbums(
@@ -1436,6 +1467,9 @@ struct DulcetReaderItemMenuItems: View {
             Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: true) }
             Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: false) }
         }
+        if item.kind == .artist {
+            DulcetCreateStationMenuItem(seed: item.id, title: item.displayTitle, kind: .artist)
+        }
         DulcetLibraryPinControl(item: item, menu: true)
         if let target = item.favouriteTarget { DulcetFavouriteMenuItem(target: target, published: item.isFavourite) }
         if item.kind == .album, store.downloadsEnabled, !item.isUnavailableOffline {
@@ -1470,6 +1504,9 @@ struct DulcetReaderItemMenuItems: View {
             }
         }
         Section {
+            if item.kind == .artist {
+                DulcetCreateStationMenuItem(seed: item.id, title: item.displayTitle, kind: .artist)
+            }
             DulcetLibraryPinControl(item: item, menu: true)
             if let target = item.favouriteTarget {
                 DulcetMyLibraryButton(target: target, menu: true)

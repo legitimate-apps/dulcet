@@ -1357,6 +1357,7 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
                 )
                 downloadMenuItem
                 DulcetAddTrackToPlaylistMenuItem(track: track)
+                DulcetCreateStationMenuItem(seed: track.id, title: track.title, kind: .track)
             }
             Section {
                 if let albumID = store.libraryAlbumID(for: track) {
