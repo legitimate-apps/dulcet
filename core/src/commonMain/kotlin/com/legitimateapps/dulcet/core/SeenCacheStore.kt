@@ -975,9 +975,18 @@ internal class BoundSeenCache internal constructor(
      */
     fun listRows(listKey: String): List<CachedListRow> {
         val rows = mutableListOf<CachedListRow>()
+        val fallbackArtwork = queries.selectListAlbumArtworkFallbacks(serverId, listKey).executeAsList()
+            .mapNotNull { row -> row.artwork_key?.let { row.album_raw_id to it } }
+            .toMap()
         queries.selectListAlbumRows(serverId, listKey).executeAsList().forEach {
             val table = it.asTable()
-            rows += CachedListRow(it.position.toInt(), CacheItemKind.Album, album = table.toCached(primaryCredit(CreditRole.AlbumArtist, table.artist_name, table.artist_raw_id)))
+            var album = table.toCached(primaryCredit(CreditRole.AlbumArtist, table.artist_name, table.artist_raw_id))
+            if (album.record.artworkKey == null) {
+                fallbackArtwork[table.raw_id]?.let { artwork ->
+                    album = album.copy(record = album.record.copy(artworkKey = artwork))
+                }
+            }
+            rows += CachedListRow(it.position.toInt(), CacheItemKind.Album, album = album)
         }
         queries.selectListArtistRows(serverId, listKey).executeAsList().forEach {
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Artist, artist = it.asTable().toCached())

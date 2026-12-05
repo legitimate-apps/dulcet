@@ -1557,6 +1557,7 @@ struct DulcetReaderEmptyState {
     let title: String
     let hint: String
     let systemImage: String
+    var action: DulcetStateAction? = nil
 }
 
 /// The body of a list screen: its status, then its rows, or the statement in their place.
@@ -1586,7 +1587,7 @@ struct DulcetReaderListBody<Rows: View>: View {
                     Group {
                         if let emptyState {
                             DulcetStateMessage(symbol: emptyState.systemImage, title: emptyState.title,
-                                               message: emptyState.hint)
+                                               message: emptyState.hint, action: emptyState.action)
                                 .embeddedInScrollingPage()
                         } else {
                             DulcetStateMessage(symbol: "music.note", title: DulcetStrings.readerEmptyList)
@@ -1636,7 +1637,7 @@ struct DulcetReaderListRows<Rows: View>: View {
             } else if window.items.isEmpty, window.freshness != .loading, window.itemsState != .loading {
                 if let emptyState {
                     DulcetStateMessage(symbol: emptyState.systemImage, title: emptyState.title,
-                                       message: emptyState.hint)
+                                       message: emptyState.hint, action: emptyState.action)
                         .embeddedInScrollingPage()
                 } else {
                     DulcetStateMessage(symbol: "music.note", title: DulcetStrings.readerEmptyList)
@@ -2794,7 +2795,7 @@ struct DulcetReaderArtistPage: View {
                 let hasMusic = !playable.isEmpty || !albums.isEmpty
                 DulcetArtistHero(
                     title: header.displayTitle,
-                    metadata: DulcetArtistDiscography.albumCountLabel(albums),
+                    metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
                     artwork: header.artwork,
                     fallback: DulcetArtistHeroLayout.newestAlbum(albums)?.artwork,
                     height: height,
@@ -2871,7 +2872,7 @@ struct DulcetReaderArtistPage: View {
         return DulcetDetailHeader(
             title: header.displayTitle,
             titleIdentifier: "dulcet.artist.title",
-            metadata: DulcetArtistDiscography.albumCountLabel(albums),
+            metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
             arrangement: arrangement,
             artworkSize: arrangement.artworkSize(width: width, accessibilitySize: accessibilitySize)
         ) { size in
@@ -2994,7 +2995,7 @@ private struct DulcetTVArtistDetail: View {
             DulcetArtworkView(artwork: header.artwork, size: DulcetTVDetailMetrics.artworkSize, role: .artist)
                 .clipShape(Circle())
         } detail: {
-            if let count = DulcetArtistDiscography.albumCountLabel(albums) {
+            if let count = DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount) {
                 Text(count)
                     .font(.subheadline)
                     .dulcetForeground(.secondaryTextOnWindow)

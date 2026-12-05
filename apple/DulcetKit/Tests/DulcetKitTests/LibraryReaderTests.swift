@@ -443,16 +443,18 @@ private func item(
 }
 
 @Test @MainActor
-func artistHeaderCountsOnlyTheAlbumsGroupAndOmitsZero() {
+func artistHeaderCountsEveryReleaseAndAgreesWithThePublishedCount() {
     let album = item("album", "album", discographyGroup: "albums")
     let olderAlbum = item("album", "older-album")
     let otherReleases = ["epsSingles", "compilations", "appearsOn"].map {
         item("album", $0, discographyGroup: $0)
     }
-    #expect(DulcetArtistDiscography.albumCountLabel([]) == nil)
-    #expect(DulcetArtistDiscography.albumCountLabel(otherReleases) == nil)
-    #expect(DulcetArtistDiscography.albumCountLabel([album] + otherReleases) == "1 album")
-    #expect(DulcetArtistDiscography.albumCountLabel([album, olderAlbum] + otherReleases) == "2 albums")
+    #expect(DulcetArtistDiscography.releaseCountLabel([], publishedCount: nil) == nil)
+    #expect(DulcetArtistDiscography.releaseCountLabel([], publishedCount: 0) == nil)
+    #expect(DulcetArtistDiscography.releaseCountLabel(otherReleases, publishedCount: nil) == "3 releases")
+    #expect(DulcetArtistDiscography.releaseCountLabel([album] + otherReleases, publishedCount: nil) == "4 releases")
+    #expect(DulcetArtistDiscography.releaseCountLabel([album, olderAlbum] + otherReleases, publishedCount: nil) == "5 releases")
+    #expect(DulcetArtistDiscography.releaseCountLabel([album], publishedCount: 8) == "8 releases")
     #expect(DulcetStrings.artistReleaseCount(1) == "1 release")
     #expect(DulcetStrings.artistReleaseCount(5) == "5 releases")
 }
