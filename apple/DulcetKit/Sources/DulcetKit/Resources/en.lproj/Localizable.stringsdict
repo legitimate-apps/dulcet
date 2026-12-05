@@ -18,6 +18,22 @@
             <string>%d albums</string>
         </dict>
     </dict>
+    <key>library.artistReleaseCount</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@releases@</string>
+        <key>releases</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%d release</string>
+            <key>other</key>
+            <string>%d releases</string>
+        </dict>
+    </dict>
     <key>library.trackCount</key>
     <dict>
         <key>NSStringLocalizedFormatKey</key>

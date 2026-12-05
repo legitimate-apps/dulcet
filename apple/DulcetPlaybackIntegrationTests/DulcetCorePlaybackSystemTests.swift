@@ -164,7 +164,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                        "The persistent store must contain the old position before replay")
         seed.close()
         let before = try XCTUnwrap(fixture.queue.snapshot().snapshot)
-        let prepares = fixture.engine.count("prepare")
+        let prepares = fixture.engine.count("prepare"), plays = fixture.engine.count("play")
         fixture.controller.send(.previous)
         let attempt = try await fixture.waitForPrepare(rawID: "a", after: prepares)
         let after = try XCTUnwrap(fixture.queue.snapshot().snapshot)
@@ -172,7 +172,10 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertNotEqual(attempt.rawValue, before.currentSession?.attemptId)
         // Before Ready, the core uses -1 for an as-yet-unreported engine position.
         fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .notSeekable))
-        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .ready }
+        await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Ready" }
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.phase, "Ready")
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused)
+        XCTAssertEqual(fixture.engine.count("play"), plays)
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.elapsed, .zero)
         XCTAssertEqual(after.entries.map(\.queueEntryId), before.entries.map(\.queueEntryId))
         XCTAssertEqual(fixture.engine.count("seek"), 0)
@@ -221,6 +224,67 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             queue.close()
         }
     }
+
+#if !os(tvOS)
+    func testPausedNextPublishesItsCachedArtworkAndCannotOverwriteAnUnreadSuccessor() async throws {
+        let fixture = makeFixture(tracks: ["a", "b", "c"])
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        _ = try await fixture.waitForPrepare(rawID: "a")
+        let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
+        let engine = DulcetAVPlayerEngine(clock: CapabilityTestClock(), usesAVFoundationMediaStack: false)
+        let readTracks = Array(fixture.tracks.prefix(2))
+        let controller = DulcetCorePlaybackController(queueClient: queue, engine: engine, catalog: readTracks)
+        controller.configure(account: account(provider))
+        defer { controller.disconnect(); queue.close() }
+
+        let cover = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGMwTZgNRAwQCgAftgTBdUWg4wAAAABJRU5ErkJggg=="))
+        controller.cachedSystemArtwork = { $0.artworkKey == "cover-b" ? cover : nil }
+        var releaseSecond: (() -> Void)?
+        controller.resolvePlayback = { client, request, completion in
+            if request.itemId.rawId == "b" {
+                return client.startResolve(request: request) { outcome in
+                    Task { @MainActor in
+                        XCTAssertNotNil(outcome.plan, "A successful late resolution is required")
+                        releaseSecond = { completion(outcome) }
+                    }
+                }
+            }
+            return client.startResolve(request: request, completion: completion)
+        }
+
+        let center = MPNowPlayingInfoCenter.default()
+        controller.restorePersistedQueue(with: readTracks, catalogCoverage: .partial)
+        await fixture.waitFor { center.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String == "Track a" }
+        XCTAssertEqual(center.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String, "Track a")
+        XCTAssertNil(center.nowPlayingInfo?[MPMediaItemPropertyArtwork])
+        controller.send(.pause)
+        engine.reportCurrentItemReadyForTesting(duration: 120, seekability: .seekable)
+        await fixture.waitFor { controller.currentPresentation.nowPlaying?.phase == .paused }
+        XCTAssertEqual(controller.currentPresentation.nowPlaying?.phase, .paused)
+
+        controller.send(.next)
+
+        let next = try XCTUnwrap(queue.snapshot().snapshot?.currentSession)
+        let info = try XCTUnwrap(center.nowPlayingInfo)
+        XCTAssertEqual(info[MPNowPlayingInfoPropertyExternalContentIdentifier] as? String, next.playbackSessionId)
+        XCTAssertEqual(info[MPMediaItemPropertyTitle] as? String, "Track b")
+        XCTAssertNotNil(info[MPMediaItemPropertyArtwork] as? MPMediaItemArtwork)
+        XCTAssertEqual(info[MPNowPlayingInfoPropertyPlaybackRate] as? Double, 0)
+        XCTAssertEqual(info[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double, 0)
+
+        await fixture.waitFor { releaseSecond != nil }
+        let completeRetiredAttempt = try XCTUnwrap(releaseSecond)
+        controller.send(.next)
+        XCTAssertEqual(queue.snapshot().snapshot?.currentIndex, 2)
+        XCTAssertEqual(controller.currentPresentation.status, .failed)
+        XCTAssertNil(center.nowPlayingInfo)
+
+        completeRetiredAttempt()
+        await fixture.waitFor { center.nowPlayingInfo != nil }
+        XCTAssertNil(center.nowPlayingInfo, "The held B resolution may not republish it over unread C")
+    }
+#endif
 
     func testRemotePreviousLeavesFailedPartialAttemptForEarlierEntry() async throws {
         let fixture = try await previousFixture(index: 1, position: 10)

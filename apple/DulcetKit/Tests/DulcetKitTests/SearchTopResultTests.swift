@@ -6,13 +6,13 @@ import Testing
 /// what is decided, and so what a wrong change would flip, is tested here.
 @MainActor
 struct SearchTopResultTests {
-    private func row(_ kind: String, _ rawID: String, title: String) throws -> DulcetReaderSearchRow {
+    private func row(_ kind: String, _ rawID: String, title: String, rank: Int? = nil) throws -> DulcetReaderSearchRow {
         try #require(DulcetReaderSearchRow(
             kind: kind, providerInstanceID: "provider-top", rawID: rawID, title: title,
             credits: [(role: "artist", name: "Pavement", rawID: nil)], albumTitle: nil, year: nil,
             durationMilliseconds: 160_000, discNumber: nil, trackNumber: nil, sourceContainer: nil,
             mediaSourceID: nil, artworkKey: "al-\(rawID)", source: "server", favourite: nil, rating: nil,
-            playability: nil
+            playability: nil, relevanceRank: rank
         ))
     }
 
@@ -43,6 +43,17 @@ struct SearchTopResultTests {
         let plain = DulcetReaderSearchPublication(
             query: "gold", sequence: 1, scope: .serverAndDevice, rows: [try row("track", "t1", title: "Gold Soundz")])
         #expect(plain.topResult == nil)
+    }
+
+    @Test func theMixedListUsesCoreRelevanceAcrossTypesAndShowsTheLeadOnce() throws {
+        let rows = [
+            try row("track", "credit", title: "Gold Soundz", rank: 2),
+            try row("artist", "lead", title: "Pavement", rank: 1),
+            try row("album", "title", title: "Pavement Collection", rank: 0),
+        ]
+        let mixed = publication(rows, top: 1).mixedResults
+        #expect(mixed.map(\.id.rawID) == ["title", "credit"])
+        #expect(publication(rows, top: nil).mixedResults.map(\.id.rawID) == ["title", "lead", "credit"])
     }
 
     @Test func usingAnyKindOfResultLetsGoOfTheKeyboardOncePerUse() throws {
