@@ -1014,13 +1014,28 @@ internal class BoundSeenCache internal constructor(
 
     /** Rows matching an already-normalized query; ranking belongs to the search layer. */
     fun searchArtists(normalizedQuery: String): List<CachedArtist> =
-        queries.searchCachedArtists(serverId, normalizedQuery).executeAsList().mapNotNull { artist(it.raw_id) }
+        queries.searchCachedArtists(serverId, normalizedQuery).executeAsList().map { it.toCached() }
 
-    fun searchAlbums(normalizedQuery: String): List<CachedAlbum> =
-        queries.searchCachedAlbums(serverId, normalizedQuery).executeAsList().mapNotNull { album(it.raw_id) }
+    fun searchAlbums(normalizedQuery: String, checkCurrent: () -> Unit): List<CachedAlbum> =
+        queries.searchCachedAlbums(serverId, normalizedQuery).executeAsList().chunked(256).flatMap { batch ->
+            checkCurrent()
+            val credits = searchCredits("album", batch.map { it.raw_id })
+            batch.map { it.toCached(credits[it.raw_id].orEmpty()) }
+        }
 
-    fun searchTracks(normalizedQuery: String): List<CachedTrack> =
-        queries.searchCachedTracks(serverId, normalizedQuery).executeAsList().mapNotNull { track(it.raw_id) }
+    fun searchTracks(normalizedQuery: String, checkCurrent: () -> Unit): List<CachedTrack> =
+        queries.searchCachedTracks(serverId, normalizedQuery).executeAsList().chunked(256).flatMap { batch ->
+            checkCurrent()
+            val credits = searchCredits("track", batch.map { it.raw_id })
+            batch.map { it.toCached(credits[it.raw_id].orEmpty()) }
+        }
+
+    // Batch sizes stay below SQLite's 999-variable limit on older devices.
+    private fun searchCredits(ownerKind: String, rawIds: List<String>): Map<String, List<CacheCredit>> =
+        queries.selectCreditsForSearch(serverId, ownerKind, rawIds).executeAsList().groupBy(
+            keySelector = { it.owner_raw_id },
+            valueTransform = { CacheCredit(creditRoleFromCacheWireName(it.role), it.name, it.artist_raw_id) },
+        )
 
     // ---- Pins (spec §16.13) ---------------------------------------------------------------------
 

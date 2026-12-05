@@ -30,7 +30,7 @@ struct DulcetSearchView: View {
 
     private enum Phase {
         case idle
-        case loading
+        case loading(String)
         case results
         case empty
         case error
@@ -43,7 +43,7 @@ struct DulcetSearchView: View {
     private var phase: Phase {
         guard let reader else {
             return switch snapshot.state {
-            case .searchLoading: .loading
+            case .searchLoading: .loading(DulcetStrings.searchLoading)
             case .searchResults: .results
             case .searchEmpty: .empty
             case .searchError: .error
@@ -52,7 +52,8 @@ struct DulcetSearchView: View {
         }
         return switch reader.presentation {
         case .idle: .idle
-        case .waiting: .loading
+        case .waiting: .loading(DulcetStrings.searchLoading)
+        case .checkingDevice: .loading(DulcetStrings.readerSearchCheckingDevice)
         case .rows: .results
         case .noMatches: .empty
         case let .failed(kind): .readerFailed(kind)
@@ -87,7 +88,7 @@ struct DulcetSearchView: View {
     }
 
     private func readerRow(_ id: DulcetSearchResult.ID) -> DulcetReaderSearchRow? {
-        reader?.publication?.rows.first { $0.id == id }
+        reader?.publication?.rowsByID[id]
     }
 
     private func activate(_ id: DulcetSearchResult.ID) {
@@ -228,10 +229,10 @@ struct DulcetSearchView: View {
     @ViewBuilder
     private var searchContent: some View {
         switch phase {
-        case .loading:
+        case let .loading(message):
             VStack(spacing: DulcetSpacing.sm) {
                 ProgressView()
-                Text(DulcetStrings.searchLoading)
+                Text(message)
                     .dulcetForeground(.secondaryTextOnWindow)
             }
         case .results:
@@ -705,27 +706,29 @@ struct DulcetSearchView: View {
     @ViewBuilder
     private var resultRows: some View {
         ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
-            if let track = result.playableTrack {
-                songRow(track, result: result, rank: index,
-                        subtitleKind: selectedGroup == nil ? result.kind.displayTitle : nil)
+            DulcetTouchSearchResultCell {
+                if let track = result.playableTrack {
+                    songRow(track, result: result, rank: index,
+                            subtitleKind: selectedGroup == nil ? result.kind.displayTitle : nil)
+                        .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: false, artwork: true)
+                } else {
+                    let row = readerRow(result.id)
+                    Button {
+                        activate(result.id)
+                    } label: {
+                        DulcetSearchResultRowLabel(
+                            result: result, readerRow: row, showsKind: selectedGroup == nil
+                        )
+                    }
+                    .dulcetRowButtonStyle()
+                    .accessibilityIdentifier("dulcet.search.result.\(index)")
+                    .accessibilityLabel(resultAccessibilityLabel(result))
+                    .contextMenu {
+                        DulcetSearchResultMenuItems(result: result, readerRow: row) { activate(result.id) }
+                    }
+                    .modifier(DulcetSearchRowQueueDrag(result: result, isUnavailableOffline: row?.isUnavailableOffline == true))
                     .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: false, artwork: true)
-            } else {
-                let row = readerRow(result.id)
-                Button {
-                    activate(result.id)
-                } label: {
-                    DulcetSearchResultRowLabel(
-                        result: result, readerRow: row, showsKind: selectedGroup == nil
-                    )
                 }
-                .dulcetRowButtonStyle()
-                .accessibilityIdentifier("dulcet.search.result.\(index)")
-                .accessibilityLabel(resultAccessibilityLabel(result))
-                .contextMenu {
-                    DulcetSearchResultMenuItems(result: result, readerRow: row) { activate(result.id) }
-                }
-                .modifier(DulcetSearchRowQueueDrag(result: result, isUnavailableOffline: row?.isUnavailableOffline == true))
-                .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: false, artwork: true)
             }
         }
     }
@@ -757,7 +760,7 @@ struct DulcetSearchView: View {
                 DulcetFavouriteIndicator(id: row.id, published: row.isFavourite)
             }
         }
-        .libraryQuickAction(row?.favouriteTarget)
+        .showingDuration(false)
         .searchPresentation(
             deviceOnly: row?.source == .device,
             label: resultAccessibilityLabel(result),
@@ -847,6 +850,18 @@ struct DulcetSearchView: View {
         )
     }
 }
+
+#if os(iOS)
+/// One list cell per result, regardless of kind. The list can find its cells without
+/// building every song row and looking up its download state on the main actor.
+private struct DulcetTouchSearchResultCell<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0, content: content)
+    }
+}
+#endif
 
 #if os(iOS) || os(macOS)
 /// A track in the results drags as itself; an album drags whole, its tracks read when it is
@@ -1104,6 +1119,7 @@ private struct DulcetSearchResultIdentity: View {
 struct DulcetReaderSearchContent {
     let query: String
     let publication: DulcetReaderSearchPublication?
+    var isDeviceOnly = false
     var isSettlingConnection = false
     let onActivate: (DulcetReaderSearchRow) -> Void
 
@@ -1117,6 +1133,8 @@ struct DulcetReaderSearchContent {
         case idle
         /// No row yet, and the server's answer is still coming.
         case waiting
+        /// Only the device can answer, and its first result is on the way.
+        case checkingDevice
         /// Rows to draw; their scope label says where they came from.
         case rows
         /// The server answered, and nothing matches.
@@ -1130,11 +1148,12 @@ struct DulcetReaderSearchContent {
     var presentation: Presentation {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return .idle }
-        guard let publication else { return .waiting }
+        guard let publication else { return isDeviceOnly ? .checkingDevice : .waiting }
         if !publication.rows.isEmpty { return .rows }
-        if isSettlingConnection, publication.scope.isConnectionFailure { return .waiting }
+        if isSettlingConnection, !isDeviceOnly, publication.scope.isConnectionFailure { return .waiting }
         switch publication.scope {
         case .deviceWhileServerPending:
+            if isDeviceOnly { return .offlineNoMatches(nil) }
             // Nothing on the device yet; the server's answer is still coming for a query it is
             // asked. The core bounds this wait (LibrarySearchConfig.serverAnswerDeadlineMillis).
             return trimmed.count >= 2 ? .waiting : .noMatches
