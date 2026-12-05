@@ -36,10 +36,9 @@ struct DulcetNowPlayingBar: View {
     @State private var bufferingCueShown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 #if os(iOS)
-    /// How far the track's art and words follow a horizontal swipe, and which way the swipe was
-    /// read when it began: a pan that starts upward belongs to the player's opening transition.
     @State private var nearbyArtworkLoads: [DulcetArtworkReference: any DulcetArtworkFetchOperation] = [:]
-    @State private var swipeOffset: CGFloat = 0
+    /// A horizontal drag compresses the cover slightly. The title stays readable throughout.
+    @State private var swipeTravel: CGFloat = 0
     @State private var swipeAxis: DulcetMiniPlayerSwipe.Axis?
     @State private var swipeWidth: CGFloat = 240 // design-token: allow gesture state, replaced by the measured bar width
     /// True while a swipe is down. Gesture state resets on its own when the system cancels the
@@ -113,16 +112,18 @@ struct DulcetNowPlayingBar: View {
         } label: {
             HStack(spacing: DulcetSpacing.sm) {
                 artwork
+#if os(iOS)
+                    .scaleEffect(1 - min(0.12, abs(swipeTravel) / max(1, swipeWidth) * 0.32))
+#endif
                 identity(inline: inline)
+#if os(iOS)
+                    .transaction {
+                        $0.animation = nil
+                        $0.disablesAnimations = true
+                    }
+#endif
                 Spacer(minLength: 0)
             }
-#if os(iOS)
-            // The track rides the finger; the bar and its buttons stay put, as the system
-            // player's do, and the words never slide over Play/Pause.
-            .offset(x: swipeOffset)
-            .opacity(1 - min(0.7, abs(swipeOffset) / max(1, swipeWidth)))
-            .clipShape(Rectangle().inset(by: -8))
-#endif
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -139,8 +140,8 @@ struct DulcetNowPlayingBar: View {
             Task { @MainActor in
                 guard !swipeInProgress else { return }
                 swipeAxis = nil
-                guard swipeOffset != 0 else { return }
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { swipeOffset = 0 }
+                guard swipeTravel != 0 else { return }
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { swipeTravel = 0 }
             }
         }
         .dulcetPlayerGestureRegion(source: true)
@@ -400,7 +401,7 @@ struct DulcetNowPlayingBar: View {
                 if swipeAxis == nil { swipeAxis = DulcetMiniPlayerSwipe.axis(of: value.translation) }
                 guard swipeAxis == .horizontal, let player = store.snapshot.nowPlaying,
                       !store.snapshot.playbackFailed else { return }
-                swipeOffset = reduceMotion ? 0 : DulcetMiniPlayerSwipe.follow(
+                swipeTravel = reduceMotion ? 0 : DulcetMiniPlayerSwipe.follow(
                     value.translation.width,
                     canGoNext: player.canGoNext,
                     canGoPrevious: player.canGoPrevious
@@ -419,7 +420,7 @@ struct DulcetNowPlayingBar: View {
                 )
                 DulcetUIProofMarkers.record("mini-player-swipe:\(action.map { "\($0)" } ?? "none")")
                 guard let action else {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { swipeOffset = 0 }
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { swipeTravel = 0 }
                     return
                 }
                 commitSwipe(action)
@@ -429,8 +430,10 @@ struct DulcetNowPlayingBar: View {
     /// Commit before settling the bar: its new identity is visible on the first frame.
     private func commitSwipe(_ action: DulcetMiniPlayerSwipe) {
         let intent: DulcetPlaybackControlIntent = action == .next ? .next : .previous
-        swipeOffset = 0
-        store.sendPlaybackControl(intent)
+        withTransaction(Transaction(animation: nil)) {
+            swipeTravel = 0
+            store.sendPlaybackControl(intent)
+        }
         DulcetHaptic.swipeSkip.play()
     }
 #endif
