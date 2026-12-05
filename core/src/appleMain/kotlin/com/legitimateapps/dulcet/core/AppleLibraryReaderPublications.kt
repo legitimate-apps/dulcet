@@ -156,6 +156,7 @@ public class AppleLibrarySearchRow internal constructor(
     public val rating: Int?,
     public val playability: String?,
     public val albumRawId: String? = null,
+    public val relevanceRank: Int,
 )
 
 /**
@@ -431,6 +432,11 @@ internal fun LibrarySearchPublication.toApple(): AppleLibrarySearchPublication {
         is SearchScope.DeviceServerFailed -> scope.seen
         SearchScope.ServerAndDevice, SearchScope.DeviceWhileServerPending -> null
     }
+    // Keep the reader's stable publication order for its consumers. The mixed Apple search list
+    // can opt into relevance across device and server results, including server-only matches.
+    val rankById = rankResultsStably(query.trim(), rows.map(LibrarySearchRow::item))
+        .mapIndexed { index, item -> item.id to index }
+        .toMap()
     return AppleLibrarySearchPublication(
         query = query,
         sequence = sequence,
@@ -439,12 +445,12 @@ internal fun LibrarySearchPublication.toApple(): AppleLibrarySearchPublication {
         seenArtistCount = seen?.artists,
         seenAlbumCount = seen?.albums,
         seenTrackCount = seen?.tracks,
-        rows = rows.map(LibrarySearchRow::toApple),
+        rows = rows.map { it.toApple(rankById.getValue(it.item.id)) },
         topResultIndex = topResultIndex,
     )
 }
 
-internal fun LibrarySearchRow.toApple(): AppleLibrarySearchRow = AppleLibrarySearchRow(
+internal fun LibrarySearchRow.toApple(relevanceRank: Int = 0): AppleLibrarySearchRow = AppleLibrarySearchRow(
     kind = item.type.appleKind(),
     providerInstanceId = item.id.providerInstanceId,
     rawId = item.id.rawId,
@@ -463,6 +469,7 @@ internal fun LibrarySearchRow.toApple(): AppleLibrarySearchRow = AppleLibrarySea
     rating = rating,
     playability = playability?.appleKind(),
     albumRawId = item.albumRawId,
+    relevanceRank = relevanceRank,
 )
 
 internal fun MutationOutcome.toApple(): AppleLibraryFavouriteOutcome {

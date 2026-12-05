@@ -403,7 +403,10 @@ horizontal size class**, never by the device:
   mini-player opens it. A downward drag on the player, outside sliders and scrolling lyrics/queue,
   closes it. UIKit's interactive transition context and interruptible spring animator track the
   finger; projected velocity decides completion, and an early release returns to the starting state.
-  Reduce Motion replaces the spatial transition with opacity. Public sheet and zoom APIs supply
+  The player grows out of the mini-player and shrinks back into it: a rounded mask moves between the
+  bar's capsule and the window while a copy of the cover moves between the two covers' frames, and
+  the player's title and controls arrive once the cover lands. With no mini-player on screen the
+  player slides instead. Reduce Motion replaces the spatial transition with opacity. Public sheet and zoom APIs supply
   interactive dismissal but do not expose presentation progress driven by an external mini-player
   pan, so this presentation uses a custom UIKit transition. Simulator behavior remains ASSUMED
   until the gesture acceptance tests run.
@@ -8109,6 +8112,14 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-05 — iOS player responds at selection and touch release (§14.1).**
+The mini-player sends the skip when the horizontal gesture commits. The full player shows the selected
+entry's time row while audio opens, and a read-only indicator until the entry can seek. The cover and
+the backdrop dissolve between artwork, with the existing play/pause cover scale and Reduce Motion
+behavior. A short vertical flick can open or close Now Playing, and a slow short release returns to
+the starting surface. Up Next exposes the native trailing Remove action by queue entry ID, including at
+accessibility text sizes. Its reorder handle and named move actions keep their current behavior.
 
 **2026-11-29 — Artist pages lead with compact Top Songs and usable release groups (§16.14, §16.18).**
 On iPhone, iPad and Mac an artist's Top Songs shows four rows, with See All pushing a native page over

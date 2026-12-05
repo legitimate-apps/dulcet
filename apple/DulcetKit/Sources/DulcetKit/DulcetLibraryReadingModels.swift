@@ -563,6 +563,7 @@ public struct DulcetReaderSearchRow: Identifiable, Sendable, Hashable {
     public let isFavourite: Bool?
     public let rating: Int?
     public let playability: DulcetReaderPlayability?
+    let relevanceRank: Int?
 
     public var id: DulcetProviderItemID { result.id }
 
@@ -584,7 +585,8 @@ public struct DulcetReaderSearchRow: Identifiable, Sendable, Hashable {
         favourite: Bool?,
         rating: Int?,
         playability: String?,
-        albumRawID: String? = nil
+        albumRawID: String? = nil,
+        relevanceRank: Int? = nil
     ) {
         guard let resultKind = DulcetSearchResultKind(rawValue: kind) else { return nil }
         result = DulcetSearchResult(
@@ -612,6 +614,7 @@ public struct DulcetReaderSearchRow: Identifiable, Sendable, Hashable {
         isFavourite = favourite
         self.rating = rating
         self.playability = DulcetReaderPlayability(coreName: playability)
+        self.relevanceRank = relevanceRank
     }
 
     public var isUnavailableOffline: Bool { playability == .unavailableOffline }
@@ -631,6 +634,7 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
     public let sequence: Int
     public let scope: DulcetReaderSearchScope
     public let rows: [DulcetReaderSearchRow]
+    let rowsByID: [DulcetSearchResult.ID: DulcetReaderSearchRow]
     /// The place in `rows` of the core's best match for the query, or nil when none leads. The
     /// core chooses it (`topResultIndex`); the rows keep their order.
     public let topResultIndex: Int?
@@ -643,6 +647,7 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
         self.sequence = sequence
         self.scope = scope
         self.rows = rows
+        self.rowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.topResultIndex = topResultIndex
     }
 
@@ -650,6 +655,14 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
     public var topResult: DulcetReaderSearchRow? {
         guard let topResultIndex, rows.indices.contains(topResultIndex) else { return nil }
         return rows[topResultIndex]
+    }
+
+    /// The lead is shown once in its own card. Remaining matches follow the core's ranking.
+    var mixedResults: [DulcetSearchResult] {
+        let leadID = topResult?.id
+        return rows.filter { $0.id != leadID }
+            .sorted { ($0.relevanceRank ?? Int.max) < ($1.relevanceRank ?? Int.max) }
+            .map(\.result)
     }
 }
 
