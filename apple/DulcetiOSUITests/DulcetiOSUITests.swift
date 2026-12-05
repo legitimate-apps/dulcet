@@ -2357,6 +2357,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertFalse(app.buttons["dulcet.playlist.play"].exists, "An empty playlist has nothing to play")
         XCTAssertFalse(app.buttons["dulcet.playlist.shuffle"].exists, "An empty playlist has nothing to shuffle")
         guard add.exists else { return }
+        XCTAssertTrue(scrollIntoView(add, in: app), "Add Songs must be reachable at the selected text size")
         attachScreenshot(named: "empty-playlist-add-songs", app: app)
         add.tap()
         guard addSongFromPicker(title: "UI Playback Canary", in: app) else { return }
