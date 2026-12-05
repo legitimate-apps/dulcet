@@ -67,10 +67,15 @@ struct DulcetSearchView: View {
     private let groupKinds: [DulcetSearchResultKind] = [.artist, .album, .track]
 
     private var results: [DulcetSearchResult] {
-        groupKinds.filter { selectedGroup == nil || selectedGroup == $0 }.flatMap { kind in
+#if os(iOS)
+        if let selectedGroup { return allResults.filter { $0.kind == selectedGroup } }
+        return reader?.publication?.mixedResults ?? allResults
+#else
+        return groupKinds.filter { selectedGroup == nil || selectedGroup == $0 }.flatMap { kind in
             let rows = allResults.filter { $0.kind == kind }
             return selectedGroup == nil ? Array(rows.prefix(5)) : rows
         }
+#endif
     }
 
     private func groupTitle(_ kind: DulcetSearchResultKind) -> String {
@@ -575,26 +580,15 @@ struct DulcetSearchView: View {
         }
     }
 #else
-    /// Results as Music lists them on a phone or tablet: a heading per kind that opens the whole
-    /// kind, over artwork rows. The opened kind says how many it holds and leads back to all.
+    /// On touch the type filters stay above the results, including while the keyboard is up.
     private var resultsTable: some View {
-        VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-            if let selectedGroup {
-                Button {
-                    self.selectedGroup = nil
-                } label: {
-                    Label(DulcetStrings.searchAllResults, systemImage: "chevron.backward")
-                }
-                .accessibilityIdentifier("dulcet.search.group.all")
-                HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xs) {
-                    Text(groupTitle(selectedGroup))
-                        .font(.title2.bold())
-                        .accessibilityAddTraits(.isHeader)
-                    Text(DulcetStrings.searchResultCount(allResults.filter { $0.kind == selectedGroup }.count))
-                        .font(.footnote)
-                        .dulcetForeground(.secondaryTextOnWindow)
-                        .accessibilityIdentifier("dulcet.search.resultCount")
-                }
+        VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+            searchTypeChips
+            if selectedGroup != nil {
+                Text(DulcetStrings.searchResultCount(results.count))
+                    .font(.footnote)
+                    .dulcetForeground(.secondaryTextOnWindow)
+                    .accessibilityIdentifier("dulcet.search.resultCount")
             }
             if let label = reader?.scopeLabel {
                 Label(label, systemImage: "iphone")
@@ -617,6 +611,7 @@ struct DulcetSearchView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
+            .id(selectedGroup)
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 0)
@@ -639,6 +634,54 @@ struct DulcetSearchView: View {
         }
     }
 
+    private var searchTypeChips: some View {
+        let availableKinds = groupKinds.filter { kind in allResults.contains { $0.kind == kind } }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: DulcetSpacing.xs) {
+                searchTypeChip(nil, title: DulcetStrings.searchAllResults, suffix: "all")
+                ForEach(availableKinds, id: \.rawValue) { kind in
+                    searchTypeChip(kind, title: groupTitle(kind), suffix: kind.rawValue)
+                }
+            }
+            Menu {
+                Picker(DulcetStrings.searchAllResults, selection: $selectedGroup) {
+                    Text(DulcetStrings.searchAllResults).tag(DulcetSearchResultKind?.none)
+                    ForEach(availableKinds, id: \.rawValue) { kind in
+                        Text(groupTitle(kind)).tag(Optional(kind))
+                    }
+                }
+            } label: {
+                Label(selectedGroup.map(groupTitle) ?? DulcetStrings.searchAllResults, systemImage: "chevron.up.chevron.down")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, DulcetSpacing.sm)
+                    .frame(minHeight: DulcetMetrics.minimumTouchTarget)
+                    .dulcetForeground(.primaryTextOnControl)
+                    .background(Color.dulcetControl, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("dulcet.search.group.menu")
+        }
+    }
+
+    private func searchTypeChip(_ kind: DulcetSearchResultKind?, title: String, suffix: String) -> some View {
+        let isSelected = selectedGroup == kind
+        return Button {
+            selectedGroup = kind
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, DulcetSpacing.sm)
+                .frame(minHeight: DulcetMetrics.minimumTouchTarget)
+                .dulcetForeground(isSelected ? .labelOnAccentFill : .primaryTextOnControl)
+                .background(isSelected ? Color.accentColor : Color.dulcetControl, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("dulcet.search.group.\(suffix)")
+    }
+
     /// The core's best match leads the page, over the groups. Not drawn inside one kind's list, and
     /// not when the core named no row that leads.
     @ViewBuilder
@@ -653,48 +696,36 @@ struct DulcetSearchView: View {
                     store.playSearchTopResult(row, in: publication)
                 },
                 isPlaying: store.playsTopResult(row)
-            )
+            ) {
+                DulcetSearchResultMenuItems(result: row.result, readerRow: row) { activate(row.id) }
+            }
         }
     }
 
     @ViewBuilder
     private var resultRows: some View {
         ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
-            let startsKind = index == 0 || results[index - 1].kind != result.kind
-            if startsKind, selectedGroup == nil {
-                DulcetShelfHeader(
-                    title: groupTitle(result.kind),
-                    identifier: "dulcet.search.group.\(result.kind.rawValue)"
-                ) {
-                    selectedGroup = result.kind
-                }
-                .padding(.top, index == 0 ? 0 : DulcetSpacing.lg)
-                .padding(.bottom, DulcetSpacing.xxs)
-            }
             if let track = result.playableTrack {
-                songRow(track, result: result, rank: index)
-                    .dulcetSongRowSeparator(above: !startsKind, songRowShowingIndex: false, artwork: true)
+                songRow(track, result: result, rank: index,
+                        subtitleKind: selectedGroup == nil ? result.kind.displayTitle : nil)
+                    .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: false, artwork: true)
             } else {
                 let row = readerRow(result.id)
-                HStack(spacing: DulcetSpacing.xxs) {
-                    Button {
-                        activate(result.id)
-                    } label: {
-                        DulcetSearchResultRowLabel(result: result, readerRow: row)
-                    }
-                    .dulcetRowButtonStyle()
-                    .accessibilityIdentifier("dulcet.search.result.\(index)")
-                    .accessibilityLabel(resultAccessibilityLabel(result))
-                    // Keep the preview and drag on the result, separate from the add button.
-                    .contextMenu {
-                        DulcetSearchResultMenuItems(result: result, readerRow: row) { activate(result.id) }
-                    }
-                    .modifier(DulcetSearchRowQueueDrag(result: result, isUnavailableOffline: row?.isUnavailableOffline == true))
-                    if result.kind != .artist, let target = row?.favouriteTarget {
-                        DulcetMyLibraryButton(target: target, quickAction: true, itemTitle: result.displayTitle)
-                    }
+                Button {
+                    activate(result.id)
+                } label: {
+                    DulcetSearchResultRowLabel(
+                        result: result, readerRow: row, showsKind: selectedGroup == nil
+                    )
                 }
-                .dulcetSongRowSeparator(above: !startsKind, songRowShowingIndex: false, artwork: true)
+                .dulcetRowButtonStyle()
+                .accessibilityIdentifier("dulcet.search.result.\(index)")
+                .accessibilityLabel(resultAccessibilityLabel(result))
+                .contextMenu {
+                    DulcetSearchResultMenuItems(result: result, readerRow: row) { activate(result.id) }
+                }
+                .modifier(DulcetSearchRowQueueDrag(result: result, isUnavailableOffline: row?.isUnavailableOffline == true))
+                .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: false, artwork: true)
             }
         }
     }
@@ -705,7 +736,8 @@ struct DulcetSearchView: View {
         _ track: DulcetTrack,
         result: DulcetSearchResult,
         rank: Int,
-        tableSelection: Bool? = nil
+        tableSelection: Bool? = nil,
+        subtitleKind: String? = nil
     ) -> some View {
         let row = readerRow(result.id)
         let downloadState = store.downloadState(for: track)
@@ -729,7 +761,8 @@ struct DulcetSearchView: View {
         .searchPresentation(
             deviceOnly: row?.source == .device,
             label: resultAccessibilityLabel(result),
-            tableSelection: tableSelection
+            tableSelection: tableSelection,
+            subtitleKind: subtitleKind
         ) {
             DulcetSearchResultMenuItems(result: result, readerRow: row) { activate(result.id) }
                 .environment(store)
@@ -819,7 +852,7 @@ struct DulcetSearchView: View {
 /// A track in the results drags as itself; an album drags whole, its tracks read when it is
 /// dropped. An artist has no tracks of its own and lifts a card that says so. Chosen by the
 /// result's kind, which a row never changes.
-private struct DulcetSearchRowQueueDrag: ViewModifier {
+struct DulcetSearchRowQueueDrag: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     let result: DulcetSearchResult
     let isUnavailableOffline: Bool
@@ -922,16 +955,22 @@ private struct DulcetSearchResultMenuItems: View {
 #endif
 
 #if os(iOS)
-/// One search result on a phone or tablet: artwork the size of the library's rows, a circle for an
-/// artist, and the favourite at the trailing edge. At accessibility sizes the art sits over the
+/// One search result on a phone or tablet: artwork the size of the library's rows and a circle for
+/// an artist. At accessibility sizes the art sits over the
 /// words, so a title keeps the full width and never breaks inside a word.
 private struct DulcetSearchResultRowLabel: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var metrics = DulcetSongRowMetrics()
     let result: DulcetSearchResult
     var readerRow: DulcetReaderSearchRow?
+    let showsKind: Bool
 
     private var unavailableOffline: Bool { readerRow?.isUnavailableOffline == true }
+
+    private var detail: String {
+        showsKind ? DulcetStrings.searchResultSubtitle(kind: result.kind.displayTitle, detail: result.subtitle)
+                  : result.subtitle
+    }
 
     var body: some View {
         let layout = dynamicTypeSize.isAccessibilitySize
@@ -950,8 +989,8 @@ private struct DulcetSearchResultRowLabel: View {
                         .font(.body)
                         .dulcetForeground(.primaryTextOnWindow)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                    if !result.subtitle.isEmpty {
-                        Text(result.subtitle)
+                    if !detail.isEmpty {
+                        Text(detail)
                             .font(.footnote)
                             .dulcetForeground(.secondaryTextOnWindow)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)

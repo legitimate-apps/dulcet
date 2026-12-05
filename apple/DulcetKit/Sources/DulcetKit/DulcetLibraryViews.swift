@@ -870,6 +870,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         let label: String
         /// The native table drives row selection when it supplies this value.
         let tableSelection: Bool?
+        let subtitleKind: String?
         let menu: AnyView
     }
 
@@ -878,11 +879,13 @@ struct DulcetTrackRow<Trailing: View>: View {
         deviceOnly: Bool,
         label: String,
         tableSelection: Bool?,
+        subtitleKind: String?,
         @ViewBuilder menu: () -> MenuItems
     ) -> Self {
         var row = self
         row.searchPresentation = SearchPresentation(
-            deviceOnly: deviceOnly, label: label, tableSelection: tableSelection, menu: AnyView(menu())
+            deviceOnly: deviceOnly, label: label, tableSelection: tableSelection,
+            subtitleKind: subtitleKind, menu: AnyView(menu())
         )
         return row
     }
@@ -1329,7 +1332,9 @@ struct DulcetTrackRow<Trailing: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 ViewThatFits(in: .horizontal) {
-                    Text(trackSubtitle)
+                    Text(searchPresentation?.subtitleKind.map {
+                        DulcetStrings.searchResultSubtitle(kind: $0, detail: trackSubtitle)
+                    } ?? trackSubtitle)
                         .fixedSize(horizontal: true, vertical: false)
                     splitSearchSubtitle
                 }
@@ -1345,7 +1350,9 @@ struct DulcetTrackRow<Trailing: View>: View {
 #if os(iOS)
     private var splitSearchSubtitle: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !track.artistNames.isEmpty {
+            if let kind = searchPresentation?.subtitleKind {
+                Text(DulcetStrings.searchResultSubtitle(kind: kind, detail: DulcetStrings.artistNames(track.artistNames)))
+            } else if !track.artistNames.isEmpty {
                 Text(DulcetStrings.artistNames(track.artistNames))
             }
             Text(track.albumTitle ?? DulcetStrings.withoutAlbum)

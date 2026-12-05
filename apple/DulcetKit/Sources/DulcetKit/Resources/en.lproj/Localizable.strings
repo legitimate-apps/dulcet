@@ -120,6 +120,7 @@
 "search.kind.artist" = "Artist";
 "search.kind.track" = "Song";
 "search.result.accessibility" = "%1$@, %2$@, %3$@";
+"search.result.subtitle" = "%1$@ · %2$@";
 "tls.title" = "This Server’s Certificate Isn’t Trusted";
 "tls.body" = "Dulcet stopped before sending account credentials. There is no “continue anyway” option.";
 "tls.why" = "Why Dulcet stopped the connection";
