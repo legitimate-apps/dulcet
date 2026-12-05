@@ -736,3 +736,26 @@ func aLineTapSeeksToItsStartAndResumesTheFollow() {
     #expect(seeks == [.milliseconds(2_000)])
     #expect(!follow.following(at: t0.addingTimeInterval(1)))
 }
+
+@Test func syncedLyricsSetTheSungLineApartAndKeepItsNeighboursReadable() {
+    // The sung line is full strength, full size and sharp.
+    #expect(DulcetLyricsDimming.opacity(distance: 0, following: true) == 1)
+    #expect(DulcetLyricsDimming.scale(distance: 0, following: true, reduceMotion: false) == 1)
+    #expect(DulcetLyricsDimming.blur(distance: 0, following: true, reduceMotion: false) == 0)
+    // Its neighbours are clearly dimmer and smaller but stay sharp enough to read ahead.
+    let neighbour = DulcetLyricsDimming.opacity(distance: 1, following: true)
+    #expect(neighbour >= 0.4 && neighbour <= 0.5)
+    #expect(DulcetLyricsDimming.scale(distance: 1, following: true, reduceMotion: false) < 1)
+    #expect(DulcetLyricsDimming.blur(distance: 1, following: true, reduceMotion: false) == 0)
+    // Further lines fall off but never vanish.
+    #expect(DulcetLyricsDimming.opacity(distance: 5, following: true) >= 0.25)
+    #expect(DulcetLyricsDimming.opacity(distance: 5, following: true) < neighbour)
+    // Before the first timed line every row counts as upcoming, none as sung.
+    #expect(DulcetLyricsDimming.distance(of: 0, cursor: .none) == 1)
+    // Reduce Motion keeps every line at full size and unblurred.
+    #expect(DulcetLyricsDimming.scale(distance: 1, following: true, reduceMotion: true) == 1)
+    #expect(DulcetLyricsDimming.blur(distance: 3, following: true, reduceMotion: true) == 0)
+    // While the person scrolls by hand every line reads plainly.
+    #expect(DulcetLyricsDimming.opacity(distance: 3, following: false) == 0.7)
+    #expect(DulcetLyricsDimming.scale(distance: 3, following: false, reduceMotion: false) == 1)
+}

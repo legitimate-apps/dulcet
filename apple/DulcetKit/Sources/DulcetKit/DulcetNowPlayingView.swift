@@ -48,6 +48,9 @@ struct DulcetNowPlayingView: View {
     }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+#if os(iOS)
+    @Environment(\.dulcetPlayerTransition) private var playerTransition
+#endif
     @State private var scrubPreview: (selection: ScrubSelection, seconds: Double)?
     /// Whether this entry has buffered long enough to say so (``DulcetBufferingCue``).
     @State private var bufferingCueShown = false
@@ -269,6 +272,9 @@ struct DulcetNowPlayingView: View {
 #endif
             }
         }
+        // While the cover travels between the mini player and here, everything but the backdrop
+        // stands aside, and arrives once the cover lands (`DulcetPlayerMorph`).
+        .modifier(DulcetPlayerMorphFade(hidden: morphHidesContent, fade: morphFade))
         .onAppear {
             if lyricsPresentation != nil { showingLyrics = true }
             if opensQueue { showingQueue = true }
@@ -292,6 +298,22 @@ struct DulcetNowPlayingView: View {
         .onChange(of: playPauseFocused) { _, focused in
             if focused { arrivalFocus?.sectionControlFocused() }
         }
+#endif
+    }
+
+    private var morphFade: Animation? {
+#if os(iOS)
+        playerTransition?.morph.fade
+#else
+        nil
+#endif
+    }
+
+    private var morphHidesContent: Bool {
+#if os(iOS)
+        presentation != .destination && playerTransition?.morph.contentHidden == true
+#else
+        false
 #endif
     }
 
@@ -487,6 +509,9 @@ struct DulcetNowPlayingView: View {
     private var compactIdentity: some View {
         HStack(spacing: DulcetSpacing.sm) {
             DulcetArtworkView(artwork: player.current.artwork, size: Self.lyricsHeaderArtworkSize)
+#if os(iOS)
+                .dulcetPlayerMorphAnchor(.playerArtwork)
+#endif
             VStack(alignment: .leading, spacing: 2) {
                 Text(player.current.title)
                     .font(.headline)
@@ -1518,6 +1543,16 @@ private struct DulcetArtworkSwipes: ViewModifier {
     }
 }
 
+/// Fades only the content's opacity when the morph hides or shows it: a layout change arriving in
+/// the same update moves at once rather than animating with the fade.
+struct DulcetPlayerMorphFade: ViewModifier {
+    let hidden: Bool
+    let fade: Animation?
+    func body(content: Content) -> some View {
+        content.animation(fade) { $0.opacity(hidden ? 0 : 1) }
+    }
+}
+
 /// Keep the controls and title in place while the cover dissolves into the selected artwork.
 struct DulcetPlayerTrackArtwork: View {
     let artwork: DulcetArtwork
@@ -1552,6 +1587,10 @@ struct DulcetPlayerCover: View {
 
     var body: some View {
         DulcetPlayerTrackArtwork(artwork: artwork, size: size)
+#if os(iOS)
+            // Inside the scale, so the morph lands on the cover as drawn, paused or playing.
+            .dulcetPlayerMorphAnchor(.playerArtwork)
+#endif
             .shadow(color: .black.opacity(isPlaying ? 0.28 : 0.14), radius: 18, y: 8)
             .scaleEffect(scale)
             // A little overshoot on the way back up: the cover springs out on play. Reduce Motion
@@ -1623,6 +1662,7 @@ extension EnvironmentValues {
 /// follows the queue as tracks change and says so when playback is still opening or has failed.
 struct DulcetNowPlayingSheet: View {
     @Bindable var store: DulcetPresentationStore
+    @Environment(\.dulcetPlayerTransition) private var playerTransition
     var presentation: DulcetNowPlayingView.Presentation = .sheet
     let onClose: () -> Void
 
@@ -1665,6 +1705,10 @@ struct DulcetNowPlayingSheet: View {
                     }
                     .accessibilityLabel(DulcetStrings.closeNowPlaying)
                     .accessibilityIdentifier("dulcet.now-playing.close")
+                    .modifier(DulcetPlayerMorphFade(
+                        hidden: playerTransition?.morph.contentHidden == true,
+                        fade: playerTransition?.morph.fade
+                    ))
                 }
             }
         }
