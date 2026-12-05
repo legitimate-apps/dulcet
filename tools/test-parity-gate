@@ -1349,6 +1349,14 @@ passing_cases = """\
             name="testASearchResultsMenuDownloadsTheTrackOnIPhone" time="0.1" />
   <testcase classname="DulcetiOSUITests"
             name="testAKilledAppsDownloadIsReconciledByTheReplacementProcessOnIPadOS" time="0.1" />
+  <testcase classname="DulcetiOSUITests"
+            name="testASearchSongMenuOffersPlaylistRatingAndStationOnIPhone" time="0.1" />
+  <testcase classname="DulcetiOSUITests"
+            name="testAnEmptyPlaylistAddsSongsFromItsOwnPageAndEditOnIPhone" time="0.1" />
+  <testcase classname="DulcetiOSUITests"
+            name="testSongMenusOfferPlaylistRatingAndStationAcrossSurfacesOnIPhone" time="0.1" />
+  <testcase classname="DulcetiOSUITests"
+            name="testCreateStationFromSongAndArtistStartsTheirQueuesOnIPhone" time="0.1" />
 """
 # The fixed passing-report fixture includes each newly cited platform alias explicitly;
 # never derive these cases from FEATURES, which could make a bad citation prove itself.
