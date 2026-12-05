@@ -27,7 +27,7 @@ An unavailable-offline song keeps only actions that can work. A song or artist f
 
 A seeded read reuses `ListenNowTransport` and `listenNowSpec`, calling `getSimilarSongs2(id:count:)` for the selected ID instead of choosing a recent-album representative. Existing OpenSubsonic error 70, HTTP 404 and HTTP 501 handling yields an empty station. Other failures retain the reader's normal cached/error behavior.
 
-`DulcetCreateStationMenuItem` resolves the station when its menu appears. It stays hidden until that read produces playable songs, so an unsupported server or a seed with no station offers no failing command. Activating it replaces playback with those songs in the returned order, named after the selected song or artist. No ranking, protocol policy or external similarity service is added to the view.
+`DulcetCreateStationMenuItem` resolves the station when its menu appears and when activated. A live empty result marks it unavailable without starting playback; offline and failed reads do not revoke availability. Activation replaces playback with the returned songs in order, named after the selected song or artist. No ranking, protocol policy or external similarity service is added to the view.
 
 ### Add songs from the playlist
 

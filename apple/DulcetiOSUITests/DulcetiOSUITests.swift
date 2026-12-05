@@ -1012,7 +1012,9 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         let destination = section == "playlists" ? "Library" : "Browse"
         let sidebar = section == "playlists" ? "dulcet.sidebar.library" : "dulcet.sidebar.browse"
         guard openDestination(destination, sidebarIdentifier: sidebar, in: app, compact: compact) else { return false }
-        let row = app.buttons["dulcet.reader.section.\(section)"].firstMatch
+        let identifiers = ["dulcet.reader.section.\(section)"]
+            + (section == "playlists" ? ["dulcet.myLibrary.section.playlists"] : [])
+        let row = app.buttons.matching(NSPredicate(format: "identifier IN %@", identifiers)).firstMatch
         let back = app.navigationBars.buttons["BackButton"].firstMatch
         var pops = 0
         while !row.exists, back.exists, back.isHittable, pops < 4 {
@@ -7382,7 +7384,8 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
     func testASearchSongMenuOffersPlaylistRatingAndStationOnIPhone() {
         guard requireSimulator(.phone, "The complete search song menu proof on iPhone"),
               let configuration = livePlaybackConfiguration(),
-              let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true),
+              let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true,
+                                        extraArguments: ["-dulcet-debug-ui-markers"]),
               openDestination("Search", sidebarIdentifier: "dulcet.sidebar.search", in: app, compact: true) else { return }
         let title = "UI Playback Canary"
         let field = dulcetSearchField(in: app)
@@ -7399,9 +7402,13 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         }
         withoutIdleWaits(app) {
             result.press(forDuration: 1.2)
-            XCTAssertTrue(app.buttons["dulcet.track.addToPlaylist"].waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(app.buttons["Add to Playlist\u{2026}"].waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertTrue(app.buttons["Rating"].waitForExistence(timeout: 5), app.debugDescription)
-            XCTAssertTrue(app.buttons["Create Station"].waitForExistence(timeout: 5), app.debugDescription)
+            let create = app.buttons["Create Station"].firstMatch
+            XCTAssertTrue(create.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(self.waitForEnabled(create, timeout: 20), "Create Station must become enabled after its candidates arrive")
+            self.attachScreenshot(named: "search-song-menu", app: app)
+            print("DULCET STATION MARKERS \(self.proofMarkers(in: app))")
         }
     }
 
@@ -7457,12 +7464,12 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         let more = app.buttons["dulcet.now-playing.more"].firstMatch
         guard more.waitForExistence(timeout: 10) else { return }
         more.tap()
-        let add = app.buttons["dulcet.track.addToPlaylist"].firstMatch
+        let add = app.buttons["Add to Playlist\u{2026}"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["Rating"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["Create Station"].waitForExistence(timeout: 15), app.debugDescription)
         attachScreenshot(named: "now-playing-song-menu", app: app)
-        closeContextMenu(marker: "dulcet.track.addToPlaylist", openedFrom: more.frame, in: app)
+        closeContextMenu(marker: "Add to Playlist\u{2026}", openedFrom: more.frame, in: app)
 
         let queueToggle = app.buttons["dulcet.now-playing.up-next"].firstMatch
         guard queueToggle.waitForExistence(timeout: 10) else { return }
@@ -7496,15 +7503,15 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         var station = false
         withoutIdleWaits(app) {
             row.press(forDuration: 1.2)
-            offered = app.buttons["dulcet.track.addToPlaylist"].waitForExistence(timeout: 10)
+            offered = app.buttons["Add to Playlist\u{2026}"].waitForExistence(timeout: 10)
             rating = app.buttons["Rating"].waitForExistence(timeout: 5)
-            station = app.buttons["Create Station"].waitForExistence(timeout: 15)
+            station = self.waitForEnabled(app.buttons["Create Station"].firstMatch, timeout: 20)
         }
         XCTAssertTrue(offered, "\(title) must offer Add to Playlist: " + app.debugDescription)
         XCTAssertTrue(rating, "\(title) must offer Rating: " + app.debugDescription)
         XCTAssertTrue(station, "\(title) must offer Create Station: " + app.debugDescription)
         attachScreenshot(named: screenshot, app: app)
-        closeContextMenu(marker: "dulcet.track.addToPlaylist", openedFrom: row.frame, in: app)
+        closeContextMenu(marker: "Add to Playlist\u{2026}", openedFrom: row.frame, in: app)
         return offered && rating && station
     }
 
@@ -7555,9 +7562,9 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
               scrollIntoView(result, in: app) else { return }
         withoutIdleWaits(app) {
             result.press(forDuration: 1.2)
-            let create = app.buttons["dulcet.track.createStation"].firstMatch
+            let create = app.buttons["Create Station"].firstMatch
             XCTAssertTrue(create.waitForExistence(timeout: 20), app.debugDescription)
-            if create.exists { create.tap() }
+            if self.waitForEnabled(create, timeout: 20) { create.tap() }
         }
         XCTAssertTrue(proveStationPlayback(source: title, candidates: songCandidates, in: app, screenshot: "song-station-queue"))
 
@@ -7587,9 +7594,9 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         let more = app.buttons["dulcet.artist.more"].firstMatch
         guard more.waitForExistence(timeout: 10) else { return }
         more.tap()
-        let create = app.buttons["dulcet.artist.createStation"].firstMatch
+        let create = app.buttons["Create Station"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 20), app.debugDescription)
-        guard create.exists else { return }
+        guard waitForEnabled(create, timeout: 20) else { return }
         create.tap()
         XCTAssertTrue(proveStationPlayback(source: artist, candidates: artistCandidates, in: app, screenshot: "artist-station-queue"))
         print("DULCET STATIONS PASS song=true artist=true artistReleases=\(releases)")

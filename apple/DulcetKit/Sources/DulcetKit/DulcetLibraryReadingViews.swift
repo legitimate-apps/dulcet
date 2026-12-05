@@ -472,25 +472,25 @@ extension DulcetPresentationStore {
 
     func resolveStation(
         seed: DulcetProviderItemID,
-        completion: @escaping @MainActor ([DulcetTrack]) -> Void
+        completion: @escaping @MainActor ([DulcetTrack], Bool) -> Void
     ) {
         guard let session = librarySession, session.account?.providerInstanceID == seed.providerInstanceID else {
-            completion([])
+            completion([], false)
             return
         }
-        session.resolveTracks(of: .listenNowStation(seed), waitForFresh: true) { [weak self, weak session] tracks, _ in
+        session.resolveTracks(of: .listenNowStation(seed), waitForFresh: true) { [weak self, weak session] tracks, window in
             guard let self, let session, self.librarySession === session,
                   session.account?.providerInstanceID == seed.providerInstanceID else {
-                completion([])
+                completion([], false)
                 return
             }
-            completion(tracks)
+            completion(tracks, window.freshness.isLive)
         }
     }
 
     func playStation(seed: DulcetProviderItemID, title: String, kind: DulcetReaderItemKind) {
         guard kind == .track || kind == .artist else { return }
-        resolveStation(seed: seed) { [weak self] tracks in
+        resolveStation(seed: seed) { [weak self] tracks, _ in
             guard let self, !tracks.isEmpty else { return }
             self.playReaderTracks(
                 tracks,

@@ -153,7 +153,7 @@ Keep `DulcetTrackMenuItems` as the single builder used by ordinary rows, context
 
 - [ ] **Step 4: Implement station preparation and playback**
 
-In `DulcetCreateStationMenuItem`, resolve `.listenNowStation(seed)` when the menu item's content appears. Hold only the current generation's result. Show the command only for a nonempty playable result in the current account. On activation:
+In `DulcetCreateStationMenuItem`, resolve `.listenNowStation(seed)` when the menu item's content appears and when activated. Hold only the current generation's result. A live empty result in the current account hides the command without playing; offline and failed reads do not revoke it. On activation:
 
 ```swift
 store.playReaderTracks(

@@ -5745,11 +5745,12 @@ document at every cap, so adopting them needs no change to what is downloaded.
 
 ### 18.5 Similar / radio
 
-A song's and an artist's menu offers **Create Station** once the selected item's seeded read has returned
-playable songs. The read reuses Listen Now's persistent reader window and calls `getSimilarSongs2` with the
-opaque song or artist ID. The action replaces the queue with those songs in server order and starts the first.
-An unsupported endpoint (error 70, HTTP 404 or HTTP 501) or an empty answer leaves the action hidden rather
-than starting a failed playback. Other read failures keep the reader's ordinary cached/error behavior.
+A song's and an artist's menu offers **Create Station** for the current account. Opening the menu and
+activating the action reuse Listen Now's persistent reader window and call `getSimilarSongs2` with the opaque
+song or artist ID. A nonempty answer replaces the queue with those songs in server order and starts the first.
+A live empty answer, an unsupported endpoint (error 70, HTTP 404 or HTTP 501) marks the action unavailable and
+hides it without starting playback. Offline, cached or failed reads neither start playback nor revoke a
+station's availability. Other read failures keep the reader's normal cached/error behavior.
 `sonicSimilarity` remains negotiated and recorded; this local-library station path does not depend on an
 external similarity provider.
 
