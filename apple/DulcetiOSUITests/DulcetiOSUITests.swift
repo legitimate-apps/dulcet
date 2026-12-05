@@ -7520,10 +7520,10 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         for title in [first, second] {
             let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title + ", ")).firstMatch
             guard row.waitForExistence(timeout: 15) else { continue }
-            let value = row.value as? String ?? ""
-            let duration = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            let spoken = [row.label, row.value as? String ?? ""].joined(separator: ", ")
+            let duration = spoken.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
                 .last(where: { $0.range(of: #"^\d+:\d{2}$"#, options: .regularExpression) != nil })
-            XCTAssertNotNil(duration, "The row's VoiceOver value must carry its duration: \(value)")
+            XCTAssertNotNil(duration, "The row's VoiceOver output must carry its duration: \(spoken)")
             if let duration {
                 XCTAssertFalse(app.staticTexts[duration].exists, "Playlist must not draw duration \(duration): " + app.debugDescription)
             }

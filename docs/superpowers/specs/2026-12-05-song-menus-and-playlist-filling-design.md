@@ -7,6 +7,7 @@ Every playable song exposes the same applicable actions, including Add to Playli
 ## Observed causes
 
 - Search song rows replace `DulcetTrackMenuItems` with `DulcetSearchResultMenuItems`, whose song branch omits playlist and rating actions. Now Playing has a separate menu, although it already includes those two actions.
+- Up Next applies a second queue-only context menu outside `DulcetPlayerQueueRow`, replacing the row's full song menu on a long press.
 - The playlist page uses the generic empty-state component without an action; Edit contains only the positional song list and Done.
 - Listen Now's similar-song source chooses a representative song from recent albums and has no input for an explicitly selected song or artist.
 - `DulcetArtistDiscography.albumCountLabel` counts only the `albums` group, while artist list rows use the server's release count.
@@ -17,7 +18,7 @@ Every playable song exposes the same applicable actions, including Add to Playli
 
 ### One song-action vocabulary
 
-`DulcetTrackMenuItems` remains the default for song rows and gains Create Station. Search's song case delegates to it with the search activation, queue addition, rating and download state; album and artist search behavior stays separate. Up Next and all reader rows already use it. Now Playing keeps its existing layout, download behavior, rating and sleep timer, and adds the same station item.
+`DulcetTrackMenuItems` remains the default for song rows and gains Create Station. Search's song case delegates to it with the search activation, queue addition, rating and download state; album and artist search behavior stays separate. Up Next keeps its queue commands in the row's shared menu, with no outer queue-only menu to replace them. All reader rows use the same vocabulary. Now Playing keeps its existing layout, download behavior, rating and sleep timer, and adds the same station item.
 
 An unavailable-offline song keeps only actions that can work. A song or artist from another account never starts a station in the current account.
 
@@ -39,7 +40,7 @@ An editable playlist offers Add Songs from its empty state's prominent action, i
 
 - Artist headers use `header.albumCount` when supplied and otherwise count all releases in the discography, rendered with `artistReleaseCount`.
 - Album-list reads select a cached, present track cover only for an album with no cover of its own. One batched fallback query per window preserves the existing per-kind read bound; explicit album art always wins.
-- iPhone playlist rows pass `showsDuration: false`; their accessibility values still include duration.
+- iPhone playlist rows pass `showsDuration: false`; their combined accessibility label and value still speak duration.
 
 ## Verification
 
@@ -50,5 +51,5 @@ An iPhone UI proof against the disposable fixture opens Search, Library > Songs,
 ## Assumptions
 
 - Create Station uses the existing `getSimilarSongs2` endpoint directly rather than adding a server or Dulcet API contract.
-- A station action appears once its candidate read has answered with playable songs; an empty or unsupported answer leaves it hidden.
+- A station action can appear while its candidate read is pending; a live empty or unsupported answer hides it, and activation still requires returned songs.
 - Choosing a song in Add Songs appends it and closes the sheet; another activation repeats the flow.
