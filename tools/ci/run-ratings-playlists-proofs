@@ -179,6 +179,27 @@ iphone)
         "$RUNNER_TEMP/dulcet-ios-playlist-edits.xcresult" \
         "$RUNNER_TEMP/dulcet-ios-playlist-edits-junit/TEST-DulcetiOSUITests.xml" \
         DulcetiOSUITests
+    # Every song surface offers the complete menu; an empty playlist fills from its page and Edit;
+    # song and artist Create Station start their returned candidates (spec §18.5, §18.6).
+    xcodebuild test-without-building "${ios[@]}" \
+        -destination "$iphone" -derivedDataPath "$RUNNER_TEMP/DulcetiOSDerivedData" \
+        -resultBundlePath "$RUNNER_TEMP/dulcet-ios-song-menus.xcresult" \
+        -only-testing:DulcetiOSUITests/DulcetiOSUITests/testASearchSongMenuOffersPlaylistRatingAndStationOnIPhone \
+        -only-testing:DulcetiOSUITests/DulcetiOSUITests/testAnEmptyPlaylistAddsSongsFromItsOwnPageAndEditOnIPhone \
+        -only-testing:DulcetiOSUITests/DulcetiOSUITests/testSongMenusOfferPlaylistRatingAndStationAcrossSurfacesOnIPhone \
+        -only-testing:DulcetiOSUITests/DulcetiOSUITests/testCreateStationFromSongAndArtistStartsTheirQueuesOnIPhone 2>&1 |
+        tee "$RUNNER_TEMP/dulcet-ios-song-menus.log"
+    python3 tools/verify-xcode-test-execution \
+        "$RUNNER_TEMP/dulcet-ios-song-menus.xcresult" \
+        DulcetiOSUITests.DulcetiOSUITests \
+        testASearchSongMenuOffersPlaylistRatingAndStationOnIPhone \
+        testAnEmptyPlaylistAddsSongsFromItsOwnPageAndEditOnIPhone \
+        testSongMenusOfferPlaylistRatingAndStationAcrossSurfacesOnIPhone \
+        testCreateStationFromSongAndArtistStartsTheirQueuesOnIPhone
+    python3 tools/swift-testing-junit \
+        "$RUNNER_TEMP/dulcet-ios-song-menus.xcresult" \
+        "$RUNNER_TEMP/dulcet-ios-song-menus-junit/TEST-DulcetiOSUITests.xml" \
+        DulcetiOSUITests
     # A track row's heart and an artist page's heart, each tapped and read back (spec §16.20).
     xcodebuild test-without-building "${ios[@]}" \
         -destination "$iphone" -derivedDataPath "$RUNNER_TEMP/DulcetiOSDerivedData" \

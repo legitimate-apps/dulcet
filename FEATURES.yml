@@ -4615,6 +4615,24 @@
               "test": "DulcetiOSUITests/testEveryPlaylistEditReachesTheServerOnIPhone"
             },
             {
+              "observes": "through the iPhone app against the disposable fixture, song menus in Search, Library Songs, a playlist, Now Playing and Up Next offer Add to Playlist, Rating and Create Station; playlist rows keep duration in VoiceOver without drawing it, and the seeded Most Played shelf is reached",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetiOSUITests/testSongMenusOfferPlaylistRatingAndStationAcrossSurfacesOnIPhone"
+            },
+            {
+              "observes": "through the iPhone app against the disposable fixture, a newly created empty playlist offers Add Songs on its page and in Edit; both paths append the chosen songs and the server readback preserves their order",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetiOSUITests/testAnEmptyPlaylistAddsSongsFromItsOwnPageAndEditOnIPhone"
+            },
+            {
+              "observes": "through the iPhone app against the disposable fixture, Search's song menu offers Add to Playlist, Rating and Create Station",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetiOSUITests/testASearchSongMenuOffersPlaylistRatingAndStationOnIPhone"
+            },
+            {
               "observes": "through the iPhone app on a simulator, connected through the fault proxy in front of the disposable server, a playlist made for the run is renamed on its page during the proxy's outage, which drops every request unanswered: the page shows the new name at once, Playlists says the playlist has changes not yet on the server, the server still holds the old name and the proxy dropped the rename's send; once the outage ends a return to the foreground reconnects, the server holds the new name read back directly, the proxy forwarded the rename after the outage, and the pending words go away; executed and passed on main in apple-ci run 37591393763 on 144c921f",
               "workflow": "apple-ci",
               "job": "apple-ci",
@@ -6300,6 +6318,12 @@
               "workflow": "apple-ci",
               "job": "apple-ci",
               "test": "DulcetDesignTourUITests/testListenNowLaunchAlbumAndRelaunch"
+            },
+            {
+              "observes": "through the iPhone app against the disposable Dulcet Server, Create Station from a selected song and from its artist starts a returned candidate and names the seeded station in Up Next; the same run compares the artist's Library row and page release count",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetiOSUITests/testCreateStationFromSongAndArtistStartsTheirQueuesOnIPhone"
             }
           ],
           "reason": "OBSERVED 2026-10-21 on iPhone against a local disposable Dulcet Server: required Home test 1/1 in 101.028 seconds, zero failures/errors/skips. The actual playlist Play progresses media while the fixture relay is offline; server history remains absent before and after offline app relaunch, cached Home survives, and reconnect/relaunch produces serverHistory=true and homeTile=true for the exact raw playlist. Shared tests separately cover migration, account isolation, retry and unchanged ordinary OpenSubsonic requests. Earlier ordinary REST and Home controls remain in docs/evidence/listen-now.md; current observations and limits are in docs/evidence/playlist-play-context.md."
