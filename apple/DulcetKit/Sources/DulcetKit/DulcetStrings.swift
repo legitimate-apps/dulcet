@@ -641,7 +641,7 @@ enum DulcetStrings {
     static let readerUnavailableClosed = text("reader.unavailable.closed", "This screen has closed.")
     static let readerNoFavorites = text("reader.favorites.empty.title", "No Favorites Yet")
     static let readerAddFavoritesHint = text("reader.favorites.empty.hint", "Choose the heart on a song, album or artist to keep it here.")
-    static let readerEmptyList = text("reader.empty", "Nothing Here Yet")
+    static let readerEmptyList = text("reader.empty", "Nothing here yet")
     static let readerNoPlaylists = text("reader.playlists.empty.title", "No Playlists Yet")
     static let readerAddPlaylistsHint = text("reader.playlists.empty.hint", "Gather songs into a playlist to play them together.")
     static let readerCoverageScanning = text("reader.coverage.scanning", "Your server is updating its library · music may appear here soon")

@@ -8360,7 +8360,7 @@ art for them, OBSERVED); falling back to the artist's photo is open.
 Seen on an iPhone against a Dulcet Server: an album and a playlist were downloaded and played
 offline, yet Library > Albums showed the empty "Your Library Starts Here" invitation, because the
 person had added nothing to My Library, and offline Library > Songs said "Couldn't Refresh" over
-"Nothing Here Yet". Music's Library holds what a person downloads, and offline it lists what is on
+"Nothing here yet". Music's Library holds what a person downloads, and offline it lists what is on
 the device. **Choice: the device merges its downloads into My Library; a download writes nothing to
 the server.** Albums, artists and songs are the members of §29.9 plus the songs downloaded on this
 device, the albums of those songs and their artists, online and offline. A download is the person's

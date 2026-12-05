@@ -140,7 +140,11 @@ struct DulcetStateMessage<Actions: View>: View {
                     .frame(maxWidth: DulcetMetrics.stateMessageMaxWidth)
             }
         } actions: {
-            actions()
+            if message == nil {
+                actions().padding(.top, DulcetSpacing.md)
+            } else {
+                actions()
+            }
         }
         .accessibilityElement(children: .contain)
         .dulcetOptionalAccessibilityIdentifier(accessibilityIdentifier)

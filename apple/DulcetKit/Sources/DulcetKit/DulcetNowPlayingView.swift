@@ -1354,7 +1354,7 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
             DulcetTrackMenuItems(
                 track: track.replacingDownloadState(store.downloadState(for: track)),
                 onPlay: nil, queueAddition: nil, offersAlbum: true, publishedRating: nil,
-                onDownload: downloadAction, onNavigate: onNavigate, nowPlaying: true
+                onDownload: store.downloadAction(for: track), onNavigate: onNavigate, nowPlaying: true
             )
             Section { DulcetNowPlayingSleepTimerMenu(timer: sleepTimer) }
         } label: {
@@ -1372,17 +1372,6 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 #endif
         .accessibilityLabel(DulcetStrings.more)
         .accessibilityIdentifier("dulcet.now-playing.more")
-    }
-
-    private var downloadAction: (() -> Void)? {
-        guard store.downloadsEnabled, track.availability == .playable else { return nil }
-        if store.librarySession?.isDeviceOffline == true {
-            switch store.downloadState(for: track) {
-            case .downloaded, .stale: break
-            default: return nil
-            }
-        }
-        return { store.requestDownload(track) }
     }
 }
 

@@ -347,7 +347,7 @@
 "reader.unavailable.gone" = "This is no longer on your server.";
 "reader.unavailable.internal" = "Couldn’t load this · something went wrong on this device.";
 "reader.unavailable.closed" = "This screen has closed.";
-"reader.empty" = "Nothing Here Yet";
+"reader.empty" = "Nothing here yet";
 "reader.playlists.empty.title" = "No Playlists Yet";
 "reader.playlists.empty.hint" = "Gather songs into a playlist to play them together.";
 "reader.coverage.scanning" = "Your server is updating its library · music may appear here soon";

@@ -492,7 +492,7 @@ extension DulcetPresentationStore {
         guard kind == .track || kind == .artist else { return }
         resolveStation(seed: seed) { [weak self] tracks, _ in
             guard let self, !tracks.isEmpty else { return }
-            DulcetUIProofMarkers.record("station-play:\(tracks[0].id.rawID)")
+            DulcetUIProofMarkers.record("station-play:" + tracks.map { $0.id.rawID }.joined(separator: ","))
             self.playReaderTracks(
                 tracks,
                 sourceKind: kind == .artist ? .artist : .library,
@@ -522,6 +522,19 @@ extension DulcetPresentationStore {
             }
         }
         read(albums.compactMap(\.trackListQuery)[...], into: [])
+    }
+
+    /// The same per-track download eligibility in every song menu. Existing downloads remain
+    /// actionable offline; a new transfer does not pretend it can start without the server.
+    func downloadAction(for track: DulcetTrack, unavailableOffline: Bool = false) -> (() -> Void)? {
+        guard downloadsEnabled, track.availability == .playable, !unavailableOffline else { return nil }
+        if librarySession?.isDeviceOffline == true {
+            switch downloadState(for: track) {
+            case .downloaded, .stale: break
+            default: return nil
+            }
+        }
+        return { self.requestDownload(track) }
     }
 
     /// An album's tracks, read from the reader, each requested for download unless it is already
@@ -1327,8 +1340,7 @@ struct DulcetReaderTrackRow: View {
     /// Download is offered wherever a track the device can ask the server for is listed, and
     /// only where this device keeps downloads (spec §14.5).
     private func downloadAction(_ track: DulcetTrack) -> (() -> Void)? {
-        guard store.downloadsEnabled, !item.isUnavailableOffline else { return nil }
-        return { store.requestDownload(track) }
+        store.downloadAction(for: track, unavailableOffline: item.isUnavailableOffline)
     }
 }
 

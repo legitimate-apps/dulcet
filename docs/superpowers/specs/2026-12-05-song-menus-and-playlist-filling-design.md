@@ -41,6 +41,8 @@ An editable playlist offers Add Songs from its empty state's prominent action, i
 - Artist headers use `header.albumCount` when supplied and otherwise count all releases in the discography, rendered with `artistReleaseCount`. The hero's Shuffle glyph uses the registered white-on-artwork pair, and the redundant Library Artists caption is gone.
 - Album-list reads select a cached, present track cover only for an album with no cover of its own. One batched fallback query per window preserves the existing per-kind read bound; explicit album art always wins.
 - iPhone playlist rows pass `showsDuration: false`; their combined accessibility label and value still speak duration. Play and Shuffle both use the large iOS control size.
+- Up Next merges the device's current download state. Reader, Search, Now Playing and queue rows share `DulcetPresentationStore.downloadAction`, which keeps existing downloads actionable offline without offering a new transfer that cannot start.
+- A state with an action but no description gets a standard top gap before the action. The shared empty-list title is sentence case.
 
 ## Verification
 

@@ -920,7 +920,7 @@ private struct DulcetSearchResultMenuItems: View {
                     queueAddition: .searchResult(track),
                     offersAlbum: true,
                     publishedRating: readerRow?.rating,
-                    onDownload: store.downloadsEnabled && !unavailable ? { store.requestDownload(track) } : nil,
+                    onDownload: store.downloadAction(for: track, unavailableOffline: unavailable),
                     onNavigate: {},
                     unavailableOffline: unavailable
                 )

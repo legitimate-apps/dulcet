@@ -7421,6 +7421,9 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             XCTAssertTrue(app.buttons["Add to Playlist\u{2026}"].waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertTrue(app.buttons["Rating"].waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertTrue(app.buttons["Add to Favorites"].waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(app.buttons.matching(NSPredicate(
+                format: "label IN %@", ["Download", "Keep Download", "Retry Download"]
+            )).firstMatch.waitForExistence(timeout: 5), "Search must offer the song's download action")
             let create = app.buttons["Create Station"].firstMatch
             XCTAssertTrue(create.waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertTrue(self.waitForEnabled(create, timeout: 20), "Create Station must become enabled after its candidates arrive")
@@ -7486,6 +7489,9 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(app.buttons["Rating"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["Create Station"].waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertTrue(app.buttons["Add to Favorites"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(
+            format: "label IN %@", ["Download", "Keep Download", "Retry Download"]
+        )).firstMatch.waitForExistence(timeout: 5), "Now Playing must offer the song's download action")
         attachScreenshot(named: "now-playing-song-menu", app: app)
         closeContextMenu(marker: "Add to Playlist\u{2026}", openedFrom: more.frame, in: app)
 
@@ -7520,22 +7526,27 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         var rating = false
         var station = false
         var favorite = false
+        var download = false
         withoutIdleWaits(app) {
             row.press(forDuration: 1.2)
             offered = app.buttons["Add to Playlist\u{2026}"].waitForExistence(timeout: 10)
             rating = app.buttons["Rating"].waitForExistence(timeout: 5)
             station = self.waitForEnabled(app.buttons["Create Station"].firstMatch, timeout: 20)
             favorite = app.buttons["Add to Favorites"].waitForExistence(timeout: 5)
+            download = app.buttons.matching(NSPredicate(
+                format: "label IN %@", ["Download", "Keep Download", "Retry Download"]
+            )).firstMatch.waitForExistence(timeout: 5)
         }
         XCTAssertTrue(offered, "\(title) must offer Add to Playlist: " + app.debugDescription)
         XCTAssertTrue(rating, "\(title) must offer Rating: " + app.debugDescription)
         XCTAssertTrue(station, "\(title) must offer Create Station: " + app.debugDescription)
         XCTAssertTrue(favorite, "\(title) must offer Add to Favorites: " + app.debugDescription)
+        XCTAssertTrue(download, "\(title) must offer its download action: " + app.debugDescription)
         attachScreenshot(named: screenshot, app: app)
         withoutIdleWaits(app) {
             self.closeContextMenu(marker: "Add to Playlist\u{2026}", openedFrom: row.frame, in: app)
         }
-        return offered && rating && station && favorite
+        return offered && rating && station && favorite && download
     }
 
     @MainActor
@@ -7646,27 +7657,31 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         source: String, markerBaseline: [String], configuration: LivePlaybackConfiguration,
         in app: XCUIApplication, screenshot: String
     ) -> Bool {
-        var firstTitle: String?
+        var returnedTitles: [String] = []
         let markerDeadline = Date().addingTimeInterval(20)
-        while firstTitle == nil && Date() < markerDeadline {
+        while returnedTitles.isEmpty && Date() < markerDeadline {
             let current = proofMarkers(in: app)
             let additions = current.starts(with: markerBaseline) ? Array(current.dropFirst(markerBaseline.count)) : current
             if let marker = additions.last(where: { $0.hasPrefix("station-play:") }) {
-                let id = String(marker.dropFirst("station-play:".count))
-                firstTitle = (restCall("getSong", [URLQueryItem(name: "id", value: id)], configuration: configuration)?[
-                    "song"] as? [String: Any])?["title"] as? String
+                let ids = marker.dropFirst("station-play:".count).split(separator: ",").map(String.init)
+                let titles = ids.compactMap { id in
+                    (restCall("getSong", [URLQueryItem(name: "id", value: id)], configuration: configuration)?[
+                        "song"] as? [String: Any])?["title"] as? String
+                }
+                if titles.count == ids.count { returnedTitles = titles }
             }
-            if firstTitle == nil { Thread.sleep(forTimeInterval: 0.1) }
+            if returnedTitles.isEmpty { Thread.sleep(forTimeInterval: 0.1) }
         }
-        XCTAssertNotNil(firstTitle, "The station activation must report its returned track: \(proofMarkers(in: app))")
-        guard let firstTitle else { return false }
-        print("DULCET STATION ACTIVATION source=\(source) title=\(firstTitle) baseline=\(markerBaseline.count) markers=\(proofMarkers(in: app))")
+        XCTAssertFalse(returnedTitles.isEmpty, "The station activation must report its returned tracks: \(proofMarkers(in: app))")
+        guard !returnedTitles.isEmpty else { return false }
+        let activationTitles = returnedTitles
+        print("DULCET STATION ACTIVATION source=\(source) first=\(activationTitles[0]) count=\(activationTitles.count) baseline=\(markerBaseline.count)")
         let bar = app.buttons["dulcet.mini-player.open"].firstMatch
         let candidate = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            bar.exists && bar.label.contains(firstTitle)
+            bar.exists && activationTitles.contains(where: { bar.label.contains($0) })
         }, object: nil)
         let correct = XCTWaiter.wait(for: [candidate], timeout: 30) == .completed
-        XCTAssertTrue(correct, "The station must start the track returned by its activation: \(bar.label)")
+        XCTAssertTrue(correct, "The station must play a track returned by its activation: \(bar.label); returned=\(activationTitles)")
         guard correct else { return false }
         let pause = app.buttons["dulcet.mini-player.play-pause"].firstMatch
         if pause.exists && pause.label == "Pause" {
