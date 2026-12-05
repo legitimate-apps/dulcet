@@ -7411,8 +7411,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@ AND label ENDSWITH %@",
             "dulcet.search.result.", title + ", ", ", Song"
         )).firstMatch
-        guard result.waitForExistence(timeout: 30), dismissKeyboardBeforeActivation(in: app),
-              scrollIntoView(result, in: app) else {
+        guard result.waitForExistence(timeout: 30), scrollIntoView(result, in: app) else {
             XCTFail("Search must find \(title): " + app.debugDescription)
             return
         }
@@ -7533,7 +7532,9 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(station, "\(title) must offer Create Station: " + app.debugDescription)
         XCTAssertTrue(favorite, "\(title) must offer Add to Favorites: " + app.debugDescription)
         attachScreenshot(named: screenshot, app: app)
-        closeContextMenu(marker: "Add to Playlist\u{2026}", openedFrom: row.frame, in: app)
+        withoutIdleWaits(app) {
+            closeContextMenu(marker: "Add to Playlist\u{2026}", openedFrom: row.frame, in: app)
+        }
         return offered && rating && station && favorite
     }
 
@@ -7659,6 +7660,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         }
         XCTAssertNotNil(firstTitle, "The station activation must report its returned track: \(proofMarkers(in: app))")
         guard let firstTitle else { return false }
+        print("DULCET STATION ACTIVATION source=\(source) title=\(firstTitle) baseline=\(markerBaseline.count) markers=\(proofMarkers(in: app))")
         let bar = app.buttons["dulcet.mini-player.open"].firstMatch
         let candidate = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             bar.exists && bar.label.contains(firstTitle)
