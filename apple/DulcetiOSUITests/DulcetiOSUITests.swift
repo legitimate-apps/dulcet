@@ -7769,6 +7769,13 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertEqual(finished["bytes"], String(original.count), "The file must hold the server's bytes")
         XCTAssertEqual(finished["sha256"], digest, "The file must hold the server's bytes")
         attachScreenshot(named: "search-result-download-ios", app: app)
+        var showsKept = false
+        withoutIdleWaits(app) {
+            result.press(forDuration: 1.2)
+            showsKept = app.buttons["Keep Download"].waitForExistence(timeout: 10)
+        }
+        XCTAssertTrue(showsKept, "The same Search result must see the completed download: " + app.debugDescription)
+        attachScreenshot(named: "search-result-downloaded-menu", app: app)
     }
 
     /// The handoff, each step observed on its own:
