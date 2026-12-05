@@ -7635,9 +7635,10 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         let sourceLine = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Playing from \(source) Station")).firstMatch
         XCTAssertTrue(sourceLine.waitForExistence(timeout: 10), "The queue must name its station: " + app.debugDescription)
         attachScreenshot(named: screenshot, app: app)
+        let sourcePresent = sourceLine.exists
         let close = app.buttons["dulcet.now-playing.close"].firstMatch
         if close.waitForExistence(timeout: 5) { close.tap() }
-        return sourceLine.exists
+        return sourcePresent
     }
 
     /// A track's search result offers Download in its menu, and choosing it downloads that track:

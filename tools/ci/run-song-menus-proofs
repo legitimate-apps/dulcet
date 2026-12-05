@@ -1,0 +1,30 @@
+#!/bin/bash
+# Run the complete song-menu, playlist-filling and seeded-station iPhone proofs. The caller supplies
+# the built product and disposable Dulcet Server through with-my-library-fixture.
+set -euo pipefail
+
+: "${RUNNER_TEMP:?RUNNER_TEMP must be set}"
+
+xcodebuild test-without-building \
+    -project apple/Dulcet.xcodeproj -scheme DulcetiOS -configuration Debug \
+    -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=latest' \
+    -derivedDataPath "$RUNNER_TEMP/DulcetiOSDerivedData" \
+    -parallel-testing-enabled NO \
+    -test-timeouts-enabled YES -default-test-execution-time-allowance 900 -maximum-test-execution-time-allowance 900 \
+    -resultBundlePath "$RUNNER_TEMP/dulcet-ios-song-menus.xcresult" \
+    -only-testing:DulcetiOSUITests/DulcetiOSUITests/testASearchSongMenuOffersPlaylistRatingAndStationOnIPhone \
+    -only-testing:DulcetiOSUITests/DulcetiOSUITests/testAnEmptyPlaylistAddsSongsFromItsOwnPageAndEditOnIPhone \
+    -only-testing:DulcetiOSUITests/DulcetiOSUITests/testSongMenusOfferPlaylistRatingAndStationAcrossSurfacesOnIPhone \
+    -only-testing:DulcetiOSUITests/DulcetiOSUITests/testCreateStationFromSongAndArtistStartsTheirQueuesOnIPhone 2>&1 |
+    tee "$RUNNER_TEMP/dulcet-ios-song-menus.log"
+python3 tools/verify-xcode-test-execution \
+    "$RUNNER_TEMP/dulcet-ios-song-menus.xcresult" \
+    DulcetiOSUITests.DulcetiOSUITests \
+    testASearchSongMenuOffersPlaylistRatingAndStationOnIPhone \
+    testAnEmptyPlaylistAddsSongsFromItsOwnPageAndEditOnIPhone \
+    testSongMenusOfferPlaylistRatingAndStationAcrossSurfacesOnIPhone \
+    testCreateStationFromSongAndArtistStartsTheirQueuesOnIPhone
+python3 tools/swift-testing-junit \
+    "$RUNNER_TEMP/dulcet-ios-song-menus.xcresult" \
+    "$RUNNER_TEMP/dulcet-ios-song-menus-junit/TEST-DulcetiOSUITests.xml" \
+    DulcetiOSUITests
