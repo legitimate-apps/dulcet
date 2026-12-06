@@ -282,11 +282,13 @@ internal class LibraryReader(
     /**
      * An ordinary request failed with a transport error while the platform reports a network path.
      * One `ping` decides it: answered, the failure was that request's alone and nothing changes;
-     * failing the same way, the server is [serverUnreachable]. Never more than one at a time, and
-     * never for a failure of the probe's own `ping`.
+     * failing the same way, the server is [serverUnreachable]. Never more than one at a time, never
+     * for a failure of the probe's own `ping`, and never in the background (§16.11: nothing is read
+     * there), where the failure leaves the flag as it was. A reconnect's own reads never ask: the
+     * reconnect decides the flag itself.
      */
     private fun suspectServerUnreachable() {
-        if (!online || serverUnreachable || serverProbe != null) return
+        if (!online || !foreground || serverUnreachable || serverProbe != null) return
         serverProbe = scope.launch { probeServer(rescheduled = false) }
     }
 
@@ -1115,14 +1117,14 @@ internal class LibraryReader(
             throw cancelled
         } catch (failure: LibraryRequestFailure) {
             if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
-            if (online && (failure.error == DomainError.Transport.Unreachable || failure.error == DomainError.Transport.Timeout)) {
+            if (!whileOffline && online && (failure.error == DomainError.Transport.Unreachable || failure.error == DomainError.Transport.Timeout)) {
                 suspectServerUnreachable()
             }
             throw failure
         } catch (failure: Throwable) {
             if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
             val error = failure.asReaderError()
-            if (online && (error == DomainError.Transport.Unreachable || error == DomainError.Transport.Timeout)) {
+            if (!whileOffline && online && (error == DomainError.Transport.Unreachable || error == DomainError.Transport.Timeout)) {
                 suspectServerUnreachable()
             }
             // The local-HTTP policy refuses before any socket opens, so nothing it stops was sent.

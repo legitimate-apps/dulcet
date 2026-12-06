@@ -968,10 +968,22 @@ class ReaderCurrentOrOfflineTest {
         advanceUntilIdle()
         assertEquals(setOf(LibraryPlayability.Streamable), detailPubs.last.undownloadedPlayability(), "fixture: online tracks stream")
 
+        // In the background nothing is read (§16.11): a timeout there sends no ping and changes nothing.
         env.server.failWithError["getAlbumList2"] = DomainError.Transport.Timeout
+        env.server.failWithError["ping"] = DomainError.Transport.Timeout
+        val backgroundMark = env.server.log.size
+        session.reader.open(LibraryQuery.AlbumList(AlbumListType.Random)) {}.also { advanceUntilIdle() }.close()
+        val backgroundSent = env.server.log.drop(backgroundMark).map { it.endpoint }
+        assertTrue("getAlbumList2" in backgroundSent, "fixture: the list read was sent and timed out: $backgroundSent")
+        assertFalse("ping" in backgroundSent, "nothing is read in the background: $backgroundSent")
+        assertFalse(session.reader.serverUnreachable)
+        env.server.failWithError.remove("ping")
+
+        session.reader.setForeground(true)
+        runCurrent()
         val before = env.server.log.size
         val slow = session.reader.open(LibraryQuery.AlbumList(AlbumListType.Newest)) {}
-        advanceUntilIdle()
+        runCurrent()
         val sent = env.server.log.drop(before).map { it.endpoint }
         assertTrue("getAlbumList2" in sent, "fixture: the list read was sent and timed out: $sent")
         assertEquals(1, sent.count { it == "ping" }, "one timed-out read is checked with exactly one ping: $sent")
@@ -982,16 +994,17 @@ class ReaderCurrentOrOfflineTest {
         // Control: the same timeout with a ping that fails too is an unreachable server.
         env.server.failWithError["ping"] = DomainError.Transport.Timeout
         val down = session.reader.open(LibraryQuery.AlbumList(AlbumListType.Frequent)) {}
-        advanceUntilIdle()
+        runCurrent()
         assertTrue(session.reader.serverUnreachable, "a timed-out ping must mark the server unreachable")
         assertEquals(setOf(LibraryPlayability.UnavailableOffline), detailPubs.last.undownloadedPlayability())
         down.close()
 
         // Any answered request clears it.
         env.server.failWithError.clear()
-        session.reader.open(LibraryQuery.Album(albumId(4))) {}.also { advanceUntilIdle() }.close()
+        session.reader.open(LibraryQuery.Album(albumId(4))) {}.also { runCurrent() }.close()
         assertFalse(session.reader.serverUnreachable)
         assertEquals(setOf(LibraryPlayability.Streamable), detailPubs.last.undownloadedPlayability())
+        session.reader.setForeground(false)
         detailHandle.close()
     }
 

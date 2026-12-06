@@ -2140,9 +2140,6 @@ class LibraryLyricsTest {
         /** Every epoch read a reconnect sent, in order; never in [log]. */
         val epochReads = mutableListOf<String>()
 
-        /** The reader's `ping`s, sent to tell one failed read from an unreachable server; never in [log]. */
-        var pings = 0
-
         override suspend fun request(endpoint: String, parameters: Map<String, String>, maxBodyBytes: Int): LibraryEndpointResponse {
             limited += endpoint to maxBodyBytes
             return super.request(endpoint, parameters, maxBodyBytes)
@@ -2154,11 +2151,6 @@ class LibraryLyricsTest {
             EPOCH_READS[endpoint]?.let { body ->
                 epochReads += endpoint
                 return LibraryEndpointResponse(200, body, "http://fixture.invalid/rest")
-            }
-            // The reader's check after a transport failure (the server answers it): not a lyrics request.
-            if (endpoint == "ping") {
-                pings++
-                return LibraryEndpointResponse(200, envelope(null), "http://fixture.invalid/rest")
             }
             log += endpoint to parameters
             status[endpoint]?.let { (code, body, retryAfter) ->
