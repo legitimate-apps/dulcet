@@ -811,8 +811,9 @@ internal class BoundSeenCache internal constructor(
     /**
      * When a server rescan regenerates track IDs within the same album, unambiguously 1-to-1
      * re-associate complete/stale downloads from the gone track to its newly-appearing replacement
-     * so downloaded files remain playable without re-downloading. Runs inside [writeAlbumDetail]'s
-     * transaction.
+     * so downloaded files remain playable without re-downloading. A match needs the same title,
+     * disc, track number and duration, no conflicting container, and no conflicting source size
+     * when both are known. Runs inside [writeAlbumDetail]'s transaction.
      */
     private fun reassociateRescannedDownloads(
         goneRawIds: List<String>,
@@ -866,6 +867,11 @@ internal class BoundSeenCache internal constructor(
                 ) {
                     return@forEach
                 }
+                // A different source file under the same title, position and duration (a re-rip,
+                // a remaster) is not the downloaded one: leave it to download afresh.
+                val downloadedSize = dl.source_size_bytes
+                val newSize = newTrack.sourceSizeBytes
+                if (downloadedSize != null && newSize != null && downloadedSize != newSize) return@forEach
                 val retention = offlineQueries.selectRetention(serverId, oldTrack.raw_id, dl.transcode_profile)
                     .executeAsOneOrNull()
                 downloadsQueries.deleteDownload(dl.download_id)
@@ -885,7 +891,7 @@ internal class BoundSeenCache internal constructor(
                     transcode_profile = dl.transcode_profile,
                     expected_container = dl.expected_container,
                     source_duration_milliseconds = newTrack.durationMilliseconds ?: dl.source_duration_milliseconds,
-                    source_size_bytes = dl.source_size_bytes,
+                    source_size_bytes = newSize ?: dl.source_size_bytes,
                     enqueue_sequence = dl.enqueue_sequence,
                     auth_generation = dl.auth_generation,
                     updated_at_wall_clock = dl.updated_at_wall_clock,
@@ -910,7 +916,9 @@ internal class BoundSeenCache internal constructor(
                         serverId,
                         newTrack.rawId,
                         newTrack.durationMilliseconds ?: snap.duration_milliseconds,
-                        snap.size_bytes,
+                        // The new track's own reading, as [upsertTrack] stored it; the gone
+                        // track's only when the server sent none.
+                        newTrack.sourceSizeBytes ?: snap.size_bytes,
                     )
                 }
                 if (downloadsQueries.selectDownloadsForItem(serverId, oldTrack.raw_id).executeAsList().isEmpty()) {

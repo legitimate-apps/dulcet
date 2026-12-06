@@ -911,8 +911,10 @@ class ReaderCurrentOrOfflineTest {
         assertTrue(detailPubs.last.items.isNotEmpty())
 
         // User leaves home: phone still has cellular (online == true) but server is unreachable.
+        // Every request fails alike, the reader's `ping` included.
         env.server.failWithError["getAlbumList2"] = DomainError.Transport.Unreachable
         env.server.failWithError["getScanStatus"] = DomainError.Transport.Unreachable
+        env.server.failWithError["ping"] = DomainError.Transport.Unreachable
         val newestPubs = Recorder<LibraryPublication>(env.server)
         val newestHandle = session.reader.open(LibraryQuery.AlbumList(AlbumListType.Newest), newestPubs)
         advanceUntilIdle()
@@ -938,6 +940,106 @@ class ReaderCurrentOrOfflineTest {
         newestHandle.close()
         detailHandle.close()
         gridHandle.close()
+    }
+
+    private fun LibraryPublication.undownloadedPlayability(): Set<LibraryPlayability> =
+        items.filterIsInstance<LibraryItem.Track>().filter { it.rawId != "album-0003-track-0" }.map { it.playability }.toSet()
+
+    /**
+     * One read that times out while the phone still has a network path says nothing about the
+     * server by itself: the reader asks it with one `ping`, and only a `ping` failing the same way
+     * makes undownloaded tracks unplayable. A later answered request makes them playable again.
+     */
+    @Test
+    fun oneTimedOutReadLeavesUndownloadedTracksPlayableUnlessThePingAlsoFails() = sessionTest { env ->
+        val session = LibraryReaderSession(
+            env.database.database,
+            env.cache(),
+            env.server,
+            env.scope,
+            LibraryReaderConfig(lookAheadMaxPerViewport = 0),
+            downloads = DownloadedTrackSource { setOf("album-0003-track-0") },
+            formPost = false,
+            foreground = false,
+        )
+        session.reader.connect()
+        val detailPubs = Recorder<LibraryPublication>(env.server)
+        val detailHandle = session.reader.open(LibraryQuery.Album(albumId(3)), detailPubs)
+        advanceUntilIdle()
+        assertEquals(setOf(LibraryPlayability.Streamable), detailPubs.last.undownloadedPlayability(), "fixture: online tracks stream")
+
+        env.server.failWithError["getAlbumList2"] = DomainError.Transport.Timeout
+        val before = env.server.log.size
+        val slow = session.reader.open(LibraryQuery.AlbumList(AlbumListType.Newest)) {}
+        advanceUntilIdle()
+        val sent = env.server.log.drop(before).map { it.endpoint }
+        assertTrue("getAlbumList2" in sent, "fixture: the list read was sent and timed out: $sent")
+        assertEquals(1, sent.count { it == "ping" }, "one timed-out read is checked with exactly one ping: $sent")
+        assertFalse(session.reader.serverUnreachable, "an answered ping must leave the server reachable")
+        assertEquals(setOf(LibraryPlayability.Streamable), detailPubs.last.undownloadedPlayability())
+        slow.close()
+
+        // Control: the same timeout with a ping that fails too is an unreachable server.
+        env.server.failWithError["ping"] = DomainError.Transport.Timeout
+        val down = session.reader.open(LibraryQuery.AlbumList(AlbumListType.Frequent)) {}
+        advanceUntilIdle()
+        assertTrue(session.reader.serverUnreachable, "a timed-out ping must mark the server unreachable")
+        assertEquals(setOf(LibraryPlayability.UnavailableOffline), detailPubs.last.undownloadedPlayability())
+        down.close()
+
+        // Any answered request clears it.
+        env.server.failWithError.clear()
+        session.reader.open(LibraryQuery.Album(albumId(4))) {}.also { advanceUntilIdle() }.close()
+        assertFalse(session.reader.serverUnreachable)
+        assertEquals(setOf(LibraryPlayability.Streamable), detailPubs.last.undownloadedPlayability())
+        detailHandle.close()
+    }
+
+    /**
+     * In the foreground, a server found unreachable is asked again after
+     * [LibraryReaderConfig.reconnectRetryInitialMillis] with no other request or report, so tracks
+     * become playable again once it answers; nothing is asked before the wait.
+     */
+    @Test
+    fun anUnreachableServerIsPingedAgainInTheForegroundAndRecovers() = sessionTest { env ->
+        val session = LibraryReaderSession(
+            env.database.database,
+            env.cache(),
+            env.server,
+            env.scope,
+            LibraryReaderConfig(lookAheadMaxPerViewport = 0),
+            downloads = DownloadedTrackSource { setOf("album-0003-track-0") },
+            formPost = false,
+            foreground = false,
+        )
+        session.reader.connect()
+        val detailPubs = Recorder<LibraryPublication>(env.server)
+        val detailHandle = session.reader.open(LibraryQuery.Album(albumId(3)), detailPubs)
+        advanceUntilIdle()
+        session.reader.setForeground(true)
+        runCurrent()
+
+        env.server.failWithError["getAlbumList2"] = DomainError.Transport.Unreachable
+        env.server.failWithError["ping"] = DomainError.Transport.Unreachable
+        val list = session.reader.open(LibraryQuery.AlbumList(AlbumListType.Newest)) {}
+        runCurrent()
+        assertTrue(session.reader.serverUnreachable, "fixture: the read and its ping both failed")
+        assertEquals(setOf(LibraryPlayability.UnavailableOffline), detailPubs.last.undownloadedPlayability())
+
+        env.server.failWithError.clear()
+        val pingsBefore = env.server.log.count { it.endpoint == "ping" }
+        advanceTimeBy(session.reader.config.reconnectRetryInitialMillis - 1)
+        runCurrent()
+        assertEquals(pingsBefore, env.server.log.count { it.endpoint == "ping" }, "pinged again before the wait")
+        assertTrue(session.reader.serverUnreachable)
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals(pingsBefore + 1, env.server.log.count { it.endpoint == "ping" }, "no re-probe after the wait")
+        assertFalse(session.reader.serverUnreachable, "an answered re-probe must clear the flag")
+        assertEquals(setOf(LibraryPlayability.Streamable), detailPubs.last.undownloadedPlayability())
+        session.reader.setForeground(false)
+        list.close()
+        detailHandle.close()
     }
 
     @Test
@@ -1004,5 +1106,176 @@ class ReaderCurrentOrOfflineTest {
 
         assertEquals(1, db.downloadsQueries.selectDownloadsForItem(cache.serverId, "dup-a").executeAsList().size)
         assertTrue(db.downloadsQueries.selectDownloadsForItem(cache.serverId, "dup-b").executeAsList().isEmpty())
+    }
+
+    // ---- Rescan re-association: what must NOT move, and what moves with the file ------------------
+
+    private fun rescanTrack(
+        rawId: String,
+        disc: Int? = 1,
+        number: Int? = 1,
+        title: String = "Intro",
+        duration: Long = 60_000,
+        container: AudioContainer? = AudioContainer.Flac,
+        size: Long? = null,
+    ) = CacheTrackRecord(
+        rawId = rawId,
+        albumRawId = "rescan-album",
+        title = title,
+        albumTitle = "Rescan",
+        discNumber = disc,
+        trackNumber = number,
+        durationMilliseconds = duration,
+        sourceContainer = container,
+        sourceSizeBytes = size,
+    )
+
+    /** A complete original-profile download of [rawId] at `<rawId>.file`, explicitly kept. */
+    private fun seedCompleteDownload(env: SessionEnv, serverId: String, rawId: String, sourceSize: Long? = null) {
+        val db = env.database.database
+        db.downloadsQueries.insertExistingDownload(
+            server_id = serverId,
+            raw_id = rawId,
+            transcode_profile = DownloadIdentity.ORIGINAL_PROFILE,
+            download_id = "dl-$rawId",
+            state = "complete",
+            file_relative_path = "$rawId.file",
+            expected_byte_length = 4096L,
+            file_size_bytes = 4096L,
+        )
+        db.downloadsQueries.insertDownloadPolicyState(
+            server_id = serverId,
+            raw_id = rawId,
+            transcode_profile = DownloadIdentity.ORIGINAL_PROFILE,
+            expected_container = "flac",
+            source_duration_milliseconds = 60_000,
+            source_size_bytes = sourceSize,
+            enqueue_sequence = 0,
+            auth_generation = 1,
+            updated_at_wall_clock = 1_000,
+        )
+        db.offlineLibraryQueries.upsertRetention(serverId, rawId, DownloadIdentity.ORIGINAL_PROFILE, 1, 0, 0, 1_000)
+        db.seenCacheQueries.insertPin(serverId, "track", rawId, "download")
+    }
+
+    /** Writes [before], seeds downloads of [downloaded], rescans to [after]; returns each id's file path. */
+    private fun TestScope.rescan(
+        env: SessionEnv,
+        before: List<CacheTrackRecord>,
+        downloaded: List<String>,
+        after: List<CacheTrackRecord>,
+        sourceSize: Long? = null,
+    ): Map<String, String?> {
+        val cache = env.cache()
+        val album = CacheAlbumRecord("rescan-album", "Rescan", songCount = before.size)
+        cache.writeAlbumDetail(CacheWriteStamp(cache.issue(), 1_000, "e1"), album, before)
+        downloaded.forEach { seedCompleteDownload(env, cache.serverId, it, sourceSize) }
+        cache.writeAlbumDetail(CacheWriteStamp(cache.issue(), 2_000, "e2"), album.copy(songCount = after.size), after)
+        val db = env.database.database
+        return (before + after).map { it.rawId }.distinct().associateWith { id ->
+            db.downloadsQueries.selectDownloadByIdentity(cache.serverId, id, DownloadIdentity.ORIGINAL_PROFILE)
+                .executeAsOneOrNull()?.file_relative_path
+        }
+    }
+
+    @Test
+    fun rescanMovesNothingWhenTwoNewTracksShareTheGoneTracksKey() = sessionTest { env ->
+        val paths = rescan(
+            env,
+            before = listOf(rescanTrack("old-a")),
+            downloaded = listOf("old-a"),
+            after = listOf(rescanTrack("new-a"), rescanTrack("new-b")),
+        )
+        assertEquals("old-a.file", paths["old-a"], "an ambiguous replacement must leave the download where it was")
+        assertNull(paths["new-a"])
+        assertNull(paths["new-b"])
+    }
+
+    @Test
+    fun rescanMovesNothingWhenTwoGoneTracksShareTheNewTracksKey() = sessionTest { env ->
+        // Only one of the two gone tracks was downloaded; the other still makes the key ambiguous.
+        val paths = rescan(
+            env,
+            before = listOf(rescanTrack("old-a"), rescanTrack("old-b")),
+            downloaded = listOf("old-a"),
+            after = listOf(rescanTrack("new-a")),
+        )
+        assertEquals("old-a.file", paths["old-a"])
+        assertNull(paths["new-a"], "one of two identical gone tracks must not be guessed onto the new one")
+    }
+
+    @Test
+    fun rescanMovesEachDiscsTrackToTheSameDisc() = sessionTest { env ->
+        val paths = rescan(
+            env,
+            before = listOf(rescanTrack("old-d1", disc = 1), rescanTrack("old-d2", disc = 2)),
+            downloaded = listOf("old-d1", "old-d2"),
+            after = listOf(rescanTrack("new-d2", disc = 2), rescanTrack("new-d1", disc = 1)),
+        )
+        assertEquals("old-d1.file", paths["new-d1"], "disc 1's file must follow disc 1's track: $paths")
+        assertEquals("old-d2.file", paths["new-d2"], "disc 2's file must follow disc 2's track: $paths")
+        assertNull(paths["old-d1"])
+        assertNull(paths["old-d2"])
+    }
+
+    @Test
+    fun rescanDoesNotMoveADownloadOntoATrackWhoseDurationDiffers() = sessionTest { env ->
+        val paths = rescan(
+            env,
+            before = listOf(rescanTrack("old-a", duration = 60_000)),
+            downloaded = listOf("old-a"),
+            after = listOf(rescanTrack("new-a", duration = 61_000)),
+        )
+        assertEquals("old-a.file", paths["old-a"])
+        assertNull(paths["new-a"])
+    }
+
+    @Test
+    fun rescanDoesNotMoveADownloadOntoATrackInAnotherContainer() = sessionTest { env ->
+        val paths = rescan(
+            env,
+            before = listOf(rescanTrack("old-a", container = AudioContainer.Flac)),
+            downloaded = listOf("old-a"),
+            after = listOf(rescanTrack("new-a", container = AudioContainer.Mp3)),
+        )
+        assertEquals("old-a.file", paths["old-a"], "a FLAC download must not stand in for an MP3 source")
+        assertNull(paths["new-a"])
+    }
+
+    @Test
+    fun rescanDoesNotMoveADownloadOntoASourceOfAnotherSize() = sessionTest { env ->
+        val paths = rescan(
+            env,
+            before = listOf(rescanTrack("old-a", size = 1_000_000)),
+            downloaded = listOf("old-a"),
+            after = listOf(rescanTrack("new-a", size = 1_200_000)),
+            sourceSize = 1_000_000,
+        )
+        assertEquals("old-a.file", paths["old-a"], "a re-ripped file of another size is not the downloaded one")
+        assertNull(paths["new-a"])
+    }
+
+    @Test
+    fun aMovedDownloadKeepsItsRetentionAndPinAndTakesTheNewTracksSize() = sessionTest { env ->
+        // The download recorded no source size; the old snapshot says 1 000 000 and the new track
+        // 1 200 000. The new track's reading is what the moved row and snapshot must carry.
+        val paths = rescan(
+            env,
+            before = listOf(rescanTrack("old-a", size = 1_000_000)),
+            downloaded = listOf("old-a"),
+            after = listOf(rescanTrack("new-a", size = 1_200_000)),
+            sourceSize = null,
+        )
+        assertEquals("old-a.file", paths["new-a"], "fixture: the download moved")
+        val cache = env.cache()
+        val db = env.database.database
+        val retention = db.offlineLibraryQueries.selectRetention(cache.serverId, "new-a", DownloadIdentity.ORIGINAL_PROFILE).executeAsOneOrNull()
+        assertEquals(1L, retention?.explicit_download, "the explicit keep must move with the file")
+        val pins = db.seenCacheQueries.selectPins(cache.serverId).executeAsList().filter { it.reason == "download" }.map { it.raw_id }
+        assertTrue("new-a" in pins, "the download pin must move: $pins")
+        assertFalse("old-a" in pins, "the gone track's pin must go: $pins")
+        val moved = db.downloadsQueries.selectDownloadByIdentity(cache.serverId, "new-a", DownloadIdentity.ORIGINAL_PROFILE).executeAsOne()
+        assertEquals(1_200_000L, moved.source_size_bytes)
+        assertEquals(1_200_000L, db.offlineLibraryQueries.selectSourceSnapshot(cache.serverId, "new-a").executeAsOneOrNull()?.size_bytes)
     }
 }

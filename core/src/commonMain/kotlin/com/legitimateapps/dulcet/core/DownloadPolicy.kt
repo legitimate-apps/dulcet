@@ -121,6 +121,13 @@ public data class DownloadReconciliationResult(
     val missingFileRawIds: Set<String> = emptySet(),
 )
 
+/** One stored file to check by its metadata: where it should be and its recorded length, if any. */
+public data class StoredFileCheck(
+    val downloadId: DownloadId,
+    val path: String,
+    val exactByteLength: Long?,
+)
+
 public data class StoredFilesVerificationResult(
     val missingDownloadIds: Set<DownloadId>,
     val missingFileRawIds: Set<String>,
@@ -848,11 +855,30 @@ internal class DownloadPolicyEngine(
     }
 
     /**
-     * Checks every complete/stale file of [serverId] on disk. Missing or corrupt cache entries are
-     * removed; missing or corrupt retained downloads are repaired to `Interrupted` with retry backoff
-     * cleared so they are never reported playable and can be downloaded again immediately.
+     * Every complete/stale file of [serverId], with the absolute path it should be at and its
+     * recorded length (null when none was recorded): a database read only, so a platform can run
+     * the size checks off its main thread and hand back the ones that failed.
      */
-    fun verifyStoredFiles(serverId: String, wallClockMilliseconds: Long): StoredFilesVerificationResult {
+    fun storedFileChecks(serverId: String): List<StoredFileCheck> {
+        requireReconciled()
+        requireMediaBinding(serverId)
+        return store.forServer(serverId)
+            .filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
+            .map { StoredFileCheck(it.downloadId, files.destinationPath(it).toString(), it.exactByteLength) }
+    }
+
+    /**
+     * Checks complete/stale files of [serverId] on disk — all of them, or only [onlyDownloadIds] —
+     * by their metadata alone: a regular, non-empty file at the recorded length. Contents are never
+     * read; playback validates a file when it opens it. Missing or mis-sized cache entries are
+     * removed; missing or mis-sized retained downloads are repaired to `Interrupted`, so they are
+     * never reported playable and are downloaded again when the person asks.
+     */
+    fun verifyStoredFiles(
+        serverId: String,
+        wallClockMilliseconds: Long,
+        onlyDownloadIds: Set<DownloadId>? = null,
+    ): StoredFilesVerificationResult {
         requireReconciled()
         requireMediaBinding(serverId)
         val missingDownloadIds = mutableSetOf<DownloadId>()
@@ -860,11 +886,9 @@ internal class DownloadPolicyEngine(
         val removedCacheIds = mutableSetOf<DownloadId>()
         store.forServer(serverId)
             .filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
+            .filter { onlyDownloadIds == null || it.downloadId in onlyDownloadIds }
             .forEach { row ->
-                val plan = offlinePlaybackPlan(row.identity)
-                val valid = plan is OfflinePlaybackPlanResult.Available &&
-                    verifyOffline(plan.plan) == OfflinePlaybackVerification.Valid
-                if (valid) return@forEach
+                if (files.destinationMatchesMetadata(row)) return@forEach
                 if (isCacheOnly(row.identity)) {
                     remove(row.identity)?.let { removedCacheIds += it.downloadId }
                 } else {

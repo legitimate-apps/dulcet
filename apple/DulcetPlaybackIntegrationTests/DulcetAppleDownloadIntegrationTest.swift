@@ -126,7 +126,10 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         try FileManager.default.removeItem(at: downloadedFiles[0])
 
         controller.verifyStoredFiles()
-        XCTAssertEqual(missingNotices, [1])
+        // The size checks run off the main actor; the repair lands back on it.
+        try await waitUntil(timeout: .seconds(5), failureMessage: "the missing file was not reported") {
+            missingNotices == [1]
+        }
         XCTAssertEqual(controller.status(for: downloadedTrack.id), .missingFile)
         XCTAssertNil(controller.offlinePlaybackAsset(for: downloadedTrack))
 

@@ -238,8 +238,10 @@ internal class LibraryReader(
      */
     /**
      * True when the platform still reports a network path (`online == true`) — for example cellular
-     * away from home — but live server contact has failed with a transport error. Cleared on any
-     * successful server response or connectivity state change.
+     * away from home — but live server contact has failed with a transport error: a reconnect's
+     * epoch read, or a [probeServer] `ping` sent after an ordinary request failed that way. One
+     * failed request alone never sets it; a single slow read must not make every undownloaded
+     * track unplayable. Cleared on any successful server response or connectivity state change.
      */
     internal var serverUnreachable: Boolean = false
         private set
@@ -251,13 +253,14 @@ internal class LibraryReader(
         if (changed && republish) {
             visibleHandles().forEach(ReaderHandle::republish)
             localPlayabilityChanged?.invoke()
-        } else if (changed && value) {
-            scope.launch {
-                if (online && serverUnreachable) {
-                    visibleHandles().forEach(ReaderHandle::republish)
-                    localPlayabilityChanged?.invoke()
-                }
-            }
+        }
+        if (changed && !value) {
+            serverProbe?.cancel()
+            serverProbe = null
+            serverProbeDelayMillis = config.reconnectRetryInitialMillis
+        }
+        if (changed && value && foreground && serverProbe == null) {
+            serverProbe = scope.launch { probeServer(rescheduled = true) }
         }
     }
 
@@ -265,6 +268,66 @@ internal class LibraryReader(
         if (value && !connected) breaker.reset()
         connected = value
         serverUnreachable = false
+        serverProbe?.cancel()
+        serverProbe = null
+        serverProbeDelayMillis = config.reconnectRetryInitialMillis
+    }
+
+    /** The `ping` that decides whether a transport failure speaks for the server; null when none is pending. */
+    private var serverProbe: Job? = null
+
+    /** The wait before the next re-probe of a server found unreachable; doubled to the reconnect cap. */
+    private var serverProbeDelayMillis: Long = config.reconnectRetryInitialMillis
+
+    /**
+     * An ordinary request failed with a transport error while the platform reports a network path.
+     * One `ping` decides it: answered, the failure was that request's alone and nothing changes;
+     * failing the same way, the server is [serverUnreachable]. Never more than one at a time, and
+     * never for a failure of the probe's own `ping`.
+     */
+    private fun suspectServerUnreachable() {
+        if (!online || serverUnreachable || serverProbe != null) return
+        serverProbe = scope.launch { probeServer(rescheduled = false) }
+    }
+
+    /**
+     * Sends the probe `ping`. While the server stays unreachable, the app in the foreground and the
+     * platform reporting a path, it is sent again after [serverProbeDelayMillis] (backoff to
+     * [LibraryReaderConfig.reconnectRetryMaxMillis]) — scheduled by [setServerUnreachable] whoever
+     * set the flag — so the flag never outlives the outage by more than one wait. Any answered
+     * request clears the flag ([issue]); the background cancels the re-probe.
+     */
+    private suspend fun probeServer(rescheduled: Boolean) {
+        if (rescheduled) {
+            val wait = serverProbeDelayMillis
+            serverProbeDelayMillis = minOf(wait * 2, config.reconnectRetryMaxMillis)
+            delay(wait)
+            if (!foreground || !online || !serverUnreachable) {
+                serverProbe = null
+                return
+            }
+        }
+        // The ping's error when it failed; null as well for a failure that says nothing about the
+        // server (a refusal at the queue, the reader's own failure), told apart by [answered].
+        var answered = false
+        val error = try {
+            sendChecked("ping")
+            answered = true
+            null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: LibraryRequestFailure) {
+            failure.error
+        } catch (failure: Throwable) {
+            null
+        }
+        serverProbe = null
+        val transport = error == DomainError.Transport.Unreachable || error == DomainError.Transport.Timeout
+        when {
+            answered -> serverProbeDelayMillis = config.reconnectRetryInitialMillis
+            transport && online && !serverUnreachable -> setServerUnreachable(true, republish = true)
+            serverUnreachable && online && foreground -> serverProbe = scope.launch { probeServer(rescheduled = true) }
+        }
     }
 
     /**
@@ -655,6 +718,8 @@ internal class LibraryReader(
         if (!foreground) {
             reconnectRetry?.cancel()
             reconnectRetry = null
+            serverProbe?.cancel()
+            serverProbe = null
             return
         }
         if ((!online || serverUnreachable) && reachable) {
@@ -1051,14 +1116,14 @@ internal class LibraryReader(
         } catch (failure: LibraryRequestFailure) {
             if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
             if (online && (failure.error == DomainError.Transport.Unreachable || failure.error == DomainError.Transport.Timeout)) {
-                setServerUnreachable(true, republish = false)
+                suspectServerUnreachable()
             }
             throw failure
         } catch (failure: Throwable) {
             if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
             val error = failure.asReaderError()
             if (online && (error == DomainError.Transport.Unreachable || error == DomainError.Transport.Timeout)) {
-                setServerUnreachable(true, republish = false)
+                suspectServerUnreachable()
             }
             // The local-HTTP policy refuses before any socket opens, so nothing it stops was sent.
             val neverSent = failure is LocalHttpPolicyFailure || provesNeverConnected(failure)

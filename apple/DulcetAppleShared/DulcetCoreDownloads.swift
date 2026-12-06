@@ -532,9 +532,70 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         )
     }
 
+    /// How often stored files are checked at most: every return to the foreground asks, and a
+    /// library of thousands of files is not stat'ed each time.
+    static let storedFilesVerificationInterval: Duration = .seconds(10 * 60)
+    /// The last check, per client, on the monotonic clock; never persisted.
+    private var storedFilesVerifiedAt: (client: ObjectIdentifier, at: ContinuousClock.Instant)?
+    private var storedFilesVerificationInFlight = false
+
+    private struct StoredFileCheck: Sendable {
+        let downloadIdentifier: String
+        let path: String
+        let exactByteLength: Int64?
+    }
+
+    /// Checks that each complete download's file is still there at its recorded size. The core
+    /// lists the files on the main actor (a database read); the size checks run off it; the core
+    /// then re-checks and repairs only the files that failed. At most one check per client per
+    /// `storedFilesVerificationInterval`, and never two at once.
     func verifyStoredFiles() {
-        guard reconciled, let account, let client else { return }
-        let outcome = client.verifyStoredFiles(wallClockMilliseconds: Date().downloadWallClockMilliseconds)
+        guard reconciled, account != nil, let client, !storedFilesVerificationInFlight else { return }
+        let clientID = ObjectIdentifier(client)
+        let now = ContinuousClock.now
+        if let last = storedFilesVerifiedAt, last.client == clientID,
+           last.at.duration(to: now) < Self.storedFilesVerificationInterval { return }
+        let listed = client.storedFileChecks()
+        guard listed.errorKind == nil,
+              listed.downloadIdentifiers.count == listed.paths.count,
+              listed.paths.count == listed.exactByteLengths.count else { return }
+        let checks = listed.downloadIdentifiers.indices.map { index in
+            let length = listed.exactByteLengths[index].int64Value
+            return StoredFileCheck(
+                downloadIdentifier: listed.downloadIdentifiers[index],
+                path: listed.paths[index],
+                exactByteLength: length < 0 ? nil : length
+            )
+        }
+        storedFilesVerifiedAt = (clientID, now)
+        storedFilesVerificationInFlight = true
+        let generation = reconciliationGeneration
+        Task.detached(priority: .utility) { [weak self] in
+            let failing = Self.storedFilesFailingMetadata(checks)
+            await self?.finishStoredFilesVerification(failing: failing, clientID: clientID, generation: generation)
+        }
+    }
+
+    /// Size only, never contents: a regular, non-empty file at the recorded length.
+    private nonisolated static func storedFilesFailingMetadata(_ checks: [StoredFileCheck]) -> [String] {
+        checks.compactMap { check in
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: check.path),
+                  attributes[.type] as? FileAttributeType == .typeRegular,
+                  let size = (attributes[.size] as? NSNumber)?.int64Value, size > 0,
+                  check.exactByteLength.map({ $0 == size }) ?? true
+            else { return check.downloadIdentifier }
+            return nil
+        }
+    }
+
+    private func finishStoredFilesVerification(failing: [String], clientID: ObjectIdentifier, generation: Int) {
+        storedFilesVerificationInFlight = false
+        guard !failing.isEmpty, reconciled, generation == reconciliationGeneration,
+              let account, let client, ObjectIdentifier(client) == clientID else { return }
+        let outcome = client.verifyStoredFiles(
+            wallClockMilliseconds: Date().downloadWallClockMilliseconds,
+            downloadIdentifiers: failing
+        )
         guard outcome.errorKind == nil else { return }
         let missing = Set(outcome.missingFileRawIds)
         let newlyMissing = missing.subtracting(missingFileRawIDs)

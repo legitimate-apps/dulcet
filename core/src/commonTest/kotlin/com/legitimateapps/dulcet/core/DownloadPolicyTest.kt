@@ -663,6 +663,46 @@ class DownloadPolicyTest {
         assertNull(retried?.retryNotBeforeWallClock)
     }
 
+    /**
+     * The sweep is a size check, never a read of contents: a file at its recorded length is kept,
+     * whatever its bytes; the listing names each file's path and length; and a run limited to the
+     * files a platform's own size check failed repairs those alone.
+     */
+    @Test
+    fun storedFileVerificationChecksSizeOnlyAndCanBeLimitedToListedFiles() = withFixture { fixture ->
+        fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        fun promoted(rawId: String): DownloadRecord {
+            val row = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, rawId, "original")))
+            fixture.engine.writeCompletedTemporaryFile(row.downloadId, MP3_BYTES)
+            return assertIs<DownloadPromotionResult.Promoted>(
+                fixture.engine.promote(row.downloadId, DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(MP3_BYTES.size.toLong()))),
+            ).record
+        }
+        val sameSize = promoted("same-size-track")
+        val listedMissing = promoted("listed-missing-track")
+        val unlistedMissing = promoted("unlisted-missing-track")
+
+        val checks = fixture.engine.storedFileChecks(SERVER_ID).associateBy { it.downloadId }
+        assertEquals(setOf(sameSize.downloadId, listedMissing.downloadId, unlistedMissing.downloadId), checks.keys)
+        assertEquals((fixture.root / sameSize.fileRelativePath).toString(), checks.getValue(sameSize.downloadId).path)
+        assertEquals(MP3_BYTES.size.toLong(), checks.getValue(sameSize.downloadId).exactByteLength)
+
+        // Same length, other bytes: metadata cannot tell, and the sweep must not read the file.
+        FileSystem.SYSTEM.write(fixture.root / sameSize.fileRelativePath) { write(ByteArray(MP3_BYTES.size)) }
+        FileSystem.SYSTEM.delete(fixture.root / listedMissing.fileRelativePath, mustExist = true)
+        FileSystem.SYSTEM.delete(fixture.root / unlistedMissing.fileRelativePath, mustExist = true)
+
+        val limited = fixture.engine.verifyStoredFiles(SERVER_ID, NOW + 1_000, setOf(listedMissing.downloadId, sameSize.downloadId))
+        assertEquals(setOf("listed-missing-track"), limited.missingFileRawIds)
+        assertEquals(DownloadState.Complete, fixture.engine.record(sameSize.downloadId)?.state)
+        assertEquals(DownloadState.Interrupted, fixture.engine.record(listedMissing.downloadId)?.state)
+        assertEquals(DownloadState.Complete, fixture.engine.record(unlistedMissing.downloadId)?.state, "an unlisted file is left for the next sweep")
+
+        val full = fixture.engine.verifyStoredFiles(SERVER_ID, NOW + 2_000)
+        assertEquals(setOf("unlisted-missing-track"), full.missingFileRawIds)
+        assertEquals(DownloadState.Complete, fixture.engine.record(sameSize.downloadId)?.state)
+    }
+
     @Test
     fun relativePathResolvesAcrossSimulatedAppContainerUpdate() = withFixture { fixture ->
         fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))

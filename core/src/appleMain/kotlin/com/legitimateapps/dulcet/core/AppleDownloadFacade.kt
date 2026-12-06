@@ -37,6 +37,14 @@ public class AppleStoredFilesVerificationOutcomeDto internal constructor(
     public val errorKind: String?,
 )
 
+/** Stored files to check by size; parallel lists, `exactByteLengths` -1 where none was recorded. */
+public class AppleStoredFileChecksDto internal constructor(
+    public val downloadIdentifiers: List<String>,
+    public val paths: List<String>,
+    public val exactByteLengths: List<Long>,
+    public val errorKind: String?,
+)
+
 /** Result of removing explicit downloads through the core offline ownership path. */
 public class AppleDownloadRemovalOutcomeDto internal constructor(
     public val taskIdentifiersToCancel: List<String>,
@@ -378,9 +386,31 @@ public class AppleDownloadClient(
         AppleDownloadReconciliationOutcomeDto(emptyList(), emptyList(), emptyList(), "persistence")
     }
 
-    public fun verifyStoredFiles(wallClockMilliseconds: Long): AppleStoredFilesVerificationOutcomeDto = try {
+    /** The files to check off the main thread, by their size only ([verifyStoredFiles] repairs). */
+    public fun storedFileChecks(): AppleStoredFileChecksDto = try {
         requireReconciled()
-        val result = requireNotNull(engine).verifyStoredFiles(account.providerInstanceId, wallClockMilliseconds)
+        val checks = requireNotNull(engine).storedFileChecks(account.providerInstanceId)
+        AppleStoredFileChecksDto(
+            downloadIdentifiers = checks.map { it.downloadId.value },
+            paths = checks.map { it.path },
+            exactByteLengths = checks.map { it.exactByteLength ?: -1L },
+            errorKind = null,
+        )
+    } catch (_: Throwable) {
+        AppleStoredFileChecksDto(emptyList(), emptyList(), emptyList(), "persistence")
+    }
+
+    /** Re-checks the listed files (those a platform's size check failed) and repairs any that still fail. */
+    public fun verifyStoredFiles(
+        wallClockMilliseconds: Long,
+        downloadIdentifiers: List<String>,
+    ): AppleStoredFilesVerificationOutcomeDto = try {
+        requireReconciled()
+        val result = requireNotNull(engine).verifyStoredFiles(
+            account.providerInstanceId,
+            wallClockMilliseconds,
+            downloadIdentifiers.mapTo(mutableSetOf()) { DownloadId(it) },
+        )
         AppleStoredFilesVerificationOutcomeDto(
             missingDownloadIdentifiers = result.missingDownloadIds.map { it.value },
             missingFileRawIds = result.missingFileRawIds.toList(),
