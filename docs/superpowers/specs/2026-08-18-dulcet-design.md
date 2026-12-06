@@ -8158,14 +8158,17 @@ argue against the recorded rationale — not as filling in a blank.
 A song that has already played rides out a mid-song network loss from the buffer by asking for the
 same byte range again for up to 30 s, then route recovery restarts it at the confirmed position, now
 for single-address accounts too; a returning network retries a waiting recovery at once. A silent
-stall is nudged after 15 s and recovered after 30 s; a system pause withdraws recovery's Play, and one
-entry is restarted automatically at most five times. A resume after an interruption, by the system's
+stall is nudged after 15 s and recovered after 30 s. Recovery makes one last try just inside its 60 s
+budget instead of stopping about 30 s in. A system pause withdraws recovery's Play, and an unplugged
+output or an interruption still reaches recovery after the song has failed, without taking the failed
+attempt out of Failed; one entry is restarted automatically at most five times. A resume after an interruption, by the system's
 hint or a later Play, activates the session first and stays paused if the activation is refused; a
 media services reset activates again before the next Play. iOS and tvOS 27's life-cycle interruption
 notifications are observed beside the legacy ones, each half published once. OBSERVED on an iPhone
 simulator against a disposable Navidrome behind a dropout proxy: before the change an 8 s loss
 27 s into a song with about 20 s buffered stopped it with "stopped partway through"; after it, the
-same loss and a 45 s loss both played on without a tap. A real call, Bluetooth, a cellular handoff
+same loss and a 45 s loss both played on without a tap, a 75 s loss resumed by the last try, and
+an unplug while recovery waited left the song paused at Try Again after the network returned. A real call, Bluetooth, a cellular handoff
 and hours in a pocket are ASSUMED to take the same paths and are left to a device use test.
 
 **2026-12-05 — Complete song menus, playlist filling and seeded stations (§18.5, §18.6).**

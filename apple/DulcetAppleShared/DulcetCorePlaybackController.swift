@@ -2403,9 +2403,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         var delay = immediately && scheduled >= 0 ? 0 : scheduled
         // The backoff doubles (2, 4, 8, 16 s), so the next step would cross the 60 s budget
         // about 30 s in and leave half of it unused. One last try just inside it instead: a
-        // network that comes back after 45 s still plays on by itself.
+        // network that comes back after 45 s still plays on by itself. A returning network
+        // still asks for that try at once.
         let remaining = 60_000 - routeRecoveryElapsedMilliseconds()
-        if delay < 0, remaining > 2_000 { delay = remaining - 1_000 }
+        if delay < 0, remaining > 2_000 { delay = immediately ? 0 : remaining - 1_000 }
         guard delay >= 0 else {
             routePlaybackWanted = false
             engine.withdrawPausedSelection(for: .init(attemptID))
