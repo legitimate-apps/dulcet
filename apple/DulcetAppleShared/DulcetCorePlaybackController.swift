@@ -1845,12 +1845,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The system paused (a call, Siri, another app's audio, an unplugged or dropped output). A
     /// lost output is reported without a pause when nothing was sounding -- a song that failed
     /// and waits for recovery, a restart still opening -- since the engine had nothing to pause;
-    /// iOS moves to the speaker then, and Music would not start there later either.
+    /// Music would not start on the speaker later either. A route the person chose (the iPhone
+    /// speaker picked in Control Center) is not a lost output and withdraws nothing.
     private func isSystemPause(_ event: DulcetPlaybackEvent) -> Bool {
         switch event {
-        case .interruptionBegan, .routeChanged(_, _, _, didPause: true): return true
-        case let .routeChanged(_, old, new, didPause: false):
-            return new == .builtIn && old != .builtIn && (heldRouteFailureAttempt != nil || !pendingStarts.isEmpty)
+        case .interruptionBegan, .routeChanged(_, _, _, didPause: true, _): return true
+        case .routeChanged(_, _, _, didPause: false, lostOutput: true):
+            return heldRouteFailureAttempt != nil || !pendingStarts.isEmpty
         default: return false
         }
     }
@@ -1996,7 +1997,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 queueClient.recordFailedAfterPartial(attemptId: attemptID.rawValue,
                     positionMilliseconds: absoluteMediaMilliseconds(position, attemptID: attemptID), errorKind: error.coreName)
             }
-        case let .routeChanged(attemptID, old, new, didPause):
+        case let .routeChanged(attemptID, old, new, didPause, _):
             queueClient.recordRouteChanged(
                 attemptId: attemptID.rawValue,
                 oldRoute: old.coreName,

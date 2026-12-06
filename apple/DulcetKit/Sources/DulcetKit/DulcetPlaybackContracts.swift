@@ -319,7 +319,10 @@ public enum DulcetPlaybackEvent: Equatable, Sendable {
         attemptID: DulcetPlaybackAttemptID,
         old: DulcetPlaybackRouteKind,
         new: DulcetPlaybackRouteKind,
-        didPause: Bool
+        didPause: Bool,
+        /// The output in use went away (unplugged, out of Bluetooth range), as opposed to the
+        /// person or the system choosing another one.
+        lostOutput: Bool
     )
     case interruptionBegan(attemptID: DulcetPlaybackAttemptID, shouldResume: Bool)
     case interruptionEnded(attemptID: DulcetPlaybackAttemptID, shouldResume: Bool)
@@ -354,7 +357,7 @@ public enum DulcetPlaybackEvent: Equatable, Sendable {
              let .durationChanged(attemptID, _), let .seekCompleted(attemptID, _, _),
              let .seekFailed(attemptID, _, _), let .endedNaturally(attemptID, _),
              let .skipped(attemptID, _, _), let .failedBeforeStart(attemptID, _),
-             let .failedAfterPartial(attemptID, _, _), let .routeChanged(attemptID, _, _, _),
+             let .failedAfterPartial(attemptID, _, _), let .routeChanged(attemptID, _, _, _, _),
              let .interruptionBegan(attemptID, _), let .interruptionEnded(attemptID, _),
              let .rateChanged(attemptID, _), let .engineTornDown(attemptID, _),
              let .sourceRefreshRequired(attemptID, _), let .observationResynced(attemptID, _):

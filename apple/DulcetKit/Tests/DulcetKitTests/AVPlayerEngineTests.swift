@@ -3230,7 +3230,8 @@ struct AVPlayerEngineTests {
                 attemptID: playbackPlan.attemptID,
                 old: .bluetooth,
                 new: .builtIn,
-                didPause: true
+                didPause: true,
+                lostOutput: true
             ),
         ])
         #expect(mediaControls.transportPlayingStates == [true, true, false, true, false])
@@ -3428,7 +3429,7 @@ struct AVPlayerEngineTests {
             audioSession.publish(.routeChanged(old: old, new: new, becomingNoisy: false))
             try await waitUntil("route change was not emitted", engine: engine) { events.snapshot.count > mark }
             #expect(Array(events.snapshot.dropFirst(mark)) == [
-                .routeChanged(attemptID: playbackPlan.attemptID, old: old, new: new, didPause: false),
+                .routeChanged(attemptID: playbackPlan.attemptID, old: old, new: new, didPause: false, lostOutput: false),
             ])
             #expect(mediaControls.transportPlayingStates.last == false)
         }

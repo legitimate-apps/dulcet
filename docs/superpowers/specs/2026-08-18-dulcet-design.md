@@ -2034,7 +2034,7 @@ Listing route and interruption events is not a policy. The normative policy:
   the song has played, for single-address accounts, and a returning network retries a waiting
   recovery at once rather than at its next backoff step. Recovery gives up 60 s after it began,
   and after five automatic restarts of the same entry that each failed within 30 s of song of the
-  one before. A Pause, an interruption or a lost output (also when nothing was sounding: a song
+  one before. A Pause, an interruption or a lost output (unplugged or out of range, not a speaker the person picks; also when nothing was sounding: a song
   waiting for recovery, a restart still opening) withdraws the Play a recovery restarts with: a
   recovery waiting then is presented as the failure with Try Again, a restart still opening opens
   paused, and nothing starts by itself when the network returns. A Play the system refuses to

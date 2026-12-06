@@ -1806,7 +1806,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 attemptID: current.plan.attemptID,
                 old: old,
                 new: new,
-                didPause: didPause
+                didPause: didPause,
+                lostOutput: becomingNoisy
             ))
         case .externalPlaybackBegan:
             interruptionWasPlaying = false
