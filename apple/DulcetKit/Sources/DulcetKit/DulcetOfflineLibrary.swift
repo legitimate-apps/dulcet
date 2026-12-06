@@ -3,23 +3,29 @@ import SwiftUI
 
 public struct DulcetOfflineLibraryStorage: Sendable, Equatable {
     public var automaticDownloadsEnabled: Bool
+    public var automaticDownloadsOnCellular: Bool
     public var cacheBudgetBytes: Int64
     public var downloadBytes: Int64
     public var cacheBytes: Int64
     public var artworkBytes: Int64
     public var queuedAutomaticCount: Int
     public var completedAutomaticCount: Int
+    public var waitingForWiFiAutomaticCount: Int
 
-    public init(automaticDownloadsEnabled: Bool = false, cacheBudgetBytes: Int64 = 512 * 1_024 * 1_024,
+    public init(automaticDownloadsEnabled: Bool = false, automaticDownloadsOnCellular: Bool = false,
+                cacheBudgetBytes: Int64 = 512 * 1_024 * 1_024,
                 downloadBytes: Int64 = 0, cacheBytes: Int64 = 0, artworkBytes: Int64 = 0,
-                queuedAutomaticCount: Int = 0, completedAutomaticCount: Int = 0) {
+                queuedAutomaticCount: Int = 0, completedAutomaticCount: Int = 0,
+                waitingForWiFiAutomaticCount: Int = 0) {
         self.automaticDownloadsEnabled = automaticDownloadsEnabled
+        self.automaticDownloadsOnCellular = automaticDownloadsOnCellular
         self.cacheBudgetBytes = cacheBudgetBytes
         self.downloadBytes = downloadBytes
         self.cacheBytes = cacheBytes
         self.artworkBytes = artworkBytes
         self.queuedAutomaticCount = queuedAutomaticCount
         self.completedAutomaticCount = completedAutomaticCount
+        self.waitingForWiFiAutomaticCount = waitingForWiFiAutomaticCount
     }
 }
 
@@ -33,8 +39,13 @@ public enum DulcetArtworkCacheIntent: Sendable, Equatable {
 public protocol DulcetOfflineLibraryControlling: AnyObject {
     var offlineLibraryStorage: DulcetOfflineLibraryStorage { get }
     func setAutomaticDownloadsEnabled(_ enabled: Bool)
+    func setAutomaticDownloadsOnCellular(_ enabled: Bool)
     func setStreamingCacheBudgetBytes(_ bytes: Int64)
     func clearStreamingCache()
+}
+
+public extension DulcetOfflineLibraryControlling {
+    func setAutomaticDownloadsOnCellular(_ enabled: Bool) {}
 }
 
 /// One playlist's download as its page shows it (spec §14.5.2).
@@ -48,21 +59,26 @@ public struct DulcetPlaylistDownload: Sendable, Equatable {
     public var pendingCount: Int
     /// False while this device has not read the playlist's songs yet.
     public var songsKnown: Bool
+    /// Pending songs currently held on cellular until Wi-Fi is available.
+    public var waitingForWiFiCount: Int
 
     public init(wanted: Bool, automatic: Bool = false, songCount: Int = 0, downloadedCount: Int = 0,
-                pendingCount: Int = 0, songsKnown: Bool = true) {
+                pendingCount: Int = 0, songsKnown: Bool = true, waitingForWiFiCount: Int = 0) {
         self.wanted = wanted
         self.automatic = automatic
         self.songCount = songCount
         self.downloadedCount = downloadedCount
         self.pendingCount = pendingCount
         self.songsKnown = songsKnown
+        self.waitingForWiFiCount = waitingForWiFiCount
     }
 
     /// Every song the device knows is here.
     public var isComplete: Bool { wanted && songsKnown && songCount > 0 && downloadedCount >= songCount }
+    /// Songs are held on cellular waiting for Wi-Fi.
+    public var isWaitingForWiFi: Bool { wanted && !isComplete && waitingForWiFiCount > 0 && pendingCount == waitingForWiFiCount }
     /// Songs are still on their way.
-    public var isDownloading: Bool { wanted && !isComplete && (pendingCount > 0 || !songsKnown) }
+    public var isDownloading: Bool { wanted && !isComplete && !isWaitingForWiFi && (pendingCount > 0 || !songsKnown) }
 }
 
 @MainActor
@@ -152,6 +168,9 @@ struct DulcetOfflineLibrarySection: View {
                 // its own row; one shared row would let a picker's hit area take a neighbour's tap.
                 Section {
                     automaticDownloadsToggle
+                    if storage.automaticDownloadsEnabled {
+                        automaticDownloadsOnCellularToggle
+                    }
                 } header: {
                     Text(DulcetStrings.offlineMusic)
                 } footer: {
@@ -173,6 +192,9 @@ struct DulcetOfflineLibrarySection: View {
                 VStack(alignment: .leading, spacing: DulcetSpacing.md) {
                     Text(DulcetStrings.offlineMusic).font(.headline)
                     automaticDownloadsToggle
+                    if storage.automaticDownloadsEnabled {
+                        automaticDownloadsOnCellularToggle
+                    }
                     offlineMusicFooter.font(.footnote).dulcetForeground(.secondaryTextOnWindow)
                     storageSizes
                     cacheSizePicker
@@ -191,12 +213,27 @@ struct DulcetOfflineLibrarySection: View {
         )).accessibilityIdentifier("dulcet.offline.automaticDownloads")
     }
 
+    private var automaticDownloadsOnCellularToggle: some View {
+        Toggle(DulcetStrings.offlineAutomaticDownloadsOnCellular, isOn: Binding(
+            get: { storage.automaticDownloadsOnCellular },
+            set: { store.setAutomaticDownloadsOnCellular($0) }
+        )).accessibilityIdentifier("dulcet.offline.automaticDownloadsOnCellular")
+    }
+
     @ViewBuilder
     private var offlineMusicFooter: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
             Text(DulcetStrings.offlineAutomaticHint)
             if storage.automaticDownloadsEnabled {
-                Text(DulcetStrings.offlineDownloadProgress(completed: storage.completedAutomaticCount, remaining: storage.queuedAutomaticCount))
+                Text(storage.waitingForWiFiAutomaticCount > 0
+                     ? DulcetStrings.offlineDownloadWaitingForWiFi(
+                        completed: storage.completedAutomaticCount,
+                        waiting: storage.waitingForWiFiAutomaticCount
+                     )
+                     : DulcetStrings.offlineDownloadProgress(
+                        completed: storage.completedAutomaticCount,
+                        remaining: storage.queuedAutomaticCount
+                     ))
                     .accessibilityIdentifier("dulcet.offline.progress")
             }
         }

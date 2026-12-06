@@ -40,6 +40,7 @@ public actor DulcetArtworkDiskCache {
     }
 
     private let rootDirectory: URL
+    public let protectedDirectory: URL
     private let maximumByteCount: Int
     private let maximumEntryCount: Int
     private let fileManager: FileManager
@@ -51,6 +52,7 @@ public actor DulcetArtworkDiskCache {
 
     public init(
         rootDirectory: URL? = nil,
+        protectedDirectory: URL? = nil,
         maximumByteCount: Int = 128 * 1024 * 1024,
         maximumEntryCount: Int = 2_048,
         fileManager: FileManager = .default,
@@ -59,13 +61,36 @@ public actor DulcetArtworkDiskCache {
         precondition(maximumByteCount > 0)
         precondition(maximumEntryCount > 0)
         self.fileManager = fileManager
-        self.rootDirectory = (rootDirectory
+        let resolvedRoot = (rootDirectory
             ?? fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("DulcetArtwork", isDirectory: true))
             .standardizedFileURL.resolvingSymlinksInPath()
+        self.rootDirectory = resolvedRoot
+        let resolvedProtected: URL
+        if let protectedDirectory {
+            resolvedProtected = protectedDirectory
+        } else if rootDirectory == nil,
+                  let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            resolvedProtected = appSupport
+                .appendingPathComponent("Dulcet", isDirectory: true)
+                .appendingPathComponent("OfflineArtwork", isDirectory: true)
+        } else {
+            // Hidden sibling inside an injected test cache root so cache LRU enumeration ignores it.
+            resolvedProtected = resolvedRoot.appendingPathComponent(".offline-protected", isDirectory: true)
+        }
+        self.protectedDirectory = resolvedProtected.standardizedFileURL.resolvingSymlinksInPath()
         self.maximumByteCount = maximumByteCount
         self.maximumEntryCount = maximumEntryCount
         self.now = now
+        Self.excludeFromBackup(self.protectedDirectory, fileManager: fileManager)
+    }
+
+    private static func excludeFromBackup(_ directory: URL, fileManager: FileManager) {
+        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var url = directory
+        try? url.setResourceValues(values)
     }
 
     /// A saved image and whether the server's short lifetime for it has run out.
@@ -81,6 +106,9 @@ public actor DulcetArtworkDiskCache {
     }
 
     public func saved(for key: DulcetArtworkCacheKey) -> Saved? {
+        if let protectedData = try? Data(contentsOf: protectedFileURL(for: key)), !protectedData.isEmpty {
+            return Saved(data: protectedData, isStale: false)
+        }
         loadIndexIfNeeded()
         let url = fileURL(for: key)
         guard let data = try? Data(contentsOf: url) else {
@@ -92,6 +120,40 @@ public actor DulcetArtworkDiskCache {
         try? fileManager.setAttributes([.modificationDate: access], ofItemAtPath: url.path)
         remember(Entry(url: url, byteCount: data.count, lastAccess: access))
         return Saved(data: data, isStale: isStale)
+    }
+
+    /// Persists a full-size cover for a downloaded album outside purgeable `Caches/`, excluded
+    /// from iCloud backup, so it survives storage pressure and offline use.
+    public func insertProtected(
+        _ data: Data,
+        for key: DulcetArtworkCacheKey,
+        authorize: @Sendable () -> Bool = { true }
+    ) {
+        guard !Task.isCancelled, authorize(), !data.isEmpty else { return }
+        Self.excludeFromBackup(protectedDirectory, fileManager: fileManager)
+        var url = protectedFileURL(for: key)
+        do {
+            try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? url.setResourceValues(values)
+        } catch {
+            try? fileManager.removeItem(at: url)
+        }
+    }
+
+    public func hasProtectedArtwork(
+        serverID: String,
+        artworkKey: String,
+        sizeBucket: DulcetArtworkSizeBucket = .pixels1024
+    ) -> Bool {
+        let url = protectedFileURL(for: .init(serverID: serverID, artworkKey: artworkKey, sizeBucket: sizeBucket))
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              let size = values.fileSize,
+              size > 0 else { return false }
+        return true
     }
 
     /// Try the closest larger representation first, then the largest smaller one. Only the
@@ -137,6 +199,7 @@ public actor DulcetArtworkDiskCache {
         let directory = serverDirectory(for: serverID)
         protectedPathsByServer[serverID] = nil
         try? fileManager.removeItem(at: directory)
+        try? fileManager.removeItem(at: protectedServerDirectory(for: serverID))
         for entry in (indexedEntries ?? [:]).values.filter({ $0.url.deletingLastPathComponent().path == directory.path }) {
             forget(entry.url)
         }
@@ -146,6 +209,7 @@ public actor DulcetArtworkDiskCache {
         loadIndexIfNeeded()
         let url = fileURL(for: key)
         try? fileManager.removeItem(at: url)
+        try? fileManager.removeItem(at: protectedFileURL(for: key))
         forget(url)
     }
 
@@ -154,12 +218,26 @@ public actor DulcetArtworkDiskCache {
         return Statistics(entryCount: indexedEntries?.count ?? 0, byteCount: indexedByteCount)
     }
 
-    /// The shared core supplies downloaded album cover identities. Only the required 256 px
-    /// representation is pinned; larger grid images remain ordinary LRU entries.
+    /// The shared core supplies downloaded album cover identities. Pins cached 256 px entries
+    /// and removes durable full-size offline covers whose downloads were removed.
     public func protectDownloadedArtwork(serverID: String, artworkKeys: [String]) {
         protectedPathsByServer[serverID] = Set(artworkKeys.map {
             fileURL(for: .init(serverID: serverID, artworkKey: $0, sizeBucket: .pixels256)).path
         })
+        let keepProtectedFiles = Set(artworkKeys.flatMap { key in
+            DulcetArtworkSizeBucket.allCases.map {
+                protectedFileURL(for: .init(serverID: serverID, artworkKey: key, sizeBucket: $0)).lastPathComponent
+            }
+        })
+        let serverDir = protectedServerDirectory(for: serverID)
+        if let contents = try? fileManager.contentsOfDirectory(at: serverDir, includingPropertiesForKeys: nil) {
+            for file in contents where !keepProtectedFiles.contains(file.lastPathComponent) {
+                try? fileManager.removeItem(at: file)
+            }
+            if keepProtectedFiles.isEmpty {
+                try? fileManager.removeItem(at: serverDir)
+            }
+        }
         loadIndexIfNeeded()
     }
 
@@ -173,6 +251,8 @@ public actor DulcetArtworkDiskCache {
             if protected.contains(entry.url.path) { protectedBytes += entry.byteCount }
             else { evictableBytes += entry.byteCount }
         }
+        // Durable full-size covers under `protectedDirectory` belong to downloaded music storage,
+        // not the evictable Streaming Cache budget, so they are excluded from Streaming Cache usage.
         return AccountStatistics(evictableByteCount: evictableBytes, protectedByteCount: protectedBytes)
     }
 
@@ -300,6 +380,17 @@ public actor DulcetArtworkDiskCache {
 
     private func serverDirectory(for serverID: String) -> URL {
         rootDirectory.appendingPathComponent(Self.digest(serverID), isDirectory: true)
+    }
+
+    private func protectedFileURL(for key: DulcetArtworkCacheKey) -> URL {
+        protectedServerDirectory(for: key.serverID).appendingPathComponent(
+            "\(Self.digest(key.artworkKey + "\0" + String(key.sizeBucket.rawValue))).image",
+            isDirectory: false
+        )
+    }
+
+    private func protectedServerDirectory(for serverID: String) -> URL {
+        protectedDirectory.appendingPathComponent(Self.digest(serverID), isDirectory: true)
     }
 
     private static func digest(_ value: String) -> String {

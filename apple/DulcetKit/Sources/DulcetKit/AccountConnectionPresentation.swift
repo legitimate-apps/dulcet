@@ -938,6 +938,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             guard count > 0 else { return }
             self?.librarySession?.post(DulcetStrings.missingDownloadsNotice(count: count))
         }
+        downloadController?.setDownloadStoppedNoticeHandler { [weak self] in
+            self?.librarySession?.post(DulcetStrings.downloadStoppedNotice)
+        }
         if let providerInstanceID, let restored = restoredForReader {
             // Downloads belong to the saved account, not to a connection: a relaunch -- by the
             // person, or by the system for a transfer that finished while the app was gone --
@@ -3394,6 +3397,10 @@ extension DulcetAccountDataSource: DulcetOfflineLibraryControlling {
     }
     public func setAutomaticDownloadsEnabled(_ enabled: Bool) {
         (downloadController as? any DulcetOfflineLibraryControlling)?.setAutomaticDownloadsEnabled(enabled)
+        downloadStateChangeHandler?()
+    }
+    public func setAutomaticDownloadsOnCellular(_ enabled: Bool) {
+        (downloadController as? any DulcetOfflineLibraryControlling)?.setAutomaticDownloadsOnCellular(enabled)
         downloadStateChangeHandler?()
     }
     public func setStreamingCacheBudgetBytes(_ bytes: Int64) {

@@ -48,7 +48,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertFalse(fixture.queue.acceptsCommand(playbackSessionId: session.playbackSessionId, requiresSeekable: true),
             "A decoder's optimistic Ready cannot seek an absolute checkpoint into a fresh cold transcode")
         fixture.emit(.playbackProgressBegan(attemptID: attempt, wallClock: Date(), mediaPosition: 1))
-        fixture.emit(.failedAfterPartial(attemptID: attempt, position: 40, error: .transport))
+        fixture.emit(.failedAfterPartial(attemptID: attempt, position: 40, error: .protocolViolation))
         await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
         let prepares = fixture.engine.count("prepare"), plays = fixture.engine.count("play")
         fixture.controller.send(.retry)
@@ -63,6 +63,250 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
         XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds, 1_000,
             "An unpositioned restart reports the decoder's true time, without an invented origin")
+    }
+
+    func testRunawayPreloadRefetchLoopStopsAtPerTrackCapWithoutStealingPlaybackRecovery() async throws {
+        let fixture = makeFixture(tracks: ["a", "b", "c"])
+        fixture.controller.maxAutomaticStreamRefetches = 2
+        let clock = VirtualRecoveryClock()
+        fixture.controller.routeRecoveryNow = { clock.now }
+        fixture.controller.routeRecoverySleep = { ms in
+            clock.advance(milliseconds: ms)
+            await Task.yield()
+        }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+
+        // Routine credential refresh (.sourceRefreshRequired) and serverBusy (429) on preload
+        // must NOT count against the preload cap.
+        let refreshPreload = try await fixture.waitForPreload(rawID: "b", after: 0)
+        fixture.emit(.sourceRefreshRequired(attemptID: refreshPreload.attempt, reason: .expired))
+        await fixture.waitFor {
+            fixture.engine.commands.contains { $0.kind == "discard" && $0.attempt == refreshPreload.attempt.rawValue }
+        }
+        fixture.controller.send(.setShuffle(false))
+
+        let busyPreload = try await fixture.waitForPreload(rawID: "b", after: 1)
+        fixture.emit(.failedBeforeStart(attemptID: busyPreload.attempt, error: .serverBusy(retryAfter: 5)))
+        await fixture.waitFor {
+            fixture.engine.commands.contains { $0.kind == "discard" && $0.attempt == busyPreload.attempt.rawValue }
+        }
+        clock.advance(milliseconds: 6_000)
+        fixture.controller.send(.setShuffle(false))
+
+        // Drive repeated transport preload failures on track "b" up to the preload cap (2).
+        for iteration in 1 ... 2 {
+            let preload = try await fixture.waitForPreload(rawID: "b", after: iteration + 1)
+            fixture.emit(.failedBeforeStart(attemptID: preload.attempt, error: .transport))
+            await fixture.waitFor {
+                fixture.engine.commands.contains { $0.kind == "discard" && $0.attempt == preload.attempt.rawValue }
+            }
+            if iteration == 1 {
+                fixture.controller.send(.setShuffle(false))
+            }
+        }
+        // Triggering preload again must now decline track "b" instead of re-fetching it a 3rd time.
+        let preloadsBefore = fixture.engine.count("preload")
+        fixture.controller.send(.setShuffle(false))
+        await fixture.waitFor { fixture.controller.preloadLog.contains("declined-retry-limit") }
+        XCTAssertEqual(fixture.engine.count("preload"), preloadsBefore,
+            "capped track must not be preloaded again automatically")
+
+        // B2: skipping to "b" gives it a fresh playback recovery budget — preload failures must
+        // NEVER take away route recovery once "b" becomes the current track.
+        fixture.controller.send(.next)
+        let bAttempt = try await fixture.waitForPrepare(rawID: "b")
+        fixture.emit(.ready(attemptID: bAttempt, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: bAttempt, wallClock: Date(), mediaPosition: 1))
+        let preparesBeforeRecovery = fixture.engine.count("prepare")
+        fixture.emit(.failedAfterPartial(attemptID: bAttempt, position: 35, error: .transport))
+        let bRecovered = try await fixture.waitForPrepare(rawID: "b", after: preparesBeforeRecovery)
+        XCTAssertNotEqual(bRecovered, bAttempt,
+            "a song whose preload hit its cap must still get route recovery when current")
+        XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed)
+        fixture.emit(.ready(attemptID: bRecovered, duration: 120, seekability: .seekable))
+        await fixture.waitFor { fixture.engine.commands.last { $0.kind == "seek" }?.position == 35 }
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 35)
+
+        // S3: an unrelated terminal error (e.g. .protocolViolation) on a track never reports
+        // retryLimitReached even if episodes were previously recorded.
+        fixture.emit(.playbackProgressBegan(attemptID: bRecovered, wallClock: Date(), mediaPosition: 35))
+        fixture.emit(.failedAfterPartial(attemptID: bRecovered, position: 36, error: .protocolViolation))
+        await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+        XCTAssertEqual(fixture.controller.currentPresentation.failure?.retryLimitReached, false,
+            "non-counted failure kinds must not claim repeated-failure exhaustion")
+    }
+
+    func testTwoSeparateThirtySecondOutagesInOneSongBothRideOutAndResume() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        let clock = VirtualRecoveryClock()
+        var recordedDelays: [Int64] = []
+        fixture.controller.routeRecoveryNow = { clock.now }
+        fixture.controller.routeRecoverySleep = { ms in
+            recordedDelays.append(ms)
+            clock.advance(milliseconds: ms)
+            await Task.yield()
+        }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        var attempt = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: attempt, duration: 240, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: attempt, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+
+        // Outage 1 at 40 s: lasts 30 s across four backoff probes (2 + 4 + 8 + 16 = 30 s), then recovers.
+        var prepares = fixture.engine.count("prepare")
+        fixture.emit(.failedAfterPartial(attemptID: attempt, position: 40, error: .transport))
+        for probe in 1 ... 3 {
+            let failedProbe = try await fixture.waitForPrepare(rawID: "a", after: prepares)
+            prepares = fixture.engine.count("prepare")
+            XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed, "probe \(probe) must stay in recovery")
+            fixture.emit(.failedBeforeStart(attemptID: failedProbe, error: .transport))
+        }
+        let recovered1 = try await fixture.waitForPrepare(rawID: "a", after: prepares)
+        fixture.emit(.ready(attemptID: recovered1, duration: 240, seekability: .seekable))
+        await fixture.waitFor { fixture.engine.commands.last { $0.kind == "seek" }?.position == 40 }
+        fixture.emit(.playbackProgressBegan(attemptID: recovered1, wallClock: Date(), mediaPosition: 40))
+        // Sustained playback past the failure position (40 s -> 80 s) clears the recovery-episode budget.
+        fixture.emit(.positionChanged(attemptID: recovered1, mediaPosition: 80, monotonicTime: .init(uptimeNanoseconds: 80_000_000_000)))
+        attempt = recovered1
+
+        // Outage 2 at 80 s in the same song: also lasts 30 s (4 probes) and must ride out and resume cleanly.
+        prepares = fixture.engine.count("prepare")
+        fixture.emit(.failedAfterPartial(attemptID: attempt, position: 80, error: .transport))
+        for probe in 1 ... 3 {
+            let failedProbe = try await fixture.waitForPrepare(rawID: "a", after: prepares)
+            prepares = fixture.engine.count("prepare")
+            XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed, "outage 2 probe \(probe) must stay in recovery")
+            fixture.emit(.failedBeforeStart(attemptID: failedProbe, error: .transport))
+        }
+        let recovered2 = try await fixture.waitForPrepare(rawID: "a", after: prepares)
+        fixture.emit(.ready(attemptID: recovered2, duration: 240, seekability: .seekable))
+        await fixture.waitFor { fixture.engine.commands.last { $0.kind == "seek" }?.position == 80 }
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 80,
+            "second 30 s outage in the same song must resume at its confirmed position")
+        fixture.emit(.playbackProgressBegan(attemptID: recovered2, wallClock: Date(), mediaPosition: 80))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        XCTAssertGreaterThanOrEqual(recordedDelays.count, 8, "both 30 s outages ran their full 4-probe backoff schedules")
+    }
+
+    func testRouteRecoveryHoldsResumesAtConfirmedPositionGivesUpAtSixtySecondsAndCapsRepeatLoop() async throws {
+        // (a) Mid-song transport failure is held as buffering (not failed), then restarted at confirmed position.
+        do {
+            let fixture = makeFixture(tracks: ["a", "b"])
+            let clock = VirtualRecoveryClock()
+            var gateOpen = false
+            fixture.controller.routeRecoveryNow = { clock.now }
+            fixture.controller.routeRecoverySleep = { ms in
+                clock.advance(milliseconds: ms)
+                while !gateOpen { try await Task.sleep(for: .milliseconds(5)) }
+            }
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.ready(attemptID: first, duration: 180, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+
+            let preparesBefore = fixture.engine.count("prepare")
+            fixture.emit(.failedAfterPartial(attemptID: first, position: 42, error: .transport))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .buffering }
+            XCTAssertEqual(fixture.controller.currentPresentation.status, .ready,
+                "mid-song transport failure must be held in buffering rather than failing immediately")
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .buffering)
+
+            gateOpen = true
+            let restarted = try await fixture.waitForPrepare(rawID: "a", after: preparesBefore)
+            XCTAssertNotEqual(restarted, first)
+            fixture.emit(.ready(attemptID: restarted, duration: 180, seekability: .seekable))
+            await fixture.waitFor { fixture.engine.commands.last { $0.kind == "seek" }?.position == 42 }
+            XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 42,
+                "route recovery must resume at the confirmed failure position")
+        }
+
+        // (b) Server staying down through the 60 s recovery budget transitions to .failed once spent.
+        do {
+            let fixture = makeFixture(tracks: ["a", "b"])
+            let clock = VirtualRecoveryClock()
+            fixture.controller.routeRecoveryNow = { clock.now }
+            fixture.controller.routeRecoverySleep = { ms in
+                clock.advance(milliseconds: ms)
+                await Task.yield()
+            }
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.ready(attemptID: first, duration: 180, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+
+            var prepares = fixture.engine.count("prepare")
+            fixture.emit(.failedAfterPartial(attemptID: first, position: 40, error: .transport))
+            // Keep failing every probe until the 60 s budget expires.
+            for _ in 0 ..< 8 {
+                if fixture.controller.currentPresentation.status == .failed { break }
+                await fixture.waitFor {
+                    fixture.engine.count("prepare") > prepares || fixture.controller.currentPresentation.status == .failed
+                }
+                if fixture.controller.currentPresentation.status == .failed { break }
+                let probeAttempt = try await fixture.waitForPrepare(rawID: "a", after: prepares)
+                prepares = fixture.engine.count("prepare")
+                fixture.emit(.failedBeforeStart(attemptID: probeAttempt, error: .transport))
+            }
+            await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+            XCTAssertEqual(fixture.controller.currentPresentation.status, .failed,
+                "recovery against a server that stays down must fail once the 60 s budget is spent")
+            XCTAssertEqual(fixture.controller.currentPresentation.failure?.retryLimitReached, false,
+                "spending a single 60 s outage budget is not a repeated-failure loop")
+        }
+
+        // (c) Repeated failures at the same position within 30 s stop at routeRecoveryRestartLimit (5)
+        //     with retryLimitReached == true, and Next/Previous or manual Retry clears the cap.
+        do {
+            let fixture = makeFixture(tracks: ["a", "b"])
+            let clock = VirtualRecoveryClock()
+            fixture.controller.routeRecoveryNow = { clock.now }
+            fixture.controller.routeRecoverySleep = { ms in
+                clock.advance(milliseconds: ms)
+                await Task.yield()
+            }
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            var attempt = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.ready(attemptID: attempt, duration: 180, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: attempt, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+
+            var restartsObserved = 0
+            for cycle in 1 ... 8 {
+                let preparesBefore = fixture.engine.count("prepare")
+                fixture.emit(.failedAfterPartial(attemptID: attempt, position: 40 + TimeInterval(cycle - 1) * 0.5, error: .transport))
+                await fixture.waitFor {
+                    fixture.engine.count("prepare") > preparesBefore || fixture.controller.currentPresentation.status == .failed
+                }
+                if fixture.controller.currentPresentation.status == .failed { break }
+                restartsObserved += 1
+                attempt = try await fixture.waitForPrepare(rawID: "a", after: preparesBefore)
+                fixture.emit(.ready(attemptID: attempt, duration: 180, seekability: .seekable))
+                fixture.emit(.playbackProgressBegan(attemptID: attempt, wallClock: Date(), mediaPosition: 40))
+            }
+            XCTAssertEqual(restartsObserved, 5, "same-spot drop loop must stop at the 5-restart cap")
+            XCTAssertEqual(fixture.controller.currentPresentation.status, .failed)
+            XCTAssertEqual(fixture.controller.currentPresentation.failure?.retryLimitReached, true)
+
+            // Explicit Next + Previous resets the entry's recovery count (not just the flag).
+            let preparesBeforeNext = fixture.engine.count("prepare")
+            fixture.controller.send(.next)
+            _ = try await fixture.waitForPrepare(rawID: "b", after: preparesBeforeNext)
+            let preparesBeforePrev = fixture.engine.count("prepare")
+            fixture.controller.send(.previous)
+            let restartedA = try await fixture.waitForPrepare(rawID: "a", after: preparesBeforePrev)
+            fixture.emit(.ready(attemptID: restartedA, duration: 180, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: restartedA, wallClock: Date(), mediaPosition: 1))
+            let preparesBeforeRecovered = fixture.engine.count("prepare")
+            fixture.emit(.failedAfterPartial(attemptID: restartedA, position: 40, error: .transport))
+            let recoveredAfterSkip = try await fixture.waitForPrepare(rawID: "a", after: preparesBeforeRecovered)
+            XCTAssertNotEqual(recoveredAfterSkip, restartedA,
+                "explicit Next/Previous must reset the recovery count so the song can recover again")
+        }
     }
 
     func testUnknownServerDurationReachesTheQueueAndDecoderDurationReachesPresentation() async throws {
@@ -289,7 +533,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     func testRemotePreviousLeavesFailedPartialAttemptForEarlierEntry() async throws {
         let fixture = try await previousFixture(index: 1, position: 10)
         let session = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession)
-        fixture.emit(.failedAfterPartial(attemptID: .init(session.attemptId), position: 10, error: .transport))
+        fixture.emit(.failedAfterPartial(attemptID: .init(session.attemptId), position: 10, error: .protocolViolation))
         await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
         XCTAssertTrue(try XCTUnwrap(fixture.engine.remoteCapabilities.last).1.allowsPrevious)
         let router = try XCTUnwrap(fixture.engine.remoteRouter)
@@ -305,7 +549,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             let session = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession)
             let attempt = DulcetPlaybackAttemptID(session.attemptId)
             fixture.emit(terminal == "failure"
-                ? .failedAfterPartial(attemptID: attempt, position: 10, error: .transport)
+                ? .failedAfterPartial(attemptID: attempt, position: 10, error: .protocolViolation)
                 : .skipped(attemptID: attempt, position: 10, reason: .user))
             await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == (terminal == "failure" ? "Failed" : "Stopped") }
             let prepares = fixture.engine.count("prepare")
@@ -1077,7 +1321,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         let failedSession = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession?.playbackSessionId)
         XCTAssertEqual(fixture.engine.count("seek"), 0, "a fresh start does not seek")
 
-        fixture.emit(.failedAfterPartial(attemptID: first, position: 40, error: .transport))
+        fixture.emit(.failedAfterPartial(attemptID: first, position: 40, error: .protocolViolation))
         await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
         let failure = try XCTUnwrap(fixture.controller.currentPresentation.failure)
         XCTAssertEqual(failure.track?.id.rawID, "a")
@@ -1120,7 +1364,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
         let failedSession = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession?.playbackSessionId)
 
-        fixture.emit(.failedAfterPartial(attemptID: first, position: 40, error: .transport))
+        fixture.emit(.failedAfterPartial(attemptID: first, position: 40, error: .protocolViolation))
         await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
         // A real player pauses after its item fails, and its observer can report it late. That
         // report must not take the attempt out of Failed, or there is nothing left to retry.
@@ -1258,7 +1502,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
         let failedSession = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession?.playbackSessionId)
 
-        fixture.emit(.failedAfterPartial(attemptID: first, position: 120, error: .transport))
+        fixture.emit(.failedAfterPartial(attemptID: first, position: 120, error: .protocolViolation))
         await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
         XCTAssertTrue(try XCTUnwrap(fixture.controller.currentPresentation.failure).canRetry)
 
@@ -1290,7 +1534,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.engine.artwork.filter { $0.session == session }.count, 1,
                        "the case needs the artwork delivered once before the failure")
 
-        fixture.emit(.failedAfterPartial(attemptID: first, position: 40, error: .transport))
+        fixture.emit(.failedAfterPartial(attemptID: first, position: 40, error: .protocolViolation))
         await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
         let preparesBefore = fixture.engine.count("prepare")
         fixture.controller.send(.retry)
@@ -2573,9 +2817,9 @@ private final class Fixture {
         engine.commands.last { $0.kind == "prepare" && $0.attempt == attempt.rawValue }?.session
     }
 
-    func waitForPreload(rawID: String) async throws -> (attempt: DulcetPlaybackAttemptID, session: String) {
+    func waitForPreload(rawID: String, after prior: Int = 0) async throws -> (attempt: DulcetPlaybackAttemptID, session: String) {
         await waitFor {
-            self.engine.commands.contains { $0.kind == "preload" && $0.title == "Track \(rawID)" }
+            self.engine.commands.filter { $0.kind == "preload" && $0.title == "Track \(rawID)" }.count > prior
         }
         let command = try XCTUnwrap(
             engine.commands.last { $0.kind == "preload" && $0.title == "Track \(rawID)" },
@@ -2787,4 +3031,13 @@ private struct CapabilityTestClock: DulcetAVPlayerEngineClock {
                       handler: @escaping @Sendable () -> Void) -> @Sendable () -> Void { {} }
     func scheduleOnce(on queue: DispatchQueue, after interval: TimeInterval,
                       handler: @escaping @Sendable () -> Void) -> @Sendable () -> Void { {} }
+}
+
+private final class VirtualRecoveryClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var instant: ContinuousClock.Instant = ContinuousClock.now
+    var now: ContinuousClock.Instant { lock.withLock { instant } }
+    func advance(milliseconds: Int64) {
+        lock.withLock { instant = instant.advanced(by: .milliseconds(milliseconds)) }
+    }
 }

@@ -122,6 +122,169 @@ struct OfflineLibraryResourceTests {
         #expect(source.actions == [.requestDownload(track)])
         #expect(store.downloadAction(for: track, unavailableOffline: true) == nil)
     }
+
+    @Test @MainActor func waitingForWiFiStateShowsWaitingReasonAndOffersDownloadNow() {
+        #expect(DulcetDownloadState.waitingForWiFi.isLocallyPlayable == false)
+        let indicator = DulcetDownloadIndicator(.waitingForWiFi)
+        #expect(indicator == .waitingForWiFi)
+        #expect(indicator?.systemImage == "wifi")
+
+        let trackID = DulcetProviderItemID(providerInstanceID: "p", rawID: "auto-1")
+        let track = DulcetTrack(
+            id: trackID,
+            title: "Auto Track",
+            credits: [],
+            albumTitle: "Album",
+            discNumber: 1,
+            trackNumber: 1,
+            duration: .seconds(120),
+            mediaSourceID: nil,
+            artwork: DulcetArtwork(seed: "t", palette: .indigoCoral)
+        )
+        let source = DownloadActionTestSource(state: .waitingForWiFi)
+        let store = DulcetPresentationStore(source: source)
+        let action = store.downloadAction(for: track, unavailableOffline: false)
+        #expect(action != nil)
+        action?()
+        #expect(source.actions == [.requestDownload(track)])
+
+        let playlist = DulcetPlaylistDownload(
+            wanted: true,
+            automatic: true,
+            songCount: 3,
+            downloadedCount: 1,
+            pendingCount: 2,
+            songsKnown: true,
+            waitingForWiFiCount: 2
+        )
+        #expect(playlist.isWaitingForWiFi)
+        #expect(!playlist.isDownloading)
+
+        let failed = DulcetFailedPlayback(track: track, canSkip: false, canRetry: true, retryLimitReached: true)
+        #if os(macOS) || os(iOS)
+        #expect(DulcetNowPlayingBar.failureLine(for: failed) == DulcetStrings.playbackRetryStoppedShort)
+        #endif
+        #expect(DulcetPlaybackFailedView.message(for: failed) == DulcetStrings.playbackRetryStoppedBody)
+    }
+
+    @Test func repeatedIdenticalRangeRequestsOnPlaybackResourceStopAtCap() async {
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [StubRangeAudioURLProtocol.self]
+        let clockBox = MonotonicClockBox(ContinuousClock.now)
+        let authorizer = SucceedingCountingAuthorizer()
+        let resource = DulcetURLSessionPlaybackResource(
+            expectedContainer: .mp3,
+            authorizer: authorizer,
+            validator: AcceptingRangeValidator(),
+            redirectEvaluator: AllowAllRedirects(),
+            sessionConfiguration: sessionConfig,
+            monotonicNow: { clockBox.now }
+        )
+        let range = DulcetPlaybackByteRange(start: 0, endInclusive: 15)
+        let req = DulcetPlaybackResourceLoadRequest(range: range, requiresAudioSignature: true)
+
+        var loadedCount = 0
+        var operations: [any DulcetPlaybackResourceLoadOperation] = []
+        // 6 identical range loads at t = 0 all succeed.
+        for _ in 0 ..< 6 {
+            let outcome: DulcetPlaybackResourceLoadOutcome = await withCheckedContinuation { continuation in
+                let op = resource.load(req) { continuation.resume(returning: $0) }
+                operations.append(op)
+            }
+            if case .loaded = outcome { loadedCount += 1 }
+        }
+        #expect(loadedCount == 6)
+        #expect(authorizer.count == 6)
+
+        // Advancing the monotonic clock past the 60 s window expires old timestamps cleanly.
+        clockBox.advance(by: .seconds(61))
+        var stoppedWithProtocolViolation = false
+        for _ in 0 ..< 7 {
+            let outcome: DulcetPlaybackResourceLoadOutcome = await withCheckedContinuation { continuation in
+                let op = resource.load(req) { continuation.resume(returning: $0) }
+                operations.append(op)
+            }
+            switch outcome {
+            case .loaded:
+                loadedCount += 1
+            case .failed(error: .protocolViolation, _):
+                stoppedWithProtocolViolation = true
+            default:
+                break
+            }
+        }
+        _ = operations
+        // 6 in the first window + 6 in the second window succeed; the 7th in the second window trips.
+        #expect(loadedCount == 12)
+        #expect(authorizer.count == 12)
+        #expect(stoppedWithProtocolViolation)
+    }
+}
+
+private final class MonotonicClockBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var instant: ContinuousClock.Instant
+    init(_ initial: ContinuousClock.Instant) { self.instant = initial }
+    var now: ContinuousClock.Instant { lock.withLock { instant } }
+    func advance(by duration: Duration) { lock.withLock { instant = instant.advanced(by: duration) } }
+}
+
+private final class StubRangeAudioURLProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let body = Data("ID30123456789abc".utf8)
+        let response = HTTPURLResponse(
+            url: request.url ?? URL(string: "http://127.0.0.1/stream")!,
+            statusCode: 206,
+            httpVersion: "HTTP/1.1",
+            headerFields: [
+                "Content-Type": "audio/mpeg",
+                "Content-Length": "\(body.count)",
+                "Content-Range": "bytes 0-\(body.count - 1)/1024",
+            ]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+private final class SucceedingCountingAuthorizer: DulcetPlaybackRequestAuthorizing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _count = 0
+    var count: Int { lock.withLock { _count } }
+    func authorize(
+        range: DulcetPlaybackByteRange,
+        completion: @escaping @Sendable (Result<DulcetPlaybackAuthorizedRequest, DulcetPlaybackFailure>) -> Void
+    ) -> any DulcetPlaybackResourceLoadOperation {
+        lock.withLock { _count += 1 }
+        let request = URLRequest(url: URL(string: "http://127.0.0.1/rest/stream?id=loop-track")!)
+        completion(.success(DulcetPlaybackAuthorizedRequest(request: request)))
+        return OfflineResourceOperation()
+    }
+}
+
+private final class AcceptingRangeValidator: DulcetPlaybackResponseValidating, @unchecked Sendable {
+    func validate(
+        response: DulcetPlaybackHTTPResponse,
+        expectedContainer: DulcetAudioContainer,
+        requestedRange: DulcetPlaybackByteRange,
+        requiresAudioSignature: Bool
+    ) -> DulcetPlaybackResponseValidation {
+        .accepted(contentInformation: DulcetPlaybackContentInformation(
+            contentLength: 1024,
+            supportsByteRanges: true,
+            container: expectedContainer
+        ))
+    }
+}
+
+private final class AllowAllRedirects: DulcetPlaybackRedirectEvaluating, @unchecked Sendable {
+    func evaluate(sourceURL: URL, proposedURL: URL, redirectsAlreadyFollowed: Int) -> DulcetPlaybackRedirectDecision {
+        .followPreservingRequest
+    }
 }
 
 private final class ProgressiveWholeBodyStub: DulcetProgressivePlaybackResourceLoading, @unchecked Sendable {

@@ -151,6 +151,97 @@ enum DulcetAppleProduction {
         playbackController.listeningSettings = listening
         let connections = DulcetCoreConnectionsManager(databaseName: databaseName, credentialStore: credentialStore)
         _ = connections.restore()
+        let reachability = DulcetNetworkReachability()
+        let librarySession = DulcetLibrarySession(
+            factory: DulcetCoreLibraryReaderFactory(
+                databaseName: databaseName,
+                readsDownloads: downloads != nil,
+                downloadRootPath: {
+                    #if os(macOS) || os(iOS)
+                    (downloads as? DulcetCoreDownloadController)?.downloadRootPath
+                    #else
+                    nil
+                    #endif
+                }(),
+                offlineLibraryHydration: {
+                    #if os(macOS) || os(iOS)
+                    (downloads as? DulcetCoreDownloadController)?.missingAutomaticDownloadDetails()
+                    #else
+                    nil
+                    #endif
+                },
+                offlineLibraryChanged: {
+                    #if os(macOS) || os(iOS)
+                    (downloads as? DulcetCoreDownloadController)?.reconcileMyLibrary()
+                    #endif
+                }
+            ),
+            reachability: reachability,
+            foreground: initialForeground
+        )
+        #if os(macOS) || os(iOS)
+        if let downloads = downloads as? DulcetCoreDownloadController {
+            reachability.onCostChange = { [weak downloads] constrained in
+                downloads?.setNetworkExpensiveOrConstrained(constrained)
+            }
+            downloads.syncDownloadedAssets = { [weak artworkFetcher, weak librarySession, weak downloads] account, targets in
+                let serverID = account.providerInstanceID
+                let accountAccess = DulcetArtworkAccountAccess(databaseName: databaseName, serverID: serverID)
+                var seenArtworkKeys: Set<String> = []
+                for target in targets {
+                    guard !Task.isCancelled, accountAccess.authorized,
+                          downloads?.activeProviderInstanceID == serverID else { return }
+                    for candidate in [target.artworkKey, target.trackArtworkKey] {
+                        guard !Task.isCancelled, accountAccess.authorized,
+                              downloads?.activeProviderInstanceID == serverID else { return }
+                        if let key = candidate, !key.isEmpty, seenArtworkKeys.insert(key).inserted {
+                            await artworkFetcher?.ensureProtectedArtwork(
+                                serverID: serverID,
+                                artworkKey: key,
+                                account: account
+                            )
+                        }
+                    }
+                }
+                guard !Task.isCancelled, accountAccess.authorized,
+                      downloads?.activeProviderInstanceID == serverID else { return }
+                if !seenArtworkKeys.isEmpty {
+                    await artworkFetcher?.reconcileSharedCacheBudget(serverID: serverID)
+                }
+                for target in targets {
+                    guard !Task.isCancelled, accountAccess.authorized,
+                          downloads?.activeProviderInstanceID == serverID,
+                          let lyricsReader = librarySession?.reader as? any DulcetLyricsReading else { return }
+                    if artworkFetcher?.hasAttemptedLyricsSync(serverID: serverID, rawID: target.rawID) == true {
+                        continue
+                    }
+                    let request = DulcetLyricsRequest(
+                        trackRawID: target.rawID,
+                        artist: target.artist,
+                        title: target.title
+                    )
+                    let cached: DulcetLyricsPublication = await withCheckedContinuation { continuation in
+                        lyricsReader.readLyrics(request, mode: .cached) { publication in
+                            continuation.resume(returning: publication)
+                        }
+                    }
+                    guard !Task.isCancelled, accountAccess.authorized,
+                          downloads?.activeProviderInstanceID == serverID else { return }
+                    guard case .unavailable = cached.freshness else {
+                        artworkFetcher?.markLyricsSyncAttempted(serverID: serverID, rawID: target.rawID)
+                        continue
+                    }
+                    guard let liveLyricsReader = librarySession?.reader as? any DulcetLyricsReading else { return }
+                    let _: DulcetLyricsPublication = await withCheckedContinuation { continuation in
+                        liveLyricsReader.readLyrics(request, mode: .read) { publication in
+                            continuation.resume(returning: publication)
+                        }
+                    }
+                    artworkFetcher?.markLyricsSyncAttempted(serverID: serverID, rawID: target.rawID)
+                }
+            }
+        }
+        #endif
         let accountSource = DulcetAccountDataSource(
             connector: DulcetCoreAccountConnector(),
             credentialStore: credentialStore,
@@ -163,33 +254,7 @@ enum DulcetAppleProduction {
                 UUID().uuidString
             },
             localNetworkAccess: DulcetNetworkLocalNetworkAccessProbe(),
-            librarySession: DulcetLibrarySession(
-                factory: DulcetCoreLibraryReaderFactory(
-                    databaseName: databaseName,
-                    readsDownloads: downloads != nil,
-                    downloadRootPath: {
-                        #if os(macOS) || os(iOS)
-                        (downloads as? DulcetCoreDownloadController)?.downloadRootPath
-                        #else
-                        nil
-                        #endif
-                    }(),
-                    offlineLibraryHydration: {
-                        #if os(macOS) || os(iOS)
-                        (downloads as? DulcetCoreDownloadController)?.missingAutomaticDownloadDetails()
-                        #else
-                        nil
-                        #endif
-                    },
-                    offlineLibraryChanged: {
-                        #if os(macOS) || os(iOS)
-                        (downloads as? DulcetCoreDownloadController)?.reconcileMyLibrary()
-                        #endif
-                    }
-                ),
-                reachability: DulcetNetworkReachability(),
-                foreground: initialForeground
-            ),
+            librarySession: librarySession,
             acceptServerIdentity: { id, identity in
                 let accepted = AppleMediaBindingClient.shared.acceptServerIdentity(databaseName: databaseName,
                     providerInstanceId: id, identity: identity)
@@ -759,16 +824,30 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
     private let cache: DulcetArtworkDiskCache
     private let databaseName: String
     private var operations: [DulcetCoreArtworkFetchOperation] = []
+    private var protectedFetchOperations: [String: [UUID: any AppleArtworkFetchOperation]] = [:]
+    private var failedProtectedArtworkByServer: [String: Set<String>] = [:]
+    private var attemptedLyricsByServer: [String: Set<String>] = [:]
     private var rejectedServers: Set<String> = []
     private var authorityGenerations: [String: UInt64] = [:]
     private var reconcilingServers: Set<String> = []
     private var pendingReconcileServers: Set<String> = []
+
+    func hasAttemptedLyricsSync(serverID: String, rawID: String) -> Bool {
+        attemptedLyricsByServer[serverID]?.contains(rawID) == true
+    }
+
+    func markLyricsSyncAttempted(serverID: String, rawID: String) {
+        attemptedLyricsByServer[serverID, default: []].insert(rawID)
+    }
 
     func rejectServerIdentity(serverID: String) {
         guard rejectedServers.insert(serverID).inserted else { return }
         authorityGenerations[serverID, default: 0] &+= 1
         for operation in operations where operation.serverID == serverID && operation.isRemote { operation.cancel() }
         operations.removeAll { !$0.isActive }
+        protectedFetchOperations.removeValue(forKey: serverID)?.values.forEach { $0.cancel() }
+        failedProtectedArtworkByServer.removeValue(forKey: serverID)
+        attemptedLyricsByServer.removeValue(forKey: serverID)
     }
 
     func acceptServerIdentity(serverID: String) {
@@ -841,12 +920,85 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
         usage = await cache.statistics(serverID: serverID)
         _ = cacheBudgetPlan(serverID, Int64(usage.evictableByteCount), Int64(usage.protectedByteCount), intent)
     }
+
+    /// Ensures a downloaded album's full-size cover (1024 px) is stored in the durable,
+    /// backup-excluded offline artwork directory outside purgeable `Caches/`.
+    func ensureProtectedArtwork(
+        serverID: String,
+        artworkKey: String,
+        account: DulcetPlaybackAccount
+    ) async {
+        guard !Task.isCancelled,
+              !rejectedServers.contains(serverID),
+              !artworkKey.isEmpty,
+              failedProtectedArtworkByServer[serverID]?.contains(artworkKey) != true else { return }
+        let generation = authorityGenerations[serverID, default: 0]
+        let accountAccess = DulcetArtworkAccountAccess(databaseName: databaseName, serverID: serverID)
+        guard accountAccess.authorized else { return }
+        if await cache.hasProtectedArtwork(serverID: serverID, artworkKey: artworkKey, sizeBucket: .pixels1024) {
+            return
+        }
+        guard !Task.isCancelled, accountAccess.authorized,
+              !rejectedServers.contains(serverID),
+              authorityGenerations[serverID, default: 0] == generation else { return }
+        let key = DulcetArtworkCacheKey(serverID: serverID, artworkKey: artworkKey, sizeBucket: .pixels1024)
+        if let existing = await cache.saved(for: key), !existing.isStale,
+           DulcetCoreArtworkFetchOperation.isDecodableImage(existing.data) {
+            await cache.insertProtected(existing.data, for: key, authorize: { accountAccess.authorized })
+            return
+        }
+        guard !Task.isCancelled, accountAccess.authorized,
+              !rejectedServers.contains(serverID),
+              authorityGenerations[serverID, default: 0] == generation else { return }
+        let coreRequest = AppleArtworkFetchRequest(
+            providerInstanceId: serverID,
+            artworkKey: artworkKey,
+            sizeBucketPixels: Int32(DulcetArtworkSizeBucket.pixels1024.rawValue),
+            normalizedBaseUrl: account.normalizedServerURL,
+            username: account.username,
+            password: account.password,
+            allowLocalHttp: account.allowLocalHTTP
+        )
+        let token = UUID()
+        let result: (data: Data?, cancelled: Bool) = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let operation = client.startFetch(request: coreRequest) { [weak self] outcome in
+                    Task { @MainActor [weak self] in
+                        self?.protectedFetchOperations[serverID]?.removeValue(forKey: token)
+                        continuation.resume(returning: (
+                            outcome.data.map { $0 as Data },
+                            outcome.error?.kind == "cancelled"
+                        ))
+                    }
+                }
+                self.protectedFetchOperations[serverID, default: [:]][token] = operation
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.protectedFetchOperations[serverID]?.removeValue(forKey: token)?.cancel()
+            }
+        }
+        guard !Task.isCancelled,
+              !result.cancelled,
+              !rejectedServers.contains(serverID),
+              authorityGenerations[serverID, default: 0] == generation,
+              accountAccess.authorized else { return }
+        guard let fetchedData = result.data,
+              DulcetCoreArtworkFetchOperation.isDecodableImage(fetchedData) else {
+            failedProtectedArtworkByServer[serverID, default: []].insert(artworkKey)
+            return
+        }
+        await cache.insertProtected(fetchedData, for: key, authorize: { accountAccess.authorized })
+    }
 }
 
 extension DulcetCoreArtworkFetcher: DulcetArtworkCacheRemoving {
     func removeCachedArtwork(serverID: String) async {
         for operation in operations where operation.serverID == serverID { operation.cancel() }
         operations.removeAll { $0.serverID == serverID || !$0.isActive }
+        protectedFetchOperations.removeValue(forKey: serverID)?.values.forEach { $0.cancel() }
+        failedProtectedArtworkByServer.removeValue(forKey: serverID)
+        attemptedLyricsByServer.removeValue(forKey: serverID)
         await cache.remove(serverID: serverID)
     }
 }
@@ -978,7 +1130,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
         )
     }
 
-    private static func isDecodableImage(_ data: Data) -> Bool {
+    fileprivate static func isDecodableImage(_ data: Data) -> Bool {
         CGImageSourceCreateWithData(data as CFData, nil) != nil
     }
 
@@ -1513,6 +1665,7 @@ private final class DulcetCoreReaderCancellable: DulcetLibraryReaderCancellable 
 final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
     private var monitor: NWPathMonitor?
     private var previousPath: NWPath?
+    var onCostChange: (@MainActor (Bool) -> Void)?
 
     func start(_ handler: @escaping @MainActor (Bool, Bool, Bool) -> Void) {
         stop()
@@ -1530,6 +1683,7 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
                     ConnectionNetworkEvents.shared.topologyChanged()
                 }
                 DulcetReachabilityLog.write("path \(report)")
+                self.onCostChange?(constrained)
                 handler(reachable, constrained, handoff)
             }
         }

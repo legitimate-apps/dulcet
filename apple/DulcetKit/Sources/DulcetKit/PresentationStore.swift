@@ -362,6 +362,9 @@ public final class DulcetPresentationStore {
         #endif
         (source as? any DulcetOfflineLibraryControlling)?.setAutomaticDownloadsEnabled(enabled)
     }
+    public func setAutomaticDownloadsOnCellular(_ enabled: Bool) {
+        (source as? any DulcetOfflineLibraryControlling)?.setAutomaticDownloadsOnCellular(enabled)
+    }
     /// One playlist's download; nil where this device keeps no downloads (spec §14.5.2).
     public func playlistDownload(for playlistID: DulcetProviderItemID) -> DulcetPlaylistDownload? {
         _ = downloadStateRevision

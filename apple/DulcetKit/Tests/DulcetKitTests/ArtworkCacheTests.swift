@@ -310,3 +310,43 @@ func artworkColdInventoryPreservesCoverUntilSharedPinsAreRestored() async {
     #expect(await reopened.data(for: expendable) == nil)
     #expect(await reopened.statistics(serverID: "provider-A") == .init(evictableByteCount: 0, protectedByteCount: 20))
 }
+
+@Test
+func downloadedAlbumFullSizeCoverLivesOutsideCachesExcludedFromBackupAndRemovedWithDownload() async throws {
+    let tempBase = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let cachesDir = tempBase.appendingPathComponent("Caches", isDirectory: true)
+    let durableDir = tempBase.appendingPathComponent("OfflineArtwork", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempBase) }
+
+    let cache = DulcetArtworkDiskCache(rootDirectory: cachesDir, protectedDirectory: durableDir)
+    let fullKey = DulcetArtworkCacheKey(serverID: "provider-A", artworkKey: "downloaded-album-cover", sizeBucket: .pixels1024)
+    let thumbKey = DulcetArtworkCacheKey(serverID: "provider-A", artworkKey: "downloaded-album-cover", sizeBucket: .pixels256)
+    let fullImageBytes = Data(repeating: 0xAB, count: 4096)
+
+    await cache.insertProtected(fullImageBytes, for: fullKey)
+    #expect(await cache.hasProtectedArtwork(serverID: "provider-A", artworkKey: "downloaded-album-cover", sizeBucket: .pixels1024))
+    let backupValues = try durableDir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+    #expect(backupValues.isExcludedFromBackup == true)
+    let protectedFiles = (FileManager.default.enumerator(
+        at: durableDir,
+        includingPropertiesForKeys: [.isRegularFileKey, .isExcludedFromBackupKey]
+    )?.allObjects as? [URL] ?? []).filter {
+        (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+    }
+    #expect(protectedFiles.count == 1)
+    for file in protectedFiles {
+        #expect(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
+    // Simulate iOS purging the entire Caches/ directory: full-size cover and smaller alternate lookups still succeed.
+    try? FileManager.default.removeItem(at: cachesDir)
+    #expect(await cache.data(for: fullKey) == fullImageBytes)
+    let alternate = await cache.alternate(for: thumbKey)
+    #expect(alternate?.bucket == .pixels1024)
+    #expect(alternate?.saved.data == fullImageBytes)
+
+    // Removing the download clears its protected artwork key and removes the durable full-size cover file.
+    await cache.protectDownloadedArtwork(serverID: "provider-A", artworkKeys: [])
+    #expect(await cache.hasProtectedArtwork(serverID: "provider-A", artworkKey: "downloaded-album-cover", sizeBucket: .pixels1024) == false)
+    #expect(await cache.data(for: fullKey) == nil)
+}

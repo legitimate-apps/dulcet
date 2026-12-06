@@ -753,6 +753,7 @@ enum DulcetTrackRowSurface {
 /// transfer has no byte progress to draw a determinate ring from.
 enum DulcetDownloadIndicator: Equatable {
     case waiting
+    case waitingForWiFi
     case transferring
     case downloaded
     case failed
@@ -762,6 +763,7 @@ enum DulcetDownloadIndicator: Equatable {
         switch state {
         case .notDownloaded, .cached: return nil
         case .queued: self = .waiting
+        case .waitingForWiFi: self = .waitingForWiFi
         case .downloading: self = .transferring
         case .downloaded: self = .downloaded
         case .interrupted, .failed, .missingFile: self = .failed
@@ -773,6 +775,7 @@ enum DulcetDownloadIndicator: Equatable {
     var systemImage: String? {
         switch self {
         case .waiting: "arrow.down.circle.dotted"
+        case .waitingForWiFi: "wifi"
         case .transferring: nil
         case .downloaded: "arrow.down.circle.fill"
         case .failed: "exclamationmark.circle.fill"
@@ -1458,6 +1461,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         case .notDownloaded: return ""
         case .cached: return "Cached for offline playback"
         case .queued: return DulcetStrings.downloadQueued
+        case .waitingForWiFi: return DulcetStrings.downloadWaitingForWiFi
         case .downloading: return DulcetStrings.downloading
         case .downloaded: return DulcetStrings.downloaded
         case .interrupted, .failed: return DulcetStrings.downloadFailed
@@ -1521,6 +1525,12 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .controlSize(.small)
                 .help(DulcetStrings.downloading)
                 .accessibilityLabel(DulcetStrings.downloading)
+        case .waitingForWiFi:
+            Button(DulcetStrings.downloadNow, systemImage: "wifi", action: action)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help(DulcetStrings.downloadWaitingForWiFi)
+                .accessibilityLabel(DulcetStrings.downloadWaitingForWiFi)
         case .interrupted, .failed:
             Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise", action: action)
                 .labelStyle(.iconOnly)
@@ -2106,6 +2116,9 @@ struct DulcetTrackMenuItems: View {
             switch track.downloadState {
             case .notDownloaded, .cached:
                 Button(DulcetStrings.download, systemImage: "arrow.down.circle", action: onDownload)
+                    .accessibilityIdentifier(downloadIdentifier)
+            case .waitingForWiFi:
+                Button(DulcetStrings.downloadNow, systemImage: "arrow.down.circle", action: onDownload)
                     .accessibilityIdentifier(downloadIdentifier)
             case .interrupted, .failed:
                 Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise", action: onDownload)

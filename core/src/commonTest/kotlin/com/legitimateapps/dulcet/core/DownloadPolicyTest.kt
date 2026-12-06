@@ -786,6 +786,201 @@ class DownloadPolicyTest {
         assertEquals(DownloadState.Interrupted, relaunched.record(row.downloadId)?.state)
     }
 
+    @Test
+    fun automaticDownloadsWaitForUnmeteredNetworkWhileExplicitStartsImmediately() = withFixture { fixture ->
+        fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        val policy = OfflineLibraryPolicy(fixture.database.database, fixture.engine)
+        try {
+            val autoMember = AutomaticDownloadMember(
+                request = request(identity = DownloadIdentity(SERVER_ID, "auto-track", "original")),
+                addedAtWallClock = NOW,
+            )
+            policy.reconcileAutomaticDownloads(SERVER_ID, listOf(autoMember))
+            val autoRow = fixture.engine.record(autoMember.request.identity)!!
+
+            // On expensive/constrained cellular network, automatic downloads wait for Wi-Fi.
+            assertEquals(
+                DownloadScheduleResult.WaitingForUnmeteredNetwork,
+                fixture.engine.schedule(scheduleContext().copy(allowAutomaticDownloads = false)),
+            )
+            assertTrue(fixture.engine.isWaitingForUnmeteredNetwork(autoRow, allowAutomaticDownloads = false))
+            assertEquals(1, policy.stats(SERVER_ID, allowAutomaticDownloads = false).waitingForWiFiAutomaticCount)
+
+            // A download started by hand goes immediately on any network.
+            val manual = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "manual-track", "original")))
+            val startedManual = assertIs<DownloadScheduleResult.Start>(
+                fixture.engine.schedule(scheduleContext().copy(allowAutomaticDownloads = false)),
+            )
+            assertEquals(manual.downloadId, startedManual.record.downloadId)
+
+            // Remaining automatic download still waits until Wi-Fi (or cellular setting) is enabled.
+            assertEquals(
+                DownloadScheduleResult.WaitingForUnmeteredNetwork,
+                fixture.engine.schedule(scheduleContext().copy(allowAutomaticDownloads = false)),
+            )
+            val startedAuto = assertIs<DownloadScheduleResult.Start>(
+                fixture.engine.schedule(scheduleContext().copy(allowAutomaticDownloads = true)),
+            )
+            assertEquals(autoRow.downloadId, startedAuto.record.downloadId)
+        } finally {
+            policy.close()
+        }
+    }
+
+    @Test
+    fun repeatedDownloadFailuresAndRejectedResumeLoopsStopAtRetryCeiling() = withFixture { fixture ->
+        fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+
+        // 1. Repeated transport/server failures stop automatically at MAX_AUTOMATIC_RETRY_ATTEMPTS.
+        val failing = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "failing-track", "original")))
+        var now = NOW
+        var attempts = 0
+        repeat(20) {
+            val scheduled = fixture.engine.schedule(scheduleContext(wallClockMilliseconds = now))
+            if (scheduled !is DownloadScheduleResult.Start) return@repeat
+            attempts += 1
+            val decision = fixture.engine.recordFailure(failing.downloadId, DomainError.Transport.Unreachable, now)!!
+            if (decision.exhausted) {
+                assertEquals(Long.MAX_VALUE, decision.retryAtWallClock)
+            } else {
+                now = decision.retryAtWallClock
+            }
+        }
+        assertEquals(MAX_AUTOMATIC_RETRY_ATTEMPTS.toInt(), attempts)
+        assertTrue(fixture.engine.isRetryExhausted(fixture.engine.record(failing.downloadId)!!))
+        assertEquals(DownloadScheduleResult.NothingQueued, fixture.engine.schedule(scheduleContext(wallClockMilliseconds = now + 86_400_000)))
+        assertEquals(null, fixture.engine.nextRetryNotBefore(SERVER_ID))
+
+        // Explicit manual retry resets attempts and schedules again.
+        fixture.engine.prepareManualRetryIfNeeded(failing.identity, now + 10_000)
+        assertIs<DownloadScheduleResult.Start>(fixture.engine.schedule(scheduleContext(wallClockMilliseconds = now + 10_000)))
+        fixture.engine.remove(failing.identity)
+
+        // 2. Repeated rejected-resume loops also stop at MAX_AUTOMATIC_RETRY_ATTEMPTS instead of looping infinitely.
+        val resuming = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "resume-loop", "original")))
+        var resumeAttempts = 0
+        repeat(20) {
+            val scheduled = fixture.engine.schedule(scheduleContext(wallClockMilliseconds = now + it * 1_000L))
+            if (scheduled !is DownloadScheduleResult.Start) return@repeat
+            resumeAttempts += 1
+            fixture.engine.recordResumeData(resuming.downloadId, byteArrayOf(1, 2, 3), now + it * 1_000L)
+            fixture.engine.rejectResumeData(resuming.downloadId, now + it * 1_000L)
+        }
+        assertEquals(MAX_AUTOMATIC_RETRY_ATTEMPTS.toInt(), resumeAttempts)
+        assertTrue(fixture.engine.isRetryExhausted(fixture.engine.record(resuming.downloadId)!!))
+        assertEquals(DownloadScheduleResult.NothingQueued, fixture.engine.schedule(scheduleContext(wallClockMilliseconds = now + 86_400_000)))
+    }
+
+    @Test
+    fun removingRetainedDownloadDeletesUnpinnedLyricsButPreservesQueuePinnedLyrics() = withFixture { fixture ->
+        fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        val db = fixture.database.database
+
+        fun seedLyrics(rawId: String) {
+            db.lyricsCacheQueries.insertLyricsHeader(SERVER_ID, rawId, "songLyrics", NOW, 1, NOW, 0, 32)
+            db.lyricsCacheQueries.insertLyricsLayer(SERVER_ID, rawId, 0, "en", 1, 0, null, null, null)
+            db.lyricsCacheQueries.insertLyricsLine(SERVER_ID, rawId, 0, 0, 1000, "Hello offline lyrics")
+        }
+
+        val trackA = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "lyrics-track-a", "original")))
+        seedLyrics("lyrics-track-a")
+        val trackB = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "lyrics-track-b", "original")))
+        seedLyrics("lyrics-track-b")
+        db.seenCacheQueries.insertPin(SERVER_ID, "track", "lyrics-track-b", "queue")
+
+        fixture.engine.remove(trackA.identity)
+        assertEquals(null, db.lyricsCacheQueries.selectLyricsHeader(SERVER_ID, "lyrics-track-a").executeAsOneOrNull())
+
+        fixture.engine.remove(trackB.identity)
+        assertTrue(db.lyricsCacheQueries.selectLyricsHeader(SERVER_ID, "lyrics-track-b").executeAsOneOrNull() != null)
+
+        // Removing automatic downloads via OfflineLibraryPolicy also deletes unpinned lyrics.
+        val policy = OfflineLibraryPolicy(fixture.database.database, fixture.engine)
+        try {
+            policy.setAutomaticDownloadsEnabled(SERVER_ID, true)
+            val autoIdentity = DownloadIdentity(SERVER_ID, "lyrics-track-auto", "original")
+            policy.reconcileAutomaticDownloads(
+                SERVER_ID,
+                listOf(AutomaticDownloadMember(request(identity = autoIdentity), NOW)),
+            )
+            seedLyrics("lyrics-track-auto")
+            policy.setAutomaticDownloadsEnabled(SERVER_ID, false)
+            assertEquals(null, db.lyricsCacheQueries.selectLyricsHeader(SERVER_ID, "lyrics-track-auto").executeAsOneOrNull())
+
+            // Deferred explicit removal of a currently playing track deletes unpinned lyrics once playback releases it.
+            val playingIdentity = DownloadIdentity(SERVER_ID, "lyrics-track-playing", "original")
+            fixture.engine.enqueue(request(identity = playingIdentity))
+            seedLyrics("lyrics-track-playing")
+            policy.setProtectedIdentities(setOf(playingIdentity))
+            val removal = policy.releaseExplicitDownloads(SERVER_ID, listOf("lyrics-track-playing"))
+            assertEquals(setOf("lyrics-track-playing"), removal.deferredProtectedRawIds)
+            assertTrue(db.lyricsCacheQueries.selectLyricsHeader(SERVER_ID, "lyrics-track-playing").executeAsOneOrNull() != null)
+            policy.setProtectedIdentities(emptySet())
+            assertEquals(null, db.lyricsCacheQueries.selectLyricsHeader(SERVER_ID, "lyrics-track-playing").executeAsOneOrNull())
+        } finally {
+            policy.close()
+        }
+    }
+
+    @Test
+    fun leavingWiFiFiveTimesKeepsAutomaticDownloadResumableWithZeroFailuresRecorded() = withFixture { fixture ->
+        fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        val policy = OfflineLibraryPolicy(fixture.database.database, fixture.engine)
+        try {
+            val autoMember = AutomaticDownloadMember(
+                request = request(identity = DownloadIdentity(SERVER_ID, "auto-wifi-5x", "original")),
+                addedAtWallClock = NOW,
+            )
+            policy.reconcileAutomaticDownloads(SERVER_ID, listOf(autoMember))
+
+            // Leave Wi-Fi five times mid-transfer; every departure must preserve resume data,
+            // keep the row resumable as Queued / WaitingForUnmeteredNetwork, and never increment retryAttempt.
+            for (departure in 1..5) {
+                val start = assertIs<DownloadScheduleResult.Start>(
+                    fixture.engine.schedule(
+                        scheduleContext(wallClockMilliseconds = NOW + departure * 1_000L)
+                            .copy(allowAutomaticDownloads = true),
+                    ),
+                )
+                assertEquals(0L, start.record.retryAttempt)
+                val resumeBlob = "resume-chunk-$departure".encodeToByteArray()
+                val paused = fixture.engine.pauseForUnmeteredNetwork(
+                    downloadId = start.record.downloadId,
+                    resumeData = resumeBlob,
+                    wallClockMilliseconds = NOW + departure * 1_000L + 500L,
+                )!!
+                assertEquals(DownloadState.Queued, paused.state)
+                assertEquals(0L, paused.retryAttempt)
+                assertEquals(null, paused.retryNotBeforeWallClock)
+                assertFalse(fixture.engine.isRetryExhausted(paused))
+                assertTrue(fixture.engine.isWaitingForUnmeteredNetwork(paused, allowAutomaticDownloads = false))
+                assertEquals(
+                    DownloadScheduleResult.WaitingForUnmeteredNetwork,
+                    fixture.engine.schedule(
+                        scheduleContext(wallClockMilliseconds = NOW + departure * 1_000L + 600L)
+                            .copy(allowAutomaticDownloads = false),
+                    ),
+                )
+                val resume = assertIs<DownloadResumeDecision.Resume>(
+                    fixture.engine.resumeDecision(start.record.downloadId, NOW + departure * 1_000L + 700L),
+                )
+                assertEquals(resumeBlob.decodeToString(), resume.data.decodeToString())
+            }
+
+            // Returning to Wi-Fi after five departures schedules and completes cleanly.
+            val finalStart = assertIs<DownloadScheduleResult.Start>(
+                fixture.engine.schedule(
+                    scheduleContext(wallClockMilliseconds = NOW + 10_000L)
+                        .copy(allowAutomaticDownloads = true),
+                ),
+            )
+            assertEquals(0L, finalStart.record.retryAttempt)
+            assertEquals(0, policy.stats(SERVER_ID, allowAutomaticDownloads = true).waitingForWiFiAutomaticCount)
+        } finally {
+            policy.close()
+        }
+    }
+
     private fun withFixture(block: (Fixture) -> Unit) = withFixture(FileSystem.SYSTEM, block)
 
     private fun withFixture(fileSystem: FileSystem, block: (Fixture) -> Unit) {
