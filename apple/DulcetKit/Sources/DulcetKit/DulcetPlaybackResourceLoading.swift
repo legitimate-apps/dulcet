@@ -51,13 +51,14 @@ public protocol DulcetPlaybackResourceLoadOperation: AnyObject, Sendable {
     func cancel()
 }
 
-/// How a byte-range read of a resource that is already playing rides out a short network loss
-/// (spec §12.9): a Wi-Fi to cellular move, a lift, a dropped hotspot. The read is asked again,
-/// with the same range, after each delay in turn (the last one repeating) until it answers or
-/// `budget` seconds have passed since its first loss. AVFoundation keeps playing what it has
+/// How a byte-range read of a resource that has already answered a read rides out a short
+/// network loss (spec §12.9): a Wi-Fi to cellular move, a lift, a dropped hotspot. The read is
+/// asked again, with the same range, after each delay in turn (the last one repeating) until it
+/// answers or `budget` seconds have passed since its first loss (a try under way may still run
+/// to the request timeout). AVFoundation keeps playing what it has
 /// buffered meanwhile, and shows a stall as buffering if the buffer runs out. Only a network
 /// loss is asked again: a refusal, a rejected redirect, an untrusted certificate or a validation
-/// failure is not, and a resource that has never delivered fails at once, as before, so a
+/// failure is not, and a resource that has answered no read fails at once, as before, so a
 /// server that is simply down is reported without a wait.
 public struct DulcetPlaybackTransportRetryPolicy: Equatable, Sendable {
     public let delays: [TimeInterval]
@@ -360,11 +361,15 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private func attempt(_ request: DulcetPlaybackResourceLoadRequest, retrying: RetryingPlaybackLoadOperation) {
         let inner = loadOnce(request, progressive: nil, networkLoss: { [weak self, weak retrying] in
             guard let self, let retrying, let delay = retrying.nextDelay(self.transportRetry) else { return false }
-            return retrying.schedule(after: delay) { [weak self, weak retrying] in
+            let scheduled = retrying.schedule(after: delay) { [weak self, weak retrying] in
                 guard let retrying else { return }
                 guard let self else { retrying.finish(.cancelled); return }
                 self.attempt(request, retrying: retrying)
             }
+            // Refused only because the read was cancelled (a seek, a stop) meanwhile: that ends
+            // as a cancellation, never as a failure that would retire the resource.
+            if !scheduled { retrying.finish(.cancelled) }
+            return true
         }, completion: { [weak retrying] outcome in retrying?.finish(outcome) })
         retrying.install(inner)
     }

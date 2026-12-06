@@ -3303,12 +3303,16 @@ struct AVPlayerEngineTests {
         }
         #expect(!engine.currentItemHasPendingRequestsForTesting())
 
-        // Control: time that moves again inside the window ends the watch.
+        // Control: time that moves again inside the window ends the watch and starts it afresh.
+        // Held still from 16 s to 45 s, a watch that kept its 1 s start would have nudged at 16 s
+        // and failed the song at 31 s; a fresh one nudges at 31 s and would fail only at 46 s.
         still(at: 1)
         still(at: 15)
         clock.tick(isPlaying: true, mediaPosition: 0.9, monotonicUptimeNanoseconds: 15_500_000_000)
-        still(at: 16, playing: true)
-        still(at: 30, playing: true)
+        for second in stride(from: 16.0, through: 45.0, by: 1) {
+            clock.tick(isPlaying: true, mediaPosition: 0.9,
+                       monotonicUptimeNanoseconds: UInt64(second * 1_000_000_000))
+        }
         try await Task.sleep(for: .milliseconds(100))
         #expect(!events.snapshot.contains(failure))
         #expect(!events.snapshot.contains { if case .failedAfterPartial = $0 { true } else { false } })
@@ -3316,7 +3320,7 @@ struct AVPlayerEngineTests {
         // Control: a paused song is never woken.
         #expect(await execute(engine, .pause(commandID: .init("pause")))
             == .completed(commandID: .init("pause"), result: .withoutData))
-        still(at: 31)
+        still(at: 46)
         still(at: 200)
         try await Task.sleep(for: .milliseconds(100))
         #expect(!events.snapshot.contains { if case .failedAfterPartial = $0 { true } else { false } })

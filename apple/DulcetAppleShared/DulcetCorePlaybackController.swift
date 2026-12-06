@@ -95,6 +95,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var routeRecoveryBegan: ContinuousClock.Instant?
     private var routeRecoveryDelayMilliseconds: Int64 = 2_000
     private var heldRouteFailureAttempt: String?
+    /// Automatic restarts route recovery has made of one queue entry since the person last
+    /// started something. Progress resets the 60 s recovery budget, so a song that fails again
+    /// at the same place (a stall the watchdog reports, a decoder that hangs) would otherwise be
+    /// restarted forever, opening a new stream each time.
+    private var routeRecoveryRestarts: (queueEntryID: String, count: Int)?
+    private static let routeRecoveryRestartLimit = 5
     private var serverOffsetAttempt: (id: String, milliseconds: Int64)?
     private var routePlaybackWanted = false
     private var serverAvailable = true
@@ -701,7 +707,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // registration the engine's stop already removed; the core's check is the one that
             // knows whether an end is held.)
             if session.phase == Self.stoppedPhase, restartStoppedEntry() { return }
-            execute(.play(commandID: commandID("play")))
+            execute(.play(commandID: commandID("play"))) { [weak self] outcome in
+                // The system kept the audio (a call still under way): the engine stays paused,
+                // so nothing may go on wanting Play -- not a later route recovery, not the
+                // presentation's buffering cue.
+                guard let self, case .rejected(_, .failed(.engine)) = outcome else { return }
+                routePlaybackWanted = false
+                routeRecoveryTask?.cancel(); routeRecoveryTask = nil
+                publish(queueClient.snapshot())
+            }
         case .pause:
             if attemptAwaitingLocalMedia == session.attemptId {
                 localMediaPlaybackIntent = (session.attemptId, false)
@@ -961,7 +975,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         retireStart()
         activeDirectiveIdentity = directive.attemptId
-        if !preservingRouteRecovery { resetRouteRecovery() }
+        if !preservingRouteRecovery { resetRouteRecovery(); routeRecoveryRestarts = nil }
         routePlaybackWanted = directive.shouldAutoPlay
         currentRemoteAttemptID = nil
         // Replacing the engine item also removes its preloaded item. The core discarded its
@@ -1261,7 +1275,28 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             heldRouteFailureAttempt = event.attemptID.rawValue
             scheduleRouteRecovery(attemptID: event.attemptID.rawValue, error: recoveryError)
         }
-        if case .paused = event { routePlaybackWanted = false; routeRecoveryTask?.cancel(); routeRecoveryTask = nil }
+        switch event {
+        case .paused:
+            routePlaybackWanted = false; routeRecoveryTask?.cancel(); routeRecoveryTask = nil
+        case .interruptionBegan, .routeChanged(_, _, _, didPause: true):
+            // The system paused (a call, Siri, another app's audio, an unplugged or dropped
+            // output). That withdraws the Play a route recovery would restart with, exactly as
+            // the person's Pause does: a song that fails while paused, or a recovery waiting
+            // for the network, must not start sounding when the network returns. A recovery
+            // already waiting is presented as the failure, with Try Again.
+            routePlaybackWanted = false
+            if let recovery = routeRecoveryTask {
+                recovery.cancel(); routeRecoveryTask = nil
+                engine.withdrawPausedSelection(for: event.attemptID)
+                publishFailure()
+                return
+            }
+        case .interruptionEnded(_, shouldResume: true):
+            // The engine resumed by the system's hint, which it does only for a song that was
+            // playing and only once the session is active again.
+            routePlaybackWanted = true
+        default: break
+        }
         noteSkippedAfterFailure(transition)
         if case let .advancedToPreloaded(_, newAttemptID) = event,
            preload?.attemptID == newAttemptID.rawValue {
@@ -2330,6 +2365,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 return
             }
             guard networkAvailable else { scheduleRouteRecovery(attemptID: attemptID, error: error); return }
+            if let entryID = queueClient.snapshot().snapshot?.currentSession?.queueEntryId {
+                let restarts = routeRecoveryRestarts?.queueEntryID == entryID ? routeRecoveryRestarts!.count + 1 : 1
+                routeRecoveryRestarts = (entryID, restarts)
+                guard restarts <= Self.routeRecoveryRestartLimit else {
+                    routePlaybackWanted = false
+                    engine.withdrawPausedSelection(for: .init(attemptID))
+                    publishFailure()
+                    return
+                }
+            }
             let transition = queueClient.retryCurrentForRouteRecovery(shouldAutoPlay: routePlaybackWanted)
             guard transition.errorKind == nil, let directive = transition.startDirective else {
                 routePlaybackWanted = false

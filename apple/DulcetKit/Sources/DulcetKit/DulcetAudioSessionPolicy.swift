@@ -33,6 +33,7 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
     private let session: AVAudioSession
     private let notificationCenter: NotificationCenter
     private let lock = NSLock()
+    private let interruptionOrder = NSLock()
     private var eventHandler: (@Sendable (DulcetAudioSessionEvent) -> Void)?
     private var observers: [NSObjectProtocol] = []
     /// Whether an interruption has begun and not yet ended. iOS 27 reports one interruption twice:
@@ -110,12 +111,13 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
                 object: session,
                 queue: nil
             ) { [weak self] notification in
+                // Only an interruption: the SDK attaches an interruption context only when
+                // another app (a call, Siri, other audio) took the session. A system
+                // deactivation without one gets no resumption recommendation, so pausing on it
+                // would leave the song paused for good.
                 guard let context = notification.userInfo?[AVAudioSession.deactivationContextKey]
                     as? AVAudioSession.DeactivationContext,
-                      context.source == .system else { return }
-                #if os(iOS)
-                if context.interruptionContext?.reason == .appWasSuspended { return }
-                #endif
+                      context.source == .system, context.interruptionContext != nil else { return }
                 self?.interruptionBegan()
             })
             observers.append(notificationCenter.addObserver(
@@ -222,20 +224,26 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
         }
     }
 
+    // Deciding and publishing happen under one lock, so the two families, posted on different
+    // threads, reach the engine in the order they were decided (the handler only enqueues).
     private func interruptionBegan() {
-        let first = lock.withLock {
-            defer { interrupted = true }
-            return !interrupted
+        interruptionOrder.withLock {
+            let first = lock.withLock {
+                defer { interrupted = true }
+                return !interrupted
+            }
+            if first { publish(.interruptionBegan) }
         }
-        if first { publish(.interruptionBegan) }
     }
 
     private func interruptionEnded(systemAllowsResume: Bool) {
-        let first = lock.withLock {
-            defer { interrupted = false }
-            return interrupted
+        interruptionOrder.withLock {
+            let first = lock.withLock {
+                defer { interrupted = false }
+                return interrupted
+            }
+            if first { publish(.interruptionEnded(systemAllowsResume: systemAllowsResume)) }
         }
-        if first { publish(.interruptionEnded(systemAllowsResume: systemAllowsResume)) }
     }
 
     private func handleRouteChange(_ notification: Notification) {

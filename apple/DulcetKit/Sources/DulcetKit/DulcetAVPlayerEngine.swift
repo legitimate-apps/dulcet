@@ -1891,6 +1891,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             guard let current, current.plan.playbackSessionID == command.sessionID else { return }
             switch command {
             case .play:
+                // As every Play does: a session the system took away is activated first, and a
+                // refused activation leaves the song paused (handled: nothing else can play it).
+                guard reactivateAudioSessionIfTakenAway() else { handled = true; return }
                 requestStartupPlayback(current)
                 player.playImmediately(atRate: desiredRate)
                 updateStartupRecovery(current)
@@ -1903,6 +1906,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 if current.playRequested {
                     pause(context: current)
                 } else {
+                    guard reactivateAudioSessionIfTakenAway() else { handled = true; return }
                     requestStartupPlayback(current)
                     player.playImmediately(atRate: desiredRate)
                     updateStartupRecovery(current)

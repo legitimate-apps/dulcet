@@ -2016,22 +2016,27 @@ Listing route and interruption events is not a policy. The normative policy:
   holds the audio) the queue stays paused and the Play is rejected rather than reporting playback
   that is silent. A **media services reset** declares the category again at once and activates the
   session again before the next Play. On iOS and tvOS 27 the session also observes the life-cycle
-  pair Apple added (`didBecomeInactiveNotification` from the system, then
-  `resumptionRecommendationNotification`), which arrives even when the legacy interruption end does
-  not; each half of an interruption reaches the engine once, whichever family reports it first, and
-  an end with no interruption under way is dropped (OBSERVED: Apple's "Handling audio interruptions"
+  pair Apple added (`didBecomeInactiveNotification` from the system with an interruption context,
+  then `resumptionRecommendationNotification`), which arrives even when the legacy interruption end
+  does not; each half of an interruption reaches the engine once and in order, whichever family
+  reports it first, and an end with no interruption under way is dropped (OBSERVED: Apple's "Handling audio interruptions"
   and the iOS 27 SDK headers; the order of the two families on a device is ASSUMED, so neither is
   relied on).
 - **A short network loss mid-song (Apple)** is ridden out from the buffer: a byte-range read of a
-  stream that has already delivered audio, failing with a network loss (connection lost, no
+  raw stream that has already answered a read, failing with a network loss (connection lost, no
   connection, timed out, host unreachable), is asked again for the same range after 0.5, 1, 2 and
-  4 s, then every 4 s, for at most 30 s; meanwhile the engine shows buffering. A refusal (TLS,
-  status, envelope) is never asked again, and a stream that has never delivered fails at once. A
-  loss that outlasts the 30 s is reported and route recovery takes over: it restarts the entry at
-  the confirmed position (a transcode at that position only with `transcodeOffset`, §12.5), for
-  enrolled and single-address accounts alike, and a returning network retries a waiting recovery
-  at once rather than at its next backoff step. Recovery still gives up 60 s after it began. A loss
-  before the first audio of a song is presented at once, as before.
+  4 s, then every 4 s, until 30 s have passed since the first loss (a try already under way can
+  still run to the request timeout); meanwhile the engine shows buffering. A refusal (TLS,
+  status, envelope) is never asked again, a transcoded (progressive) read is never asked again,
+  and a stream that has answered no read fails at once. A loss that outlasts the budget is
+  reported and route recovery takes over: it restarts the entry at the confirmed position (a
+  transcode at that position only with `transcodeOffset`, §12.5), for enrolled accounts and, once
+  the song has played, for single-address accounts, and a returning network retries a waiting
+  recovery at once rather than at its next backoff step. Recovery gives up 60 s after it began,
+  and after five automatic restarts of the same entry. A Pause, an interruption or a noisy route
+  change withdraws the Play a recovery restarts with: a recovery waiting then is presented as the
+  failure with Try Again, and nothing starts by itself when the network returns. While recovery
+  holds a song the time row keeps its last position and reads as buffering.
 - **A silent stall (Apple)** -- playback asked for at a positive rate, no read in flight, and the
   position not moving for 15 s -- is first nudged by asking the player to play again; if the
   position still stands 15 s later, the song fails as a network loss after partial playback and
@@ -8148,7 +8153,8 @@ argue against the recorded rationale — not as filling in a blank.
 A song that has already played rides out a mid-song network loss from the buffer by asking for the
 same byte range again for up to 30 s, then route recovery restarts it at the confirmed position, now
 for single-address accounts too; a returning network retries a waiting recovery at once. A silent
-stall is nudged after 15 s and recovered after 30 s. A resume after an interruption, by the system's
+stall is nudged after 15 s and recovered after 30 s; a system pause withdraws recovery's Play, and one
+entry is restarted automatically at most five times. A resume after an interruption, by the system's
 hint or a later Play, activates the session first and stays paused if the activation is refused; a
 media services reset activates again before the next Play. iOS and tvOS 27's life-cycle interruption
 notifications are observed beside the legacy ones, each half published once. OBSERVED on an iPhone
