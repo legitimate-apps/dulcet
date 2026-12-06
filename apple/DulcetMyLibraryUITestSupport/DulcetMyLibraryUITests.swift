@@ -528,7 +528,16 @@ final class DulcetMyLibraryUITests: XCTestCase {
     private func connectionsEnterAddress(_ value: String) throws {
         let field = app.textFields["dulcet.connections.https-address"].firstMatch
         try connectionsReveal(field, identifier: "dulcet.connections.https-address")
+#if os(iOS)
+        withoutIdleWaits { [self] in
+            XCTAssertTrue(activateDestination(field), "The HTTPS input must be visible and enabled")
+        }
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: field)], timeout: 10),
+                       .completed, "The HTTPS input must own the native keyboard before entry")
+#else
         activate(field)
+#endif
 #if os(tvOS)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
 #endif
@@ -1163,12 +1172,9 @@ final class DulcetMyLibraryUITests: XCTestCase {
 #else
         XCTAssertTrue(downloaded.waitForExistence(timeout: 10))
 #if os(iOS)
-        // Tap the visible title inside the full-width List row. On iPad the retained
-        // failure stayed on My Library after XCTest's default activation of the row.
-        let downloadedTitle = downloaded.staticTexts["Downloaded"].firstMatch
-        XCTAssertTrue(downloadedTitle.waitForExistence(timeout: 10))
-        XCTAssertTrue(downloadedTitle.isHittable)
-        activate(downloadedTitle)
+        withoutIdleWaits { [self] in
+            XCTAssertTrue(activateDestination(downloaded), "Downloaded must be an enabled, visible navigation row")
+        }
 #else
         activate(downloaded)
 #endif
@@ -1182,11 +1188,13 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let songs = app.buttons["dulcet.library.songs"].firstMatch
         XCTAssertTrue(songs.waitForExistence(timeout: 10))
 #if os(iOS)
-        // The hosted iPhone stayed on Browse after a tap on the full-width Songs row.
-        let songsTitle = songs.staticTexts["Songs"].firstMatch
-        XCTAssertTrue(songsTitle.waitForExistence(timeout: 10))
-        XCTAssertTrue(songsTitle.isHittable)
-        activate(songsTitle)
+        // Offline status occupies space above the native list. Wait for it to take
+        // its place before resolving the row's frame, then tap the row's center.
+        let deviceOnly = app.descendants(matching: .any)["dulcet.reader.deviceOnly"].firstMatch
+        XCTAssertTrue(deviceOnly.waitForExistence(timeout: 30), "Browse must reflect the offline route")
+        withoutIdleWaits { [self] in
+            XCTAssertTrue(activateDestination(songs), "Songs must be an enabled, visible navigation row")
+        }
 #else
         activate(songs)
 #endif
@@ -1197,9 +1205,17 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(sort.waitForExistence(timeout: 20))
         XCTAssertEqual(sort.value as? String, "Title")
 #else
-        XCTAssertTrue(app.descendants(matching: .any)["dulcet.library.songs.sort"].firstMatch.waitForExistence(timeout: 20))
+        let sort = app.descendants(matching: .any)["dulcet.library.songs.sort"].firstMatch
+        XCTAssertTrue(sort.waitForExistence(timeout: 20), "The Songs row must open Songs with its sort control: " + app.debugDescription)
 #endif
         try capture("Library-Depth-Songs")
+#if os(iOS)
+        // Return along the opened stack before testing reconnect on the Browse root.
+        let back = app.navigationBars.buttons["BackButton"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 10), "Songs must expose its native Back control")
+        withoutIdleWaits { [self] in activate(back) }
+        XCTAssertTrue(songs.waitForExistence(timeout: 20), "Back must return to the Browse root")
+#endif
         try setOffline(false)
         try select("browse")
         try openAlbum(album.title, waitForReconnect: true)
@@ -1261,7 +1277,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         activate(songs)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", songTitle)).firstMatch.waitForExistence(timeout: 20),
                       "Offline, Library > Songs lists the downloaded songs: " + app.debugDescription)
-        XCTAssertFalse(app.staticTexts["Nothing Here Yet"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["Nothing here yet"].firstMatch.exists)
         try capture("Downloads-Library-Songs-Offline")
         XCTAssertFalse(try serverContains(album.id), "Offline reading must not have queued a membership write")
     }

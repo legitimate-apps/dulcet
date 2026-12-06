@@ -2885,6 +2885,86 @@ struct AVPlayerEngineTests {
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
+    @Test
+    func pausedSelectionPublishesBeforePrepareAndRejectsSupersededCommandsAndArtwork() async {
+        let clock = ManualAVPlayerEngineClock()
+        let audioSession = RecordingAudioSession()
+        let controls = RecordingSystemMediaControls()
+        let router = RecordingRemoteCommandRouter()
+        let engine = DulcetAVPlayerEngine(clock: clock, usesAVFoundationMediaStack: false,
+            audioSession: audioSession, systemMediaControls: controls, remoteCommandRouter: router)
+        let first = plan(session: "first", attempt: "first-attempt", title: "First")
+        let second = plan(session: "second", attempt: "second-attempt", title: "Second")
+        let third = plan(session: "third", attempt: "third-attempt", title: "Third")
+        let secondCover = Data([1])
+        let thirdCover = Data([2])
+        func selection(_ plan: DulcetPlaybackPlan, cover: Data) -> DulcetSystemNowPlayingState {
+            DulcetSystemNowPlayingState(sessionID: plan.playbackSessionID, metadata: plan.metadata,
+                duration: 120, position: 0, rate: 0, isPlaying: false, seekability: .unknown,
+                remoteCapabilities: .init(allowsNext: true), artworkImageData: cover)
+        }
+
+        _ = await execute(engine, .prepare(commandID: .init("first"), plan: first))
+        #expect(controls.publications.last?.sessionID == first.playbackSessionID)
+        #expect(engine.presentPausedSelection(selection(second, cover: secondCover), attemptID: second.attemptID))
+        #expect(controls.publications.last == selection(second, cover: secondCover),
+                "the first write for the next song includes its own cover and duration")
+        #expect(!controls.send(.next(sessionID: first.playbackSessionID)))
+        #expect(controls.send(.next(sessionID: second.playbackSessionID)))
+        #expect(router.commands == [.next(sessionID: second.playbackSessionID)])
+
+        #expect(engine.presentPausedSelection(selection(third, cover: thirdCover), attemptID: third.attemptID))
+        engine.setNowPlayingArtwork(secondCover, for: second.playbackSessionID)
+        engine.withdrawPausedSelection(for: second.attemptID)
+        let stalePrepare = await execute(engine, .prepare(commandID: .init("stale"), plan: second))
+        #expect(stalePrepare == .rejected(commandID: .init("stale"), reason: .invalidState))
+        #expect(controls.publications.last == selection(third, cover: thirdCover))
+        #expect(audioSession.deactivationCount == 0)
+        #expect(controls.clearCount == 0)
+        #expect(!clock.fireScheduledDeadline())
+
+        _ = await execute(engine, .prepare(commandID: .init("third"), plan: third))
+        #expect(controls.publications.last?.sessionID == third.playbackSessionID)
+        #expect(controls.publications.last?.artworkImageData == thirdCover)
+        #expect(controls.publications.last?.duration == 120)
+        engine.reportCurrentItemReadyForTesting(duration: 118, seekability: .seekable)
+        #expect(controls.publications.last?.duration == 118)
+        #expect(controls.publications.last?.isPlaying == false)
+        #expect(!engine.presentPausedSelection(nil, attemptID: .init("unknown")), "an unread entry cannot be published")
+        #expect(controls.clearCount == 1, "the retired entry must be withdrawn immediately")
+        #expect(!controls.send(.next(sessionID: third.playbackSessionID)))
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    @Test
+    func aStagedSelectionWithdrawsWhenActivationFails() async {
+        let audioSession = RecordingAudioSession()
+        let controls = RecordingSystemMediaControls()
+        let engine = DulcetAVPlayerEngine(clock: ManualAVPlayerEngineClock(), usesAVFoundationMediaStack: false,
+            audioSession: audioSession, systemMediaControls: controls)
+        let first = plan(session: "first", attempt: "first-attempt")
+        let next = plan(session: "next", attempt: "next-attempt")
+        _ = await execute(engine, .prepare(commandID: .init("first"), plan: first))
+        let selection = DulcetSystemNowPlayingState(sessionID: next.playbackSessionID, metadata: next.metadata,
+            duration: 120, position: 0, rate: 0, isPlaying: false, seekability: .unknown,
+            remoteCapabilities: .init(allowsNext: true), artworkImageData: nil)
+        #expect(engine.presentPausedSelection(selection, attemptID: next.attemptID))
+        audioSession.failActivations()
+
+        let (outcome, clears, deactivations): (DulcetPlaybackCommandOutcome, Int, Int) =
+            await withCheckedContinuation { continuation in
+                engine.execute(.prepare(commandID: .init("next"), plan: next)) { outcome in
+                    continuation.resume(returning: (outcome, controls.clearCount, audioSession.deactivationCount))
+                }
+            }
+
+        #expect(outcome == .rejected(commandID: .init("next"), reason: .failed(.engine)))
+        #expect(clears == 1, "the staged entry is already withdrawn when preparation is rejected")
+        #expect(deactivations == 1)
+        #expect(!controls.send(.next(sessionID: next.playbackSessionID)))
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
     /// A stop's handover outlives a next prepare whose session cannot activate: the old entry is
     /// still withdrawn when the handover ends, instead of staying on the lock screen for good.
     @Test

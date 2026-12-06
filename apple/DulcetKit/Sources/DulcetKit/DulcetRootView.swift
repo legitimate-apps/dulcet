@@ -574,7 +574,13 @@ private struct DulcetIOSShell: View {
                         .tint(.dulcetAccent)
                         .environment(\.dulcetPlayerTransition, playerTransition))
                 },
-                onPresentedChanged: { if playerPresented != $0 { playerPresented = $0 } }
+                onPresentedChanged: { if playerPresented != $0 { playerPresented = $0 } },
+                artworkImage: {
+                    // The best size already decoded; the bar warms the player's size ahead.
+                    store.snapshot.nowPlaying?.current.artwork.remoteReference.flatMap {
+                        store.cachedArtwork($0, sizeBucket: .pixels1024)
+                    }
+                }
             )
         }
         // The player carries its own while it is up; this one speaks for the shell under it.

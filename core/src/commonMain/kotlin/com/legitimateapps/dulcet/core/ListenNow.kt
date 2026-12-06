@@ -50,12 +50,15 @@ internal class ListenNowTransport(private val reader: LibraryReader) {
     suspend fun read(parameters: Map<String, String>): SentResponse {
         val shelf = ListenNowShelf.entries.first { it.wireName == parameters["shelf"] }
         val size = parameters["size"] ?: "20"
-        if (offered()) return reader.sendChecked("getDulcetHome", mapOf("shelf" to shelf.wireName, "size" to size))
-        val sent = when (shelf) {
-            ListenNowShelf.Recent, ListenNowShelf.Frequent, ListenNowShelf.Newest, ListenNowShelf.Random ->
+        val seed = parameters["id"]?.takeIf { it.isNotBlank() }
+        val sent = when {
+            seed != null -> similar(size, seed)
+            offered() -> return reader.sendChecked("getDulcetHome", mapOf("shelf" to shelf.wireName, "size" to size))
+            shelf == ListenNowShelf.Recent || shelf == ListenNowShelf.Frequent ||
+                shelf == ListenNowShelf.Newest || shelf == ListenNowShelf.Random ->
                 reader.sendChecked("getAlbumList2", mapOf("type" to shelf.wireName, "size" to size))
-            ListenNowShelf.Favourites -> reader.sendChecked("getStarred2")
-            ListenNowShelf.ArtistStation -> similar(size)
+            shelf == ListenNowShelf.Favourites -> reader.sendChecked("getStarred2")
+            shelf == ListenNowShelf.ArtistStation -> similarFromRecent(size)
             // Plain REST has no timestamped loved-but-unheard query, affinity mix or genre profile.
             // An empty, hidden shelf is honest; random songs are never called personal picks.
             else -> reader.sendChecked("ping")
@@ -70,33 +73,36 @@ internal class ListenNowTransport(private val reader: LibraryReader) {
             put("subsonic-response", buildJsonObject { put("status", "ok"); put("dulcetHome", content) })
         }.toString()))
     }
+
     /** Similar songs use a representative song from a recently played album; no song-level recency is inferred. */
-    private suspend fun similar(size: String): SentResponse {
+    private suspend fun similarFromRecent(size: String): SentResponse {
         val recent = reader.sendChecked("getAlbumList2", mapOf("type" to "recent", "size" to "1"))
         val album = parseReaderAlbumList(recent.response.body).firstOrNull()
             ?: return reader.sendChecked("ping")
         val detail = reader.sendChecked("getAlbum", mapOf("id" to album.rawId))
         val song = parseReaderAlbum(detail.response.body, album.rawId).second.firstOrNull()
             ?: return reader.sendChecked("ping")
-        return try {
-            reader.sendChecked("getSimilarSongs2", mapOf("id" to song.rawId, "count" to size))
-        } catch (failure: LibraryRequestFailure) {
-            val absent = when(val error = failure.error) {
-                is DomainError.Server.Known -> error.code == 70
-                is DomainError.Server.HttpStatus -> error.status == 404 || error.status == 501
-                else -> false
-            }
-            if(!absent || failure is ReaderSendRefused) throw failure
-            reader.sendChecked("ping")
+        return similar(size, song.rawId)
+    }
+
+    private suspend fun similar(size: String, seedRawId: String): SentResponse = try {
+        reader.sendChecked("getSimilarSongs2", mapOf("id" to seedRawId, "count" to size))
+    } catch (failure: LibraryRequestFailure) {
+        val absent = when(val error = failure.error) {
+            is DomainError.Server.Known -> error.code == 70
+            is DomainError.Server.HttpStatus -> error.status == 404 || error.status == 501
+            else -> false
         }
+        if(!absent || failure is ReaderSendRefused) throw failure
+        reader.sendChecked("ping")
     }
 
 }
 
-internal fun listenNowSpec(shelf: ListenNowShelf): ListRequestSpec = ListRequestSpec(
+internal fun listenNowSpec(shelf: ListenNowShelf, seedRawId: String? = null): ListRequestSpec = ListRequestSpec(
     endpoint = "listenNow",
-    parameters = mapOf("shelf" to shelf.wireName),
-    listKey = "listenNow:v1:${shelf.wireName}",
+    parameters = listOfNotNull("shelf" to shelf.wireName, seedRawId?.let { "id" to it }).toMap(),
+    listKey = "listenNow:v1:${shelf.wireName}" + (seedRawId?.let { ":seed:$it" } ?: ""),
     paged = false,
     sizeParameter = "size",
     singlePageSize = 20,

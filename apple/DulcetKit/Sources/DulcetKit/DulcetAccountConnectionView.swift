@@ -163,9 +163,16 @@ struct DulcetAccountConnectionView: View {
 #endif
         // AppKit has already selected the window's first key view, the address, with its text
         // selected; moveFocus hands that editor back when the policy's control cannot hold focus.
-        let initialFocus = moveFocus(to: preferredFocus(for: shownConnection))
-        // onChange does not replay initial focus; report it at its source.
+        let target = preferredFocus(for: shownConnection)
+#if os(macOS)
+        // The Mac's deferred appearance move is observed by onChange. Publishing the request
+        // here can let a keyboard event reach the window before SwiftUI installs the key view.
+        moveFocus(to: target)
+#else
+        // onChange does not replay focus assigned during the first appearance.
+        let initialFocus = moveFocus(to: target)
         focusDidChange?(initialFocus)
+#endif
     }
 
     /// Every focus move this view makes goes through here. On a Mac without Full Keyboard Access

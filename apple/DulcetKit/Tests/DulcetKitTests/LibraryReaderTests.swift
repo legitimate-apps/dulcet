@@ -443,16 +443,20 @@ private func item(
 }
 
 @Test @MainActor
-func artistHeaderCountsOnlyTheAlbumsGroupAndOmitsZero() {
+func artistHeaderCountsEveryReleaseAndAgreesWithThePublishedCount() {
     let album = item("album", "album", discographyGroup: "albums")
     let olderAlbum = item("album", "older-album")
     let otherReleases = ["epsSingles", "compilations", "appearsOn"].map {
         item("album", $0, discographyGroup: $0)
     }
-    #expect(DulcetArtistDiscography.albumCountLabel([]) == nil)
-    #expect(DulcetArtistDiscography.albumCountLabel(otherReleases) == nil)
-    #expect(DulcetArtistDiscography.albumCountLabel([album] + otherReleases) == "1 album")
-    #expect(DulcetArtistDiscography.albumCountLabel([album, olderAlbum] + otherReleases) == "2 albums")
+    #expect(DulcetArtistDiscography.releaseCountLabel([], publishedCount: nil) == nil)
+    #expect(DulcetArtistDiscography.releaseCountLabel([], publishedCount: 0) == nil)
+    #expect(DulcetArtistDiscography.releaseCountLabel(otherReleases, publishedCount: nil) == "3 releases")
+    #expect(DulcetArtistDiscography.releaseCountLabel([album] + otherReleases, publishedCount: nil) == "4 releases")
+    #expect(DulcetArtistDiscography.releaseCountLabel([album, olderAlbum] + otherReleases, publishedCount: nil) == "5 releases")
+    #expect(DulcetArtistDiscography.releaseCountLabel([album], publishedCount: 8) == "8 releases")
+    #expect(DulcetStrings.artistReleaseCount(1) == "1 release")
+    #expect(DulcetStrings.artistReleaseCount(5) == "5 releases")
 }
 
 private func window(
@@ -1842,6 +1846,49 @@ func searchIsAnsweredByTheReaderFromTheFirstCharacter() throws {
     #expect(model.current == nil)
 }
 
+@Test @MainActor
+func aColdOfflineSearchWaitsOnlyForTheDeviceAndKeepsTheQueryOnReconnect() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays)
+    session.open(account: readerAccount, mode: .deviceOnly)
+    reachability.report(reachable: false)
+
+    let model = DulcetReaderSearchModel()
+    model.open(in: session, query: "")
+    model.updateQuery("Echo")
+    let reader = try #require(factory.made.first)
+    let search = try #require(reader.searches.first)
+    #expect(reader.events.first == "setOnline(false)")
+    #expect(search.queries.last == "Echo")
+    #expect(session.isSettlingConnection)
+
+    func presentation() -> DulcetReaderSearchContent.Presentation {
+        DulcetReaderSearchContent(query: model.query, publication: model.current,
+            isDeviceOnly: session.mode == .deviceOnly || session.isDeviceOffline,
+            isSettlingConnection: session.isSettlingConnection, onActivate: { _ in }).presentation
+    }
+    #expect(presentation() == .checkingDevice)
+
+    search.publish(.init(query: "Echo", sequence: 1, scope: .deviceOffline(nil), rows: []))
+    #expect(presentation() == .offlineNoMatches(nil))
+
+    let downloaded = try #require(DulcetReaderSearchRow(kind: "track", providerInstanceID: "provider-reader",
+        rawID: "echo", title: "Echo", credits: [], albumTitle: nil, year: nil, durationMilliseconds: nil,
+        discNumber: nil, trackNumber: nil, sourceContainer: nil, mediaSourceID: nil, artworkKey: nil,
+        source: "device", favourite: nil, rating: nil, playability: "downloaded"))
+    search.publish(.init(query: "Echo", sequence: 2, scope: .deviceOffline(nil), rows: [downloaded]))
+    #expect(presentation() == .rows)
+    #expect(model.current?.rows.first?.playability == .downloaded)
+
+    session.open(account: readerAccount, mode: .connected)
+    search.publish(.init(query: "Echo", sequence: 3, scope: .serverAndDevice, rows: [downloaded]))
+    #expect(model.current?.scope == .serverAndDevice)
+    #expect(model.query == "Echo")
+    #expect(search.queries == ["", "Echo"])
+}
+
 /// SwiftUI can report the search screen gone while it is still showing: on Apple TV, choosing
 /// Search with a Library page pushed ran the screen's onAppear and then its onDisappear a
 /// millisecond later, with no second onAppear, and the field went on taking text. The screen must
@@ -2884,6 +2931,61 @@ func shuffleResolutionWaitsForANewServerSampleRatherThanPlayingTheCachedQueue() 
 }
 
 @Test @MainActor
+func songStationPlaysTheSelectedSeedsReturnedSongsInOrder() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let seed = DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "song-seed")
+    store.playStation(seed: seed, title: "Seed Song", kind: .track)
+    let reader = try #require(factory.made.first)
+    let subscription = try #require(reader.windows.last)
+    #expect(subscription.query == .listenNowStation(seed))
+    subscription.publish(window([item("track", "neighbour-1"), item("track", "neighbour-2")]))
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["neighbour-1", "neighbour-2"])
+    #expect(source.queues.last?.sourceDisplayName == "Seed Song Station")
+    #expect(source.queues.last?.sourceKind == .library)
+    #expect(source.queues.last?.sourceID == nil)
+    #expect(source.queues.last?.startIndex == 0)
+    #expect(subscription.events.last == "close")
+}
+
+@Test @MainActor
+func artistStationKeepsItsArtistPlaybackContext() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let seed = DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "artist-seed")
+    store.playStation(seed: seed, title: "Seed Artist", kind: .artist)
+    let reader = try #require(factory.made.first)
+    let subscription = try #require(reader.windows.last)
+    subscription.publish(window([item("track", "artist-neighbour")]))
+    #expect(source.queues.last?.sourceKind == .artist)
+    #expect(source.queues.last?.sourceID == seed)
+    #expect(source.queues.last?.sourceDisplayName == "Seed Artist Station")
+}
+
+@Test @MainActor
+func anEmptyOrOtherAccountStationCannotStartPlayback() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let reader = try #require(factory.made.first)
+    let empty = DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "empty-seed")
+    store.playStation(seed: empty, title: "Empty", kind: .track)
+    try #require(reader.windows.last).publish(window([]))
+    let foreign = DulcetProviderItemID(providerInstanceID: "another-account", rawID: "foreign-seed")
+    store.playStation(seed: foreign, title: "Foreign", kind: .track)
+    #expect(reader.windows.count == 1)
+    #expect(source.queues.isEmpty)
+}
+
+@Test @MainActor
 func systemSurfacePinsProjectOnlyCurrentAccountMetadataAndRemoveUnpinnedItems() throws {
     let album = item("album", "opaque:/?album", title: "Pinned Album")
     let song = item("track", "opaque:/?song", title: "Pinned Song")
@@ -3543,4 +3645,14 @@ func aLateFailedConnectionOrScreenPublicationCannotOverwriteANewerAnswer() throw
 func unavailableAlbumSongsUseTheDevicePathForTheirLabel() {
     #expect(DulcetReaderCopy.trackUnavailable(deviceOffline: true) == "Unavailable offline")
     #expect(DulcetReaderCopy.trackUnavailable(deviceOffline: false) == "Streaming unavailable")
+}
+
+
+@Test func albumSubtitlesOmitPlaceholderYearsAndMissingMetadata() {
+    let songs = DulcetStrings.readerCount(.tracks, 12)
+    #expect(DulcetStrings.albumMetadata(genre: "Lo-Fi", year: 1994, trackCount: 12) == "Lo-Fi · 1994 · \(songs)")
+    #expect(DulcetStrings.albumMetadata(genre: "Lo-Fi", year: 1, trackCount: 12) == "Lo-Fi · \(songs)")
+    #expect(DulcetStrings.albumMetadata(genre: " ", year: 0, originalReleaseDate: "1994-02-14", trackCount: nil) == "1994")
+    #expect(DulcetStrings.albumMetadata(year: nil, trackCount: 12) == songs)
+    #expect(DulcetStrings.albumMetadata(genre: "\n", year: nil, trackCount: nil) == nil)
 }

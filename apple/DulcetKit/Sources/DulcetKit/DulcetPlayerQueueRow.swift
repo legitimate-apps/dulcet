@@ -16,6 +16,7 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
     @ViewBuilder let editingActions: () -> EditingActions
     /// Up Next's grabber, at the trailing edge where the system player's queue has it.
     var reorderHandle: AnyView? = nil
+    @Environment(DulcetPresentationStore.self) private var store
     @State private var hovered = false
     @FocusState private var menuFocused: Bool
 
@@ -29,13 +30,17 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
                     }
                 } else {
                     // Words beside their cover, as at every other size: the text stops growing
-                    // at this size, so it fits, and the time is read last, as the least of them.
+                    // at this size so the title and artist fit beside More.
                     HStack(alignment: .top, spacing: DulcetSpacing.sm) {
                         DulcetPlayerQueueArtwork(artwork: track.artwork, size: 48)
+#if os(iOS)
+                        activation
+#else
                         VStack(alignment: .leading, spacing: 4) {
                             activation
                             Text(track.duration.dulcetDuration).font(.caption).dulcetForeground(.primaryTextOnWindow)
                         }
+#endif
                         more
                     }
                 }
@@ -58,7 +63,9 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
                             more
                         }
 #else
+#if os(tvOS)
                         Text(track.duration.dulcetDuration).font(.caption.monospacedDigit()).dulcetForeground(.primaryTextOnWindow)
+#endif
                         more
                         if let reorderHandle { reorderHandle }
 #endif
@@ -120,9 +127,18 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(DulcetQueueRowAlbumValue(album: compact ? albumLine : nil))
+#if os(iOS)
+        .accessibilityValue(spokenDetails)
+#endif
         .accessibilityIdentifier(activationIdentifier)
     }
+
+#if os(iOS)
+    private var spokenDetails: String {
+        [compact ? albumLine : nil, track.duration.map { $0.dulcetDuration }]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
+#endif
 
     private var more: some View {
         Menu { actions } label: {
@@ -148,18 +164,12 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
     }
 
     @ViewBuilder private var actions: some View {
-        DulcetTrackMenuItems(track: track, onPlay: onActivate, queueAddition: nil,
-            offersAlbum: true, publishedRating: nil, onDownload: nil, onNavigate: {})
+        DulcetTrackMenuItems(
+            track: track.replacingDownloadState(store.downloadState(for: track)),
+            onPlay: onActivate, queueAddition: nil, offersAlbum: true, publishedRating: nil,
+            onDownload: store.downloadAction(for: track), onNavigate: {}
+        )
         menuActions()
-    }
-}
-
-/// The album a compact row no longer shows, read to VoiceOver as the row's value.
-private struct DulcetQueueRowAlbumValue: ViewModifier {
-    let album: String?
-
-    func body(content: Content) -> some View {
-        if let album { content.accessibilityValue(album) } else { content }
     }
 }
 

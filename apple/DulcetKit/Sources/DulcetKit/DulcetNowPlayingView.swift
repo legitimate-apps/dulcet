@@ -48,7 +48,10 @@ struct DulcetNowPlayingView: View {
     }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var scrubPosition: Double?
+#if os(iOS)
+    @Environment(\.dulcetPlayerTransition) private var playerTransition
+#endif
+    @State private var scrubPreview: (selection: ScrubSelection, seconds: Double)?
     /// Whether this entry has buffered long enough to say so (``DulcetBufferingCue``).
     @State private var bufferingCueShown = false
     @State private var showingQueue = false
@@ -269,6 +272,9 @@ struct DulcetNowPlayingView: View {
 #endif
             }
         }
+        // While the cover travels between the mini player and here, everything but the backdrop
+        // stands aside, and arrives once the cover lands (`DulcetPlayerMorph`).
+        .modifier(DulcetPlayerMorphFade(hidden: morphHidesContent, fade: morphFade))
         .onAppear {
             if lyricsPresentation != nil { showingLyrics = true }
             if opensQueue { showingQueue = true }
@@ -292,6 +298,22 @@ struct DulcetNowPlayingView: View {
         .onChange(of: playPauseFocused) { _, focused in
             if focused { arrivalFocus?.sectionControlFocused() }
         }
+#endif
+    }
+
+    private var morphFade: Animation? {
+#if os(iOS)
+        playerTransition?.morph.fade
+#else
+        nil
+#endif
+    }
+
+    private var morphHidesContent: Bool {
+#if os(iOS)
+        presentation != .destination && playerTransition?.morph.contentHidden == true
+#else
+        false
 #endif
     }
 
@@ -487,6 +509,9 @@ struct DulcetNowPlayingView: View {
     private var compactIdentity: some View {
         HStack(spacing: DulcetSpacing.sm) {
             DulcetArtworkView(artwork: player.current.artwork, size: Self.lyricsHeaderArtworkSize)
+#if os(iOS)
+                .dulcetPlayerMorphAnchor(.playerArtwork)
+#endif
             VStack(alignment: .leading, spacing: 2) {
                 Text(player.current.title)
                     .font(.headline)
@@ -1085,15 +1110,17 @@ struct DulcetNowPlayingView: View {
         .anchorPreference(key: DulcetPlayerLayoutKey.self, value: .bounds) { [.footer: $0] }
     }
 
-    /// The scrubber, once media time has advanced -- and whenever the player is paused, which
-    /// includes a finished queue: its last track stays shown, stopped, with Play replaying it, so
-    /// the scrubber says where it is rather than a bare "Paused". Opening and buffering keep
-    /// their words; a scrubber there would imply progress that has not happened.
+    /// iOS holds the time row in place as a selection opens. Its progress reads from the
+    /// new session immediately, including before that session is ready to seek.
     static func showsProgressIndicator(
         progressBegan: Bool,
         phase: DulcetPlaybackPresentationPhase
     ) -> Bool {
+#if os(iOS)
+        true
+#else
         progressBegan || phase == .paused
+#endif
     }
 
     private var playbackProgress: some View {
@@ -1103,7 +1130,7 @@ struct DulcetNowPlayingView: View {
         let timesGap = DulcetSpacing.xxs
 #endif
         return VStack(spacing: timesGap) {
-#if !os(macOS)
+#if os(tvOS)
             if player.phase == .buffering {
                 // Laid out from the start and shown once the wait is long enough, so the
                 // controls under it do not jump when it appears.
@@ -1140,7 +1167,7 @@ struct DulcetNowPlayingView: View {
                     // the title doubled (round 11 XXXL frames), and uncapped they outgrew the
                     // queue's own capped titles.
                     .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-#if os(macOS)
+#if !os(tvOS)
                     .overlay {
                         if player.phase == .buffering, bufferingCueShown {
                             HStack(spacing: DulcetSpacing.xs) {
@@ -1173,25 +1200,15 @@ struct DulcetNowPlayingView: View {
 #else
         if player.seekability == .seekable, player.duration != nil {
 #if os(macOS)
-            Slider(value: Binding(get: { displayedSeconds }, set: { scrubPosition = $0 }), in: 0...durationSeconds) { editing in
-                guard !editing, let seconds = scrubPosition else { return }
-                scrubPosition = nil
-                onControl(.seek(.milliseconds(Int64((seconds * 1_000).rounded()))))
-            }
+            Slider(value: scrubValue, in: 0...durationSeconds, onEditingChanged: scrubEditingChanged)
             .accessibilityLabel(DulcetStrings.nowPlaying)
 #else
             DulcetScrubber(
-                value: Binding(
-                    get: { displayedSeconds },
-                    set: { scrubPosition = $0 }
-                ),
+                value: scrubValue,
                 in: 0...durationSeconds,
-                onEditingChanged: { editing in
-                    guard !editing, let seconds = scrubPosition else { return }
-                    scrubPosition = nil
-                    onControl(.seek(.milliseconds(Int64((seconds * 1_000).rounded()))))
-                }
+                onEditingChanged: scrubEditingChanged
             )
+            .id(ScrubSelection(player))
             .opacity(0.65)
 #if os(iOS)
             .dulcetPlayerGestureRegion()
@@ -1199,12 +1216,37 @@ struct DulcetNowPlayingView: View {
 #endif
         } else {
             ProgressView(value: player.duration == nil ? 0 : displayedSeconds, total: durationSeconds)
+#if os(iOS)
+                .frame(height: DulcetScrubber.rowHeight)
+#endif
         }
 #endif
     }
 
+    private struct ScrubSelection: Hashable {
+        let sessionID: DulcetPlaybackSessionID?
+        let trackID: DulcetProviderItemID
+
+        init(_ player: DulcetNowPlaying) {
+            sessionID = player.sessionID
+            trackID = player.current.id
+        }
+    }
+
+    private var scrubValue: Binding<Double> {
+        Binding(get: { displayedSeconds }, set: { scrubPreview = (ScrubSelection(player), $0) })
+    }
+
+    private func scrubEditingChanged(_ editing: Bool) {
+        guard !editing, let preview = scrubPreview, preview.selection == ScrubSelection(player) else { return }
+        scrubPreview = nil
+        guard let current = store.snapshot.nowPlaying, preview.selection == ScrubSelection(current) else { return }
+        onControl(.seek(.milliseconds(Int64((preview.seconds * 1_000).rounded()))))
+    }
+
     private var displayedSeconds: Double {
-        min(max(0, scrubPosition ?? player.elapsed.dulcetSeconds), player.duration?.dulcetSeconds ?? .infinity)
+        let preview = scrubPreview?.selection == ScrubSelection(player) ? scrubPreview?.seconds : nil
+        return min(max(0, preview ?? player.elapsed.dulcetSeconds), player.duration?.dulcetSeconds ?? .infinity)
     }
 
     private var displayedElapsed: Duration {
@@ -1302,32 +1344,19 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 
     var body: some View {
         Menu {
-            // The format names what is playing, so it heads the menu rather than sitting in it
-            // as a dimmed command.
-            Section(audioFormat.sampleRateKilohertz > 0
+            Text(audioFormat.sampleRateKilohertz > 0
                 ? DulcetStrings.audioFormat(codec: audioFormat.codec,
                     sampleRateKilohertz: audioFormat.sampleRateKilohertz)
-                : audioFormat.codec) {
-                DulcetMyLibraryButton(
-                    target: DulcetFavouriteTarget(kind: .track, id: track.id),
-                    albumRawID: store.libraryAlbumID(for: track)?.rawID,
-                    menu: true
-                )
-                downloadMenuItem
-                DulcetAddTrackToPlaylistMenuItem(track: track)
-            }
-            Section {
-                if let albumID = store.libraryAlbumID(for: track) {
-                    Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {
-                        onNavigate()
-                        store.showAlbum(albumID)
-                    }
-                }
-                artistMenu
-            }
-            Divider()
-            DulcetPlayerRatingMenu(track: track)
-            DulcetNowPlayingSleepTimerMenu(timer: sleepTimer)
+                : audioFormat.codec)
+                .font(.callout.weight(.medium))
+                .dulcetForeground(.primaryTextOnRegularMaterial)
+                .accessibilityAddTraits(.isHeader)
+            DulcetTrackMenuItems(
+                track: track.replacingDownloadState(store.downloadState(for: track)),
+                onPlay: nil, queueAddition: nil, offersAlbum: true, publishedRating: nil,
+                onDownload: store.downloadAction(for: track), onNavigate: onNavigate, nowPlaying: true
+            )
+            Section { DulcetNowPlayingSleepTimerMenu(timer: sleepTimer) }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.title3.weight(.medium))
@@ -1343,59 +1372,6 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 #endif
         .accessibilityLabel(DulcetStrings.more)
         .accessibilityIdentifier("dulcet.now-playing.more")
-    }
-
-    @ViewBuilder
-    private var downloadMenuItem: some View {
-        if store.downloadsEnabled, track.availability == .playable {
-            let state = store.downloadState(for: track)
-            let offline = store.librarySession?.isDeviceOffline == true
-            switch state {
-            case .notDownloaded, .cached:
-                if !offline {
-                    Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
-                        store.requestDownload(track)
-                    }
-                    .accessibilityIdentifier("dulcet.now-playing.download")
-                }
-            case .interrupted, .failed:
-                if !offline {
-                    Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise") {
-                        store.requestDownload(track)
-                    }
-                    .accessibilityIdentifier("dulcet.now-playing.download")
-                }
-            case .downloaded, .stale:
-                Button(DulcetStrings.keepDownload, systemImage: "arrow.down.circle.fill") {
-                    store.requestDownload(track)
-                }
-                .accessibilityIdentifier("dulcet.now-playing.download")
-            case .queued, .downloading:
-                EmptyView()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var artistMenu: some View {
-        let targets = track.credits.filter { $0.role == .artist }.compactMap { credit in
-            store.libraryArtistID(for: credit).map { (name: credit.name, id: $0) }
-        }
-        if targets.count == 1, let target = targets.first {
-            Button(DulcetStrings.goToArtist, systemImage: "music.mic") {
-                onNavigate()
-                store.showArtist(target.id)
-            }
-        } else if !targets.isEmpty {
-            Menu(DulcetStrings.goToArtist, systemImage: "music.mic") {
-                ForEach(targets, id: \.id) { target in
-                    Button(target.name) {
-                        onNavigate()
-                        store.showArtist(target.id)
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1501,13 +1477,39 @@ private struct DulcetArtworkSwipes: ViewModifier {
     }
 }
 
-/// The player's cover: the artwork, its shadow, and its glow behind it, shrunk a little while
-/// paused in a presented player.
-///
-/// The glow is attached before the scale, so it shrinks with the cover: paused, it reaches
-/// ``DulcetArtworkGlow/reach`` × ``pausedScale`` past the drawn cover, never further out than
-/// ``DulcetArtworkGlow/reach`` past the cover's layout frame, so every gap that clears the glow
-/// at full size clears it paused too.
+/// Fades only the content's opacity when the morph hides or shows it: a layout change arriving in
+/// the same update moves at once rather than animating with the fade.
+struct DulcetPlayerMorphFade: ViewModifier {
+    let hidden: Bool
+    let fade: Animation?
+    func body(content: Content) -> some View {
+        content.animation(fade) { $0.opacity(hidden ? 0 : 1) }
+    }
+}
+
+/// Keep the controls and title in place while the cover dissolves into the selected artwork.
+struct DulcetPlayerTrackArtwork: View {
+    let artwork: DulcetArtwork
+    let size: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+#if os(iOS)
+        ZStack {
+            DulcetArtworkView(artwork: artwork, size: size)
+                .id(artwork.remoteReference.map(AnyHashable.init) ?? AnyHashable(artwork))
+                .transition(.opacity)
+        }
+        .animation(reduceMotion ? nil : Self.dissolve, value: artwork)
+#else
+        DulcetArtworkView(artwork: artwork, size: size)
+#endif
+    }
+
+    static let dissolve: Animation = .easeInOut(duration: 0.24)
+}
+
+/// The presented player's cover and its shadow shrink together while paused.
 struct DulcetPlayerCover: View {
     /// How far a presented player's cover shrinks while paused.
     static let pausedScale: CGFloat = 0.86
@@ -1518,9 +1520,12 @@ struct DulcetPlayerCover: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        DulcetArtworkView(artwork: artwork, size: size)
+        DulcetPlayerTrackArtwork(artwork: artwork, size: size)
+#if os(iOS)
+            // Inside the scale, so the morph lands on the cover as drawn, paused or playing.
+            .dulcetPlayerMorphAnchor(.playerArtwork)
+#endif
             .shadow(color: .black.opacity(isPlaying ? 0.28 : 0.14), radius: 18, y: 8)
-
             .scaleEffect(scale)
             // A little overshoot on the way back up: the cover springs out on play. Reduce Motion
             // takes the animation away (and the caller keeps the scale at 1).
@@ -1591,6 +1596,7 @@ extension EnvironmentValues {
 /// follows the queue as tracks change and says so when playback is still opening or has failed.
 struct DulcetNowPlayingSheet: View {
     @Bindable var store: DulcetPresentationStore
+    @Environment(\.dulcetPlayerTransition) private var playerTransition
     var presentation: DulcetNowPlayingView.Presentation = .sheet
     let onClose: () -> Void
 
@@ -1633,6 +1639,10 @@ struct DulcetNowPlayingSheet: View {
                     }
                     .accessibilityLabel(DulcetStrings.closeNowPlaying)
                     .accessibilityIdentifier("dulcet.now-playing.close")
+                    .modifier(DulcetPlayerMorphFade(
+                        hidden: playerTransition?.morph.contentHidden == true,
+                        fade: playerTransition?.morph.fade
+                    ))
                 }
             }
         }

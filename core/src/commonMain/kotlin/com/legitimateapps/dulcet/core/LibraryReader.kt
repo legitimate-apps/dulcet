@@ -1404,8 +1404,11 @@ internal data class LibraryReaderConfig(
 
 /** The closed set of screens of spec §16.9. Search is not here: it is §16.15's. */
 internal sealed interface LibraryQuery {
-    data class ListenNow(val shelf: ListenNowShelf) : LibraryQuery {
-        init { require(shelf.wireName.isNotEmpty()) }
+    data class ListenNow(val shelf: ListenNowShelf, val seedRawId: String? = null) : LibraryQuery {
+        init {
+            require(shelf.wireName.isNotEmpty())
+            require(seedRawId == null || seedRawId.isNotBlank())
+        }
     }
     data class AlbumList(
         val type: AlbumListType,

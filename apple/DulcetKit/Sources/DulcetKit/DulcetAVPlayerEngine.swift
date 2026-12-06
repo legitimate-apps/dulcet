@@ -177,6 +177,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private var cancelAudioSessionGrace: (@Sendable () -> Void)?
     private var activeAudioSessionID: DulcetPlaybackSessionID?
     private var interruptionWasPlaying = false
+    private struct PendingPausedSelection {
+        let attemptID: DulcetPlaybackAttemptID
+        let state: DulcetSystemNowPlayingState
+    }
+
+    private var pendingPausedSelection: PendingPausedSelection?
     /// Validated artwork bytes per session: pruned to the current one at each advance and emptied
     /// whenever the engine lets go of its items.
     private var artworkBySession: [DulcetPlaybackSessionID: Data] = [:]
@@ -383,6 +389,58 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
     }
 
+    /// The queue accepted a paused skip. Replace the system entry before stream resolution,
+    /// keeping the audio session that owns the system controls throughout the handover.
+    @discardableResult
+    public func presentPausedSelection(
+        _ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID
+    ) -> Bool {
+        var presented = false
+        performOnQueueSynchronously { [self] in
+            guard !released, activeAudioSessionID != nil else { return }
+            // The queue can restore entries before their library metadata has been read.
+            // Withdraw the retired entry when the new one cannot be named yet.
+            guard let selection else {
+                stop(reason: .user, withdrawsSystemEntry: .immediately)
+                return
+            }
+            guard !selection.isPlaying else { return }
+            if pendingPausedSelection?.attemptID == attemptID {
+                presented = true
+                return
+            }
+            stop(reason: .user, withdrawsSystemEntry: .keepAudioSession)
+            pendingPausedSelection = PendingPausedSelection(attemptID: attemptID, state: selection)
+            artworkBySession[selection.sessionID] = selection.artworkImageData
+            remoteCommandCapabilities = selection.remoteCapabilities
+            publishPendingPausedSelection()
+            presented = true
+        }
+        return presented
+    }
+
+    public func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?) {
+        performOnQueueSynchronously { [self] in
+            guard let pendingPausedSelection, attemptID == nil || pendingPausedSelection.attemptID == attemptID else { return }
+            stop(reason: .user, withdrawsSystemEntry: attemptID == nil ? .afterHandover : .immediately)
+        }
+    }
+
+    private func publishPendingPausedSelection() {
+        guard let selection = pendingPausedSelection?.state else { return }
+        systemMediaControls.publish(DulcetSystemNowPlayingState(
+            sessionID: selection.sessionID,
+            metadata: selection.metadata,
+            duration: selection.duration,
+            position: selection.position,
+            rate: selection.rate,
+            isPlaying: false,
+            seekability: .unknown,
+            remoteCapabilities: remoteCommandCapabilities,
+            artworkImageData: artworkBySession[selection.sessionID]
+        ))
+    }
+
     /// Applies queue/role capability changes to the named current session, including after failure.
     @discardableResult
     public func updateRemoteCommandCapabilities(
@@ -391,11 +449,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     ) -> Bool {
         var applied = false
         performOnQueueSynchronously { [self] in
-            guard let current, current.plan.playbackSessionID == sessionID else { return }
+            guard current?.plan.playbackSessionID == sessionID || pendingPausedSelection?.state.sessionID == sessionID else { return }
             applied = true
             guard remoteCommandCapabilities != capabilities else { return }
             remoteCommandCapabilities = capabilities
-            publishNowPlaying(current)
+            if let current { publishNowPlaying(current) }
+            else { publishPendingPausedSelection() }
         }
         return applied
     }
@@ -405,10 +464,13 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     public func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID) {
         performOnQueueSynchronously { [self] in
             guard current?.plan.playbackSessionID == sessionID ||
-                preloaded?.plan.playbackSessionID == sessionID else { return }
+                preloaded?.plan.playbackSessionID == sessionID ||
+                pendingPausedSelection?.state.sessionID == sessionID else { return }
             artworkBySession[sessionID] = imageData
             if let current, current.plan.playbackSessionID == sessionID {
                 publishNowPlaying(current)
+            } else if pendingPausedSelection?.state.sessionID == sessionID {
+                publishPendingPausedSelection()
             }
         }
     }
@@ -565,12 +627,18 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         commandID: DulcetPlaybackCommandID,
         completion: @escaping DulcetPlaybackCommandCompletion
     ) {
+        if let pendingPausedSelection, pendingPausedSelection.attemptID != plan.attemptID {
+            completion(.rejected(commandID: commandID, reason: .invalidState))
+            return
+        }
         guard plan.deliveryProtocol == .httpProgressive else {
+            withdrawPausedSelection(for: plan.attemptID)
             emit(.failedBeforeStart(attemptID: plan.attemptID, error: .unsupportedPlan))
             completion(.rejected(commandID: commandID, reason: .unsupported))
             return
         }
         guard let resource = plan.resource as? any DulcetPlaybackResourceLoading else {
+            withdrawPausedSelection(for: plan.attemptID)
             emit(.failedBeforeStart(attemptID: plan.attemptID, error: .unsupportedPlan))
             completion(.rejected(commandID: commandID, reason: .unsupported))
             return
@@ -579,9 +647,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             completion(.rejected(commandID: commandID, reason: .invalidState))
             return
         }
-        guard activateAudioSessionIfNeeded(for: plan, commandID: commandID, completion: completion) else {
-            return
-        }
+        guard activateAudioSessionIfNeeded(for: plan, commandID: commandID, completion: completion) else { return }
         endOverlap()
         returnPreparedIncomingToNativeQueue()
         removeCrossfadeTimeObserver()
@@ -590,6 +656,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         if !replacing { interruptionWasPlaying = false }
         let context = makeContext(plan: plan, resource: resource, isPreloaded: false)
         current?.invalidate()
+        context.systemDurationHint = pendingPausedSelection?.state.duration
+        pendingPausedSelection = nil
         current = context
         if usesAVFoundationMediaStack {
             player.removeAllItems()
@@ -715,9 +783,13 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         /// A `stop` the next start may follow: the entry and the session stay for
         /// `stopHandoverGracePeriod`, and a prepare within it takes them over.
         case afterHandover
+        /// A paused skip publishes the replacement entry synchronously.
+        case keepAudioSession
     }
 
     private func stop(reason: DulcetPlaybackSkipReason, withdrawsSystemEntry withdrawal: SystemEntryWithdrawal) {
+        let hadPendingSelection = pendingPausedSelection != nil
+        pendingPausedSelection = nil
         interruptionWasPlaying = false
         endOverlap()
         crossfadeDuration = 0
@@ -727,13 +799,16 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             let position = currentPosition(for: current)
             player.pause()
             emit(.skipped(attemptID: current.plan.attemptID, position: position, reason: reason))
-            // The audio stopped: until the entry is replaced or withdrawn it reads paused.
-            systemMediaControls.updateTransport(
-                sessionID: current.plan.playbackSessionID,
-                position: position,
-                rate: 0,
-                isPlaying: false
-            )
+            if withdrawal == .afterHandover {
+                // During the normal handover grace interval the retained entry reads paused.
+                // An immediate replacement or withdrawal has no need to write the old entry again.
+                systemMediaControls.updateTransport(
+                    sessionID: current.plan.playbackSessionID,
+                    position: position,
+                    rate: 0,
+                    isPlaying: false
+                )
+            }
             current.invalidate()
             self.current = nil
         } else {
@@ -751,15 +826,20 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             if activeAudioSessionID == nil {
                 systemMediaControls.clear()
             } else {
+                if hadPendingSelection { systemMediaControls.clear() }
                 scheduleAudioSessionDeactivationAfterGrace(
                     min(audioSessionGracePeriod, Self.stopHandoverGracePeriod)
                 )
             }
+        case .keepAudioSession:
+            cancelAudioSessionGrace?()
+            cancelAudioSessionGrace = nil
         }
     }
 
     private func releaseEngine() {
         guard !released else { return }
+        pendingPausedSelection = nil
         interruptionWasPlaying = false
         discardPreparedIncomingPlayer()
         endOverlap()
@@ -1603,6 +1683,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             cancelAudioSessionGrace = nil
             return true
         } catch {
+            withdrawPausedSelection(for: plan.attemptID)
             emit(.failedBeforeStart(attemptID: plan.attemptID, error: .engine))
             completion(.rejected(commandID: commandID, reason: .failed(.engine)))
             return false
@@ -1633,7 +1714,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func handleAudioSessionEvent(_ event: DulcetAudioSessionEvent) {
-        guard let current else { return }
+        guard let current else {
+            if case .externalPlaybackBegan = event, pendingPausedSelection != nil {
+                stop(reason: .user, withdrawsSystemEntry: .immediately)
+            }
+            return
+        }
         switch event {
         case .interruptionBegan:
             endOverlap()
@@ -1704,7 +1790,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func publishNowPlaying(_ context: PlayerItemContext) {
         publishNowPlaying(
             plan: context.plan,
-            duration: context.duration,
+            duration: context.duration ?? context.systemDurationHint,
             position: currentPosition(for: context),
             seekability: context.seekability,
             isPlaying: context.playRequested
@@ -1751,13 +1837,13 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         var handled = false
         var router: (any DulcetRemotePlaybackCommandRouting)?
         performOnQueueSynchronously { [self] in
-            guard !released,
-                  let current,
-                  current.plan.playbackSessionID == command.sessionID else { return }
-            if let remoteCommandRouter {
+            guard !released else { return }
+            if let remoteCommandRouter,
+               current?.plan.playbackSessionID == command.sessionID || pendingPausedSelection?.state.sessionID == command.sessionID {
                 router = remoteCommandRouter
                 return
             }
+            guard let current, current.plan.playbackSessionID == command.sessionID else { return }
             switch command {
             case .play:
                 requestStartupPlayback(current)
@@ -2033,6 +2119,7 @@ private final class PlayerItemContext: @unchecked Sendable {
     var lastSampledPosition: TimeInterval = 0
     var lastSampleMonotonic: DulcetMonotonicInstant?
     var duration: TimeInterval?
+    var systemDurationHint: TimeInterval?
     var seekability: DulcetPlaybackSeekability = .unknown
     var rate: Double
 

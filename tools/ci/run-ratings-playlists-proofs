@@ -179,6 +179,13 @@ iphone)
         "$RUNNER_TEMP/dulcet-ios-playlist-edits.xcresult" \
         "$RUNNER_TEMP/dulcet-ios-playlist-edits-junit/TEST-DulcetiOSUITests.xml" \
         DulcetiOSUITests
+    # Every song surface offers the complete menu; an empty playlist fills from its page and Edit;
+    # song and artist Create Station start their returned candidates (spec §18.5, §18.6).
+    TEST_RUNNER_DULCET_UI_TEST_SERVER_URL=http://127.0.0.1:4783 tools/ci/with-my-library-fixture \
+        --root "$ROOT/song-menus-iphone" --music "$ROOT/music" \
+        --ffmpeg "$(tools/conformance-env/read-pin ffmpeg.darwin.path)" \
+        --ffprobe "$(dirname "$(tools/conformance-env/read-pin ffmpeg.darwin.path)")/ffprobe" \
+        -- tools/ci/run-song-menus-proofs
     # A track row's heart and an artist page's heart, each tapped and read back (spec §16.20).
     xcodebuild test-without-building "${ios[@]}" \
         -destination "$iphone" -derivedDataPath "$RUNNER_TEMP/DulcetiOSDerivedData" \

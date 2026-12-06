@@ -791,6 +791,11 @@ jobs:
           DULCET_TV_UDID="$(python3 tools/resolve-tvos-destination --print udid)"
           echo "Apple TV destination: udid=$DULCET_TV_UDID"
           echo "DULCET_TV_UDID=$DULCET_TV_UDID" >> "$GITHUB_ENV"
+      - name: Leave only the Apple TV booted before playback conformance
+        timeout-minutes: 15
+        run: |
+          python3 tools/ci/isolate-simulator --phase platform-tvos-isolation \
+            --keep "$DULCET_TV_UDID" --require-isolation
       - name: Build DulcetTV and test DulcetKit plus stored Keychain attributes on tvOS
         # Passing runs take 14.2–16.6 minutes; the 18-minute cap expired in
         # runs 39131842852 and 39160676413. Preserve the individual test bounds.
@@ -1739,9 +1744,17 @@ jobs:
             "$RUNNER_TEMP/dulcet-ios-download-conf52.xcresult" \
             "$RUNNER_TEMP/dulcet-ios-download-junit/TEST-CONF-52.xml" \
             DulcetAppleDownloadIntegrationTest
-          IPAD_DOWNLOAD_DESTINATION="$(python3 tools/resolve-ipad-destination)"
-          echo "iPadOS download destination: $IPAD_DOWNLOAD_DESTINATION"
-          python3 tools/ci/isolate-simulator --phase download-ipad --keep "${IPAD_DOWNLOAD_DESTINATION##*id=}"
+          IPAD_DOWNLOAD_UDID="$(python3 tools/resolve-ipad-destination --scheme DulcetiOSDownloadIntegration --print udid)"
+          python3 tools/ci/isolate-simulator --phase download-ipad --keep "$IPAD_DOWNLOAD_UDID" --require-isolation
+          # Bootstatus only confirms CoreSimulator boot. The download scheme has to enumerate
+          # the same device after isolation, before any conformance test can launch.
+          CONFIRMED_DOWNLOAD_UDID="$(python3 tools/resolve-ipad-destination --scheme DulcetiOSDownloadIntegration --print udid)"
+          if [[ "$CONFIRMED_DOWNLOAD_UDID" != "$IPAD_DOWNLOAD_UDID" ]]; then
+            echo "::error title=iPadOS download prerequisite failed::Post-boot Xcode destination differs from the isolated iPad"
+            exit 1
+          fi
+          IPAD_DOWNLOAD_DESTINATION="platform=iOS Simulator,id=$IPAD_DOWNLOAD_UDID"
+          echo "IPADOS DOWNLOAD DESTINATION PASS udid=$IPAD_DOWNLOAD_UDID scheme=DulcetiOSDownloadIntegration same-device=true"
           TEST_RUNNER_DULCET_CONFORMANCE_BASE_URL=http://127.0.0.1:4533 \
             TEST_RUNNER_DULCET_CONFORMANCE_DISPOSABLE=true \
             xcodebuild test-without-building \
@@ -4200,6 +4213,7 @@ jobs:
             "$RUNNER_TEMP/dulcet-mac-playlist-edits-junit" \
             "$RUNNER_TEMP/dulcet-ios-ratings-junit" \
             "$RUNNER_TEMP/dulcet-ios-playlist-edits-junit" \
+            "$RUNNER_TEMP/dulcet-ios-song-menus-junit" \
             "$RUNNER_TEMP/dulcet-ipados-ratings-junit" \
             "$RUNNER_TEMP/dulcet-ipados-playlist-edits-junit" \
             "$RUNNER_TEMP/dulcet-mac-hearts-junit" \
