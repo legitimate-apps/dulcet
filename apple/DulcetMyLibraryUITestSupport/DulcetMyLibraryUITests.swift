@@ -528,7 +528,16 @@ final class DulcetMyLibraryUITests: XCTestCase {
     private func connectionsEnterAddress(_ value: String) throws {
         let field = app.textFields["dulcet.connections.https-address"].firstMatch
         try connectionsReveal(field, identifier: "dulcet.connections.https-address")
+#if os(iOS)
+        withoutIdleWaits { [self] in
+            XCTAssertTrue(activateDestination(field), "The HTTPS input must be visible and enabled")
+        }
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: field)], timeout: 10),
+                       .completed, "The HTTPS input must own the native keyboard before entry")
+#else
         activate(field)
+#endif
 #if os(tvOS)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
 #endif
