@@ -31,6 +31,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// prepare plays nothing to take it back.
     static let stopHandoverGracePeriod: TimeInterval = 2
     static let startupRecoveryDelay: TimeInterval = 2
+    /// How long a song that has begun may sit with its time still, while Play is wanted and the
+    /// player is not paused, before the stall watchdog acts: first by asking the player to play
+    /// again, then, after as long again, by reporting the song as failed so route recovery
+    /// restarts it at the confirmed position (spec §12.9). Reads still outstanding belong to the
+    /// network layer's own budgets and keep the watchdog quiet.
+    static let stallWatchdogInterval: TimeInterval = 15
     static let startupRecoveryVerdictBudget: TimeInterval = 120
 
     private let queue: DispatchQueue
@@ -177,6 +183,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private var cancelAudioSessionGrace: (@Sendable () -> Void)?
     private var activeAudioSessionID: DulcetPlaybackSessionID?
     private var interruptionWasPlaying = false
+    /// The system took the session away -- an interruption began, or media services restarted --
+    /// so it must be activated again before audio plays, whatever session it was activated for.
+    private var audioSessionNeedsActivation = false
     private struct PendingPausedSelection {
         let attemptID: DulcetPlaybackAttemptID
         let state: DulcetSystemNowPlayingState
@@ -513,6 +522,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 completion(.rejected(commandID: commandID, reason: .invalidState))
                 return
             }
+            guard reactivateAudioSessionIfTakenAway() else {
+                completion(.rejected(commandID: commandID, reason: .failed(.engine)))
+                return
+            }
             let wasRequested = current.playRequested
             requestStartupPlayback(current)
             prerollPreparedIncomingIfReady()
@@ -757,7 +770,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 if self.usesAVFoundationMediaStack { self.installCrossfadeTimeObserver() }
                 // A rejected seek never observed its destination. Keep the old sample so a
                 // subsequent failure reports the same origin, even while playback is paused.
-                if success { context.lastSampledPosition = position }
+                if success {
+                    context.lastSampledPosition = position
+                    context.stallSince = nil
+                }
                 let event: DulcetPlaybackEvent = success
                     ? .seekCompleted(attemptID: context.plan.attemptID, from: from, to: position)
                     : .seekFailed(attemptID: context.plan.attemptID, from: from, to: position)
@@ -1548,6 +1564,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func requestStartupPlayback(_ context: PlayerItemContext) {
+        context.stallSince = nil
+        context.stallReasserted = false
         if !context.playRequested || context.startupPlayRequestedAt == nil {
             context.startupRecoveryAttempted = false
             context.startupPlayRequestedAt = clock.monotonicNow
@@ -1668,7 +1686,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         commandID: DulcetPlaybackCommandID,
         completion: @escaping DulcetPlaybackCommandCompletion
     ) -> Bool {
-        guard activeAudioSessionID != plan.playbackSessionID else {
+        guard activeAudioSessionID != plan.playbackSessionID || audioSessionNeedsActivation else {
             cancelAudioSessionGrace?()
             cancelAudioSessionGrace = nil
             return true
@@ -1676,6 +1694,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         do {
             try audioSession.activate()
             activeAudioSessionID = plan.playbackSessionID
+            audioSessionNeedsActivation = false
             // Only now: a pending withdrawal -- a stop's handover among them -- must survive an
             // activation that fails, or the old entry would stay on the lock screen with nothing
             // left to clear it.
@@ -1713,7 +1732,26 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         activeAudioSessionID = nil
     }
 
+    /// Activates the session again after the system took it away, before anything plays: a call
+    /// or Siri deactivates it, and audio started on a deactivated session can stay silent while
+    /// the lock screen says Playing. False when the system still refuses it (another app kept the
+    /// audio): the caller stays paused.
+    private func reactivateAudioSessionIfTakenAway() -> Bool {
+        guard audioSessionNeedsActivation else { return true }
+        do {
+            try audioSession.activate()
+            audioSessionNeedsActivation = false
+            return true
+        } catch {
+            return false
+        }
+    }
+
     private func handleAudioSessionEvent(_ event: DulcetAudioSessionEvent) {
+        switch event {
+        case .interruptionBegan, .mediaServicesReset: audioSessionNeedsActivation = true
+        default: break
+        }
         guard let current else {
             if case .externalPlaybackBegan = event, pendingPausedSelection != nil {
                 stop(reason: .user, withdrawsSystemEntry: .immediately)
@@ -1733,7 +1771,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             updateSystemTransport(for: current, isPlaying: false)
             emit(.interruptionBegan(attemptID: current.plan.attemptID, shouldResume: false))
         case let .interruptionEnded(systemAllowsResume):
-            let shouldResume = systemAllowsResume && interruptionWasPlaying
+            // The system may allow a resumption it then refuses to activate for: another app
+            // took the audio as the interruption ended. Dulcet then stays paused, as Music does.
+            let shouldResume = systemAllowsResume && interruptionWasPlaying && reactivateAudioSessionIfTakenAway()
             interruptionWasPlaying = false
             emit(.interruptionEnded(attemptID: current.plan.attemptID, shouldResume: shouldResume))
             if shouldResume {
@@ -1766,7 +1806,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 attemptID: current.plan.attemptID,
                 old: old,
                 new: new,
-                didPause: didPause
+                didPause: didPause,
+                lostOutput: becomingNoisy
             ))
         case .externalPlaybackBegan:
             interruptionWasPlaying = false
@@ -1784,6 +1825,11 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             player.removeAllItems()
             deactivateAudioSessionImmediately()
             systemMediaControls.clear()
+        case .mediaServicesReset:
+            // Nothing is torn down here. If the item playing fails with the reset, that failure
+            // is the engine's, never the track's (``DulcetApplePlaybackErrorSanitizer``); the
+            // next Play or start activates the rebuilt session first.
+            break
         }
     }
 
@@ -1846,6 +1892,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             guard let current, current.plan.playbackSessionID == command.sessionID else { return }
             switch command {
             case .play:
+                // As every Play does: a session the system took away is activated first, and a
+                // refused activation leaves the song paused (handled: nothing else can play it).
+                guard reactivateAudioSessionIfTakenAway() else { handled = true; return }
                 requestStartupPlayback(current)
                 player.playImmediately(atRate: desiredRate)
                 updateStartupRecovery(current)
@@ -1858,6 +1907,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 if current.playRequested {
                     pause(context: current)
                 } else {
+                    guard reactivateAudioSessionIfTakenAway() else { handled = true; return }
                     requestStartupPlayback(current)
                     player.playImmediately(atRate: desiredRate)
                     updateStartupRecovery(current)
@@ -1888,9 +1938,13 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         for context: PlayerItemContext
     ) {
         guard current === context, context.playRequested, !context.isSeeking else { return }
-        guard sample.isPlaying else { return }
         let position = sample.mediaPosition
-        guard position > context.lastSampledPosition + 0.000_001 else { return }
+        guard sample.isPlaying, position > context.lastSampledPosition + 0.000_001 else {
+            watchForSilentStall(context, at: sample.monotonicTime)
+            return
+        }
+        context.stallSince = nil
+        context.stallReasserted = false
         if !context.progressBegan {
             context.progressBegan = true
             context.cancelStartupRecovery()
@@ -1913,6 +1967,34 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             )
         )
         updateSystemTransport(for: context, isPlaying: true)
+    }
+
+    /// A song that has begun, with Play wanted and the player's rate above zero, whose time does
+    /// not move and whose reads are all answered, is stuck where no event will move it: AVPlayer
+    /// says nothing, and the person would have to press Play. The watchdog asks the player to play
+    /// once more; if time still does not move, it reports the song failed as a transport failure,
+    /// which the owner recovers by restarting it at the confirmed position. A pause, a seek or
+    /// any movement of time ends the watch. A rate of zero is the system's pause, never fought.
+    private func watchForSilentStall(_ context: PlayerItemContext, at time: DulcetMonotonicInstant) {
+        guard context.progressBegan, !context.endEmitted, !context.failureEmitted,
+              !context.waitingForRefresh, player.rate > 0, !context.loader.hasPendingRequests else {
+            context.stallSince = nil
+            return
+        }
+        let now = TimeInterval(time.uptimeNanoseconds) / 1_000_000_000
+        guard let since = context.stallSince else {
+            context.stallSince = now
+            return
+        }
+        guard now - since >= Self.stallWatchdogInterval else { return }
+        if !context.stallReasserted {
+            context.stallReasserted = true
+            context.stallSince = now
+            player.playImmediately(atRate: desiredRate)
+            return
+        }
+        context.stallSince = nil
+        itemFailed(context, reported: .transport)
     }
 
     private func seekability(_ context: PlayerItemContext) -> DulcetPlaybackSeekability {
@@ -1960,16 +2042,19 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     /// Events that describe an attempt being played, as opposed to ending, failing or being
-    /// replaced. None of these is true of an attempt after its failure.
+    /// replaced. None of these is true of an attempt after its failure. A lost output and the
+    /// start of an interruption are facts about the device, not the attempt, and still reach
+    /// the owner after a failure: they withdraw the Play a route recovery would restart the
+    /// song with. A failed attempt was paused already, so its route change reports no pause.
     private static func describesPlayback(_ event: DulcetPlaybackEvent) -> Bool {
         switch event {
         case .ready, .playbackProgressBegan, .buffering, .bufferingEnded, .paused, .resumed,
              .positionChanged, .durationChanged, .seekCompleted, .seekFailed, .endedNaturally,
-             .routeChanged, .interruptionBegan, .interruptionEnded, .rateChanged,
-             .sourceRefreshRequired:
+             .interruptionEnded, .rateChanged, .sourceRefreshRequired:
             true
         case .preparing, .skipped, .failedBeforeStart, .failedAfterPartial, .attemptReplaced,
-             .advancedToPreloaded, .engineTornDown, .observationResynced:
+             .advancedToPreloaded, .engineTornDown, .observationResynced, .routeChanged,
+             .interruptionBegan:
             false
         }
     }
@@ -2111,6 +2196,10 @@ private final class PlayerItemContext: @unchecked Sendable {
     var failureEmitted = false
     var waitingForRefresh = false
     var startupRecoveryAttempted = false
+    /// Monotonic seconds since the watchdog first saw this song's time stand still, and whether it
+    /// has already asked the player to play again (``DulcetAVPlayerEngine/stallWatchdogInterval``).
+    var stallSince: TimeInterval?
+    var stallReasserted = false
     var startupPlayRequestedAt: TimeInterval?
     var startupRecoveryToken: UUID?
     var cancelStartupRecoveryTimer: (@Sendable () -> Void)?

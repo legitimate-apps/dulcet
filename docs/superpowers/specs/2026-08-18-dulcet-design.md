@@ -2011,6 +2011,42 @@ Listing route and interruption events is not a policy. The normative policy:
   playing report is not a new Play request. An interruption whose reason is that the system **suspended
   the app** (iOS) is not a call or Siri taking audio and is ignored. iOS, iPadOS and tvOS declare the
   `audio` background mode; without it the system suspends playback at screen lock.
+  The system deactivates the session for an interruption, so a resume after one -- by the system's
+  hint or a later Play -- activates the session first; if the activation is refused (another app
+  holds the audio) the queue stays paused and the Play is rejected rather than reporting playback
+  that is silent. A **media services reset** declares the category again at once and activates the
+  session again before the next Play. On iOS and tvOS 27 the session also observes the life-cycle
+  pair Apple added (`didBecomeInactiveNotification` from the system with an interruption context,
+  then `resumptionRecommendationNotification`), which arrives even when the legacy interruption end
+  does not; each half of an interruption reaches the engine once and in order, whichever family
+  reports it first, and an end with no interruption under way is dropped (OBSERVED: Apple's "Handling audio interruptions"
+  and the iOS 27 SDK headers; the order of the two families on a device is ASSUMED, so neither is
+  relied on).
+- **A short network loss mid-song (Apple)** is ridden out from the buffer: a byte-range read of a
+  raw stream that has already answered a read, failing with a network loss (connection lost, no
+  connection, timed out, host unreachable), is asked again for the same range after 0.5, 1, 2 and
+  4 s, then every 4 s, until 30 s have passed since the first loss (a try already under way can
+  still run to the request timeout); meanwhile the engine shows buffering. A refusal (TLS,
+  status, envelope) is never asked again, a transcoded (progressive) read is never asked again,
+  and a stream that has answered no read fails at once. A loss that outlasts the budget is
+  reported and route recovery takes over: it restarts the entry at the confirmed position (a
+  transcode at that position only with `transcodeOffset`, §12.5), for enrolled accounts and, once
+  the song has played, for single-address accounts, and a returning network retries a waiting
+  recovery at once rather than at its next backoff step. Recovery tries again 2, 4, 8 and 16 s
+  apart and once more just inside 60 s after it began, then gives up (OBSERVED on the iPhone
+  simulator, 2026-12-06: a 45 s loss resumed by itself at the position it stopped), and it gives
+  up after five automatic restarts of the same entry that each failed within 30 s of song of the
+  one before. A Pause, an interruption or a lost output (unplugged or out of range, not a speaker
+  the person picks; also when nothing was sounding: a song waiting for recovery, a restart still
+  opening) withdraws the Play a recovery restarts with: a recovery waiting then is presented as
+  the failure with Try Again, a restart still opening opens paused, and nothing starts by itself
+  when the network returns. A Play the system refuses to activate for withdraws it too. While
+  recovery holds a song the time row keeps its last position and reads as buffering.
+- **A silent stall (Apple)** -- playback asked for at a positive rate, no read in flight, and the
+  position not moving for 15 s -- is first nudged by asking the player to play again; if the
+  position still stands 15 s later, the song fails as a network loss after partial playback and
+  route recovery restarts it at the confirmed position without a tap. A pause (rate zero, the
+  system's or the person's) and a seek in progress are never treated as a stall.
 - **Android:** `AudioAttributes` usage `MEDIA` / content type `MUSIC`, with
   `setAudioAttributes(attrs, handleAudioFocus = true)` so Media3 owns focus. Transient loss ducks or
   pauses per the system's request; **permanent loss pauses and does not auto-resume.**
@@ -8117,6 +8153,23 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-06 — Apple playback rides out network loss, stalls and interruptions (§12.9).**
+A song that has already played rides out a mid-song network loss from the buffer by asking for the
+same byte range again for up to 30 s, then route recovery restarts it at the confirmed position, now
+for single-address accounts too; a returning network retries a waiting recovery at once. A silent
+stall is nudged after 15 s and recovered after 30 s. Recovery makes one last try just inside its 60 s
+budget instead of stopping about 30 s in. A system pause withdraws recovery's Play, and an unplugged
+output or an interruption still reaches recovery after the song has failed, without taking the failed
+attempt out of Failed; one entry is restarted automatically at most five times. A resume after an interruption, by the system's
+hint or a later Play, activates the session first and stays paused if the activation is refused; a
+media services reset activates again before the next Play. iOS and tvOS 27's life-cycle interruption
+notifications are observed beside the legacy ones, each half published once. OBSERVED on an iPhone
+simulator against a disposable Navidrome behind a dropout proxy: before the change an 8 s loss
+27 s into a song with about 20 s buffered stopped it with "stopped partway through"; after it, the
+same loss and a 45 s loss both played on without a tap, a 75 s loss resumed by the last try, and
+an unplug while recovery waited left the song paused at Try Again after the network returned. A real call, Bluetooth, a cellular handoff
+and hours in a pocket are ASSUMED to take the same paths and are left to a device use test.
 
 **2026-12-05 — Complete song menus, playlist filling and seeded stations (§18.5, §18.6).**
 Song rows in Search, Library, playlists, Home, Browse and Up Next share Add to Playlist, Rating and the

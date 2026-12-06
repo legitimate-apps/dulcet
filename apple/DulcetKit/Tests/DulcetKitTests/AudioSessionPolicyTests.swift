@@ -26,14 +26,45 @@ struct AudioSessionPolicyTests {
             AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
             AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
         ])
-        fixture.post(AVAudioSession.interruptionNotification, [
-            AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
-        ])
         #expect(fixture.events == [
             .interruptionBegan,
             .interruptionEnded(systemAllowsResume: true),
-            .interruptionEnded(systemAllowsResume: false),
         ])
+    }
+
+    /// iOS 27 reports one interruption through two notification families (the legacy pair and
+    /// the life-cycle pair). The twin of each half must not reach the engine: a second Began
+    /// would overwrite "it was playing" with "it was paused" and the hinted resume would never come.
+    @Test
+    func eachHalfOfAnInterruptionIsPublishedOnceHoweverOftenTheSystemReportsIt() {
+        let fixture = Fixture()
+        let began: [AnyHashable: Any] = [
+            AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue,
+        ]
+        let endedResume: [AnyHashable: Any] = [
+            AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+            AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
+        ]
+        let endedNoResume: [AnyHashable: Any] = [
+            AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+        ]
+
+        fixture.post(AVAudioSession.interruptionNotification, endedResume)
+        #expect(fixture.events.isEmpty, "an end with no interruption under way resumes nothing")
+
+        fixture.post(AVAudioSession.interruptionNotification, began)
+        fixture.post(AVAudioSession.interruptionNotification, began)
+        fixture.post(AVAudioSession.interruptionNotification, endedNoResume)
+        fixture.post(AVAudioSession.interruptionNotification, endedResume)
+        // A later interruption is a new one and is published in full.
+        fixture.post(AVAudioSession.interruptionNotification, began)
+        fixture.post(AVAudioSession.interruptionNotification, endedResume)
+        #expect(fixture.events == [
+            .interruptionBegan,
+            .interruptionEnded(systemAllowsResume: false),
+            .interruptionBegan,
+            .interruptionEnded(systemAllowsResume: true),
+        ], "the first report of each half decides; a twin that disagrees is dropped")
     }
 
     @Test

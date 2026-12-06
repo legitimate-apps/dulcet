@@ -441,9 +441,169 @@ func credentialBearingCrossOriginRedirectStripsCanariesBeforeTheTargetRequest() 
 }
 }
 
+/// The requests a scripted server saw, in order, with the answer each was given.
+private final class ScriptedRequestLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ranges: [String?] = []
+    func record(_ request: URLRequest) -> Int {
+        lock.withLock {
+            ranges.append(request.value(forHTTPHeaderField: "Range"))
+            return ranges.count
+        }
+    }
+    var observed: [String?] { lock.withLock { ranges } }
+}
+
+private let fastRide = DulcetPlaybackTransportRetryPolicy(delays: [0.01, 0.02], budget: 5)
+private let partialHead = [
+    "Content-Type": "audio/mpeg", "Content-Length": "3", "Content-Range": "bytes 0-2/960",
+]
+private func partialAnswer() -> ScriptedPlaybackURLProtocol.Response {
+    .response(status: 206, headers: partialHead, body: Data("ID3".utf8))
+}
+
+/// Answers the first read, then `script` for every later one (by 1-based request number).
+private func ridingResource(
+    policy: DulcetPlaybackTransportRetryPolicy = fastRide,
+    log: ScriptedRequestLog,
+    script: @escaping @Sendable (Int) -> ScriptedPlaybackURLProtocol.Response
+) -> DulcetURLSessionPlaybackResource {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [ScriptedPlaybackURLProtocol.self]
+    ScriptedPlaybackURLProtocol.install { request in
+        let number = log.record(request)
+        return number == 1 ? partialAnswer() : script(number)
+    }
+    let validator = ShortBodyValidator(verdict: .accepted(
+        contentInformation: .init(contentLength: 960, supportsByteRanges: true)
+    ))
+    return makeURLSessionResource(validator: validator, configuration: configuration, transportRetry: policy)
+}
+
+/// Serialized with the rest of the suite: they share the scripted protocol's one handler.
+extension PlaybackResourceLoadingTests {
+    @Test
+    func aNetworkLossOfAPlayingResourceIsAskedAgainWithTheSameRangeUntilItAnswers() async throws {
+        let log = ScriptedRequestLog()
+        let resource = ridingResource(log: log) { number in
+            switch number {
+            case 2: .failure(.networkConnectionLost)
+            case 3: .failure(.notConnectedToInternet)
+            case 4: .endedByLostConnection(status: 206, headers: [
+                "Content-Type": "audio/mpeg", "Content-Length": "96", "Content-Range": "bytes 100-195/960",
+            ], body: Data("ID3".utf8))
+            default: partialAnswer()
+            }
+        }
+        guard case .loaded = await load(resource) else { Issue.record("the first read did not load"); return }
+
+        let outcome = await load(resource, range: .init(start: 100, endInclusive: 195))
+
+        guard case .loaded = outcome else {
+            Issue.record("a short network loss was not ridden out: \(outcome)")
+            return
+        }
+        #expect(log.observed == ["bytes=0-2"] + Array(repeating: "bytes=100-195", count: 4))
+        // Nothing was retired: the resource keeps answering.
+        guard case .loaded = await load(resource, range: .init(start: 196, endInclusive: 291)) else {
+            Issue.record("the resource was retired by a loss it rode out")
+            return
+        }
+    }
+
+    @Test
+    func aResourceThatHasNeverAnsweredReportsALossAtOnce() async throws {
+        // A server that is simply down is reported without a wait; only playing audio rides out.
+        let log = ScriptedRequestLog()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ScriptedPlaybackURLProtocol.self]
+        ScriptedPlaybackURLProtocol.install { request in
+            _ = log.record(request)
+            return .failure(.notConnectedToInternet)
+        }
+        let resource = makeURLSessionResource(
+            validator: ShortBodyValidator(verdict: .rejected(error: .protocolViolation, refreshReason: nil)),
+            configuration: configuration, transportRetry: fastRide)
+
+        let outcome = await load(resource)
+
+        guard case let .failed(error, refreshReason) = outcome else {
+            Issue.record("a first read with no network did not fail")
+            return
+        }
+        #expect(error == .transport)
+        #expect(refreshReason == nil)
+        #expect(log.observed.count == 1)
+    }
+
+    @Test(arguments: [URLError.Code.serverCertificateUntrusted, .badServerResponse, .cancelled])
+    func aRefusalIsNeverAskedAgain(code: URLError.Code) async throws {
+        let log = ScriptedRequestLog()
+        let resource = ridingResource(log: log) { _ in .failure(code) }
+        guard case .loaded = await load(resource) else { Issue.record("the first read did not load"); return }
+
+        let outcome = await load(resource, range: .init(start: 100, endInclusive: 195))
+
+        guard case .failed = outcome else {
+            Issue.record("\(code) did not fail")
+            return
+        }
+        #expect(log.observed.count == 2, "\(code) was asked again")
+    }
+
+    @Test
+    func aLossThatOutlastsTheBudgetIsReportedAndRetiresTheResource() async throws {
+        let log = ScriptedRequestLog()
+        let resource = ridingResource(
+            policy: .init(delays: [0.02], budget: 0.15), log: log
+        ) { _ in .failure(.networkConnectionLost) }
+        guard case .loaded = await load(resource) else { Issue.record("the first read did not load"); return }
+
+        let outcome = await load(resource, range: .init(start: 100, endInclusive: 195))
+
+        guard case let .failed(error, _) = outcome else {
+            Issue.record("an endless loss was never reported")
+            return
+        }
+        #expect(error == .transport)
+        let asked = log.observed.count
+        #expect(asked >= 3, "the loss was not asked again before it was reported")
+        // Reported, the engine owns the next attempt: this resource asks nothing more.
+        guard case .failed = await load(resource, range: .init(start: 196, endInclusive: 291)) else {
+            Issue.record("a retired resource answered")
+            return
+        }
+        #expect(log.observed.count == asked)
+    }
+
+    @Test
+    func cancellingWhileWaitingToAskAgainEndsTheReadOnceAndAsksNothingMore() async throws {
+        let log = ScriptedRequestLog()
+        let resource = ridingResource(
+            policy: .init(delays: [0.3], budget: 30), log: log
+        ) { _ in .failure(.networkConnectionLost) }
+        guard case .loaded = await load(resource) else { Issue.record("the first read did not load"); return }
+
+        let outcomes = ResourceRetirementCapture()
+        let operation = resource.load(.init(range: .init(start: 100, endInclusive: 195), requiresAudioSignature: false)) {
+            outcomes.record($0)
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while log.observed.count < 2, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(log.observed.count == 2)
+        operation.cancel()
+        try await Task.sleep(for: .milliseconds(600))
+
+        #expect(outcomes.count == 1)
+        #expect(outcomes.cancelled)
+        #expect(log.observed.count == 2)
+    }
+}
+
 private func makeURLSessionResource(
     validator: any DulcetPlaybackResponseValidating,
-    configuration: URLSessionConfiguration
+    configuration: URLSessionConfiguration,
+    transportRetry: DulcetPlaybackTransportRetryPolicy = .none
 ) -> DulcetURLSessionPlaybackResource {
     DulcetURLSessionPlaybackResource(
         expectedContainer: .mp3,
@@ -452,7 +612,8 @@ private func makeURLSessionResource(
         ),
         validator: validator,
         redirectEvaluator: CredentialStrippingRedirectEvaluator(),
-        sessionConfiguration: configuration
+        sessionConfiguration: configuration,
+        transportRetry: transportRetry
     )
 }
 
@@ -663,6 +824,8 @@ private final class ScriptedPlaybackURLProtocol: URLProtocol, @unchecked Sendabl
         case endedByLostConnection(status: Int, headers: [String: String], body: Data)
         case redirect(URL)
         case held(@Sendable () -> Void)
+        /// No response at all: the connection could not be made or was refused at once.
+        case failure(URLError.Code)
     }
 
     private static let lock = NSLock()
@@ -688,6 +851,8 @@ private final class ScriptedPlaybackURLProtocol: URLProtocol, @unchecked Sendabl
         switch handler(request) {
         case let .held(started):
             started()
+        case let .failure(code):
+            client?.urlProtocol(self, didFailWithError: URLError(code))
         case let .redirect(target):
             let response = HTTPURLResponse(
                 url: url,

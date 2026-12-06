@@ -3161,6 +3161,53 @@ struct AVPlayerEngineTests {
         }
     }
 
+    /// Route recovery restarts a failed song with Play unless something withdrew it. A lost
+    /// output or an interruption while it waits is that something, so the engine must still
+    /// report both after the failure -- and must not report the failed attempt as paused or
+    /// resumed. Before this, both were dropped with every other event for a failed attempt,
+    /// and the song started on the speaker when the network came back.
+    @Test
+    func deviceEventsStillReachTheOwnerAfterTheCurrentItemFails() async throws {
+        let audioSession = RecordingAudioSession()
+        let clock = ManualAVPlayerEngineClock()
+        let engine = DulcetAVPlayerEngine(
+            player: AVQueuePlayer(),
+            clock: clock,
+            usesAVFoundationMediaStack: false,
+            audioSession: audioSession,
+            systemMediaControls: RecordingSystemMediaControls()
+        )
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let playbackPlan = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 2)))
+        try #require(await execute(engine, .prepare(commandID: .init("prepare"), plan: playbackPlan)) ==
+            .accepted(commandID: .init("prepare")))
+        engine.reportCurrentItemReadyForTesting(duration: 2, seekability: .seekable)
+        try #require(await execute(engine, .play(commandID: .init("play"))) == .accepted(commandID: .init("play")))
+        clock.tick(isPlaying: true, mediaPosition: 0.5, monotonicUptimeNanoseconds: 500_000_000)
+        try #require(events.containsProgressBegan)
+
+        engine.reportCurrentItemFailedForTesting(.transport)
+        _ = await engine.probeQueueLivenessForTesting(timeout: 5)
+        let afterFailure = try #require(events.snapshot.lastIndex { event in
+            if case .failedAfterPartial = event { true } else { false }
+        }, "the failure state must be reached, or the rest proves nothing")
+
+        audioSession.publish(.routeChanged(old: .bluetooth, new: .builtIn, becomingNoisy: true))
+        audioSession.publish(.interruptionBegan)
+        audioSession.publish(.interruptionEnded(systemAllowsResume: true))
+        try await waitUntil("device events after the failure were not emitted", engine: engine) {
+            events.snapshot.count >= afterFailure + 3
+        }
+        _ = await engine.probeQueueLivenessForTesting(timeout: 5)
+        #expect(Array(events.snapshot.dropFirst(afterFailure + 1)) == [
+            .routeChanged(attemptID: playbackPlan.attemptID, old: .bluetooth, new: .builtIn,
+                          didPause: false, lostOutput: true),
+            .interruptionBegan(attemptID: playbackPlan.attemptID, shouldResume: false),
+        ])
+    }
+
     @Test
     func interruptionsAndNoisyRoutesPauseWithExplicitResumptionPolicy() async throws {
         let audioSession = RecordingAudioSession()
@@ -3230,7 +3277,8 @@ struct AVPlayerEngineTests {
                 attemptID: playbackPlan.attemptID,
                 old: .bluetooth,
                 new: .builtIn,
-                didPause: true
+                didPause: true,
+                lostOutput: true
             ),
         ])
         #expect(mediaControls.transportPlayingStates == [true, true, false, true, false])
@@ -3257,6 +3305,204 @@ struct AVPlayerEngineTests {
         #expect(mediaControls.transportPlayingStates == [
             true, true, false, true, false, true, false,
         ])
+
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    /// A started policy engine with progress confirmed at 0.5 s and no player item (see
+    /// `interruptionsAndNoisyRoutesPauseWithExplicitResumptionPolicy` for why no item).
+    private func startedPolicyEngine(
+        audioSession: RecordingAudioSession,
+        mediaControls: RecordingSystemMediaControls,
+        clock: ManualAVPlayerEngineClock = ManualAVPlayerEngineClock()
+    ) async throws -> (DulcetAVPlayerEngine, PlaybackEventRecorder, DulcetPlaybackPlan) {
+        let engine = DulcetAVPlayerEngine(
+            player: AVQueuePlayer(),
+            clock: clock,
+            usesAVFoundationMediaStack: false,
+            audioSession: audioSession,
+            systemMediaControls: mediaControls
+        )
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        let playbackPlan = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 2)))
+        #expect(await execute(engine, .prepare(commandID: .init("prepare"), plan: playbackPlan))
+            == .accepted(commandID: .init("prepare")))
+        engine.reportCurrentItemReadyForTesting(duration: 2, seekability: .seekable)
+        #expect(await execute(engine, .play(commandID: .init("play"))) == .accepted(commandID: .init("play")))
+        clock.tick(isPlaying: true, mediaPosition: 0.5, monotonicUptimeNanoseconds: 500_000_000)
+        try await waitUntil("progress did not begin", engine: engine) { events.containsProgressBegan }
+        return (engine, events, playbackPlan)
+    }
+
+    @Test
+    func aSongWhoseTimeStandsStillIsRestartedWithoutATap() async throws {
+        // Play is wanted, the player's rate is above zero and every read is answered, yet time
+        // does not move: nothing else would ever end this silence. The watchdog asks the player to
+        // play again after 15 s, then reports a transport failure the owner restarts at 0.5 s.
+        let clock = ManualAVPlayerEngineClock()
+        let (engine, events, playbackPlan) = try await startedPolicyEngine(
+            audioSession: RecordingAudioSession(), mediaControls: RecordingSystemMediaControls(), clock: clock)
+        let failure = DulcetPlaybackEvent.failedAfterPartial(
+            attemptID: playbackPlan.attemptID, position: 0.5, error: .transport)
+        func still(at seconds: Double, playing: Bool = false) {
+            clock.tick(isPlaying: playing, mediaPosition: 0.5,
+                       monotonicUptimeNanoseconds: UInt64(seconds * 1_000_000_000))
+        }
+        #expect(!engine.currentItemHasPendingRequestsForTesting())
+
+        // Control: time that moves again inside the window ends the watch and starts it afresh.
+        // Held still from 16 s to 45 s, a watch that kept its 1 s start would have nudged at 16 s
+        // and failed the song at 31 s; a fresh one nudges at 31 s and would fail only at 46 s.
+        still(at: 1)
+        still(at: 15)
+        clock.tick(isPlaying: true, mediaPosition: 0.9, monotonicUptimeNanoseconds: 15_500_000_000)
+        for second in stride(from: 16.0, through: 45.0, by: 1) {
+            clock.tick(isPlaying: true, mediaPosition: 0.9,
+                       monotonicUptimeNanoseconds: UInt64(second * 1_000_000_000))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!events.snapshot.contains(failure))
+        #expect(!events.snapshot.contains { if case .failedAfterPartial = $0 { true } else { false } })
+
+        // Control: a paused song is never woken.
+        #expect(await execute(engine, .pause(commandID: .init("pause")))
+            == .completed(commandID: .init("pause"), result: .withoutData))
+        still(at: 46)
+        still(at: 200)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!events.snapshot.contains { if case .failedAfterPartial = $0 { true } else { false } })
+
+        // The stall: Play wanted, time held at 0.9 s for 15 s, then 15 s more after the nudge.
+        #expect(await execute(engine, .play(commandID: .init("play-again"))) == .accepted(commandID: .init("play-again")))
+        let stuck = DulcetPlaybackEvent.failedAfterPartial(
+            attemptID: playbackPlan.attemptID, position: 0.9, error: .transport)
+        for second in stride(from: 201.0, through: 215.5, by: 0.5) {
+            clock.tick(isPlaying: false, mediaPosition: 0.9,
+                       monotonicUptimeNanoseconds: UInt64(second * 1_000_000_000))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!events.snapshot.contains(stuck), "the watchdog failed the song before nudging the player")
+        for second in stride(from: 216.0, through: 231.0, by: 0.5) {
+            clock.tick(isPlaying: false, mediaPosition: 0.9,
+                       monotonicUptimeNanoseconds: UInt64(second * 1_000_000_000))
+        }
+        try await waitUntil("a silent stall was never recovered", engine: engine) {
+            events.snapshot.contains(stuck)
+        }
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    /// Publishes an interruption and waits until the engine has reported it.
+    private func interrupt(
+        _ audioSession: RecordingAudioSession, events: PlaybackEventRecorder, engine: DulcetAVPlayerEngine
+    ) async throws {
+        let mark = events.snapshot.count
+        audioSession.publish(.interruptionBegan)
+        try await waitUntil("interruption began was not emitted", engine: engine) { events.snapshot.count > mark }
+    }
+
+    @Test
+    func resumingAfterAnInterruptionActivatesTheSessionFirstAndARefusedActivationStaysPaused() async throws {
+        // A call deactivates the session. Resuming without activating it again can leave the lock
+        // screen saying Playing over silence; if the system refuses the activation (another app
+        // took the audio as the call ended), Dulcet must stay paused, as Music does.
+        let audioSession = RecordingAudioSession()
+        let mediaControls = RecordingSystemMediaControls()
+        let (engine, events, playbackPlan) = try await startedPolicyEngine(
+            audioSession: audioSession, mediaControls: mediaControls)
+        #expect(audioSession.activationCount == 1)
+
+        // Control: a resumption the system allows activates once more, then resumes.
+        try await interrupt(audioSession, events: events, engine: engine)
+        let allowedMark = events.snapshot.count
+        audioSession.publish(.interruptionEnded(systemAllowsResume: true))
+        try await waitUntil("allowed interruption end was not emitted", engine: engine) {
+            events.snapshot.count >= allowedMark + 2
+        }
+        #expect(Array(events.snapshot.dropFirst(allowedMark)) == [
+            .interruptionEnded(attemptID: playbackPlan.attemptID, shouldResume: true),
+            .resumed(attemptID: playbackPlan.attemptID, position: 0.5),
+        ])
+        #expect(audioSession.activationCount == 2)
+        #expect(mediaControls.transportPlayingStates.last == true)
+
+        // The system allows a resumption it then refuses to activate for.
+        try await interrupt(audioSession, events: events, engine: engine)
+        audioSession.failActivations()
+        let refusedMark = events.snapshot.count
+        audioSession.publish(.interruptionEnded(systemAllowsResume: true))
+        try await waitUntil("refused interruption end was not emitted", engine: engine) {
+            events.snapshot.count > refusedMark
+        }
+        #expect(Array(events.snapshot.dropFirst(refusedMark)) == [
+            .interruptionEnded(attemptID: playbackPlan.attemptID, shouldResume: false),
+        ])
+        #expect(audioSession.activationCount == 3)
+        #expect(mediaControls.transportPlayingStates.last == false)
+
+        // An explicit Play while the system still refuses is refused, not presented as playing.
+        let mark = events.snapshot.count
+        let refused = await execute(engine, .play(commandID: .init("refused")))
+        #expect(refused == .rejected(commandID: .init("refused"), reason: .failed(.engine)))
+        #expect(events.snapshot.count == mark)
+        #expect(mediaControls.transportPlayingStates.last == false)
+
+        // Once the system lets go, Play activates and resumes; a later Play activates nothing more.
+        audioSession.allowActivations()
+        #expect(await execute(engine, .play(commandID: .init("granted"))) == .accepted(commandID: .init("granted")))
+        #expect(audioSession.activationCount == 5)
+        #expect(events.snapshot.dropFirst(mark).contains(.resumed(attemptID: playbackPlan.attemptID, position: 0.5)))
+        _ = await execute(engine, .pause(commandID: .init("pause")))
+        _ = await execute(engine, .play(commandID: .init("again")))
+        #expect(audioSession.activationCount == 5)
+
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    @Test
+    func connectingARouteNeverStartsPlayback() async throws {
+        // Becoming noisy pauses; a route that APPEARS (headphones in, a car's Bluetooth) must not
+        // start music by surprise, whether Dulcet was paused or playing.
+        let audioSession = RecordingAudioSession()
+        let mediaControls = RecordingSystemMediaControls()
+        let (engine, events, playbackPlan) = try await startedPolicyEngine(
+            audioSession: audioSession, mediaControls: mediaControls)
+        _ = await execute(engine, .pause(commandID: .init("pause")))
+        #expect(mediaControls.transportPlayingStates.last == false)
+
+        for (old, new) in [(DulcetPlaybackRouteKind.builtIn, DulcetPlaybackRouteKind.bluetooth), (.builtIn, .wired)] {
+            let mark = events.snapshot.count
+            audioSession.publish(.routeChanged(old: old, new: new, becomingNoisy: false))
+            try await waitUntil("route change was not emitted", engine: engine) { events.snapshot.count > mark }
+            #expect(Array(events.snapshot.dropFirst(mark)) == [
+                .routeChanged(attemptID: playbackPlan.attemptID, old: old, new: new, didPause: false, lostOutput: false),
+            ])
+            #expect(mediaControls.transportPlayingStates.last == false)
+        }
+        // Positive control: the same engine does play on an explicit Play.
+        let mark = events.snapshot.count
+        #expect(await execute(engine, .play(commandID: .init("play-again"))) == .accepted(commandID: .init("play-again")))
+        #expect(events.snapshot.dropFirst(mark).contains(.resumed(attemptID: playbackPlan.attemptID, position: 0.5)))
+        #expect(mediaControls.transportPlayingStates.last == true)
+
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    @Test
+    func aMediaServicesResetActivatesTheSessionAgainBeforeTheNextPlay() async throws {
+        let audioSession = RecordingAudioSession()
+        let (engine, _, _) = try await startedPolicyEngine(
+            audioSession: audioSession, mediaControls: RecordingSystemMediaControls())
+        _ = await execute(engine, .pause(commandID: .init("pause")))
+        // Control: Play on a live session does not activate it again.
+        _ = await execute(engine, .play(commandID: .init("live")))
+        #expect(audioSession.activationCount == 1)
+        _ = await execute(engine, .pause(commandID: .init("pause-2")))
+
+        audioSession.publish(.mediaServicesReset)
+        #expect(await execute(engine, .play(commandID: .init("rebuilt"))) == .accepted(commandID: .init("rebuilt")))
+        #expect(audioSession.activationCount == 2)
 
         _ = await execute(engine, .release(commandID: .init("release")))
     }
@@ -4684,6 +4930,12 @@ private final class RecordingAudioSession: DulcetAudioSessionManaging, @unchecke
     func failActivations() {
         lock.lock()
         failsActivation = true
+        lock.unlock()
+    }
+
+    func allowActivations() {
+        lock.lock()
+        failsActivation = false
         lock.unlock()
     }
 
