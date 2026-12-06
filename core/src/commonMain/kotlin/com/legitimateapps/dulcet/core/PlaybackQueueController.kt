@@ -789,13 +789,13 @@ internal class PlaybackQueueController(
      * other non-resuming start does. A [serverId] that is not the active queue's changes nothing;
      * without one, the active queue's selected entry restarts.
      */
-    fun replayCurrent(serverId: ServerId? = null): PlaybackQueueTransition {
+    fun replayCurrent(serverId: ServerId? = null, shouldAutoPlay: Boolean = true): PlaybackQueueTransition {
         val active = queues.activeServerId() ?: return emptyTransition()
         if (serverId != null && serverId != active) return emptyTransition()
         val state = queues.load(active)
         val entry = state.currentIndex?.let(state.entries::get) ?: return emptyTransition()
         skippedPastFailures.clear()
-        return beginSession(entry, replacingQueue = false)
+        return applyStartIntent(beginSession(entry, replacingQueue = false), shouldAutoPlay)
     }
 
     /**
@@ -809,6 +809,16 @@ internal class PlaybackQueueController(
         skippedPastFailures.clear()
         if (playback.currentSession?.currentAttempt?.attemptId == pausedStartAttempt) {
             pausedStartAttempt = null
+        }
+        return emptyTransition()
+    }
+
+    /** A Pause before readiness also holds the intended transport if this attempt fails. */
+    fun recordStartPauseRequested(playbackSessionId: PlaybackSessionId, attemptId: AttemptId): PlaybackQueueTransition {
+        if (acceptsCommand(playbackSessionId) && hasLiveAttempt() &&
+            playback.currentSession?.currentAttempt?.attemptId == attemptId
+        ) {
+            pausedStartAttempt = attemptId
         }
         return emptyTransition()
     }
@@ -1030,7 +1040,10 @@ internal class PlaybackQueueController(
                     PlaybackCoreEffect.ClearResumePosition(state.entries[current].providerItemId),
             )
         }
-        val started = startAt(state, target, travel = direction)
+        return applyStartIntent(startAt(state, target, travel = direction), shouldAutoPlay)
+    }
+
+    private fun applyStartIntent(started: PlaybackQueueTransition, shouldAutoPlay: Boolean): PlaybackQueueTransition {
         if (shouldAutoPlay) return started
         // A paused skip is a paused start: the mark makes a skip past its failure stay paused,
         // and the person's Play, or the engine's first progress, clears it.

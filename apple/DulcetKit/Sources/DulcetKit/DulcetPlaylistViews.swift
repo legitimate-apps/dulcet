@@ -18,6 +18,83 @@ private extension DulcetPresentationStore {
     }
 }
 
+#if !os(tvOS)
+/// A square cover that also fits two or three albums without repeating any.
+struct DulcetCollectionArtwork: View {
+    let covers: [DulcetArtwork]
+    let fallback: DulcetArtwork
+    let size: CGFloat
+
+    var body: some View {
+        let half = size / 2
+        VStack(spacing: 0) {
+            switch covers.count {
+            case 2:
+                HStack(spacing: 0) {
+                    tile(covers[0], width: half, height: size)
+                    tile(covers[1], width: half, height: size)
+                }
+            case 3, 4:
+                HStack(spacing: 0) {
+                    tile(covers[0], width: half, height: half)
+                    tile(covers[1], width: half, height: half)
+                }
+                if covers.count == 4 {
+                    HStack(spacing: 0) {
+                        tile(covers[2], width: half, height: half)
+                        tile(covers[3], width: half, height: half)
+                    }
+                } else {
+                    tile(covers[2], width: size, height: half)
+                }
+            default:
+                tile(covers.first ?? fallback, width: size, height: size)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous))
+        .accessibilityHidden(true)
+    }
+
+    private func tile(_ artwork: DulcetArtwork, width: CGFloat, height: CGFloat) -> some View {
+        DulcetArtworkView(artwork: artwork, size: max(width, height), roundsCorners: false)
+            .frame(width: width, height: height)
+            .clipped()
+    }
+}
+
+/// Play and Shuffle for a library track collection that has a name but no server playlist ID.
+struct DulcetTrackCollectionActions: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let tracks: [DulcetTrack]
+    let sourceName: String
+    let identifier: String
+
+    private var isPlaying: Bool {
+        guard let now = store.snapshot.nowPlaying, now.isPlaying,
+              now.source?.kind == .library, now.source?.id == nil,
+              now.sourceDisplayName == sourceName else { return false }
+        return tracks.contains { $0.id == now.current.id }
+    }
+
+    var body: some View {
+        DulcetCollectionActions {
+            DulcetHeaderPlayAction(isEnabled: !tracks.isEmpty, isCollectionAction: true, isPlaying: isPlaying) {
+                if isPlaying { store.sendPlaybackControl(.pause) }
+                else { play(shuffle: false) }
+            }
+            .accessibilityIdentifier("\(identifier).play")
+        } secondary: {
+            DulcetHeaderShuffleAction(isEnabled: !tracks.isEmpty) { play(shuffle: true) }
+            .accessibilityIdentifier("\(identifier).shuffle")
+        }
+    }
+
+    private func play(shuffle: Bool) {
+        store.playReaderTracks(tracks, shuffle: shuffle, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+    }
+}
+#endif
+
 // MARK: - The Playlists section
 
 struct DulcetPlaylistsView: View {
@@ -96,6 +173,7 @@ private struct DulcetPlaylistPageContent: View {
     @State private var editing = false
     @State private var renaming = false
     @State private var confirmingDelete = false
+    @State private var addingSongs = false
 
     var body: some View {
         DulcetReaderScreen(query: .playlist(rawID: id.rawID), showsDestinationStatus: true) { model in
@@ -121,6 +199,12 @@ private struct DulcetPlaylistPageContent: View {
                     store.popReader(to: Array(store.readerPath.dropLast()))
                 }
             }
+#if !os(tvOS)
+            .sheet(isPresented: $addingSongs) {
+                DulcetPlaylistSongPicker(playlistID: id)
+                    .environment(store)
+            }
+#endif
         }
     }
 
@@ -214,11 +298,13 @@ private struct DulcetPlaylistPageContent: View {
                 awaitingChoiceBanner
                 problemBanner
 #if os(iOS)
-                DulcetReaderListRows(model: model, subject: window.header == nil ? .list : .albumTracks) { window in
+                DulcetReaderListRows(model: model, subject: window.header == nil ? .list : .albumTracks,
+                    emptyState: playlistEmptyState(window)) { window in
                     trackRows(window, model: model)
                 }
 #else
-                DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { window in
+                DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks,
+                    emptyState: playlistEmptyState(window)) { window in
                     tracks(window, model: model)
                 }
 #endif
@@ -241,7 +327,7 @@ private struct DulcetPlaylistPageContent: View {
     // MARK: Header
 
     /// The shared detail header: artwork, name, the count and comment, the sync status, then Play
-    /// and Shuffle. Edit is a toolbar button that Done replaces in the same place; Rename, Delete
+    /// and Shuffle when songs exist. Edit is a toolbar button that Done replaces in the same place; Rename, Delete
     /// and the rest of the playlist's actions are in the toolbar's More.
     @ViewBuilder
     private func header(_ window: DulcetLibraryWindow, width: CGFloat) -> some View {
@@ -257,7 +343,12 @@ private struct DulcetPlaylistPageContent: View {
             artworkSize: arrangement.artworkSize(width: width, accessibilitySize: accessibilitySize)
         ) { size in
             if let item {
+#if os(tvOS)
                 DulcetArtworkView(artwork: item.artwork, size: size)
+#else
+                DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.distinctAlbumCovers(in: window.items),
+                                        fallback: item.artwork, size: size)
+#endif
             }
         } credit: {
             EmptyView()
@@ -270,24 +361,20 @@ private struct DulcetPlaylistPageContent: View {
             }
             DulcetPlaylistDownloadStatus(id: id)
         } actions: {
-            DulcetEqualWidthActions {
-                DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, fillsWidth: true, isPlaying: store.playsTarget(playTarget(window))) {
-                    store.pressPlay(playTarget(window)) {
-                        store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
+            if !playable.isEmpty {
+                DulcetCollectionActions {
+                    DulcetHeaderPlayAction(isCollectionAction: true, isPlaying: store.playsTarget(playTarget(window))) {
+                        store.pressPlay(playTarget(window)) {
+                            store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
+                        }
                     }
+                    .accessibilityIdentifier("dulcet.playlist.play")
+                } secondary: {
+                    DulcetHeaderShuffleAction(isEnabled: true) {
+                        store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
+                    }
+                    .accessibilityIdentifier("dulcet.playlist.shuffle")
                 }
-                .accessibilityIdentifier("dulcet.playlist.play")
-            } secondary: {
-                Button {
-                    store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: item?.displayTitle ?? "")
-                } label: {
-                    Label(DulcetStrings.shuffle, systemImage: "shuffle")
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(playable.isEmpty)
-                .accessibilityIdentifier("dulcet.playlist.shuffle")
             }
         }
 #if os(macOS)
@@ -334,6 +421,8 @@ private struct DulcetPlaylistPageContent: View {
         let editable = item.isEditable && store.playlistEditor != nil
         if editable {
             Section {
+                Button(DulcetStrings.playlistAddSongs, systemImage: "plus") { addingSongs = true }
+                    .accessibilityIdentifier("dulcet.playlist.addSongs")
                 Button(DulcetStrings.playlistRenameEllipsis, systemImage: "character.cursor.ibeam") { renaming = true }
                     .accessibilityIdentifier("dulcet.playlist.rename")
             }
@@ -348,9 +437,35 @@ private struct DulcetPlaylistPageContent: View {
     }
 #endif
 
+    private func playlistEmptyState(_ window: DulcetLibraryWindow) -> DulcetReaderEmptyState {
+#if os(tvOS)
+        let canAdd = false
+#else
+        let canAdd = window.header?.isEditable == true && store.playlistEditor != nil
+#endif
+        return DulcetReaderEmptyState(
+            title: DulcetStrings.readerEmptyList,
+            hint: nil,
+            systemImage: "music.note.list",
+            action: canAdd ? DulcetStateAction(
+                DulcetStrings.playlistAddSongs,
+                systemImage: "plus",
+                accessibilityIdentifier: "dulcet.playlist.addSongs"
+            ) { addingSongs = true } : nil
+        )
+    }
+
     private func detailLine(_ item: DulcetReaderItem?, window: DulcetLibraryWindow) -> String? {
         var parts: [String] = []
-        if let count = item?.songCount ?? window.total { parts.append(DulcetStrings.readerCount(.tracks, count)) }
+        if let count = item?.songCount ?? window.total {
+            let songs = DulcetStrings.readerCount(.tracks, count)
+#if os(tvOS)
+            parts.append(songs)
+#else
+            let runtime = DulcetPlaylistPresentation.runtime(DulcetPlaylistPresentation.duration(of: window))
+            parts.append(runtime.map { DulcetStrings.playlistLength(songs: songs, runtime: $0) } ?? songs)
+#endif
+        }
         if let comment = item?.comment, !comment.isEmpty { parts.append(comment) }
         return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
     }
@@ -430,11 +545,17 @@ private struct DulcetPlaylistPageContent: View {
     @ViewBuilder
     private func trackRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
         let playable = window.playableTracks
+#if os(iOS)
+        let showsDuration = false
+#else
+        let showsDuration = true
+#endif
         // By position: a playlist may hold one song twice (§18.6).
         ForEach(Array(window.items.enumerated()), id: \.offset) { index, item in
             DulcetReaderTrackRow(
                 item: item, index: window.leadingOffset + index + 1,
                 showsIndex: false,
+                showsDuration: showsDuration,
                 queueAddition: item.playableTrack.map {
                     DulcetQueueAddition(tracks: [$0], sourceKind: playlistSourceKind(window),
                                         sourceID: playlistSourceID(window), sourceDisplayName: window.header?.displayTitle ?? "")
@@ -511,6 +632,10 @@ private struct DulcetPlaylistPageContent: View {
 #endif
         .navigationTitle(window.header?.displayTitle ?? DulcetStrings.playlistUntitledName)
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(DulcetStrings.playlistAddSongs, systemImage: "plus") { addingSongs = true }
+                    .accessibilityIdentifier("dulcet.playlist.addSongs")
+            }
             ToolbarItem(placement: .confirmationAction) {
                 Button(DulcetStrings.playlistDone) { editing = false }
                     .accessibilityIdentifier("dulcet.playlist.done")

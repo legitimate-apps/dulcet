@@ -404,6 +404,11 @@ SELECT role, name, artist_raw_id FROM cache_credit
 WHERE server_id = ? AND owner_kind = ? AND owner_raw_id = ?
 ORDER BY role, ordinal;
 
+selectCreditsForSearch:
+SELECT owner_raw_id, role, name, artist_raw_id FROM cache_credit
+WHERE server_id = :server_id AND owner_kind = :owner_kind AND owner_raw_id IN :raw_ids
+ORDER BY owner_raw_id, role, ordinal;
+
 -- Lists and windows -------------------------------------------------------------------------------
 
 selectList:
@@ -495,6 +500,19 @@ SELECT m.position, a.* FROM cache_list_member AS m
 JOIN cache_album AS a ON a.server_id = m.server_id AND a.raw_id = m.raw_id
 WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'album' AND a.gone = 0
 ORDER BY m.position;
+
+selectListAlbumArtworkFallbacks:
+SELECT m.raw_id AS album_raw_id, (
+  SELECT t.artwork_key FROM cache_track AS t
+  WHERE t.server_id = m.server_id AND t.album_raw_id = m.raw_id
+    AND t.gone = 0 AND t.artwork_key IS NOT NULL
+  ORDER BY t.album_ordinal IS NULL, t.album_ordinal, t.issue_seq DESC, t.raw_id
+  LIMIT 1
+) AS artwork_key
+FROM cache_list_member AS m
+JOIN cache_album AS a ON a.server_id = m.server_id AND a.raw_id = m.raw_id
+WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'album'
+  AND a.gone = 0 AND a.artwork_key IS NULL;
 
 selectListArtistRows:
 SELECT m.position, r.* FROM cache_list_member AS m
@@ -652,13 +670,12 @@ countSearchableArtists:
 SELECT count(*) FROM cache_artist WHERE server_id = ? AND gone = 0;
 
 searchCachedArtists:
-SELECT raw_id, name FROM cache_artist
+SELECT * FROM cache_artist
 WHERE server_id = :server_id AND gone = 0 AND instr(normalized_name, :query) > 0
 ORDER BY name COLLATE NOCASE, raw_id;
 
 searchCachedAlbums:
-SELECT raw_id, title, artist_name, artist_raw_id, year, duration_milliseconds, artwork_key
-FROM cache_album
+SELECT * FROM cache_album
 WHERE server_id = :server_id AND gone = 0
   AND (instr(normalized_title, :query) > 0 OR EXISTS (
     SELECT 1 FROM cache_credit c WHERE c.server_id = cache_album.server_id
@@ -668,9 +685,7 @@ WHERE server_id = :server_id AND gone = 0
 ORDER BY title COLLATE NOCASE, raw_id;
 
 searchCachedTracks:
-SELECT raw_id, album_raw_id, title, artist_name, artist_raw_id, album_title, disc_number,
-  track_number, duration_milliseconds, source_container, artwork_key
-FROM cache_track
+SELECT * FROM cache_track
 WHERE server_id = :server_id AND gone = 0 AND metadata_missing = 0
   AND (instr(normalized_title, :query) > 0 OR instr(normalized_album_title, :query) > 0 OR EXISTS (
     SELECT 1 FROM cache_credit c WHERE c.server_id = cache_track.server_id

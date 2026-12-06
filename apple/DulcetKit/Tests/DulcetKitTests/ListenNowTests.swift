@@ -13,6 +13,14 @@ struct ListenNowTests {
             #expect(request.listType == shelf.rawValue)
         }
     }
+
+    @Test func aSelectedSongOrArtistSuppliesTheStationSeed() {
+        let seed = DulcetProviderItemID(providerInstanceID: "server", rawID: "opaque/song")
+        let request = DulcetLibraryQuery.listenNowStation(seed).request
+        #expect(request.kind == "listenNow")
+        #expect(request.listType == "artistStation")
+        #expect(request.rawID == "opaque/song")
+    }
 }
 
 // MARK: - Top Picks

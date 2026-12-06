@@ -319,6 +319,7 @@ struct DulcetArtistHeroActions: View {
             Button(action: shuffle) {
                 Image(systemName: "shuffle")
                     .font(.title3.weight(.semibold))
+                    .dulcetForeground(.primaryTextOnArtworkTint)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .frame(width: DulcetMetrics.heroSecondaryGlyphFrame, height: DulcetMetrics.heroSecondaryGlyphFrame)
             }

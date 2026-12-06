@@ -685,9 +685,9 @@ struct DulcetArtistDiscography: View {
         item.discographyGroup ?? albumsGroup
     }
 
-    static func albumCountLabel(_ albums: [DulcetReaderItem]) -> String? {
-        let count = albums.count { group(for: $0) == albumsGroup }
-        return count > 0 ? DulcetStrings.readerCount(.albums, count) : nil
+    static func releaseCountLabel(_ albums: [DulcetReaderItem], publishedCount: Int?) -> String? {
+        let count = publishedCount ?? albums.count
+        return count > 0 ? DulcetStrings.artistReleaseCount(count) : nil
     }
     private func title(_ group: String) -> String {
         switch group {

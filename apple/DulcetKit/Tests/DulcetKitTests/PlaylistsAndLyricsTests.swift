@@ -97,12 +97,12 @@ private func playlistItem(
     )!
 }
 
-private func track(_ rawID: String) -> DulcetReaderItem {
+private func track(_ rawID: String, album: String? = nil, cover: String? = nil) -> DulcetReaderItem {
     DulcetReaderItem(
         kind: "track", providerInstanceID: "provider-reader", rawID: rawID, title: rawID,
-        artistName: "Artist", artistRawID: nil, albumTitle: nil, albumRawID: nil, year: nil, genre: nil,
+        artistName: "Artist", artistRawID: nil, albumTitle: nil, albumRawID: album, year: nil, genre: nil,
         durationMilliseconds: 1_000, songCount: nil, albumCount: nil, discNumber: nil, trackNumber: nil,
-        sourceContainer: nil, artworkKey: nil, owner: nil, favourite: nil, rating: nil, playCount: nil,
+        sourceContainer: nil, artworkKey: cover, owner: nil, favourite: nil, rating: nil, playCount: nil,
         playability: "streamable", detailComplete: true, metadataMissing: false
     )!
 }
@@ -116,7 +116,7 @@ private func playlistWindow(
 ) -> DulcetLibraryWindow {
     DulcetLibraryWindow(
         sequence: 1, freshness: freshness, coverage: coverage, total: tracks.count,
-        leadingOffset: leadingOffset, header: header, items: tracks.map(track), itemsState: "present",
+        leadingOffset: leadingOffset, header: header, items: tracks.map { track($0) }, itemsState: "present",
         order: "server", anchorRawID: nil, anchorIndex: nil
     )
 }
@@ -215,7 +215,41 @@ func aPlaylistsStatusSaysWhoseItIsAndWhetherItIsOnTheServer() {
     #expect(!album.isEditable && !album.hasPendingChanges && !album.isLocalPlaylist)
 }
 
+@Test
+func playlistCollageUsesTheFirstFourDistinctAlbumCoversInOrder() {
+    let tracks = [
+        track("one", album: "a", cover: "cover-a"),
+        track("two", album: "a", cover: "other-cover-for-a"),
+        track("three", album: "b"),
+        track("four", album: "b", cover: "cover-b"),
+        track("five", cover: "cover-b"),
+        track("six", cover: "cover-c"),
+        track("seven", album: "d", cover: "cover-d"),
+        track("eight", album: "e", cover: "cover-e"),
+    ]
+    #expect(DulcetPlaylistPresentation.distinctAlbumCovers(in: tracks).compactMap { $0.remoteReference?.artworkKey }
+        == ["cover-a", "cover-b", "cover-c", "cover-d"])
+    #expect(DulcetPlaylistPresentation.distinctAlbumCovers(in: [track("no-cover")]).isEmpty)
+}
+
+@Test
+func playlistRuntimeIncludesRepeatedEntriesAndRequiresTheWholePlaylist() {
+    let complete = playlistWindow(header: playlistItem(), tracks: ["first", "first", "last"])
+    #expect(DulcetPlaylistPresentation.duration(of: complete) == .seconds(3))
+    #expect(DulcetPlaylistPresentation.duration(of: playlistWindow(header: playlistItem(), tracks: ["first"])) == nil)
+    #expect(DulcetPlaylistPresentation.duration(of: playlistWindow(header: playlistItem(),
+        tracks: ["first", "first", "last"], coverage: "open")) == nil)
+}
+
 // MARK: - The editor
+
+@Test @MainActor
+func addingSongsFromTheOpenPlaylistUsesTheExistingAppendEditor() {
+    let fake = RecordingPlaylists()
+    let editor = DulcetPlaylistEditor(editing: fake, session: nil)
+    editor.appendSongs(["song-1", "song-2"], to: "p1")
+    #expect(fake.edits == [.append(playlistID: "p1", songs: ["song-1", "song-2"])])
+}
 
 @Test @MainActor
 func theEditorKeepsProblemsQuestionsAndCreatedIDsFromOutcomes() {
@@ -709,4 +743,27 @@ func aLineTapSeeksToItsStartAndResumesTheFollow() {
     follow.lineTapped(DulcetLyricsLine(text: "plain", startMilliseconds: nil), canSeek: true, at: t0.addingTimeInterval(1)) { seeks.append($0) }
     #expect(seeks == [.milliseconds(2_000)])
     #expect(!follow.following(at: t0.addingTimeInterval(1)))
+}
+
+@Test func syncedLyricsSetTheSungLineApartAndKeepItsNeighboursReadable() {
+    // The sung line is full strength, full size and sharp.
+    #expect(DulcetLyricsDimming.opacity(distance: 0, following: true) == 1)
+    #expect(DulcetLyricsDimming.scale(distance: 0, following: true, reduceMotion: false) == 1)
+    #expect(DulcetLyricsDimming.blur(distance: 0, following: true, reduceMotion: false) == 0)
+    // Its neighbours are clearly dimmer and smaller but stay sharp enough to read ahead.
+    let neighbour = DulcetLyricsDimming.opacity(distance: 1, following: true)
+    #expect(neighbour >= 0.4 && neighbour <= 0.5)
+    #expect(DulcetLyricsDimming.scale(distance: 1, following: true, reduceMotion: false) < 1)
+    #expect(DulcetLyricsDimming.blur(distance: 1, following: true, reduceMotion: false) == 0)
+    // Further lines fall off but never vanish.
+    #expect(DulcetLyricsDimming.opacity(distance: 5, following: true) >= 0.25)
+    #expect(DulcetLyricsDimming.opacity(distance: 5, following: true) < neighbour)
+    // Before the first timed line every row counts as upcoming, none as sung.
+    #expect(DulcetLyricsDimming.distance(of: 0, cursor: .none) == 1)
+    // Reduce Motion keeps every line at full size and unblurred.
+    #expect(DulcetLyricsDimming.scale(distance: 1, following: true, reduceMotion: true) == 1)
+    #expect(DulcetLyricsDimming.blur(distance: 3, following: true, reduceMotion: true) == 0)
+    // While the person scrolls by hand every line reads plainly.
+    #expect(DulcetLyricsDimming.opacity(distance: 3, following: false) == 0.7)
+    #expect(DulcetLyricsDimming.scale(distance: 3, following: false, reduceMotion: false) == 1)
 }

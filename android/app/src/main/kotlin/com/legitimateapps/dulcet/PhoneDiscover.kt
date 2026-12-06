@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet
 
+import android.icu.text.ListFormatter
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -118,6 +119,11 @@ internal fun PhoneDiscoverSearch(session: DiscoverWishlistSession, openLibrary: 
         val offline = state.connection == "offline"
         val error = state.groups.firstOrNull { it.error?.code == "rate-limited" }?.error
             ?: state.groups.firstNotNullOfOrNull { it.error }
+        val failedKinds = if (error != null && error.code != "rate-limited" &&
+            state.groups.any { it.page?.items?.isNotEmpty() == true }
+        ) {
+            state.groups.filter { it.error != null }.map { it.kind }
+        } else emptyList()
         var expanded by remember(query) { mutableStateOf(emptySet<String>()) }
         val visibleGroups = state.groups.filter { group ->
             group.page?.items?.isNotEmpty() == true || (group.loading && group.page == null)
@@ -132,7 +138,12 @@ internal fun PhoneDiscoverSearch(session: DiscoverWishlistSession, openLibrary: 
                 Spacer(Modifier.height(DulcetSpacing.s))
                 if (savedPage != null || offline || error != null) {
                     Box(Modifier.padding(horizontal = DulcetSpacing.pageGutter)) {
-                        DiscoverPageNotices(savedPage ?: pages.firstOrNull(), error, offline = offline) { session.setQuery(query) }
+                        DiscoverPageNotices(
+                            savedPage ?: pages.firstOrNull(),
+                            error,
+                            offline = offline,
+                            failedKinds = failedKinds,
+                        ) { session.setQuery(query) }
                     }
                 }
             }
@@ -396,6 +407,7 @@ internal fun DiscoverPageNotices(
     page: DiscoverPage?,
     error: DiscoverFailure?,
     offline: Boolean = false,
+    failedKinds: List<String> = emptyList(),
     retry: () -> Unit,
 ) {
     val saved = page?.age?.takeIf(DiscoverAge::isSaved)
@@ -406,12 +418,19 @@ internal fun DiscoverPageNotices(
         }
         // The server can still be in its retry window while the device shows offline results.
         if (error != null && error.code != "offline" && (!offlineStatus || error.code == "rate-limited")) {
+            val affectedResults = failedKinds.takeIf { it.isNotEmpty() }?.let { kinds ->
+                val names = ListFormatter.getInstance(LocalConfiguration.current.locales[0])
+                    .format(kinds.map { discoverKindTitle(it) })
+                stringResource(R.string.discover_search_affected_results, names)
+            }
             DiscoverFailureNotice(
                 error,
-                stringResource(R.string.discover_failed),
+                stringResource(if (affectedResults == null) R.string.discover_failed else R.string.discover_search_partial_failure),
                 titleTag = "discover.notice.busy".takeIf { error.code == "rate-limited" },
+                body = affectedResults,
                 retryTag = "discover.retry",
                 retry = retry.takeUnless { offlineStatus },
+                tone = if (affectedResults == null) NoticeTone.Error else NoticeTone.Warning,
             )
         }
     }

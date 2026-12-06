@@ -106,6 +106,58 @@ class ListenNowTest {
         assertTrue(env.uncaught.isEmpty())
     }
 
+    @Test fun selectedSongAndArtistSeedTheirOwnStationsWithoutSharingCache() = readerTest { env ->
+        val requested=mutableListOf<Pair<String,Map<String,String>>>()
+        val wire=LibraryEndpointTransport { endpoint, parameters ->
+            requested += endpoint to parameters
+            when(endpoint) {
+                "getOpenSubsonicExtensions" -> envelope(""""openSubsonicExtensions":[]""")
+                "getSimilarSongs2" -> {
+                    val seed=parameters.getValue("id")
+                    envelope(""""similarSongs2":{"song":[{"id":"neighbour-of-$seed","title":"Neighbour of $seed","duration":120}]}""")
+                }
+                "ping" -> envelope("\"version\":\"1.16.1\"")
+                else -> env.server.request(endpoint,parameters)
+            }
+        }
+        val reader=env.reader(transport=wire); reader.connect()
+        val songPubs=Publications(env.server)
+        val artistPubs=Publications(env.server)
+        reader.open(LibraryQuery.ListenNow(ListenNowShelf.ArtistStation,seedRawId="song-seed"),songPubs)
+        reader.open(LibraryQuery.ListenNow(ListenNowShelf.ArtistStation,seedRawId="artist-seed"),artistPubs)
+        advanceUntilIdle()
+        assertEquals(listOf("song-seed","artist-seed"),requested.filter { it.first=="getSimilarSongs2" }.map { it.second["id"] })
+        assertEquals(listOf("neighbour-of-song-seed"),songPubs.ids())
+        assertEquals(listOf("neighbour-of-artist-seed"),artistPubs.ids())
+        assertTrue(requested.none { it.first=="getAlbumList2" || it.first=="getAlbum" })
+        assertTrue(env.uncaught.isEmpty())
+    }
+
+    @Test fun unsupportedSeededSimilarSongsStayEmptyAndLive() = readerTest { env ->
+        val failures=mapOf(
+            "missing" to LibraryEndpointResponse(200,"""{"subsonic-response":{"status":"failed","error":{"code":70}}}""", "https://music.example/<redacted>"),
+            "not-found" to LibraryEndpointResponse(404,"not found", "https://music.example/<redacted>"),
+            "not-implemented" to LibraryEndpointResponse(501,"not implemented", "https://music.example/<redacted>"),
+        )
+        val wire=LibraryEndpointTransport { endpoint, parameters ->
+            when(endpoint) {
+                "getOpenSubsonicExtensions" -> envelope(""""openSubsonicExtensions":[]""")
+                "getSimilarSongs2" -> failures.getValue(parameters.getValue("id"))
+                "ping" -> envelope("\"version\":\"1.16.1\"")
+                else -> env.server.request(endpoint,parameters)
+            }
+        }
+        val reader=env.reader(transport=wire); reader.connect()
+        for(seed in failures.keys) {
+            val pubs=Publications(env.server)
+            reader.open(LibraryQuery.ListenNow(ListenNowShelf.ArtistStation,seedRawId=seed),pubs)
+            advanceUntilIdle()
+            assertTrue(pubs.last.items.isEmpty(),seed)
+            assertEquals(LibraryFreshness.Live,pubs.last.freshness,seed)
+        }
+        assertTrue(env.uncaught.isEmpty())
+    }
+
     @Test fun aPlainServerStationUsesARealRecentAlbumAndHonoursMissingSimilarSongs() = readerTest { env ->
         val requested=mutableListOf<Pair<String,Map<String,String>>>()
         val wire=LibraryEndpointTransport { endpoint, parameters ->
