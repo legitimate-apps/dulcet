@@ -753,7 +753,7 @@ struct DulcetSearchView: View {
             showsIndex: false,
             queueAddition: .searchResult(track),
             onActivate: { activate(result.id) },
-            onDownload: store.downloadsEnabled ? { store.requestDownload(track) } : nil,
+            onDownload: store.downloadAction(for: track, unavailableOffline: row?.isUnavailableOffline == true),
             activationIdentifier: "dulcet.search.result.\(rank)"
         ) {
             if let row {

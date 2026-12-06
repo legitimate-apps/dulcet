@@ -350,6 +350,11 @@ selectTrackIdsForAlbum:
 SELECT raw_id FROM cache_track
 WHERE server_id = ? AND album_raw_id = ? AND gone = 0;
 
+selectAllTrackIdsForAlbum:
+SELECT raw_id FROM cache_track
+WHERE server_id = ? AND album_raw_id = ?
+ORDER BY coalesce(album_ordinal, 2147483647), raw_id;
+
 -- Playlists ---------------------------------------------------------------------------------------
 
 selectPlaylistSequences:

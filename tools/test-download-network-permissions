@@ -127,6 +127,8 @@ enum DulcetMediaTransport {
     var identityRejected = false
     var reconciliationGeneration = 1
     var knownTaskIdentifiers: [Int: String] = [:]
+    var missingFileRawIDs: Set<String> = []
+    var pendingMissingNoticeRawIDs: Set<String> = []
     var pendingRouteStarts: [String: (prepared: ApplePreparedDownloadDto, itemID: DulcetProviderItemID, request: URLRequest, generation: Int)] = [:]
     var resumedTaskIdentifiers: Set<Int> = []
     var routeBasesByTaskIdentifier: [Int: String] = [:]

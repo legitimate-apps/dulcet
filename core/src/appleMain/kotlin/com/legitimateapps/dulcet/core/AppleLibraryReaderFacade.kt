@@ -105,14 +105,25 @@ public class AppleLibraryReaderClient internal constructor(
         readsDownloads: Boolean,
     ) : this(
         databaseName, account, foreground, readsDownloads,
+        downloadRootPath = null,
+    )
+
+    public constructor(
+        databaseName: String,
+        account: AppleLibraryReaderAccount,
+        foreground: Boolean,
+        readsDownloads: Boolean,
+        downloadRootPath: String?,
+    ) : this(
+        databaseName, account, foreground, readsDownloads, downloadRootPath,
         AppleLibraryReaderIdentityAuthorization.capture(databaseName, account.providerInstanceId),
     )
 
     private constructor(
         databaseName: String, account: AppleLibraryReaderAccount, foreground: Boolean,
-        readsDownloads: Boolean, authorization: AppleLibraryReaderIdentityAuthorization,
+        readsDownloads: Boolean, downloadRootPath: String?, authorization: AppleLibraryReaderIdentityAuthorization,
     ) : this(
-        productionComposer(databaseName, account, readsDownloads, authorization), foreground,
+        productionComposer(databaseName, account, readsDownloads, downloadRootPath, authorization), foreground,
         newLibraryReaderDispatcher(), Dispatchers.Main, authorization, account.providerInstanceId,
     )
 
@@ -628,6 +639,7 @@ private fun productionComposer(
     databaseName: String,
     account: AppleLibraryReaderAccount,
     readsDownloads: Boolean,
+    downloadRootPath: String?,
     authorization: AppleLibraryReaderIdentityAuthorization,
 ): (CoroutineScope, Boolean) -> AppleLibraryReaderComposition = { scope, foreground ->
     var store: DulcetDatabaseStore? = null
@@ -657,7 +669,11 @@ private fun productionComposer(
             // batched within the parameter budget (§18.6), never refused for want of it.
             session = LibraryReaderSession(
                 opened.database, cache, live, scope,
-                downloads = if (readsDownloads) DownloadedTrackSource.fromDownloads(opened.database) else DownloadedTrackSource.None,
+                downloads = if (readsDownloads) {
+                    DownloadedTrackSource.fromDownloads(opened.database, downloadRootPath, okio.FileSystem.SYSTEM)
+                } else {
+                    DownloadedTrackSource.None
+                },
                 formPost = false,
                 foreground = foreground,
                 identityAuthorization = authorization::currentToken,

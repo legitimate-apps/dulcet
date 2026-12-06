@@ -107,6 +107,9 @@ public protocol DulcetPlaybackResourceLoading: DulcetPlaybackResource {
 /// The completion is terminal exactly once; a failure cannot be followed by another chunk.
 public protocol DulcetProgressivePlaybackResourceLoading: DulcetPlaybackResourceLoading {
     var loadsWholeRepresentationProgressively: Bool { get }
+    func setWholeRepresentationObserver(
+        _ observer: (@Sendable (Data, DulcetPlaybackContentInformation) -> Void)?
+    )
     func loadProgressively(
         _ request: DulcetPlaybackResourceLoadRequest,
         receive: @escaping @Sendable (Data, DulcetPlaybackContentInformation) -> Void,
@@ -116,6 +119,9 @@ public protocol DulcetProgressivePlaybackResourceLoading: DulcetPlaybackResource
 
 public extension DulcetProgressivePlaybackResourceLoading {
     var loadsWholeRepresentationProgressively: Bool { false }
+    func setWholeRepresentationObserver(
+        _ observer: (@Sendable (Data, DulcetPlaybackContentInformation) -> Void)?
+    ) {}
     func loadProgressively(
         _ request: DulcetPlaybackResourceLoadRequest,
         receive: @escaping @Sendable (Data, DulcetPlaybackContentInformation) -> Void,
@@ -247,6 +253,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private let sessionConfiguration: URLSessionConfiguration
     private let streamsWholeResponses: Bool
     private var progressiveBuffer: ProgressivePlaybackBuffer?
+    private var wholeRepresentationObserver: (@Sendable (Data, DulcetPlaybackContentInformation) -> Void)?
     private var terminalFailure: DulcetPlaybackResourceLoadOutcome?
     private let transportRetry: DulcetPlaybackTransportRetryPolicy
     /// Whether any read of this resource has been answered: only a resource that is already
@@ -311,6 +318,16 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
 
     public var loadsWholeRepresentationProgressively: Bool { streamsWholeResponses }
 
+    public func setWholeRepresentationObserver(
+        _ observer: (@Sendable (Data, DulcetPlaybackContentInformation) -> Void)?
+    ) {
+        lock.lock()
+        wholeRepresentationObserver = observer
+        let buffer = progressiveBuffer
+        lock.unlock()
+        buffer?.setWholeRepresentationObserver(observer)
+    }
+
     public func loadProgressively(
         _ request: DulcetPlaybackResourceLoadRequest,
         receive: @escaping @Sendable (Data, DulcetPlaybackContentInformation) -> Void,
@@ -324,8 +341,11 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         }
         lock.lock()
         let startsTransfer = progressiveBuffer == nil
-        let buffer = progressiveBuffer ?? ProgressivePlaybackBuffer(start: request.range.start,
-            validatePrefix: { prefixValidator.validatePrefix(response: $0) })
+        let buffer = progressiveBuffer ?? ProgressivePlaybackBuffer(
+            start: request.range.start,
+            validatePrefix: { prefixValidator.validatePrefix(response: $0) },
+            wholeRepresentationObserver: wholeRepresentationObserver
+        )
         progressiveBuffer = buffer
         lock.unlock()
         let subscription = buffer.subscribe(request, receive: receive, completion: completion)
@@ -943,9 +963,28 @@ private final class ProgressivePlaybackBuffer: @unchecked Sendable {
     private var information: DulcetPlaybackContentInformation?
     private var terminal: DulcetPlaybackResourceLoadOutcome?
     private var retired = false
+    private var wholeRepresentationObserver: (@Sendable (Data, DulcetPlaybackContentInformation) -> Void)?
+    private var notifiedWholeRepresentation = false
 
-    init(start: Int64, validatePrefix: @escaping @Sendable (DulcetPlaybackHTTPResponse) -> DulcetPlaybackResponseValidation) {
-        self.start = start; self.validatePrefix = validatePrefix
+    init(
+        start: Int64,
+        validatePrefix: @escaping @Sendable (DulcetPlaybackHTTPResponse) -> DulcetPlaybackResponseValidation,
+        wholeRepresentationObserver: (@Sendable (Data, DulcetPlaybackContentInformation) -> Void)? = nil
+    ) {
+        self.start = start
+        self.validatePrefix = validatePrefix
+        self.wholeRepresentationObserver = wholeRepresentationObserver
+    }
+    func setWholeRepresentationObserver(_ observer: (@Sendable (Data, DulcetPlaybackContentInformation) -> Void)?) {
+        queue.async {
+            self.wholeRepresentationObserver = observer
+            if let observer, !self.notifiedWholeRepresentation, !self.retired, self.authority(),
+               self.start == 0, case let .loaded(data, information) = self.terminal,
+               !data.isEmpty, Int64(data.count) == information.contentLength {
+                self.notifiedWholeRepresentation = true
+                observer(data, information)
+            }
+        }
     }
     func retire() { queue.async { self.retired = true } }
     func setAuthority(_ authority: @escaping @Sendable () -> Bool) { queue.async { self.authority = authority } }
@@ -1011,11 +1050,17 @@ private final class ProgressivePlaybackBuffer: @unchecked Sendable {
     func finish(_ outcome: DulcetPlaybackResourceLoadOutcome) {
         queue.async {
             guard self.terminal == nil else { return }
-            if case let .loaded(_, information) = outcome {
+            if case let .loaded(data, information) = outcome {
                 guard self.information == nil || self.information == information else {
                     self.reject(.protocolViolation); return
                 }
                 self.information = information
+                if !self.notifiedWholeRepresentation, !self.retired, self.authority(),
+                   self.start == 0, !data.isEmpty, Int64(data.count) == information.contentLength,
+                   let observer = self.wholeRepresentationObserver {
+                    self.notifiedWholeRepresentation = true
+                    observer(data, information)
+                }
             }
             self.terminal = outcome
             self.drain()

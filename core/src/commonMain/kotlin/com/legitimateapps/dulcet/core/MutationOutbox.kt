@@ -1030,6 +1030,10 @@ internal class LibraryReaderSession(
         reader.identityAccepted = { discoverAccountRef?.reauthorize() }
         reader.setForeground(foreground)
         reader.localCollectionsChanged = { myLibrary.preferencesChanged() }
+        reader.localPlayabilityChanged = {
+            searches.removeAll { it.isClosed }
+            searches.toList().forEach(LibrarySearchSession::republishLocalPlayability)
+        }
         reader.addVisibleSurface {discoverAccountRef?.revalidate()}
         // The reader, not this session, owns reachability: it revalidates the searches when it goes
         // offline and when a reconnect revalidates the screen, whichever entry point the shell called.

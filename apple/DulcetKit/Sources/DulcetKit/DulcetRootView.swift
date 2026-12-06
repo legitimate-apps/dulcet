@@ -151,9 +151,13 @@ private struct DulcetLibrarySessionChrome: ViewModifier {
             .onChange(of: store.librarySession?.readerGeneration) { _, _ in store.resetReaderNavigation() }
             // Foreground is "not in the background": an inactive app -- another window in
             // front, a system sheet -- still shows its library and keeps it current (§16.14).
-            .onAppear { store.librarySession?.setForeground(scenePhase != .background) }
+            .onAppear {
+                store.librarySession?.setForeground(scenePhase != .background)
+                if scenePhase == .active { store.verifyStoredDownloads() }
+            }
             .onChange(of: scenePhase) { _, phase in
                 store.librarySession?.setForeground(phase != .background)
+                if phase == .active { store.verifyStoredDownloads() }
             }
     }
 }
@@ -1246,7 +1250,14 @@ private struct DulcetLibraryRouteView: View {
                             store.activateTrack(albumID: album.id, trackID: track.id)
                         },
                         onDownloadTrack: store.downloadsEnabled
-                            ? { track in store.downloadTrack(track.id) }
+                            ? { track in
+                                let state = store.downloadState(for: track)
+                                if state == .downloaded || state == .stale {
+                                    store.removeDownload(track.id)
+                                } else {
+                                    store.downloadTrack(track.id)
+                                }
+                            }
                             : nil,
                         onRetryTracks: { store.retryAlbumTracks() }
                     )
@@ -1635,7 +1646,14 @@ private struct DulcetStateSurface: View {
                         store.activateTrack(albumID: album.id, trackID: track.id)
                     },
                     onDownloadTrack: store.downloadsEnabled
-                        ? { track in store.downloadTrack(track.id) }
+                        ? { track in
+                            let state = store.downloadState(for: track)
+                            if state == .downloaded || state == .stale {
+                                store.removeDownload(track.id)
+                            } else {
+                                store.downloadTrack(track.id)
+                            }
+                        }
                         : nil,
                     onRetryTracks: { store.retryAlbumTracks() }
                 )

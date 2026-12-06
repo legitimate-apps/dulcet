@@ -10,6 +10,7 @@ import Foundation
 final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, DulcetOfflineLibraryControlling,
     DulcetPlaylistDownloading {
     private var cacheWrites: [UUID: CacheWrite] = [:]
+    private var cacheWriteTails: [UUID: Task<Void, Never>] = [:]
     private struct FramingVerification {
         let session: URLSession
         let downloadIdentifier: String
@@ -76,6 +77,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         (@MainActor (DulcetProviderItemID, DulcetDownloadState) -> Void)?
     private var identityChangedHandler: (@MainActor () -> Void)?
     private var stateRefreshHandler: (@MainActor () -> Void)?
+    private var missingFilesHandler: (@MainActor (Int) -> Void)?
+    private var missingFileRawIDs: Set<String> = []
+    private var pendingMissingNoticeRawIDs: Set<String> = []
     private var mediaBindingWillChangeHandler: (@MainActor (DulcetPlaybackAccount) -> Void)?
     private var mediaBindingWillBeReplacedHandler: (@MainActor () -> Void)?
     private var prepareOperations: [DulcetProviderItemID: any AppleDownloadOperation] = [:]
@@ -182,6 +186,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         self.diskBudgetBytes = diskBudgetBytes
         self.unknownLengthReservationBytes = unknownLengthReservationBytes
         super.init()
+        excludeDownloadRootFromBackup()
+    }
+
+    var downloadRootPath: String { downloadRootURL.path }
+
+    private func excludeDownloadRootFromBackup() {
+        try? FileManager.default.createDirectory(at: downloadRootURL, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var url = downloadRootURL
+        try? url.setResourceValues(values)
     }
 
     static func production() -> DulcetCoreDownloadController? {
@@ -235,6 +250,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     func setStateRefreshHandler(_ handler: @escaping @MainActor () -> Void) {
         stateRefreshHandler = handler
+    }
+
+    func setMissingFilesHandler(_ handler: @escaping @MainActor (Int) -> Void) {
+        missingFilesHandler = handler
     }
 
     func setMediaBindingWillChangeHandler(_ handler: @escaping @MainActor (DulcetPlaybackAccount) -> Void) {
@@ -311,7 +330,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         pendingAutomaticDownloadsEnabled = nil
         cacheWrites.values.forEach { client?.abortStreamingCache(writeId: $0.identifier) }
         cacheWrites = [:]
+        cacheWriteTails = [:]
         protectedPlayback = [:]
+        missingFileRawIDs = []
+        pendingMissingNoticeRawIDs = []
         updatePlaybackProtection()
         pendingTracks = []
         prepareOperations.values.forEach { $0.cancel() }
@@ -385,10 +407,13 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         cancelRetry()
         client?.close()
         cacheWrites = [:]
+        cacheWriteTails = [:]
         if !sameAccount {
             pendingAutomaticDownloadsEnabled = nil
             protectedPlayback = [:]
             pendingTracks = []
+            missingFileRawIDs = []
+            pendingMissingNoticeRawIDs = []
             removedTaskIdentifiers.formUnion(knownTaskIdentifiers.keys)
         }
         self.account = account
@@ -416,6 +441,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     func requestDownload(_ track: DulcetTrack) {
         guard downloadsEnabled, track.availability == .playable else { return }
         guard let account, track.id.providerInstanceID == account.providerInstanceID else { return }
+        missingFileRawIDs.remove(track.id.rawID)
+        pendingMissingNoticeRawIDs.remove(track.id.rawID)
         // DEBUG proof witness shared by row actions and the Mac launch-argument driver.
         // Automatic membership reconciliation does not enter this explicit-request path.
         probe("download-requested item=\(track.id.rawID)")
@@ -457,22 +484,185 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         prepareOperations[track.id] = operation
     }
 
+    @discardableResult
+    func removeDownload(_ id: DulcetProviderItemID) -> DulcetDownloadRemovalOutcome {
+        removeDownloads([id])
+    }
+
+    @discardableResult
+    func removeDownloads(_ ids: [DulcetProviderItemID]) -> DulcetDownloadRemovalOutcome {
+        guard reconciled, let account, let client else { return .init() }
+        let matching = ids.filter { $0.providerInstanceID == account.providerInstanceID }
+        let rawIDs = Array(Set(matching.map(\.rawID)))
+        guard !rawIDs.isEmpty else { return .init() }
+        for itemID in matching {
+            prepareOperations.removeValue(forKey: itemID)?.cancel()
+            missingFileRawIDs.remove(itemID.rawID)
+            pendingMissingNoticeRawIDs.remove(itemID.rawID)
+        }
+        pendingTracks.removeAll { rawIDs.contains($0.id.rawID) && $0.id.providerInstanceID == account.providerInstanceID }
+        let outcome = client.removeDownloads(rawIds: rawIDs)
+        guard outcome.errorKind == nil else { return .init() }
+        let cancelled = Set(outcome.taskIdentifiersToCancel)
+        if !cancelled.isEmpty {
+            cancelFramingVerifications(downloadIdentifiers: cancelled)
+            removedTaskIdentifiers.formUnion(knownTaskIdentifiers.compactMap { taskID, identifier in
+                cancelled.contains(identifier) ? taskID : nil
+            })
+            let generation = reconciliationGeneration
+            session.getAllTasks { [weak self] tasks in
+                Task { @MainActor [weak self] in
+                    guard let self, generation == reconciliationGeneration else { return }
+                    let removed = tasks.filter { $0.taskDescription.map(cancelled.contains) == true }
+                    removedTaskIdentifiers.formUnion(removed.map(\.taskIdentifier))
+                    removed.forEach { $0.cancel() }
+                }
+            }
+        }
+        for rawID in rawIDs {
+            let itemID = DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID)
+            publish(status(for: itemID), for: itemID)
+        }
+        refreshArtworkBudget()
+        stateRefreshHandler?()
+        return DulcetDownloadRemovalOutcome(
+            removedRawIDs: Set(outcome.removedRawIds),
+            retainedByAutomaticRawIDs: Set(outcome.retainedByAutomaticRawIds),
+            deferredProtectedRawIDs: Set(outcome.deferredProtectedRawIds)
+        )
+    }
+
+    /// How often stored files are checked at most: every return to the foreground asks, and a
+    /// library of thousands of files is not stat'ed each time.
+    static let storedFilesVerificationInterval: Duration = .seconds(10 * 60)
+    /// The last check, per client, on the monotonic clock; never persisted.
+    private var storedFilesVerifiedAt: (client: ObjectIdentifier, at: ContinuousClock.Instant)?
+    private var storedFilesVerificationInFlight = false
+
+    private struct StoredFileCheck: Sendable {
+        let downloadIdentifier: String
+        let path: String
+        let exactByteLength: Int64?
+    }
+
+    /// Checks that each complete download's file is still there at its recorded size. The core
+    /// lists the files on the main actor (a database read); the size checks run off it; the core
+    /// then re-checks and repairs only the files that failed. At most one check per client per
+    /// `storedFilesVerificationInterval`, and never two at once.
+    func verifyStoredFiles() {
+        guard reconciled, account != nil, let client, !storedFilesVerificationInFlight else { return }
+        let clientID = ObjectIdentifier(client)
+        let now = ContinuousClock.now
+        if let last = storedFilesVerifiedAt, last.client == clientID,
+           last.at.duration(to: now) < Self.storedFilesVerificationInterval { return }
+        let listed = client.storedFileChecks()
+        guard listed.errorKind == nil,
+              listed.downloadIdentifiers.count == listed.paths.count,
+              listed.paths.count == listed.exactByteLengths.count else { return }
+        let checks = listed.downloadIdentifiers.indices.map { index in
+            let length = listed.exactByteLengths[index].int64Value
+            return StoredFileCheck(
+                downloadIdentifier: listed.downloadIdentifiers[index],
+                path: listed.paths[index],
+                exactByteLength: length < 0 ? nil : length
+            )
+        }
+        storedFilesVerifiedAt = (clientID, now)
+        storedFilesVerificationInFlight = true
+        let generation = reconciliationGeneration
+        Task.detached(priority: .utility) { [weak self] in
+            let failing = Self.storedFilesFailingMetadata(checks)
+            await self?.finishStoredFilesVerification(failing: failing, clientID: clientID, generation: generation)
+        }
+    }
+
+    /// Size only, never contents: a regular, non-empty file at the recorded length.
+    private nonisolated static func storedFilesFailingMetadata(_ checks: [StoredFileCheck]) -> [String] {
+        checks.compactMap { check in
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: check.path),
+                  attributes[.type] as? FileAttributeType == .typeRegular,
+                  let size = (attributes[.size] as? NSNumber)?.int64Value, size > 0,
+                  check.exactByteLength.map({ $0 == size }) ?? true
+            else { return check.downloadIdentifier }
+            return nil
+        }
+    }
+
+    private func finishStoredFilesVerification(failing: [String], clientID: ObjectIdentifier, generation: Int) {
+        storedFilesVerificationInFlight = false
+        guard !failing.isEmpty, reconciled, generation == reconciliationGeneration,
+              let account, let client, ObjectIdentifier(client) == clientID else { return }
+        let outcome = client.verifyStoredFiles(
+            wallClockMilliseconds: Date().downloadWallClockMilliseconds,
+            downloadIdentifiers: failing
+        )
+        guard outcome.errorKind == nil else { return }
+        let missing = Set(outcome.missingFileRawIds)
+        let newlyMissing = missing.subtracting(missingFileRawIDs)
+        missingFileRawIDs.formUnion(missing)
+        if !missing.isEmpty || !outcome.removedCacheDownloadIdentifiers.isEmpty {
+            for rawID in missing {
+                publish(.missingFile, for: DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID))
+            }
+            refreshArtworkBudget()
+            stateRefreshHandler?()
+        }
+        if !newlyMissing.isEmpty {
+            missingFilesHandler?(newlyMissing.count)
+        }
+    }
+
     func status(for id: DulcetProviderItemID) -> DulcetDownloadState {
         guard reconciled,
               let account,
               id.providerInstanceID == account.providerInstanceID,
               let outcome = client?.status(rawId: id.rawID),
               outcome.errorKind == nil else { return .notDownloaded }
-        return DulcetDownloadState(rawValue: outcome.state) ?? .failed
+        if outcome.state == "missingFile" {
+            missingFileRawIDs.insert(id.rawID)
+            return .missingFile
+        }
+        let parsed = DulcetDownloadState(rawValue: outcome.state) ?? .failed
+        if parsed == .downloaded || parsed == .stale {
+            missingFileRawIDs.remove(id.rawID)
+            return parsed
+        }
+        if parsed == .interrupted && missingFileRawIDs.contains(id.rawID) {
+            return .missingFile
+        }
+        return parsed
     }
 
     func offlinePlaybackAsset(for track: DulcetTrack) -> DulcetOfflinePlaybackAsset? {
+        offlinePlaybackAsset(
+            for: track,
+            preferredQualityWireName: StreamingQuality.original.wireName,
+            allowLowerQualityFallback: true
+        )
+    }
+
+    func offlinePlaybackAsset(
+        for track: DulcetTrack,
+        preferredQualityWireName: String,
+        allowLowerQualityFallback: Bool
+    ) -> DulcetOfflinePlaybackAsset? {
         guard reconciled,
               let account,
               track.id.providerInstanceID == account.providerInstanceID,
-              let outcome = client?.localPlaybackPlan(rawId: track.id.rawID),
-              outcome.errorKind == nil,
-              let plan = outcome.plan,
+              let outcome = client?.localPlaybackPlanForQuality(
+                  rawId: track.id.rawID,
+                  preferredQualityWireName: preferredQualityWireName,
+                  allowLowerQualityFallback: allowLowerQualityFallback
+              ),
+              outcome.errorKind == nil else { return nil }
+        if outcome.unavailableKind == "missingFile" || outcome.unavailableKind == "invalidFile" {
+            let newlyMissing = missingFileRawIDs.insert(track.id.rawID).inserted
+            publish(.missingFile, for: track.id)
+            stateRefreshHandler?()
+            if newlyMissing { missingFilesHandler?(1) }
+            return nil
+        }
+        guard let plan = outcome.plan,
               let container = DulcetAudioContainer(coreName: plan.expectedContainer),
               plan.exactByteLength >= 0 else { return nil }
         let resource = DulcetLocalFilePlaybackResource(
@@ -680,7 +870,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     /// A cache tap belongs to this playback resource, including preload/crossfade reuse. The
     /// core protects every currently retained local profile for its item until the resource dies.
     func cachingResource(_ resource: any DulcetPlaybackResourceLoading, track: DulcetTrack,
-                         expectedContainer: DulcetAudioContainer, cacheRemoteResponses: Bool = true) -> any DulcetPlaybackResourceLoading {
+                         expectedContainer: DulcetAudioContainer,
+                         qualityWireName: String = StreamingQuality.original.wireName,
+                         cacheRemoteResponses: Bool = true) -> any DulcetPlaybackResourceLoading {
         let token = UUID()
         let generation = reconciliationGeneration
         protectedPlayback[token] = track.id.rawID
@@ -688,23 +880,40 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         return DulcetCachingPlaybackResource(source: resource, observe: { [weak self] request, data, information in
             Task { @MainActor [weak self] in
                 guard let self, cacheRemoteResponses, generation == reconciliationGeneration else { return }
-                if cacheWrites[token] == nil {
-                    await reconcileArtworkCache?(track.id.providerInstanceID, .reconcile(reservationBytes: information.contentLength, budgetBytesOverride: nil))
+                let previous = self.cacheWriteTails[token]
+                let step = Task { @MainActor [weak self] in
+                    await previous?.value
+                    guard let self, cacheRemoteResponses, generation == reconciliationGeneration else { return }
+                    if self.cacheWrites[token] == nil {
+                        await self.reconcileArtworkCache?(track.id.providerInstanceID, .reconcile(reservationBytes: information.contentLength, budgetBytesOverride: nil))
+                    }
+                    guard generation == reconciliationGeneration else { return }
+                    self.cacheValidatedBytes(token: token, track: track, expectedContainer: expectedContainer,
+                                             qualityWireName: qualityWireName,
+                                             request: request, data: data, information: information)
                 }
-                guard generation == reconciliationGeneration else { return }
-                cacheValidatedBytes(token: token, track: track, expectedContainer: expectedContainer,
-                                         request: request, data: data, information: information)
+                self.cacheWriteTails[token] = step
+                await step.value
             }
         }, release: { [weak self] in
             Task { @MainActor [weak self] in
-                // A same-binding credential refresh may keep this resource playing. A
-                // rebind clears its unique token, so an old account cannot publish a release.
-                guard let self, protectedPlayback[token] == track.id.rawID else { return }
-                if let write = cacheWrites.removeValue(forKey: token) { client?.abortStreamingCache(writeId: write.identifier) }
-                protectedPlayback[token] = nil
-                updatePlaybackProtection()
-                reconcileMyLibrary()
-                if let budget = client?.offlineLibraryStorage().cacheBudgetBytes { _ = client?.setCacheBudgetBytes(bytes: budget) }
+                guard let self else { return }
+                let previous = self.cacheWriteTails[token]
+                let step = Task { @MainActor [weak self] in
+                    await previous?.value
+                    // A same-binding credential refresh may keep this resource playing. A
+                    // rebind clears its unique token, so an old account cannot publish a release.
+                    guard let self, self.protectedPlayback[token] == track.id.rawID else { return }
+                    if let write = self.cacheWrites.removeValue(forKey: token) { self.client?.abortStreamingCache(writeId: write.identifier) }
+                    self.cacheWriteTails[token] = nil
+                    self.protectedPlayback[token] = nil
+                    self.updatePlaybackProtection()
+                    self.reconcileMyLibrary()
+                    if let budget = self.client?.offlineLibraryStorage().cacheBudgetBytes { _ = self.client?.setCacheBudgetBytes(bytes: budget) }
+                    self.stateRefreshHandler?()
+                }
+                self.cacheWriteTails[token] = step
+                await step.value
             }
         })
     }
@@ -712,16 +921,23 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         client?.protectPlaybackItems(rawIds: Array(Set(protectedPlayback.values)))
     }
     private func cacheValidatedBytes(token: UUID, track: DulcetTrack, expectedContainer: DulcetAudioContainer,
+                                     qualityWireName: String,
                                      request: DulcetPlaybackResourceLoadRequest, data: Data,
                                      information: DulcetPlaybackContentInformation) {
         guard reconciled, protectedPlayback[token] == track.id.rawID,
               track.id.providerInstanceID == account?.providerInstanceID, let client else { return }
         let container = information.container ?? expectedContainer
         if cacheWrites[token] == nil {
-            guard let identifier = client.beginStreamingCache(rawId: track.id.rawID, container: container.coreContainer,
-                      totalLength: information.contentLength, durationMilliseconds: track.duration?.downloadMilliseconds ?? -1,
+            guard let identifier = client.beginStreamingCacheForQuality(
+                      rawId: track.id.rawID,
+                      container: container.coreContainer,
+                      qualityWireName: qualityWireName,
+                      totalLength: information.contentLength,
+                      durationMilliseconds: track.duration?.downloadMilliseconds ?? -1,
                       rangeStart: request.range.start,
-                      credentialGeneration: credentialGeneration, wallClockMilliseconds: Date().downloadWallClockMilliseconds) else { return }
+                      credentialGeneration: credentialGeneration,
+                      wallClockMilliseconds: Date().downloadWallClockMilliseconds
+                  ) else { return }
             cacheWrites[token] = CacheWrite(identifier: identifier, totalLength: information.contentLength,
                                           container: container)
             updatePlaybackProtection()
@@ -780,7 +996,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         reconciled = false
         cacheWrites.values.forEach { client?.abortStreamingCache(writeId: $0.identifier) }
         cacheWrites = [:]
+        cacheWriteTails = [:]
         protectedPlayback = [:]
+        missingFileRawIDs = []
+        pendingMissingNoticeRawIDs = []
         pendingTracks = []
         prepareOperations.values.forEach { $0.cancel() }
         prepareOperations = [:]
@@ -816,7 +1035,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         reconciled = false
         cacheWrites.values.forEach { client?.abortStreamingCache(writeId: $0.identifier) }
         cacheWrites = [:]
+        cacheWriteTails = [:]
         protectedPlayback = [:]
+        missingFileRawIDs = []
+        pendingMissingNoticeRawIDs = []
         pendingTracks = []
         prepareOperations.values.forEach { $0.cancel() }
         prepareOperations = [:]
@@ -907,8 +1129,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         removedTaskIdentifiers.formUnion(removed.map(\.taskIdentifier))
         removed.forEach { $0.cancel() }
         reconciled = true
+        excludeDownloadRootFromBackup()
         updatePlaybackProtection()
         releaseLocalMediaWaiters()
+        let missingOnReconcile = Set(outcome.missingFileRawIds)
+        let newlyMissingOnReconcile = missingOnReconcile.subtracting(missingFileRawIDs)
+        missingFileRawIDs.formUnion(missingOnReconcile)
+        if let account {
+            for rawID in missingOnReconcile {
+                publish(.missingFile, for: DulcetProviderItemID(providerInstanceID: account.providerInstanceID, rawID: rawID))
+            }
+        }
         // Apply a queued preference before membership can enqueue or schedule automatic work.
         // Core still owns retention; suppress only new enqueueing until the inbox is reconciled.
         guard flushPendingAutomaticDownloadsSetting(allowNewDownloads: false, scheduleDownloads: false) else {
@@ -923,16 +1154,31 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         reconcileMyLibrary()
         probe("reconciled outstanding=\(identifiers.isEmpty ? "none" : identifiers.joined(separator: ",")) cancelled=\(cancel.count)")
         stateRefreshHandler?()
+        if !newlyMissingOnReconcile.isEmpty {
+            pendingMissingNoticeRawIDs.formUnion(newlyMissingOnReconcile)
+        }
         let queued = pendingTracks
         pendingTracks = []
         queued.forEach(requestDownload)
         beginRemoteValidation()
     }
 
+    private func flushPendingMissingNotice() {
+        let remaining = pendingMissingNoticeRawIDs.intersection(missingFileRawIDs)
+        pendingMissingNoticeRawIDs.removeAll()
+        if !remaining.isEmpty {
+            missingFilesHandler?(remaining.count)
+        }
+    }
+
     private func beginRemoteValidation() {
         guard reconciled, !identityRejected else { return }
         validateRemoteAccess { [weak self] valid in
-            guard let self, valid, !identityRejected else { return }
+            guard let self, !identityRejected else { return }
+            guard valid else {
+                self.flushPendingMissingNotice()
+                return
+            }
             remoteEligible = true
             // Register every already-secured receipt before opening any asynchronous window
             // in which membership changes or explicit requests could prepare a replacement.
@@ -1030,6 +1276,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 guard let self, generation == reconciliationGeneration else { return }
                 queuePrepareOperation = nil
                 handlePreparationOutcome(outcome, fallbackItemID: nil)
+                if outcome.prepared == nil {
+                    flushPendingMissingNotice()
+                }
             }
         }
         queuePrepareOperation = operation
@@ -1071,10 +1320,14 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         // validation or URL resolution. Its committed bytes win over the stale prepared URL.
         let current = client.status(rawId: itemID.rawID)
         if current.errorKind == nil, ["downloaded", "stale"].contains(current.state) {
+            missingFileRawIDs.remove(itemID.rawID)
+            pendingMissingNoticeRawIDs.remove(itemID.rawID)
             publish(DulcetDownloadState(rawValue: current.state) ?? .downloaded, for: itemID)
             scheduleNextDownload()
             return
         }
+        missingFileRawIDs.remove(itemID.rawID)
+        pendingMissingNoticeRawIDs.remove(itemID.rawID)
         if knownTaskIdentifiers.values.contains(prepared.downloadIdentifier) {
             pendingRouteStarts[prepared.downloadIdentifier] = (prepared, itemID, request, reconciliationGeneration)
             return

@@ -247,3 +247,21 @@ ORDER BY p.enqueue_sequence, d.download_id;
 selectPlayableDownloadsForItem:
 SELECT file_relative_path FROM download
 WHERE server_id = ? AND raw_id = ? AND state IN ('complete', 'stale');
+
+selectPlayableDownloadFilesForItem:
+SELECT file_relative_path, expected_byte_length FROM download
+WHERE server_id = ? AND raw_id = ? AND state IN ('complete', 'stale');
+
+insertExistingDownload:
+INSERT INTO download(
+  server_id,
+  raw_id,
+  transcode_profile,
+  download_id,
+  state,
+  file_relative_path,
+  expected_byte_length,
+  file_size_bytes,
+  platform_resume_data,
+  resume_data_created_at_wall_clock
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL);

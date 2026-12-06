@@ -36,7 +36,13 @@
 "download.state.downloading" = "Downloading";
 "download.state.downloaded" = "Downloaded";
 "action.download.retry" = "Retry Download";
+"action.download.again" = "Download Again";
 "download.state.failed" = "Download Failed";
+"download.state.missing" = "Download Missing";
+"download.missing.offlineHint" = "This download is missing from this device. Connect to your server to download it again.";
+"download.removed.keptAutomatic" = "Still kept by Automatic Downloads or a downloaded playlist.";
+"download.missing.notice.singular" = "A downloaded song is missing from this device and can be downloaded again.";
+"download.missing.notice.plural" = "%@ downloaded songs are missing from this device and can be downloaded again.";
 "download.state.updateAvailable" = "Downloaded · Update Available";
 "action.pause" = "Pause";
 "action.previous" = "Previous Song";

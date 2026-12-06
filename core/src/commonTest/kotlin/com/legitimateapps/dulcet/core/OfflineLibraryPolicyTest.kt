@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.core
 
 import okio.FileSystem
+import okio.Path.Companion.toPath
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -350,6 +351,103 @@ class OfflineLibraryPolicyTest {
         assertEquals(0, engine.retention(requested.identity)?.explicit_download)
         policy.reconcileAutomaticDownloads("a", emptyList())
         assertNull(engine.record(requested.identity))
+    }
+
+    @Test fun releaseExplicitDownloadsRespectsAutomaticAndDefersProtectedPlayback() = fixture { engine, policy ->
+        fun promoteTrack(id: String): DownloadRecord {
+            val req = request(id, AUDIO.size.toLong())
+            val row = engine.enqueue(req)
+            engine.writeCompletedTemporaryFile(row.downloadId, AUDIO)
+            return assertIs<DownloadPromotionResult.Promoted>(engine.promote(row.downloadId, metadata())).record
+        }
+        val explicitOnly = promoteTrack("explicit-only")
+        val bothOwned = promoteTrack("both-owned")
+        val playing = promoteTrack("currently-playing")
+        policy.reconcileAutomaticDownloads("a", listOf(AutomaticDownloadMember(request("both-owned", AUDIO.size.toLong()), 1)))
+        policy.setProtectedIdentities(setOf(playing.identity))
+
+        val outcome = policy.releaseExplicitDownloads("a", listOf("explicit-only", "both-owned", "currently-playing"))
+        assertEquals(listOf("explicit-only"), outcome.removed.map { it.identity.rawId })
+        assertEquals(setOf("both-owned"), outcome.retainedByAutomaticRawIds)
+        assertEquals(setOf("currently-playing"), outcome.deferredProtectedRawIds)
+
+        // Explicit-only was deleted immediately; automatic and protected files stay on disk for now.
+        assertNull(engine.record(explicitOnly.identity))
+        assertFalse(engine.destinationExists(explicitOnly.downloadId))
+        assertNotNull(engine.record(bothOwned.identity))
+        assertTrue(engine.destinationExists(bothOwned.downloadId))
+        assertNotNull(engine.record(playing.identity))
+        assertTrue(engine.destinationExists(playing.downloadId))
+
+        // Once playback stops protecting the track, its deferred explicit removal finishes automatically.
+        policy.setProtectedIdentities(emptySet())
+        assertNull(engine.record(playing.identity))
+        assertFalse(engine.destinationExists(playing.downloadId))
+    }
+
+    @Test fun qualityKeyedStreamCacheHitsOnCellularReplayAndNeverServesLowBitrateOnWifiOnline() = fixture { engine, policy ->
+        val cellularRequest = DownloadRequest(
+            DownloadIdentity("a", "cellular-song", streamCacheProfile(AudioContainer.Mp3, StreamingQuality.Kbps96)),
+            AudioContainer.Mp3,
+            PlaybackContentLength.Exact(AUDIO.size.toLong()),
+            DownloadServerSnapshot(1000, AUDIO.size.toLong()),
+            1,
+            1,
+        )
+        val write = assertNotNull(policy.beginCacheWrite(cellularRequest, 200))
+        assertTrue(policy.appendCacheWrite(write.writeId, AUDIO, 0))
+        assertIs<DownloadPromotionResult.Promoted>(policy.finishCacheWrite(write.writeId, metadata(), 2))
+
+        // Replaying on cellular (96 kbps) hits the stream cache with no new network fetch.
+        assertIs<OfflinePlaybackPlanResult.Available>(
+            policy.offlinePlaybackPlan("a", "cellular-song", 3, StreamingQuality.Kbps96, allowLowerQualityFallback = false),
+        )
+        // Switching back to Wi-Fi (Original) while online does NOT serve the 96 kbps cellular transcode.
+        assertIs<OfflinePlaybackPlanResult.NotDownloaded>(
+            policy.offlinePlaybackPlan("a", "cellular-song", 4, StreamingQuality.Original, allowLowerQualityFallback = false),
+        )
+        // Going offline falls back to the cached 96 kbps copy so it still plays.
+        assertIs<OfflinePlaybackPlanResult.Available>(
+            policy.offlinePlaybackPlan("a", "cellular-song", 5, StreamingQuality.Original, allowLowerQualityFallback = true),
+        )
+
+        // Conversely, caching Original satisfies a later cellular 96 kbps request with zero cellular data.
+        val originalRequest = DownloadRequest(
+            DownloadIdentity("a", "wifi-song", streamCacheProfile(AudioContainer.Mp3, StreamingQuality.Original)),
+            AudioContainer.Mp3,
+            PlaybackContentLength.Exact(AUDIO.size.toLong()),
+            DownloadServerSnapshot(1000, AUDIO.size.toLong()),
+            1,
+            6,
+        )
+        val origWrite = assertNotNull(policy.beginCacheWrite(originalRequest, 200))
+        assertTrue(policy.appendCacheWrite(origWrite.writeId, AUDIO, 0))
+        assertIs<DownloadPromotionResult.Promoted>(policy.finishCacheWrite(origWrite.writeId, metadata(), 7))
+        assertIs<OfflinePlaybackPlanResult.Available>(
+            policy.offlinePlaybackPlan("a", "wifi-song", 8, StreamingQuality.Kbps96, allowLowerQualityFallback = false),
+        )
+    }
+
+    @Test fun offlinePlaybackPlanRepairsVanishedRetainedDownloadAndReportsMissingFile() = fixture { engine, policy ->
+        val req = request("gone-file", AUDIO.size.toLong())
+        val row = engine.enqueue(req)
+        engine.writeCompletedTemporaryFile(row.downloadId, AUDIO)
+        assertIs<DownloadPromotionResult.Promoted>(engine.promote(row.downloadId, metadata()))
+        val plan = assertIs<OfflinePlaybackPlanResult.Available>(engine.offlinePlaybackPlan(req.identity)).plan
+        FileSystem.SYSTEM.delete(plan.absolutePath.toPath(), mustExist = true)
+
+        assertIs<OfflinePlaybackPlanResult.MissingFile>(policy.offlinePlaybackPlan("a", "gone-file", 10))
+        assertEquals(DownloadState.Interrupted, engine.record(row.downloadId)?.state)
+    }
+
+    @Test fun vanishedStreamCacheFileReturnsNotDownloadedNotMissingRetainedDownload() = fixture { engine, policy ->
+        cache(policy, "cached-only", wall = 2)
+        val cachedRow = assertNotNull(engine.record(DownloadIdentity("a", "cached-only", "original")))
+        val plan = assertIs<OfflinePlaybackPlanResult.Available>(engine.offlinePlaybackPlan(cachedRow.identity)).plan
+        FileSystem.SYSTEM.delete(plan.absolutePath.toPath(), mustExist = true)
+
+        assertIs<OfflinePlaybackPlanResult.NotDownloaded>(policy.offlinePlaybackPlan("a", "cached-only", 10))
+        assertNull(engine.record(cachedRow.downloadId))
     }
 
     private fun cache(policy: OfflineLibraryPolicy, id: String, wall: Long) {

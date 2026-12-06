@@ -184,6 +184,12 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
 
     var loadsWholeRepresentationProgressively: Bool { sessionResource.loadsWholeRepresentationProgressively }
 
+    func setWholeRepresentationObserver(
+        _ observer: (@Sendable (Data, DulcetPlaybackContentInformation) -> Void)?
+    ) {
+        sessionResource.setWholeRepresentationObserver(observer)
+    }
+
     func loadProgressively(_ request: DulcetPlaybackResourceLoadRequest,
         receive: @escaping @Sendable (Data, DulcetPlaybackContentInformation) -> Void,
         completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void

@@ -456,6 +456,19 @@ internal class LibrarySearchSession(
         return updateQuery(text)
     }
 
+    /** Recomputes local playability for already-published rows without reading the server. */
+    fun republishLocalPlayability() {
+        reader.checkConfined()
+        if (closed) return
+        try {
+            publish()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // As in updateQuery: the rows already published stand, and nothing crosses the facade.
+        }
+    }
+
     /**
      * The reader's visible-surface hook: the reader went offline, or a reconnect is revalidating
      * the screen (§16.14 step 3). Never throws.
@@ -627,7 +640,7 @@ internal class LibrarySearchSession(
         // Offline, an album or an artist says honestly whether anything of it will play: it does
         // when at least one of its songs is on this device (§16.14). A download index that cannot
         // be read leaves them unmarked rather than stopping the results.
-        val offline = !reader.online && items.any { it.type != SearchResultType.Track }
+        val offline = (!reader.online || reader.serverUnreachable) && items.any { it.type != SearchResultType.Track }
         val local = if (offline) {
             if (items.any { it.type == SearchResultType.Track }) downloaded
             else runCatching { reader.downloads.localTrackRawIds(cache.serverId) }.getOrNull()

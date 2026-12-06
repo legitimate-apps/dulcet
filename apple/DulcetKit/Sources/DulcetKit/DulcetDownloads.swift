@@ -5,6 +5,7 @@ public enum DulcetDownloadState: String, Sendable, Hashable {
     case queued
     case downloading
     case interrupted
+    case missingFile
     case downloaded
     case cached
     case stale
@@ -12,6 +13,22 @@ public enum DulcetDownloadState: String, Sendable, Hashable {
 
     public var isLocallyPlayable: Bool {
         self == .downloaded || self == .stale || self == .cached
+    }
+}
+
+public struct DulcetDownloadRemovalOutcome: Sendable, Equatable {
+    public let removedRawIDs: Set<String>
+    public let retainedByAutomaticRawIDs: Set<String>
+    public let deferredProtectedRawIDs: Set<String>
+
+    public init(
+        removedRawIDs: Set<String> = [],
+        retainedByAutomaticRawIDs: Set<String> = [],
+        deferredProtectedRawIDs: Set<String> = []
+    ) {
+        self.removedRawIDs = removedRawIDs
+        self.retainedByAutomaticRawIDs = retainedByAutomaticRawIDs
+        self.deferredProtectedRawIDs = deferredProtectedRawIDs
     }
 }
 
@@ -60,8 +77,18 @@ public protocol DulcetDownloadControlling: AnyObject {
     /// Existing durable downloads retain their saved-launch recovery exception.
     func setAutomaticDownloadContactPermitted(_ permitted: Bool)
     func requestDownload(_ track: DulcetTrack)
+    @discardableResult
+    func removeDownload(_ id: DulcetProviderItemID) -> DulcetDownloadRemovalOutcome
+    @discardableResult
+    func removeDownloads(_ ids: [DulcetProviderItemID]) -> DulcetDownloadRemovalOutcome
+    func verifyStoredFiles()
     func status(for id: DulcetProviderItemID) -> DulcetDownloadState
     func offlinePlaybackAsset(for track: DulcetTrack) -> DulcetOfflinePlaybackAsset?
+    func offlinePlaybackAsset(
+        for track: DulcetTrack,
+        preferredQualityWireName: String,
+        allowLowerQualityFallback: Bool
+    ) -> DulcetOfflinePlaybackAsset?
     /// True while the store has not yet read which files are on this device, as just after a
     /// launch: a nil ``offlinePlaybackAsset(for:)`` then says nothing about the track.
     var localMediaIsSettling: Bool { get }
@@ -74,6 +101,9 @@ public protocol DulcetDownloadControlling: AnyObject {
     /// the downloads are reconciled, and when they are put away.
     func setServerIdentityChangedHandler(_ handler: @escaping @MainActor () -> Void)
     func setStateRefreshHandler(_ handler: @escaping @MainActor () -> Void)
+    /// Called when stored-file verification or reconciliation finds downloaded tracks whose files
+    /// vanished from disk, passing the count of newly discovered missing tracks.
+    func setMissingFilesHandler(_ handler: @escaping @MainActor (Int) -> Void)
 }
 
 public extension DulcetDownloadControlling {
@@ -86,8 +116,21 @@ public extension DulcetDownloadControlling {
     func setMediaBindingWillChangeHandler(_ handler: @escaping @MainActor (DulcetPlaybackAccount) -> Void) {}
     func setMediaBindingWillBeReplacedHandler(_ handler: @escaping @MainActor () -> Void) {}
     func setAutomaticDownloadContactPermitted(_ permitted: Bool) {}
+    @discardableResult
+    func removeDownload(_ id: DulcetProviderItemID) -> DulcetDownloadRemovalOutcome { removeDownloads([id]) }
+    @discardableResult
+    func removeDownloads(_ ids: [DulcetProviderItemID]) -> DulcetDownloadRemovalOutcome { .init() }
+    func verifyStoredFiles() {}
+    func offlinePlaybackAsset(
+        for track: DulcetTrack,
+        preferredQualityWireName: String,
+        allowLowerQualityFallback: Bool
+    ) -> DulcetOfflinePlaybackAsset? {
+        offlinePlaybackAsset(for: track)
+    }
     func setServerIdentityChangedHandler(_ handler: @escaping @MainActor () -> Void) {}
     func setStateRefreshHandler(_ handler: @escaping @MainActor () -> Void) {}
+    func setMissingFilesHandler(_ handler: @escaping @MainActor (Int) -> Void) {}
     var localMediaIsSettling: Bool { false }
     func whenLocalMediaSettles(_ body: @escaping @MainActor () -> Void) { body() }
 }

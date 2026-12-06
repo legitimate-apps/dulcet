@@ -69,6 +69,159 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         }
     }
 
+    func testDownloadBackupExclusionMissingFileDetectionRemoveAndQualityKeyedStreamCache() async throws {
+        let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let audio = try Data(contentsOf: audioURL)
+        let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true, mediaEnding: .complete)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-offline-reliability-\(UUID())")
+        let databaseName = "dulcet-offline-reliability-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(
+            databaseName: databaseName,
+            downloadRootURL: root,
+            sessionConfiguration: .ephemeral
+        )
+        defer {
+            controller.disconnect()
+            server.stop()
+            try? FileManager.default.removeItem(at: root)
+            removeAdapterTestDatabase(databaseName)
+        }
+
+        // 1. Download root directory must exclude re-downloadable media from iCloud backup.
+        let backupValues = try root.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(backupValues.isExcludedFromBackup, true)
+
+        var missingNotices: [Int] = []
+        controller.setMissingFilesHandler { count in missingNotices.append(count) }
+        controller.configure(account: DulcetPlaybackAccount(
+            providerInstanceID: providerInstanceID,
+            normalizedServerURL: server.baseURL.absoluteString,
+            username: fixtureUsername,
+            password: fixturePassword,
+            allowLocalHTTP: true,
+            credentialGeneration: 1
+        ))
+        controller.setAutomaticDownloadsEnabled(false)
+        try await waitUntil(timeout: .seconds(5), failureMessage: "controller did not reconcile") {
+            controller.offlineLibraryStorage.cacheBudgetBytes > 0
+        }
+
+        // 2. Download a song, delete its file behind the app's back, verify detection before Play, then re-download.
+        let downloadedTrack = DulcetTrack(
+            id: .init(providerInstanceID: providerInstanceID, rawID: "missing-file-track"),
+            title: "Missing File Proof",
+            credits: [],
+            albumTitle: "Proof Album",
+            duration: .seconds(31),
+            sourceContainer: .mp3,
+            mediaSourceID: nil,
+            artwork: .init(seed: "missing", palette: .indigoCoral)
+        )
+        controller.requestDownload(downloadedTrack)
+        try await waitUntil(timeout: .seconds(15), failureMessage: "initial download did not complete") {
+            controller.status(for: downloadedTrack.id) == .downloaded
+        }
+        let downloadedFiles = try regularFiles(in: root)
+        XCTAssertEqual(downloadedFiles.count, 1)
+        try FileManager.default.removeItem(at: downloadedFiles[0])
+
+        controller.verifyStoredFiles()
+        // The size checks run off the main actor; the repair lands back on it.
+        try await waitUntil(timeout: .seconds(5), failureMessage: "the missing file was not reported") {
+            missingNotices == [1]
+        }
+        XCTAssertEqual(controller.status(for: downloadedTrack.id), .missingFile)
+        XCTAssertNil(controller.offlinePlaybackAsset(for: downloadedTrack))
+
+        // Re-downloading restores the file immediately without retry-backoff stalling.
+        controller.requestDownload(downloadedTrack)
+        try await waitUntil(timeout: .seconds(15), failureMessage: "re-download after missing file did not complete") {
+            controller.status(for: downloadedTrack.id) == .downloaded
+        }
+        // 3. Remove Download defers while the playback resource protects the file, then deletes on release.
+        var activeAsset: DulcetOfflinePlaybackAsset? = controller.offlinePlaybackAsset(for: downloadedTrack)
+        XCTAssertNotNil(activeAsset)
+        let deferredRemoval = controller.removeDownload(downloadedTrack.id)
+        XCTAssertEqual(deferredRemoval.deferredProtectedRawIDs, [downloadedTrack.id.rawID])
+        XCTAssertFalse(try regularFiles(in: root).isEmpty, "file must stay open while playback resource holds it")
+
+        activeAsset = nil
+        try await waitUntil(timeout: .seconds(5), failureMessage: "deferred Remove Download did not delete after playback released") {
+            controller.status(for: downloadedTrack.id) == .notDownloaded &&
+                ((try? self.regularFiles(in: root).isEmpty) == true)
+        }
+        XCTAssertNil(controller.offlinePlaybackAsset(for: downloadedTrack))
+
+        // Immediate Remove Download when no playback resource holds the track deletes at once.
+        controller.requestDownload(downloadedTrack)
+        try await waitUntil(timeout: .seconds(15), failureMessage: "re-download before immediate removal did not complete") {
+            controller.status(for: downloadedTrack.id) == .downloaded
+        }
+        let immediateRemoval = controller.removeDownload(downloadedTrack.id)
+        XCTAssertEqual(immediateRemoval.removedRawIDs, [downloadedTrack.id.rawID])
+        XCTAssertEqual(controller.status(for: downloadedTrack.id), .notDownloaded)
+        XCTAssertNil(controller.offlinePlaybackAsset(for: downloadedTrack))
+        XCTAssertTrue(try regularFiles(in: root).isEmpty)
+
+        // 4. Quality-keyed cellular stream cache: replay at 96 kbps hits cache, Wi-Fi Original does not online, offline falls back.
+        let streamedTrack = DulcetTrack(
+            id: .init(providerInstanceID: providerInstanceID, rawID: "cellular-stream-track"),
+            title: "Cellular Transcode Proof",
+            credits: [],
+            albumTitle: "Proof Album",
+            duration: .seconds(31),
+            sourceContainer: .mp3,
+            mediaSourceID: nil,
+            artwork: .init(seed: "cellular", palette: .indigoCoral)
+        )
+        let wire = ApplePlaybackWireClient(account: PlaybackEndpointAccount(
+            providerInstanceId: providerInstanceID,
+            normalizedBaseUrl: server.baseURL.absoluteString,
+            username: fixtureUsername,
+            password: fixturePassword,
+            allowLocalHttp: true
+        ))
+        defer { wire.close() }
+        let context = DownloadIntegrationContext(
+            controller: controller,
+            downloadRoot: root,
+            baseURL: server.baseURL.absoluteString,
+            databaseName: databaseName
+        )
+        let wrappedPlan = try await resolveStreamingPlan(
+            wire: wire,
+            context: context,
+            track: streamedTrack,
+            quality: .kbps96
+        )
+        let resource = try XCTUnwrap(wrappedPlan.resource as? any DulcetPlaybackResourceLoading)
+        let streamOutcome = await load(resource: resource, range: .init(start: 0, endInclusive: Int64(audio.count - 1)))
+        guard case let .loaded(streamBytes, _) = streamOutcome else {
+            XCTFail("cellular stream load failed")
+            return
+        }
+        XCTAssertEqual(streamBytes, audio)
+        try await waitUntil(timeout: .seconds(5), failureMessage: "cellular 96 kbps stream did not promote to cache") {
+            controller.offlinePlaybackAsset(
+                for: streamedTrack,
+                preferredQualityWireName: StreamingQuality.kbps96.wireName,
+                allowLowerQualityFallback: false
+            ) != nil
+        }
+        // Wi-Fi Original online must NOT serve the 96 kbps cellular transcode.
+        XCTAssertNil(controller.offlinePlaybackAsset(
+            for: streamedTrack,
+            preferredQualityWireName: StreamingQuality.original.wireName,
+            allowLowerQualityFallback: false
+        ))
+        // Offline falls back to the cached 96 kbps copy.
+        XCTAssertNotNil(controller.offlinePlaybackAsset(
+            for: streamedTrack,
+            preferredQualityWireName: StreamingQuality.original.wireName,
+            allowLowerQualityFallback: true
+        ))
+    }
+
     func testChunkedDownloadsRequireTheTerminatingChunkBeforePromotion() async throws {
         let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
         let audio = try Data(contentsOf: audioURL)
@@ -2008,7 +2161,8 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
     }
 
     private func resolveStreamingPlan(wire: ApplePlaybackWireClient, context: DownloadIntegrationContext,
-                                      track: DulcetTrack) async throws -> DulcetPlaybackPlan {
+                                      track: DulcetTrack,
+                                      quality: StreamingQuality = .original) async throws -> DulcetPlaybackPlan {
         let container = try XCTUnwrap(track.sourceContainer)
         let coreContainer: AudioContainer = switch container {
         case .mp3: .mp3; case .mp4: .mp4; case .wav: .wav
@@ -2024,14 +2178,19 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
                     maxAudioBitrate: 1_536_000, maxTranscodingAudioBitrate: 320_000,
                     directPlayProfiles: [DirectPlayAudioProfile(containers: [coreContainer], audioCodecs: ["mp3", "aac", "flac", "pcm", "vorbis"], protocols: ["http"], maxAudioChannels: 8)],
                     transcodingProfiles: [TranscodingAudioProfile(container: .mp3, audioCodec: "mp3", protocol: "http", maxAudioChannels: 2)]),
-                legacyPreference: LegacyPlaybackPreference(format: nil, maxBitRateKbps: nil), legacyTimeOffset: nil)) {
+                legacyPreference: LegacyPlaybackPreference(format: nil, maxBitRateKbps: nil), legacyTimeOffset: nil).withStreamingQuality(quality: quality)) {
                     // Keep the Kotlin DTO in this callback's actor region. Only the Swift
                     // Sendable plan crosses the continuation boundary.
                     let plan = $0.plan.map { corePlan in
                         DulcetCorePlaybackPlanFactory.makePlan(client: wire, corePlan: corePlan,
                             metadata: .init(title: track.title, artist: nil, albumTitle: track.albumTitle),
                             wrapResource: { resource, expected in
-                                context.controller.cachingResource(resource, track: track, expectedContainer: expected)
+                                context.controller.cachingResource(
+                                    resource,
+                                    track: track,
+                                    expectedContainer: expected,
+                                    qualityWireName: quality.wireName
+                                )
                             })
                     }
                     continuation.resume(returning: plan)

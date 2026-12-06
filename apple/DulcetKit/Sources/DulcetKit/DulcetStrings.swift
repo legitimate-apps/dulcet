@@ -137,7 +137,30 @@ enum DulcetStrings {
     static let downloading = text("download.state.downloading", "Downloading")
     static let downloaded = text("download.state.downloaded", "Downloaded")
     static let retryDownload = text("action.download.retry", "Retry Download")
+    static let downloadAgain = text("action.download.again", "Download Again")
     static let downloadFailed = text("download.state.failed", "Download Failed")
+    static let downloadMissing = text("download.state.missing", "Download Missing")
+    static let downloadMissingOfflineHint = text(
+        "download.missing.offlineHint",
+        "This download is missing from this device. Connect to your server to download it again."
+    )
+    static let downloadKeptByAutomatic = text(
+        "download.removed.keptAutomatic",
+        "Still kept by Automatic Downloads or a downloaded playlist."
+    )
+    static func missingDownloadsNotice(count: Int) -> String {
+        if count == 1 {
+            return text(
+                "download.missing.notice.singular",
+                "A downloaded song is missing from this device and can be downloaded again."
+            )
+        }
+        return formatted(
+            "download.missing.notice.plural",
+            "%@ downloaded songs are missing from this device and can be downloaded again.",
+            groupedNumber(count)
+        )
+    }
     static let downloadUpdateAvailable = text(
         "download.state.updateAvailable",
         "Downloaded · Update Available"

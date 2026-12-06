@@ -118,6 +118,20 @@ public data class DownloadReconciliationResult(
     val interruptedRows: Set<DownloadId>,
     val recoveredPromotions: Set<DownloadId>,
     val deletedTemporaryFiles: Set<DownloadId>,
+    val missingFileRawIds: Set<String> = emptySet(),
+)
+
+/** One stored file to check by its metadata: where it should be and its recorded length, if any. */
+public data class StoredFileCheck(
+    val downloadId: DownloadId,
+    val path: String,
+    val exactByteLength: Long?,
+)
+
+public data class StoredFilesVerificationResult(
+    val missingDownloadIds: Set<DownloadId>,
+    val missingFileRawIds: Set<String>,
+    val removedCacheIds: Set<DownloadId>,
 )
 
 public sealed interface DownloadScheduleResult {
@@ -339,6 +353,7 @@ internal class DownloadPolicyEngine(
         val interrupted = mutableSetOf<DownloadId>()
         val recovered = mutableSetOf<DownloadId>()
         val resumable = mutableSetOf<DownloadId>()
+        val missingFileRawIds = mutableSetOf<String>()
 
         rows.forEach { row ->
             val currentCredentialGeneration = currentCredentialGenerations[row.identity.serverId]
@@ -353,13 +368,25 @@ internal class DownloadPolicyEngine(
             }
 
             if (files.destinationExists(row)) {
-                if (recoverDestination(row)) recovered += row.downloadId
+                if (recoverDestination(row)) {
+                    recovered += row.downloadId
+                } else {
+                    store.clearResumeData(row.downloadId)
+                    store.resetRetry(row, row.updatedAtWallClock)
+                    interrupted += row.downloadId
+                    if ((row.state == DownloadState.Complete || row.state == DownloadState.Stale) && !isCacheOnly(row.identity)) {
+                        missingFileRawIds += row.identity.rawId
+                    }
+                }
                 return@forEach
             }
 
             if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) {
+                store.clearResumeData(row.downloadId)
+                store.resetRetry(row, row.updatedAtWallClock)
                 store.markInterrupted(row.downloadId)
                 interrupted += row.downloadId
+                if (!isCacheOnly(row.identity)) missingFileRawIds += row.identity.rawId
             } else if (row.state == DownloadState.Downloading && row.downloadId !in activeTaskIds) {
                 store.markInterrupted(row.downloadId)
                 interrupted += row.downloadId
@@ -374,7 +401,7 @@ internal class DownloadPolicyEngine(
         val deletedTemps = files.deleteUnownedTemporaryFiles(activeTaskIds + resumable + inactiveIds)
         reconciled = true
         cacheReconciliationHandler?.invoke()
-        return DownloadReconciliationResult(cancel, interrupted, recovered, deletedTemps)
+        return DownloadReconciliationResult(cancel, interrupted, recovered, deletedTemps, missingFileRawIds)
     }
 
     fun enqueue(request: DownloadRequest): DownloadRecord = enqueueRetained(request, explicit = true)
@@ -490,6 +517,15 @@ internal class DownloadPolicyEngine(
         return ownedRecord(downloadId)?.let(files::destinationExists) ?: false
     }
 
+    /**
+     * Lightweight metadata check on disk (regular file, non-empty, matching [DownloadRecord.exactByteLength]
+     * when recorded). Does not read file contents or mutate the database, making it safe on UI status paths.
+     */
+    fun destinationMatchesMetadata(downloadId: DownloadId): Boolean {
+        requireReconciled()
+        return ownedRecord(downloadId)?.let(files::destinationMatchesMetadata) ?: false
+    }
+
     fun temporaryExists(downloadId: DownloadId): Boolean {
         requireReconciled()
         return ownedRecord(downloadId)?.let(files::temporaryExists) ?: false
@@ -530,6 +566,7 @@ internal class DownloadPolicyEngine(
         val (container, validation) = validations.firstOrNull { it.second.result is PlaybackStreamValidationResult.Audio }
             ?: validations.firstOrNull() ?: return DownloadPromotionResult.Rejected(DomainError.Protocol.UnexpectedBinary)
         if (validation.result is PlaybackStreamValidationResult.Failure) {
+            files.deleteTemporary(row)
             return DownloadPromotionResult.Rejected(validation.result.error)
         }
 
@@ -817,6 +854,100 @@ internal class DownloadPolicyEngine(
         }
     }
 
+    /**
+     * Every complete/stale file of [serverId], with the absolute path it should be at and its
+     * recorded length (null when none was recorded): a database read only, so a platform can run
+     * the size checks off its main thread and hand back the ones that failed.
+     */
+    fun storedFileChecks(serverId: String): List<StoredFileCheck> {
+        requireReconciled()
+        requireMediaBinding(serverId)
+        return store.forServer(serverId)
+            .filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
+            .map { StoredFileCheck(it.downloadId, files.destinationPath(it).toString(), it.exactByteLength) }
+    }
+
+    /**
+     * Checks complete/stale files of [serverId] on disk — all of them, or only [onlyDownloadIds] —
+     * by their metadata alone: a regular, non-empty file at the recorded length. Contents are never
+     * read; playback validates a file when it opens it. Missing or mis-sized cache entries are
+     * removed; missing or mis-sized retained downloads are repaired to `Interrupted`, so they are
+     * never reported playable and are downloaded again when the person asks.
+     */
+    fun verifyStoredFiles(
+        serverId: String,
+        wallClockMilliseconds: Long,
+        onlyDownloadIds: Set<DownloadId>? = null,
+    ): StoredFilesVerificationResult {
+        requireReconciled()
+        requireMediaBinding(serverId)
+        val missingDownloadIds = mutableSetOf<DownloadId>()
+        val missingFileRawIds = mutableSetOf<String>()
+        val removedCacheIds = mutableSetOf<DownloadId>()
+        store.forServer(serverId)
+            .filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
+            .filter { onlyDownloadIds == null || it.downloadId in onlyDownloadIds }
+            .forEach { row ->
+                if (files.destinationMatchesMetadata(row)) return@forEach
+                if (isCacheOnly(row.identity)) {
+                    remove(row.identity)?.let { removedCacheIds += it.downloadId }
+                } else {
+                    files.deleteDestination(row)
+                    store.clearResumeData(row.downloadId)
+                    store.recordRetry(row, 0, Long.MAX_VALUE, wallClockMilliseconds)
+                    store.markInterrupted(row.downloadId)
+                    missingDownloadIds += row.downloadId
+                    missingFileRawIds += row.identity.rawId
+                }
+            }
+        return StoredFilesVerificationResult(missingDownloadIds, missingFileRawIds, removedCacheIds)
+    }
+
+    /**
+     * Clears retry backoff and re-queues an interrupted row when the person explicitly asks to
+     * download or retry it, or repairs a complete/stale row whose backing file disappeared.
+     */
+    fun prepareManualRetryIfNeeded(identity: DownloadIdentity, wallClockMilliseconds: Long): DownloadRecord? {
+        requireReconciled()
+        requireMediaBinding(identity.serverId)
+        val row = store.byIdentity(identity) ?: return null
+        return when (row.state) {
+            DownloadState.Complete, DownloadState.Stale -> {
+                val plan = offlinePlaybackPlan(identity)
+                if (plan is OfflinePlaybackPlanResult.Available && verifyOffline(plan.plan) == OfflinePlaybackVerification.Valid) {
+                    row
+                } else {
+                    files.deleteDestination(row)
+                    store.clearResumeData(row.downloadId)
+                    store.resetRetry(row, wallClockMilliseconds)
+                    store.markQueued(row.downloadId)
+                    ownedRecord(row.downloadId)
+                }
+            }
+            DownloadState.Interrupted -> {
+                store.resetRetry(row, wallClockMilliseconds)
+                store.markQueued(row.downloadId)
+                ownedRecord(row.downloadId)
+            }
+            else -> row
+        }
+    }
+
+    internal fun repairMissingOrInvalidRow(row: DownloadRecord, wallClockMilliseconds: Long) {
+        if (isCacheOnly(row.identity)) {
+            remove(row.identity)
+        } else {
+            files.deleteDestination(row)
+            store.clearResumeData(row.downloadId)
+            store.recordRetry(row, 0, Long.MAX_VALUE, wallClockMilliseconds)
+            store.markInterrupted(row.downloadId)
+        }
+    }
+
+    internal fun isCacheOnly(identity: DownloadIdentity): Boolean = retention(identity)?.let {
+        it.explicit_download == 0L && it.automatic_download == 0L
+    } ?: false
+
     internal fun retention(identity: DownloadIdentity): com.legitimateapps.dulcet.database.Offline_media_retention? {
         requireMediaBinding(identity.serverId)
         return database.offlineLibraryQueries.selectRetention(
@@ -879,6 +1010,14 @@ internal class DownloadFileStore(
     fun destinationPath(row: DownloadRecord): Path = root / row.fileRelativePath
     fun temporaryExists(row: DownloadRecord): Boolean = fileSystem.exists(temporaryPath(row))
     fun destinationExists(row: DownloadRecord): Boolean = fileSystem.exists(destinationPath(row))
+
+    fun destinationMatchesMetadata(row: DownloadRecord): Boolean {
+        val metadata = fileSystem.metadataOrNull(destinationPath(row)) ?: return false
+        if (!metadata.isRegularFile) return false
+        val size = metadata.size ?: return false
+        if (size <= 0L) return false
+        return row.exactByteLength == null || size == row.exactByteLength
+    }
 
     fun writeTemporary(row: DownloadRecord, bytes: ByteArray) {
         fileSystem.write(temporaryPath(row)) { write(bytes) }
@@ -1023,6 +1162,15 @@ private class SqlDownloadStore(private val database: DulcetDatabase) {
         queries.updateDownloadRetry(
             retry_attempt = attempt,
             retry_not_before_wall_clock = retryAt,
+            updated_at_wall_clock = updatedAt,
+            server_id = row.identity.serverId,
+            raw_id = row.identity.rawId,
+            transcode_profile = row.identity.transcodeProfile,
+        )
+    }
+
+    fun resetRetry(row: DownloadRecord, updatedAt: Long) {
+        queries.resetDownloadRetry(
             updated_at_wall_clock = updatedAt,
             server_id = row.identity.serverId,
             raw_id = row.identity.rawId,

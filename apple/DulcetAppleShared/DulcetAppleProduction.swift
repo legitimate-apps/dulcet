@@ -167,6 +167,13 @@ enum DulcetAppleProduction {
                 factory: DulcetCoreLibraryReaderFactory(
                     databaseName: databaseName,
                     readsDownloads: downloads != nil,
+                    downloadRootPath: {
+                        #if os(macOS) || os(iOS)
+                        (downloads as? DulcetCoreDownloadController)?.downloadRootPath
+                        #else
+                        nil
+                        #endif
+                    }(),
                     offlineLibraryHydration: {
                         #if os(macOS) || os(iOS)
                         (downloads as? DulcetCoreDownloadController)?.missingAutomaticDownloadDetails()
@@ -1120,17 +1127,20 @@ final class DulcetCoreAccountOperation: DulcetAccountConnectOperation {
 final class DulcetCoreLibraryReaderFactory: DulcetLibraryReaderMaking {
     private let databaseName: String
     private let readsDownloads: Bool
+    private let downloadRootPath: String?
     private let offlineLibraryChanged: @MainActor () -> Void
     private let offlineLibraryHydration: @MainActor () -> AppleOfflineLibraryHydrationDto?
 
     /// `readsDownloads`: whether this device keeps downloads, so the reader marks a track whose
     /// file is on the device as downloaded and lets it play offline (§14.5). tvOS keeps none.
     init(databaseName: String = "dulcet.db", readsDownloads: Bool = false,
+         downloadRootPath: String? = nil,
          offlineLibraryHydration: @escaping @MainActor () -> AppleOfflineLibraryHydrationDto? = { nil },
          offlineLibraryChanged: @escaping @MainActor () -> Void = {}) {
         self.offlineLibraryHydration = offlineLibraryHydration
         self.databaseName = databaseName
         self.readsDownloads = readsDownloads
+        self.downloadRootPath = downloadRootPath
         self.offlineLibraryChanged = offlineLibraryChanged
     }
 
@@ -1145,7 +1155,8 @@ final class DulcetCoreLibraryReaderFactory: DulcetLibraryReaderMaking {
                 allowLocalHttp: account.allowLocalHTTP
             ),
             foreground: foreground,
-            readsDownloads: readsDownloads
+            readsDownloads: readsDownloads,
+            downloadRootPath: downloadRootPath
         ), offlineLibraryHydration: offlineLibraryHydration, offlineLibraryChanged: offlineLibraryChanged)
     }
 }
