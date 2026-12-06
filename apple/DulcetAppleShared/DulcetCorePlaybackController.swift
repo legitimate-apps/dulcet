@@ -1221,6 +1221,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             default: break
             }
         }
+        // Device events, not attempt events: they withdraw Play whichever attempt the engine
+        // still names. After a recovery restart that failed before the engine prepared it, the
+        // engine's item is the original failed attempt, and the guard below would drop it.
+        if isSystemPause(event), withdrawPlayForSystemPause(event) {
+            _ = record(event)
+            return
+        }
         if let preload, event.attemptID.rawValue == preload.attemptID,
            handlePreloadedAttemptEvent(event, preload: preload) {
             return
@@ -1278,21 +1285,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         switch event {
         case .paused:
             routePlaybackWanted = false; routeRecoveryTask?.cancel(); routeRecoveryTask = nil
-        case .interruptionBegan, .routeChanged(_, _, _, didPause: true):
-            // The system paused (a call, Siri, another app's audio, an unplugged or dropped
-            // output). That withdraws the Play a route recovery would restart with, exactly as
-            // the person's Pause does: a song that fails while paused, or a recovery waiting
-            // for the network, must not start sounding when the network returns. A recovery
-            // already waiting is presented as the failure, with Try Again.
-            if withdrawPlayForSystemPause(event) { return }
-        case let .routeChanged(_, old, new, didPause: false)
-            where new == .builtIn && old != .builtIn &&
-                (heldRouteFailureAttempt != nil || pendingStarts[event.attemptID.rawValue] != nil):
-            // The output went away (iOS moves to the speaker when it does) while nothing was
-            // sounding -- a song that failed and waits for recovery, or a restart still opening.
-            // The engine had nothing to pause, so it reports no pause, but Music would not start
-            // on the speaker later either.
-            if withdrawPlayForSystemPause(event) { return }
         case .interruptionEnded(_, shouldResume: true):
             // The engine resumed by the system's hint, which it does only for a song that was
             // playing and only once the session is active again.
@@ -1850,19 +1842,37 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     /// A system pause (interruption, lost output) withdraws Play everywhere it is still waiting:
     /// the flag a route recovery restarts with, and the autoplay of a start still opening.
-    /// True when a recovery that was waiting has been presented as the failure instead.
+    /// The system paused (a call, Siri, another app's audio, an unplugged or dropped output). A
+    /// lost output is reported without a pause when nothing was sounding -- a song that failed
+    /// and waits for recovery, a restart still opening -- since the engine had nothing to pause;
+    /// iOS moves to the speaker then, and Music would not start there later either.
+    private func isSystemPause(_ event: DulcetPlaybackEvent) -> Bool {
+        switch event {
+        case .interruptionBegan, .routeChanged(_, _, _, didPause: true): return true
+        case let .routeChanged(_, old, new, didPause: false):
+            return new == .builtIn && old != .builtIn && (heldRouteFailureAttempt != nil || !pendingStarts.isEmpty)
+        default: return false
+        }
+    }
+
+    /// A system pause withdraws Play everywhere it is still waiting, exactly as the person's
+    /// Pause does: the flag a route recovery restarts with, and the autoplay of a start still
+    /// opening. A song that fails while paused, or a recovery waiting for the network, must not
+    /// start sounding when the network returns. True when a recovery that was waiting has been
+    /// presented as the failure instead, with Try Again.
     private func withdrawPlayForSystemPause(_ event: DulcetPlaybackEvent) -> Bool {
         routePlaybackWanted = false
-        let attemptID = event.attemptID.rawValue
-        if pendingStarts[attemptID]?.shouldAutoPlay == true {
+        let session = queueClient.snapshot().snapshot?.currentSession
+        for attemptID in [event.attemptID.rawValue, session?.attemptId].compactMap({ $0 })
+        where pendingStarts[attemptID]?.shouldAutoPlay == true {
             pendingStarts[attemptID]?.shouldAutoPlay = false
-            if let session = queueClient.snapshot().snapshot?.currentSession, session.attemptId == attemptID {
+            if let session, session.attemptId == attemptID {
                 _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: attemptID)
             }
         }
         guard let recovery = routeRecoveryTask else { return false }
         recovery.cancel(); routeRecoveryTask = nil
-        engine.withdrawPausedSelection(for: event.attemptID)
+        engine.withdrawPausedSelection(for: .init(heldRouteFailureAttempt ?? event.attemptID.rawValue))
         publishFailure()
         return true
     }
