@@ -2031,7 +2031,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         case "Progressing": .progressing
         case "Buffering": .buffering
         case "Paused": .paused
-        default: restoredPausedSessions.contains(session.playbackSessionId) ? .paused : .ready
+        default:
+            restoredPausedSessions.contains(session.playbackSessionId) ? .paused
+                // A restart that route recovery made is still waiting for its audio: it reads as
+                // buffering until media time moves, not as a song playing in silence.
+                : heldRouteFailureAttempt != nil && routePlaybackWanted ? .buffering : .ready
         }
         let didProgress = progressingSessions.contains(session.playbackSessionId)
         currentPresentation = DulcetPlaybackPresentation(
@@ -2092,7 +2096,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 ? snapshot.entries[index].sourceDisplayName
                 : nil,
             source: snapshot.entries.indices.contains(index) ? Self.source(of: snapshot.entries[index]) : nil,
-            elapsed: .milliseconds(max(0, session.positionMilliseconds)),
+            elapsed: presentedElapsed(session),
             decodedDuration: session.durationMilliseconds > 0 ? .milliseconds(session.durationMilliseconds) : nil,
             isPlaying: isPlaying,
             outputName: DulcetPlaybackStrings.thisDevice,
@@ -2116,6 +2120,20 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             autoplayActive: snapshot.autoplayActive,
             sleepTimer: sleepTimerState
         )
+    }
+
+    /// The time row's position. While route recovery holds an entry, the failed attempt's position
+    /// is unknown until the restart reports one; the row keeps the position last shown for that
+    /// same entry rather than dropping to 0:00 (OBSERVED on an iPhone simulator, 2026-12-06).
+    private func presentedElapsed(_ session: ApplePlaybackCoreSessionDto) -> Duration {
+        let reported = Duration.milliseconds(max(0, session.positionMilliseconds))
+        guard heldRouteFailureAttempt != nil, session.positionMilliseconds <= 0,
+              let previous = currentPresentation.nowPlaying,
+              let index = previous.currentEntryIndex, previous.queueEntries.indices.contains(index),
+              previous.queueEntries[index].id.rawValue == session.queueEntryId else {
+            return reported
+        }
+        return previous.elapsed
     }
 
     /// Entry identities aligned with the tracks the catalog can speak for. An entry the catalog
