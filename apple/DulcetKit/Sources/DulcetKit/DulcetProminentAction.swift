@@ -123,16 +123,14 @@ private struct DulcetProminentButtonBody: View {
     }
 }
 
-/// A collection header's Play. Music's album and playlist headers pair Play and Shuffle as two
-/// equal buttons on iPhone, iPad and Mac; a filled Play beside a bordered Shuffle weighed far
-/// more than it, and on a white Mac window the pale Shuffle all but vanished. TV keeps the
-/// prominent action.
+/// Play and Pause share a button so the active collection can pause its own music.
 struct DulcetHeaderPlayAction: View {
     /// "Play" on a collection page; the Mac Library header says "Play All".
     var title = DulcetStrings.play
     var isEnabled = true
     var isDefaultAction = false
     var fillsWidth = false
+    var isCollectionAction = false
     /// Its own music is playing: the button reads Pause, and pressing it pauses.
     var isPlaying = false
     let action: () -> Void
@@ -140,16 +138,35 @@ struct DulcetHeaderPlayAction: View {
     private var shownTitle: String { isPlaying ? DulcetStrings.pause : title }
     private var shownSymbol: String { isPlaying ? "pause.fill" : "play.fill" }
 
+    private var collectionControlSize: ControlSize {
+#if os(iOS)
+        .large
+#else
+        .regular
+#endif
+    }
+
     var body: some View {
 #if os(iOS) || os(macOS)
-        Button(action: action) {
-            Label(shownTitle, systemImage: shownSymbol)
-                .lineLimit(1)
-                .frame(maxWidth: fillsWidth ? .infinity : nil)
+        if isCollectionAction {
+            DulcetProminentAction(
+                shownTitle,
+                systemImage: shownSymbol,
+                isEnabled: isEnabled,
+                isDefaultAction: isDefaultAction,
+                controlSize: collectionControlSize,
+                action: action
+            )
+        } else {
+            Button(action: action) {
+                Label(shownTitle, systemImage: shownSymbol)
+                    .lineLimit(1)
+                    .frame(maxWidth: fillsWidth ? .infinity : nil)
+            }
+            .buttonStyle(.bordered)
+            .disabled(!isEnabled)
+            .dulcetDefaultActionShortcut(isDefaultAction)
         }
-        .buttonStyle(.bordered)
-        .disabled(!isEnabled)
-        .dulcetDefaultActionShortcut(isDefaultAction)
 #else
         DulcetProminentAction(
             shownTitle,
@@ -160,6 +177,34 @@ struct DulcetHeaderPlayAction: View {
             action: action
         )
 #endif
+    }
+}
+
+/// Shuffle has its own label on Mac and TV. The recognizable symbol gets a touch target and
+/// a spoken label on iPhone and iPad.
+struct DulcetHeaderShuffleAction: View {
+    let isEnabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+#if os(iOS)
+            Image(systemName: "shuffle")
+                .font(.body.weight(.semibold))
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+#else
+            Label(DulcetStrings.shuffle, systemImage: "shuffle")
+                .lineLimit(1)
+#endif
+        }
+        .buttonStyle(.bordered)
+#if os(iOS)
+        .controlSize(.large)
+        .buttonBorderShape(.circle)
+        .accessibilityShowsLargeContentViewer()
+#endif
+        .accessibilityLabel(DulcetStrings.shuffle)
+        .disabled(!isEnabled)
     }
 }
 

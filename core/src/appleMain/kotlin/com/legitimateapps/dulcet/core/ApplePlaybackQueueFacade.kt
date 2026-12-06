@@ -558,6 +558,11 @@ public class ApplePlaybackQueueClient private constructor(
         controllerOrThrow().replayCurrent()
     }
 
+    /** Previous may replay the live entry while preserving its paused transport. */
+    public fun replayCurrent(shouldAutoPlay: Boolean): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().replayCurrent(shouldAutoPlay = shouldAutoPlay)
+    }
+
     /**
      * Try Again on the selected entry. The core decides what that is (§12.1): the same session
      * with a new attempt after a failure before start, and after a partial failure a further
@@ -642,6 +647,9 @@ public class ApplePlaybackQueueClient private constructor(
      */
     public fun recordPlayRequested(playbackSessionId: String): ApplePlaybackQueueTransitionDto =
         runClosed { controllerOrThrow().recordPlayRequested(PlaybackSessionId(playbackSessionId)) }
+
+    public fun recordStartPauseRequested(playbackSessionId: String, attemptId: String): ApplePlaybackQueueTransitionDto =
+        runClosed { controllerOrThrow().recordStartPauseRequested(PlaybackSessionId(playbackSessionId), AttemptId(attemptId)) }
 
     /** `none`, `seek`, `move` or `replay`; media facts alone do not establish a live attempt. */
     public fun previousAction(playbackSessionId: String, restartPending: Boolean): String = try {

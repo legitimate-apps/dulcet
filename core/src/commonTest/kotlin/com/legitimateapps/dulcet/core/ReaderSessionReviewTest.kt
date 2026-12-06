@@ -238,6 +238,53 @@ class ReaderSessionReviewTest {
 
     // ---- Search rows carry playability ----------------------------------------------------------------
 
+    @Test
+    fun coldOfflineSearchFindsDownloadedMusicWithBoundedDatabaseReads() = sessionTest { env ->
+        val downloaded = "downloaded-track"
+        val cache = env.cache()
+        val tracks = (0..<600).map { index ->
+            CacheTrackRecord(rawId = "seen-$index", albumRawId = null, title = "Harbor $index", albumTitle = "Harbor Sessions")
+        } + CacheTrackRecord(
+            rawId = downloaded, albumRawId = null, title = "Harbor Light", albumTitle = "Afterglow",
+            credits = listOf(CacheCredit(CreditRole.Artist, "The Lanterns", "lanterns")),
+            userState = CacheUserState(starred = true, playCount = 5),
+        )
+        cache.writeEntities(
+            CacheWriteStamp(cache.issue(), cache.now(), null), CacheEntitySource.Search, CacheEntities(tracks = tracks),
+        )
+        val session = LibraryReaderSession(
+            env.database.database, env.cache(), env.server, env.scope,
+            LibraryReaderConfig(lookAheadMaxPerViewport = 0),
+            downloads = DownloadedTrackSource { setOf(downloaded) }, formPost = false, foreground = false,
+        )
+        session.setOnline(false)
+        val pubs = Recorder<LibrarySearchPublication>(env.server)
+        val search = session.openSearch(LibrarySearchConfig(debounceMillis = 0), pubs)
+
+        val mark = env.driver.statements.size
+        search.updateQuery("H")
+        val broad = pubs.last
+        assertIs<SearchScope.DeviceOffline>(broad.scope)
+        assertEquals(tracks.size, broad.rows.size)
+        val reads = env.driver.countSince(mark)
+        assertTrue(reads <= 20, "first character ran $reads SQL statements for ${tracks.size} matches")
+        assertEquals(LibraryPlayability.Downloaded, broad.rows.single { it.item.id.rawId == downloaded }.playability)
+
+        search.updateQuery("Harbor Light")
+        val song = pubs.last.rows.single()
+        assertEquals(downloaded, song.item.id.rawId)
+        assertEquals(listOf("The Lanterns"), song.item.credits.map { it.name })
+        assertEquals(true, song.favourite)
+        assertEquals(5L, song.playCount)
+        assertEquals(0, env.server.count("search3"))
+
+        session.setOnline(true)
+        advanceUntilIdle()
+        assertEquals("Harbor Light", pubs.last.query)
+        assertEquals(SearchScope.ServerAndDevice, pubs.last.scope)
+        assertEquals(1, env.server.count("search3"))
+    }
+
     /**
      * §16.14: rows carry playability, and offline rows that cannot play are dimmed and badged. A
      * search's track rows carry it by the windows' rule; offline, an album says whether one of its

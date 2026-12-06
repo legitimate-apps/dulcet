@@ -546,7 +546,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
                     return await self.waitFor(seconds: 20) {
                         store.readerPath.last == .albumList(type) && self.interactionElements().contains {
                             self.objectValue("accessibilityIdentifier", of: $0) as? String == "dulcet.library.album"
-                                || self.label(of: $0) == "Nothing Here Yet"
+                                || self.label(of: $0) == "Nothing here yet"
                         }
                     }
                 }
@@ -663,7 +663,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
                 store.selectLibrarySection(.favourites)
                 if await self.find("dulcet.reader.track") != nil { return true }
                 if await self.findLabel("No Favorites Yet") != nil { return true }
-                return await self.findLabel("Nothing Here Yet") != nil
+                return await self.findLabel("Nothing here yet") != nil
             }
             await step("playlists") {
                 store.selectDestination(.library)
