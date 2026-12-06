@@ -141,6 +141,64 @@ class ArtworkEmbeddedCacheTest {
             assertEquals(before,f.count(),"Permission check must precede cache access and extraction")
         }
     }
+    @Test fun restrictedCreditedArtistCannotSupplyAlbumOrOtherArtistImages() {
+        Fixture().use { f ->
+            val hiddenTrack = f.ctx.config.musicFolder.resolve("hidden/album/song.flac")
+            Files.createDirectories(hiddenTrack.parent)
+            Files.write(hiddenTrack, byteArrayOf(1, 2, 3, 4))
+            f.color(0x00ff00)
+            Files.copy(f.payload, hiddenTrack.parent.parent.resolve("artist.png"))
+            f.color(0xff0000)
+            Files.createDirectories(f.ctx.config.musicFolder.resolve("shared"))
+            Files.copy(f.payload, f.ctx.config.musicFolder.resolve("shared/cover.png"))
+            f.ctx.db.write {
+                execute("UPDATE track SET has_embedded_art=0 WHERE id='generated-track'")
+                execute("UPDATE album SET art_track_id=NULL WHERE id='generated-album'")
+                execute("INSERT INTO artist(id,name,sort_name,album_count,song_count,search) VALUES('hidden-artist','Hidden','hidden',1,1,'hidden')")
+                execute("""INSERT INTO album(id,name,sort_name,album_artist,artist_id,compilation,song_count,duration,size,created,folder_art,search)
+                    VALUES('shared-album','Shared','shared','Generated','generated-artist',0,1,1,4,1,'shared/cover.png','shared')""")
+                execute("INSERT INTO album_artist VALUES('shared-album','generated-artist','Generated',0)")
+                execute("""INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,
+                    album_artist,album_artist_id,duration,bitrate,suffix,content_type,created,updated,search)
+                    VALUES('hidden-track','hidden/album/song.flac',2,'hidden/album',1,4,'Hidden','Shared','shared-album','Hidden','hidden-artist',
+                    'Generated','generated-artist',1,128,'flac','audio/flac',1,1,'hidden')""")
+                execute("INSERT INTO track_artist VALUES('hidden-track','artist','hidden-artist','Hidden',0)")
+                execute("INSERT INTO track_artist VALUES('hidden-track','albumartist','hidden-artist','Hidden',0)")
+                execute("""INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,
+                    album_artist,album_artist_id,duration,bitrate,suffix,content_type,created,updated,search)
+                    VALUES('visible-shared-track','shared/song.flac',1,'shared',1,4,'Visible','Shared','shared-album','Generated','generated-artist',
+                    'Generated','generated-artist',1,128,'flac','audio/flac',1,1,'shared')""")
+                execute("INSERT INTO track_artist VALUES('visible-shared-track','artist','generated-artist','Generated',0)")
+                execute("INSERT INTO track_artist VALUES('visible-shared-track','albumartist','generated-artist','Generated',0)")
+                execute("INSERT INTO album_artist VALUES('shared-album','hidden-artist','Hidden',1)")
+                execute("INSERT INTO album_artist VALUES('generated-album','hidden-artist','Hidden',0)")
+                execute("UPDATE album_artist SET position=1 WHERE album_id='generated-album' AND artist_id='generated-artist'")
+            }
+            val hiddenArtistImage = Files.readAllBytes(hiddenTrack.parent.parent.resolve("artist.png"))
+            val album = f.artwork.image("al-generated-album", null, f.visible)!!
+            assertFalse(album.bytes.contentEquals(hiddenArtistImage), "A hidden artist must not lend its photo through a shared credit")
+            assertEquals("image/png", album.contentType)
+            val artist = f.artwork.image("ar-generated-artist", null, f.visible)!!
+            assertFalse(artist.bytes.contentEquals(hiddenArtistImage), "An artist must not borrow a different credited artist's photo")
+            assertTrue(artist.bytes.contentEquals(f.artwork.image("al-shared-album", null, f.visible)!!.bytes), "The artist may still inherit its own album's real cover")
+        }
+    }
+
+    @Test fun corruptEmbeddedCacheEntryIsNotServedAsArtwork() {
+        Fixture().use { f ->
+            val key = com.legitimateapps.dulcet.server.media.artworkFileIdentity(f.source)
+            val cached = f.cache.resolve("art/embedded").resolve(key.take(2)).resolve(key)
+            Files.createDirectories(cached.parent)
+            val corrupt = byteArrayOf(0x89.toByte(), 0x50, 0, 0, 0, 0, 0, 0)
+            Files.write(cached, corrupt)
+            val served = f.image().bytes
+            assertFalse(corrupt.contentEquals(served), "A valid prefix must not make corrupt cached bytes serve as an image")
+            assertFalse(Files.readAllBytes(f.payload).contentEquals(served))
+            assertEquals("image/png", f.image().contentType)
+            assertEquals(0, f.count(), "A rejected cached source must not launch another extraction or win as real art")
+        }
+    }
+
     @Test fun failedExtractionIsRetriedAndOnlySuccessIsCached() {
         Fixture().use { f ->
             Files.writeString(f.failure,"fail")

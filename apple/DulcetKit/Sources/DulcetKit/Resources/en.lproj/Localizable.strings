@@ -455,6 +455,9 @@
 "station.name" = "%@ Station";
 "playlist.addSongs" = "Add Songs";
 "playlist.addSongs.search" = "Search Songs";
+"playlist.addSongs.added" = "Added";
+"playlist.addSongs.add" = "Add %@";
+"playlist.addSongs.remove" = "Remove %@ from this selection";
 "home.play" = "Play %@";
 "home.topPicks" = "Top Picks for You";
 "home.pick.madeForYou" = "Made for You";

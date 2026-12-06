@@ -220,7 +220,7 @@ internal fun DiscoverAlbumCard(
         }
     AlbumCardVisual(
         title = item.title,
-        subtitle = listOfNotNull(item.artist.takeUnless { omitArtist }, item.releaseDate?.take(4) ?: item.year?.toString())
+        subtitle = listOfNotNull(item.artist.takeUnless { omitArtist }, displayReleaseYear(item.year, item.releaseDate))
             .metadataLine().takeIf { it.isNotBlank() },
         modifier = Modifier.fillMaxWidth().testTag("discover.item.${item.kind}.$index"),
         artwork = {

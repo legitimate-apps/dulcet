@@ -827,6 +827,14 @@ func dulcetTrackSubtitle(artists: [String], album: String, showsArtist: Bool) ->
     return DulcetStrings.trackSubtitle(artists: DulcetStrings.artistNames(artists), album: album)
 }
 
+struct DulcetTrackRowSelection {
+    let isSelected: Bool
+    let identifier: String
+    let accessibilityLabel: String
+    let accessibilityHint: String
+    let accessibilityValue: String?
+}
+
 struct DulcetTrackRow<Trailing: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(DulcetPresentationStore.self) private var store
@@ -865,6 +873,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var extraMenuActions = AnyView(EmptyView())
     private var allowsTrackDrag = true
     private var activationIdentifier: String?
+    private var selection: DulcetTrackRowSelection?
     private var moreIdentifier = "dulcet.track.more"
     private var searchPresentation: SearchPresentation?
 
@@ -946,6 +955,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         onDownload: (() -> Void)? = nil,
         publishedRating: Int? = nil,
         activationIdentifier: String? = nil,
+        selection: DulcetTrackRowSelection? = nil,
         @ViewBuilder trailing: () -> Trailing
     ) {
         self.track = track
@@ -962,6 +972,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         self.onDownload = onDownload
         self.publishedRating = publishedRating
         self.activationIdentifier = activationIdentifier
+        self.selection = selection
         self.trailing = trailing()
     }
 
@@ -998,7 +1009,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     }
 
     private var offersQueueSwipeActions: Bool {
-        Self.offersQueueSwipeActions(
+        selection == nil && Self.offersQueueSwipeActions(
             track: track,
             addition: resolvedQueueAddition,
             in: store,
@@ -1019,10 +1030,12 @@ struct DulcetTrackRow<Trailing: View>: View {
 #else
         rowControls
 #if os(iOS)
-            .contextMenu { trackMenuItems }
+            .contextMenu { if selection == nil { trackMenuItems } }
             .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
-                    .tint(.accentColor)
+                if selection == nil {
+                    DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
+                        .tint(.accentColor)
+                }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 if offersQueueSwipeActions {
@@ -1042,37 +1055,53 @@ struct DulcetTrackRow<Trailing: View>: View {
             identifiedRow
                 .frame(maxWidth: .infinity, alignment: .leading)
 #if !os(tvOS)
+            if let selection {
+                Button(action: performActivation) {
+                    Image(systemName: selection.isSelected ? "checkmark.circle.fill" : "plus.circle")
+                        .font(.title3)
+                        .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .dulcetForeground(selection.isSelected ? .accentTextOnWindow : .primaryTextOnWindow)
+                .accessibilityLabel(selection.accessibilityLabel)
+                .accessibilityHint(selection.accessibilityHint)
+                .accessibilityValue(selection.accessibilityValue ?? String())
+                .accessibilityAddTraits(selection.isSelected ? .isSelected : [])
+                .accessibilityIdentifier(selection.identifier)
+            } else {
 #if os(macOS)
-            DulcetMacRowMore(title: track.title, visible: showsMacMore, pair: surface.secondaryPair,
-                             identifier: moreIdentifier) {
-                trackMenuItems
-            }
+                DulcetMacRowMore(title: track.title, visible: showsMacMore, pair: surface.secondaryPair,
+                                 identifier: moreIdentifier) {
+                    trackMenuItems
+                }
 #else
-            if let libraryQuickTarget {
-                DulcetMyLibraryButton(
-                    target: libraryQuickTarget,
-                    albumRawID: store.libraryAlbumID(for: track)?.rawID,
-                    quickAction: true,
-                    itemTitle: track.title
-                )
-            }
-            Menu {
-                trackMenuItems
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.body.weight(.semibold))
-                    .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget)
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            // Music draws a row's More in the label colour on touch: an accent glyph on every
-            // row was the busiest thing in a track list, and on iOS it stayed saturated under the
-            // bars' scroll edge effect while the row's text faded beside it.
-            .dulcetForeground(.primaryTextOnWindow)
-            .fixedSize()
-            .accessibilityLabel(DulcetStrings.readerRowAccessibility(DulcetStrings.more, track.title))
-            .accessibilityIdentifier(moreIdentifier)
+                if let libraryQuickTarget {
+                    DulcetMyLibraryButton(
+                        target: libraryQuickTarget,
+                        albumRawID: store.libraryAlbumID(for: track)?.rawID,
+                        quickAction: true,
+                        itemTitle: track.title
+                    )
+                }
+                Menu {
+                    trackMenuItems
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.body.weight(.semibold))
+                        .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                // Music draws a row's More in the label colour on touch: an accent glyph on every
+                // row was the busiest thing in a track list, and on iOS it stayed saturated under the
+                // bars' scroll edge effect while the row's text faded beside it.
+                .dulcetForeground(.primaryTextOnWindow)
+                .fixedSize()
+                .accessibilityLabel(DulcetStrings.readerRowAccessibility(DulcetStrings.more, track.title))
+                .accessibilityIdentifier(moreIdentifier)
 #endif
+            }
 #endif
         }
 #if os(macOS)
@@ -1097,7 +1126,7 @@ struct DulcetTrackRow<Trailing: View>: View {
             rowContent
                 .dulcetForeground(surface.primaryPair)
                 .accessibilityLabel(rowAccessibilityLabel)
-                .accessibilityHint(unavailabilityLabel)
+                .accessibilityHint(selection?.accessibilityHint ?? unavailabilityLabel)
         } else if onActivate == nil {
             rowContent
                 .dulcetForeground(surface.primaryPair)
@@ -1125,7 +1154,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .accessibilityValue(rowAccessibilityValue)
                 .accessibilityHint(DulcetStrings.play)
         #else
-            if allowsTrackDrag {
+            if allowsTrackDrag && selection == nil {
                 touchActivation.dulcetQueueDragSource(
                     store: store,
                     artwork: track.artwork,
@@ -1155,7 +1184,7 @@ struct DulcetTrackRow<Trailing: View>: View {
             .dulcetForeground(surface.primaryPair)
             .accessibilityLabel(rowAccessibilityLabel)
             .accessibilityValue(rowAccessibilityValue)
-            .accessibilityHint(DulcetStrings.play)
+            .accessibilityHint(selection?.accessibilityHint ?? DulcetStrings.play)
     }
 #endif
 
@@ -1443,6 +1472,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     }
 
     private var rowAccessibilityValue: String {
+        if let value = selection?.accessibilityValue { return value }
         guard let searchPresentation else { return downloadStateAccessibilityValue }
         if unavailableOffline { return unavailabilityLabel }
         return [

@@ -2952,7 +2952,7 @@ func songStationPlaysTheSelectedSeedsReturnedSongsInOrder() throws {
 }
 
 @Test @MainActor
-func artistStationKeepsItsArtistPlaybackContext() throws {
+func artistStationKeepsItsStationNameWithoutClaimingTheArtistPlayTarget() throws {
     let factory = RecordingReaderFactory()
     let session = DulcetLibrarySession(factory: factory)
     session.open(account: readerAccount, mode: .connected)
@@ -2963,8 +2963,8 @@ func artistStationKeepsItsArtistPlaybackContext() throws {
     let reader = try #require(factory.made.first)
     let subscription = try #require(reader.windows.last)
     subscription.publish(window([item("track", "artist-neighbour")]))
-    #expect(source.queues.last?.sourceKind == .artist)
-    #expect(source.queues.last?.sourceID == seed)
+    #expect(source.queues.last?.sourceKind == .library)
+    #expect(source.queues.last?.sourceID == nil)
     #expect(source.queues.last?.sourceDisplayName == "Seed Artist Station")
 }
 
@@ -3655,4 +3655,27 @@ func unavailableAlbumSongsUseTheDevicePathForTheirLabel() {
     #expect(DulcetStrings.albumMetadata(genre: " ", year: 0, originalReleaseDate: "1994-02-14", trackCount: nil) == "1994")
     #expect(DulcetStrings.albumMetadata(year: nil, trackCount: 12) == songs)
     #expect(DulcetStrings.albumMetadata(genre: "\n", year: nil, trackCount: nil) == nil)
+}
+
+@Test func everyReaderAlbumDateRejectsSentinelYearsAndUsesAValidOriginalDate() throws {
+    func album(year: Int?, originalDate: String? = nil) -> DulcetReaderItem {
+        DulcetReaderItem(
+            kind: "album", providerInstanceID: "provider-reader", rawID: "album-date",
+            title: "Album", artistName: "Artist", artistRawID: "artist-1",
+            albumTitle: nil, albumRawID: nil, year: year, genre: nil,
+            durationMilliseconds: nil, songCount: 12, albumCount: nil,
+            discNumber: nil, trackNumber: nil, sourceContainer: nil, artworkKey: nil,
+            owner: nil, favourite: nil, rating: nil, playCount: nil, playability: nil,
+            detailComplete: true, metadataMissing: false, originalReleaseDate: originalDate
+        )!
+    }
+
+    #expect(album(year: 1).albumSubtitle == "Artist")
+    #expect(album(year: 999).displayReleaseDate == nil)
+    #expect(album(year: 1000).albumSubtitle == "Artist · 1000")
+    #expect(album(year: 1, originalDate: "1994-02-14").albumSubtitle == "Artist · 1994")
+    #expect(album(year: 1, originalDate: "1994-02-14").displayReleaseDate == "1994-02-14")
+    #expect(album(year: 1994, originalDate: "0001-01-01").displayReleaseDate == "1994")
+    #expect(album(year: nil, originalDate: "0001").displayReleaseYear == nil)
+    #expect(try #require(album(year: 1994).displayReleaseYear) == 1994)
 }

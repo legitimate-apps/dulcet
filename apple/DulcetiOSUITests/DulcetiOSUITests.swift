@@ -752,6 +752,17 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         return words.dropFirst().filter { !$0.hasPrefix("accessibility:") }
     }
 
+    @MainActor
+    private func waitForArtworkOutcome(_ key: String, image: Bool, in app: XCUIApplication) -> Bool {
+        let marker = "artwork-\(image ? "image" : "placeholder"):\(key)"
+        let deadline = Date().addingTimeInterval(20)
+        repeat {
+            if proofMarkers(in: app).contains(marker) { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        } while Date() < deadline
+        return false
+    }
+
     /// Waits until exactly `expected` has been recorded after `before`, and returns what was.
     /// Only what follows `before` counts, so an earlier identical event cannot satisfy it.
     @MainActor
@@ -2328,13 +2339,14 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         return false
     }
 
-    /// An empty playlist offers Add Songs on its own page and in Edit, and both append through the real editor.
+    /// An empty playlist fills in one multi-select pass, then accepts another song from Edit.
     @MainActor
     func testAnEmptyPlaylistAddsSongsFromItsOwnPageAndEditOnIPhone() {
         guard requireSimulator(.phone, "The empty playlist Add Songs proof on iPhone"),
               let configuration = livePlaybackConfiguration(),
               let firstID = serverSongID("UI Playback Canary", album: "Threshold Boundary", configuration: configuration),
-              let secondID = serverSongID("Thirty One Seconds", album: "Threshold Boundary", configuration: configuration) else { return }
+              let secondID = serverSongID("Thirty One Seconds", album: "Threshold Boundary", configuration: configuration),
+              let thirdID = serverSongID("Disc 1 Track 1", album: "Double Lines", configuration: configuration) else { return }
         let name = "Dulcet Add Songs " + UUID().uuidString.prefix(8)
         guard let playlistID = (restCall("createPlaylist", [URLQueryItem(name: "name", value: name)], configuration: configuration)?[
             "playlist"] as? [String: Any])?["id"] as? String else {
@@ -2344,10 +2356,19 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         afterTest.append { [configuration] in
             _ = self.restCall("deletePlaylist", [URLQueryItem(name: "id", value: playlistID)], configuration: configuration)
         }
-        let textSize = ProcessInfo.processInfo.environment["DULCET_SONG_MENUS_TEXT_SIZE"]
-        let textArguments = textSize.map { ["-UIPreferredContentSizeCategoryName", $0] } ?? []
+        var launchArguments: [String] = []
+        if let textSize = ProcessInfo.processInfo.environment["DULCET_SONG_MENUS_TEXT_SIZE"] {
+            launchArguments += ["-UIPreferredContentSizeCategoryName", textSize]
+        }
+        if let appearance = ProcessInfo.processInfo.environment["DULCET_SONG_MENUS_APPEARANCE"] {
+            guard ["light", "dark"].contains(appearance) else {
+                XCTFail("The capture appearance must be light or dark")
+                return
+            }
+            launchArguments.append("-dulcet-debug-\(appearance)-mode")
+        }
         guard let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true,
-                                        extraArguments: textArguments),
+                                        extraArguments: launchArguments),
               openLibraryPlaylists(in: app, compact: true), openPlaylistRow(name, in: app) else { return }
         let title = app.staticTexts["dulcet.playlist.title"].firstMatch
         guard title.waitForExistence(timeout: 10), waitForLabel(name, of: title, timeout: 10) else { return }
@@ -2360,26 +2381,122 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(scrollIntoView(add, in: app), "Add Songs must be reachable at the selected text size")
         attachScreenshot(named: "empty-playlist-add-songs", app: app)
         add.tap()
-        guard addSongFromPicker(title: "UI Playback Canary", in: app) else { return }
-        XCTAssertTrue(app.buttons.matching(identifier: "dulcet.reader.track")
-            .matching(NSPredicate(format: "label BEGINSWITH %@", "UI Playback Canary, ")).firstMatch
-            .waitForExistence(timeout: 10), "The song must appear on the playlist at once: " + app.debugDescription)
+
+        guard addSongFromPicker(title: "UI Playback Canary", in: app),
+              addSongFromPicker(title: "Thirty One Seconds", in: app),
+              requirePickerSelection("2 songs selected", in: app) else { return }
+        let pendingDone = app.buttons["dulcet.playlist.addSongs.done"].firstMatch
+        XCTAssertTrue(pendingDone.waitForExistence(timeout: 5) && pendingDone.isHittable,
+                      "Done must stay reachable while songs are picked, including at XXXL: " + app.debugDescription)
+        attachScreenshot(named: "add-songs-mid-selection", app: app)
+
+        guard let second = pickerSong("Thirty One Seconds", in: app) else { return }
+        let undo = pickerToggle(for: second, in: app)
+        undo.tap()
+        XCTAssertFalse((undo.value as? String) == "Added", "A second tap must undo the pending pick")
+        undo.tap()
+        XCTAssertEqual(undo.value as? String, "Added", "The undone row must be selectable again")
+
+        app.segmentedControls.buttons["Library"].firstMatch.tap()
+        guard let third = pickerSong("Disc 1 Track 1", in: app), scrollIntoView(third, in: app) else { return }
+        third.tap()
+        XCTAssertEqual(third.value as? String, "Added", "Library must join the same pending selection")
+        guard requirePickerSelection("3 songs selected", in: app) else { return }
+        attachScreenshot(named: "add-songs-library-selection", app: app)
+
+        for _ in 0..<12 {
+            if app.segmentedControls.buttons["Search"].firstMatch.isHittable { break }
+            app.swipeDown()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        let searchSource = app.segmentedControls.buttons["Search"].firstMatch
+        XCTAssertTrue(searchSource.isHittable, "Search must be reachable after choosing from Library: " + app.debugDescription)
+        guard searchSource.isHittable else { return }
+        searchSource.tap()
+        guard let retained = pickerSong("Thirty One Seconds", in: app) else { return }
+        XCTAssertEqual(retained.value as? String, "Added", "Switching sources must keep every pending pick")
+        XCTAssertEqual(serverPlaylistIDs(playlistID, configuration: configuration), [],
+                       "The control: no picked song reaches the playlist before Done")
+        let firstDone = app.buttons["dulcet.playlist.addSongs.done"].firstMatch
+        firstDone.tap()
+        if firstDone.exists { XCTAssertFalse(firstDone.isEnabled, "Done must accept only one append while the picker dismisses") }
+
+        for title in ["UI Playback Canary", "Thirty One Seconds", "Disc 1 Track 1"] {
+            let row = app.buttons.matching(identifier: "dulcet.reader.track")
+                .matching(NSPredicate(format: "label BEGINSWITH %@", title + ", ")).firstMatch
+            for _ in 0..<12 where !row.exists {
+                app.swipeUp()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            }
+            XCTAssertTrue(row.waitForExistence(timeout: 10), "Every picked song must appear after Done: \(title): " + app.debugDescription)
+            XCTAssertTrue(scrollIntoView(row, in: app), "Every picked row must be visible at the selected text size: \(title)")
+        }
+        XCTAssertEqual(awaitServerPlaylistIDs(playlistID, [firstID, secondID, thirdID], configuration: configuration),
+                       [firstID, secondID, thirdID], "Done must append every picked song in pick order")
+        attachScreenshot(named: "filled-playlist-from-add-songs", app: app)
+
         app.buttons["dulcet.playlist.edit"].firstMatch.tap()
         let editAdd = app.buttons["dulcet.playlist.addSongs"].firstMatch
         XCTAssertTrue(editAdd.waitForExistence(timeout: 10), "Edit must offer Add Songs: " + app.debugDescription)
         guard editAdd.exists else { return }
         editAdd.tap()
-        guard addSongFromPicker(title: "Thirty One Seconds", in: app) else { return }
+        guard addSongFromPicker(title: "UI Playback Canary", in: app) else { return }
+        app.buttons["dulcet.playlist.addSongs.done"].firstMatch.tap()
         app.buttons["dulcet.playlist.done"].firstMatch.tap()
         let notice = app.staticTexts["Added to the playlist."].firstMatch
         let edit = app.buttons["dulcet.playlist.edit"].firstMatch
         if notice.exists && edit.exists {
             XCTAssertFalse(notice.frame.intersects(edit.frame), "The confirmation must not cover Edit")
         }
-        attachScreenshot(named: "filled-playlist-from-add-songs", app: app)
-        let entries = (restCall("getPlaylist", [URLQueryItem(name: "id", value: playlistID)], configuration: configuration)?[
-            "playlist"] as? [String: Any])?["entry"] as? [[String: Any]]
-        XCTAssertEqual(entries?.compactMap { $0["id"] as? String }, [firstID, secondID])
+        XCTAssertEqual(awaitServerPlaylistIDs(playlistID, [firstID, secondID, thirdID, firstID], configuration: configuration),
+                       [firstID, secondID, thirdID, firstID], "A later pass may add a duplicate without disturbing the first pass")
+    }
+
+    private func presentationLaunchArguments(_ extraArguments: [String] = []) -> [String] {
+        guard let appearance = ProcessInfo.processInfo.environment["DULCET_SONG_MENUS_APPEARANCE"] else { return extraArguments }
+        return extraArguments + ["-dulcet-debug-\(appearance)-mode"]
+    }
+
+    @MainActor
+    private func serverPlaylistIDs(_ playlistID: String, configuration: LivePlaybackConfiguration) -> [String]? {
+        guard let playlist = restCall("getPlaylist", [URLQueryItem(name: "id", value: playlistID)], configuration: configuration)?["playlist"] as? [String: Any] else { return nil }
+        let entries = playlist["entry"] as? [[String: Any]] ?? []
+        return entries.compactMap { $0["id"] as? String }
+    }
+
+    @MainActor
+    private func awaitServerPlaylistIDs(_ playlistID: String, _ expected: [String], configuration: LivePlaybackConfiguration) -> [String]? {
+        let deadline = Date().addingTimeInterval(30)
+        var observed = serverPlaylistIDs(playlistID, configuration: configuration)
+        while observed != expected, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            observed = serverPlaylistIDs(playlistID, configuration: configuration)
+        }
+        return observed
+    }
+
+    @MainActor
+    private func pickerToggle(for song: XCUIElement, in app: XCUIApplication) -> XCUIElement {
+        let nested = song.buttons["dulcet.playlist.addSongs.toggle"].firstMatch
+        if nested.exists { return nested }
+        return app.buttons.matching(identifier: "dulcet.playlist.addSongs.toggle").matching(
+            NSPredicate(format: "label CONTAINS %@", song.label.components(separatedBy: ",").first ?? "")
+        ).firstMatch
+    }
+
+    @MainActor
+    private func pickerSong(_ title: String, in app: XCUIApplication) -> XCUIElement? {
+        let song = app.buttons.matching(identifier: "dulcet.playlist.addSongs.song")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", title + ", ")).firstMatch
+        for _ in 0..<12 where !song.exists {
+            app.swipeUp()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        guard song.waitForExistence(timeout: 15), scrollIntoView(song, in: app) else {
+            XCTFail("Add Songs must find \(title): " + app.debugDescription)
+            return nil
+        }
+        return song
     }
 
     @MainActor
@@ -2390,15 +2507,30 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             return false
         }
         field.tap()
-        field.typeText(title)
-        let song = app.buttons.matching(identifier: "dulcet.playlist.addSongs.song")
-            .matching(NSPredicate(format: "label BEGINSWITH %@", title + ", ")).firstMatch
-        guard song.waitForExistence(timeout: 30) else {
-            XCTFail("Add Songs must find \(title): " + app.debugDescription)
-            return false
+        if let current = field.value as? String, !current.isEmpty, current != "Search Songs" {
+            let clear = app.buttons["dulcet.playlist.addSongs.clear"].firstMatch
+            guard clear.waitForExistence(timeout: 2) else {
+                XCTFail("The picker must offer a 44-point Clear Search button at every text size: " + app.debugDescription)
+                return false
+            }
+            clear.tap()
         }
-        song.tap()
-        return true
+        XCTAssertTrue(["", "Search Songs"].contains(field.value as? String ?? ""), "Each picker search must start empty")
+        field.typeText(title)
+        guard let song = pickerSong(title, in: app) else { return false }
+        pickerToggle(for: song, in: app).tap()
+        XCTAssertEqual(song.value as? String, "Added", "The row must mark itself added without closing the sheet")
+        XCTAssertTrue(app.buttons["dulcet.playlist.addSongs.done"].waitForExistence(timeout: 2),
+                      "The picker must stay open for another pick: " + app.debugDescription)
+        return (song.value as? String) == "Added"
+    }
+
+    @MainActor
+    private func requirePickerSelection(_ summary: String, in app: XCUIApplication) -> Bool {
+        let selected = app.staticTexts["dulcet.playlist.addSongs.selection"].firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 5), "The picker must summarize its pending selection")
+        XCTAssertEqual(selected.label, summary)
+        return selected.exists && selected.label == summary
     }
 
     /// A playlist edit made while the server is unreachable shows as pending on iPhone, and is
@@ -2830,7 +2962,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         guard requireSimulator(.phone, "The mini player skip and swipe proof on iPhone"),
               let configuration = livePlaybackConfiguration(),
               let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration,
-                                        compact: true, extraArguments: ["-dulcet-debug-ui-markers"]),
+                                        compact: true, extraArguments: presentationLaunchArguments(["-dulcet-debug-ui-markers", "-dulcet-debug-input-receipts"])),
               openLibraryAlbum("Threshold Boundary", in: app, compact: true) else { return }
         let firstRow = app.buttons.matching(identifier: "dulcet.reader.track")
             .matching(NSPredicate(format: "label BEGINSWITH %@", order[0] + ", ")).firstMatch
@@ -2877,28 +3009,94 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
                                        "mini-player-swipe:previous", "haptic:swipeSkip"],
                        "Each swipe must skip through the swipe handler, felt once")
 
-        // A tap still opens the player, and Up Next's row for the last track swipes away.
-        guard openNowPlayingFromBar(in: app, expectingTitle: order[1]) else { return }
+        for title in ["Dulcet Health Probe", "Durationless Playback Canary"] {
+            guard queueLastThroughSearch(title: title, in: app) else { return }
+        }
+        // A tap still opens the player, and an appended Up Next row swipes away.
+        guard openNowPlayingFromBar(in: app, expectingTitle: nil) else { return }
         let toggle = app.buttons["dulcet.now-playing.up-next"].firstMatch
         guard toggle.waitForExistence(timeout: 10) else {
             XCTFail("The player must offer Up Next: " + app.debugDescription)
             return
         }
         toggle.tap()
+        let removedTitle = "Dulcet Health Probe"
         let row = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "dulcet.upNext.row.", order[2]
+            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "dulcet.upNext.row.", removedTitle
         )).firstMatch
         guard row.waitForExistence(timeout: 10) else {
-            XCTFail("Up Next must list \(order[2]): " + app.debugDescription)
+            XCTFail("Up Next must list \(removedTitle): " + app.debugDescription)
             return
         }
-        row.swipeLeft()
+        let additionalQueueRow = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "dulcet.upNext.row.", "Durationless Playback Canary"
+        )).firstMatch
+        XCTAssertTrue(additionalQueueRow.waitForExistence(timeout: 15), "The added song must leave a second row and its handle in Up Next")
         let remove = app.buttons["Remove"].firstMatch
-        if remove.waitForExistence(timeout: 3) { remove.tap() }
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+            .press(forDuration: 0.05,
+                   thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)),
+                   withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.1)
+        XCTAssertTrue(remove.waitForExistence(timeout: 3),
+                      "A slow partial swipe must reveal Remove without removing the row")
+        XCTAssertTrue(row.exists, "The partial swipe must leave the row in the queue")
+        attachScreenshot(named: "up-next-partial-swipe-reveals-remove", app: app)
+        row.swipeRight(velocity: .fast)
+        XCTAssertTrue(remove.waitForNonExistence(timeout: 3), "The revealed action must close before the flick")
+
+        // Start over the reorder handle, as the phone use test did: this horizontal flick belongs
+        // to the list's swipe action, not to the handle's vertical reorder recognizer.
+        let beforeFlick = proofMarkers(in: app)
+        print("DULCET QUEUE INPUT \(app.staticTexts["dulcet.debug.input-markers"].firstMatch.label)")
+        let rowContainer = app.descendants(matching: .any)["dulcet.queue.reorder.handle"].firstMatch
+        XCTAssertTrue(rowContainer.waitForExistence(timeout: 5), "The full row must locate the trailing handle")
+        XCTAssertTrue(scrollIntoView(rowContainer, in: app), "The handle must be on screen for the flick")
+        let flickStart = rowContainer.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+        let flickEnd = flickStart.withOffset(CGVector(dx: -220, dy: 0))
+        withoutIdleWaits(app) {
+            flickStart.press(forDuration: 0.05, thenDragTo: flickEnd,
+                             withVelocity: XCUIGestureVelocity(1500), thenHoldForDuration: 0)
+        }
         attachScreenshot(named: "up-next-row-swiped-away", app: app)
         XCTAssertTrue(row.waitForNonExistence(timeout: 5),
-                      "A row swiped away must leave Up Next: " + app.debugDescription)
-        XCTAssertTrue(proofMarkers(in: app).contains("haptic:remove"), "A removal must be felt")
+                      "A fast 220-point flick over the handle must remove without a second tap: " + app.debugDescription)
+        XCTAssertFalse(remove.exists, "A full swipe must commit Remove rather than only revealing it")
+        XCTAssertTrue(waitForMarkers(after: beforeFlick, ["haptic:remove"], in: app, timeout: 10).contains("haptic:remove"),
+                      "The full swipe must reach the removal handler: \(proofMarkers(in: app))")
+        let gestureMarkers = proofMarkers(in: app)
+        XCTAssertTrue(gestureMarkers.contains("queue-carry:touch") && gestureMarkers.contains("queue-carry:horizontal"),
+                      "The fast flick must be seen horizontally by the handle: \(gestureMarkers)")
+        XCTAssertEqual(gestureMarkers.dropFirst(beforeFlick.count).filter { $0 == "haptic:remove" }.count, 1,
+                       "One flick must produce exactly one removal: \(gestureMarkers)")
+        XCTAssertFalse(app.staticTexts["dulcet.queue.edit-refused"].exists,
+                       "A successful flick must not be followed by a duplicate refused removal")
+        print("DULCET QUEUE MARKERS \(gestureMarkers)")
+    }
+
+    @MainActor
+    private func queueLastThroughSearch(title: String, in app: XCUIApplication) -> Bool {
+        guard openDestination("Search", sidebarIdentifier: "dulcet.sidebar.search", in: app, compact: true) else { return false }
+        let field = dulcetSearchField(in: app)
+        guard field.waitForExistence(timeout: 10) else { return false }
+        field.tap()
+        if let current = field.value as? String, !current.isEmpty, current != "Search" {
+            field.press(forDuration: 1.2)
+            guard app.menuItems["Select All"].firstMatch.waitForExistence(timeout: 2) else { return false }
+            app.menuItems["Select All"].firstMatch.tap()
+            app.menuItems["Cut"].firstMatch.tap()
+        }
+        field.typeText(title)
+        let result = dulcetSearchResults(in: app).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label ENDSWITH %@", title + ", ", ", Song"
+        )).firstMatch
+        guard result.waitForExistence(timeout: 30), dismissKeyboardBeforeActivation(in: app),
+              scrollIntoView(result, in: app) else { return false }
+        withoutIdleWaits(app) {
+            result.press(forDuration: 1.2)
+            XCTAssertTrue(app.buttons["Add to Queue"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+            app.buttons["Add to Queue"].firstMatch.tap()
+        }
+        return true
     }
 
     /// An album in the search results, dragged out of its open context menu onto the bar, adds
@@ -7394,7 +7592,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         guard requireSimulator(.phone, "The complete search song menu proof on iPhone"),
               let configuration = livePlaybackConfiguration(),
               let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true,
-                                        extraArguments: ["-dulcet-debug-ui-markers"]),
+                                        extraArguments: presentationLaunchArguments(["-dulcet-debug-ui-markers"])),
               openDestination("Search", sidebarIdentifier: "dulcet.sidebar.search", in: app, compact: true) else { return }
         let title = "UI Playback Canary"
         let field = dulcetSearchField(in: app)
@@ -7457,7 +7655,8 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
                 URLQueryItem(name: "time", value: String(Int64(Date().timeIntervalSince1970 * 1000))),
             ], configuration: configuration), "The disposable plays must populate Most Played")
         }
-        guard let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true) else { return }
+        guard let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true,
+                                        extraArguments: presentationLaunchArguments()) else { return }
 
         guard openDestination("Library", sidebarIdentifier: "dulcet.sidebar.library", in: app, compact: true) else { return }
         let songs = [app.buttons["dulcet.myLibrary.section.songs"].firstMatch, app.buttons["dulcet.library.songs"].firstMatch]
@@ -7466,10 +7665,13 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             return
         }
         songsLink.tap()
+        assertDurationsSpokenNotDrawn(first: "UI Playback Canary", second: "Thirty One Seconds",
+                                      surface: "Library Songs", in: app)
+        attachScreenshot(named: "library-songs-no-visible-duration", app: app)
         XCTAssertTrue(proveFullSongMenu(on: "UI Playback Canary", in: app, screenshot: "library-songs-menu"))
 
         guard openLibraryPlaylists(in: app, compact: true), openPlaylistRow(name, in: app) else { return }
-        assertPlaylistDurationsSpokenNotDrawn(first: "UI Playback Canary", second: "Thirty One Seconds", in: app)
+        assertDurationsSpokenNotDrawn(first: "UI Playback Canary", second: "Thirty One Seconds", in: app)
         attachScreenshot(named: "playlist-rows-no-visible-duration", app: app)
         XCTAssertTrue(proveFullSongMenu(on: "UI Playback Canary", in: app, screenshot: "playlist-song-menu"))
 
@@ -7551,18 +7753,139 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
     }
 
     @MainActor
-    private func assertPlaylistDurationsSpokenNotDrawn(first: String, second: String, in app: XCUIApplication) {
+    private func assertDurationsSpokenNotDrawn(first: String, second: String, surface: String = "Playlist", in app: XCUIApplication) {
         for title in [first, second] {
             let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title + ", ")).firstMatch
-            guard row.waitForExistence(timeout: 15) else { continue }
+                guard row.waitForExistence(timeout: 15) else {
+                XCTFail("\(surface) must show the song row whose duration is checked: \(title): " + app.debugDescription)
+                continue
+            }
             let spoken = [row.label, row.value as? String ?? ""].joined(separator: ", ")
             let duration = spoken.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
                 .last(where: { $0.range(of: #"^\d+:\d{2}$"#, options: .regularExpression) != nil })
             XCTAssertNotNil(duration, "The row's VoiceOver output must carry its duration: \(spoken)")
             if let duration {
-                XCTAssertFalse(app.staticTexts[duration].exists, "Playlist must not draw duration \(duration): " + app.debugDescription)
+                XCTAssertFalse(app.staticTexts[duration].exists, "\(surface) must not draw duration \(duration): " + app.debugDescription)
             }
         }
+    }
+
+    /// A server-sentinel year never becomes a release year, and the server's stock note never
+    /// replaces Dulcet's designed fallback. The sibling album has real folder art as a control.
+    @MainActor
+    func testAlbumPresentationOmitsUnknownYearsAndUsesDesignedStockFallbackOnIPhone() {
+        guard requireSimulator(.phone, "The album year and artwork presentation proof on iPhone"),
+              let baseConfiguration = livePlaybackConfiguration() else { return }
+        let proxy = LyricsFaultProxy(url: "http://127.0.0.1:4550")
+        let configuration = LivePlaybackConfiguration(
+            serverURL: proxy.url, username: baseConfiguration.username, password: baseConfiguration.password
+        )
+        guard let undatedID = serverSongID("Undated Stock Song", album: "Undated Placeholder", configuration: configuration),
+              let artlessID = serverSongID("Undated Without Artist Song", album: "Undated Without Artist", configuration: configuration),
+              let datedID = serverSongID("Durationless Playback Canary", album: "Durationless", configuration: configuration),
+              let undatedAlbumID = (restCall("getSong", [URLQueryItem(name: "id", value: undatedID)], configuration: configuration)?["song"] as? [String: Any])?["albumId"] as? String,
+              let artlessAlbumID = (restCall("getSong", [URLQueryItem(name: "id", value: artlessID)], configuration: configuration)?["song"] as? [String: Any])?["albumId"] as? String,
+              let datedAlbumID = (restCall("getSong", [URLQueryItem(name: "id", value: datedID)], configuration: configuration)?["song"] as? [String: Any])?["albumId"] as? String,
+              proxyRequest("POST", "/__dulcet/year-sentinel?album=\(undatedAlbumID)&state=on", proxy: proxy) != nil,
+              proxyRequest("POST", "/__dulcet/year-sentinel?album=\(artlessAlbumID)&state=on", proxy: proxy) != nil,
+              let undatedAlbum = restCall("getAlbum", [URLQueryItem(name: "id", value: undatedAlbumID)], configuration: configuration)?["album"] as? [String: Any],
+              let artlessAlbum = restCall("getAlbum", [URLQueryItem(name: "id", value: artlessAlbumID)], configuration: configuration)?["album"] as? [String: Any],
+              let datedAlbum = restCall("getAlbum", [URLQueryItem(name: "id", value: datedAlbumID)], configuration: configuration)?["album"] as? [String: Any],
+              let artistKey = undatedAlbum["coverArt"] as? String,
+              let stockKey = artlessAlbum["coverArt"] as? String,
+              let realKey = datedAlbum["coverArt"] as? String,
+              let artistBytes = restBytes("getCoverArt", [URLQueryItem(name: "id", value: artistKey), URLQueryItem(name: "size", value: "256")], configuration: configuration),
+              let stockBytes = restBytes("getCoverArt", [URLQueryItem(name: "id", value: stockKey), URLQueryItem(name: "size", value: "256")], configuration: configuration),
+              let realBytes = restBytes("getCoverArt", [URLQueryItem(name: "id", value: realKey), URLQueryItem(name: "size", value: "256")], configuration: configuration) else { return }
+        afterTest.append {
+            _ = self.proxyRequest("POST", "/__dulcet/year-sentinel?album=\(undatedAlbumID)&state=off", proxy: proxy)
+            _ = self.proxyRequest("POST", "/__dulcet/year-sentinel?album=\(artlessAlbumID)&state=off", proxy: proxy)
+        }
+        XCTAssertEqual(undatedAlbum["year"] as? Int, 1, "The artist-fallback album must present the sentinel year")
+        XCTAssertEqual(artlessAlbum["year"] as? Int, 1, "The art-less album must present the sentinel year")
+        XCTAssertTrue(artistBytes.starts(with: [0xFF, 0xD8]), "The album without its own cover must inherit the artist's JPEG")
+        XCTAssertTrue(stockBytes.starts(with: [0x89, 0x50, 0x4E, 0x47]), "The album with no image anywhere must return the stock PNG")
+        XCTAssertTrue(realBytes.starts(with: [0xFF, 0xD8]), "The positive control must return the real folder JPEG")
+        XCTAssertNotEqual(artistBytes, stockBytes)
+        XCTAssertNotEqual(artistBytes, realBytes)
+        XCTAssertNotEqual(stockBytes, realBytes)
+        for songID in [undatedID, artlessID, datedID] {
+            XCTAssertNotNil(restCall("scrobble", [
+                URLQueryItem(name: "id", value: songID), URLQueryItem(name: "submission", value: "true"),
+                URLQueryItem(name: "time", value: String(Int64(Date().timeIntervalSince1970 * 1000))),
+            ], configuration: configuration), "Every presentation fixture must enter Most Played")
+        }
+        var launchArguments: [String] = []
+        if let appearance = ProcessInfo.processInfo.environment["DULCET_SONG_MENUS_APPEARANCE"] {
+            launchArguments.append("-dulcet-debug-\(appearance)-mode")
+        }
+        guard let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true,
+                                        extraArguments: launchArguments + ["-dulcet-debug-ui-markers"]),
+              requireProofMarkers(in: app),
+              openDestination("Browse", sidebarIdentifier: "dulcet.sidebar.browse", in: app, compact: true) else { return }
+        let shelf = app.descendants(matching: .any)["dulcet.reader.home.mostPlayed"].firstMatch
+        guard shelf.waitForExistence(timeout: 30), scrollIntoView(shelf, in: app) else { return }
+        let undatedTile = shelf.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Undated Placeholder")).firstMatch
+        let stockTile = shelf.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Undated Without Artist")).firstMatch
+        let datedTile = shelf.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Durationless")).firstMatch
+        XCTAssertTrue(undatedTile.waitForExistence(timeout: 15), "The artist-fallback album must enter Most Played")
+        XCTAssertTrue(stockTile.waitForExistence(timeout: 15), "The art-less album must enter Most Played")
+        XCTAssertTrue(datedTile.waitForExistence(timeout: 15), "The real-art album must enter Most Played")
+        XCTAssertNotNil(scrollIntoViewCountingSwipes(undatedTile, in: app, minimumSpaceBelow: 80),
+                        "The Most Played tile and its caption must be visible together")
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.exists && undatedTile.frame.maxY <= tabBar.frame.minY,
+                      "The complete tile, including its caption, must sit above the tab bar")
+        XCTAssertFalse(undatedTile.label.contains(" · 1"), "Most Played must omit an unknown year: \(undatedTile.label)")
+        XCTAssertFalse(stockTile.label.contains(" · 1"), "Most Played must omit an unknown year with no image: \(stockTile.label)")
+        XCTAssertTrue(datedTile.label.contains(" · 2026"), "Most Played must retain a real release year: \(datedTile.label)")
+        XCTAssertTrue(waitForArtworkOutcome(artistKey, image: true, in: app), "The shelf must render inherited artist JPEG art")
+        XCTAssertTrue(waitForArtworkOutcome(stockKey, image: false, in: app), "The stock PNG must become Dulcet's designed placeholder")
+        XCTAssertTrue(waitForArtworkOutcome(realKey, image: true, in: app), "The positive control must render its real album JPEG")
+        attachScreenshot(named: "most-played-unknown-year-stock-art", app: app)
+
+        undatedTile.tap()
+        XCTAssertTrue(app.staticTexts["dulcet.album.title"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(
+            format: "label ENDSWITH %@ OR label CONTAINS %@", " · 1", " · 1 · "
+        )).firstMatch.exists, "No album-detail metadata may present year 1: " + app.debugDescription)
+        attachScreenshot(named: "album-detail-unknown-year", app: app)
+
+        guard openDestination("Search", sidebarIdentifier: "dulcet.sidebar.search", in: app, compact: true) else { return }
+        let field = dulcetSearchField(in: app)
+        guard field.waitForExistence(timeout: 10) else { return }
+        field.tap()
+        field.typeText("Undated Stock Song")
+        let result = dulcetSearchResults(in: app).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Undated Stock Song, ", ", Song"
+        )).firstMatch
+        guard result.waitForExistence(timeout: 30), dismissKeyboardBeforeActivation(in: app),
+              scrollIntoView(result, in: app) else { return }
+        let download = app.buttons["Download"].firstMatch
+        var offered = false
+        withoutIdleWaits(app) {
+            result.press(forDuration: 1.2)
+            offered = download.waitForExistence(timeout: 5)
+            if offered { download.tap() }
+        }
+        XCTAssertTrue(offered, "The undated song must be downloadable for the Downloaded proof")
+        var kept = false
+        withoutIdleWaits(app) {
+            result.press(forDuration: 1.2)
+            kept = app.buttons["Remove Download"].waitForExistence(timeout: 15)
+        }
+        XCTAssertTrue(kept, "The download must finish before Downloaded is checked")
+        closeContextMenu(marker: "Remove Download", openedFrom: result.frame, in: app)
+
+        guard openDestination("Library", sidebarIdentifier: "dulcet.sidebar.library", in: app, compact: true) else { return }
+        let downloaded = app.buttons["dulcet.library.downloaded"].firstMatch
+        guard downloaded.waitForExistence(timeout: 15) else { return }
+        downloaded.tap()
+        let downloadedAlbum = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Undated Placeholder")).firstMatch
+        XCTAssertTrue(downloadedAlbum.waitForExistence(timeout: 20), "Downloaded must contain the undated album")
+        XCTAssertFalse(downloadedAlbum.label.contains(" · 1"), "Downloaded must omit an unknown year: \(downloadedAlbum.label)")
+        attachScreenshot(named: "downloaded-unknown-year", app: app)
+        print("DULCET ALBUM PRESENTATION PASS sentinelYear=1 hidden=true artistFallbackShown=true stockPNGRejected=true realJPEGShown=true downloaded=true")
     }
 
     /// Create Station from a song and from its artist starts the candidates that seed returns.
@@ -7584,7 +7907,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             _ = self.restCall("removeFromDulcetLibrary", [URLQueryItem(name: "artistId", value: artistID)], configuration: configuration)
         }
         guard let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true,
-                                        extraArguments: ["-dulcet-debug-ui-markers"]),
+                                        extraArguments: presentationLaunchArguments(["-dulcet-debug-ui-markers"])),
               requireProofMarkers(in: app),
               openDestination("Search", sidebarIdentifier: "dulcet.sidebar.search", in: app, compact: true) else { return }
         let title = "UI Playback Canary"
@@ -7639,8 +7962,42 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         guard waitForEnabled(create, timeout: 20) else { return }
         create.tap()
         XCTAssertTrue(proveStationPlayback(source: artist, markerBaseline: artistMarkers, configuration: configuration,
-                                           in: app, screenshot: "artist-station-queue"))
-        print("DULCET STATIONS PASS song=true artist=true artistReleases=\(releases)")
+                                           in: app, screenshot: "artist-station-queue", pauseBeforeQueue: false))
+
+        let artistPlay = app.buttons["dulcet.artist.play"].firstMatch
+        let transport = app.buttons["dulcet.mini-player.play-pause"].firstMatch
+        XCTAssertTrue(artistPlay.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(artistPlay.label, "Play", "An artist-seeded station must not turn the artist's own Play into Pause")
+        XCTAssertEqual(transport.label, "Pause", "The control: the station must still be playing")
+        attachScreenshot(named: "artist-play-during-station", app: app)
+
+        let directBaseline = proofMarkers(in: app)
+        artistPlay.tap()
+        let direct = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let current = self.proofMarkers(in: app)
+            let additions = current.starts(with: directBaseline) ? current.dropFirst(directBaseline.count) : current[...]
+            return additions.contains { $0.hasPrefix("artist-play:") }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [direct], timeout: 20), .completed,
+                       "Artist Play must start that artist's own songs: \(proofMarkers(in: app))")
+        XCTAssertTrue(waitForLabel("Pause", of: artistPlay, timeout: 20),
+                      "The artist's own direct playback may show Pause")
+        attachScreenshot(named: "artist-play-started-artist", app: app)
+
+        let bar = app.buttons["dulcet.mini-player.open"].firstMatch
+        bar.tap()
+        guard app.staticTexts["dulcet.now-playing.title"].firstMatch.waitForExistence(timeout: 10) else { return }
+        let queueToggle = app.buttons["dulcet.now-playing.up-next"].firstMatch
+        guard queueToggle.waitForExistence(timeout: 10) else { return }
+        queueToggle.tap()
+        let directSource = app.staticTexts["Playing from \(artist)"].firstMatch
+        XCTAssertTrue(directSource.waitForExistence(timeout: 10),
+                      "The replacement queue must come from the artist, not the station: " + app.debugDescription)
+        attachScreenshot(named: "artist-play-direct-queue", app: app)
+        if app.buttons["dulcet.now-playing.close"].firstMatch.exists {
+            app.buttons["dulcet.now-playing.close"].firstMatch.tap()
+        }
+        print("DULCET STATIONS PASS song=true artist=true artistPlayStartsArtist=true artistReleases=\(releases)")
     }
 
     private func stationCandidates(seed: String, configuration: LivePlaybackConfiguration) -> [String]? {
@@ -7656,7 +8013,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
     @MainActor
     private func proveStationPlayback(
         source: String, markerBaseline: [String], configuration: LivePlaybackConfiguration,
-        in app: XCUIApplication, screenshot: String
+        in app: XCUIApplication, screenshot: String, pauseBeforeQueue: Bool = true
     ) -> Bool {
         var returnedTitles: [String] = []
         let markerDeadline = Date().addingTimeInterval(20)
@@ -7685,7 +8042,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(correct, "The station must play a track returned by its activation: \(bar.label); returned=\(activationTitles)")
         guard correct else { return false }
         let pause = app.buttons["dulcet.mini-player.play-pause"].firstMatch
-        if pause.exists && pause.label == "Pause" {
+        if pauseBeforeQueue, pause.exists && pause.label == "Pause" {
             pause.tap()
             _ = waitForLabel("Play", of: pause, timeout: 10)
         }

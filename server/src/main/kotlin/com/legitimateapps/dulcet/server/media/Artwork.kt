@@ -21,19 +21,22 @@ class Image(val bytes: ByteArray, val contentType: String, val cacheSeconds: Lon
 }
 
 /**
- * The artist an `ar-` cover art id names, without its prefix: the id itself when an artist has it, otherwise the id
- * before a trailing `_<version>` (see Catalog.artistCoverArt). Any version is accepted, old or current, so an id a
- * client saved earlier keeps answering with the current picture. Artist ids stay opaque: this never parses them.
+ * Resolves a cover id without its type prefix, accepting both its original form and a trailing
+ * `_<revision>`. Any version is accepted, old or current, so an id a client saved earlier keeps
+ * answering with the current picture. Catalog ids stay opaque: an existing id is never rewritten.
  */
-fun artistArtworkTarget(id: String, exists: (String) -> Boolean): String =
+fun versionedArtworkTarget(id: String, exists: (String) -> Boolean): String =
     if (exists(id) || !id.contains('_')) id else id.substringBeforeLast('_').takeIf(exists) ?: id
+
+fun artistArtworkTarget(id: String, exists: (String) -> Boolean): String = versionedArtworkTarget(id, exists)
 
 /**
  * Resolves a cover art id (`al-`, `mf-`, `ar-`, `pl-` or a bare catalog id) to image bytes: a
  * folder image (cover.jpg and friends) or the picture embedded in a file. Resized copies are
  * written once to a disk cache keyed by the source and the size. Successful original embedded
- * pictures are cached by validated source metadata identity as well. An item with no picture gets a
- * generated placeholder, as other OpenSubsonic servers do, so a client never shows a broken image.
+ * pictures are cached by validated source metadata identity as well. An album or track with no image
+ * of its own inherits a real artist image before falling back to the generated placeholder used by
+ * other OpenSubsonic servers, so a client never shows a broken image.
  */
 class Artwork(private val db: Db, private val musicFolder: Path, private val cacheFolder: Path, private val ffmpeg: String, private val access: com.legitimateapps.dulcet.server.auth.AccountAccess,
               /** An artist photo from the Connections layer, asked only after the library's own files. */
@@ -55,60 +58,107 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         }
         var cacheSeconds: Long? = null
         val source = when {
-            id.startsWith("al-") -> albumSource(id.removePrefix("al-"), user) ?: if (exists("album", id.removePrefix("al-"))) null else return null
-            id.startsWith("mf-") -> trackSource(id.removePrefix("mf-"), user) ?: if (exists("track", id.removePrefix("mf-"))) null else return null
-            id.startsWith("ar-") -> artistArtworkTarget(id.removePrefix("ar-")) { exists("artist", it) }.let { artist ->
+            id.startsWith("al-") -> versionedArtworkTarget(id.removePrefix("al-")) { exists("album", it) }.let { album ->
+                albumSource(album, user).also { cacheSeconds = it.second }.first ?: if (exists("album", album)) null else return null }
+            id.startsWith("mf-") -> versionedArtworkTarget(id.removePrefix("mf-")) { exists("track", it) }.let { track ->
+                trackSource(track, user).also { cacheSeconds = it.second }.first ?: if (exists("track", track)) null else return null }
+            id.startsWith("ar-") -> versionedArtworkTarget(id.removePrefix("ar-")) { exists("artist", it) }.let { artist ->
                 artistSource(artist, user).also { cacheSeconds = it.second }.first ?: if (exists("artist", artist)) null else return null }
-            id.startsWith("pl-") -> playlistSource(id.removePrefix("pl-"), user!!) ?: if (exists("playlist", id.removePrefix("pl-"))) null else return null
-            exists("album", id) -> albumSource(id, user)
-            exists("track", id) -> trackSource(id, user)
+            id.startsWith("pl-") -> playlistSource(id.removePrefix("pl-"), user!!).also { cacheSeconds = it.second }.first ?: if (exists("playlist", id.removePrefix("pl-"))) null else return null
+            exists("album", id) -> albumSource(id, user).also { cacheSeconds = it.second }.first
+            exists("track", id) -> trackSource(id, user).also { cacheSeconds = it.second }.first
             exists("artist", id) -> artistSource(id, user).also { cacheSeconds = it.second }.first
-            playlistId != null -> playlistSource(playlistId, user!!)
+            playlistId != null -> playlistSource(playlistId, user!!).also { cacheSeconds = it.second }.first
             else -> return null
         }
         if (source == null) return placeholder(size).cachedFor(cacheSeconds)
-        val original = runCatching { load(source) }.getOrNull() ?: return placeholder(size).cachedFor(cacheSeconds)
+        val original = runCatching { load(source) }.getOrNull()?.takeIf(::valid) ?: return placeholder(size).cachedFor(cacheSeconds)
         if (size == null || size <= 0) return original.cachedFor(cacheSeconds)
         return resized(source, original, size).cachedFor(cacheSeconds)
     }
 
     private fun exists(table: String, id: String): Boolean = db.read { long("SELECT COUNT(*) FROM $table WHERE id = ?", id) > 0 }
 
-    private fun albumSource(albumId: String, user: com.legitimateapps.dulcet.server.auth.User? = null): Source? {
-        val row = db.read { single("SELECT folder_art, art_track_id FROM album WHERE id = ?", albumId) { it.stringOrNull("folder_art") to it.stringOrNull("art_track_id") } } ?: return null
-        row.first?.let { art ->
-            val directory = Path.of(art).parent?.toString().orEmpty()
-            if(user == null || db.read { long("SELECT COUNT(*) FROM track t WHERE t.album_id=? AND t.parent_dir=? AND ${access.catalogPredicate(user.id,"track","t")}",albumId,directory)>0 })
-                return Source.FolderFile(musicFolder.resolve(art))
+    private fun usable(source: Source): Source? =
+        runCatching { load(source) }.getOrNull()?.takeIf(::valid)?.let { source }
+
+    private fun valid(image: Image): Boolean {
+        val kind = sniff(image.bytes)
+        if (kind == "image/webp") {
+            return runCatching { com.legitimateapps.dulcet.server.discover.CoverArtClient.imageType(image.bytes) }.isSuccess
         }
-        row.second?.let { trackId -> if(user == null || access.canReadCatalog(user.id,"track",trackId)) trackPath(trackId)?.let { return Source.Embedded(it) } }
-        if(user != null) db.read { query("SELECT t.id FROM track t WHERE t.album_id=? AND t.has_embedded_art=1 AND ${access.catalogPredicate(user.id,"track","t")} ORDER BY t.id",albumId) { it.string("id") } }
-            .firstNotNullOfOrNull { trackPath(it)?.let(Source::Embedded) }?.let { return it }
-        return null
+        if (kind !in listOf("image/jpeg", "image/png", "image/gif")) return false
+        if (kind == "image/jpeg" && (image.bytes.size < 5 || image.bytes[image.bytes.size - 2] != 0xFF.toByte() || image.bytes.last() != 0xD9.toByte())) return false
+        return runCatching { ImageIO.read(ByteArrayInputStream(image.bytes)) != null }.getOrDefault(false)
     }
 
-    private fun trackSource(trackId: String, user: com.legitimateapps.dulcet.server.auth.User? = null): Source? {
-        val row = db.read { single("SELECT path, has_embedded_art, album_id FROM track WHERE id = ?", trackId) { Triple(it.string("path"), it.bool("has_embedded_art"), it.string("album_id")) } } ?: return null
-        if (row.second) return Source.Embedded(musicFolder.resolve(row.first))
-        return albumSource(row.third,user)
+    private fun albumSource(albumId: String, user: com.legitimateapps.dulcet.server.auth.User? = null, artistFallback: Boolean = true, skipEmbeddedTrack: String? = null): Pair<Source?, Long?> {
+        val attemptedTracks = mutableSetOf<String>()
+        val trackPredicate = user?.let { access.catalogPredicate(it.id, "track", "t") }
+        val artistPredicate = user?.let { access.catalogPredicate(it.id, "artist", "candidate") }
+        val row = db.read { single("SELECT folder_art, art_track_id FROM album WHERE id = ?", albumId) { it.stringOrNull("folder_art") to it.stringOrNull("art_track_id") } } ?: return null to null
+        row.first?.let { art ->
+            val directory = Path.of(art).parent?.toString().orEmpty()
+            if(user == null || db.read { long("SELECT COUNT(*) FROM track t WHERE t.album_id=? AND t.parent_dir=? AND $trackPredicate",albumId,directory)>0 })
+                usable(Source.FolderFile(musicFolder.resolve(art)))?.let { return it to null }
+        }
+        row.second?.let { trackId -> if(trackId != skipEmbeddedTrack && attemptedTracks.add(trackId) && (user == null || access.canReadCatalog(user.id,"track",trackId))) trackPath(trackId)?.let { usable(Source.Embedded(it))?.let { valid -> return valid to null } } }
+        if (!artistFallback) return null to null
+        var embeddedSource: Source? = null
+        val candidates = db.read {
+            if(user != null) {
+                val embedded = query("SELECT t.id FROM track t WHERE t.album_id=? AND t.has_embedded_art=1 AND $trackPredicate ORDER BY t.id",albumId) { it.string("id") }
+                embeddedSource = embedded.filter { it != skipEmbeddedTrack && attemptedTracks.add(it) }
+                    .firstNotNullOfOrNull { trackPath(it)?.let(Source::Embedded)?.let(::usable) }
+            }
+            if (embeddedSource != null) emptyList() else query("""SELECT aa.artist_id, t.parent_dir FROM album_artist aa
+                JOIN artist candidate ON candidate.id=aa.artist_id JOIN track t ON t.album_id=aa.album_id
+                WHERE aa.album_id=? ${user?.let { "AND $artistPredicate AND $trackPredicate" } ?: ""}
+                ORDER BY aa.position, aa.artist_id, t.parent_dir""", albumId) {
+                it.string("artist_id") to it.string("parent_dir")
+            }
+        }
+        embeddedSource?.let { return it to null }
+        val directories = LinkedHashMap<String, MutableList<String>>()
+        for ((artist, directory) in candidates) directories.getOrPut(artist) { mutableListOf() }.add(directory)
+        return directories.keys.firstNotNullOfOrNull { artist ->
+            artistOwnSource(artist, user, directories.getValue(artist), accessChecked = true).takeIf { resolved -> resolved.first != null }
+        } ?: (null to null)
+    }
+
+    private fun trackSource(trackId: String, user: com.legitimateapps.dulcet.server.auth.User? = null): Pair<Source?, Long?> {
+        val row = db.read { single("SELECT path, has_embedded_art, album_id FROM track WHERE id = ?", trackId) { Triple(it.string("path"), it.bool("has_embedded_art"), it.string("album_id")) } } ?: return null to null
+        if (row.second) usable(Source.Embedded(musicFolder.resolve(row.first)))?.let { return it to null }
+        return albumSource(row.third, user, skipEmbeddedTrack = trackId)
     }
 
     /** The artist's source and how long a client may keep it: a library file indefinitely, a Connections photo a
      * day (the tool may replace it), and a stand-in (album cover or placeholder) briefly while Connections are
      * configured, so a photo that arrives later is not hidden behind a cached stand-in. */
     private fun artistSource(artistId: String, user: com.legitimateapps.dulcet.server.auth.User? = null): Pair<Source?, Long?> {
+        val own = artistOwnSource(artistId, user)
+        if (own.first != null) return own
         val albums = db.read { query("SELECT album_id FROM album_artist WHERE artist_id = ?", artistId) { it.string("album_id") } }.filter { user == null || access.canReadCatalog(user.id,"album",it) }
-        val artistImage = db.read {
-            single("SELECT t.parent_dir FROM track t JOIN album_artist aa ON aa.album_id = t.album_id WHERE aa.artist_id = ? AND ${if(user==null) "1" else access.catalogPredicate(user.id,"track","t")} ORDER BY t.id LIMIT 1", artistId) { it.string("parent_dir") }
-        }?.takeIf(String::isNotEmpty)?.let { dir -> artistFolderImage(musicFolder.resolve(dir).parent) }
-        if (artistImage != null) return Source.FolderFile(artistImage) to null
-        remoteArtistImage(artistId)?.let { return it to REMOTE_CACHE_SECONDS }
-        return albums.firstNotNullOfOrNull { albumSource(it,user) } to (if (artistImages != null) STAND_IN_CACHE_SECONDS else null)
+        val standIn = albums.firstNotNullOfOrNull { albumSource(it, user, artistFallback = false).takeIf { resolved -> resolved.first != null } }
+        return (standIn?.first to (if (artistImages != null) STAND_IN_CACHE_SECONDS else null))
+    }
+
+    private fun artistOwnSource(artistId: String, user: com.legitimateapps.dulcet.server.auth.User? = null, knownDirectories: List<String>? = null, accessChecked: Boolean = false): Pair<Source?, Long?> {
+        val directories = knownDirectories ?: db.read {
+            query("SELECT DISTINCT t.parent_dir FROM track t JOIN album_artist aa ON aa.album_id = t.album_id WHERE aa.artist_id = ? AND ${if(user==null) "1" else access.catalogPredicate(user.id,"track","t")} ORDER BY t.parent_dir", artistId) { it.string("parent_dir") }
+        }
+        val artistImage = directories.firstNotNullOfOrNull { dir ->
+            artistFolderImage(musicFolder.resolve(dir).parent ?: musicFolder)?.let { usable(Source.FolderFile(it)) }
+        }
+        if (artistImage != null) return artistImage to null
+        remoteArtistImage(artistId, user, accessChecked)?.let { return it to REMOTE_CACHE_SECONDS }
+        return null to null
     }
 
     private fun artistFolderImage(folder: Path?): Path? = artistFolderImage(musicFolder, folder)
 
-    private fun remoteArtistImage(artistId: String): Source? {
+    private fun remoteArtistImage(artistId: String, user: com.legitimateapps.dulcet.server.auth.User?, accessChecked: Boolean = false): Source? {
+        if (!accessChecked && user != null && !access.canReadCatalog(user.id, "artist", artistId)) return null
         val source = artistImages ?: return null
         val row = db.read { single("SELECT name, mbz_artist_id FROM artist WHERE id = ?", artistId) { it.string("name") to it.stringOrNull("mbz_artist_id") } } ?: return null
         if (row.second.isNullOrBlank()) return null
@@ -132,9 +182,9 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     /** A sized copy of an image from outside the library, through the same resize cache as library art. */
     fun sized(key: String, image: Image, size: Int): Image = resized(Source.Remote(key, image), image, size)
 
-    private fun playlistSource(playlistId: String, user: com.legitimateapps.dulcet.server.auth.User): Source? {
+    private fun playlistSource(playlistId: String, user: com.legitimateapps.dulcet.server.auth.User): Pair<Source?, Long?> {
         val tracks = db.read { query("SELECT track_id FROM playlist_track WHERE playlist_id = ? ORDER BY position LIMIT 20", playlistId) { it.string("track_id") } }
-        return tracks.filter { access.canReadCatalog(user.id,"track",it) }.firstNotNullOfOrNull { trackSource(it,user) }
+        return tracks.filter { access.canReadCatalog(user.id,"track",it) }.firstNotNullOfOrNull { trackSource(it,user).takeIf { resolved -> resolved.first != null } } ?: (null to null)
     }
 
     private fun trackPath(trackId: String): Path? = db.read { string("SELECT path FROM track WHERE id = ?", trackId) }?.let(musicFolder::resolve)
@@ -184,7 +234,8 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         val key = MessageDigest.getInstance("SHA-256").run { update(stamp.toByteArray()); digest(original.bytes) }.take(16).joinToString("") { "%02x".format(it) }
         val cached = cacheFolder.resolve("art").resolve(key.take(2)).resolve("${key}_$clamped.jpg")
         if (Files.isRegularFile(cached)) return Image(Files.readAllBytes(cached), "image/jpeg")
-        val decoded = runCatching { ImageIO.read(ByteArrayInputStream(original.bytes)) }.getOrNull() ?: return original
+        val decoded = runCatching { ImageIO.read(ByteArrayInputStream(original.bytes)) }.getOrNull()
+        if (decoded == null) return if (valid(original)) original else placeholder(size)
         if (decoded.width <= clamped && decoded.height <= clamped) return original
         val bytes = encodeJpeg(scale(decoded, clamped))
         Files.createDirectories(cached.parent)

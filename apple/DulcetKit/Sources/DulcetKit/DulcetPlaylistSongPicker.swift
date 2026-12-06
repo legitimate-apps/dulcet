@@ -1,6 +1,28 @@
 #if os(macOS) || os(iOS)
 import SwiftUI
 
+struct DulcetPlaylistSongPickerSelection {
+    private(set) var tracks: [DulcetTrack] = []
+    var songIDs: [String] { tracks.map { $0.id.rawID } }
+
+    func contains(_ track: DulcetTrack) -> Bool {
+        tracks.contains { $0.id == track.id }
+    }
+
+    mutating func toggle(_ track: DulcetTrack) {
+        if let index = tracks.firstIndex(where: { $0.id == track.id }) {
+            tracks.remove(at: index)
+        } else {
+            tracks.append(track)
+        }
+    }
+
+    @MainActor
+    func commit(using editor: DulcetPlaylistEditor, playlistID: String) {
+        editor.appendSongs(songIDs, to: editor.resolvedID(playlistID))
+    }
+}
+
 struct DulcetPlaylistSongPicker: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -9,6 +31,9 @@ struct DulcetPlaylistSongPicker: View {
     @State private var source = Source.search
     @State private var query = ""
     @State private var searchModel = DulcetReaderSearchModel()
+    @State private var selection = DulcetPlaylistSongPickerSelection()
+    @State private var committed = false
+    @FocusState private var searchFocused: Bool
 
     private enum Source: Hashable {
         case search
@@ -24,12 +49,23 @@ struct DulcetPlaylistSongPicker: View {
                 }
                 .pickerStyle(.segmented)
                 .dulcetContentMarginPadding()
-                if source == .search {
-                    searchField
-                    searchContent
-                } else {
-                    libraryContent
+                if !selection.tracks.isEmpty {
+                    Text(DulcetStrings.playlistPickedCount(selection.tracks.count))
+                        .font(.subheadline)
+                        .dulcetForeground(.secondaryTextOnWindow)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .dulcetContentMarginPadding()
+                        .accessibilityIdentifier("dulcet.playlist.addSongs.selection")
                 }
+                Group {
+                    if source == .search {
+                        searchField
+                        searchContent
+                    } else {
+                        libraryContent
+                    }
+                }
+                .id(source)
             }
             .padding(.top, DulcetSpacing.sm)
             .background(Color.dulcetWindow)
@@ -39,13 +75,17 @@ struct DulcetPlaylistSongPicker: View {
 #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(DulcetStrings.playlistDone) { dismiss() }
+                    Button(DulcetStrings.playlistDone, action: commit)
+                        .disabled(committed)
                         .accessibilityIdentifier("dulcet.playlist.addSongs.done")
                 }
             }
             .onAppear(perform: openSearch)
             .onDisappear { searchModel.close() }
             .onChange(of: query) { _, value in searchModel.updateQuery(value) }
+            .onChange(of: source) { _, value in
+                if value == .library { searchFocused = false }
+            }
             .onChange(of: store.librarySession?.readerGeneration) { _, _ in openSearch() }
         }
     }
@@ -62,7 +102,20 @@ struct DulcetPlaylistSongPicker: View {
                 .accessibilityHidden(true)
             TextField(DulcetStrings.playlistAddSongsSearch, text: $query)
                 .textFieldStyle(.plain)
+                .focused($searchFocused)
                 .accessibilityIdentifier("dulcet.playlist.addSongs.search")
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .dulcetForeground(.secondaryTextOnControl)
+                        .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(DulcetStrings.searchClearQuery)
+                .accessibilityShowsLargeContentViewer()
+                .accessibilityIdentifier("dulcet.playlist.addSongs.clear")
+            }
         }
         .padding(.horizontal, DulcetSpacing.sm)
         .frame(minHeight: DulcetMetrics.minimumTouchTarget)
@@ -100,8 +153,9 @@ struct DulcetPlaylistSongPicker: View {
 
     private var libraryContent: some View {
         DulcetReaderScreen(query: .songs) { model in
-            DulcetReaderListBody(model: model) { window in
-                LazyVStack(alignment: .leading, spacing: 0) {
+#if os(iOS)
+            List {
+                DulcetReaderListRows(model: model) { window in
                     ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
                         if !item.isUnavailableOffline, let track = item.playableTrack {
                             songRow(track, rating: item.rating)
@@ -111,28 +165,57 @@ struct DulcetPlaylistSongPicker: View {
                     }
                 }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+#else
+            ScrollView {
+                DulcetReaderListBody(model: model) { window in
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
+                            if !item.isUnavailableOffline, let track = item.playableTrack {
+                                songRow(track, rating: item.rating)
+                                    .dulcetReaderRow(index, in: model)
+                                    .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: false, artwork: true)
+                            }
+                        }
+                    }
+                }
+            }
+#endif
         }
     }
 
     private func songRow(_ track: DulcetTrack, rating: Int?) -> some View {
-        DulcetTrackRow(
+        let selected = selection.contains(track)
+        return DulcetTrackRow(
             track: track.replacingDownloadState(store.downloadState(for: track)),
             showAlbum: true,
             index: 0,
             showsIndex: false,
-            onActivate: { add(track) },
+            onActivate: { selection.toggle(track) },
             publishedRating: rating,
-            activationIdentifier: "dulcet.playlist.addSongs.song"
+            activationIdentifier: "dulcet.playlist.addSongs.song",
+            selection: DulcetTrackRowSelection(
+                isSelected: selected,
+                identifier: "dulcet.playlist.addSongs.toggle",
+                accessibilityLabel: DulcetStrings.playlistSongAction(add: !selected, title: track.title),
+                accessibilityHint: DulcetStrings.playlistSongAction(add: !selected, title: track.title),
+                accessibilityValue: selected ? DulcetStrings.playlistSongAdded : nil
+            )
         ) {
             EmptyView()
         }
         .showingDuration(false)
     }
 
-    private func add(_ track: DulcetTrack) {
-        guard let editor = store.librarySession?.playlists,
-              store.librarySession?.account?.providerInstanceID == track.id.providerInstanceID else { return }
-        editor.appendSongs([track.id.rawID], to: editor.resolvedID(playlistID.rawID))
+    private func commit() {
+        guard !committed else { return }
+        committed = true
+        guard let editor = store.librarySession?.playlists else {
+            dismiss()
+            return
+        }
+        selection.commit(using: editor, playlistID: playlistID.rawID)
         dismiss()
     }
 }

@@ -2992,8 +2992,10 @@ remove and context menu stay. The drag belongs to the list's scroll view, not to
 the list's top or bottom edge, the row carries the list on beneath it, and it lands where the finger
 lifts. The carry captures the ordered Up Next entry IDs at its start. A drop resolves the held ID
 and the gap against the live queue while that order still matches. A change to the upcoming order
-or a system cancellation clears the carry without editing the queue. A phone row is a title and
-an artist on one line each beside a small cover, so a long queue reads as one.
+or a system cancellation clears the carry without editing the queue. The handle's recognizer claims a drag only after
+clear vertical movement; a horizontal gesture stays with the row's native swipe action, including one that starts on
+the handle. A fast full swipe commits Remove, while a slow partial swipe reveals it without removing the entry. A
+phone row is a title and an artist on one line each beside a small cover, so a long queue reads as one.
 
 **Android (2026-09-30)** edits through the same core calls. Its shell differs in one respect: a
 new queue starts only once its first entry has been read from the server, so for that moment the
@@ -5334,7 +5336,12 @@ reference server that string embeds the album's modification time (§16.6), so a
 under a new key and the cache never has to revalidate an image — which it could not do anyway, since
 `/rest` offers no conditional requests (§16.11). `size_bucket` is a small fixed set (96/256/512/1024 px) so the cache does not fragment across
 every layout's exact pixel size. Artwork keys are opaque and may be album- or song-scoped — never
-derived from an item id.
+derived from an item id. Dulcet Server versions album and track references with the album artists' journal
+revision and accepts both old and current references. It resolves album art from the album folder or any track, then
+from a real artist image visible to the requesting account in credited order, and only then emits its stock note.
+An artist's own image may stand in from a real album cover but never from another credited artist's photo.
+An album with no image anywhere uses the app's own designed fallback instead of that note; a real artist image
+is never suppressed.
 
 A saved or connecting account reads cached artwork from the device without waiting for account
 negotiation and without sending an artwork request. Only a connected account may fetch a cache
@@ -5788,7 +5795,9 @@ A live empty answer, an unsupported endpoint (error 70, HTTP 404 or HTTP 501) ma
 hides it without starting playback. Offline, cached or failed reads neither start playback nor revoke a
 station's availability. Other read failures keep the reader's normal cached/error behavior.
 `sonicSimilarity` remains negotiated and recorded; this local-library station path does not depend on an
-external similarity provider.
+external similarity provider. A station's queue has library origin, not the seed artist's own Play/Shuffle
+collection identity. While it plays, that artist's header therefore keeps Play; choosing it replaces the station
+with the artist's own songs. Album and playlist headers use the same own-collection rule.
 
 ### 18.6 Playlists
 
@@ -5807,6 +5816,13 @@ external similarity provider.
   `getPlaylist`, one response each, cached as seen with the entries in the server's order. A
   playlist's header carries its owner, song count, duration, cover art, comment, visibility, and
   whether this account may edit it.
+
+**Adding songs in one pass.** Add Songs holds an ordered pending selection while the person searches and switches
+between Search and Library. Activating a song toggles it: a picked row shows a check and speaks Added, and activating
+it again removes only that pending pick. Done makes one ordinary append of every picked song in pick order; before
+Done it changes nothing. A later picker pass may add the same song again because playlist duplicates remain legal.
+The selection and its controls keep their names, values and 44-point targets at accessibility text sizes and with
+VoiceOver.
 
 **What the reference server does with a playlist write** — OBSERVED 2026-09-23 against a private
 disposable Navidrome 0.63.2 (fixture configuration), pinned by CONF-88:
@@ -8170,6 +8186,14 @@ simulator against a disposable Navidrome behind a dropout proxy: before the chan
 same loss and a 45 s loss both played on without a tap, a 75 s loss resumed by the last try, and
 an unplug while recovery waited left the song paused at Try Again after the network returned. A real call, Bluetooth, a cellular handoff
 and hours in a pocket are ASSUMED to take the same paths and are left to a device use test.
+**2026-12-06 — Multi-select playlist building and presentation corrections (§14.1, §16.14, §18.5, §18.6).**
+Add Songs keeps an ordered pending selection across Search and Library, with row-level undo and one append on Done.
+Artist-seeded stations no longer claim the artist's own Play target. Album release years below 1000 are unknown on
+every client surface, with a valid original-release-date fallback. Album and track art resolution falls back to a real
+artist image before Dulcet Server's stock note; the app replaces that note with its designed fallback only when no
+real image exists. Up Next's reorder recognizer claims
+only vertical drags, leaving fast horizontal flicks to full-swipe Remove and slow partial swipes to reveal it. iPhone
+reader song rows keep duration in VoiceOver rather than drawing it, matching album, playlist and queue rows.
 
 **2026-12-05 — Complete song menus, playlist filling and seeded stations (§18.5, §18.6).**
 Song rows in Search, Library, playlists, Home, Browse and Up Next share Add to Playlist, Rating and the

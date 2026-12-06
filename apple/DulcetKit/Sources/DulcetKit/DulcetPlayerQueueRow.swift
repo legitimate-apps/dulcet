@@ -79,6 +79,8 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
         .onHover { hovered = $0 }
 #endif
         .contextMenu { actions }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(activationIdentifier + ".container")
     }
 
     private var moreIsShown: Bool { hovered || menuFocused }
@@ -188,24 +190,18 @@ struct DulcetPlayerQueueArtwork: View {
     private var bucket: DulcetArtworkSizeBucket { .containing(pixelSize: size * displayScale) }
     private var image: CGImage? {
         guard let reference = artwork.remoteReference else { return nil }
-        return (decodedReference == reference ? decodedImage : nil)
-            ?? store.cachedArtwork(reference, sizeBucket: bucket)
+        guard let image = (decodedReference == reference ? decodedImage : nil)
+            ?? store.cachedArtwork(reference, sizeBucket: bucket) else { return nil }
+        return DulcetStockAlbumImage.isStock(image) ? nil : image
     }
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.12))
-            if let image {
-                Image(decorative: image, scale: displayScale, orientation: .up)
-                    .resizable().scaledToFill()
-            } else {
-                Image(systemName: "music.note")
-                    .font(.system(size: size * 0.45))
-                    .dulcetForeground(.primaryTextOnWindow)
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        DulcetArtworkSurface(
+            artwork: artwork,
+            size: size,
+            image: image.map { Image(decorative: $0, scale: displayScale, orientation: .up) }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous))
         .accessibilityHidden(true)
         .onAppear(perform: start)
         .onChange(of: artwork.remoteReference) { _, _ in start() }

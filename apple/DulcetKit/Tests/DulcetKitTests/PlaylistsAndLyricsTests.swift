@@ -251,6 +251,41 @@ func addingSongsFromTheOpenPlaylistUsesTheExistingAppendEditor() {
     #expect(fake.edits == [.append(playlistID: "p1", songs: ["song-1", "song-2"])])
 }
 
+#if os(macOS) || os(iOS)
+@Test @MainActor
+func theSongPickerKeepsPickOrderAcrossUndoAndCommitsEverySongOnce() throws {
+    let tracks = ["song-1", "song-2", "song-3"].map { rawID in
+        DulcetTrack(
+            id: DulcetProviderItemID(providerInstanceID: "fixture", rawID: rawID),
+            title: rawID,
+            credits: [],
+            albumTitle: nil,
+            duration: .seconds(60),
+            mediaSourceID: nil,
+            artwork: DulcetArtwork(seed: rawID, palette: .indigoCoral)
+        )
+    }
+    var selection = DulcetPlaylistSongPickerSelection()
+    selection.toggle(tracks[1])
+    selection.toggle(tracks[0])
+    selection.toggle(tracks[2])
+    #expect(selection.songIDs == [tracks[1].id.rawID, tracks[0].id.rawID, tracks[2].id.rawID])
+
+    selection.toggle(tracks[0])
+    #expect(!selection.contains(tracks[0]))
+    #expect(selection.songIDs == [tracks[1].id.rawID, tracks[2].id.rawID])
+    selection.toggle(tracks[0])
+    #expect(selection.contains(tracks[0]))
+
+    let fake = RecordingPlaylists()
+    selection.commit(using: DulcetPlaylistEditor(editing: fake, session: nil), playlistID: "p1")
+    #expect(fake.edits == [.append(
+        playlistID: "p1",
+        songs: [tracks[1].id.rawID, tracks[2].id.rawID, tracks[0].id.rawID]
+    )])
+}
+#endif
+
 @Test @MainActor
 func theEditorKeepsProblemsQuestionsAndCreatedIDsFromOutcomes() {
     let fake = RecordingPlaylists()

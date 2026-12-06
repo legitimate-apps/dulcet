@@ -39,6 +39,95 @@ class ArtworkMetadataRegressionTest {
         val rgb=ImageIO.read(ByteArrayInputStream(bytes)).getRGB(0,0)
         assertTrue((rgb and 0xff)>200 && ((rgb shr 16) and 0xff)<30,"Expected replacement blue image")
     }
+    private fun green(bytes:ByteArray) {
+        val rgb=ImageIO.read(ByteArrayInputStream(bytes)).getRGB(0,0)
+        assertTrue(((rgb shr 8) and 0xff)>200 && (rgb and 0xff)<30,"Expected artist green image")
+    }
+    @Test fun inheritedArtistChangesVersionAlbumAndTrackReferencesAndOldIdsStillResolve() {
+        Catalog().use { c ->
+            c.populate()
+            val art = c.files[0].parent.parent.resolve("artist.png")
+            Files.write(art, picture(0xff0000))
+            assertEquals(2, c.ctx.scanner.scan()!!.added)
+            val user = c.ctx.users.create("artwork-versions", "artwork-password", false)
+            val catalog = com.legitimateapps.dulcet.server.api.Catalog(c.ctx.db, c.ctx.access)
+            val ids = c.ids(1)
+            val albumId = ids.single { it.first == "album" }.second
+            val trackId = ids.single { it.first == "track" }.second
+            fun references() = catalog.album(user.id, albumId)!!["coverArt"] as String to
+                catalog.song(user.id, trackId)!!["coverArt"] as String
+            val initial = references()
+            replacePreservingMetadata(art, picture(0x0000ff))
+            assertEquals(2, c.ctx.scanner.scan(force = true)!!.unchanged)
+            val local = references()
+            assertNotEquals(initial, local, "Both dependent references must change after a local artist-image revision")
+            c.ctx.db.write { execute("INSERT INTO api_journal(type,id,op,at) VALUES('artist',?,'upsert',?)", ids.single { it.first == "artist" }.second, System.currentTimeMillis()) }
+            val connected = references()
+            assertNotEquals(local, connected, "Both dependent references must change after a Connections artist revision")
+            for (key in listOf(initial, local, connected).flatMap { listOf(it.first, it.second) }) {
+                blue(c.ctx.artwork.image(key, null, user)!!.bytes)
+                blue(c.ctx.artwork.image(key, 32, user)!!.bytes)
+            }
+            assertEquals(listOf("al-$albumId", "mf-$trackId"), c.ctx.access.let { access ->
+                listOf("al-$albumId", "mf-$trackId").filter { access.canReadArtwork(user, it) }
+            })
+        }
+    }
+
+    @Test fun albumAndTrackUseArtistImageOnlyWhenTheirOwnArtIsMissing() {
+        Catalog().use { c->
+            c.populate()
+            val secondAlbum=c.ctx.config.musicFolder.resolve("artist-1/other/disc2/song2.flac")
+            Fixtures.track(secondAlbum,0.2,c.tags(1))
+            val artistImage=secondAlbum.parent.parent.resolve("artist.png")
+            Files.write(artistImage,picture(0x00ff00))
+            assertEquals(3,c.ctx.scanner.scan()!!.added)
+            val ids=c.ids(1)
+            ids.forEach {green(c.image(it))}
+        }
+    }
+    @Test fun brokenAlbumAndEmbeddedSourcesFallBackToTheRealArtistImage() {
+        Catalog().use { c ->
+            c.populate()
+            Files.write(c.files[0].resolveSibling("cover.png"), byteArrayOf(1, 2, 3, 4))
+            Files.write(c.files[0].parent.parent.resolve("artist.png"), picture(0x00ff00))
+            assertEquals(2, c.ctx.scanner.scan()!!.added)
+            val ids = c.ids(1)
+            ids.forEach { green(c.image(it)) }
+            val track = ids.single { it.first == "track" }.second
+            c.ctx.db.write {
+                execute("UPDATE album SET folder_art=NULL,art_track_id=? WHERE id=?", track, ids.single { it.first == "album" }.second)
+                execute("UPDATE track SET has_embedded_art=0 WHERE id=?", track)
+            }
+            ids.forEach { green(c.image(it)) }
+        }
+    }
+
+    @Test fun validPrefixButUndecodableAlbumArtFallsBackToTheRealArtist() {
+        val corrupt = listOf(
+            byteArrayOf(0x89.toByte(), 0x50, 0, 0, 0, 0, 0, 0),
+            byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte())
+        )
+        for (bytes in corrupt) Catalog().use { c ->
+            c.populate()
+            Files.write(c.files[0].resolveSibling("cover.png"), bytes)
+            Files.write(c.files[0].parent.parent.resolve("artist.png"), picture(0x00ff00))
+            assertEquals(2, c.ctx.scanner.scan()!!.added)
+            c.ids(1).forEach {
+                green(c.image(it))
+                green(c.image(it, 32))
+            }
+        }
+    }
+
+    @Test fun wholeWebpAlbumArtStillPassesThroughWithoutReencoding() {
+        Catalog().use { c ->
+            val bytes = artworkFixture("webp")
+            val image = c.ctx.artwork.sized("whole-webp", com.legitimateapps.dulcet.server.media.Image(bytes, "image/webp"), 32)
+            assertContentEquals(bytes, image.bytes)
+        }
+    }
+
     private fun replacePreservingMetadata(path:Path,bytes:ByteArray) {
         val size=Files.size(path);val mtime=Files.getLastModifiedTime(path)
         assertEquals(size,bytes.size.toLong(),"Replacement fixture must retain exact source size")
@@ -47,7 +136,6 @@ class ArtworkMetadataRegressionTest {
     }
     private fun assertPublished(c:Catalog,head:Long,expected:List<Pair<String,String>>) {
         val events=c.events(head)
-        println("GENERATED_ART_METADATA expectedTypes=${expected.map {it.first}} counts="+events.groupingBy {it.first+":"+it.third}.eachCount())
         for((type,id) in expected)assertTrue(Triple(type,id,"upsert") in events,"Changed $type artwork must notify cursor clients")
     }
     @Test fun sameSizeAndMtimeFolderCoverReplacementPublishesInheritedArtwork() {

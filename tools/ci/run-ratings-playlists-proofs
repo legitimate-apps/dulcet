@@ -180,9 +180,19 @@ iphone)
         "$RUNNER_TEMP/dulcet-ios-playlist-edits-junit/TEST-DulcetiOSUITests.xml" \
         DulcetiOSUITests
     # Every song surface offers the complete menu; an empty playlist fills from its page and Edit;
-    # song and artist Create Station start their returned candidates (spec §18.5, §18.6).
+    # song and artist Create Station start their returned candidates (spec §18.5, §18.6). The
+    # opt-in album fixtures leave the default corpus count untouched while pinning sentinel-year
+    # and stock-art presentation against a real-cover positive control.
+    presentation_music="$RUNNER_TEMP/r14-presentation-music"
+    rm -rf "$presentation_music"
+    cp -R "$ROOT/music" "$presentation_music"
+    tools/seed-presentation-probe --music "$presentation_music" --runtime native \
+        --ffmpeg "$(tools/conformance-env/read-pin ffmpeg.darwin.path)"
+    python3 tools/conformance-env/lyrics-fault-proxy --port 4550 --upstream http://127.0.0.1:4783 &
+    presentation_proxy_pid=$!
+    trap 'kill "$presentation_proxy_pid" >/dev/null 2>&1 || true' EXIT
     TEST_RUNNER_DULCET_UI_TEST_SERVER_URL=http://127.0.0.1:4783 tools/ci/with-my-library-fixture \
-        --root "$ROOT/song-menus-iphone" --music "$ROOT/music" \
+        --root "$ROOT/song-menus-iphone" --music "$presentation_music" \
         --ffmpeg "$(tools/conformance-env/read-pin ffmpeg.darwin.path)" \
         --ffprobe "$(dirname "$(tools/conformance-env/read-pin ffmpeg.darwin.path)")/ffprobe" \
         -- tools/ci/run-song-menus-proofs

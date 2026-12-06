@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.tv
 
 import androidx.compose.ui.semantics.disabled
+import com.legitimateapps.dulcet.displayReleaseYear
 import com.legitimateapps.dulcet.library.trackDisplayTitle
 import com.legitimateapps.dulcet.library.playPlaylist
 import com.legitimateapps.dulcet.library.queuePlaylistTrack
@@ -1600,7 +1601,7 @@ private fun Resources.albumNotice(publication: AndroidLibraryPublication, refres
 private fun TvAlbumMetadata(album: AndroidLibraryItem.Album, publication: AndroidLibraryPublication,
                             tracks: List<AndroidLibraryItem.Track>) {
     val parts = mutableListOf<String>()
-    (album.originalReleaseDate?.take(4) ?: album.year?.toString())?.let { parts += it }
+    (displayReleaseYear(album.year, album.originalReleaseDate))?.let { parts += it }
     val count = publication.total ?: tracks.size
     if (count > 0) parts += pluralStringResource(R.plurals.tv_track_count, count, count)
     tvLongDuration(album.durationMilliseconds ?: tracks.mapNotNull { it.durationMilliseconds }.sum())?.let { parts += it }
@@ -2708,7 +2709,7 @@ internal fun TvCard(account: SearchAccount, item: AndroidLibraryItem, tag: Strin
         // The second line rides in the title's slot: tv-material's subtitle slot draws at 60% whatever colour it is given.
         title = {
             val year = if (width == TV_NOTICE_SHELF_TILE && item is AndroidLibraryItem.Album)
-                item.originalReleaseDate?.take(4) ?: item.year?.toString() else null
+                displayReleaseYear(item.year, item.originalReleaseDate) else null
             val captionEnd = year?.takeIf { item is AndroidLibraryItem.Album && !item.artistName.isNullOrBlank() &&
                 caption == tvItemSubtitle(item) }?.let { " · $it" }
             TvCardCaption(item.displayTitle(), caption?.removeSuffix(captionEnd.orEmpty()),
@@ -2763,7 +2764,7 @@ internal fun tvItemArtworkKey(item: AndroidLibraryItem): String? = when (item) {
 
 /** A card's second line, also its options menu's supporting line. */
 internal fun tvItemSubtitle(item: AndroidLibraryItem): String? = if (item is AndroidLibraryItem.Album)
-    listOfNotNull(item.artistName, item.originalReleaseDate?.take(4) ?: item.year?.toString()).joinToString(" · ").ifEmpty { null }
+    listOfNotNull(item.artistName, displayReleaseYear(item.year, item.originalReleaseDate)).joinToString(" · ").ifEmpty { null }
     else if (item is AndroidLibraryItem.Playlist) item.songCount?.let { "$it songs" }
     else item.subtitle()
 

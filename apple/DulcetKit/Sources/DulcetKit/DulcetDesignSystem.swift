@@ -678,6 +678,7 @@ struct DulcetArtworkView: View {
     @State private var operation: (any DulcetArtworkFetchOperation)?
     @State private var loadGeneration = 0
     @State private var retryTask: Task<Void, Never>?
+    @State private var loadFinished = false
 
     /// Waits before each retry of a transient failure. A cover fetched while the network was
     /// briefly unusable -- the local-network prompt still up, a Wi-Fi handover -- otherwise stays
@@ -685,7 +686,12 @@ struct DulcetArtworkView: View {
     static let transientRetryDelays: [Duration] = [.seconds(2), .seconds(8)]
 
     var body: some View {
-        DulcetArtworkSurface(artwork: artwork, size: size, image: shownImage, role: role)
+        let image = shownImage
+        let outcome = artwork.remoteReference?.artworkKey ?? "local"
+        DulcetArtworkSurface(artwork: artwork, size: size, image: image, role: role)
+        .onAppear { recordArtworkOutcome(image) }
+        .onChange(of: image != nil) { _, _ in recordArtworkOutcome(image) }
+        .onChange(of: loadFinished) { _, _ in recordArtworkOutcome(image) }
         .clipShape(RoundedRectangle(cornerRadius: roundsCorners ? DulcetMetrics.artworkCornerRadius(forSize: size) : 0, style: .continuous))
         .overlay {
             if showsBorder {
@@ -717,19 +723,32 @@ struct DulcetArtworkView: View {
         guard let reference = artwork.remoteReference else { return nil }
         let image = (decodedReference == reference ? decodedImage : nil)
             ?? store.cachedArtwork(reference, sizeBucket: sizeBucket)
-        // A server's stock "no photo" picture is no picture of this artist: the app's own disc is
-        // drawn instead, so the page has one look however the server answered.
+        // A server's stock "no photo" picture is no picture of this artist or album: the app's own
+        // designed fallback is drawn instead, so every surface has one look.
         if role == .artist, let image, DulcetStockArtistImage.isStock(image) { return nil }
+        if role == .cover, let image, DulcetStockAlbumImage.isStock(image) { return nil }
         return image.map { Image(decorative: $0, scale: displayScale, orientation: .up) }
+    }
+
+    private func recordArtworkOutcome(_ image: Image?) {
+        guard image != nil || loadFinished else { return }
+        let outcome = artwork.remoteReference?.artworkKey ?? "local"
+        DulcetUIProofMarkers.record("artwork-\(image == nil ? "placeholder" : "image"):\(outcome)")
     }
 
     private func startLoading() {
         cancelLoading()
+        loadFinished = false
         if decodedReference != artwork.remoteReference { decodedImage = nil }
         decodedReference = artwork.remoteReference
         if let reference = artwork.remoteReference,
            let cached = store.cachedArtwork(reference, sizeBucket: sizeBucket, allowingOtherSizes: false) {
             decodedImage = cached
+            loadFinished = true
+            return
+        }
+        guard artwork.remoteReference != nil else {
+            loadFinished = true
             return
         }
         load(attempt: 0)
@@ -747,6 +766,7 @@ struct DulcetArtworkView: View {
                 decodedReference = reference
                 decodedImage = store.cachedArtwork(reference, sizeBucket: sizeBucket, allowingOtherSizes: false)
                     ?? DulcetArtworkMemoryCache.decode(data, maximumPixelSize: sizeBucket.rawValue)
+                loadFinished = true
             case .failed where attempt < Self.transientRetryDelays.count:
                 // Only a transient failure is retried; `.unavailable` means there is no cover.
                 let delay = Self.transientRetryDelays[attempt]
@@ -756,13 +776,14 @@ struct DulcetArtworkView: View {
                     load(attempt: attempt + 1)
                 }
             case .failed, .unavailable, .cancelled:
-                break
+                loadFinished = true
             }
         }
     }
 
     private func cancelLoading() {
         loadGeneration += 1
+        loadFinished = false
         retryTask?.cancel()
         retryTask = nil
         operation?.cancel()
@@ -770,7 +791,7 @@ struct DulcetArtworkView: View {
     }
 }
 
-/// Draw the server's cover directly, using a generated placeholder only while it loads.
+/// Draw real server art, or Dulcet's designed placeholder while it loads or when only a stock note exists.
 struct DulcetArtworkSurface: View {
     let artwork: DulcetArtwork
     let size: CGFloat

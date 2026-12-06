@@ -91,8 +91,8 @@ enum DulcetArtistHeroLayout {
         let covered = albums.filter { $0.artworkKey != nil }
         guard let first = covered.first else { return nil }
         return covered.reduce(first) { newest, album in
-            let lhs = (newest.originalReleaseDate ?? newest.year.map(String.init) ?? "")
-            let rhs = (album.originalReleaseDate ?? album.year.map(String.init) ?? "")
+            let lhs = newest.displayReleaseDate ?? ""
+            let rhs = album.displayReleaseDate ?? ""
             return rhs > lhs ? album : newest
         }
     }

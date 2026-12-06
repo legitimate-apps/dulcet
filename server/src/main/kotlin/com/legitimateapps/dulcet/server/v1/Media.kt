@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.server.v1
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.auth.PasswordVault
 import com.legitimateapps.dulcet.server.media.Artwork
+import com.legitimateapps.dulcet.server.media.Image
 import com.legitimateapps.dulcet.server.musicFile
 import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
@@ -47,15 +48,14 @@ class ApiMedia(private val ctx:ServerContext) {
      * Each lookup still checks this user's current access; only successful source bytes are cached.
      * The shared permits bound all concurrent home requests, not just a single response.
      */
-    suspend fun warmArtwork(ids: List<String>, p: Principal) = coroutineScope {
+    suspend fun warmArtwork(ids: List<String>, p: Principal): Map<String, Image?> = coroutineScope {
         ids.distinct().map { id -> async {
-            artworkWarmup.withPermit { withContext(Dispatchers.IO) { ctx.artwork.image(id,null,p.user); Unit } }
-        } }.awaitAll()
-        Unit
+            id to artworkWarmup.withPermit { withContext(Dispatchers.IO) { ctx.artwork.image(id,null,p.user) } }
+        } }.awaitAll().toMap()
     }
 
-    fun artworkRef(id:String,p:Principal):JsonObject? {
-        val image=ctx.artwork.image(id,null,p.user) ?: return null
+    fun artworkRef(id:String,p:Principal,warmed:Map<String,Image?>?=null):JsonObject? {
+        val image=(if(warmed?.containsKey(id)==true) warmed[id] else ctx.artwork.image(id,null,p.user)) ?: return null
         if(!image.contentType.startsWith("image/")) return null
         val artId="img_${hash(image.bytes)}"
         val path=artRoot.resolve(artId)

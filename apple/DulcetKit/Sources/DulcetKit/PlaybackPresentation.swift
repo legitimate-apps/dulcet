@@ -51,6 +51,11 @@ public struct DulcetPlaybackSource: Sendable, Hashable {
         self.kind = kind
         self.id = id
     }
+
+    /// Similar-song playback is not the seed artist's own Play or Shuffle collection.
+    public static var station: DulcetPlaybackSource {
+        DulcetPlaybackSource(kind: .library, id: nil)
+    }
 }
 
 /// What a page's Play button stands for: a collection played from its start (an album, a playlist,
