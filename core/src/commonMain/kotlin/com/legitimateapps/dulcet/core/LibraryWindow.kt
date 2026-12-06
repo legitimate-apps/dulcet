@@ -1378,7 +1378,13 @@ internal class ListWindow(
      * locally and labelled as such (§16.14); otherwise nothing, loading or unavailable.
      */
     private fun localViewOrEmpty(forceSeen: Boolean = false): LibraryPublication {
-        val rawLocal: List<LibraryItem> = if (forceSeen || !reader.online || (query is LibraryQuery.Songs && failure != null)) {
+        val rawLocal: List<LibraryItem> = if (
+            forceSeen ||
+            !reader.online ||
+            reader.serverUnreachable ||
+            failure is DomainError.Transport ||
+            (query is LibraryQuery.Songs && failure != null)
+        ) {
             when (query) {
                 is LibraryQuery.AlbumList -> cache.localAlbums().let { albums ->
                     val members = albums.map { CacheListMember(CacheItemKind.Album, it.record.rawId) }
@@ -1628,6 +1634,27 @@ internal class AlbumDetailWindow(
     override fun snapshot(): LibraryPublication {
         val cached = cache.album(album.rawId)
         if (cached == null || cached.row.gone) {
+            if (cached != null) {
+                val downloaded = reader.downloads.localTrackRawIds(cache.serverId)
+                val downloadedTracks = cache.allTrackIdsForAlbum(album.rawId)
+                    .filter { it in downloaded }
+                    .mapNotNull { cache.track(it) }
+                if (downloadedTracks.isNotEmpty()) {
+                    val albumMember = CacheListMember(CacheItemKind.Album, album.rawId)
+                    val pending = reader.overlay.pending(
+                        cache.serverId,
+                        downloadedTracks.mapTo(mutableSetOf(albumMember)) { CacheListMember(CacheItemKind.Track, it.rawId) },
+                    )
+                    val header = cached.toItem(pending[albumMember])
+                    val items = downloadedTracks.map {
+                        it.toItem(pending[CacheListMember(CacheItemKind.Track, it.rawId)], LibraryPlayability.Downloaded)
+                    }
+                    return LibraryPublication(
+                        query, 0, LibraryFreshness.Cached(cached.row.fetchedAtWall, LibraryCachedReason.Stale),
+                        null, null, header, items, LibraryItemsState.Present, LibraryItemsOrder.Server,
+                    )
+                }
+            }
             val freshness = when {
                 gone || cached?.row?.gone == true -> LibraryFreshness.Unavailable(LibraryUnavailableReason.Gone)
                 else -> emptyFreshness()

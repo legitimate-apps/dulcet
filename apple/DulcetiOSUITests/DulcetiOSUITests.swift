@@ -7423,7 +7423,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             XCTAssertTrue(app.buttons["Rating"].waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertTrue(app.buttons["Add to Favorites"].waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertTrue(app.buttons.matching(NSPredicate(
-                format: "label IN %@", ["Download", "Keep Download", "Retry Download"]
+                format: "label IN %@", ["Download", "Remove Download", "Retry Download", "Download Again"]
             )).firstMatch.waitForExistence(timeout: 5), "Search must offer the song's download action")
             let create = app.buttons["Create Station"].firstMatch
             XCTAssertTrue(create.waitForExistence(timeout: 5), app.debugDescription)
@@ -7491,7 +7491,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(app.buttons["Create Station"].waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertTrue(app.buttons["Add to Favorites"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons.matching(NSPredicate(
-            format: "label IN %@", ["Download", "Keep Download", "Retry Download"]
+            format: "label IN %@", ["Download", "Remove Download", "Retry Download", "Download Again"]
         )).firstMatch.waitForExistence(timeout: 5), "Now Playing must offer the song's download action")
         attachScreenshot(named: "now-playing-song-menu", app: app)
         closeContextMenu(marker: "Add to Playlist\u{2026}", openedFrom: more.frame, in: app)
@@ -7535,7 +7535,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             station = self.waitForEnabled(app.buttons["Create Station"].firstMatch, timeout: 20)
             favorite = app.buttons["Add to Favorites"].waitForExistence(timeout: 5)
             download = app.buttons.matching(NSPredicate(
-                format: "label IN %@", ["Download", "Keep Download", "Retry Download"]
+                format: "label IN %@", ["Download", "Remove Download", "Retry Download", "Download Again"]
             )).firstMatch.waitForExistence(timeout: 5)
         }
         XCTAssertTrue(offered, "\(title) must offer Add to Playlist: " + app.debugDescription)
@@ -7769,12 +7769,12 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertEqual(finished["bytes"], String(original.count), "The file must hold the server's bytes")
         XCTAssertEqual(finished["sha256"], digest, "The file must hold the server's bytes")
         attachScreenshot(named: "search-result-download-ios", app: app)
-        var showsKept = false
+        var showsRemove = false
         withoutIdleWaits(app) {
             result.press(forDuration: 1.2)
-            showsKept = app.buttons["Keep Download"].waitForExistence(timeout: 10)
+            showsRemove = app.buttons["Remove Download"].waitForExistence(timeout: 10)
         }
-        XCTAssertTrue(showsKept, "The same Search result must see the completed download: " + app.debugDescription)
+        XCTAssertTrue(showsRemove, "The same Search result must see the completed download: " + app.debugDescription)
         attachScreenshot(named: "search-result-downloaded-menu", app: app)
     }
 

@@ -934,6 +934,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             self?.librarySession?.reader?.downloadsChanged()
             self?.downloadStateChangeHandler?()
         }
+        downloadController?.setMissingFilesHandler { [weak self] count in
+            guard count > 0 else { return }
+            self?.librarySession?.post(DulcetStrings.missingDownloadsNotice(count: count))
+        }
         if let providerInstanceID, let restored = restoredForReader {
             // Downloads belong to the saved account, not to a connection: a relaunch -- by the
             // person, or by the system for a transfer that finished while the app was gone --
@@ -1106,6 +1110,18 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                   track.availability == .playable,
                   downloadController?.downloadsEnabled == true else { return }
             downloadController?.requestDownload(track)
+        case let .removeDownloads(ids):
+            guard downloadController?.downloadsEnabled == true,
+                  !ids.isEmpty else { return }
+            let outcome = downloadController?.removeDownloads(ids)
+            if let outcome,
+               outcome.removedRawIDs.isEmpty,
+               outcome.deferredProtectedRawIDs.isEmpty,
+               !outcome.retainedByAutomaticRawIDs.isEmpty {
+                librarySession?.post(DulcetStrings.downloadKeptByAutomatic)
+            }
+        case .verifyStoredDownloads:
+            downloadController?.verifyStoredFiles()
         case let .playbackControl(intent):
             playbackController?.send(intent)
         case let .showAlbum(id):

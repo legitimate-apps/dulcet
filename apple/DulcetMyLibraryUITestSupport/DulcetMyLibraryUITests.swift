@@ -976,7 +976,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
             .matching(NSPredicate(format: "identifier == %@ OR label == %@", "dulcet.membership.track.\(trackIDs[0])", "Remove Album from Library")).firstMatch
         XCTAssertTrue(nowPlayingRemove.waitForExistence(timeout: 15), app.debugDescription)
         let nowPlayingDownload = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == 'dulcet.now-playing.download' OR label IN %@", ["Download", "Keep Download", "Retry Download"])).firstMatch
+            .matching(NSPredicate(format: "identifier == 'dulcet.now-playing.download' OR label IN %@", ["Download", "Remove Download", "Retry Download", "Download Again"])).firstMatch
         XCTAssertTrue(nowPlayingDownload.waitForExistence(timeout: 15), app.debugDescription)
         try capture("r10-03-now-playing-menu")
 

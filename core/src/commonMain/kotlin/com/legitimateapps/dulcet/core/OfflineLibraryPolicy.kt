@@ -40,6 +40,11 @@ public data class PlaylistDownloadSummary(
     val songsKnown: Boolean,
 )
 public data class ArtworkCacheBudgetPlan(val targetEvictableBytes: Long, val protectedArtworkKeys: List<String>)
+public data class ExplicitDownloadRemovalResult(
+    val removed: List<DownloadRecord>,
+    val retainedByAutomaticRawIds: Set<String>,
+    val deferredProtectedRawIds: Set<String>,
+)
 
 /**
  * Account-scoped retention decisions. All methods run on the download executor's confined thread.
@@ -52,6 +57,7 @@ internal class OfflineLibraryPolicy(
     private val queries get() = database.offlineLibraryQueries
     private val writes = mutableMapOf<String, CacheWrite>()
     private var protected = emptySet<DownloadIdentity>()
+    private val pendingExplicitRemovals = mutableSetOf<DownloadIdentity>()
     private val artworkUsage = mutableMapOf<String, ArtworkUsage>()
 
     init {
@@ -120,7 +126,10 @@ internal class OfflineLibraryPolicy(
         songs.forEach { rawId ->
             val rows = engine.recordsForItem(serverId, rawId).filterNot { isCache(it.identity) }
             when {
-                rows.any { it.state == DownloadState.Complete || it.state == DownloadState.Stale } -> downloaded++
+                rows.any {
+                    (it.state == DownloadState.Complete || it.state == DownloadState.Stale) &&
+                        engine.destinationMatchesMetadata(it.downloadId)
+                } -> downloaded++
                 rows.any { it.state == DownloadState.Queued || it.state == DownloadState.Downloading || it.state == DownloadState.Interrupted } -> pending++
             }
         }
@@ -381,11 +390,64 @@ internal class OfflineLibraryPolicy(
         return keys.toList()
     }
 
+    /**
+     * Removes explicit downloads for [rawIds] through the core ownership model (spec §14.5.1–§14.5.2):
+     * - If an item is also owned by Automatic Downloads or a downloaded playlist, explicit ownership
+     *   is released and the file remains retained under automatic ownership.
+     * - If an item is currently protected by active playback or preload, explicit ownership is cleared
+     *   immediately and file deletion is deferred until [setProtectedIdentities] releases it.
+     * - Otherwise the file and database row are deleted immediately.
+     */
+    fun releaseExplicitDownloads(serverId: String, rawIds: Collection<String>): ExplicitDownloadRemovalResult {
+        require(serverId.isNotBlank())
+        engine.requireMediaBinding(serverId)
+        val removed = mutableListOf<DownloadRecord>()
+        val retainedByAutomatic = mutableSetOf<String>()
+        val deferredProtected = mutableSetOf<String>()
+        rawIds.asSequence().filter(String::isNotBlank).distinct().forEach { rawId ->
+            val retainedRows = engine.recordsForItem(serverId, rawId).filterNot { isCache(it.identity) }
+            retainedRows.forEach { row ->
+                val identity = row.identity
+                val old = engine.retention(identity)
+                when {
+                    old?.automatic_download == 1L -> {
+                        engine.releaseExplicitDownload(identity)
+                        retainedByAutomatic += rawId
+                    }
+                    identity in protected -> {
+                        queries.upsertRetention(
+                            identity.serverId,
+                            identity.rawId,
+                            identity.transcodeProfile,
+                            0,
+                            0,
+                            old?.added_rank ?: 0,
+                            old?.last_access_wall ?: row.updatedAtWallClock,
+                        )
+                        pendingExplicitRemovals += identity
+                        deferredProtected += rawId
+                    }
+                    else -> {
+                        pendingExplicitRemovals -= identity
+                        engine.releaseExplicitDownload(identity)?.let(removed::add)
+                    }
+                }
+            }
+        }
+        return ExplicitDownloadRemovalResult(removed, retainedByAutomatic, deferredProtected)
+    }
+
     fun setProtectedIdentities(identities: Set<DownloadIdentity>) {
         check(engine.isMediaBindingCurrent()) { "media binding was revoked" }
         identities.forEach { engine.requireMediaBinding(it.serverId) }
-        val releasedServers = (protected - identities).map { it.serverId }.toSet()
+        val released = protected - identities
+        val releasedServers = released.map { it.serverId }.toSet()
         protected = identities.toSet()
+        released.forEach { id ->
+            if (pendingExplicitRemovals.remove(id) && isCache(id)) {
+                engine.remove(id)
+            }
+        }
         releasedServers.forEach { evict(it, 0) }
     }
 
@@ -395,17 +457,43 @@ internal class OfflineLibraryPolicy(
             old.explicit_download, old.automatic_download, old.added_rank, wallClockMilliseconds)
     }
 
-    fun offlinePlaybackPlan(serverId: String, rawId: String, wallClockMilliseconds: Long): OfflinePlaybackPlanResult {
-        val rows = engine.recordsForItem(serverId, rawId)
-            .sortedWith(compareBy<DownloadRecord> { isCache(it.identity) }.thenBy { it.identity.isTranscoded })
-        rows.forEach { row ->
+    fun offlinePlaybackPlan(
+        serverId: String,
+        rawId: String,
+        wallClockMilliseconds: Long,
+        requestedQuality: StreamingQuality = StreamingQuality.Original,
+        allowLowerQualityFallback: Boolean = true,
+    ): OfflinePlaybackPlanResult {
+        val allRows = engine.recordsForItem(serverId, rawId)
+        val retainedRows = allRows.filterNot { isCache(it.identity) }.sortedBy { it.identity.isTranscoded }
+        val cacheRows = allRows.filter { isCache(it.identity) }
+        val matchingCacheRows = cacheRows
+            .filter { parseStreamCacheQuality(it.identity.transcodeProfile).satisfies(requestedQuality) }
+            .sortedBy { qualityPreferenceRank(parseStreamCacheQuality(it.identity.transcodeProfile), requestedQuality) }
+        val fallbackCacheRows = if (allowLowerQualityFallback) {
+            cacheRows
+                .filterNot { parseStreamCacheQuality(it.identity.transcodeProfile).satisfies(requestedQuality) }
+                .sortedByDescending { parseStreamCacheQuality(it.identity.transcodeProfile)?.maxBitRateKbps ?: Int.MAX_VALUE }
+        } else {
+            emptyList()
+        }
+        var sawMissingRetainedFile = false
+        for (row in retainedRows + matchingCacheRows + fallbackCacheRows) {
+            if (row.state != DownloadState.Complete && row.state != DownloadState.Stale) continue
             val result = engine.offlinePlaybackPlan(row.identity)
             if (result is OfflinePlaybackPlanResult.Available && engine.verifyOffline(result.plan) == OfflinePlaybackVerification.Valid) {
                 markCacheAccess(row.identity, wallClockMilliseconds)
                 return result
             }
+            val retained = !isCache(row.identity)
+            engine.repairMissingOrInvalidRow(row, wallClockMilliseconds)
+            if (retained) sawMissingRetainedFile = true
         }
-        return OfflinePlaybackPlanResult.NotDownloaded
+        return if (sawMissingRetainedFile) {
+            OfflinePlaybackPlanResult.MissingFile
+        } else {
+            OfflinePlaybackPlanResult.NotDownloaded
+        }
     }
 
     fun setCacheBudgetBytes(serverId: String, bytes: Long): List<DownloadRecord> {
@@ -589,6 +677,34 @@ internal class OfflineLibraryPolicy(
 
 /** `library_depth_entry` category of a playlist's download intent; raw id is the playlist's. */
 internal const val PLAYLIST_DOWNLOAD_CATEGORY = "download.playlist"
+
+internal fun streamCacheProfile(
+    container: AudioContainer,
+    quality: StreamingQuality = StreamingQuality.Original,
+): String = "stream:${container.name}:${quality.wireName}"
+
+internal fun parseStreamCacheQuality(transcodeProfile: String): StreamingQuality? {
+    if (!transcodeProfile.startsWith("stream:")) return null
+    val parts = transcodeProfile.split(':')
+    return when (parts.size) {
+        2 -> StreamingQuality.Original
+        3 -> StreamingQuality.fromWireName(parts[2])
+        else -> null
+    }
+}
+
+private fun StreamingQuality?.satisfies(requested: StreamingQuality): Boolean {
+    val actual = this ?: return false
+    val requestedCap = requested.maxBitRateKbps ?: return actual == StreamingQuality.Original
+    val actualCap = actual.maxBitRateKbps ?: return true
+    return actualCap >= requestedCap
+}
+
+private fun qualityPreferenceRank(cached: StreamingQuality?, requested: StreamingQuality): Int = when {
+    cached == requested -> 0
+    cached == StreamingQuality.Original -> 1
+    else -> 2 + (cached?.maxBitRateKbps ?: 0)
+}
 
 /**
  * A playlist created here settled on the server as [serverPlaylistId]: its download intent, kept

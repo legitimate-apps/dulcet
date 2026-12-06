@@ -22,6 +22,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
+import okio.FileSystem
+import okio.Path.Companion.toPath
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -234,9 +236,35 @@ internal class LibraryReader(
      * offline-to-online transition is a reconnect's, whichever entry point requested it; a
      * reconnect that fails leaves the reader offline and the breaker as it was.
      */
+    /**
+     * True when the platform still reports a network path (`online == true`) — for example cellular
+     * away from home — but live server contact has failed with a transport error. Cleared on any
+     * successful server response or connectivity state change.
+     */
+    internal var serverUnreachable: Boolean = false
+        private set
+
+    private fun setServerUnreachable(value: Boolean, republish: Boolean) {
+        val changed = serverUnreachable != value
+        serverUnreachable = value
+        if (!online) return
+        if (changed && republish) {
+            visibleHandles().forEach(ReaderHandle::republish)
+            localPlayabilityChanged?.invoke()
+        } else if (changed && value) {
+            scope.launch {
+                if (online && serverUnreachable) {
+                    visibleHandles().forEach(ReaderHandle::republish)
+                    localPlayabilityChanged?.invoke()
+                }
+            }
+        }
+    }
+
     private fun changeOnline(value: Boolean) {
         if (value && !connected) breaker.reset()
         connected = value
+        serverUnreachable = false
     }
 
     /**
@@ -530,6 +558,9 @@ internal class LibraryReader(
                     reading
                 }
                 is ReaderConnectionOutcome.Failed -> {
+                    if (online && (reading.error == DomainError.Transport.Unreachable || reading.error == DomainError.Transport.Timeout)) {
+                        setServerUnreachable(true, republish = true)
+                    }
                     afterFailedRead(reading.error)
                     reading
                 }
@@ -626,7 +657,7 @@ internal class LibraryReader(
             reconnectRetry = null
             return
         }
-        if (!online && reachable) {
+        if ((!online || serverUnreachable) && reachable) {
             reconnectRetryDelayMillis = config.reconnectRetryInitialMillis
             startReconnect()
         }
@@ -702,7 +733,7 @@ internal class LibraryReader(
                 if (completingReconnect) goOffline()
                 breaker.reset()
             }
-            if (!online) startReconnect()
+            if (!online || (newPath && serverUnreachable)) startReconnect()
             return
         }
         inFlightReconnect?.cancel()
@@ -757,15 +788,21 @@ internal class LibraryReader(
     }
 
     internal var localCollectionsChanged: (() -> Unit)? = null
+    internal var localPlayabilityChanged: (() -> Unit)? = null
 
     /** Recomputes local download playability without reading the server. */
     fun downloadsChanged() {
         checkConfined()
         visibleHandles().forEach { it.republish() }
         localCollectionsChanged?.invoke()
-        // Offline searches re-run entirely on the device. Online searches will recompute
-        // playability when going offline; revalidating them here would read the server.
-        if (!online) revalidateSurfaces()
+        // Offline searches re-run entirely on the device. When the server is unreachable while
+        // still on a network path, republish open searches locally without triggering a new server
+        // read.
+        if (!online) {
+            revalidateSurfaces()
+        } else if (serverUnreachable) {
+            localPlayabilityChanged?.invoke()
+        }
     }
 
     /**
@@ -1013,10 +1050,16 @@ internal class LibraryReader(
             throw cancelled
         } catch (failure: LibraryRequestFailure) {
             if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
+            if (online && (failure.error == DomainError.Transport.Unreachable || failure.error == DomainError.Transport.Timeout)) {
+                setServerUnreachable(true, republish = false)
+            }
             throw failure
         } catch (failure: Throwable) {
             if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
             val error = failure.asReaderError()
+            if (online && (error == DomainError.Transport.Unreachable || error == DomainError.Transport.Timeout)) {
+                setServerUnreachable(true, republish = false)
+            }
             // The local-HTTP policy refuses before any socket opens, so nothing it stops was sent.
             val neverSent = failure is LocalHttpPolicyFailure || provesNeverConnected(failure)
             throw LibraryRequestFailure(error, mayHaveArrived = error == DomainError.Transport.Unreachable && !neverSent)
@@ -1024,6 +1067,7 @@ internal class LibraryReader(
         // This is shared by ordinary reads, held-slot/repeated requests and every outbox send.
         // Nothing downstream may parse, cache, adopt or acknowledge a reply from a retired fence.
         if (refusesIdentity(generation, authorization)) throw ReaderSendRefused()
+        setServerUnreachable(false, republish = true)
         return SentResponse(seq, before, response)
     }
 
@@ -1264,7 +1308,7 @@ internal class LibraryReader(
 
     internal fun trackPlayability(rawId: String, downloaded: Set<String>): LibraryPlayability = when {
         rawId in downloaded -> LibraryPlayability.Downloaded
-        online -> LibraryPlayability.Streamable
+        online && !serverUnreachable -> LibraryPlayability.Streamable
         else -> LibraryPlayability.UnavailableOffline
     }
 }
@@ -1803,18 +1847,40 @@ internal fun interface DownloadedTrackSource {
 
         /**
          * The tracks of one server whose download is `complete`, or `stale` (an update is
-         * available, and the file still plays). A download still queued, running, interrupted or
-         * failed has no file to play.
+         * available, and the file still plays). When [downloadRootPath] is provided, each row is
+         * also checked against the file on disk (regular file, non-empty, matching expected byte
+         * length when recorded) so a vanished or truncated file is never reported playable.
          */
-        fun fromDownloads(database: DulcetDatabase) = object : DownloadedTrackSource {
+        fun fromDownloads(
+            database: DulcetDatabase,
+            downloadRootPath: String? = null,
+            fileSystem: FileSystem? = null,
+        ) = object : DownloadedTrackSource {
+            private val root = downloadRootPath?.takeIf(String::isNotBlank)?.toPath(normalize = true)
+            init {
+                require(root == null || fileSystem != null) {
+                    "fileSystem is required when downloadRootPath is provided"
+                }
+            }
+
+            private fun hasPlayableFile(fileRelativePath: String, expectedByteLength: Long?): Boolean {
+                val base = root ?: return true
+                val fs = fileSystem ?: return false
+                val metadata = fs.metadataOrNull(base / fileRelativePath) ?: return false
+                if (!metadata.isRegularFile) return false
+                val size = metadata.size ?: return false
+                if (size <= 0L) return false
+                return expectedByteLength == null || size == expectedByteLength
+            }
+
             override fun localTrackRawIds(serverId: String): Set<String> =
                 database.downloadsQueries.selectDownloadsForServer(serverId).executeAsList()
-                    .filter { it.state == "complete" || it.state == "stale" }
+                    .filter { (it.state == "complete" || it.state == "stale") && hasPlayableFile(it.file_relative_path, it.expected_byte_length) }
                     .mapTo(mutableSetOf()) { it.raw_id }
 
             override fun downloadedTrackRawIds(serverId: String): Set<String> =
                 database.downloadsQueries.selectDownloadsForServer(serverId).executeAsList()
-                    .filter { it.state == "complete" || it.state == "stale" }
+                    .filter { (it.state == "complete" || it.state == "stale") && hasPlayableFile(it.file_relative_path, it.expected_byte_length) }
                     .filter { row ->
                         val ownership = database.offlineLibraryQueries.selectRetention(
                             serverId, row.raw_id, row.transcode_profile,

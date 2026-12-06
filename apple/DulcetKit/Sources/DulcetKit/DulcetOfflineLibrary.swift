@@ -86,9 +86,25 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
         self.source = source
         self.observe = observe
         self.release = release
+        if let progressive = source as? any DulcetProgressivePlaybackResourceLoading,
+           progressive.loadsWholeRepresentationProgressively {
+            progressive.setWholeRepresentationObserver { data, information in
+                guard !data.isEmpty, Int64(data.count) == information.contentLength else { return }
+                let wholeRequest = DulcetPlaybackResourceLoadRequest(
+                    range: DulcetPlaybackByteRange(start: 0, endInclusive: information.contentLength - 1),
+                    requiresAudioSignature: true
+                )
+                observe(wholeRequest, data, information)
+            }
+        }
     }
     public var loadsWholeRepresentationProgressively: Bool {
         (source as? any DulcetProgressivePlaybackResourceLoading)?.loadsWholeRepresentationProgressively ?? false
+    }
+    public func setWholeRepresentationObserver(
+        _ observer: (@Sendable (Data, DulcetPlaybackContentInformation) -> Void)?
+    ) {
+        (source as? any DulcetProgressivePlaybackResourceLoading)?.setWholeRepresentationObserver(observer)
     }
     public func loadProgressively(_ request: DulcetPlaybackResourceLoadRequest,
         receive: @escaping @Sendable (Data, DulcetPlaybackContentInformation) -> Void,
@@ -105,7 +121,7 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
             received.append(data)
             receive(data, information)
         }, completion: { [observe] outcome in
-            if case let .loaded(_, information) = outcome {
+            if case let .loaded(_, information) = outcome, !received.data.isEmpty {
                 observe(request, received.data, information)
             }
             completion(outcome)

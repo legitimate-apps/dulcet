@@ -26,6 +26,24 @@ public class AppleDownloadReconciliationOutcomeDto internal constructor(
     public val interruptedDownloadIdentifiers: List<String>,
     public val recoveredDownloadIdentifiers: List<String>,
     public val errorKind: String?,
+    public val missingFileRawIds: List<String> = emptyList(),
+)
+
+/** Result of verifying complete/stale downloaded and cached files on disk. */
+public class AppleStoredFilesVerificationOutcomeDto internal constructor(
+    public val missingDownloadIdentifiers: List<String>,
+    public val missingFileRawIds: List<String>,
+    public val removedCacheDownloadIdentifiers: List<String>,
+    public val errorKind: String?,
+)
+
+/** Result of removing explicit downloads through the core offline ownership path. */
+public class AppleDownloadRemovalOutcomeDto internal constructor(
+    public val taskIdentifiersToCancel: List<String>,
+    public val removedRawIds: List<String>,
+    public val retainedByAutomaticRawIds: List<String>,
+    public val deferredProtectedRawIds: List<String>,
+    public val errorKind: String?,
 )
 
 /** A complete, signed request ready for the platform-owned URLSession executor. */
@@ -354,9 +372,37 @@ public class AppleDownloadClient(
             interruptedDownloadIdentifiers = result.interruptedRows.map { it.value },
             recoveredDownloadIdentifiers = result.recoveredPromotions.map { it.value },
             errorKind = null,
+            missingFileRawIds = result.missingFileRawIds.toList(),
         )
     } catch (_: Throwable) {
         AppleDownloadReconciliationOutcomeDto(emptyList(), emptyList(), emptyList(), "persistence")
+    }
+
+    public fun verifyStoredFiles(wallClockMilliseconds: Long): AppleStoredFilesVerificationOutcomeDto = try {
+        requireReconciled()
+        val result = requireNotNull(engine).verifyStoredFiles(account.providerInstanceId, wallClockMilliseconds)
+        AppleStoredFilesVerificationOutcomeDto(
+            missingDownloadIdentifiers = result.missingDownloadIds.map { it.value },
+            missingFileRawIds = result.missingFileRawIds.toList(),
+            removedCacheDownloadIdentifiers = result.removedCacheIds.map { it.value },
+            errorKind = null,
+        )
+    } catch (_: Throwable) {
+        AppleStoredFilesVerificationOutcomeDto(emptyList(), emptyList(), emptyList(), "persistence")
+    }
+
+    public fun removeDownloads(rawIds: List<String>): AppleDownloadRemovalOutcomeDto = try {
+        requireReconciled()
+        val result = requireNotNull(offline).releaseExplicitDownloads(account.providerInstanceId, rawIds)
+        AppleDownloadRemovalOutcomeDto(
+            taskIdentifiersToCancel = result.removed.map { it.downloadId.value },
+            removedRawIds = result.removed.map { it.identity.rawId }.distinct(),
+            retainedByAutomaticRawIds = result.retainedByAutomaticRawIds.toList(),
+            deferredProtectedRawIds = result.deferredProtectedRawIds.toList(),
+            errorKind = null,
+        )
+    } catch (_: Throwable) {
+        AppleDownloadRemovalOutcomeDto(emptyList(), emptyList(), emptyList(), emptyList(), "persistence")
     }
 
     public fun startPrepareOriginalDownload(
@@ -378,7 +424,7 @@ public class AppleDownloadClient(
                 rawId = rawId,
                 transcodeProfile = DownloadIdentity.ORIGINAL_PROFILE,
             )
-            val existing = policy.record(identity)
+            val existing = policy.prepareManualRetryIfNeeded(identity, wallClockMilliseconds)
             if (existing != null) policy.enqueue(DownloadRequest(identity, sourceContainer, null,
                 DownloadServerSnapshot(durationMilliseconds.takeIf { it >= 0 }, null),
                 credentialGeneration, wallClockMilliseconds))
@@ -497,8 +543,10 @@ public class AppleDownloadClient(
                 policy.recordFailure(downloadId, promoted.error, wallClockMilliseconds)
                 AppleDownloadPromotionOutcomeDto("interrupted", -1, promoted.error.appleDownloadKind())
             }
-            DownloadPromotionResult.MissingTemporaryFile ->
+            DownloadPromotionResult.MissingTemporaryFile -> {
+                policy.recordFailure(downloadId, DomainError.Transport.Unreachable, wallClockMilliseconds)
                 AppleDownloadPromotionOutcomeDto("interrupted", -1, "missingTemporaryFile")
+            }
             DownloadPromotionResult.UnknownDownload ->
                 AppleDownloadPromotionOutcomeDto("notDownloaded", -1, "unknownDownload")
         }
@@ -583,11 +631,27 @@ public class AppleDownloadClient(
 
     public fun status(rawId: String): AppleDownloadStatusOutcomeDto = try {
         requireReconciled()
-        val record = requireNotNull(engine).record(originalIdentity(rawId))
-        val cached = requireNotNull(engine).recordsForItem(account.providerInstanceId, rawId).firstOrNull {
-            it.state in setOf(DownloadState.Complete, DownloadState.Stale)
+        val policy = requireNotNull(engine)
+        val record = policy.record(originalIdentity(rawId))
+        val originalCacheOnly = record != null && policy.isCacheOnly(record.identity)
+        if (record != null && !originalCacheOnly && (record.state == DownloadState.Complete || record.state == DownloadState.Stale)) {
+            if (!policy.destinationMatchesMetadata(record.downloadId)) {
+                return AppleDownloadStatusOutcomeDto("missingFile", null, null)
+            }
+            return AppleDownloadStatusOutcomeDto(record.state.appleState(), null, record.retryNotBeforeWallClock)
         }
-        AppleDownloadStatusOutcomeDto(if (cached != null && record?.state !in setOf(DownloadState.Complete, DownloadState.Stale)) (if (cached.state == DownloadState.Stale) "stale" else "cached") else record?.state.appleState(), null, record?.retryNotBeforeWallClock)
+        val validCached = policy.recordsForItem(account.providerInstanceId, rawId).firstOrNull { row ->
+            (row.state == DownloadState.Complete || row.state == DownloadState.Stale) &&
+                policy.destinationMatchesMetadata(row.downloadId)
+        }
+        val state = if (validCached != null && (record == null || originalCacheOnly)) {
+            if (validCached.state == DownloadState.Stale) "stale" else "cached"
+        } else if (originalCacheOnly) {
+            "notDownloaded"
+        } else {
+            record?.state.appleState()
+        }
+        AppleDownloadStatusOutcomeDto(state, null, record?.retryNotBeforeWallClock)
     } catch (_: Throwable) {
         AppleDownloadStatusOutcomeDto("notDownloaded", "persistence", null)
     }
@@ -668,10 +732,26 @@ public class AppleDownloadClient(
         ApplePlaybackRedirectDecisionDto("reject", emptyList())
     }
 
-    public fun localPlaybackPlan(rawId: String): AppleLocalPlaybackPlanOutcomeDto = try {
+    public fun localPlaybackPlan(rawId: String): AppleLocalPlaybackPlanOutcomeDto =
+        localPlaybackPlanForQuality(rawId, StreamingQuality.Original.wireName, allowLowerQualityFallback = true)
+
+    public fun localPlaybackPlanForQuality(
+        rawId: String,
+        preferredQualityWireName: String,
+        allowLowerQualityFallback: Boolean,
+    ): AppleLocalPlaybackPlanOutcomeDto = try {
         requireReconciled()
         val policy = requireNotNull(engine)
-        when (val result = requireNotNull(offline).offlinePlaybackPlan(account.providerInstanceId, rawId, (platform.Foundation.NSDate().timeIntervalSince1970 * 1000).toLong())) {
+        val quality = StreamingQuality.fromWireName(preferredQualityWireName) ?: StreamingQuality.Original
+        when (
+            val result = requireNotNull(offline).offlinePlaybackPlan(
+                serverId = account.providerInstanceId,
+                rawId = rawId,
+                wallClockMilliseconds = (platform.Foundation.NSDate().timeIntervalSince1970 * 1000).toLong(),
+                requestedQuality = quality,
+                allowLowerQualityFallback = allowLowerQualityFallback,
+            )
+        ) {
             is OfflinePlaybackPlanResult.Available -> when (policy.verifyOffline(result.plan)) {
                 OfflinePlaybackVerification.Valid -> AppleLocalPlaybackPlanOutcomeDto(
                     AppleLocalPlaybackPlanDto(result.plan),
@@ -760,23 +840,55 @@ public class AppleDownloadClient(
         try {
             requireReconciled()
             val ids = rawIds.toSet()
-            requireNotNull(offline).setProtectedIdentities(requireNotNull(engine).records(account.providerInstanceId)
-                .filter { it.identity.rawId in ids }.map { it.identity }.toSet() +
-                rawIds.flatMap { rawId -> AudioContainer.entries.map { container ->
-                    DownloadIdentity(account.providerInstanceId, rawId, "stream:${container.name}")
-                } })
+            val protectedStreamIdentities = rawIds.flatMap { rawId ->
+                AudioContainer.entries.flatMap { container ->
+                    listOf(DownloadIdentity(account.providerInstanceId, rawId, "stream:${container.name}")) +
+                        StreamingQuality.entries.map { quality ->
+                            DownloadIdentity(account.providerInstanceId, rawId, streamCacheProfile(container, quality))
+                        }
+                }
+            }
+            requireNotNull(offline).setProtectedIdentities(
+                requireNotNull(engine).records(account.providerInstanceId)
+                    .filter { it.identity.rawId in ids }.map { it.identity }.toSet() +
+                    protectedStreamIdentities,
+            )
         } catch (_: Throwable) { }
     }
 
     public fun beginStreamingCache(rawId: String, container: AudioContainer, totalLength: Long,
-        durationMilliseconds: Long, rangeStart: Long, credentialGeneration: Long, wallClockMilliseconds: Long): String? = try {
+        durationMilliseconds: Long, rangeStart: Long, credentialGeneration: Long, wallClockMilliseconds: Long): String? =
+        beginStreamingCacheForQuality(
+            rawId, container, StreamingQuality.Original.wireName,
+            totalLength, durationMilliseconds, rangeStart, credentialGeneration, wallClockMilliseconds,
+        )
+
+    public fun beginStreamingCacheForQuality(
+        rawId: String,
+        container: AudioContainer,
+        qualityWireName: String,
+        totalLength: Long,
+        durationMilliseconds: Long,
+        rangeStart: Long,
+        credentialGeneration: Long,
+        wallClockMilliseconds: Long,
+    ): String? = try {
         requireReconciled()
         check(!identityRejected)
+        val quality = StreamingQuality.fromWireName(qualityWireName) ?: StreamingQuality.Original
         val source = database?.database?.offlineLibraryQueries?.selectSourceSnapshot(account.providerInstanceId, rawId)?.executeAsOneOrNull()
-        requireNotNull(offline).beginCacheWrite(DownloadRequest(
-            DownloadIdentity(account.providerInstanceId, rawId, "stream:${container.name}"), container,
-            PlaybackContentLength.Exact(totalLength), DownloadServerSnapshot(source?.duration_milliseconds ?: durationMilliseconds.takeIf { it >= 0 }, source?.size_bytes),
-            credentialGeneration, wallClockMilliseconds), responseStatus = 206, rangeStart = rangeStart)?.writeId
+        requireNotNull(offline).beginCacheWrite(
+            DownloadRequest(
+                DownloadIdentity(account.providerInstanceId, rawId, streamCacheProfile(container, quality)),
+                container,
+                PlaybackContentLength.Exact(totalLength),
+                DownloadServerSnapshot(source?.duration_milliseconds ?: durationMilliseconds.takeIf { it >= 0 }, source?.size_bytes),
+                credentialGeneration,
+                wallClockMilliseconds,
+            ),
+            responseStatus = 206,
+            rangeStart = rangeStart,
+        )?.writeId
     } catch (_: Throwable) { null }
 
     public fun appendStreamingCache(writeId: String, bytes: NSData, offset: Long): Boolean = try {

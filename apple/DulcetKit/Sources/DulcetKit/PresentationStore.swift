@@ -20,6 +20,10 @@ public enum DulcetPresentationAction: Sendable, Hashable {
     /// Downloads a track a reader screen drew: the track itself, since the reader's pages are not
     /// in any album list the source holds.
     case requestDownload(DulcetTrack)
+    /// Removes explicit downloads through the core offline ownership path.
+    case removeDownloads([DulcetProviderItemID])
+    /// Verifies stored download/cache files on disk (e.g. on foreground return).
+    case verifyStoredDownloads
     /// Shows one library album from anywhere in the app.
     case showAlbum(DulcetProviderItemID)
     /// Shows one library artist from anywhere in the app.
@@ -445,6 +449,22 @@ public final class DulcetPresentationStore {
     /// Downloads a track wherever it is drawn (spec §14.5).
     public func requestDownload(_ track: DulcetTrack) {
         source.send(.requestDownload(track))
+    }
+
+    /// Removes one explicit download through the core offline ownership path.
+    public func removeDownload(_ id: DulcetProviderItemID) {
+        source.send(.removeDownloads([id]))
+    }
+
+    /// Removes explicit downloads for several tracks (such as an album) through the core path.
+    public func removeDownloads(_ ids: [DulcetProviderItemID]) {
+        guard !ids.isEmpty else { return }
+        source.send(.removeDownloads(ids))
+    }
+
+    /// Checks stored downloaded files on disk and surfaces any missing files before playback.
+    public func verifyStoredDownloads() {
+        source.send(.verifyStoredDownloads)
     }
 
     /// Shows a destination's root: Library's grid, whatever was open on top of it.

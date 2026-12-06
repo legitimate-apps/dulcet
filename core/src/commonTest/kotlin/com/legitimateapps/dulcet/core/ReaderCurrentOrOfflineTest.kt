@@ -835,4 +835,174 @@ class ReaderCurrentOrOfflineTest {
         assertEquals(200, pubs.last.items.size, "the page the person asked for never arrived")
         assertEquals(LibraryFreshness.Live, pubs.last.freshness)
     }
+
+    @Test
+    fun rescanRegeneratingTrackIdsReassociatesCompletedDownloads() = sessionTest { env ->
+        val cache = env.cache()
+        val album = CacheAlbumRecord("alb-rescan", "Rescan Album", songCount = 1)
+        val oldTrack = CacheTrackRecord(
+            rawId = "old-t1",
+            albumRawId = "alb-rescan",
+            title = "Opening Track",
+            albumTitle = "Rescan Album",
+            discNumber = 1,
+            trackNumber = 1,
+            durationMilliseconds = 180_000,
+            sourceContainer = AudioContainer.Flac,
+        )
+        cache.writeAlbumDetail(CacheWriteStamp(cache.issue(), 1_000, "e1"), album, listOf(oldTrack))
+
+        val db = env.database.database
+        db.downloadsQueries.insertExistingDownload(
+            server_id = cache.serverId,
+            raw_id = "old-t1",
+            transcode_profile = DownloadIdentity.ORIGINAL_PROFILE,
+            download_id = "download:rescan-1",
+            state = "complete",
+            file_relative_path = "download:rescan-1.flac",
+            expected_byte_length = 1234L,
+            file_size_bytes = 1234L,
+        )
+        db.downloadsQueries.insertDownloadPolicyState(
+            server_id = cache.serverId,
+            raw_id = "old-t1",
+            transcode_profile = DownloadIdentity.ORIGINAL_PROFILE,
+            expected_container = "flac",
+            source_duration_milliseconds = 180_000,
+            source_size_bytes = 1234L,
+            enqueue_sequence = 0,
+            auth_generation = 1,
+            updated_at_wall_clock = 1_000,
+        )
+        db.offlineLibraryQueries.upsertRetention(cache.serverId, "old-t1", DownloadIdentity.ORIGINAL_PROFILE, 1, 0, 0, 1_000)
+
+        // Server rescan assigns a brand-new track ID for the same song on the same album.
+        val newTrack = oldTrack.copy(rawId = "new-t1")
+        cache.writeAlbumDetail(CacheWriteStamp(cache.issue(), 2_000, "e2"), album, listOf(newTrack))
+
+        val source = DownloadedTrackSource.fromDownloads(db)
+        assertEquals(setOf("new-t1"), source.downloadedTrackRawIds(cache.serverId))
+        val moved = db.downloadsQueries.selectDownloadByIdentity(cache.serverId, "new-t1", DownloadIdentity.ORIGINAL_PROFILE).executeAsOneOrNull()
+        assertEquals("download:rescan-1.flac", moved?.file_relative_path)
+        assertEquals("complete", moved?.state)
+        assertNull(db.downloadsQueries.selectDownloadByIdentity(cache.serverId, "old-t1", DownloadIdentity.ORIGINAL_PROFILE).executeAsOneOrNull())
+    }
+
+    @Test
+    fun awayFromHomeUnreachableServerShowsCachedLibraryAndMarksUndownloadedTracksUnavailable() = sessionTest { env ->
+        val session = LibraryReaderSession(
+            env.database.database,
+            env.cache(),
+            env.server,
+            env.scope,
+            LibraryReaderConfig(lookAheadMaxPerViewport = 0),
+            downloads = DownloadedTrackSource { setOf("album-0003-track-0") },
+            formPost = false,
+            foreground = false,
+        )
+        session.reader.connect()
+        val albumPubs = Recorder<LibraryPublication>(env.server)
+        val gridHandle = session.reader.open(grid, albumPubs)
+        advanceUntilIdle()
+        assertEquals(LibraryFreshness.Live, albumPubs.last.freshness)
+        val detailPubs = Recorder<LibraryPublication>(env.server)
+        val detailHandle = session.reader.open(LibraryQuery.Album(albumId(3)), detailPubs)
+        advanceUntilIdle()
+        assertTrue(detailPubs.last.items.isNotEmpty())
+
+        // User leaves home: phone still has cellular (online == true) but server is unreachable.
+        env.server.failWithError["getAlbumList2"] = DomainError.Transport.Unreachable
+        env.server.failWithError["getScanStatus"] = DomainError.Transport.Unreachable
+        val newestPubs = Recorder<LibraryPublication>(env.server)
+        val newestHandle = session.reader.open(LibraryQuery.AlbumList(AlbumListType.Newest), newestPubs)
+        advanceUntilIdle()
+
+        // Unseen sort order falls back to LocalView of browsed albums instead of an empty error.
+        assertEquals(LibraryItemsOrder.LocalView, newestPubs.last.order)
+        assertTrue(newestPubs.last.items.isNotEmpty(), "cached albums must stay browsable away from home")
+
+        // Reconnect failure republishes open detail screen so undownloaded tracks are marked UnavailableOffline.
+        session.reader.reconnect()
+        advanceUntilIdle()
+        val tracks = detailPubs.last.items.filterIsInstance<LibraryItem.Track>()
+        assertEquals(LibraryPlayability.Downloaded, tracks.first { it.rawId == "album-0003-track-0" }.playability)
+        assertTrue(tracks.filter { it.rawId != "album-0003-track-0" }.all { it.playability == LibraryPlayability.UnavailableOffline })
+
+        // Returning home onto Wi-Fi (newPath = true) probes and restores Streamable playability.
+        env.server.failWithError.clear()
+        session.reader.setOnline(reachable = true, newPath = true)
+        advanceUntilIdle()
+        val recoveredTracks = detailPubs.last.items.filterIsInstance<LibraryItem.Track>()
+        assertTrue(recoveredTracks.filter { it.rawId != "album-0003-track-0" }.all { it.playability == LibraryPlayability.Streamable })
+
+        newestHandle.close()
+        detailHandle.close()
+        gridHandle.close()
+    }
+
+    @Test
+    fun goneAlbumWithDownloadedTracksStillShowsDownloadedTracks() = sessionTest { env ->
+        val session = LibraryReaderSession(
+            env.database.database,
+            env.cache(),
+            env.server,
+            env.scope,
+            LibraryReaderConfig(lookAheadMaxPerViewport = 0),
+            downloads = DownloadedTrackSource { setOf("album-0003-track-0") },
+            formPost = false,
+            foreground = false,
+        )
+        session.reader.connect()
+        val detailPubs = Recorder<LibraryPublication>(env.server)
+        val handle = session.reader.open(LibraryQuery.Album(albumId(3)), detailPubs)
+        advanceUntilIdle()
+
+        // Simulate album becoming gone on the server after a rescan.
+        env.cache().markAlbumNotFound(env.cache().issue(), albumId(3))
+        session.reader.downloadsChanged()
+        advanceUntilIdle()
+
+        assertEquals(LibraryItemsState.Present, detailPubs.last.itemsState)
+        assertEquals(listOf("album-0003-track-0"), detailPubs.last.items.map { it.rawId })
+        assertEquals(LibraryPlayability.Downloaded, (detailPubs.last.items.single() as LibraryItem.Track).playability)
+        handle.close()
+    }
+
+    @Test
+    fun rescanDoesNotStealDeletedTrackDownloadOntoAlreadyPresentSibling() = sessionTest { env ->
+        val cache = env.cache()
+        val album = CacheAlbumRecord(rawId = "ambig-album", title = "Ambiguous", songCount = 2)
+        val trackA = CacheTrackRecord(rawId = "dup-a", title = "Interlude", albumRawId = "ambig-album", durationMilliseconds = 60_000)
+        val trackB = CacheTrackRecord(rawId = "dup-b", title = "Interlude", albumRawId = "ambig-album", durationMilliseconds = 60_000)
+        cache.writeAlbumDetail(CacheWriteStamp(cache.issue(), 1_000, "e1"), album, listOf(trackA, trackB))
+
+        val db = env.database.database
+        db.downloadsQueries.insertExistingDownload(
+            server_id = cache.serverId,
+            raw_id = "dup-a",
+            transcode_profile = DownloadIdentity.ORIGINAL_PROFILE,
+            download_id = "dl-dup-a",
+            state = "complete",
+            file_relative_path = "dl-dup-a.mp3",
+            expected_byte_length = 4096L,
+            file_size_bytes = 4096L,
+        )
+        db.downloadsQueries.insertDownloadPolicyState(
+            server_id = cache.serverId,
+            raw_id = "dup-a",
+            transcode_profile = DownloadIdentity.ORIGINAL_PROFILE,
+            expected_container = "mp3",
+            source_duration_milliseconds = 60_000,
+            source_size_bytes = 4096L,
+            enqueue_sequence = 0,
+            auth_generation = 1,
+            updated_at_wall_clock = 1_000,
+        )
+
+        // Track A is deleted from the server while already-present sibling Track B stays untouched.
+        cache.writeAlbumDetail(CacheWriteStamp(cache.issue(), 2_000, "e2"), album.copy(songCount = 1), listOf(trackB))
+
+        assertEquals(1, db.downloadsQueries.selectDownloadsForItem(cache.serverId, "dup-a").executeAsList().size)
+        assertTrue(db.downloadsQueries.selectDownloadsForItem(cache.serverId, "dup-b").executeAsList().isEmpty())
+    }
 }

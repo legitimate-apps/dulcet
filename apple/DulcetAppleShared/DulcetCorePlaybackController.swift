@@ -194,8 +194,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         downloadController: (any DulcetDownloadControlling)? = nil,
         artworkFetcher: (any DulcetArtworkFetching)? = nil
     ) {
+        #if os(macOS) || os(iOS)
+        let downloadRootPath = (downloadController as? DulcetCoreDownloadController)?.downloadRootPath
+        #else
+        let downloadRootPath: String? = nil
+        #endif
         self.init(
-            queueClient: ApplePlaybackQueueClient(databaseName: databaseName),
+            queueClient: ApplePlaybackQueueClient(databaseName: databaseName, downloadRootPath: downloadRootPath),
             engine: engine,
             catalog: [],
             downloadController: downloadController,
@@ -553,11 +558,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             networkAvailable && (serverAvailable || downloadController == nil) && wireClient != nil)
     }
 
-    private func cacheWrapper(for track: DulcetTrack) -> (@MainActor (any DulcetPlaybackResourceLoading, DulcetAudioContainer) -> any DulcetPlaybackResourceLoading)? {
+    private func cacheWrapper(
+        for track: DulcetTrack,
+        qualityWireName: String,
+        cacheRemoteResponses: Bool = true
+    ) -> (@MainActor (any DulcetPlaybackResourceLoading, DulcetAudioContainer) -> any DulcetPlaybackResourceLoading)? {
         #if os(macOS) || os(iOS)
         guard let downloads = downloadController as? DulcetCoreDownloadController else { return nil }
         return { [weak downloads] resource, container in
-            downloads?.cachingResource(resource, track: track, expectedContainer: container) ?? resource
+            downloads?.cachingResource(
+                resource,
+                track: track,
+                expectedContainer: container,
+                qualityWireName: qualityWireName,
+                cacheRemoteResponses: cacheRemoteResponses
+            ) ?? resource
         }
         #else
         return nil
@@ -1017,7 +1032,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             recordStartFailure(attemptId: directive.attemptId, errorKind: "sourceUnavailable")
             return
         }
-        if let offline = downloadController?.offlinePlaybackAsset(for: track) {
+        let canReachServer = networkAvailable
+            && (serverAvailable || downloadController == nil || allowsUnavailableServerProbe)
+            && wireClient != nil
+        let requestedQuality = nextStreamingQuality
+        if let offline = downloadController?.offlinePlaybackAsset(
+            for: track,
+            preferredQualityWireName: requestedQuality.wireName,
+            allowLowerQualityFallback: !canReachServer
+        ) {
             currentPlanIsTranscoded = false
             pendingStarts[directive.attemptId] = PendingStart(
                 shouldAutoPlay: shouldAutoPlay,
@@ -1049,9 +1072,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
             return
         }
-        let canReachServer = networkAvailable
-            && (serverAvailable || downloadController == nil || allowsUnavailableServerProbe)
-            && wireClient != nil
         if !canReachServer, let downloads = downloadController, downloads.localMediaIsSettling,
            attemptSettledLocalMedia != directive.attemptId {
             // Just after a launch the download store has not yet read which files are on this
@@ -1106,7 +1126,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             deviceProfile: Self.deviceProfile,
             legacyPreference: LegacyPlaybackPreference(format: nil, maxBitRateKbps: nil),
             legacyTimeOffset: nil
-        ).withStreamingQuality(quality: nextStreamingQuality)
+        ).withStreamingQuality(quality: requestedQuality)
         let wireSource = self.wireSource
         let identityAccess = accountIdentityAccess
         let recoveryPosition = heldRouteFailureAttempt != nil ? directive.resumePositionMilliseconds : 0
@@ -1154,7 +1174,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     ),
                     retaining: wireSource,
                     fixtureRequestOrigin: self.fixtureRequestOrigin?(corePlan),
-                    wrapResource: self.cacheWrapper(for: track)
+                    wrapResource: self.cacheWrapper(
+                        for: track,
+                        qualityWireName: requestedQuality.wireName,
+                        cacheRemoteResponses: corePlan.mediaTimeOffsetMilliseconds == 0
+                    )
                 )
                 if staged {
                     self.prepare(plan)
@@ -1646,7 +1670,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             artist: track.artistNames.joined(separator: ", "),
             albumTitle: track.albumTitle
         )
-        if let offline = downloadController?.offlinePlaybackAsset(for: track) {
+        let requestedQuality = nextStreamingQuality
+        if let offline = downloadController?.offlinePlaybackAsset(
+            for: track,
+            preferredQualityWireName: requestedQuality.wireName,
+            allowLowerQualityFallback: !networkAvailable || !serverAvailable
+        ) {
             preload = inFlight
             deliverPreload(DulcetPlaybackPlan(
                 playbackSessionID: DulcetPlaybackSessionID(directive.playbackSessionId),
@@ -1670,7 +1699,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             deviceProfile: Self.deviceProfile,
             legacyPreference: LegacyPlaybackPreference(format: nil, maxBitRateKbps: nil),
             legacyTimeOffset: nil
-        ).withStreamingQuality(quality: nextStreamingQuality)
+        ).withStreamingQuality(quality: requestedQuality)
         let wireSource = self.wireSource
         let identityAccess = accountIdentityAccess
         inFlight.resolve = resolvePlayback(wireClient, request) { [weak self] outcome in
@@ -1699,7 +1728,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     metadata: metadata,
                     retaining: wireSource,
                     fixtureRequestOrigin: self.fixtureRequestOrigin?(corePlan),
-                    wrapResource: self.cacheWrapper(for: track)
+                    wrapResource: self.cacheWrapper(
+                        for: track,
+                        qualityWireName: requestedQuality.wireName,
+                        cacheRemoteResponses: corePlan.mediaTimeOffsetMilliseconds == 0
+                    )
                 ))
             }
         }

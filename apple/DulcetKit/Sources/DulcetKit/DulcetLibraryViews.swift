@@ -764,7 +764,7 @@ enum DulcetDownloadIndicator: Equatable {
         case .queued: self = .waiting
         case .downloading: self = .transferring
         case .downloaded: self = .downloaded
-        case .interrupted, .failed: self = .failed
+        case .interrupted, .failed, .missingFile: self = .failed
         case .stale: self = .updateAvailable
         }
     }
@@ -1163,7 +1163,8 @@ struct DulcetTrackRow<Trailing: View>: View {
         } else {
             DulcetTrackMenuItems(track: track, onPlay: unavailableOffline ? nil : onActivate,
                 queueAddition: queueAddition, offersAlbum: showAlbum, publishedRating: publishedRating,
-                onDownload: offline ? nil : onDownload, onNavigate: {}, unavailableOffline: unavailableOffline)
+                onDownload: (offline && track.downloadState != .downloaded && track.downloadState != .stale) ? nil : onDownload,
+                onNavigate: {}, unavailableOffline: unavailableOffline)
             extraMenuActions
         }
     }
@@ -1232,7 +1233,8 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     @ViewBuilder
     private var statusGlyph: some View {
-        if !unavailableOffline, DulcetDownloadIndicator(track.downloadState) != nil {
+        if (!unavailableOffline || track.downloadState == .missingFile),
+           DulcetDownloadIndicator(track.downloadState) != nil {
             downloadStateGlyph
         } else {
             trailing
@@ -1449,7 +1451,9 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     /// Where this row's download stands, read with the row: nothing until a download exists.
     private var downloadStateAccessibilityValue: String {
-        guard !offline, onDownload != nil else { return "" }
+        if track.downloadState == .missingFile { return DulcetStrings.downloadMissing }
+        guard !offline || track.downloadState == .downloaded || track.downloadState == .stale,
+              onDownload != nil else { return "" }
         switch track.downloadState {
         case .notDownloaded: return ""
         case .cached: return "Cached for offline playback"
@@ -1457,6 +1461,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         case .downloading: return DulcetStrings.downloading
         case .downloaded: return DulcetStrings.downloaded
         case .interrupted, .failed: return DulcetStrings.downloadFailed
+        case .missingFile: return DulcetStrings.downloadMissing
         case .stale: return DulcetStrings.downloadUpdateAvailable
         }
     }
@@ -1522,6 +1527,12 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .buttonStyle(.borderless)
                 .help(DulcetStrings.retryDownload)
                 .accessibilityLabel(DulcetStrings.retryDownload)
+        case .missingFile:
+            Button(DulcetStrings.downloadAgain, systemImage: "arrow.down.circle", action: action)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help(DulcetStrings.downloadAgain)
+                .accessibilityLabel(DulcetStrings.downloadAgain)
         case .downloaded:
             Image(systemName: "checkmark.circle.fill")
                 .dulcetForeground(surface.secondaryPair)
@@ -2099,8 +2110,11 @@ struct DulcetTrackMenuItems: View {
             case .interrupted, .failed:
                 Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise", action: onDownload)
                     .accessibilityIdentifier(downloadIdentifier)
+            case .missingFile:
+                Button(DulcetStrings.downloadAgain, systemImage: "arrow.down.circle", action: onDownload)
+                    .accessibilityIdentifier(downloadIdentifier)
             case .downloaded, .stale:
-                Button(DulcetStrings.keepDownload, systemImage: "arrow.down.circle", action: onDownload)
+                Button(DulcetStrings.removeDownload, systemImage: "minus.circle", role: .destructive, action: onDownload)
                     .accessibilityIdentifier(downloadIdentifier)
             case .queued, .downloading:
                 EmptyView()

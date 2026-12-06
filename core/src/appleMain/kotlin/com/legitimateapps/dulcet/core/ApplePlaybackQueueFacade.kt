@@ -8,6 +8,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import okio.FileSystem
+import okio.Path.Companion.toPath
 import platform.Foundation.NSUUID
 import platform.posix.time
 import kotlin.time.TimeSource
@@ -215,7 +217,13 @@ public class ApplePlaybackQueueClient private constructor(
     }
 
     public constructor(databaseName: String) : this(
-        openApplePlaybackQueue(databaseName),
+        openApplePlaybackQueue(databaseName, downloadRootPath = null),
+        Dispatchers.Main,
+        databaseName,
+    )
+
+    public constructor(databaseName: String, downloadRootPath: String?) : this(
+        openApplePlaybackQueue(databaseName, downloadRootPath),
         Dispatchers.Main,
         databaseName,
     )
@@ -1129,12 +1137,16 @@ private data class ApplePlaybackQueueCompositionResult(
     val errorKind: String?,
 )
 
-private fun openApplePlaybackQueue(databaseName: String): ApplePlaybackQueueCompositionResult = try {
+private fun openApplePlaybackQueue(
+    databaseName: String,
+    downloadRootPath: String? = null,
+): ApplePlaybackQueueCompositionResult = try {
     require(databaseName.isNotBlank())
     val databaseStore = DulcetDriverFactory(databaseName = databaseName).openDulcetDatabase()
     val database = databaseStore.database
     val resumePositions = PersistentResumePositionStore(database)
     val availability = ApplePlaybackAvailability()
+    val downloadRoot = downloadRootPath?.takeIf(String::isNotBlank)?.toPath(normalize = true)
     ApplePlaybackQueueCompositionResult(
         composition = ApplePlaybackQueueComposition(
             databaseStore = databaseStore,
@@ -1142,8 +1154,16 @@ private fun openApplePlaybackQueue(databaseName: String): ApplePlaybackQueueComp
             controller = PlaybackQueueController(
                 queues = PersistentQueueStore(database),
                 canPlayItem = { item ->
-                    availability.online || database.downloadsQueries.selectPlayableDownloadsForItem(item.providerInstanceId, item.rawId)
-                        .executeAsList().isNotEmpty()
+                    availability.online || database.downloadsQueries
+                        .selectPlayableDownloadFilesForItem(item.providerInstanceId, item.rawId)
+                        .executeAsList()
+                        .any { row ->
+                            val root = downloadRoot ?: return@any true
+                            val metadata = FileSystem.SYSTEM.metadataOrNull(root / row.file_relative_path) ?: return@any false
+                            val size = metadata.size ?: return@any false
+                            metadata.isRegularFile && size > 0L &&
+                                (row.expected_byte_length == null || size == row.expected_byte_length)
+                        }
                 },
                 resumePositions = resumePositions,
                 identities = PlaybackIdentitySource { prefix ->

@@ -782,6 +782,7 @@ internal class BoundSeenCache internal constructor(
         if (sequences.detail_issue_seq >= stamp.issueSeq) {
             return@transactionWithResult AlbumDetailWrite(albumGone = false, tracksMarkedGone = emptyList(), membershipApplied = false)
         }
+        val previouslyPresentIds = queries.selectAlbumTrackIds(serverId, album.rawId).executeAsList().toSet()
         tracks.forEachIndexed { ordinal, track ->
             upsertTrack(stamp, CacheEntitySource.Detail, track.copy(albumRawId = album.rawId), albumOrdinal = null)
             queries.updateTrackMembership(album.rawId, ordinal.toLong(), serverId, track.rawId)
@@ -790,6 +791,7 @@ internal class BoundSeenCache internal constructor(
         val absent = queries.selectAlbumTrackIds(serverId, album.rawId).executeAsList().filter { it !in present }
         absent.forEach { rawId -> queries.markTrackGone(issue_seq = stamp.issueSeq, server_id = serverId, raw_id = rawId) }
         val markedGone = absent.filter { queries.selectTrack(serverId, it).executeAsOneOrNull()?.gone == 1L }
+        reassociateRescannedDownloads(markedGone, tracks, previouslyPresentIds)
         val albumGone = tracks.isEmpty()
         if (albumGone) {
             queries.markAlbumGoneByDetail(stamp.issueSeq, serverId, album.rawId)
@@ -797,6 +799,125 @@ internal class BoundSeenCache internal constructor(
             queries.markAlbumDetail(stamp.issueSeq, detailEpoch, serverId, album.rawId)
         }
         AlbumDetailWrite(albumGone = albumGone, tracksMarkedGone = markedGone, membershipApplied = true)
+    }
+
+    private data class RescanTrackKey(
+        val normalizedTitle: String,
+        val discNumber: Long?,
+        val trackNumber: Long?,
+        val durationMilliseconds: Long,
+    )
+
+    /**
+     * When a server rescan regenerates track IDs within the same album, unambiguously 1-to-1
+     * re-associate complete/stale downloads from the gone track to its newly-appearing replacement
+     * so downloaded files remain playable without re-downloading. Runs inside [writeAlbumDetail]'s
+     * transaction.
+     */
+    private fun reassociateRescannedDownloads(
+        goneRawIds: List<String>,
+        presentTracks: List<CacheTrackRecord>,
+        previouslyPresentIds: Set<String>,
+    ) {
+        if (goneRawIds.isEmpty() || presentTracks.isEmpty()) return
+        val downloadsQueries = database.downloadsQueries
+        val offlineQueries = database.offlineLibraryQueries
+
+        // Group ALL gone tracks (not only downloaded ones) by key so a duplicate gone track
+        // makes the key ambiguous instead of falsely looking 1-to-1.
+        val allGoneByKey = goneRawIds.mapNotNull { oldRawId ->
+            val track = queries.selectTrack(serverId, oldRawId).executeAsOneOrNull() ?: return@mapNotNull null
+            val normalizedTitle = track.normalized_title?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val duration = track.duration_milliseconds ?: return@mapNotNull null
+            RescanTrackKey(normalizedTitle, track.disc_number, track.track_number, duration) to track
+        }.groupBy({ it.first }, { it.second })
+        if (allGoneByKey.isEmpty()) return
+
+        val presentByKey = presentTracks.mapNotNull { track ->
+            val normalizedTitle = normalizeSearchText(track.title).takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val duration = track.durationMilliseconds ?: return@mapNotNull null
+            RescanTrackKey(
+                normalizedTitle = normalizedTitle,
+                discNumber = track.discNumber?.toLong(),
+                trackNumber = track.trackNumber?.toLong(),
+                durationMilliseconds = duration,
+            ) to track
+        }.groupBy({ it.first }, { it.second })
+
+        allGoneByKey.forEach { (key, matchingGone) ->
+            if (matchingGone.size != 1) return@forEach
+            val matchingPresent = presentByKey[key] ?: return@forEach
+            if (matchingPresent.size != 1) return@forEach
+            val oldTrack = matchingGone.single()
+            val newTrack = matchingPresent.single()
+            // Never steal a deleted track's download onto an already-present sibling track.
+            if (newTrack.rawId in previouslyPresentIds) return@forEach
+            val oldDownloads = downloadsQueries.selectDownloadsForItem(serverId, oldTrack.raw_id).executeAsList()
+                .filter { it.state == "complete" || it.state == "stale" }
+            if (oldDownloads.isEmpty()) return@forEach
+            val oldContainer = oldTrack.source_container
+            val newContainer = newTrack.sourceContainer?.cacheWireName()
+            if (oldContainer != null && newContainer != null && oldContainer != newContainer) return@forEach
+
+            var movedAny = false
+            oldDownloads.forEach { dl ->
+                if (downloadsQueries.selectDownloadByIdentity(serverId, newTrack.rawId, dl.transcode_profile)
+                        .executeAsOneOrNull() != null
+                ) {
+                    return@forEach
+                }
+                val retention = offlineQueries.selectRetention(serverId, oldTrack.raw_id, dl.transcode_profile)
+                    .executeAsOneOrNull()
+                downloadsQueries.deleteDownload(dl.download_id)
+                downloadsQueries.insertExistingDownload(
+                    server_id = serverId,
+                    raw_id = newTrack.rawId,
+                    transcode_profile = dl.transcode_profile,
+                    download_id = dl.download_id,
+                    state = dl.state,
+                    file_relative_path = dl.file_relative_path,
+                    expected_byte_length = dl.expected_byte_length,
+                    file_size_bytes = dl.file_size_bytes,
+                )
+                downloadsQueries.insertDownloadPolicyState(
+                    server_id = serverId,
+                    raw_id = newTrack.rawId,
+                    transcode_profile = dl.transcode_profile,
+                    expected_container = dl.expected_container,
+                    source_duration_milliseconds = newTrack.durationMilliseconds ?: dl.source_duration_milliseconds,
+                    source_size_bytes = dl.source_size_bytes,
+                    enqueue_sequence = dl.enqueue_sequence,
+                    auth_generation = dl.auth_generation,
+                    updated_at_wall_clock = dl.updated_at_wall_clock,
+                )
+                if (retention != null) {
+                    offlineQueries.upsertRetention(
+                        serverId,
+                        newTrack.rawId,
+                        dl.transcode_profile,
+                        retention.explicit_download,
+                        retention.automatic_download,
+                        retention.added_rank,
+                        retention.last_access_wall,
+                    )
+                }
+                queries.insertPin(serverId, "track", newTrack.rawId, "download")
+                movedAny = true
+            }
+            if (movedAny) {
+                offlineQueries.selectSourceSnapshot(serverId, oldTrack.raw_id).executeAsOneOrNull()?.let { snap ->
+                    offlineQueries.upsertSourceSnapshot(
+                        serverId,
+                        newTrack.rawId,
+                        newTrack.durationMilliseconds ?: snap.duration_milliseconds,
+                        snap.size_bytes,
+                    )
+                }
+                if (downloadsQueries.selectDownloadsForItem(serverId, oldTrack.raw_id).executeAsList().isEmpty()) {
+                    queries.deletePin(serverId, "track", oldTrack.raw_id, "download")
+                }
+            }
+        }
     }
 
     /**
@@ -954,6 +1075,10 @@ internal class BoundSeenCache internal constructor(
     /** Every cached track referencing [albumRawId], including tracks seen via search or playlists. */
     fun trackIdsForAlbum(albumRawId: String): List<String> =
         queries.selectTrackIdsForAlbum(serverId, albumRawId).executeAsList()
+
+    /** Every cached track referencing [albumRawId], including tracks marked gone on rescan. */
+    fun allTrackIdsForAlbum(albumRawId: String): List<String> =
+        queries.selectAllTrackIdsForAlbum(serverId, albumRawId).executeAsList()
 
     /** Every cached album, for the local "Available offline" view (§16.14), sorted locally. */
     fun localAlbums(): List<CachedAlbum> =

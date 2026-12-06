@@ -618,6 +618,134 @@ class DownloadPolicyTest {
         assertEquals(emptySet(), DownloadedTrackSource.None.downloadedTrackRawIds(SERVER_ID))
     }
 
+    @Test
+    fun missingOrTruncatedFileIsNeverReportedPlayableAndVerifyStoredFilesRepairsIt() = withFixture { fixture ->
+        fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        val missingRow = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "missing-track", "original")))
+        fixture.engine.writeCompletedTemporaryFile(missingRow.downloadId, MP3_BYTES)
+        assertIs<DownloadPromotionResult.Promoted>(
+            fixture.engine.promote(missingRow.downloadId, DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(MP3_BYTES.size.toLong()))),
+        )
+        val truncatedRow = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "truncated-track", "original")))
+        fixture.engine.writeCompletedTemporaryFile(truncatedRow.downloadId, MP3_BYTES)
+        assertIs<DownloadPromotionResult.Promoted>(
+            fixture.engine.promote(truncatedRow.downloadId, DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(MP3_BYTES.size.toLong()))),
+        )
+
+        val diskSource = DownloadedTrackSource.fromDownloads(
+            fixture.database.database,
+            fixture.root.toString(),
+            FileSystem.SYSTEM,
+        )
+        assertEquals(setOf("missing-track", "truncated-track"), diskSource.downloadedTrackRawIds(SERVER_ID))
+
+        // Delete one file and truncate the other behind the app's back.
+        FileSystem.SYSTEM.delete(fixture.root / missingRow.fileRelativePath, mustExist = true)
+        FileSystem.SYSTEM.write(fixture.root / truncatedRow.fileRelativePath) { write(MP3_BYTES.copyOf(3)) }
+
+        // Even before verifyStoredFiles runs, DownloadedTrackSource never reports missing or truncated files playable.
+        assertEquals(emptySet(), diskSource.downloadedTrackRawIds(SERVER_ID))
+        assertEquals(emptySet(), diskSource.localTrackRawIds(SERVER_ID))
+
+        val verification = fixture.engine.verifyStoredFiles(SERVER_ID, NOW + 1_000)
+        assertEquals(setOf("missing-track", "truncated-track"), verification.missingFileRawIds)
+        assertEquals(setOf(missingRow.downloadId, truncatedRow.downloadId), verification.missingDownloadIds)
+        assertEquals(DownloadState.Interrupted, fixture.engine.record(missingRow.downloadId)?.state)
+        assertEquals(DownloadState.Interrupted, fixture.engine.record(truncatedRow.downloadId)?.state)
+        assertEquals(Long.MAX_VALUE, fixture.engine.record(missingRow.downloadId)?.retryNotBeforeWallClock)
+        assertFalse(fixture.engine.destinationExists(truncatedRow.downloadId))
+
+        // Manual retry clears backoff and re-queues immediately.
+        fixture.engine.recordFailure(missingRow.downloadId, DomainError.Transport.Unreachable, NOW + 2_000)
+        assertTrue((fixture.engine.record(missingRow.downloadId)?.retryNotBeforeWallClock ?: 0L) > NOW + 2_000)
+        val retried = fixture.engine.prepareManualRetryIfNeeded(missingRow.identity, NOW + 3_000)
+        assertEquals(DownloadState.Queued, retried?.state)
+        assertNull(retried?.retryNotBeforeWallClock)
+    }
+
+    @Test
+    fun relativePathResolvesAcrossSimulatedAppContainerUpdate() = withFixture { fixture ->
+        fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        val row = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "update-track", "original")))
+        fixture.engine.writeCompletedTemporaryFile(row.downloadId, MP3_BYTES)
+        val promoted = assertIs<DownloadPromotionResult.Promoted>(
+            fixture.engine.promote(row.downloadId, DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(MP3_BYTES.size.toLong()))),
+        ).record
+        // Relative path must never embed the container directory path.
+        assertFalse(promoted.fileRelativePath.contains('/'))
+
+        // Simulate an app update relocating the container root to a brand-new UUID directory.
+        val updatedRoot = FileSystem.SYSTEM_TEMPORARY_DIRECTORY /
+            "dulcet-download-updated-${secureRandomBytes(8).toLowerHex()}"
+        try {
+            FileSystem.SYSTEM.createDirectories(updatedRoot)
+            val originalBytes = FileSystem.SYSTEM.read(fixture.root / promoted.fileRelativePath) { readByteArray() }
+            FileSystem.SYSTEM.write(updatedRoot / promoted.fileRelativePath) { write(originalBytes) }
+
+            val updatedFiles = DownloadFileStore(updatedRoot.toString(), FileSystem.SYSTEM)
+            val updatedEngine = DownloadPolicyEngine(fixture.database.database, updatedFiles)
+            val reconciled = updatedEngine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+            assertTrue(reconciled.missingFileRawIds.isEmpty())
+
+            val plan = assertIs<OfflinePlaybackPlanResult.Available>(updatedEngine.offlinePlaybackPlan(row.identity)).plan
+            assertTrue(plan.absolutePath.startsWith(updatedRoot.toString()))
+            val loaded = assertIs<OfflinePlaybackLoadResult.Audio>(updatedEngine.loadOffline(plan))
+            assertTrue(loaded.bytes.contentEquals(MP3_BYTES))
+        } finally {
+            FileSystem.SYSTEM.deleteRecursively(updatedRoot, mustExist = false)
+        }
+    }
+
+    @Test
+    fun shortFileAndSubsonicErrorEnvelopeAreRejectedAndTemporaryFileIsDeleted() = withFixture { fixture ->
+        fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        val shortRow = fixture.engine.enqueue(
+            request(
+                identity = DownloadIdentity(SERVER_ID, "short-file", "original"),
+                declaredLength = PlaybackContentLength.Exact(MP3_BYTES.size + 10L),
+            ),
+        )
+        fixture.engine.writeCompletedTemporaryFile(shortRow.downloadId, MP3_BYTES)
+        assertIs<DownloadPromotionResult.Rejected>(
+            fixture.engine.promote(
+                shortRow.downloadId,
+                DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(MP3_BYTES.size + 10L)),
+            ),
+        )
+        assertFalse(fixture.engine.temporaryExists(shortRow.downloadId))
+        assertFalse(fixture.engine.destinationExists(shortRow.downloadId))
+        assertIs<OfflinePlaybackPlanResult.NotDownloaded>(fixture.engine.offlinePlaybackPlan(shortRow.identity))
+
+        val errorRow = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "error-envelope", "original")))
+        val subsonicError = """{"subsonic-response":{"status":"failed","error":{"code":70,"message":"not found"}}}""".encodeToByteArray()
+        fixture.engine.writeCompletedTemporaryFile(errorRow.downloadId, subsonicError)
+        assertIs<DownloadPromotionResult.Rejected>(
+            fixture.engine.promote(
+                errorRow.downloadId,
+                DownloadResponseMetadata("application/json", PlaybackContentLength.Exact(subsonicError.size.toLong())),
+            ),
+        )
+        assertFalse(fixture.engine.temporaryExists(errorRow.downloadId))
+        assertFalse(fixture.engine.destinationExists(errorRow.downloadId))
+    }
+
+    @Test
+    fun reconcileReportsMissingFileRawIdsWhenRetainedDownloadDisappeared() = withFixture { fixture ->
+        fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        val row = fixture.engine.enqueue(request(identity = DownloadIdentity(SERVER_ID, "vanished-on-relaunch", "original")))
+        fixture.engine.writeCompletedTemporaryFile(row.downloadId, MP3_BYTES)
+        assertIs<DownloadPromotionResult.Promoted>(
+            fixture.engine.promote(row.downloadId, DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(MP3_BYTES.size.toLong()))),
+        )
+        FileSystem.SYSTEM.delete(fixture.root / row.fileRelativePath, mustExist = true)
+
+        val relaunched = DownloadPolicyEngine(fixture.database.database, fixture.files)
+        val result = relaunched.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        assertEquals(setOf("vanished-on-relaunch"), result.missingFileRawIds)
+        assertTrue(row.downloadId in result.interruptedRows)
+        assertEquals(DownloadState.Interrupted, relaunched.record(row.downloadId)?.state)
+    }
+
     private fun withFixture(block: (Fixture) -> Unit) = withFixture(FileSystem.SYSTEM, block)
 
     private fun withFixture(fileSystem: FileSystem, block: (Fixture) -> Unit) {
