@@ -95,11 +95,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var routeRecoveryBegan: ContinuousClock.Instant?
     private var routeRecoveryDelayMilliseconds: Int64 = 2_000
     private var heldRouteFailureAttempt: String?
-    /// Automatic restarts route recovery has made of one queue entry since the person last
-    /// started something. Progress resets the 60 s recovery budget, so a song that fails again
-    /// at the same place (a stall the watchdog reports, a decoder that hangs) would otherwise be
-    /// restarted forever, opening a new stream each time.
-    private var routeRecoveryRestarts: (queueEntryID: String, count: Int)?
+    /// Automatic restarts route recovery has made of one queue entry, and the position the last
+    /// one failed at. Progress resets the 60 s recovery budget, so a song that fails again at the
+    /// same place (a stall the watchdog reports, a decoder that hangs) would otherwise be
+    /// restarted forever, opening a new stream each time. A failure more than 30 s of song past
+    /// the previous one is a new loss, not the same one, and starts the count again.
+    private var routeRecoveryRestarts: (queueEntryID: String, count: Int, failedAtMilliseconds: Int64)?
+    /// Where the song stood when the failure route recovery now holds was reported.
+    private var routeRecoveryFailedAtMilliseconds: Int64 = 0
     private static let routeRecoveryRestartLimit = 5
     private var serverOffsetAttempt: (id: String, milliseconds: Int64)?
     private var routePlaybackWanted = false
@@ -708,13 +711,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // knows whether an end is held.)
             if session.phase == Self.stoppedPhase, restartStoppedEntry() { return }
             execute(.play(commandID: commandID("play"))) { [weak self] outcome in
-                // The system kept the audio (a call still under way): the engine stays paused,
-                // so nothing may go on wanting Play -- not a later route recovery, not the
-                // presentation's buffering cue.
-                guard let self, case .rejected(_, .failed(.engine)) = outcome else { return }
-                routePlaybackWanted = false
-                routeRecoveryTask?.cancel(); routeRecoveryTask = nil
-                publish(queueClient.snapshot())
+                self?.withdrawRefusedPlay(outcome)
             }
         case .pause:
             if attemptAwaitingLocalMedia == session.attemptId {
@@ -1272,6 +1269,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         } == true
         let transition = record(event, awaitingRouteRecovery: recovering)
         if recovering, let recoveryError {
+            if case let .failedAfterPartial(attemptID, position, _) = event {
+                routeRecoveryFailedAtMilliseconds = absoluteMediaMilliseconds(position, attemptID: attemptID)
+            }
             heldRouteFailureAttempt = event.attemptID.rawValue
             scheduleRouteRecovery(attemptID: event.attemptID.rawValue, error: recoveryError)
         }
@@ -1284,13 +1284,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // the person's Pause does: a song that fails while paused, or a recovery waiting
             // for the network, must not start sounding when the network returns. A recovery
             // already waiting is presented as the failure, with Try Again.
-            routePlaybackWanted = false
-            if let recovery = routeRecoveryTask {
-                recovery.cancel(); routeRecoveryTask = nil
-                engine.withdrawPausedSelection(for: event.attemptID)
-                publishFailure()
-                return
-            }
+            if withdrawPlayForSystemPause(event) { return }
+        case let .routeChanged(_, old, new, didPause: false)
+            where new == .builtIn && old != .builtIn &&
+                (heldRouteFailureAttempt != nil || pendingStarts[event.attemptID.rawValue] != nil):
+            // The output went away (iOS moves to the speaker when it does) while nothing was
+            // sounding -- a song that failed and waits for recovery, or a restart still opening.
+            // The engine had nothing to pause, so it reports no pause, but Music would not start
+            // on the speaker later either.
+            if withdrawPlayForSystemPause(event) { return }
         case .interruptionEnded(_, shouldResume: true):
             // The engine resumed by the system's hint, which it does only for a song that was
             // playing and only once the session is active again.
@@ -1836,6 +1838,35 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         return true
     }
 
+    /// The system kept the audio (a call still under way) and the engine refused a Play: it
+    /// stays paused, so nothing may go on wanting Play -- not a later route recovery, not the
+    /// presentation's buffering cue.
+    private func withdrawRefusedPlay(_ outcome: DulcetPlaybackCommandOutcome) {
+        guard case .rejected(_, .failed(.engine)) = outcome else { return }
+        routePlaybackWanted = false
+        routeRecoveryTask?.cancel(); routeRecoveryTask = nil
+        publish(queueClient.snapshot())
+    }
+
+    /// A system pause (interruption, lost output) withdraws Play everywhere it is still waiting:
+    /// the flag a route recovery restarts with, and the autoplay of a start still opening.
+    /// True when a recovery that was waiting has been presented as the failure instead.
+    private func withdrawPlayForSystemPause(_ event: DulcetPlaybackEvent) -> Bool {
+        routePlaybackWanted = false
+        let attemptID = event.attemptID.rawValue
+        if pendingStarts[attemptID]?.shouldAutoPlay == true {
+            pendingStarts[attemptID]?.shouldAutoPlay = false
+            if let session = queueClient.snapshot().snapshot?.currentSession, session.attemptId == attemptID {
+                _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: attemptID)
+            }
+        }
+        guard let recovery = routeRecoveryTask else { return false }
+        recovery.cancel(); routeRecoveryTask = nil
+        engine.withdrawPausedSelection(for: event.attemptID)
+        publishFailure()
+        return true
+    }
+
     private func completePendingStart(
         attemptID: DulcetPlaybackAttemptID,
         seekability: DulcetPlaybackSeekability
@@ -1843,7 +1874,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard let pending = pendingStarts.removeValue(forKey: attemptID.rawValue) else { return }
         let finish: @MainActor () -> Void = { [weak self] in
             guard pending.shouldAutoPlay, let self else { return }
-            self.execute(.play(commandID: self.commandID("autoplay")))
+            self.execute(.play(commandID: self.commandID("autoplay"))) { [weak self] outcome in
+                self?.withdrawRefusedPlay(outcome)
+            }
         }
         guard pending.resumePositionMilliseconds > 0, effectiveSeekability(seekability, attemptID: attemptID) == .seekable else {
             finish()
@@ -2366,8 +2399,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
             guard networkAvailable else { scheduleRouteRecovery(attemptID: attemptID, error: error); return }
             if let entryID = queueClient.snapshot().snapshot?.currentSession?.queueEntryId {
-                let restarts = routeRecoveryRestarts?.queueEntryID == entryID ? routeRecoveryRestarts!.count + 1 : 1
-                routeRecoveryRestarts = (entryID, restarts)
+                let failedAt = routeRecoveryFailedAtMilliseconds
+                let restarts = if let previous = routeRecoveryRestarts, previous.queueEntryID == entryID,
+                    failedAt - previous.failedAtMilliseconds <= 30_000 { previous.count + 1 } else { 1 }
+                routeRecoveryRestarts = (entryID, restarts, failedAt)
                 guard restarts <= Self.routeRecoveryRestartLimit else {
                     routePlaybackWanted = false
                     engine.withdrawPausedSelection(for: .init(attemptID))

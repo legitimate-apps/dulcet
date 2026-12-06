@@ -2033,9 +2033,12 @@ Listing route and interruption events is not a policy. The normative policy:
   transcode at that position only with `transcodeOffset`, §12.5), for enrolled accounts and, once
   the song has played, for single-address accounts, and a returning network retries a waiting
   recovery at once rather than at its next backoff step. Recovery gives up 60 s after it began,
-  and after five automatic restarts of the same entry. A Pause, an interruption or a noisy route
-  change withdraws the Play a recovery restarts with: a recovery waiting then is presented as the
-  failure with Try Again, and nothing starts by itself when the network returns. While recovery
+  and after five automatic restarts of the same entry that each failed within 30 s of song of the
+  one before. A Pause, an interruption or a lost output (also when nothing was sounding: a song
+  waiting for recovery, a restart still opening) withdraws the Play a recovery restarts with: a
+  recovery waiting then is presented as the failure with Try Again, a restart still opening opens
+  paused, and nothing starts by itself when the network returns. A Play the system refuses to
+  activate for withdraws it too. While recovery
   holds a song the time row keeps its last position and reads as buffering.
 - **A silent stall (Apple)** -- playback asked for at a positive rate, no read in flight, and the
   position not moving for 15 s -- is first nudged by asking the player to play again; if the
