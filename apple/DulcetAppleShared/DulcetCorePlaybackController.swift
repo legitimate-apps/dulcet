@@ -485,9 +485,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     func setNetworkAvailable(_ available: Bool) {
+        let returned = available && !networkAvailable
         networkAvailable = available
         refreshQueueAvailability()
         if available { serviceAutoplay() }
+        if returned { retryRouteRecoveryNow() }
+    }
+
+    /// The network came back while a recovery waits out its backoff: ask now rather than at the
+    /// end of a delay that grew while there was nothing to reach.
+    private func retryRouteRecoveryNow() {
+        guard routeRecoveryTask != nil, routePlaybackWanted,
+              let attemptID = heldRouteFailureAttempt else { return }
+        routeRecoveryTask?.cancel()
+        routeRecoveryTask = nil
+        scheduleRouteRecovery(attemptID: attemptID, error: .transport, immediately: true)
     }
     func setServerAvailable(_ available: Bool) {
         guard hasIdentityAuthority else { return }
@@ -1235,11 +1247,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
         }
         let recoveryError: DulcetPlaybackFailure?
+        var failedAfterProgress = false
         switch event {
-        case let .failedBeforeStart(_, error), let .failedAfterPartial(_, _, error): recoveryError = error
+        case let .failedBeforeStart(_, error): recoveryError = error
+        case let .failedAfterPartial(_, _, error): recoveryError = error; failedAfterProgress = true
         default: recoveryError = nil
         }
-        let recovering = recoveryError.map { canRecoverRoute(attemptID: event.attemptID.rawValue, error: $0) } == true
+        let recovering = recoveryError.map {
+            canRecoverRoute(attemptID: event.attemptID.rawValue, error: $0, afterProgress: failedAfterProgress)
+        } == true
         let transition = record(event, awaitingRouteRecovery: recovering)
         if recovering, let recoveryError {
             heldRouteFailureAttempt = event.attemptID.rawValue
@@ -2256,17 +2272,28 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         return max(0, elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000)
     }
 
-    private func canRecoverRoute(attemptID: String, error: DulcetPlaybackFailure) -> Bool {
-        (error == .transport || error == .tlsUntrusted) && hasIdentityAuthority &&
-            wireClient?.connectionsEnrolled == true &&
+    /// Whether a transport failure is recovered automatically: the current entry starts again at
+    /// its confirmed position once the network answers (spec §12.9), the way Music carries on
+    /// after a dropout. An enrolled account may also move to another admitted route. Every other
+    /// account -- one address, plain http on a home network among them -- recovers a song that
+    /// had begun playing, and stays in a recovery that has begun, on its one route; a first start
+    /// against a server that is simply down still reports at once. A certificate failure only
+    /// recovers where another route exists.
+    private func canRecoverRoute(attemptID: String, error: DulcetPlaybackFailure, afterProgress: Bool = false) -> Bool {
+        let enrolled = wireClient?.connectionsEnrolled == true
+        let recoverable = enrolled ? (error == .transport || error == .tlsUntrusted)
+            : error == .transport && (afterProgress || routeRecoveryBegan != nil)
+        return recoverable && hasIdentityAuthority &&
             queueClient.snapshot().snapshot?.currentSession?.attemptId == attemptID && routeRecoveryElapsedMilliseconds() < 60_000
     }
 
-    private func scheduleRouteRecovery(attemptID: String, error: DulcetPlaybackFailure) {
+    private func scheduleRouteRecovery(attemptID: String, error: DulcetPlaybackFailure, immediately: Bool = false) {
         guard routePlaybackWanted, routeRecoveryTask == nil, let client = wireClient else { return }
         if routeRecoveryBegan == nil { routeRecoveryBegan = clock.now }
-        let delay = client.routeRecoveryRetryDelay(errorKind: error.coreName,
+        let scheduled = client.routeRecoveryRetryDelay(errorKind: error.coreName,
             elapsedMilliseconds: routeRecoveryElapsedMilliseconds(), previousDelayMilliseconds: routeRecoveryDelayMilliseconds)
+        // Within the same budget: an immediate ask is still refused once the budget is spent.
+        let delay = immediately && scheduled >= 0 ? 0 : scheduled
         guard delay >= 0 else {
             routePlaybackWanted = false
             engine.withdrawPausedSelection(for: .init(attemptID))

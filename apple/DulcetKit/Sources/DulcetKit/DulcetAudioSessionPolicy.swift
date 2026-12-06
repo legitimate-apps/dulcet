@@ -2,6 +2,7 @@ import Foundation
 
 #if os(iOS) || os(tvOS)
 import AVFAudio
+import notify
 #elseif os(macOS)
 import CoreAudio
 #endif
@@ -15,6 +16,10 @@ public enum DulcetAudioSessionEvent: Equatable, Sendable {
         becomingNoisy: Bool
     )
     case externalPlaybackBegan
+    /// The system's media services restarted (iOS: `mediaServicesWereResetNotification`). Every
+    /// audio object, the session's activation among them, is gone; the category is declared
+    /// again at once, and the session must be activated again before audio can play.
+    case mediaServicesReset
 }
 
 public protocol DulcetAudioSessionManaging: AnyObject, Sendable {
@@ -30,6 +35,12 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
     private let lock = NSLock()
     private var eventHandler: (@Sendable (DulcetAudioSessionEvent) -> Void)?
     private var observers: [NSObjectProtocol] = []
+    /// Whether an interruption has begun and not yet ended. iOS 27 reports one interruption twice:
+    /// the legacy began/ended notification and the life-cycle pair (inactive, then a resumption
+    /// recommendation). Either may come first, and Apple notes the legacy end can fail to arrive.
+    /// The first of each kind is published and its twin dropped: a second Began would read to the
+    /// engine as an interruption of an already paused song and forget that it had been playing.
+    private var interrupted = false
 
     public init(
         session: AVAudioSession = .sharedInstance(),
@@ -39,10 +50,18 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
         self.notificationCenter = notificationCenter
         observeSystemPolicy()
         configureCategory()
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-dulcet-debug-audio-session-events") {
+            injectSystemEventsOnRequest()
+        }
+        #endif
     }
 
     deinit {
         observers.forEach(notificationCenter.removeObserver)
+        #if DEBUG
+        debugNotifyTokens.forEach { notify_cancel($0) }
+        #endif
     }
 
     public func setEventHandler(_ handler: (@Sendable (DulcetAudioSessionEvent) -> Void)?) {
@@ -60,6 +79,9 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
     public func activate() throws {
         try Self.applyCategory(to: session)
         try session.setActive(true)
+        // Active again by this app's own hand (a Play after an interruption whose end never
+        // came): the next interruption is a new one and must be published.
+        lock.withLock { interrupted = false }
     }
 
     /// `.playback` keeps playing with the silent switch on and in the background (with the audio
@@ -82,6 +104,30 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
         ) { [weak self] notification in
             self?.handleInterruption(notification)
         })
+        if #available(iOS 27.0, tvOS 27.0, *) {
+            observers.append(notificationCenter.addObserver(
+                forName: AVAudioSession.didBecomeInactiveNotification,
+                object: session,
+                queue: nil
+            ) { [weak self] notification in
+                guard let context = notification.userInfo?[AVAudioSession.deactivationContextKey]
+                    as? AVAudioSession.DeactivationContext,
+                      context.source == .system else { return }
+                #if os(iOS)
+                if context.interruptionContext?.reason == .appWasSuspended { return }
+                #endif
+                self?.interruptionBegan()
+            })
+            observers.append(notificationCenter.addObserver(
+                forName: AVAudioSession.resumptionRecommendationNotification,
+                object: session,
+                queue: nil
+            ) { [weak self] notification in
+                guard let context = notification.userInfo?[AVAudioSession.resumptionContextKey]
+                    as? AVAudioSession.ResumptionContext else { return }
+                self?.interruptionEnded(systemAllowsResume: context.recommendation == .shouldResume)
+            })
+        }
         observers.append(notificationCenter.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: session,
@@ -101,7 +147,53 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
             }
             self?.publish(.externalPlaybackBegan)
         })
+        observers.append(notificationCenter.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: session,
+            queue: nil
+        ) { [weak self] _ in
+            // Apple's guidance: after a reset, set the session up again from scratch.
+            self?.configureCategory()
+            self?.publish(.mediaServicesReset)
+        })
     }
+
+    #if DEBUG
+    private var debugNotifyTokens: [Int32] = []
+
+    /// Debug builds launched with `-dulcet-debug-audio-session-events` post the system's own
+    /// audio-session notifications, with the system's user-info, when a Darwin notification named
+    /// `dulcet.debug.audio-session.<event>` arrives (`xcrun simctl spawn <device> notifyutil -p ...`).
+    /// A simulator cannot ring a call or unplug headphones; this drives every step after the
+    /// system's notification -- this observer, the engine, AVPlayer and Now Playing -- unchanged.
+    /// The system's own side (deactivating the session for a call) is not reproduced.
+    private func injectSystemEventsOnRequest() {
+        let session = self.session
+        let center = notificationCenter
+        let events: [(String, Notification.Name, [AnyHashable: Any])] = [
+            ("interruption-began", AVAudioSession.interruptionNotification,
+             [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]),
+            ("interruption-ended-resume", AVAudioSession.interruptionNotification,
+             [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+              AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue]),
+            ("interruption-ended", AVAudioSession.interruptionNotification,
+             [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+              AVAudioSessionInterruptionOptionKey: UInt(0)]),
+            ("route-unplugged", AVAudioSession.routeChangeNotification,
+             [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue]),
+            ("route-plugged", AVAudioSession.routeChangeNotification,
+             [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue]),
+            ("media-services-reset", AVAudioSession.mediaServicesWereResetNotification, [:]),
+        ]
+        for (event, name, userInfo) in events {
+            var token: Int32 = 0
+            let status = notify_register_dispatch("dulcet.debug.audio-session.\(event)", &token, .main) { _ in
+                center.post(name: name, object: session, userInfo: userInfo)
+            }
+            if status == NOTIFY_STATUS_OK { debugNotifyTokens.append(token) }
+        }
+    }
+    #endif
 
     private func handleInterruption(_ notification: Notification) {
         guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -118,16 +210,32 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
                 return
             }
             #endif
-            publish(.interruptionBegan)
+            interruptionBegan()
         case .ended:
             let rawOptions = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            publish(.interruptionEnded(
+            interruptionEnded(
                 systemAllowsResume: AVAudioSession.InterruptionOptions(rawValue: rawOptions)
                     .contains(.shouldResume)
-            ))
+            )
         @unknown default:
             break
         }
+    }
+
+    private func interruptionBegan() {
+        let first = lock.withLock {
+            defer { interrupted = true }
+            return !interrupted
+        }
+        if first { publish(.interruptionBegan) }
+    }
+
+    private func interruptionEnded(systemAllowsResume: Bool) {
+        let first = lock.withLock {
+            defer { interrupted = false }
+            return interrupted
+        }
+        if first { publish(.interruptionEnded(systemAllowsResume: systemAllowsResume)) }
     }
 
     private func handleRouteChange(_ notification: Notification) {

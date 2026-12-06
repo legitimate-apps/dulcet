@@ -167,7 +167,9 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
             authorizer: context,
             validator: context,
             redirectEvaluator: context,
-            streamsWholeResponses: plan.isTranscoded
+            streamsWholeResponses: plan.isTranscoded,
+            // A short network loss mid-song is ridden out from the buffer (spec §12.9).
+            transportRetry: .playback
         )
     }
 
