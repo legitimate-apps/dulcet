@@ -2042,16 +2042,19 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     /// Events that describe an attempt being played, as opposed to ending, failing or being
-    /// replaced. None of these is true of an attempt after its failure.
+    /// replaced. None of these is true of an attempt after its failure. A lost output and the
+    /// start of an interruption are facts about the device, not the attempt, and still reach
+    /// the owner after a failure: they withdraw the Play a route recovery would restart the
+    /// song with. A failed attempt was paused already, so its route change reports no pause.
     private static func describesPlayback(_ event: DulcetPlaybackEvent) -> Bool {
         switch event {
         case .ready, .playbackProgressBegan, .buffering, .bufferingEnded, .paused, .resumed,
              .positionChanged, .durationChanged, .seekCompleted, .seekFailed, .endedNaturally,
-             .routeChanged, .interruptionBegan, .interruptionEnded, .rateChanged,
-             .sourceRefreshRequired:
+             .interruptionEnded, .rateChanged, .sourceRefreshRequired:
             true
         case .preparing, .skipped, .failedBeforeStart, .failedAfterPartial, .attemptReplaced,
-             .advancedToPreloaded, .engineTornDown, .observationResynced:
+             .advancedToPreloaded, .engineTornDown, .observationResynced, .routeChanged,
+             .interruptionBegan:
             false
         }
     }

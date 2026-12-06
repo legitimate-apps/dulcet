@@ -101,6 +101,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// restarted forever, opening a new stream each time. A failure more than 30 s of song past
     /// the previous one is a new loss, not the same one, and starts the count again.
     private var routeRecoveryRestarts: (queueEntryID: String, count: Int, failedAtMilliseconds: Int64)?
+    /// The attempt the engine last reported failed. The engine still reports device events
+    /// (an interruption, a lost output) for it, which must reach recovery but not the core.
+    private var lastFailedAttemptID: String?
     /// Where the song stood when the failure route recovery now holds was reported.
     private var routeRecoveryFailedAtMilliseconds: Int64 = 0
     private static let routeRecoveryRestartLimit = 5
@@ -1221,12 +1224,19 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             default: break
             }
         }
+        switch event {
+        case .failedBeforeStart, .failedAfterPartial: lastFailedAttemptID = event.attemptID.rawValue
+        default: break
+        }
         // Device events, not attempt events: they withdraw Play whichever attempt the engine
         // still names. After a recovery restart that failed before the engine prepared it, the
         // engine's item is the original failed attempt, and the guard below would drop it.
-        if isSystemPause(event), withdrawPlayForSystemPause(event) {
-            _ = record(event)
-            return
+        if isSystemPause(event) {
+            let presentedFailure = withdrawPlayForSystemPause(event)
+            // A failed attempt is over. The core would read an interruption as the attempt
+            // being paused, taking it out of Failed so Try Again had nothing to retry.
+            if event.attemptID.rawValue == lastFailedAttemptID { return }
+            if presentedFailure { _ = record(event); return }
         }
         if let preload, event.attemptID.rawValue == preload.attemptID,
            handlePreloadedAttemptEvent(event, preload: preload) {
@@ -2390,7 +2400,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let scheduled = client.routeRecoveryRetryDelay(errorKind: error.coreName,
             elapsedMilliseconds: routeRecoveryElapsedMilliseconds(), previousDelayMilliseconds: routeRecoveryDelayMilliseconds)
         // Within the same budget: an immediate ask is still refused once the budget is spent.
-        let delay = immediately && scheduled >= 0 ? 0 : scheduled
+        var delay = immediately && scheduled >= 0 ? 0 : scheduled
+        // The backoff doubles (2, 4, 8, 16 s), so the next step would cross the 60 s budget
+        // about 30 s in and leave half of it unused. One last try just inside it instead: a
+        // network that comes back after 45 s still plays on by itself.
+        let remaining = 60_000 - routeRecoveryElapsedMilliseconds()
+        if delay < 0, remaining > 2_000 { delay = remaining - 1_000 }
         guard delay >= 0 else {
             routePlaybackWanted = false
             engine.withdrawPausedSelection(for: .init(attemptID))

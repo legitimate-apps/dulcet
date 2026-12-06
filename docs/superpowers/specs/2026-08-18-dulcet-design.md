@@ -2032,14 +2032,16 @@ Listing route and interruption events is not a policy. The normative policy:
   reported and route recovery takes over: it restarts the entry at the confirmed position (a
   transcode at that position only with `transcodeOffset`, §12.5), for enrolled accounts and, once
   the song has played, for single-address accounts, and a returning network retries a waiting
-  recovery at once rather than at its next backoff step. Recovery gives up 60 s after it began,
-  and after five automatic restarts of the same entry that each failed within 30 s of song of the
-  one before. A Pause, an interruption or a lost output (unplugged or out of range, not a speaker the person picks; also when nothing was sounding: a song
-  waiting for recovery, a restart still opening) withdraws the Play a recovery restarts with: a
-  recovery waiting then is presented as the failure with Try Again, a restart still opening opens
-  paused, and nothing starts by itself when the network returns. A Play the system refuses to
-  activate for withdraws it too. While recovery
-  holds a song the time row keeps its last position and reads as buffering.
+  recovery at once rather than at its next backoff step. Recovery tries again 2, 4, 8 and 16 s
+  apart and once more just inside 60 s after it began, then gives up (OBSERVED on the iPhone
+  simulator, 2026-12-06: a 45 s loss resumed by itself at the position it stopped), and it gives
+  up after five automatic restarts of the same entry that each failed within 30 s of song of the
+  one before. A Pause, an interruption or a lost output (unplugged or out of range, not a speaker
+  the person picks; also when nothing was sounding: a song waiting for recovery, a restart still
+  opening) withdraws the Play a recovery restarts with: a recovery waiting then is presented as
+  the failure with Try Again, a restart still opening opens paused, and nothing starts by itself
+  when the network returns. A Play the system refuses to activate for withdraws it too. While
+  recovery holds a song the time row keeps its last position and reads as buffering.
 - **A silent stall (Apple)** -- playback asked for at a positive rate, no read in flight, and the
   position not moving for 15 s -- is first nudged by asking the player to play again; if the
   position still stands 15 s later, the song fails as a network loss after partial playback and

@@ -3161,6 +3161,53 @@ struct AVPlayerEngineTests {
         }
     }
 
+    /// Route recovery restarts a failed song with Play unless something withdrew it. A lost
+    /// output or an interruption while it waits is that something, so the engine must still
+    /// report both after the failure -- and must not report the failed attempt as paused or
+    /// resumed. Before this, both were dropped with every other event for a failed attempt,
+    /// and the song started on the speaker when the network came back.
+    @Test
+    func deviceEventsStillReachTheOwnerAfterTheCurrentItemFails() async throws {
+        let audioSession = RecordingAudioSession()
+        let clock = ManualAVPlayerEngineClock()
+        let engine = DulcetAVPlayerEngine(
+            player: AVQueuePlayer(),
+            clock: clock,
+            usesAVFoundationMediaStack: false,
+            audioSession: audioSession,
+            systemMediaControls: RecordingSystemMediaControls()
+        )
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let playbackPlan = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 2)))
+        try #require(await execute(engine, .prepare(commandID: .init("prepare"), plan: playbackPlan)) ==
+            .accepted(commandID: .init("prepare")))
+        engine.reportCurrentItemReadyForTesting(duration: 2, seekability: .seekable)
+        try #require(await execute(engine, .play(commandID: .init("play"))) == .accepted(commandID: .init("play")))
+        clock.tick(isPlaying: true, mediaPosition: 0.5, monotonicUptimeNanoseconds: 500_000_000)
+        try #require(events.containsProgressBegan)
+
+        engine.reportCurrentItemFailedForTesting(.transport)
+        _ = await engine.probeQueueLivenessForTesting(timeout: 5)
+        let afterFailure = try #require(events.snapshot.lastIndex { event in
+            if case .failedAfterPartial = event { true } else { false }
+        }, "the failure state must be reached, or the rest proves nothing")
+
+        audioSession.publish(.routeChanged(old: .bluetooth, new: .builtIn, becomingNoisy: true))
+        audioSession.publish(.interruptionBegan)
+        audioSession.publish(.interruptionEnded(systemAllowsResume: true))
+        try await waitUntil("device events after the failure were not emitted", engine: engine) {
+            events.snapshot.count >= afterFailure + 3
+        }
+        _ = await engine.probeQueueLivenessForTesting(timeout: 5)
+        #expect(Array(events.snapshot.dropFirst(afterFailure + 1)) == [
+            .routeChanged(attemptID: playbackPlan.attemptID, old: .bluetooth, new: .builtIn,
+                          didPause: false, lostOutput: true),
+            .interruptionBegan(attemptID: playbackPlan.attemptID, shouldResume: false),
+        ])
+    }
+
     @Test
     func interruptionsAndNoisyRoutesPauseWithExplicitResumptionPolicy() async throws {
         let audioSession = RecordingAudioSession()
