@@ -443,16 +443,18 @@ private func item(
 }
 
 @Test @MainActor
-func artistHeaderCountsOnlyTheAlbumsGroupAndOmitsZero() {
+func artistHeaderCountsEveryReleaseAndAgreesWithThePublishedCount() {
     let album = item("album", "album", discographyGroup: "albums")
     let olderAlbum = item("album", "older-album")
     let otherReleases = ["epsSingles", "compilations", "appearsOn"].map {
         item("album", $0, discographyGroup: $0)
     }
-    #expect(DulcetArtistDiscography.albumCountLabel([]) == nil)
-    #expect(DulcetArtistDiscography.albumCountLabel(otherReleases) == nil)
-    #expect(DulcetArtistDiscography.albumCountLabel([album] + otherReleases) == "1 album")
-    #expect(DulcetArtistDiscography.albumCountLabel([album, olderAlbum] + otherReleases) == "2 albums")
+    #expect(DulcetArtistDiscography.releaseCountLabel([], publishedCount: nil) == nil)
+    #expect(DulcetArtistDiscography.releaseCountLabel([], publishedCount: 0) == nil)
+    #expect(DulcetArtistDiscography.releaseCountLabel(otherReleases, publishedCount: nil) == "3 releases")
+    #expect(DulcetArtistDiscography.releaseCountLabel([album] + otherReleases, publishedCount: nil) == "4 releases")
+    #expect(DulcetArtistDiscography.releaseCountLabel([album, olderAlbum] + otherReleases, publishedCount: nil) == "5 releases")
+    #expect(DulcetArtistDiscography.releaseCountLabel([album], publishedCount: 8) == "8 releases")
     #expect(DulcetStrings.artistReleaseCount(1) == "1 release")
     #expect(DulcetStrings.artistReleaseCount(5) == "5 releases")
 }
@@ -2926,6 +2928,61 @@ func shuffleResolutionWaitsForANewServerSampleRatherThanPlayingTheCachedQueue() 
     subscription.publish(window([item("track", "fresh-random-sample")], sequence: 2))
     #expect(delivered == ["fresh-random-sample"])
     #expect(subscription.events.contains("close"))
+}
+
+@Test @MainActor
+func songStationPlaysTheSelectedSeedsReturnedSongsInOrder() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let seed = DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "song-seed")
+    store.playStation(seed: seed, title: "Seed Song", kind: .track)
+    let reader = try #require(factory.made.first)
+    let subscription = try #require(reader.windows.last)
+    #expect(subscription.query == .listenNowStation(seed))
+    subscription.publish(window([item("track", "neighbour-1"), item("track", "neighbour-2")]))
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["neighbour-1", "neighbour-2"])
+    #expect(source.queues.last?.sourceDisplayName == "Seed Song Station")
+    #expect(source.queues.last?.sourceKind == .library)
+    #expect(source.queues.last?.sourceID == nil)
+    #expect(source.queues.last?.startIndex == 0)
+    #expect(subscription.events.last == "close")
+}
+
+@Test @MainActor
+func artistStationKeepsItsArtistPlaybackContext() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let seed = DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "artist-seed")
+    store.playStation(seed: seed, title: "Seed Artist", kind: .artist)
+    let reader = try #require(factory.made.first)
+    let subscription = try #require(reader.windows.last)
+    subscription.publish(window([item("track", "artist-neighbour")]))
+    #expect(source.queues.last?.sourceKind == .artist)
+    #expect(source.queues.last?.sourceID == seed)
+    #expect(source.queues.last?.sourceDisplayName == "Seed Artist Station")
+}
+
+@Test @MainActor
+func anEmptyOrOtherAccountStationCannotStartPlayback() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let reader = try #require(factory.made.first)
+    let empty = DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "empty-seed")
+    store.playStation(seed: empty, title: "Empty", kind: .track)
+    try #require(reader.windows.last).publish(window([]))
+    let foreign = DulcetProviderItemID(providerInstanceID: "another-account", rawID: "foreign-seed")
+    store.playStation(seed: foreign, title: "Foreign", kind: .track)
+    #expect(reader.windows.count == 1)
+    #expect(source.queues.isEmpty)
 }
 
 @Test @MainActor

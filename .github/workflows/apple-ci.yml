@@ -4213,6 +4213,7 @@ jobs:
             "$RUNNER_TEMP/dulcet-mac-playlist-edits-junit" \
             "$RUNNER_TEMP/dulcet-ios-ratings-junit" \
             "$RUNNER_TEMP/dulcet-ios-playlist-edits-junit" \
+            "$RUNNER_TEMP/dulcet-ios-song-menus-junit" \
             "$RUNNER_TEMP/dulcet-ipados-ratings-junit" \
             "$RUNNER_TEMP/dulcet-ipados-playlist-edits-junit" \
             "$RUNNER_TEMP/dulcet-mac-hearts-junit" \

@@ -1163,7 +1163,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         } else {
             DulcetTrackMenuItems(track: track, onPlay: unavailableOffline ? nil : onActivate,
                 queueAddition: queueAddition, offersAlbum: showAlbum, publishedRating: publishedRating,
-                onDownload: offline ? nil : onDownload, onNavigate: {})
+                onDownload: offline ? nil : onDownload, onNavigate: {}, unavailableOffline: unavailableOffline)
             extraMenuActions
         }
     }
@@ -2032,6 +2032,12 @@ struct DulcetTrackMenuItems: View {
     let publishedRating: Int?
     let onDownload: (() -> Void)?
     let onNavigate: () -> Void
+    var unavailableOffline = false
+    var nowPlaying = false
+
+    private var downloadIdentifier: String {
+        nowPlaying ? "dulcet.now-playing.download" : "dulcet.track.download"
+    }
 
     var body: some View {
         Group { items }.dulcetMenuGlyphs()
@@ -2044,6 +2050,7 @@ struct DulcetTrackMenuItems: View {
             if let onPlay, track.availability == .playable {
                 Button(DulcetStrings.play, systemImage: "play", action: onPlay)
             }
+            DulcetCreateStationMenuItem(seed: track.id, title: track.title, kind: .track)
             DulcetAddTrackToPlaylistMenuItem(track: track)
             Menu { supplementalMenuItems } label: { Label(DulcetStrings.more, systemImage: "ellipsis.circle") }
         } else {
@@ -2055,26 +2062,14 @@ struct DulcetTrackMenuItems: View {
     }
 
     @ViewBuilder private var supplementalMenuItems: some View {
-        if store.queueEditingEnabled {
+        if store.queueEditingEnabled && !nowPlaying {
             Menu {
-                DulcetQueueInsertionMenuItems(addition: queueAddition ?? .track(track, in: store))
+                DulcetQueueInsertionMenuItems(addition: queueAddition ?? .track(track, in: store), unavailableOffline: unavailableOffline)
             } label: {
                 Label(DulcetStrings.addToQueue, systemImage: "text.badge.plus")
             }
         }
-        if let onDownload, track.availability == .playable {
-            switch track.downloadState {
-            case .notDownloaded, .cached:
-                Button(DulcetStrings.download, systemImage: "arrow.down.circle", action: onDownload)
-                    .accessibilityIdentifier("dulcet.track.download")
-            case .interrupted, .failed:
-                Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise", action: onDownload)
-            case .downloaded, .stale:
-                Button(DulcetStrings.keepDownload, systemImage: "arrow.down.circle", action: onDownload)
-            case .queued, .downloading:
-                EmptyView()
-            }
-        }
+        downloadMenuItem
         DulcetMyLibraryButton(
             target: DulcetFavouriteTarget(kind: .track, id: track.id),
             albumRawID: store.libraryAlbumID(for: track)?.rawID,
@@ -2082,7 +2077,7 @@ struct DulcetTrackMenuItems: View {
         )
         Divider()
         DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
-        DulcetRatingMenu(target: DulcetFavouriteTarget(kind: .track, id: track.id), published: publishedRating)
+        ratingMenu
         if offersAlbum, let albumID = store.libraryAlbumID(for: track) {
             Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {
                 onNavigate()
@@ -2095,30 +2090,49 @@ struct DulcetTrackMenuItems: View {
         )
     }
 
+    @ViewBuilder private var downloadMenuItem: some View {
+        if let onDownload, track.availability == .playable {
+            switch track.downloadState {
+            case .notDownloaded, .cached:
+                Button(DulcetStrings.download, systemImage: "arrow.down.circle", action: onDownload)
+                    .accessibilityIdentifier(downloadIdentifier)
+            case .interrupted, .failed:
+                Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise", action: onDownload)
+                    .accessibilityIdentifier(downloadIdentifier)
+            case .downloaded, .stale:
+                Button(DulcetStrings.keepDownload, systemImage: "arrow.down.circle", action: onDownload)
+                    .accessibilityIdentifier(downloadIdentifier)
+            case .queued, .downloading:
+                EmptyView()
+            }
+        }
+    }
+
+    @ViewBuilder private var ratingMenu: some View {
+        if nowPlaying {
+            DulcetPlayerRatingMenu(track: track)
+        } else {
+            DulcetRatingMenu(target: DulcetFavouriteTarget(kind: .track, id: track.id), published: publishedRating)
+        }
+    }
+
     /// Grouped as Music's menus are, a divider between each: play and queue, keep (download,
     /// library, playlist), mark (favorite, rating), then go elsewhere.
     @ViewBuilder
     private var fullMenuItems: some View {
-        Section {
-            if let onPlay, track.availability == .playable {
-                Button(DulcetStrings.play, systemImage: "play", action: onPlay)
+        if !nowPlaying {
+            Section {
+                if let onPlay, track.availability == .playable {
+                    Button(DulcetStrings.play, systemImage: "play", action: onPlay)
+                }
+                DulcetQueueInsertionMenuItems(addition: queueAddition ?? .track(track, in: store), unavailableOffline: unavailableOffline)
             }
-            DulcetQueueInsertionMenuItems(addition: queueAddition ?? .track(track, in: store))
         }
         Section {
-            if let onDownload, track.availability == .playable {
-                switch track.downloadState {
-                case .notDownloaded, .cached:
-                    Button(DulcetStrings.download, systemImage: "arrow.down.circle", action: onDownload)
-                        .accessibilityIdentifier("dulcet.track.download")
-                case .interrupted, .failed:
-                    Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise", action: onDownload)
-                case .downloaded, .stale:
-                    Button(DulcetStrings.keepDownload, systemImage: "arrow.down.circle", action: onDownload)
-                case .queued, .downloading:
-                    EmptyView()
-                }
-            }
+            DulcetCreateStationMenuItem(seed: track.id, title: track.title, kind: .track)
+        }
+        Section {
+            downloadMenuItem
             DulcetMyLibraryButton(
                 target: DulcetFavouriteTarget(kind: .track, id: track.id),
                 albumRawID: store.libraryAlbumID(for: track)?.rawID,
@@ -2128,7 +2142,7 @@ struct DulcetTrackMenuItems: View {
         }
         Section {
             DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
-            DulcetRatingMenu(target: DulcetFavouriteTarget(kind: .track, id: track.id), published: publishedRating)
+            ratingMenu
         }
         Section {
             if offersAlbum, let albumID = store.libraryAlbumID(for: track) {
@@ -2262,6 +2276,7 @@ struct DulcetQueueInsertionMenuItems: View {
     let addition: DulcetQueueAddition
     var haptic: DulcetHaptic? = nil
     var tintsForSwipe = false
+    var unavailableOffline = false
 
     @MainActor
     static func isOffered(
@@ -2299,7 +2314,7 @@ struct DulcetQueueInsertionMenuItems: View {
     }
 
     var body: some View {
-        if Self.isOffered(addition: addition, in: store) {
+        if Self.isOffered(addition: addition, in: store, unavailableOffline: unavailableOffline) {
             if tintsForSwipe {
                 playNextButton.tint(.indigo)
                 addToQueueButton.tint(.orange)
@@ -2312,13 +2327,13 @@ struct DulcetQueueInsertionMenuItems: View {
 
     private var playNextButton: some View {
         Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") {
-            Self.playNext(addition, in: store, haptic: haptic)
+            Self.playNext(addition, in: store, unavailableOffline: unavailableOffline, haptic: haptic)
         }
     }
 
     private var addToQueueButton: some View {
         Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") {
-            Self.addToQueue(addition, in: store, haptic: haptic)
+            Self.addToQueue(addition, in: store, unavailableOffline: unavailableOffline, haptic: haptic)
         }
     }
 }

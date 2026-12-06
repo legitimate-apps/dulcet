@@ -743,6 +743,7 @@ internal fun AppleLibraryWindowRequest.toTarget(): AppleLibraryWindowTarget {
     return when (kind) {
         "listenNow" -> AppleLibraryWindowTarget.Screen(LibraryQuery.ListenNow(
             requireNotNull(ListenNowShelf.entries.firstOrNull { it.wireName == listType }) { "unknown shelf" },
+            seedRawId = rawId?.takeIf { it.isNotBlank() },
         ))
         "albumList" -> AppleLibraryWindowTarget.Screen(
             LibraryQuery.AlbumList(type(), year(fromYear), year(toYear), genre?.takeIf { it.isNotBlank() }, folder),

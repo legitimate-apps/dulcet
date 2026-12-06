@@ -347,7 +347,7 @@
 "reader.unavailable.gone" = "This is no longer on your server.";
 "reader.unavailable.internal" = "Couldn’t load this · something went wrong on this device.";
 "reader.unavailable.closed" = "This screen has closed.";
-"reader.empty" = "Nothing Here Yet";
+"reader.empty" = "Nothing here yet";
 "reader.playlists.empty.title" = "No Playlists Yet";
 "reader.playlists.empty.hint" = "Gather songs into a playlist to play them together.";
 "reader.coverage.scanning" = "Your server is updating its library · music may appear here soon";
@@ -416,7 +416,6 @@
 "myLibrary.serverArtists" = "Server Artists";
 "myLibrary.browseServerArtists" = "Browse Server Artists";
 "myLibrary.albumHint" = "Albums you add show up here.";
-"myLibrary.artistHint" = "Artists you add show up here.";
 "myLibrary.songHint" = "Songs you add show up here.";
 "myLibrary.empty.title" = "Your Library Starts Here";
 "myLibrary.empty.body" = "Find music in Browse and add the albums, artists and songs you want to keep here.";
@@ -441,6 +440,10 @@
 "home.artistStation" = "From Your Artists";
 "home.genreStation" = "From Your Genres";
 "home.random" = "Explore Your Server";
+"station.create" = "Create Station";
+"station.name" = "%@ Station";
+"playlist.addSongs" = "Add Songs";
+"playlist.addSongs.search" = "Search Songs";
 "home.play" = "Play %@";
 "home.topPicks" = "Top Picks for You";
 "home.pick.madeForYou" = "Made for You";

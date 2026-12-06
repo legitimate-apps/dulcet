@@ -372,13 +372,10 @@ struct DulcetMyLibrarySectionPage: View {
             }
             DulcetMyLibraryCollection(library: library, section: section, width: width)
             if library.artists.count <= 2 && (library.syncState != "syncing" || !library.artists.isEmpty) {
-                browseInvitation(
-                    DulcetStrings.myLibraryArtistHint,
-                    buttonTitle: DulcetStrings.browseServerArtists,
-                    identifier: "dulcet.myLibrary.artists.browse"
-                ) {
+                browseShortcut(DulcetStrings.browseServerArtists, identifier: "dulcet.myLibrary.artists.browse") {
                     store.showServerArtists()
                 }
+                .padding(.top, DulcetSpacing.md)
             }
         } else if section == .songs && library.songs.isEmpty && library.syncState != "syncing" {
             browseInvitation(

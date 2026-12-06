@@ -1344,32 +1344,19 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 
     var body: some View {
         Menu {
-            // The format names what is playing, so it heads the menu rather than sitting in it
-            // as a dimmed command.
-            Section(audioFormat.sampleRateKilohertz > 0
+            Text(audioFormat.sampleRateKilohertz > 0
                 ? DulcetStrings.audioFormat(codec: audioFormat.codec,
                     sampleRateKilohertz: audioFormat.sampleRateKilohertz)
-                : audioFormat.codec) {
-                DulcetMyLibraryButton(
-                    target: DulcetFavouriteTarget(kind: .track, id: track.id),
-                    albumRawID: store.libraryAlbumID(for: track)?.rawID,
-                    menu: true
-                )
-                downloadMenuItem
-                DulcetAddTrackToPlaylistMenuItem(track: track)
-            }
-            Section {
-                if let albumID = store.libraryAlbumID(for: track) {
-                    Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {
-                        onNavigate()
-                        store.showAlbum(albumID)
-                    }
-                }
-                artistMenu
-            }
-            Divider()
-            DulcetPlayerRatingMenu(track: track)
-            DulcetNowPlayingSleepTimerMenu(timer: sleepTimer)
+                : audioFormat.codec)
+                .font(.callout.weight(.medium))
+                .dulcetForeground(.primaryTextOnRegularMaterial)
+                .accessibilityAddTraits(.isHeader)
+            DulcetTrackMenuItems(
+                track: track.replacingDownloadState(store.downloadState(for: track)),
+                onPlay: nil, queueAddition: nil, offersAlbum: true, publishedRating: nil,
+                onDownload: store.downloadAction(for: track), onNavigate: onNavigate, nowPlaying: true
+            )
+            Section { DulcetNowPlayingSleepTimerMenu(timer: sleepTimer) }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.title3.weight(.medium))
@@ -1385,59 +1372,6 @@ struct DulcetNowPlayingMoreMenu: View, Equatable {
 #endif
         .accessibilityLabel(DulcetStrings.more)
         .accessibilityIdentifier("dulcet.now-playing.more")
-    }
-
-    @ViewBuilder
-    private var downloadMenuItem: some View {
-        if store.downloadsEnabled, track.availability == .playable {
-            let state = store.downloadState(for: track)
-            let offline = store.librarySession?.isDeviceOffline == true
-            switch state {
-            case .notDownloaded, .cached:
-                if !offline {
-                    Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
-                        store.requestDownload(track)
-                    }
-                    .accessibilityIdentifier("dulcet.now-playing.download")
-                }
-            case .interrupted, .failed:
-                if !offline {
-                    Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise") {
-                        store.requestDownload(track)
-                    }
-                    .accessibilityIdentifier("dulcet.now-playing.download")
-                }
-            case .downloaded, .stale:
-                Button(DulcetStrings.keepDownload, systemImage: "arrow.down.circle.fill") {
-                    store.requestDownload(track)
-                }
-                .accessibilityIdentifier("dulcet.now-playing.download")
-            case .queued, .downloading:
-                EmptyView()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var artistMenu: some View {
-        let targets = track.credits.filter { $0.role == .artist }.compactMap { credit in
-            store.libraryArtistID(for: credit).map { (name: credit.name, id: $0) }
-        }
-        if targets.count == 1, let target = targets.first {
-            Button(DulcetStrings.goToArtist, systemImage: "music.mic") {
-                onNavigate()
-                store.showArtist(target.id)
-            }
-        } else if !targets.isEmpty {
-            Menu(DulcetStrings.goToArtist, systemImage: "music.mic") {
-                ForEach(targets, id: \.id) { target in
-                    Button(target.name) {
-                        onNavigate()
-                        store.showArtist(target.id)
-                    }
-                }
-            }
-        }
     }
 }
 

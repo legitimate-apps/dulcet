@@ -192,7 +192,6 @@ struct DulcetHeaderShuffleAction: View {
             Image(systemName: "shuffle")
                 .font(.body.weight(.semibold))
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget)
 #else
             Label(DulcetStrings.shuffle, systemImage: "shuffle")
                 .lineLimit(1)
@@ -200,6 +199,7 @@ struct DulcetHeaderShuffleAction: View {
         }
         .buttonStyle(.bordered)
 #if os(iOS)
+        .controlSize(.large)
         .buttonBorderShape(.circle)
         .accessibilityShowsLargeContentViewer()
 #endif

@@ -501,6 +501,19 @@ JOIN cache_album AS a ON a.server_id = m.server_id AND a.raw_id = m.raw_id
 WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'album' AND a.gone = 0
 ORDER BY m.position;
 
+selectListAlbumArtworkFallbacks:
+SELECT m.raw_id AS album_raw_id, (
+  SELECT t.artwork_key FROM cache_track AS t
+  WHERE t.server_id = m.server_id AND t.album_raw_id = m.raw_id
+    AND t.gone = 0 AND t.artwork_key IS NOT NULL
+  ORDER BY t.album_ordinal IS NULL, t.album_ordinal, t.issue_seq DESC, t.raw_id
+  LIMIT 1
+) AS artwork_key
+FROM cache_list_member AS m
+JOIN cache_album AS a ON a.server_id = m.server_id AND a.raw_id = m.raw_id
+WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'album'
+  AND a.gone = 0 AND a.artwork_key IS NULL;
+
 selectListArtistRows:
 SELECT m.position, r.* FROM cache_list_member AS m
 JOIN cache_artist AS r ON r.server_id = m.server_id AND r.raw_id = m.raw_id

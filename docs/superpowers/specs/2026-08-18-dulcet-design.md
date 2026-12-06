@@ -5743,11 +5743,16 @@ counted against the response limit, and discarded. Highlighting each word or syl
 needs a cue model, its own caps, and a cursor over cues; the limit above already admits the cues of a
 document at every cap, so adopting them needs no change to what is downloaded.
 
-### 18.5 Similar / radio — deferred
+### 18.5 Similar / radio
 
-`sonicSimilarity` is negotiated and recorded. **No UI and no conformance test in v1** — its
-provider-configuration dependency would weaken the deterministic test environment (§20.2) for a feature
-not needed before browse, play and offline are correct.
+A song's and an artist's menu offers **Create Station** for the current account. Opening the menu and
+activating the action reuse Listen Now's persistent reader window and call `getSimilarSongs2` with the opaque
+song or artist ID. A nonempty answer replaces the queue with those songs in server order and starts the first.
+A live empty answer, an unsupported endpoint (error 70, HTTP 404 or HTTP 501) marks the action unavailable and
+hides it without starting playback. Offline, cached or failed reads neither start playback nor revoke a
+station's availability. Other read failures keep the reader's normal cached/error behavior.
+`sonicSimilarity` remains negotiated and recorded; this local-library station path does not depend on an
+external similarity provider.
 
 ### 18.6 Playlists
 
@@ -8113,6 +8118,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-05 — Complete song menus, playlist filling and seeded stations (§18.5, §18.6).**
+Song rows in Search, Library, playlists, Home, Browse and Up Next share Add to Playlist, Rating and the
+applicable playback actions; Now Playing's More keeps its layout and adds Create Station. An editable playlist
+offers Add Songs from its empty state, More and Edit, with Search and Library rows appending through the existing
+playlist editor. Artist headers use the published release total or all loaded release groups, album-list rows
+may borrow a present cached track's cover only when their album has none, and iPhone playlist rows keep duration
+in VoiceOver rather than drawing it. Song and artist Create Station use the seeded `getSimilarSongs2` behavior
+in §18.5, with unsupported or empty stations hidden.
+
 **2026-12-05 — iOS player responds at selection and touch release (§14.1).**
 The mini-player sends the skip when the horizontal gesture commits. The full player shows the selected
 entry's time row while audio opens, and a read-only indicator until the entry can seek. The cover and
@@ -8346,7 +8360,7 @@ art for them, OBSERVED); falling back to the artist's photo is open.
 Seen on an iPhone against a Dulcet Server: an album and a playlist were downloaded and played
 offline, yet Library > Albums showed the empty "Your Library Starts Here" invitation, because the
 person had added nothing to My Library, and offline Library > Songs said "Couldn't Refresh" over
-"Nothing Here Yet". Music's Library holds what a person downloads, and offline it lists what is on
+"Nothing here yet". Music's Library holds what a person downloads, and offline it lists what is on
 the device. **Choice: the device merges its downloads into My Library; a download writes nothing to
 the server.** Albums, artists and songs are the members of §29.9 plus the songs downloaded on this
 device, the albums of those songs and their artists, online and offline. A download is the person's

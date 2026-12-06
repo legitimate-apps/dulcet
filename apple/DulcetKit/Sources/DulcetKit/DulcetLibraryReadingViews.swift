@@ -470,6 +470,38 @@ extension DulcetPresentationStore {
         }
     }
 
+    func resolveStation(
+        seed: DulcetProviderItemID,
+        completion: @escaping @MainActor ([DulcetTrack], Bool) -> Void
+    ) {
+        guard let session = librarySession, session.account?.providerInstanceID == seed.providerInstanceID else {
+            completion([], false)
+            return
+        }
+        session.resolveTracks(of: .listenNowStation(seed), waitForFresh: true) { [weak self, weak session] tracks, window in
+            guard let self, let session, self.librarySession === session,
+                  session.account?.providerInstanceID == seed.providerInstanceID else {
+                completion([], false)
+                return
+            }
+            completion(tracks, window.freshness.isLive)
+        }
+    }
+
+    func playStation(seed: DulcetProviderItemID, title: String, kind: DulcetReaderItemKind) {
+        guard kind == .track || kind == .artist else { return }
+        resolveStation(seed: seed) { [weak self] tracks, _ in
+            guard let self, !tracks.isEmpty else { return }
+            DulcetUIProofMarkers.record("station-play:" + tracks.map { $0.id.rawID }.joined(separator: ","))
+            self.playReaderTracks(
+                tracks,
+                sourceKind: kind == .artist ? .artist : .library,
+                sourceID: kind == .artist ? seed : nil,
+                sourceName: DulcetStrings.stationName(title)
+            )
+        }
+    }
+
     /// Every track of `albums`, in their order, handed to the player once the last has answered.
     /// What an artist's Play means when the server knows no top songs for them.
     func resolveAndPlayAlbums(
@@ -490,6 +522,19 @@ extension DulcetPresentationStore {
             }
         }
         read(albums.compactMap(\.trackListQuery)[...], into: [])
+    }
+
+    /// The same per-track download eligibility in every song menu. Existing downloads remain
+    /// actionable offline; a new transfer does not pretend it can start without the server.
+    func downloadAction(for track: DulcetTrack, unavailableOffline: Bool = false) -> (() -> Void)? {
+        guard downloadsEnabled, track.availability == .playable, !unavailableOffline else { return nil }
+        if librarySession?.isDeviceOffline == true {
+            switch downloadState(for: track) {
+            case .downloaded, .stale: break
+            default: return nil
+            }
+        }
+        return { self.requestDownload(track) }
     }
 
     /// An album's tracks, read from the reader, each requested for download unless it is already
@@ -1295,8 +1340,7 @@ struct DulcetReaderTrackRow: View {
     /// Download is offered wherever a track the device can ask the server for is listed, and
     /// only where this device keeps downloads (spec §14.5).
     private func downloadAction(_ track: DulcetTrack) -> (() -> Void)? {
-        guard store.downloadsEnabled, !item.isUnavailableOffline else { return nil }
-        return { store.requestDownload(track) }
+        store.downloadAction(for: track, unavailableOffline: item.isUnavailableOffline)
     }
 }
 
@@ -1436,6 +1480,9 @@ struct DulcetReaderItemMenuItems: View {
             Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: true) }
             Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: false) }
         }
+        if item.kind == .artist {
+            DulcetCreateStationMenuItem(seed: item.id, title: item.displayTitle, kind: .artist)
+        }
         DulcetLibraryPinControl(item: item, menu: true)
         if let target = item.favouriteTarget { DulcetFavouriteMenuItem(target: target, published: item.isFavourite) }
         if item.kind == .album, store.downloadsEnabled, !item.isUnavailableOffline {
@@ -1470,6 +1517,9 @@ struct DulcetReaderItemMenuItems: View {
             }
         }
         Section {
+            if item.kind == .artist {
+                DulcetCreateStationMenuItem(seed: item.id, title: item.displayTitle, kind: .artist)
+            }
             DulcetLibraryPinControl(item: item, menu: true)
             if let target = item.favouriteTarget {
                 DulcetMyLibraryButton(target: target, menu: true)
@@ -1518,8 +1568,9 @@ struct DulcetReaderGrid: View {
 
 struct DulcetReaderEmptyState {
     let title: String
-    let hint: String
+    let hint: String?
     let systemImage: String
+    var action: DulcetStateAction? = nil
 }
 
 /// The body of a list screen: its status, then its rows, or the statement in their place.
@@ -1549,7 +1600,7 @@ struct DulcetReaderListBody<Rows: View>: View {
                     Group {
                         if let emptyState {
                             DulcetStateMessage(symbol: emptyState.systemImage, title: emptyState.title,
-                                               message: emptyState.hint)
+                                               message: emptyState.hint, action: emptyState.action)
                                 .embeddedInScrollingPage()
                         } else {
                             DulcetStateMessage(symbol: "music.note", title: DulcetStrings.readerEmptyList)
@@ -1599,7 +1650,7 @@ struct DulcetReaderListRows<Rows: View>: View {
             } else if window.items.isEmpty, window.freshness != .loading, window.itemsState != .loading {
                 if let emptyState {
                     DulcetStateMessage(symbol: emptyState.systemImage, title: emptyState.title,
-                                       message: emptyState.hint)
+                                       message: emptyState.hint, action: emptyState.action)
                         .embeddedInScrollingPage()
                 } else {
                     DulcetStateMessage(symbol: "music.note", title: DulcetStrings.readerEmptyList)
@@ -2757,7 +2808,7 @@ struct DulcetReaderArtistPage: View {
                 let hasMusic = !playable.isEmpty || !albums.isEmpty
                 DulcetArtistHero(
                     title: header.displayTitle,
-                    metadata: DulcetArtistDiscography.albumCountLabel(albums),
+                    metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
                     artwork: header.artwork,
                     fallback: DulcetArtistHeroLayout.newestAlbum(albums)?.artwork,
                     height: height,
@@ -2834,7 +2885,7 @@ struct DulcetReaderArtistPage: View {
         return DulcetDetailHeader(
             title: header.displayTitle,
             titleIdentifier: "dulcet.artist.title",
-            metadata: DulcetArtistDiscography.albumCountLabel(albums),
+            metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
             arrangement: arrangement,
             artworkSize: arrangement.artworkSize(width: width, accessibilitySize: accessibilitySize)
         ) { size in
@@ -2957,7 +3008,7 @@ private struct DulcetTVArtistDetail: View {
             DulcetArtworkView(artwork: header.artwork, size: DulcetTVDetailMetrics.artworkSize, role: .artist)
                 .clipShape(Circle())
         } detail: {
-            if let count = DulcetArtistDiscography.albumCountLabel(albums) {
+            if let count = DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount) {
                 Text(count)
                     .font(.subheadline)
                     .dulcetForeground(.secondaryTextOnWindow)
@@ -3155,7 +3206,11 @@ private struct DulcetLibraryNoticeOverlay: ViewModifier {
                     .padding(.horizontal, DulcetSpacing.md)
                     .padding(.vertical, DulcetSpacing.xs)
                     .background(.regularMaterial, in: Capsule())
+#if os(iOS)
+                    .padding(.top, DulcetSpacing.xxl + DulcetSpacing.xs)
+#else
                     .padding(.top, DulcetSpacing.sm)
+#endif
                     .padding(.horizontal, DulcetSpacing.md)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .onTapGesture { store.librarySession?.dismissNotice(notice.id) }

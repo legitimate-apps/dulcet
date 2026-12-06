@@ -16,6 +16,7 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
     @ViewBuilder let editingActions: () -> EditingActions
     /// Up Next's grabber, at the trailing edge where the system player's queue has it.
     var reorderHandle: AnyView? = nil
+    @Environment(DulcetPresentationStore.self) private var store
     @State private var hovered = false
     @FocusState private var menuFocused: Bool
 
@@ -163,8 +164,11 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
     }
 
     @ViewBuilder private var actions: some View {
-        DulcetTrackMenuItems(track: track, onPlay: onActivate, queueAddition: nil,
-            offersAlbum: true, publishedRating: nil, onDownload: nil, onNavigate: {})
+        DulcetTrackMenuItems(
+            track: track.replacingDownloadState(store.downloadState(for: track)),
+            onPlay: onActivate, queueAddition: nil, offersAlbum: true, publishedRating: nil,
+            onDownload: store.downloadAction(for: track), onNavigate: {}
+        )
         menuActions()
     }
 }

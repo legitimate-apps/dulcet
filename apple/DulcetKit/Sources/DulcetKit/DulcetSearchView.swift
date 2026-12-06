@@ -911,41 +911,30 @@ private struct DulcetSearchResultMenuItems: View {
     var body: some View {
         switch result.kind {
         case .track:
-            Button(DulcetStrings.play, systemImage: "play", action: onActivate)
-            if let track = result.playableTrack, readerRow?.isUnavailableOffline != true {
-                DulcetQueueInsertionMenuItems(addition: .searchResult(track))
-                if store.downloadsEnabled {
-                    switch store.downloadState(for: track) {
-                    case .notDownloaded, .cached:
-                        Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
-                            store.requestDownload(track)
-                        }
-                    case .interrupted, .failed:
-                        Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise") {
-                            store.requestDownload(track)
-                        }
-                    case .downloaded, .stale:
-                        Button(DulcetStrings.keepDownload, systemImage: "arrow.down.circle.fill") { store.requestDownload(track) }
-                    case .queued, .downloading:
-                        EmptyView()
-                    }
-                }
-            }
-            if let track = result.playableTrack, let albumID = store.libraryAlbumID(for: track) {
-                Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {
-                    store.showAlbum(albumID)
-                }
+            if let track = result.playableTrack {
+                let unavailable = readerRow?.isUnavailableOffline == true
+                let presented = track.replacingDownloadState(store.downloadState(for: track))
+                DulcetTrackMenuItems(
+                    track: presented,
+                    onPlay: unavailable ? nil : onActivate,
+                    queueAddition: .searchResult(track),
+                    offersAlbum: true,
+                    publishedRating: readerRow?.rating,
+                    onDownload: store.downloadAction(for: track, unavailableOffline: unavailable),
+                    onNavigate: {},
+                    unavailableOffline: unavailable
+                )
             }
         case .album:
             Button(DulcetStrings.goToAlbum, systemImage: "square.stack", action: onActivate)
         case .artist:
             Button(DulcetStrings.goToArtist, systemImage: "music.mic", action: onActivate)
         }
-        if let readerRow, let target = readerRow.favouriteTarget {
+        if result.kind != .track, let readerRow, let target = readerRow.favouriteTarget {
             DulcetMyLibraryButton(target: target, albumRawID: result.albumID?.rawID, menu: true)
             DulcetFavouriteMenuItem(target: target, published: readerRow.isFavourite)
         }
-        if result.kind != .artist {
+        if result.kind == .album {
             ForEach(artistTargets, id: \.id) { target in
                 Button(
                     artistTargets.count == 1 ? DulcetStrings.goToArtist : target.name,

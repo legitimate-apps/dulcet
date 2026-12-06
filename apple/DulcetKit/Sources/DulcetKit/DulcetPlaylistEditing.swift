@@ -549,6 +549,11 @@ public final class DulcetPlaylistEditor {
         perform(addition.edit(into: playlistID))
     }
 
+    public func appendSongs(_ songs: [String], to playlistID: String) {
+        guard !songs.isEmpty else { return }
+        perform(.append(playlistID: playlistID, songs: songs))
+    }
+
     /// Makes a playlist holding what the chooser is adding, and closes the chooser. As with `add`,
     /// only the chooser on screen can make one; with no addition this is the plain New Playlist.
     public func createPlaylist(named name: String, with addition: DulcetPlaylistAddition?) {
@@ -653,6 +658,8 @@ extension DulcetStrings {
     }
     static let playlistAddTo = dynamicText("playlist.addTo", fallback: "Add to Playlist")
     static let playlistAddToEllipsis = dynamicText("playlist.addTo.ellipsis", fallback: "Add to Playlist\u{2026}")
+    static let playlistAddSongs = dynamicText("playlist.addSongs", fallback: "Add Songs")
+    static let playlistAddSongsSearch = dynamicText("playlist.addSongs.search", fallback: "Search Songs")
     static let playlistRemove = dynamicText("playlist.remove", fallback: "Remove from Playlist")
     static let playlistMoveUp = dynamicText("playlist.moveUp", fallback: "Move Up")
     static let playlistMoveDown = dynamicText("playlist.moveDown", fallback: "Move Down")

@@ -1277,7 +1277,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         activate(songs)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", songTitle)).firstMatch.waitForExistence(timeout: 20),
                       "Offline, Library > Songs lists the downloaded songs: " + app.debugDescription)
-        XCTAssertFalse(app.staticTexts["Nothing Here Yet"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["Nothing here yet"].firstMatch.exists)
         try capture("Downloads-Library-Songs-Offline")
         XCTAssertFalse(try serverContains(album.id), "Offline reading must not have queued a membership write")
     }

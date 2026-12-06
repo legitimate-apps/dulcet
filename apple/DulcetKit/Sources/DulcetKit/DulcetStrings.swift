@@ -31,7 +31,6 @@ enum DulcetStrings {
     static let serverArtists = text("myLibrary.serverArtists", "Server Artists")
     static let browseServerArtists = text("myLibrary.browseServerArtists", "Browse Server Artists")
     static let myLibraryAlbumHint = text("myLibrary.albumHint", "Albums you add show up here.")
-    static let myLibraryArtistHint = text("myLibrary.artistHint", "Artists you add show up here.")
     static let myLibrarySongHint = text("myLibrary.songHint", "Songs you add show up here.")
     static let myLibrarySongs = text("myLibrary.songs", "Songs")
     static let offlineMusic = text("offline.music", "Offline Music")
@@ -75,6 +74,8 @@ enum DulcetStrings {
     static let homeArtistStation = text("home.artistStation", "From Your Artists")
     static let homeGenreStation = text("home.genreStation", "From Your Genres")
     static let homeRandom = text("home.random", "Explore Your Server")
+    static let createStation = dynamicText("station.create", fallback: "Create Station")
+    static func stationName(_ title: String) -> String { dynamicFormatted("station.name", fallback: "%@ Station", title) }
     static func homePlay(_ title: String) -> String { formatted("home.play", "Play %@", title) }
     static let homeTopPicks = text("home.topPicks", "Top Picks for You")
     static let homePickMadeForYou = text("home.pick.madeForYou", "Made for You")
@@ -640,7 +641,7 @@ enum DulcetStrings {
     static let readerUnavailableClosed = text("reader.unavailable.closed", "This screen has closed.")
     static let readerNoFavorites = text("reader.favorites.empty.title", "No Favorites Yet")
     static let readerAddFavoritesHint = text("reader.favorites.empty.hint", "Choose the heart on a song, album or artist to keep it here.")
-    static let readerEmptyList = text("reader.empty", "Nothing Here Yet")
+    static let readerEmptyList = text("reader.empty", "Nothing here yet")
     static let readerNoPlaylists = text("reader.playlists.empty.title", "No Playlists Yet")
     static let readerAddPlaylistsHint = text("reader.playlists.empty.hint", "Gather songs into a playlist to play them together.")
     static let readerCoverageScanning = text("reader.coverage.scanning", "Your server is updating its library · music may appear here soon")

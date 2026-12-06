@@ -301,6 +301,30 @@ class SeenCacheStoreTest {
         assertEquals("getPlaylist?id=p%26q", playlistDetailListKey("p&q"))
     }
 
+    @Test
+    fun anAlbumListUsesCachedTrackArtOnlyWhenTheAlbumHasNone() = withSeenCache { store, _ ->
+        val cache = store.bind(BINDING)
+        writeWindow(cache, LIST, listOf("album:plain", "album:explicit", "album:gone", "album:foreign"))
+        cache.writeEntities(stamp(cache.issue()), CacheEntitySource.ListPage, CacheEntities(
+            albums = listOf(album("album:explicit", "Explicit").copy(artworkKey = "album-cover")),
+            tracks = listOf(
+                track("track:plain", "album:plain").copy(artworkKey = "track-cover"),
+                track("track:explicit", "album:explicit").copy(artworkKey = "ignored-track-cover"),
+                track("track:gone", "album:gone").copy(artworkKey = "gone-cover"),
+            ),
+        ))
+        store.database.seenCacheQueries.markTrackGone(issue_seq = cache.issue(), server_id = SERVER, raw_id = "track:gone")
+        store.bind(OTHER_BINDING).writeEntities(stamp(1), CacheEntitySource.ListPage, CacheEntities(
+            tracks = listOf(track("track:foreign", "album:foreign").copy(artworkKey = "foreign-cover")),
+        ))
+
+        val rows = cache.listRows(LIST).associate { it.album!!.record.rawId to it.album!!.record.artworkKey }
+        assertEquals("track-cover", rows["album:plain"])
+        assertEquals("album-cover", rows["album:explicit"])
+        assertNull(rows["album:gone"])
+        assertNull(rows["album:foreign"])
+    }
+
     // ---- Fixtures -----------------------------------------------------------------------------------
 
     private fun fillNamespace(cache: BoundSeenCache) {

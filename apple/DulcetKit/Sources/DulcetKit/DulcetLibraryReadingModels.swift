@@ -462,6 +462,7 @@ public enum DulcetHomeRow: String, Sendable, Hashable, CaseIterable, Identifiabl
 /// Which screen to open (§16.9).
 public enum DulcetLibraryQuery: Sendable, Hashable {
     case listenNow(DulcetListenNowShelf)
+    case listenNowStation(DulcetProviderItemID)
     case albums(DulcetAlbumListType)
     case artists
     case songs
@@ -494,6 +495,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     public var request: (kind: String, rawID: String?, listType: String?, genre: String?) {
         switch self {
         case let .listenNow(shelf): ("listenNow", nil, shelf.rawValue, nil)
+        case let .listenNowStation(seed): ("listenNow", seed.rawID, DulcetListenNowShelf.artistStation.rawValue, nil)
         case let .albums(type): ("albumList", nil, type.rawValue, nil)
         case .artists: ("artists", nil, nil, nil)
         case .songs: ("songs", nil, nil, nil)

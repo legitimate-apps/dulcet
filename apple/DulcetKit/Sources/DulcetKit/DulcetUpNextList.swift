@@ -302,7 +302,6 @@ public struct DulcetUpNextSection: View {
             Button(DulcetQueueStrings.remove) { remove(entry.id) }
             #endif
         }
-        .contextMenu { rowActions(entry, offset: offset) }
     }
 
     private func platformReorderHandle(entryID: DulcetQueueEntryID) -> AnyView? {
