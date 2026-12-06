@@ -277,6 +277,50 @@ struct UpNextModelTests {
     }
 }
 
+#if os(iOS)
+import UIKit
+
+@Suite struct QueueHandleDirectionTests {
+    @Test func aHorizontalRemoveFlickNeverBecomesAReorder() {
+        #expect(DulcetQueueCarryDirectionLock.direction(for: CGSize(width: -220, height: 4)) == .horizontal)
+        #expect(DulcetQueueCarryDirectionLock.direction(for: CGSize(width: -12, height: 5)) == .horizontal)
+    }
+
+    @Test func onlyAFastLongHorizontalFlickCommitsRemoval() {
+        #expect(DulcetQueueCarryDirectionLock.removesOnRelease(
+            translation: CGSize(width: -220, height: 4), velocity: CGPoint(x: -1500, y: 0)))
+        #expect(!DulcetQueueCarryDirectionLock.removesOnRelease(
+            translation: CGSize(width: -220, height: 4), velocity: CGPoint(x: -400, y: 0)))
+        #expect(!DulcetQueueCarryDirectionLock.removesOnRelease(
+            translation: CGSize(width: -80, height: 2), velocity: CGPoint(x: -2000, y: 0)))
+        #expect(!DulcetQueueCarryDirectionLock.removesOnRelease(
+            translation: CGSize(width: -100, height: 180), velocity: CGPoint(x: -1500, y: 0)))
+    }
+
+    @Test func onlyAClearVerticalDragBeginsAReorder() {
+        #expect(DulcetQueueCarryDirectionLock.direction(for: CGSize(width: 3, height: 40)) == .vertical)
+        #expect(DulcetQueueCarryDirectionLock.direction(for: CGSize(width: 2, height: -12)) == .vertical)
+        #expect(DulcetQueueCarryDirectionLock.direction(for: CGSize(width: 3, height: 4)) == .undecided)
+    }
+
+    @MainActor @Test func aNativeSwipeCannotCancelTheHandleBeforeItMeasuresTheRelease() {
+        let recognizer = DulcetQueueCarryRecognizer(target: nil, action: nil)
+        #expect(!recognizer.canBePrevented(by: UIPanGestureRecognizer()))
+    }
+
+    @MainActor @Test func aCancelledOrRefusedPendingTouchNeverCompletesAReorder() {
+        let recognizer = DulcetQueueCarryRecognizer(target: nil, action: nil)
+        var finishes: [DulcetQueueCarryCompletion] = []
+        recognizer.preparePendingCallbacksForTesting(DulcetQueueHandleCallbacks(
+            began: { false }, changed: { _ in }, isActive: { false }, remove: { },
+            finished: { finishes.append($0) }
+        ))
+        recognizer.cancelPendingForTesting()
+        #expect(finishes.isEmpty)
+    }
+}
+#endif
+
 /// Which swipe on the player's artwork asks for what -- and which ask nothing.
 struct ArtworkSwipeTests {
     private func action(

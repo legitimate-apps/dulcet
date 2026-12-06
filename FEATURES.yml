@@ -4615,13 +4615,13 @@
               "test": "DulcetiOSUITests/testEveryPlaylistEditReachesTheServerOnIPhone"
             },
             {
-              "observes": "through the iPhone app against the disposable fixture, song menus in Search, Library Songs, a playlist, Now Playing and Up Next offer Add to Playlist, Rating and Create Station; playlist rows keep duration in VoiceOver without drawing it, and the seeded Most Played shelf is reached",
+              "observes": "through the iPhone app against the disposable fixture, song menus in Search, Library Songs, a playlist, Now Playing and Up Next offer Add to Playlist, Rating and Create Station; Library Songs and playlist rows keep duration in VoiceOver without drawing it, and the seeded Most Played shelf is reached",
               "workflow": "apple-ci",
               "job": "apple-ci",
               "test": "DulcetiOSUITests/testSongMenusOfferPlaylistRatingAndStationAcrossSurfacesOnIPhone"
             },
             {
-              "observes": "through the iPhone app against the disposable fixture, a newly created empty playlist offers Add Songs on its page and in Edit; both paths append the chosen songs and the server readback preserves their order",
+              "observes": "through the iPhone app against the disposable fixture, a newly created empty playlist offers Add Songs on its page and in Edit; Search accepts multiple songs with row-level undo, Library joins the same pending selection, switching sources preserves it, and Done appends every picked song in pick order before a later pass adds a duplicate",
               "workflow": "apple-ci",
               "job": "apple-ci",
               "test": "DulcetiOSUITests/testAnEmptyPlaylistAddsSongsFromItsOwnPageAndEditOnIPhone"
@@ -6320,7 +6320,7 @@
               "test": "DulcetDesignTourUITests/testListenNowLaunchAlbumAndRelaunch"
             },
             {
-              "observes": "through the iPhone app against the disposable Dulcet Server, Create Station from a selected song and from its artist starts a returned candidate and names the seeded station in Up Next; the same run compares the artist's Library row and page release count",
+              "observes": "through the iPhone app against the disposable Dulcet Server, Create Station from a selected song and from its artist starts a returned candidate and names the seeded station in Up Next; the artist header keeps Play during that station and starts the artist's own songs when chosen, then names the artist rather than the station in Up Next; the same run compares the artist's Library row and page release count",
               "workflow": "apple-ci",
               "job": "apple-ci",
               "test": "DulcetiOSUITests/testCreateStationFromSongAndArtistStartsTheirQueuesOnIPhone"

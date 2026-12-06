@@ -376,7 +376,7 @@ internal fun RankedAlbumRow(account: SearchAccount, album: AndroidLibraryItem.Al
             MetadataText(
                 listOfNotNull(album.artistName,
                     if (rank != null) album.playCount?.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.library_play_count, it.toInt(), it) }
-                    else album.originalReleaseDate?.take(4) ?: album.year?.toString()).metadataLine(),
+                    else displayReleaseYear(album.year, album.originalReleaseDate)).metadataLine(),
                 maxLines = if (isLargeText()) 2 else 1, overflow = TextOverflow.Ellipsis,
             )
         },

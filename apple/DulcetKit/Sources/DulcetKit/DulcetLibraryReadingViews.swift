@@ -466,6 +466,7 @@ extension DulcetPresentationStore {
         if topSongs.isEmpty {
             resolveAndPlayAlbums(albums, shuffle: shuffle, sourceID: id, sourceName: name)
         } else {
+            DulcetUIProofMarkers.record("artist-play:" + topSongs.map { $0.id.rawID }.joined(separator: ","))
             playReaderTracks(topSongs, shuffle: shuffle, sourceKind: .artist, sourceID: id, sourceName: name)
         }
     }
@@ -495,8 +496,8 @@ extension DulcetPresentationStore {
             DulcetUIProofMarkers.record("station-play:" + tracks.map { $0.id.rawID }.joined(separator: ","))
             self.playReaderTracks(
                 tracks,
-                sourceKind: kind == .artist ? .artist : .library,
-                sourceID: kind == .artist ? seed : nil,
+                sourceKind: DulcetPlaybackSource.station.kind,
+                sourceID: DulcetPlaybackSource.station.id,
                 sourceName: DulcetStrings.stationName(title)
             )
         }
@@ -734,7 +735,7 @@ extension DulcetReaderItem {
 
     /// The line under an album's title.
     var albumSubtitle: String {
-        [artistName, year.map(String.init)].compactMap { $0 }.filter { !$0.isEmpty }
+        [artistName, displayReleaseYear.map(String.init)].compactMap { $0 }.filter { !$0.isEmpty }
             .joined(separator: " \u{00B7} ")
     }
 }
@@ -1198,7 +1199,11 @@ struct DulcetReaderTrackRow: View {
     var showsAlbum = true
     var showsArtist = true
     var showsArtwork = true
+#if os(iOS)
+    var showsDuration = UIDevice.current.userInterfaceIdiom != .phone
+#else
     var showsDuration = true
+#endif
     var albumArtists: [String] = []
     var showsLibraryQuickAction = false
     /// The row's collection origin, captured in both menu and drag queue actions.
@@ -2768,7 +2773,7 @@ struct DulcetReaderTrackListPage: View {
         }
         var parts: [String] = []
         if let genre = item?.genre, !genre.isEmpty { parts.append(genre) }
-        if let year = item?.year { parts.append(String(year)) }
+        if let year = item?.displayReleaseYear { parts.append(String(year)) }
         if let count = item?.songCount ?? window.total {
             parts.append(DulcetStrings.readerCount(.tracks, count))
         }

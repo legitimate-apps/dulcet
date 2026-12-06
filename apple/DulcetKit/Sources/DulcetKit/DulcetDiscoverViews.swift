@@ -197,7 +197,7 @@ struct DulcetDiscoverDetailView: View {
                     Text(verbatim: item.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier(item.kind == "artist" ? "discover.artist.title" : "discover.album.title")
                     if let artist = item.artist { Text(verbatim: artist).font(.title3).dulcetForeground(.secondaryTextOnWindow) }
-                    if let year = item.year { Text(year.formatted(.number.grouping(.never))).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
+                    if let year = DulcetReleaseDatePresentation.year(item.year, originalReleaseDate: item.releaseDate) { Text(year.formatted(.number.grouping(.never))).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
                     Text(DulcetDiscoverItemPresentation(item: item).availabilityText).font(.callout)
                     DulcetDiscoverWishActions(model: model, item: item, source: wishSource(item), openLibrary: openLibrary)
                         .disabled(detail.loading)
@@ -271,7 +271,7 @@ struct DulcetDiscoverDetailView: View {
         guard let edition = album.editions.first(where: { $0.releaseId == releaseId }) else {
             return DulcetStrings.discoverUnknownDate
         }
-        return DulcetStrings.discoverEditionTitle(edition.releaseDate ?? DulcetStrings.discoverUnknownDate, edition.trackCount)
+        return DulcetStrings.discoverEditionTitle(DulcetReleaseDatePresentation.originalDate(edition.releaseDate) ?? DulcetStrings.discoverUnknownDate, edition.trackCount)
     }
 
     private func editionPicker(_ album: DulcetDiscoverAlbum) -> some View {
@@ -281,7 +281,7 @@ struct DulcetDiscoverDetailView: View {
             if case let .album(mbid, _) = destination { detail.loadAlbum(mbid, releaseId: releaseId) }
         })) {
             ForEach(album.editions, id: \.releaseId) { edition in
-                Text(DulcetStrings.discoverEditionTitle(edition.releaseDate ?? DulcetStrings.discoverUnknownDate, edition.trackCount)).tag(edition.releaseId)
+                Text(DulcetStrings.discoverEditionTitle(DulcetReleaseDatePresentation.originalDate(edition.releaseDate) ?? DulcetStrings.discoverUnknownDate, edition.trackCount)).tag(edition.releaseId)
             }
         }
     }

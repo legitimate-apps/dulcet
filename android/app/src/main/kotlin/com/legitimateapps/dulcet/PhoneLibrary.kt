@@ -865,7 +865,7 @@ internal fun AlbumScreen(
                             heroTitle = heroTitle,
                             subtitle = album.artistName,
                             onSubtitle = album.artistRawId?.let { id -> { actions.openArtist(id) } },
-                            metadata = listOfNotNull(album.year?.toString(),
+                            metadata = listOfNotNull(displayReleaseYear(album.year, album.originalReleaseDate, preferOriginalDate = false),
                                 songs?.let { pluralStringResource(R.plurals.album_song_count, it, it) },
                                 album.durationMilliseconds?.takeIf { it > 0 }?.let { longDuration(it) }).metadataLine(),
                             statusLine = downloadStatus,
@@ -1214,7 +1214,7 @@ internal fun AlbumCard(
         else -> null to ArtworkEntity.Album
     }
     val subtitle = (item as? AndroidLibraryItem.Album)?.let { album ->
-        listOfNotNull(album.artistName.takeUnless { omitArtist }, album.originalReleaseDate?.take(4) ?: album.year?.toString())
+        listOfNotNull(album.artistName.takeUnless { omitArtist }, displayReleaseYear(album.year, album.originalReleaseDate))
             .metadataLine().takeIf { it.isNotBlank() }
     }
     AlbumCardVisual(

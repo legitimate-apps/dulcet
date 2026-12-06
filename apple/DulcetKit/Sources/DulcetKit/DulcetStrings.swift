@@ -550,9 +550,7 @@ enum DulcetStrings {
     static func albumMetadata(
         genre: String? = nil, year: Int?, originalReleaseDate: String? = nil, trackCount: Int?
     ) -> String? {
-        let validYear = 1000...9999
-        let releaseYear = originalReleaseDate.flatMap { Int($0.split(separator: "-").first ?? "") }
-        let displayYear = [year, releaseYear].compactMap { $0 }.first(where: validYear.contains)
+        let displayYear = DulcetReleaseDatePresentation.year(year, originalReleaseDate: originalReleaseDate)
         let parts = [
             genre?.trimmingCharacters(in: .whitespacesAndNewlines),
             displayYear.map { identifierNumber($0) },
@@ -916,7 +914,7 @@ enum DulcetStrings {
         )
     }
 
-    private static func pluralized(
+    static func pluralized(
         _ key: String,
         fallback: String,
         count: Int

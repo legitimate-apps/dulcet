@@ -162,12 +162,34 @@ struct DulcetQueueHandleDrag: Equatable {
 #if os(iOS)
 import UIKit
 
+enum DulcetQueueCarryDirection {
+    case undecided
+    case vertical
+    case horizontal
+}
+
+enum DulcetQueueCarryDirectionLock {
+    static let distance: CGFloat = 8 // design-token: allow gesture direction threshold, not layout
+
+    static func direction(for translation: CGSize) -> DulcetQueueCarryDirection {
+        let horizontal = abs(translation.width)
+        let vertical = abs(translation.height)
+        guard max(horizontal, vertical) >= distance, horizontal != vertical else { return .undecided }
+        return vertical > horizontal ? .vertical : .horizontal
+    }
+
+    static func removesOnRelease(translation: CGSize, velocity: CGPoint) -> Bool {
+        translation.width <= -120 && velocity.x <= -1000 && abs(translation.width) > abs(translation.height)
+    }
+}
+
 /// What a row's grabber does with a drag that starts on it. `began` answers whether a drag began;
 /// `changed` takes the finger's travel since then, in points, positive downward.
 struct DulcetQueueHandleCallbacks {
     let began: () -> Bool
     let changed: (CGFloat) -> Void
     let isActive: () -> Bool
+    let remove: () -> Void
     let finished: (DulcetQueueCarryCompletion) -> Void
 }
 
@@ -187,9 +209,10 @@ struct DulcetQueueReorderHandle: View {
             .font(.body.weight(.medium))
             .dulcetForeground(.primaryTextOnWindow)
             .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget)
-            .overlay { DulcetQueueHandleMarker(callbacks: callbacks) }
-            // VoiceOver and Switch Control move a row with its Move Up and Move Down actions.
-            .accessibilityHidden(true)
+            .overlay {
+                DulcetQueueHandleMarker(callbacks: callbacks)
+                    .frame(width: DulcetMetrics.minimumTouchTarget, height: DulcetMetrics.minimumTouchTarget)
+            }
     }
 }
 
@@ -199,10 +222,17 @@ private struct DulcetQueueHandleMarker: UIViewRepresentable {
     let callbacks: DulcetQueueHandleCallbacks
 
     func makeUIView(context: Context) -> DulcetQueueHandleMarkerView {
-        let view = DulcetQueueHandleMarkerView()
+        let view = DulcetQueueHandleMarkerView(frame: CGRect(x: 0, y: 0, width: DulcetMetrics.minimumTouchTarget, height: DulcetMetrics.minimumTouchTarget))
         view.backgroundColor = .clear
-        view.isAccessibilityElement = false
+        view.isUserInteractionEnabled = true
+        view.isAccessibilityElement = true
+        view.accessibilityIdentifier = "dulcet.queue.reorder.handle"
+        view.accessibilityLabel = DulcetQueueStrings.reorder
         return view
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: DulcetQueueHandleMarkerView, context: Context) -> CGSize? {
+        CGSize(width: DulcetMetrics.minimumTouchTarget, height: DulcetMetrics.minimumTouchTarget)
     }
 
     func updateUIView(_ view: DulcetQueueHandleMarkerView, context: Context) {
@@ -223,10 +253,12 @@ final class DulcetQueueHandleMarkerView: UIView {
     }
 }
 
-/// The Up Next reorder drag, owned by the list's scroll view rather than by a row: it begins only
-/// on a touch that lands on a grabber, takes the touch from the list's own pan (so the list does
-/// not scroll under the finger as well), and while the finger holds the row near the list's top or
-/// bottom edge it scrolls the list itself, so a row can be carried past the screen in one drag.
+/// The Up Next reorder drag, owned by the list's scroll view rather than by a row: a touch starts
+/// on a grabber, but only clear vertical movement claims it. Horizontal motion stays out of reorder:
+/// native partial swipes reveal Remove and a fast flick commits once here. During a vertical carry
+/// the recognizer takes the touch from the list's pan
+/// (so the list does not scroll under the finger as well), and near the list's top or bottom edge
+/// it scrolls the list itself, so a row can be carried past the screen in one drag.
 final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
     /// How near the list's top or bottom edge the finger carries the list on, in points.
     static let edgeZone: CGFloat = 56 // design-token: allow gesture zone, not layout
@@ -240,12 +272,18 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
         guard !(scrollView.gestureRecognizers ?? []).contains(where: { $0 is DulcetQueueCarryRecognizer }) else { return }
         let recognizer = DulcetQueueCarryRecognizer(target: nil, action: nil)
         recognizer.delaysTouchesBegan = false
+        DulcetUIProofMarkers.record("queue-carry:install")
         scrollView.addGestureRecognizer(recognizer)
     }
 
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
     private var touch: UITouch?
     private var callbacks: DulcetQueueHandleCallbacks?
+    private var horizontal = false
+    private var startX: CGFloat = 0
     private var startY: CGFloat = 0
+    private var startTime: CFTimeInterval = 0
     private var displayLink: CADisplayLink?
     private var lastTick: CFTimeInterval?
     private var zoneEntered: CFTimeInterval?
@@ -255,36 +293,82 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
             touches.forEach { ignore($0, for: event) }
             return
         }
+        if let first = touches.first, let scrollView = view as? UIScrollView {
+            let point = first.location(in: scrollView)
+            DulcetUIProofMarkers.record("queue-carry:point:\(Int(point.x)),\(Int(point.y))")
+        }
+        DulcetUIProofMarkers.record("queue-carry:began")
         guard state == .possible, touches.count == 1, let first = touches.first,
-              let marker = Self.marker(above: first.view), let callbacks = marker.callbacks,
-              callbacks.began()
+              let scrollView = view as? UIScrollView,
+              let marker = Self.marker(at: first.location(in: scrollView), in: scrollView), let callbacks = marker.callbacks
         else {
+            if let first = touches.first { DulcetUIProofMarkers.record("queue-carry:no-marker:\(String(describing: type(of: first.view)))") }
             state = .failed
             return
         }
         touch = first
         self.callbacks = callbacks
+        DulcetUIProofMarkers.record("queue-carry:touch")
+        startX = first.location(in: nil).x
         startY = first.location(in: nil).y
-        state = .began
-        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.add(to: .main, forMode: .common)
-        displayLink = link
+        startTime = first.timestamp
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let touch, touches.contains(touch) else { return }
-        callbacks?.changed(touch.location(in: nil).y - startY)
+        guard let touch, touches.contains(touch), !horizontal else { return }
+        let point = touch.location(in: nil)
+        let translation = CGSize(width: point.x - startX, height: point.y - startY)
+        if state == .possible {
+            switch DulcetQueueCarryDirectionLock.direction(for: translation) {
+            case .undecided:
+                return
+            case .horizontal:
+                horizontal = true
+                DulcetUIProofMarkers.record("queue-carry:horizontal")
+                return
+            case .vertical:
+                DulcetUIProofMarkers.record("queue-carry:vertical")
+                guard callbacks?.began() == true else {
+                    callbacks = nil
+                    state = .failed
+                    return
+                }
+                state = .began
+                let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+                link.add(to: .main, forMode: .common)
+                displayLink = link
+            }
+        }
+        callbacks?.changed(translation.height)
         state = .changed
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let touch, touches.contains(touch) else { return }
+        if state == .possible {
+            let point = touch.location(in: nil)
+            let translation = CGSize(width: point.x - startX, height: point.y - startY)
+            let elapsed = max(touch.timestamp - startTime, 0.001)
+            let velocity = CGPoint(x: translation.width / elapsed, y: translation.height / elapsed)
+            if horizontal, DulcetQueueCarryDirectionLock.removesOnRelease(
+                translation: translation, velocity: velocity
+            ) {
+                callbacks?.remove()
+                callbacks = nil
+                state = .ended
+            } else {
+                callbacks = nil
+                state = .failed
+            }
+            return
+        }
         finish(.dropped)
         state = .ended
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let touch, touches.contains(touch) else { return }
+        if state == .possible { callbacks = nil }
         finish(.cancelled)
         state = .cancelled
     }
@@ -293,8 +377,19 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
         super.reset()
         finish(.cancelled)
         touch = nil
+        horizontal = false
         lastTick = nil
         zoneEntered = nil
+    }
+
+    func preparePendingCallbacksForTesting(_ callbacks: DulcetQueueHandleCallbacks) {
+        self.callbacks = callbacks
+    }
+
+    func cancelPendingForTesting() {
+        callbacks = nil
+        state = .cancelled
+        reset()
     }
 
     private func finish(_ completion: DulcetQueueCarryCompletion) {
@@ -340,11 +435,12 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
         scrollView.contentOffset.y = next
     }
 
-    private static func marker(above view: UIView?) -> DulcetQueueHandleMarkerView? {
-        var candidate = view
-        while let current = candidate, !(current is UIScrollView) {
-            if let marker = current as? DulcetQueueHandleMarkerView { return marker }
-            candidate = current.superview
+    private static func marker(at point: CGPoint, in view: UIView) -> DulcetQueueHandleMarkerView? {
+        if let marker = view as? DulcetQueueHandleMarkerView { return marker }
+        for child in view.subviews where !child.isHidden && child.alpha > 0.01 && child.isUserInteractionEnabled {
+            let local = view.convert(point, to: child)
+            guard child.bounds.contains(local) else { continue }
+            if let marker = marker(at: local, in: child) { return marker }
         }
         return nil
     }
