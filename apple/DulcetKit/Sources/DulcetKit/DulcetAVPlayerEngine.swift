@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import OSLog
 
 enum DulcetAVPlayerEngineQueueLiveness: Sendable {
     case responsive(turnaroundSeconds: TimeInterval)
@@ -20,6 +21,7 @@ enum DulcetAVPlayerEngineQueueLiveness: Sendable {
 }
 
 public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked Sendable {
+    private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "PlaybackEngine")
     public static let sampleInterval: TimeInterval = 0.5
     public static let cadenceMaximum: TimeInterval = 2
     public static let emptyQueueAudioSessionGracePeriod: TimeInterval = 10
@@ -55,6 +57,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private var current: PlayerItemContext?
     private var preloaded: PlayerItemContext?
     private var released = false
+    #if DEBUG
+    private var lastProgressLog: DulcetMonotonicInstant?
+    #endif
     private var desiredRate: Float = 1
     private var masterVolume: Float = 1
     private var gainVerificationGeneration: UInt64 = 0
@@ -1106,6 +1111,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func itemEnded(_ context: PlayerItemContext) {
+        if current === context, !context.endEmitted {
+            Self.log.notice("item ended position=\(context.lastSampledPosition, privacy: .public)")
+        }
         guard isActive(context), !context.endEmitted else { return }
         context.endEmitted = true
         context.cancelStartupRecovery()
@@ -1135,6 +1143,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         context.cancelStartupRecovery()
         stopPresentingAsPlaying(afterFailureOf: context)
         let failure = context.item.error.map { closedFailure(for: $0) } ?? reported ?? closedFailure(for: nil)
+        Self.log.notice("item failed transport=\(failure == .transport, privacy: .public) position=\(context.lastSampledPosition, privacy: .public) current=\(self.current === context, privacy: .public)")
         if context.progressBegan {
             emit(
                 .failedAfterPartial(
@@ -1154,6 +1163,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         refreshReason: DulcetPlaybackSourceRefreshReason?
     ) {
         guard let context = context(for: attemptID), !context.failureEmitted else { return }
+        Self.log.notice("resource failed transport=\(error == .transport, privacy: .public) position=\(context.lastSampledPosition, privacy: .public) current=\(self.current === context, privacy: .public)")
         if refreshReason == .unauthorized || refreshReason == .expired {
             context.waitingForRefresh = true
             if preparedCrossfadeIncoming?.context === context { discardPreparedIncomingPlayer() }
@@ -1521,6 +1531,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func timeControlStatusChanged() {
         // A failed item's player goes on changing status; none of it is news about the attempt.
         guard let current, !current.failureEmitted else { return }
+        #if DEBUG
+        Self.log.notice("transport state=\(self.player.timeControlStatus.rawValue, privacy: .public) rate=\(self.player.rate, privacy: .public) wanted=\(current.playRequested, privacy: .public) buffering=\(current.buffering, privacy: .public) position=\(current.lastSampledPosition, privacy: .public)")
+        #endif
         switch player.timeControlStatus {
         case .waitingToPlayAtSpecifiedRate:
             beginBuffering(current)
@@ -1945,6 +1958,14 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         context.stallSince = nil
         context.stallReasserted = false
+        #if DEBUG
+        if !context.progressBegan || lastProgressLog.map({
+            sample.monotonicTime.uptimeNanoseconds >= $0.uptimeNanoseconds + 15_000_000_000
+        }) != false {
+            Self.log.notice("progress position=\(position, privacy: .public) began=\(!context.progressBegan, privacy: .public)")
+            lastProgressLog = sample.monotonicTime
+        }
+        #endif
         if !context.progressBegan {
             context.progressBegan = true
             context.cancelStartupRecovery()
