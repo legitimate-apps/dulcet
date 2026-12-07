@@ -276,7 +276,7 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
             currentSnapshot = fixture.snapshot(for: state, selectedDestination: destination)
         case let .updateSearchQuery(query):
             currentSnapshot = currentSnapshot.replacingSearchQuery(query)
-        case .loadMoreSearchResults, .retrySearch, .downloadTrack, .requestDownload, .removeDownloads,
+        case .loadMoreSearchResults, .retrySearch, .downloadTrack, .requestDownload, .downloadNow, .removeDownloads,
              .verifyStoredDownloads, .activateSearchResult,
              .retryAlbumTracks, .reportRefusedQueueEdit, .setSleepTimer:
             // The fixture's albums always carry their tracks, so there is nothing to re-read.

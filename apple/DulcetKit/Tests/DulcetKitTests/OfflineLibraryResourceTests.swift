@@ -146,7 +146,7 @@ struct OfflineLibraryResourceTests {
         let action = store.downloadAction(for: track, unavailableOffline: false)
         #expect(action != nil)
         action?()
-        #expect(source.actions == [.requestDownload(track)])
+        #expect(source.actions == [.downloadNow(track)])
 
         let playlist = DulcetPlaylistDownload(
             wanted: true,

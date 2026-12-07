@@ -78,11 +78,13 @@ public protocol DulcetDownloadControlling: AnyObject {
     /// Existing durable downloads retain their saved-launch recovery exception.
     func setAutomaticDownloadContactPermitted(_ permitted: Bool)
     func requestDownload(_ track: DulcetTrack)
+    func downloadNow(_ track: DulcetTrack)
     @discardableResult
     func removeDownload(_ id: DulcetProviderItemID) -> DulcetDownloadRemovalOutcome
     @discardableResult
     func removeDownloads(_ ids: [DulcetProviderItemID]) -> DulcetDownloadRemovalOutcome
     func verifyStoredFiles()
+    func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool
     func status(for id: DulcetProviderItemID) -> DulcetDownloadState
     func offlinePlaybackAsset(for track: DulcetTrack) -> DulcetOfflinePlaybackAsset?
     func offlinePlaybackAsset(
@@ -110,6 +112,9 @@ public protocol DulcetDownloadControlling: AnyObject {
 }
 
 public extension DulcetDownloadControlling {
+    func downloadNow(_ track: DulcetTrack) { requestDownload(track) }
+    func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool { false }
+
     func rejectServerIdentity() {}
     var downloadCountToRemove: Int? { 0 }
     func adoptAuthenticatedAccount(previous: DulcetPlaybackAccount, confirmed: DulcetPlaybackAccount) throws -> Bool { false }

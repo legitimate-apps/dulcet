@@ -3122,6 +3122,14 @@ and reconciliation against a changed server item. The platform owns the **execut
   Android build the request from one core function.
 - **Partial files** keep platform-supplied resume data; resume data older than 7 days, or rejected by
   the platform, causes a restart from zero rather than a stuck row.
+- **Apple network policy.** With Download Over Cellular off, explicit and automatic downloads
+  wait for unmetered Wi-Fi or Ethernet with Low Data Mode off. Download Now allows cellular
+  and Low Data Mode for the selected pending transfer, or for the pending songs in the selected
+  album or playlist. The allowance follows that download ID across a retry or relaunch. The
+  setting and later downloads keep their existing policy. Background URLSession receives
+  Wi-Fi-only requests with cellular, expensive and constrained access disabled so it can
+  start them while the app is suspended. Restored requests must match the current policy;
+  Wi-Fi-only downloads restart without opaque resume data.
 - **Credential change mid-flight** invalidates outstanding tasks; the reconciler re-issues them.
 - **Server-side change** (duration or size changed since download) is detected at the next sync and
   marks the file stale; stale files still play but are flagged for re-download. **Revision 104:**

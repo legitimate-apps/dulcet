@@ -20,6 +20,7 @@ public enum DulcetPresentationAction: Sendable, Hashable {
     /// Downloads a track a reader screen drew: the track itself, since the reader's pages are not
     /// in any album list the source holds.
     case requestDownload(DulcetTrack)
+    case downloadNow(DulcetTrack)
     /// Removes explicit downloads through the core offline ownership path.
     case removeDownloads([DulcetProviderItemID])
     /// Verifies stored download/cache files on disk (e.g. on foreground return).
@@ -72,8 +73,13 @@ public extension DulcetDataSource {
 /// (before the downloads were reconciled, say) is drawn again.
 @MainActor
 public protocol DulcetDownloadStateReading: AnyObject {
+    func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool
     func downloadState(for id: DulcetProviderItemID) -> DulcetDownloadState
     func setDownloadStateChangeHandler(_ handler: @escaping @MainActor () -> Void)
+}
+
+public extension DulcetDownloadStateReading {
+    func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool { false }
 }
 
 /// Optional capability of a data source: answering, synchronously, whether an item the person
@@ -372,6 +378,9 @@ public final class DulcetPresentationStore {
         return (source as? any DulcetPlaylistDownloading)?.playlistDownload(playlistID.rawID)
     }
     public var offersPlaylistDownloads: Bool { downloadsEnabled && source is any DulcetPlaylistDownloading }
+    public func downloadPlaylistNow(_ playlistID: DulcetProviderItemID) {
+        (source as? any DulcetPlaylistDownloading)?.downloadPlaylistNow(playlistID.rawID)
+    }
     public func setPlaylistDownload(_ playlistID: DulcetProviderItemID, wanted: Bool) {
         (source as? any DulcetPlaylistDownloading)?.setPlaylistDownload(playlistID.rawID, wanted: wanted)
     }
@@ -449,9 +458,14 @@ public final class DulcetPresentationStore {
         return reading.downloadState(for: track.id)
     }
 
+    func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool {
+        _ = downloadStateRevision
+        return (source as? any DulcetDownloadStateReading)?.albumHasDownloadsWaitingForWiFi(albumID) == true
+    }
+
     /// Downloads a track wherever it is drawn (spec §14.5).
-    public func requestDownload(_ track: DulcetTrack) {
-        source.send(.requestDownload(track))
+    public func requestDownload(_ track: DulcetTrack, downloadNow: Bool = false) {
+        source.send(downloadNow ? .downloadNow(track) : .requestDownload(track))
     }
 
     /// Removes one explicit download through the core offline ownership path.

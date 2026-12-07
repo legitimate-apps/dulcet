@@ -87,6 +87,11 @@ public protocol DulcetPlaylistDownloading: AnyObject {
     func playlistDownload(_ playlistRawID: String) -> DulcetPlaylistDownload?
     /// Download the playlist, or remove its download. Songs downloaded on their own stay.
     func setPlaylistDownload(_ playlistRawID: String, wanted: Bool)
+    func downloadPlaylistNow(_ playlistRawID: String)
+}
+
+public extension DulcetPlaylistDownloading {
+    func downloadPlaylistNow(_ playlistRawID: String) {}
 }
 
 /// Observes the already validated engine response. It neither creates a request nor changes the
@@ -168,9 +173,7 @@ struct DulcetOfflineLibrarySection: View {
                 // its own row; one shared row would let a picker's hit area take a neighbour's tap.
                 Section {
                     automaticDownloadsToggle
-                    if storage.automaticDownloadsEnabled {
-                        automaticDownloadsOnCellularToggle
-                    }
+                    automaticDownloadsOnCellularToggle
                 } header: {
                     Text(DulcetStrings.offlineMusic)
                 } footer: {
@@ -192,9 +195,7 @@ struct DulcetOfflineLibrarySection: View {
                 VStack(alignment: .leading, spacing: DulcetSpacing.md) {
                     Text(DulcetStrings.offlineMusic).font(.headline)
                     automaticDownloadsToggle
-                    if storage.automaticDownloadsEnabled {
-                        automaticDownloadsOnCellularToggle
-                    }
+                    automaticDownloadsOnCellularToggle
                     offlineMusicFooter.font(.footnote).dulcetForeground(.secondaryTextOnWindow)
                     storageSizes
                     cacheSizePicker

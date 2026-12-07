@@ -32,6 +32,7 @@
 "action.download.remove" = "Remove Download";
 "download.playlist.progress" = "Downloading %1$@ of %2$@";
 "download.playlist.waiting" = "Waiting to Download";
+"download.unavailableOffline" = "Connect to your server to download.";
 "download.state.waitingForWiFi" = "Waiting for Wi-Fi";
 "action.download.now" = "Download Now";
 "download.state.queued" = "Queued";
@@ -539,7 +540,7 @@
 "offline.music" = "Offline Music";
 "offline.automaticDownloads" = "Automatic Downloads";
 "offline.automaticDownloads.cellular" = "Download Over Cellular";
-"offline.automaticHint" = "Keep music you add to Library available on this device. Automatic downloads wait for Wi-Fi unless cellular is turned on.";
+"offline.automaticHint" = "Keep music you add to Library available on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.";
 "offline.downloads" = "Downloads";
 "offline.streamingCache" = "Streaming Cache";
 "offline.cache.section" = "Cache";
