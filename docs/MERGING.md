@@ -30,8 +30,9 @@ status and each must re-run. Land them deliberately in dependency order, and tel
 when `main` moves so they rebase once instead of twice.
 
 **What a merge waits for** (spec §21.6, decided 2026-11-15). A PR run and the push to `main` run
-the same gate: `core-ci`, `parity-gate`, and `apple-platform` when Apple inputs change — every Apple
-app built, the Kit tests and a UI smoke. Darwin conformance, connections, Discover/Wishlist and the
+the same gate: `core-ci`, `parity-gate`, and `apple-platform` plus `apple-release-compile` in
+parallel when Apple inputs change — every Apple app built in Debug and Release (unsigned, covering
+every scheme `release.yml` archives), the Kit tests and a UI smoke. Darwin conformance, connections, Discover/Wishlist and the
 iPadOS steps run in the nightly scheduled full run, whose failure on `main` opens the main-health
 issue. A PR that touches conformance machinery can be proved before merge by dispatching on its
 branch:
@@ -41,7 +42,7 @@ gh workflow run apple-ci.yml --ref <pr-branch> -f conformance_only=true
 ```
 
 Check that the dispatched run's head SHA equals the PR head and that every conformance job and the
-`apple-ci` aggregator concluded `success`; `apple-platform` is `skipped` in this mode. That dispatch
+`apple-ci` aggregator concluded `success`; `apple-platform` and `apple-release-compile` are `skipped` in this mode. That dispatch
 is reviewer evidence, not a merge gate. Omitting the input runs every leg.
 
 **Before a release** (maintainer, 2026-11-16: "Full suite for PROD only"): a DEV commit needs

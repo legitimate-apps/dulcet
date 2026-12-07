@@ -1353,9 +1353,11 @@ for missing in sorted(read - written):
 # thing branch protection sees. Every property below is one whose loss would let a red or absent
 # leg merge, or would break the evidence handoff only at the end of a 70-minute run.
 APPLE_AGGREGATOR = "apple-ci"
-# §21.5 gives connections one Mac/account job and three independent native device jobs.
-# Discover jobs remain sequenced behind conformance. Count each matrix member as one slot.
-MAX_APPLE_MACOS_JOBS = 8
+# §21.5 gives connections one Mac/account job and three independent native device jobs, plus
+# apple-release-compile running in parallel with apple-platform on the merge gate (so Release
+# compilation never lengthens PR wall time). Discover jobs remain sequenced behind conformance.
+# Count each matrix member as one slot.
+MAX_APPLE_MACOS_JOBS = 9
 
 def max_concurrent_macos_slots(dependencies, weights):
     """Maximum weighted antichain: dependency paths serialize jobs, including through Linux."""
@@ -1419,6 +1421,13 @@ APPLE_SMOKE_SELECTORS = (
     "-scheme DulcetMac",
     "-scheme DulcetTV",
 )
+APPLE_RELEASE_COMPILE_SCHEMES = (
+    ("DulcetMac", "generic/platform=macOS"),
+    ("DulcetMacRelease", "generic/platform=macOS"),
+    ("DulcetiOS", "generic/platform=iOS"),
+    ("DulcetiOSRelease", "generic/platform=iOS"),
+    ("DulcetTV", "generic/platform=tvOS"),
+)
 PLATFORM_PLAN = "${{ needs.apple-plan.outputs.platform == 'true' }}"
 FULL_RUN_STEP = "${{ needs.apple-plan.outputs.conformance == 'true' }}"
 
@@ -1457,6 +1466,37 @@ def merge_gate_errors(apple_lines: list[str], tour_lines: list[str] | None) -> l
         if "needs.apple-plan.outputs" in condition and condition != FULL_RUN_STEP:
             errors.append(f"{where}: apple-platform step {step.get('name', '?')!r} reads the plan in its "
                           f"condition; a full-run-only step uses exactly `if: {FULL_RUN_STEP}`")
+    if "apple-release-compile" not in spans:
+        errors.append(f"{where}: the merge gate's apple-release-compile job is missing")
+    else:
+        rel_start, rel_end = spans["apple-release-compile"]
+        rel_props = job_properties(apple_lines, rel_start, rel_end)
+        if rel_props.get("if") != PLATFORM_PLAN:
+            errors.append(f"{where}: apple-release-compile must run exactly when the plan says `platform`, "
+                          f"`if: {PLATFORM_PLAN}`")
+        if listed(rel_props.get("needs")) != ["apple-plan"]:
+            errors.append(f"{where}: apple-release-compile must need only [apple-plan] so it runs in "
+                          f"parallel with apple-platform; found {listed(rel_props.get('needs'))}")
+        compiled: set[tuple[str, str]] = set()
+        for step in job_steps(apple_lines, rel_start, rel_end):
+            if "if" in step or str(step.get("continue-on-error", "false")) != "false":
+                continue
+            for words in direct_commands(str(step.get("run", ""))):
+                if words[:2] != ["xcodebuild", "build"]:
+                    continue
+                if "CODE_SIGNING_ALLOWED=NO" not in words:
+                    continue
+                def flag(name: str) -> str | None:
+                    return words[words.index(name) + 1] if name in words and words.index(name) + 1 < len(words) else None
+                if flag("-configuration") == "Release":
+                    scheme, destination = flag("-scheme"), flag("-destination")
+                    if scheme and destination:
+                        compiled.add((scheme, destination))
+        for scheme, destination in APPLE_RELEASE_COMPILE_SCHEMES:
+            if (scheme, destination) not in compiled:
+                errors.append(f"{where}: apple-release-compile must build scheme `{scheme}` for "
+                              f"`{destination}` in Release with CODE_SIGNING_ALLOWED=NO in an "
+                              "unconditional step")
     return errors
 
 

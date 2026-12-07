@@ -109,15 +109,20 @@ Do not re-derive the architecture. If the spec is wrong, change it in the same s
 - `main` requires `core-ci`, `parity-gate`, `apple-ci`, with `strict` up-to-date and **no required
   review**. Merging one PR invalidates the others; land in dependency order. Detail: `docs/MERGING.md`.
 - **Merge gate** (maintainer, 2026-11-15; spec §21.6): a PR and a push to `main` run the same checks
-  — `core-ci`, `parity-gate`, and `apple-ci`'s `apple-platform` leg when the change has an Apple
-  input (`tools/ci/plan-apple-legs`): every Apple app built, the Kit tests and a UI smoke (macOS
-  captures, four iPhone UI tests). Server sources remain Apple inputs.
+  — `core-ci`, `parity-gate`, and `apple-ci`'s `apple-platform` and `apple-release-compile` legs
+  when the change has an Apple input (`tools/ci/plan-apple-legs`): every Apple app built, the Kit
+  tests and a UI smoke (macOS captures, four iPhone UI tests) in `apple-platform`, plus unsigned
+  Release-configuration builds of every app scheme `release.yml` archives (`DulcetMac`,
+  `DulcetMacRelease`, `DulcetiOS`, `DulcetiOSRelease`, `DulcetTV`) in parallel in
+  `apple-release-compile` so `#if DEBUG`-only references fail on the PR rather than at TestFlight
+  archive time without lengthening PR wall time. `apple-ci` requires both legs whenever `platform`
+  is planned. Server sources remain Apple inputs.
 - **Nightly and release run the full UI suite**: `apple-ci`'s `schedule` run and a plain dispatch
   plan every leg — the iPadOS steps, `apple-conformance-core`, `apple-conformance-connections` and
   its three native device jobs, the `apple-conformance-ipad-iphone` matrix and the three
   Discover/Wishlist jobs; `apple-design-tour` runs nightly. A nightly failure on `main` opens the
   main-health issue; those failures are fix work, not a DEV hold. `conformance_only=true` skips
-  `apple-platform`. A DEV build requires the merge gate green on its commit; a PROD build requires
+  `apple-platform` and `apple-release-compile`. A DEV build requires the merge gate green on its commit; a PROD build requires
   every leg and every required check green in one full run on its commit (`tools/release_plan.py`).
 - When several unrelated PRs go red together, check the Darwin conformance environment first: a source
   URL or cache failure in `install-darwin-ffmpeg` fails every run alike (`docs/TRAPS.md` 36).

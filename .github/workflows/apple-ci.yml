@@ -36,11 +36,12 @@ concurrency:
 
 jobs:
   # spec §21.6: which legs this run needs. The merge gate -- a pull request and a push to main --
-  # runs apple-platform (every Apple app built, the Kit tests and the UI smoke) only when its diff
-  # changes something an Apple build reads, and never runs the conformance jobs. The nightly
+  # runs apple-platform (every Apple app built, the Kit tests and the UI smoke) and
+  # apple-release-compile (unsigned Release builds of every scheme release.yml archives) only when
+  # its diff changes something an Apple build reads, and never runs the conformance jobs. The nightly
   # schedule and a plain dispatch run every leg (`conformance=true` plans all of them and the
   # platform leg's full-run steps); a release needs such a run green on its exact commit.
-  # conformance_only=true skips apple-platform; discover_only=true runs only
+  # conformance_only=true skips apple-platform and apple-release-compile; discover_only=true runs only
   # the three fixture proofs and cannot satisfy the full release-run gate.
   # The legs are skipped by a job condition, never by a workflow `paths:` filter:
   # a workflow that does not run leaves its required check pending forever, while a job skipped by
@@ -998,6 +999,103 @@ jobs:
           # file set this for the same reason. Deflate would burn a capped macOS slot for ratio ~1.
           compression-level: 0
           retention-days: 14
+
+  # Release-configuration compile gate (spec §21.6): every app scheme release.yml archives must
+  # compile in Release for every shipped platform (macOS, iOS, tvOS) without signing, in parallel
+  # with apple-platform so #if DEBUG-only references fail on the PR rather than at TestFlight
+  # archive time without lengthening PR wall time. Kotlin/Native Release frameworks build through
+  # Xcode's own `Compile Kotlin Framework` phase (`tools/run-gradle-exclusive`).
+  apple-release-compile:
+    name: apple-release-compile
+    needs: [apple-plan]
+    if: ${{ needs.apple-plan.outputs.platform == 'true' }}
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      TZ: UTC
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read toolchain pins
+        id: pins
+        run: python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"
+      - name: Select compatible Xcode
+        run: sudo xcode-select -s "/Applications/Xcode_${{ steps.pins.outputs.xcode }}.app/Contents/Developer"
+      - name: Stop Spotlight indexing on the runner
+        run: sudo mdutil -a -i off || echo "mdutil failed; Spotlight indexing left as it was"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: ${{ steps.pins.outputs.jdk }}
+      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        timeout-minutes: 5
+      - name: Compile macOS Release apps (DEV and PROD)
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project apple/Dulcet.xcodeproj \
+            -scheme DulcetMac \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/DulcetMacReleaseDerivedData" \
+            -hideShellScriptEnvironment \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER=""
+          xcodebuild build \
+            -project apple/Dulcet.xcodeproj \
+            -scheme DulcetMacRelease \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/DulcetMacReleaseDerivedData" \
+            -hideShellScriptEnvironment \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER=""
+      - name: Compile iOS Release apps (DEV and PROD)
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project apple/Dulcet.xcodeproj \
+            -scheme DulcetiOS \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DulcetiOSReleaseDerivedData" \
+            -hideShellScriptEnvironment \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER=""
+          xcodebuild build \
+            -project apple/Dulcet.xcodeproj \
+            -scheme DulcetiOSRelease \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DulcetiOSReleaseDerivedData" \
+            -hideShellScriptEnvironment \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER=""
+      - name: Compile tvOS Release app (DEV)
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project apple/Dulcet.xcodeproj \
+            -scheme DulcetTV \
+            -configuration Release \
+            -destination 'generic/platform=tvOS' \
+            -derivedDataPath "$RUNNER_TEMP/DulcetTVReleaseDerivedData" \
+            -hideShellScriptEnvironment \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER=""
 
   # The conformance half, in two jobs since 2026-10-03 (spec §21.5): the composite that talks to the
   # disposable server took 103 minutes alone in green run 37105472578, and every push to `main`
@@ -3994,7 +4092,7 @@ jobs:
   apple-ci:
     name: apple-ci
     if: ${{ always() }}
-    needs: [apple-plan, apple-platform, apple-conformance-core, apple-conformance-ipad-iphone, apple-conformance-connections, apple-conformance-connections-iphone, apple-conformance-connections-ipad, apple-conformance-connections-tvos, discover-wishlist-macos, discover-wishlist-iphone, discover-wishlist-ipad]
+    needs: [apple-plan, apple-platform, apple-release-compile, apple-conformance-core, apple-conformance-ipad-iphone, apple-conformance-connections, apple-conformance-connections-iphone, apple-conformance-connections-ipad, apple-conformance-connections-tvos, discover-wishlist-macos, discover-wishlist-iphone, discover-wishlist-ipad]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -4006,6 +4104,7 @@ jobs:
       RUN_APPLE_CONFORMANCE: ${{ needs.apple-plan.outputs.conformance }}
       RUN_APPLE_DISCOVER: ${{ needs.apple-plan.outputs.discover }}
       APPLE_PLATFORM_RESULT: ${{ needs.apple-platform.result }}
+      APPLE_RELEASE_COMPILE_RESULT: ${{ needs.apple-release-compile.result }}
       APPLE_CONNECTIONS_IPHONE_RESULT: ${{ needs.apple-conformance-connections-iphone.result }}
       APPLE_CONNECTIONS_IPAD_RESULT: ${{ needs.apple-conformance-connections-ipad.result }}
       APPLE_CONNECTIONS_TVOS_RESULT: ${{ needs.apple-conformance-connections-tvos.result }}
@@ -4020,6 +4119,7 @@ jobs:
         run: |
           echo "apple-plan=$APPLE_PLAN_RESULT platform=$RUN_APPLE_PLATFORM conformance=$RUN_APPLE_CONFORMANCE discover=$RUN_APPLE_DISCOVER"
           echo "apple-platform=$APPLE_PLATFORM_RESULT"
+          echo "apple-release-compile=$APPLE_RELEASE_COMPILE_RESULT"
           echo "apple-conformance-connections=$APPLE_CONFORMANCE_CONNECTIONS_RESULT"
           echo "apple-conformance-core=$APPLE_CONFORMANCE_CORE_RESULT"
           echo "apple-conformance-ipad-iphone=$APPLE_CONFORMANCE_IPAD_IPHONE_RESULT"
@@ -4031,13 +4131,14 @@ jobs:
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONNECTIONS_IPAD_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONNECTIONS_TVOS_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_PLATFORM" "$APPLE_PLATFORM_RESULT"
+          python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_PLATFORM" "$APPLE_RELEASE_COMPILE_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONFORMANCE_CONNECTIONS_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONFORMANCE_CORE_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONFORMANCE_IPAD_IPHONE_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_DISCOVER" "$DISCOVER_MACOS_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_DISCOVER" "$DISCOVER_IPHONE_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_DISCOVER" "$DISCOVER_IPAD_RESULT"
-          echo "APPLE CI LEGS PASS apple-platform=$APPLE_PLATFORM_RESULT apple-conformance-connections=$APPLE_CONFORMANCE_CONNECTIONS_RESULT apple-conformance-core=$APPLE_CONFORMANCE_CORE_RESULT apple-conformance-ipad-iphone=$APPLE_CONFORMANCE_IPAD_IPHONE_RESULT"
+          echo "APPLE CI LEGS PASS apple-platform=$APPLE_PLATFORM_RESULT apple-release-compile=$APPLE_RELEASE_COMPILE_RESULT apple-conformance-connections=$APPLE_CONFORMANCE_CONNECTIONS_RESULT apple-conformance-core=$APPLE_CONFORMANCE_CORE_RESULT apple-conformance-ipad-iphone=$APPLE_CONFORMANCE_IPAD_IPHONE_RESULT"
       # Evidence is resolved only on a run that planned every leg: the nightly schedule or a plain
       # dispatch, and so before any release (release.yml requires this run green on the commit it
       # ships). The merge gate runs no conformance job, so its FEATURES.yml citations are resolved

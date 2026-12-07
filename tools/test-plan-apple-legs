@@ -260,6 +260,7 @@ with tempfile.TemporaryDirectory() as directory:
            "RUN_APPLE_CONFORMANCE": "false", "RUN_APPLE_DISCOVER": "false",
            "DISCOVER_MACOS_RESULT": "skipped", "DISCOVER_IPHONE_RESULT": "skipped",
            "DISCOVER_IPAD_RESULT": "skipped", "APPLE_PLATFORM_RESULT": "skipped",
+           "APPLE_RELEASE_COMPILE_RESULT": "skipped",
            "APPLE_CONFORMANCE_CORE_RESULT": "skipped",
            "APPLE_CONFORMANCE_CONNECTIONS_RESULT": "skipped",
            "APPLE_CONNECTIONS_IPHONE_RESULT": "skipped",
@@ -272,6 +273,8 @@ with tempfile.TemporaryDirectory() as directory:
     expect(result.returncode == 0 and "APPLE CI LEGS PASS" in result.stdout,
            f"real aggregator must accept planned skips: {result.stdout} {result.stderr}")
     for key, value in (("APPLE_PLAN_RESULT", "failure"), ("RUN_APPLE_PLATFORM", ""),
+                       ("APPLE_RELEASE_COMPILE_RESULT", "failure"),
+                       ("APPLE_RELEASE_COMPILE_RESULT", "success"),
                        ("APPLE_CONFORMANCE_CORE_RESULT", "failure"),
                        ("APPLE_CONFORMANCE_CONNECTIONS_RESULT", "failure"),
                        *(("APPLE_CONNECTIONS_" + surface + "_RESULT", "failure") for surface in ("IPHONE", "IPAD", "TVOS")),
@@ -298,16 +301,18 @@ with tempfile.TemporaryDirectory() as directory:
                    cwd=ROOT, env=env, check=True, capture_output=True, text=True)
     expect("EVIDENCE not resolved on this run" in summary.read_text(),
            "skipped run summary must explicitly disclaim FEATURES resolution")
-    # The merge gate's shape: the platform leg ran and every conformance and Discover leg skipped.
+    # The merge gate's shape: the platform and Release-compile legs ran and every conformance and Discover leg skipped.
+    gate_env = {**env, "RUN_APPLE_PLATFORM": "true", "APPLE_PLATFORM_RESULT": "success",
+                "APPLE_RELEASE_COMPILE_RESULT": "success"}
     gate = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell], cwd=ROOT,
-                          env={**env, "RUN_APPLE_PLATFORM": "true", "APPLE_PLATFORM_RESULT": "success"},
-                          capture_output=True, text=True)
+                          env=gate_env, capture_output=True, text=True)
     expect(gate.returncode == 0, f"aggregator must accept the merge gate's plan: {gate.stderr}")
-    for value in ("skipped", "failure", "cancelled", ""):
-        bad = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell], cwd=ROOT,
-                             env={**env, "RUN_APPLE_PLATFORM": "true", "APPLE_PLATFORM_RESULT": value},
-                             capture_output=True, text=True)
-        expect(bad.returncode != 0, f"aggregator must refuse a planned platform leg that reports {value!r}")
+    for key in ("APPLE_PLATFORM_RESULT", "APPLE_RELEASE_COMPILE_RESULT"):
+        for value in ("skipped", "failure", "cancelled", ""):
+            bad = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell], cwd=ROOT,
+                                 env={**gate_env, key: value},
+                                 capture_output=True, text=True)
+            expect(bad.returncode != 0, f"aggregator must refuse a planned {key} that reports {value!r}")
 print("PROOF AGGREGATOR PASS: real workflow shell accepts planned skips and rejects bad results")
 
 # --- Closure: no excluded tool is named by anything the Apple legs read. An excluded tool that an
