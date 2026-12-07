@@ -179,6 +179,14 @@ enum DulcetAppleProduction {
             reachability: reachability,
             foreground: initialForeground
         )
+        playbackController.lookupQueuedTrack = { [weak librarySession] id, completion in
+            guard let librarySession, librarySession.mode == .connected,
+                  librarySession.account?.providerInstanceID == id.providerInstanceID,
+                  let reader = librarySession.reader as? any DulcetLibrarySongLookingUp else { return nil }
+            return reader.lookupLibrarySong(.init(providerInstanceId: id.providerInstanceID, type: "song", id: id.rawID)) {
+                completion($0?.playableTrack)
+            }
+        }
         #if os(macOS) || os(iOS)
         if let downloads = downloads as? DulcetCoreDownloadController {
             reachability.onCostChange = { [weak downloads] constrained in
