@@ -178,9 +178,7 @@ public struct DulcetUpNextSection: View {
     }
 
     private func reorderHandle(entryID: DulcetQueueEntryID) -> AnyView? {
-#if DEBUG
         DulcetUIProofMarkers.input("handle", touch: model.upcoming.count, point: CGPoint(x: isEditing ? 1 : 0, y: dynamicTypeSize.isAccessibilitySize ? 1 : 0))
-#endif
         guard showsReorderHandle else { return nil }
         return AnyView(DulcetQueueReorderHandle(callbacks: DulcetQueueHandleCallbacks(
             began: { beginHandleDrag(entryID: entryID) },
