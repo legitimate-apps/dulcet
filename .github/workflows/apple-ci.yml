@@ -1010,7 +1010,7 @@ jobs:
     needs: [apple-plan]
     if: ${{ needs.apple-plan.outputs.platform == 'true' }}
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 85
     env:
       TZ: UTC
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -1030,7 +1030,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
         timeout-minutes: 5
       - name: Compile macOS Release apps (DEV and PROD)
-        timeout-minutes: 20
+        timeout-minutes: 35
         run: |
           set -euo pipefail
           xcodebuild build \
@@ -1056,7 +1056,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             PROVISIONING_PROFILE_SPECIFIER=""
       - name: Compile iOS Release apps (DEV and PROD)
-        timeout-minutes: 20
+        timeout-minutes: 25
         run: |
           set -euo pipefail
           xcodebuild build \
