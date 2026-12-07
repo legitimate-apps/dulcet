@@ -535,7 +535,7 @@ extension DulcetPresentationStore {
             return { self.removeDownload(track.id) }
         case .queued, .downloading:
             return nil
-        case .notDownloaded, .cached, .interrupted, .failed, .missingFile:
+        case .notDownloaded, .cached, .waitingForWiFi, .interrupted, .failed, .missingFile:
             guard !unavailableOffline, librarySession?.isDeviceOffline != true else { return nil }
             return { self.requestDownload(track) }
         }
@@ -580,7 +580,7 @@ extension DulcetPresentationStore {
     ) -> [DulcetTrack] {
         tracks.filter { track in
             switch state(track) {
-            case .notDownloaded, .cached, .failed, .interrupted, .missingFile: true
+            case .notDownloaded, .cached, .waitingForWiFi, .failed, .interrupted, .missingFile: true
             case .queued, .downloading, .downloaded, .stale: false
             }
         }

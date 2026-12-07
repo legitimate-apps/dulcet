@@ -52,9 +52,9 @@ struct AppleOfflineLibraryChangeDto {
 }
 struct DulcetProviderItemID { let providerInstanceID: String; let rawID: String }
 struct Account { let providerInstanceID = "account" }
-enum DulcetDownloadState: String { case interrupted, queued, downloaded, failed }
+enum DulcetDownloadState: String { case interrupted, queued, downloaded, stale, failed }
 struct Target { var temporaryFilePath: String?; var rawId: String?; var errorKind: String? }
-struct Outcome { var state = "downloaded"; var retryNotBeforeWallClock: NSNumber? = nil }
+struct Outcome { var state = "downloaded"; var retryNotBeforeWallClock: NSNumber? = nil; var retryExhausted = false }
 struct Status { var state = "downloading" }
 @MainActor final class Client {
     let targetRoot: URL
@@ -141,10 +141,13 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     var securedDownloadValidationDelivery: (@MainActor (String, @escaping @MainActor () -> Void) -> Void)?
     var identityValidationSucceeds = true
     var identityValidations = 0
+    var stoppedNoticeRawIDs: Set<String> = []
     init(_ root: URL) { downloadInboxURL = root.appendingPathComponent(".incoming"); client = Client(root) }
     func scheduleNextDownload() {}
     func resumePendingDownloads() { scheduleNextDownload() }
     func refreshArtworkBudget() {}
+    func scheduleDownloadedAssetsSync() {}
+    func notifyDownloadStopped(rawID: String) {}
     func scheduleRetry(at: Int64?) {}
     func publish(_ state: DulcetDownloadState, for id: DulcetProviderItemID) {}
     func probe(_ message: @autoclosure () -> String) {}

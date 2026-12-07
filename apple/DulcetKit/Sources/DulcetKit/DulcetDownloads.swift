@@ -3,6 +3,7 @@ import Foundation
 public enum DulcetDownloadState: String, Sendable, Hashable {
     case notDownloaded
     case queued
+    case waitingForWiFi
     case downloading
     case interrupted
     case missingFile
@@ -104,6 +105,8 @@ public protocol DulcetDownloadControlling: AnyObject {
     /// Called when stored-file verification or reconciliation finds downloaded tracks whose files
     /// vanished from disk, passing the count of newly discovered missing tracks.
     func setMissingFilesHandler(_ handler: @escaping @MainActor (Int) -> Void)
+    /// Called when a download stops automatically after reaching the per-track retry ceiling.
+    func setDownloadStoppedNoticeHandler(_ handler: @escaping @MainActor () -> Void)
 }
 
 public extension DulcetDownloadControlling {
@@ -131,6 +134,7 @@ public extension DulcetDownloadControlling {
     func setServerIdentityChangedHandler(_ handler: @escaping @MainActor () -> Void) {}
     func setStateRefreshHandler(_ handler: @escaping @MainActor () -> Void) {}
     func setMissingFilesHandler(_ handler: @escaping @MainActor (Int) -> Void) {}
+    func setDownloadStoppedNoticeHandler(_ handler: @escaping @MainActor () -> Void) {}
     var localMediaIsSettling: Bool { false }
     func whenLocalMediaSettles(_ body: @escaping @MainActor () -> Void) { body() }
 }

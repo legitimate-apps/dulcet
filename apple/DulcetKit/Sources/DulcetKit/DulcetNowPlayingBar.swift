@@ -463,7 +463,8 @@ struct DulcetNowPlayingBar: View {
     /// The line under a failed track's name. It says what the player says (§3.1): a track that
     /// played and then stopped stopped partway, and is not said to have failed to play.
     static func failureLine(for failure: DulcetFailedPlayback) -> String {
-        failure.stoppedPartway ? DulcetStrings.playbackStoppedPartwayShort : DulcetStrings.playbackFailedShort
+        if failure.retryLimitReached { return DulcetStrings.playbackRetryStoppedShort }
+        return failure.stoppedPartway ? DulcetStrings.playbackStoppedPartwayShort : DulcetStrings.playbackFailedShort
     }
 
     /// What VoiceOver hears first for a failed track, drawn from the same distinction.

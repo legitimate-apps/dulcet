@@ -145,6 +145,8 @@ public sealed interface DownloadScheduleResult {
     public data object NothingQueued : DownloadScheduleResult
     public data object DiskBudgetExceeded : DownloadScheduleResult
     public data object TranscodeBudgetReservedForPlayback : DownloadScheduleResult
+    /** Automatic-only downloads are queued, but the current network is expensive or constrained. */
+    public data object WaitingForUnmeteredNetwork : DownloadScheduleResult
 }
 
 public data class DownloadSchedulingContext(
@@ -155,6 +157,8 @@ public data class DownloadSchedulingContext(
     val activeTranscodes: ActiveTranscodeCounts,
     /** True even for direct playback, so a future transcode slot remains available. */
     val playbackSessionActive: Boolean = false,
+    /** False on expensive/constrained networks unless automatic downloads over cellular are enabled. */
+    val allowAutomaticDownloads: Boolean = true,
 ) {
     init {
         require(serverId.isNotBlank())
@@ -210,6 +214,8 @@ public sealed interface DownloadResumeDecision {
 public data class DownloadRetryDecision(
     val attempt: Long,
     val retryAtWallClock: Long,
+    /** True once the per-download automatic retry ceiling is reached and retries stop. */
+    val exhausted: Boolean = false,
 )
 
 internal class DownloadPolicyEngine(
@@ -411,7 +417,19 @@ internal class DownloadPolicyEngine(
         requireMediaBinding(request.identity.serverId)
         store.byIdentity(request.identity)?.let {
             pinMetadata(it.identity, request.wallClockMilliseconds)
-            if (explicit) markExplicitRetention(it)
+            if (explicit) {
+                val wasAutomaticOnly = retention(it.identity)?.let { r ->
+                    r.explicit_download == 0L && r.automatic_download == 1L
+                } == true
+                markExplicitRetention(it)
+                if (wasAutomaticOnly) {
+                    store.clearResumeData(it.downloadId)
+                }
+                if (isRetryExhausted(it)) {
+                    store.resetRetry(it, request.wallClockMilliseconds)
+                }
+                return ownedRecord(it.downloadId) ?: it
+            }
             return it
         }
         val source = database.offlineLibraryQueries.selectSourceSnapshot(request.identity.serverId,
@@ -439,17 +457,35 @@ internal class DownloadPolicyEngine(
         val rows = store.forServer(context.serverId)
         val retentionByIdentity = database.offlineLibraryQueries.selectServerRetentions(context.serverId)
             .executeAsList().associateBy { DownloadIdentity(it.server_id, it.raw_id, it.transcode_profile) }
-        val eligible = rows.sortedWith(compareBy<DownloadRecord> {
-            val retention = retentionByIdentity[it.identity]
-            if (retention == null || retention.explicit_download == 1L) 0 else 1
-        }.thenByDescending { retentionByIdentity[it.identity]?.added_rank ?: Long.MIN_VALUE }
-            .thenBy { it.enqueueSequence }).firstOrNull { row ->
+        val explicitPlaylistTracks = if (context.allowAutomaticDownloads) {
+            emptySet()
+        } else {
+            explicitPlaylistTrackIds(context.serverId)
+        }
+        fun isManual(row: DownloadRecord): Boolean {
             val ownership = retentionByIdentity[row.identity]
-            (ownership == null || ownership.explicit_download == 1L || ownership.automatic_download == 1L) &&
+            return ownership == null || ownership.explicit_download == 1L || row.identity.rawId in explicitPlaylistTracks
+        }
+        fun isRetryEligible(row: DownloadRecord): Boolean =
             row.state in setOf(DownloadState.Queued, DownloadState.Interrupted) &&
                 (row.retryNotBeforeWallClock == null ||
                     row.retryNotBeforeWallClock <= context.wallClockMilliseconds)
-        } ?: return DownloadScheduleResult.NothingQueued
+
+        val candidates = rows.sortedWith(compareBy<DownloadRecord> {
+            if (isManual(it)) 0 else 1
+        }.thenByDescending { retentionByIdentity[it.identity]?.added_rank ?: Long.MIN_VALUE }
+            .thenBy { it.enqueueSequence }).filter { row ->
+            val ownership = retentionByIdentity[row.identity]
+            (ownership == null || ownership.explicit_download == 1L || ownership.automatic_download == 1L) &&
+                isRetryEligible(row)
+        }
+        val eligible = candidates.firstOrNull { row ->
+            context.allowAutomaticDownloads || isManual(row)
+        } ?: return if (!context.allowAutomaticDownloads && candidates.isNotEmpty()) {
+            DownloadScheduleResult.WaitingForUnmeteredNetwork
+        } else {
+            DownloadScheduleResult.NothingQueued
+        }
 
         var usedBytes = rows
             .filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
@@ -494,16 +530,87 @@ internal class DownloadPolicyEngine(
         )
     }
 
-    fun nextRetryNotBefore(serverId: String): Long? {
+    fun nextRetryNotBefore(serverId: String, includeAutomatic: Boolean = true): Long? {
         requireReconciled()
         requireMediaBinding(serverId)
         require(serverId.isNotBlank())
+        val retentionByIdentity = if (includeAutomatic) {
+            emptyMap()
+        } else {
+            database.offlineLibraryQueries.selectServerRetentions(serverId)
+                .executeAsList().associateBy { DownloadIdentity(it.server_id, it.raw_id, it.transcode_profile) }
+        }
+        val explicitPlaylistTracks = if (includeAutomatic) emptySet() else explicitPlaylistTrackIds(serverId)
         return store.forServer(serverId)
             .asSequence()
             .filter { it.state == DownloadState.Queued || it.state == DownloadState.Interrupted }
+            .filter { row ->
+                if (includeAutomatic) true
+                else {
+                    val ownership = retentionByIdentity[row.identity]
+                    ownership == null || ownership.explicit_download == 1L || row.identity.rawId in explicitPlaylistTracks
+                }
+            }
             .mapNotNull(DownloadRecord::retryNotBeforeWallClock)
             .filter { it != Long.MAX_VALUE }
             .minOrNull()
+    }
+
+    internal fun isManualDownload(identity: DownloadIdentity): Boolean {
+        val ownership = retention(identity)
+        if (ownership == null || ownership.explicit_download == 1L) return true
+        if (ownership.automatic_download == 0L) return false
+        return identity.rawId in explicitPlaylistTrackIds(identity.serverId)
+    }
+
+    internal fun isRetryExhausted(row: DownloadRecord): Boolean =
+        row.state == DownloadState.Interrupted &&
+            row.retryNotBeforeWallClock == Long.MAX_VALUE &&
+            row.retryAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
+
+    internal fun isWaitingForUnmeteredNetwork(row: DownloadRecord, allowAutomaticDownloads: Boolean): Boolean {
+        if (allowAutomaticDownloads) return false
+        if (row.state != DownloadState.Queued && row.state != DownloadState.Interrupted) return false
+        if (row.retryNotBeforeWallClock == Long.MAX_VALUE) return false
+        if (isCacheOnly(row.identity)) return false
+        return !isManualDownload(row.identity)
+    }
+
+    internal fun isManualDownload(downloadId: DownloadId): Boolean {
+        val row = ownedRecord(downloadId) ?: return true
+        return isManualDownload(row.identity)
+    }
+
+    internal fun clearResumeDataForAutomaticDownloads(serverId: String) {
+        requireReconciled()
+        requireMediaBinding(serverId)
+        store.forServer(serverId).forEach { row ->
+            if (!isCacheOnly(row.identity) && !isManualDownload(row.identity)) {
+                store.clearResumeData(row.downloadId)
+            }
+        }
+    }
+
+    internal fun explicitPlaylistTrackIds(serverId: String): Set<String> {
+        val explicitPlaylists = database.libraryDepthQueries.selectEntries(serverId).executeAsList()
+            .filter { it.category == "download.playlist" && it.value_ == "1" }
+            .mapTo(mutableSetOf()) { it.raw_id }
+        if (explicitPlaylists.isEmpty()) return emptySet()
+        val pending = database.protectedReservedDataQueries.selectPendingMutations(serverId).executeAsList()
+            .mapNotNull { decodePendingPlaylistRow(it.target_id, it.field_, it.value_, it.local_sequence, it.wall_clock) }
+        val deletedPlaylists = pending.filterIsInstance<PendingPlaylistRow.Delete>().mapTo(mutableSetOf()) { it.playlistId } +
+            pending.filterIsInstance<PendingPlaylistRow.Create>().filter { it.cancelled }.mapTo(mutableSetOf()) { it.playlistId }
+        val tracks = mutableSetOf<String>()
+        explicitPlaylists.forEach { playlistId ->
+            if (playlistId in deletedPlaylists) return@forEach
+            val create = pending.filterIsInstance<PendingPlaylistRow.Create>().firstOrNull { it.playlistId == playlistId }
+            val edit = pending.filterIsInstance<PendingPlaylistRow.Entries>().firstOrNull { it.playlistId == playlistId }
+            val cached = database.seenCacheQueries.selectListMembers(serverId, playlistDetailListKey(playlistId)).executeAsList()
+                .filter { it.item_kind == "track" }.map { it.raw_id }
+            val songs = create?.songs ?: edit?.target ?: (cached + edit?.suffix.orEmpty().drop(edit?.appended ?: 0))
+            tracks.addAll(songs)
+        }
+        return tracks
     }
 
     fun temporaryFilePath(downloadId: DownloadId): String {
@@ -642,11 +749,12 @@ internal class DownloadPolicyEngine(
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
         val nextAttempt = row.retryAttempt + 1
-        val retryDelay = when (error) {
-            DomainError.Auth.InvalidCredentials,
-            DomainError.Auth.Forbidden,
-            -> Long.MAX_VALUE
-            is DomainError.Server.Busy -> max(
+        val exhausted = nextAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS
+        val retryDelay = when {
+            exhausted -> Long.MAX_VALUE
+            error == DomainError.Auth.InvalidCredentials ||
+                error == DomainError.Auth.Forbidden -> Long.MAX_VALUE
+            error is DomainError.Server.Busy -> max(
                 retryBackoffMilliseconds(nextAttempt),
                 error.retryAfter?.inWholeMilliseconds ?: 0,
             )
@@ -659,7 +767,7 @@ internal class DownloadPolicyEngine(
         }
         store.recordRetry(row, nextAttempt, retryAt, wallClockMilliseconds)
         store.markInterrupted(downloadId)
-        return DownloadRetryDecision(nextAttempt, retryAt)
+        return DownloadRetryDecision(nextAttempt, retryAt, exhausted = exhausted)
     }
 
     fun recordResumeData(downloadId: DownloadId, data: ByteArray, wallClockMilliseconds: Long) {
@@ -667,6 +775,26 @@ internal class DownloadPolicyEngine(
         require(data.isNotEmpty())
         ownedRecord(downloadId) ?: return
         store.updateResumeData(downloadId, data, wallClockMilliseconds)
+    }
+
+    /**
+     * Pauses an in-flight automatic download when the device leaves an unmetered network.
+     * Preserves any platform resume data and returns the row to [DownloadState.Queued] without
+     * incrementing [DownloadRecord.retryAttempt] or scheduling a failure backoff.
+     */
+    fun pauseForUnmeteredNetwork(
+        downloadId: DownloadId,
+        resumeData: ByteArray?,
+        wallClockMilliseconds: Long,
+    ): DownloadRecord? {
+        requireReconciled()
+        val row = ownedRecord(downloadId) ?: return null
+        if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return row
+        if (resumeData != null && resumeData.isNotEmpty()) {
+            store.updateResumeData(downloadId, resumeData, wallClockMilliseconds)
+        }
+        store.markQueued(downloadId)
+        return ownedRecord(downloadId)
     }
 
     fun resumeDecision(downloadId: DownloadId, wallClockMilliseconds: Long): DownloadResumeDecision {
@@ -692,11 +820,24 @@ internal class DownloadPolicyEngine(
         store.clearResumeData(downloadId)
     }
 
-    fun rejectResumeData(downloadId: DownloadId) {
+    fun rejectResumeData(
+        downloadId: DownloadId,
+        wallClockMilliseconds: Long? = null,
+    ): DownloadRetryDecision? {
         requireReconciled()
-        ownedRecord(downloadId) ?: return
+        val row = ownedRecord(downloadId) ?: return null
+        val nextAttempt = row.retryAttempt + 1
+        val updatedAt = wallClockMilliseconds ?: row.updatedAtWallClock
         store.clearResumeData(downloadId)
-        store.markQueued(downloadId)
+        return if (nextAttempt >= MAX_AUTOMATIC_RETRY_ATTEMPTS) {
+            store.recordRetry(row, nextAttempt, Long.MAX_VALUE, updatedAt)
+            store.markInterrupted(downloadId)
+            DownloadRetryDecision(nextAttempt, Long.MAX_VALUE, exhausted = true)
+        } else {
+            store.recordRetry(row, nextAttempt, updatedAt, updatedAt)
+            store.markQueued(downloadId)
+            DownloadRetryDecision(nextAttempt, updatedAt, exhausted = false)
+        }
     }
 
     fun reconcileServerItem(
@@ -793,15 +934,23 @@ internal class DownloadPolicyEngine(
      * the removed row, or null when there was none. An executor still writing the row's temporary
      * file afterwards writes under a name no row gives, which the launch sweep deletes (§14.5).
      */
-    fun remove(identity: DownloadIdentity): DownloadRecord? {
+    fun remove(identity: DownloadIdentity, forceDeleteUnpinnedLyrics: Boolean = false): DownloadRecord? {
         requireReconciled()
         requireMediaBinding(identity.serverId)
         val row = store.byIdentity(identity) ?: return null
+        val wasRetained = forceDeleteUnpinnedLyrics || !isCacheOnly(identity)
         files.deleteTemporary(row)
         files.deleteDestination(row)
         store.delete(row.downloadId)
         if (store.forItem(identity.serverId, identity.rawId).isEmpty()) {
             database.seenCacheQueries.deletePin(identity.serverId, "track", identity.rawId, "download")
+            if (wasRetained) {
+                val stillPinned = database.seenCacheQueries.selectPins(identity.serverId).executeAsList()
+                    .any { it.item_kind == "track" && it.raw_id == identity.rawId }
+                if (!stillPinned) {
+                    database.lyricsCacheQueries.deleteLyrics(identity.serverId, identity.rawId)
+                }
+            }
         }
         return row
     }
@@ -1352,6 +1501,9 @@ private fun String.toDownloadState(): DownloadState = when (this) {
     "stale" -> DownloadState.Stale
     else -> error("unknown persisted download state")
 }
+
+/** Maximum consecutive automatic retries per download before stopping and requiring manual retry. */
+internal const val MAX_AUTOMATIC_RETRY_ATTEMPTS = 5L
 
 private fun retryBackoffMilliseconds(attempt: Long): Long {
     require(attempt > 0)

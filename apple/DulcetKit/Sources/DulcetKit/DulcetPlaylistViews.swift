@@ -724,7 +724,13 @@ struct DulcetPlaylistDownloadMenuItem: View {
 
     var body: some View {
         if item.kind == .playlist, store.offersPlaylistDownloads {
-            if store.playlistDownload(for: item.id)?.wanted == true {
+            if let download = store.playlistDownload(for: item.id), download.wanted {
+                if download.isWaitingForWiFi && download.automatic {
+                    Button(DulcetStrings.downloadNow, systemImage: "arrow.down.circle") {
+                        store.setPlaylistDownload(item.id, wanted: true)
+                    }
+                    .accessibilityIdentifier("dulcet.playlist.downloadNow")
+                }
                 Button(DulcetStrings.removeDownload, systemImage: "minus.circle") {
                     store.setPlaylistDownload(item.id, wanted: false)
                 }
@@ -750,6 +756,8 @@ struct DulcetPlaylistDownloadStatus: View {
             Group {
                 if download.isComplete {
                     Label(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
+                } else if download.isWaitingForWiFi {
+                    Label(DulcetStrings.downloadWaitingForWiFi, systemImage: "wifi")
                 } else if download.pendingCount > 0 || !download.songsKnown {
                     Label {
                         Text(download.songsKnown

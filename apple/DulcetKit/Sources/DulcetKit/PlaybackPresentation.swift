@@ -129,6 +129,8 @@ public struct DulcetFailedPlayback: Sendable, Hashable {
     public let canRetry: Bool
     /// The track played for a while and then stopped, rather than failing to start.
     public let stoppedPartway: Bool
+    /// True when automatic retries stopped because the per-track retry limit was reached.
+    public let retryLimitReached: Bool
     /// The queue entry and the attempt that failed, when the controller has them.
     public let queueEntryID: String?
     public let attemptID: String?
@@ -138,6 +140,7 @@ public struct DulcetFailedPlayback: Sendable, Hashable {
         canSkip: Bool,
         canRetry: Bool,
         stoppedPartway: Bool = false,
+        retryLimitReached: Bool = false,
         queueEntryID: String? = nil,
         attemptID: String? = nil
     ) {
@@ -145,6 +148,7 @@ public struct DulcetFailedPlayback: Sendable, Hashable {
         self.canSkip = canSkip
         self.canRetry = canRetry
         self.stoppedPartway = stoppedPartway
+        self.retryLimitReached = retryLimitReached
         self.queueEntryID = queueEntryID
         self.attemptID = attemptID
     }

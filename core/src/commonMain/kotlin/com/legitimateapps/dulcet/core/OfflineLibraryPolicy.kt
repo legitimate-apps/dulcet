@@ -18,9 +18,18 @@ public data class OfflineLibraryStats(
     val artworkBytes: Long = 0,
     /** What Clear can remove right now: never the media or covers of what is playing or up next, or a download's cover. */
     val clearableCacheBytes: Long = 0,
+    /** Automatic-only downloads currently waiting for an unmetered (Wi-Fi) network. */
+    val waitingForWiFiAutomaticCount: Int = 0,
 ) {
     public val totalCacheBytes: Long get() = cacheBytes + artworkBytes
 }
+public data class DownloadedTrackAssetTarget(
+    val rawId: String,
+    val artist: String?,
+    val title: String?,
+    val artworkKey: String?,
+    val trackArtworkKey: String? = null,
+)
 public data class StreamCacheWrite(val writeId: String)
 
 /**
@@ -38,6 +47,8 @@ public data class PlaylistDownloadSummary(
     val pendingCount: Int,
     /** False while the playlist's songs are not known on this device yet. */
     val songsKnown: Boolean,
+    /** Pending songs currently held because automatic downloads are waiting for Wi-Fi. */
+    val waitingForWiFiCount: Int = 0,
 )
 public data class ArtworkCacheBudgetPlan(val targetEvictableBytes: Long, val protectedArtworkKeys: List<String>)
 public data class ExplicitDownloadRemovalResult(
@@ -115,7 +126,11 @@ internal class OfflineLibraryPolicy(
             if (wanted) "1" else "0", wallClockMilliseconds)
     }
 
-    fun playlistDownloadSummary(serverId: String, playlistId: String): PlaylistDownloadSummary {
+    fun playlistDownloadSummary(
+        serverId: String,
+        playlistId: String,
+        allowAutomaticDownloads: Boolean = true,
+    ): PlaylistDownloadSummary {
         val automatic = settings(serverId).automaticDownloadsEnabled
         val intent = playlistDownloadIntents(serverId)[playlistId]
         val projection = playlistTracks(serverId) { it == playlistId }
@@ -123,6 +138,7 @@ internal class OfflineLibraryPolicy(
         val songs = projection.tracks.keys
         var downloaded = 0
         var pending = 0
+        var waitingForWiFi = 0
         songs.forEach { rawId ->
             val rows = engine.recordsForItem(serverId, rawId).filterNot { isCache(it.identity) }
             when {
@@ -130,7 +146,15 @@ internal class OfflineLibraryPolicy(
                     (it.state == DownloadState.Complete || it.state == DownloadState.Stale) &&
                         engine.destinationMatchesMetadata(it.downloadId)
                 } -> downloaded++
-                rows.any { it.state == DownloadState.Queued || it.state == DownloadState.Downloading || it.state == DownloadState.Interrupted } -> pending++
+                rows.any {
+                    (it.state == DownloadState.Queued || it.state == DownloadState.Downloading || it.state == DownloadState.Interrupted) &&
+                        !engine.isRetryExhausted(it)
+                } -> {
+                    pending++
+                    if (rows.any { engine.isWaitingForUnmeteredNetwork(it, allowAutomaticDownloads) }) {
+                        waitingForWiFi++
+                    }
+                }
             }
         }
         return PlaylistDownloadSummary(
@@ -140,6 +164,7 @@ internal class OfflineLibraryPolicy(
             downloadedCount = downloaded,
             pendingCount = pending,
             songsKnown = listed && playlistId !in projection.missingDetails,
+            waitingForWiFiCount = waitingForWiFi,
         )
     }
 
@@ -198,7 +223,7 @@ internal class OfflineLibraryPolicy(
                 old.added_rank, old.last_access_wall)
             if (old.explicit_download == 0L) {
                 // Protected files remain named until a later reconcile can remove them.
-                if (id !in protected) engine.remove(id)?.let(removed::add)
+                if (id !in protected) engine.remove(id, forceDeleteUnpinnedLyrics = true)?.let(removed::add)
             }
         }
         return removed
@@ -345,18 +370,56 @@ internal class OfflineLibraryPolicy(
         return PlaylistTracks(tracks, complete, missing)
     }
 
-    fun stats(serverId: String): OfflineLibraryStats {
+    fun stats(serverId: String, allowAutomaticDownloads: Boolean = true): OfflineLibraryStats {
         val rows = engine.records(serverId)
         val cache = rows.filter { isCache(it.identity) }
         val automatic = rows.filter { engine.retention(it.identity)?.automatic_download == 1L }
+        val waitingForWiFi = automatic.count { engine.isWaitingForUnmeteredNetwork(it, allowAutomaticDownloads) }
         return OfflineLibraryStats(
             rows.filterNot { isCache(it.identity) }.sumOf { it.fileSizeBytes },
             cache.sumOf { it.fileSizeBytes },
-            automatic.count { it.state !in setOf(DownloadState.Complete, DownloadState.Stale) },
+            automatic.count {
+                it.state !in setOf(DownloadState.Complete, DownloadState.Stale) && !engine.isRetryExhausted(it)
+            },
             automatic.count { it.state in setOf(DownloadState.Complete, DownloadState.Stale) },
             artworkBytes(serverId),
             cache.filterNot { it.identity in protected }.sumOf { it.fileSizeBytes } + (artworkUsage[serverId]?.evictable ?: 0),
+            waitingForWiFi,
         )
+    }
+
+    /** Retained complete/stale downloads whose full-size cover and lyrics should be kept offline. */
+    fun protectedDownloadedAssets(serverId: String): List<DownloadedTrackAssetTarget> {
+        require(serverId.isNotBlank())
+        engine.requireMediaBinding(serverId)
+        val seen = mutableSetOf<String>()
+        val targets = mutableListOf<DownloadedTrackAssetTarget>()
+        engine.records(serverId)
+            .asSequence()
+            .filter { (it.state == DownloadState.Complete || it.state == DownloadState.Stale) && !isCache(it.identity) }
+            .forEach { row ->
+                if (!seen.add(row.identity.rawId)) return@forEach
+                val track = database.seenCacheQueries.selectTrack(serverId, row.identity.rawId).executeAsOneOrNull()
+                val albumArtwork = track?.album_raw_id?.let {
+                    database.seenCacheQueries.selectAlbum(serverId, it).executeAsOneOrNull()?.artwork_key
+                }
+                val artist = database.seenCacheQueries.selectCredits(serverId, "track", row.identity.rawId)
+                    .executeAsList()
+                    .firstOrNull { it.role == "track_artist" }?.name
+                    ?: track?.album_raw_id?.let { albumId ->
+                        database.seenCacheQueries.selectCredits(serverId, "album", albumId)
+                            .executeAsList()
+                            .firstOrNull { it.role == "album_artist" }?.name
+                    }
+                targets += DownloadedTrackAssetTarget(
+                    rawId = row.identity.rawId,
+                    artist = artist,
+                    title = track?.title,
+                    artworkKey = albumArtwork ?: track?.artwork_key,
+                    trackArtworkKey = track?.artwork_key?.takeIf { it != albumArtwork },
+                )
+            }
+        return targets
     }
 
     /** Report actual artwork use before and after the shell trims. Only 256 px pinned keys are
@@ -382,10 +445,20 @@ internal class OfflineLibraryPolicy(
 
     private fun protectedArtworkKeys(serverId: String): List<String> {
         val keys = queries.selectProtectedArtworkKeys(serverId).executeAsList().mapNotNull { it.artwork_key }.toMutableSet()
+        engine.records(serverId)
+            .asSequence()
+            .filter { (it.state == DownloadState.Complete || it.state == DownloadState.Stale) && !isCache(it.identity) }
+            .map { it.identity.rawId }
+            .distinct()
+            .forEach { rawId ->
+                val track = database.seenCacheQueries.selectTrack(serverId, rawId).executeAsOneOrNull() ?: return@forEach
+                track.artwork_key?.let(keys::add)
+                track.album_raw_id?.let { database.seenCacheQueries.selectAlbum(serverId, it).executeAsOneOrNull()?.artwork_key }?.let(keys::add)
+            }
         protected.asSequence().filter { it.serverId == serverId }.map { it.rawId }.distinct().forEach { rawId ->
             val track = database.seenCacheQueries.selectTrack(serverId, rawId).executeAsOneOrNull() ?: return@forEach
-            val albumArtwork = track.album_raw_id?.let { database.seenCacheQueries.selectAlbum(serverId, it).executeAsOneOrNull()?.artwork_key }
-            (albumArtwork ?: track.artwork_key)?.let(keys::add)
+            track.artwork_key?.let(keys::add)
+            track.album_raw_id?.let { database.seenCacheQueries.selectAlbum(serverId, it).executeAsOneOrNull()?.artwork_key }?.let(keys::add)
         }
         return keys.toList()
     }
@@ -445,7 +518,7 @@ internal class OfflineLibraryPolicy(
         protected = identities.toSet()
         released.forEach { id ->
             if (pendingExplicitRemovals.remove(id) && isCache(id)) {
-                engine.remove(id)
+                engine.remove(id, forceDeleteUnpinnedLyrics = true)
             }
         }
         releasedServers.forEach { evict(it, 0) }

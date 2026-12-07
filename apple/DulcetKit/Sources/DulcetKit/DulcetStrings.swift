@@ -35,7 +35,8 @@ enum DulcetStrings {
     static let myLibrarySongs = text("myLibrary.songs", "Songs")
     static let offlineMusic = text("offline.music", "Offline Music")
     static let offlineAutomaticDownloads = text("offline.automaticDownloads", "Automatic Downloads")
-    static let offlineAutomaticHint = text("offline.automaticHint", "Keep music you add to Library available on this device.")
+    static let offlineAutomaticDownloadsOnCellular = text("offline.automaticDownloads.cellular", "Download Over Cellular")
+    static let offlineAutomaticHint = text("offline.automaticHint", "Keep music you add to Library available on this device. Automatic downloads wait for Wi-Fi unless cellular is turned on.")
     static let offlineDownloads = text("offline.downloads", "Downloads")
     static let offlineStreamingCache = text("offline.streamingCache", "Streaming Cache")
     static let offlineCacheSection = text("offline.cache.section", "Cache")
@@ -55,6 +56,21 @@ enum DulcetStrings {
     }
     static func offlineDownloadProgress(completed: Int, remaining: Int) -> String {
         formatted("offline.downloadProgress", "%1$@ downloaded · %2$@ remaining", groupedNumber(completed), groupedNumber(remaining))
+    }
+    static func offlineDownloadWaitingForWiFi(completed: Int, waiting: Int) -> String {
+        if completed > 0 {
+            return formatted(
+                "offline.downloadProgress.waitingForWiFi",
+                "%1$@ downloaded · %2$@ waiting for Wi-Fi",
+                groupedNumber(completed),
+                groupedNumber(waiting)
+            )
+        }
+        return formatted(
+            "offline.downloadProgress.waitingForWiFiOnly",
+            "Waiting for Wi-Fi · %@ remaining",
+            groupedNumber(waiting)
+        )
     }
     static let myLibraryEmptyTitle = text("myLibrary.empty.title", "Your Library Starts Here")
     static let myLibraryEmptyBody = text("myLibrary.empty.body", "Find music in Browse and add the albums, artists and songs you want to keep here.")
@@ -133,12 +149,26 @@ enum DulcetStrings {
         formatted("download.playlist.progress", "Downloading %1$@ of %2$@", groupedNumber(completed), groupedNumber(total))
     }
     static let playlistDownloadWaiting = text("download.playlist.waiting", "Waiting to Download")
+    static let downloadWaitingForWiFi = text("download.state.waitingForWiFi", "Waiting for Wi-Fi")
+    static let downloadNow = text("action.download.now", "Download Now")
     static let downloadQueued = text("download.state.queued", "Queued")
     static let downloading = text("download.state.downloading", "Downloading")
     static let downloaded = text("download.state.downloaded", "Downloaded")
     static let retryDownload = text("action.download.retry", "Retry Download")
     static let downloadAgain = text("action.download.again", "Download Again")
     static let downloadFailed = text("download.state.failed", "Download Failed")
+    static let downloadStoppedNotice = text(
+        "download.stopped.retryLimit",
+        "Download stopped after repeated failures. Tap the song to try again."
+    )
+    static let playbackRetryStoppedShort = text(
+        "player.failed.retryLimit.short",
+        "Stopped retrying after repeated failures"
+    )
+    static let playbackRetryStoppedBody = text(
+        "player.failed.retryLimit.body",
+        "Dulcet stopped retrying this song after repeated failures. Choose Try Again when you want to retry."
+    )
     static let downloadMissing = text("download.state.missing", "Download Missing")
     static let downloadMissingOfflineHint = text(
         "download.missing.offlineHint",

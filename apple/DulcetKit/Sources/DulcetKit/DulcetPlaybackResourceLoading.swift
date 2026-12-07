@@ -1,8 +1,9 @@
 import AVFoundation
 import Foundation
+import os
 import UniformTypeIdentifiers
 
-public struct DulcetPlaybackByteRange: Equatable, Sendable {
+public struct DulcetPlaybackByteRange: Equatable, Hashable, Sendable {
     public let start: Int64
     public let endInclusive: Int64
 
@@ -259,6 +260,14 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     /// Whether any read of this resource has been answered: only a resource that is already
     /// playing rides out a network loss (``DulcetPlaybackTransportRetryPolicy``).
     private var hasDelivered = false
+    /// Sliding-window per-range repeat guard on the monotonic clock so a looping loader or broken
+    /// server cannot re-fetch the same byte range endlessly on one resource instance, while
+    /// allowing legitimate user seeks.
+    private var rangeRequestInstants: [DulcetPlaybackByteRange: [ContinuousClock.Instant]] = [:]
+    private let monotonicNow: @Sendable () -> ContinuousClock.Instant
+    private static let maxRepeatedIdenticalRangeRequestsPerWindow = 6
+    private static let repeatedRangeWindow: Duration = .seconds(60)
+    private static let rangeGuardLogger = Logger(subsystem: "com.legitimateapps.dulcet", category: "PlaybackResource")
     private let lock = NSLock()
     private var redirectsByTask: [Int: Int] = [:]
     private var routeBasesByTask: [Int: String] = [:]
@@ -295,7 +304,8 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         redirectEvaluator: any DulcetPlaybackRedirectEvaluating,
         sessionConfiguration: URLSessionConfiguration = .ephemeral,
         streamsWholeResponses: Bool = false,
-        transportRetry: DulcetPlaybackTransportRetryPolicy = .none
+        transportRetry: DulcetPlaybackTransportRetryPolicy = .none,
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
         self.expectedContainer = expectedContainer
         self.authorizer = authorizer
@@ -304,6 +314,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         self.sessionConfiguration = sessionConfiguration
         self.streamsWholeResponses = streamsWholeResponses
         self.transportRetry = transportRetry
+        self.monotonicNow = monotonicNow
         super.init()
     }
 
@@ -365,6 +376,36 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         progressive: ProgressivePlaybackBuffer?,
         completion resultHandler: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void
     ) -> any DulcetPlaybackResourceLoadOperation {
+        lock.lock()
+        let refused = terminalFailure
+        var repeatedLimitExceeded = false
+        var repeatedCount = 0
+        if refused == nil {
+            let now = monotonicNow()
+            var recent = (rangeRequestInstants[request.range] ?? []).filter {
+                $0.duration(to: now) <= Self.repeatedRangeWindow
+            }
+            recent.append(now)
+            rangeRequestInstants[request.range] = recent
+            if recent.count > Self.maxRepeatedIdenticalRangeRequestsPerWindow {
+                let failure: DulcetPlaybackResourceLoadOutcome = .failed(error: .protocolViolation, refreshReason: nil)
+                terminalFailure = failure
+                repeatedLimitExceeded = true
+                repeatedCount = recent.count
+            }
+        }
+        lock.unlock()
+        if let refused {
+            resultHandler(refused)
+            return CompositePlaybackLoadOperation()
+        }
+        if repeatedLimitExceeded {
+            Self.rangeGuardLogger.warning(
+                "Playback byte-range repeat cap reached (range=\(request.range.start)...\(request.range.endInclusive), count=\(repeatedCount))"
+            )
+            resultHandler(.failed(error: .protocolViolation, refreshReason: nil))
+            return CompositePlaybackLoadOperation()
+        }
         // A whole progressive representation cannot be asked for again from where it broke; the
         // engine owns that next attempt (a new remainder at the confirmed position).
         guard progressive == nil, transportRetry.budget > 0 else {
@@ -410,7 +451,9 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
             }
             resultHandler(outcome)
         }
-        lock.lock(); let refused = terminalFailure; lock.unlock()
+        lock.lock()
+        let refused = terminalFailure
+        lock.unlock()
         if let refused { completion(refused); return CompositePlaybackLoadOperation() }
         let operation = CompositePlaybackLoadOperation()
         let authorization = authorizer.authorize(range: request.range) { [weak self, weak operation] result in
