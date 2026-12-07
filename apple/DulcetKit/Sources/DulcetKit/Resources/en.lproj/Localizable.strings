@@ -32,7 +32,7 @@
 "action.download.remove" = "Remove Download";
 "download.playlist.progress" = "Downloading %1$@ of %2$@";
 "download.playlist.waiting" = "Waiting to Download";
-"download.unavailableOffline" = "Connect to your server to download.";
+"download.unavailableOffline" = "Connect to your server to load the album’s songs.";
 "download.state.waitingForWiFi" = "Waiting for Wi-Fi";
 "action.download.now" = "Download Now";
 "download.state.queued" = "Queued";

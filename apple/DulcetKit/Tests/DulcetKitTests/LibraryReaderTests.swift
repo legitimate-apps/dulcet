@@ -2706,13 +2706,52 @@ private final class SystemActionTestSource: DulcetDataSource, DulcetLibrarySessi
     let fixture = DulcetDeterministicDataSource(initialState: .nowPlaying)
     let librarySession: DulcetLibrarySession?
     var queues: [DulcetPlaybackQueueIntent] = []
+    var downloads: [DulcetTrack] = []
+    var downloadsEnabled = false
     init(_ session: DulcetLibrarySession) { librarySession = session }
     var currentSnapshot: DulcetSnapshot { fixture.currentSnapshot }
     func setSnapshotHandler(_ handler: @escaping @MainActor (DulcetSnapshot) -> Void) { fixture.setSnapshotHandler(handler) }
     func send(_ action: DulcetPresentationAction) {
         if case let .playTracks(intent) = action { queues.append(intent) }
+        if case let .requestDownload(track) = action { downloads.append(track) }
         fixture.send(action)
     }
+}
+
+@Test @MainActor
+func albumAndTrackDownloadQueueKnownSongsWithoutNetwork() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays)
+    session.open(account: readerAccount, mode: .deviceOnly)
+    reachability.report(reachable: false)
+    delays.advance(by: DulcetLibrarySession.defaultUnreachableGrace)
+    #expect(session.isDeviceOffline)
+    let source = SystemActionTestSource(session)
+    source.downloadsEnabled = true
+    let store = DulcetPresentationStore(source: source)
+    let reader = try #require(factory.made.first)
+    let album = item("album", "album-1")
+    let cached = item("track", "known-song", playability: "unavailableOffline")
+
+    let knownTrack = try #require(item("track", "known-song").playableTrack)
+    let trackAction = store.downloadAction(for: knownTrack)
+    #expect(trackAction != nil)
+    trackAction?()
+    #expect(source.downloads.map(\.id) == [knownTrack.id])
+    source.downloads.removeAll()
+
+    store.resolveAndDownload(album)
+    let subscription = try #require(reader.windows.last)
+    subscription.publish(window([cached], freshness: .cached(.offline, asOf: nil)))
+    #expect(source.downloads.map(\.id) == [knownTrack.id])
+
+    source.downloads.removeAll()
+    store.resolveAndDownload(album)
+    try #require(reader.windows.last).publish(window([], freshness: .cached(.offline, asOf: nil)))
+    #expect(source.downloads.isEmpty)
+    #expect(session.notice?.message == "Connect to your server to load the album’s songs.")
 }
 
 @Test @MainActor

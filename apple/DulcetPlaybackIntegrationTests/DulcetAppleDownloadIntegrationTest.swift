@@ -280,9 +280,34 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertEqual(controller.status(for: manualTrack.id), .waitingForWiFi)
         XCTAssertEqual(controller.status(for: otherTrack.id), .waitingForWiFi)
         XCTAssertFalse(server.requestPaths.contains { $0.contains("stream") })
+        let databaseFile = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Library/Application Support/databases").appendingPathComponent(databaseName)
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(databaseFile.path, &database), SQLITE_OK)
+        let seedAlbums = """
+            INSERT OR REPLACE INTO cache_track(server_id,raw_id,album_raw_id,album_ordinal,title,issue_seq,last_access_wall)
+            VALUES ('loopback-wifi-cap','manual-cellular-track','manual-album',0,'Fixture',1,1),
+                   ('loopback-wifi-cap','held-beside-override','held-album',0,'Fixture',1,1);
+            """
+        let seedResult = sqlite3_exec(database, seedAlbums, nil, nil, nil)
+        sqlite3_close(database)
+        XCTAssertEqual(seedResult, SQLITE_OK)
+        let manualAlbumID = DulcetProviderItemID(providerInstanceID: providerInstanceID, rawID: "manual-album")
+        let heldAlbumID = DulcetProviderItemID(providerInstanceID: providerInstanceID, rawID: "held-album")
+        // The getter is read by menus. It reads the last publication without consulting storage.
+        XCTAssertFalse(controller.albumHasDownloadsWaitingForWiFi(manualAlbumID))
+        try await waitUntil(timeout: .seconds(5), failureMessage: "the waiting albums were not published") {
+            controller.albumHasDownloadsWaitingForWiFi(manualAlbumID) &&
+                controller.albumHasDownloadsWaitingForWiFi(heldAlbumID)
+        }
         controller.downloadNow(manualTrack)
         try await waitUntil(timeout: .seconds(15), failureMessage: "Download Now did not complete on cellular") {
             controller.status(for: manualTrack.id) == .downloaded
+        }
+
+        try await waitUntil(timeout: .seconds(5), failureMessage: "the override did not update the waiting albums") {
+            !controller.albumHasDownloadsWaitingForWiFi(manualAlbumID) &&
+                controller.albumHasDownloadsWaitingForWiFi(heldAlbumID)
         }
 
         XCTAssertEqual(controller.status(for: otherTrack.id), .waitingForWiFi)
@@ -324,6 +349,11 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         }
         await fulfillment(of: [prepExpectation], timeout: 10)
         let brokenDownloadID = try XCTUnwrap(preparedID)
+        XCTAssertTrue(facade.enqueueOriginalDownload(
+            rawId: brokenTrackID.rawID, sourceContainer: .mp3, durationMilliseconds: 31_000,
+            credentialGeneration: 1, wallClockMilliseconds: 10_000, downloadNow: true
+        ))
+        XCTAssertTrue(facade.hasMeteredOverride(downloadIdentifier: brokenDownloadID))
         var exhaustedAtAttempt = 0
         for attempt in 1 ... 10 {
             let outcome = facade.recordFailure(downloadIdentifier: brokenDownloadID, wallClockMilliseconds: Int64(10_000 + attempt * 1000))
@@ -336,11 +366,74 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertEqual(exhaustedAtAttempt, 5, "automatic download retries must stop after 5 failures")
         XCTAssertEqual(facade.status(rawId: brokenTrackID.rawID).state, "failed")
         XCTAssertTrue(facade.status(rawId: brokenTrackID.rawID).retryExhausted)
+        controller.requestDownload(rejectionTrack(brokenTrackID.rawID, provider: providerInstanceID))
+        XCTAssertEqual(controller.status(for: brokenTrackID), .waitingForWiFi)
+        XCTAssertFalse(facade.hasMeteredOverride(downloadIdentifier: brokenDownloadID))
 
         // Turning cellular downloads on updates persisted preference and keeps the controller usable.
         controller.setAutomaticDownloadsOnCellular(true)
         XCTAssertTrue(controller.automaticDownloadsOnCellular)
         XCTAssertTrue(controller.offlineLibraryStorage.automaticDownloadsOnCellular)
+    }
+
+    func testBackgroundSessionStagesAnAlbumAndLeavesWiFiUncapped() async throws {
+        let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let server = try ProductionPathLoopbackServer(audio: Data(contentsOf: audioURL), answersIdentity: true, holdStreams: true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-background-\(UUID())")
+        let databaseName = "dulcet-background-\(UUID()).db"
+        let suiteName = "dulcet.test.background.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let session = URLSessionConfiguration.background(withIdentifier: suiteName)
+        let controller = DulcetCoreDownloadController(
+            databaseName: databaseName, downloadRootURL: root, sessionConfiguration: session,
+            unknownLengthReservationBytes: 1_000_000, defaults: defaults
+        )
+        defer {
+            controller.disconnect()
+            server.stop()
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: root)
+            removeAdapterTestDatabase(databaseName)
+        }
+        let provider = "loopback-background-staging"
+        controller.setNetworkExpensiveOrConstrained(true)
+        controller.configure(account: .init(providerInstanceID: provider,
+            normalizedServerURL: server.baseURL.absoluteString, username: fixtureUsername,
+            password: fixturePassword, allowLocalHTTP: true, credentialGeneration: 1))
+        try await waitUntil(timeout: .seconds(5), failureMessage: "downloads did not reconcile") {
+            controller.offlineLibraryStorage.cacheBudgetBytes > 0
+        }
+
+        let tracks = (1...52).map { rejectionTrack("background-track-\($0)", provider: provider) }
+        tracks.forEach(controller.requestDownload)
+        try await assertBackgroundTasks(controller, count: 50)
+        XCTAssertTrue(tracks.allSatisfy { controller.status(for: $0.id) == .waitingForWiFi })
+
+        // No transfer completes. The unrestricted path must submit the rest without a completion wake.
+        controller.setNetworkExpensiveOrConstrained(false)
+        try await assertBackgroundTasks(controller, count: tracks.count)
+        server.releaseStreams()
+        try await waitUntil(timeout: .seconds(30), failureMessage: "the album did not finish") {
+            tracks.allSatisfy { controller.status(for: $0.id) == .downloaded }
+        }
+    }
+
+    private func assertBackgroundTasks(_ controller: DulcetCoreDownloadController, count: Int) async throws {
+        let clock = ContinuousClock()
+        let timeout = clock.now.advanced(by: .seconds(18))
+        while true {
+            let tasks = await controller.allSessionTasks().filter { $0.taskDescription != nil }
+            if tasks.count >= count || clock.now >= timeout {
+                XCTAssertEqual(tasks.count, count)
+                XCTAssertTrue(tasks.allSatisfy {
+                    $0.originalRequest?.allowsCellularAccess == false &&
+                    $0.originalRequest?.allowsExpensiveNetworkAccess == false &&
+                    $0.originalRequest?.allowsConstrainedNetworkAccess == false
+                })
+                return
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     func testLeavingWiFiFiveTimesPausesAutomaticDownloadWithoutRecordingFailure() async throws {

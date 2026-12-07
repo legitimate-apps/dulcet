@@ -473,9 +473,16 @@ public class AppleDownloadClient(
             credentialGeneration, wallClockMilliseconds)
         val db = requireNotNull(database).database
         db.transaction {
+            val priorState = policy.record(identity)?.state
             policy.prepareManualRetryIfNeeded(identity, wallClockMilliseconds)
             val row = policy.enqueue(request)
-            if (downloadNow) authorizeMeteredDownload(row, wallClockMilliseconds)
+            if (downloadNow) {
+                authorizeMeteredDownload(row, wallClockMilliseconds)
+            } else if (row.state == DownloadState.Queued &&
+                priorState in setOf(DownloadState.Interrupted, DownloadState.Complete, DownloadState.Stale)) {
+                // An explicit restart is a new intent, even when storage reuses the row.
+                clearMeteredOverride(row.downloadId)
+            }
         }
         true
     } catch (_: Throwable) { false }
@@ -507,16 +514,28 @@ public class AppleDownloadClient(
         ).executeAsOneOrNull() == "1"
     } catch (_: Throwable) { false }
 
+    public fun meteredDownloadIdentifiers(): List<String> = try {
+        requireReconciled()
+        requireNotNull(database).database.libraryDepthQueries.selectEntryIDs(
+            account.providerInstanceId, METERED_DOWNLOAD_CATEGORY, "1",
+        ).executeAsList()
+    } catch (_: Throwable) { emptyList() }
+
     private fun clearMeteredOverride(downloadId: DownloadId) {
         requireNotNull(database).database.libraryDepthQueries.deleteEntry(
             account.providerInstanceId, METERED_DOWNLOAD_CATEGORY, downloadId.value,
         )
     }
 
-    private fun isWaitingForWiFi(row: DownloadRecord, allowUnrestrictedDownloads: Boolean): Boolean =
-        !allowUnrestrictedDownloads && !hasMeteredOverride(row.downloadId.value) &&
-            row.state in setOf(DownloadState.Queued, DownloadState.Interrupted, DownloadState.Downloading) &&
+    private fun isPendingDownload(row: DownloadRecord): Boolean =
+        row.state in setOf(DownloadState.Queued, DownloadState.Interrupted, DownloadState.Downloading) &&
             !requireNotNull(engine).isRetryExhausted(row) && !requireNotNull(engine).isCacheOnly(row.identity)
+
+    private fun waitingForWiFiPredicate(allowUnrestrictedDownloads: Boolean): (DownloadRecord) -> Boolean {
+        if (allowUnrestrictedDownloads) return { false }
+        val overrides = meteredDownloadIdentifiers().toHashSet()
+        return { row -> row.downloadId.value !in overrides && isPendingDownload(row) }
+    }
 
     public fun startPrepareOriginalDownload(
         rawId: String,
@@ -621,10 +640,15 @@ public class AppleDownloadClient(
                 unknownLengthReservationBytes,
                 allowAutomaticDownloads = allowAutomaticDownloads,
             )
+            val overrides = if (requireMeteredOverride || prioritizeMeteredOverride) {
+                meteredDownloadIdentifiers().toHashSet()
+            } else {
+                emptySet()
+            }
             prepareScheduled(
                 policy, context,
-                eligibleOnCurrentNetwork = { !requireMeteredOverride || hasMeteredOverride(it.downloadId.value) },
-                prioritize = { prioritizeMeteredOverride && hasMeteredOverride(it.downloadId.value) },
+                eligibleOnCurrentNetwork = { !requireMeteredOverride || it.downloadId.value in overrides },
+                prioritize = { prioritizeMeteredOverride && it.downloadId.value in overrides },
             )
         } catch (_: CancellationException) {
             AppleDownloadPreparationOutcomeDto(null, null, "cancelled", null)
@@ -835,15 +859,24 @@ public class AppleDownloadClient(
         AppleDownloadStatusOutcomeDto("interrupted", "persistence", null)
     }
 
-    public fun albumHasDownloadsWaitingForWiFi(albumId: String): Boolean = try {
+    public fun albumsWaitingForWiFi(): List<String> = try {
         requireReconciled()
         val serverId = account.providerInstanceId
-        val rawIds = requireNotNull(database).database.seenCacheQueries.selectAlbumTracks(serverId, albumId)
-            .executeAsList().mapTo(mutableSetOf()) { it.raw_id }
-        requireNotNull(engine).records(serverId).any {
-            it.identity.rawId in rawIds && isWaitingForWiFi(it, allowUnrestrictedDownloads = false)
-        }
-    } catch (_: Throwable) { false }
+        val isWaiting = waitingForWiFiPredicate(allowUnrestrictedDownloads = false)
+        val waitingTracks = requireNotNull(engine).records(serverId).asSequence()
+            .filter(isWaiting).map { it.identity.rawId }.toHashSet()
+        if (waitingTracks.isEmpty()) return emptyList()
+        requireNotNull(database).database.seenCacheQueries.selectAlbumMembershipForPendingDownloads(serverId)
+            .executeAsList().asSequence().filter { it.raw_id in waitingTracks }
+            .mapNotNull { it.album_raw_id }.distinct().toList()
+    } catch (_: Throwable) { emptyList() }
+
+    public fun discardResumeData(downloadIdentifier: String) {
+        try {
+            requireReconciled()
+            requireNotNull(engine).clearResumeData(DownloadId(downloadIdentifier))
+        } catch (_: Throwable) { }
+    }
 
     public fun status(rawId: String): AppleDownloadStatusOutcomeDto = status(rawId, allowAutomaticDownloads = true)
 
@@ -863,8 +896,9 @@ public class AppleDownloadClient(
                 policy.destinationMatchesMetadata(row.downloadId)
         }
         val exhausted = record != null && !originalCacheOnly && policy.isRetryExhausted(record)
-        val waitingForWiFi = record != null && !originalCacheOnly && !exhausted &&
-            isWaitingForWiFi(record, allowAutomaticDownloads)
+        val waitingForWiFi = record != null && !allowAutomaticDownloads && !originalCacheOnly && !exhausted &&
+            record.state in setOf(DownloadState.Queued, DownloadState.Interrupted, DownloadState.Downloading) &&
+            !hasMeteredOverride(record.downloadId.value)
         val state = if (validCached != null && (record == null || originalCacheOnly)) {
             if (validCached.state == DownloadState.Stale) "stale" else "cached"
         } else if (originalCacheOnly) {
@@ -1013,7 +1047,7 @@ public class AppleDownloadClient(
         requireReconciled()
         val policy = requireNotNull(offline)
         val settings = policy.settings(account.providerInstanceId)
-        val stats = policy.stats(account.providerInstanceId) { isWaitingForWiFi(it, allowAutomaticDownloads) }
+        val stats = policy.stats(account.providerInstanceId, waitingForWiFiPredicate(allowAutomaticDownloads))
         AppleOfflineLibraryStorageDto(settings.automaticDownloadsEnabled, settings.cacheBudgetBytes,
             stats.downloadBytes, stats.cacheBytes, stats.artworkBytes, stats.queuedAutomaticCount,
             stats.completedAutomaticCount, null, stats.waitingForWiFiAutomaticCount)
@@ -1062,7 +1096,8 @@ public class AppleDownloadClient(
         val summary = requireNotNull(offline).playlistDownloadSummary(
             account.providerInstanceId,
             playlistId,
-        ) { isWaitingForWiFi(it, allowAutomaticDownloads) }
+            waitingForWiFiPredicate(allowAutomaticDownloads),
+        )
         ApplePlaylistDownloadDto(summary.wanted, summary.automatic, summary.songCount, summary.downloadedCount,
             summary.pendingCount, summary.songsKnown, null, summary.waitingForWiFiCount)
     } catch (_: Throwable) { ApplePlaylistDownloadDto(false, false, 0, 0, 0, false, "persistence") }

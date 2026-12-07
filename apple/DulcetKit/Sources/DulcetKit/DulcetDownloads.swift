@@ -85,6 +85,7 @@ public protocol DulcetDownloadControlling: AnyObject {
     func removeDownloads(_ ids: [DulcetProviderItemID]) -> DulcetDownloadRemovalOutcome
     func verifyStoredFiles()
     func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool
+    func refreshWaitingAlbums()
     func status(for id: DulcetProviderItemID) -> DulcetDownloadState
     func offlinePlaybackAsset(for track: DulcetTrack) -> DulcetOfflinePlaybackAsset?
     func offlinePlaybackAsset(
@@ -114,6 +115,7 @@ public protocol DulcetDownloadControlling: AnyObject {
 public extension DulcetDownloadControlling {
     func downloadNow(_ track: DulcetTrack) { requestDownload(track) }
     func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool { false }
+    func refreshWaitingAlbums() {}
 
     func rejectServerIdentity() {}
     var downloadCountToRemove: Int? { 0 }

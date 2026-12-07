@@ -91,7 +91,7 @@ struct OfflineLibraryResourceTests {
         #expect(toDownload.map(\.id) == [track.id])
     }
 
-    @Test @MainActor func downloadActionOffersRemoveDownloadOfflineAndReDownloadOnline() {
+    @Test @MainActor func downloadActionOffersRemoveDownloadAndRetry() {
         let trackID = DulcetProviderItemID(providerInstanceID: "p", rawID: "t-1")
         let track = DulcetTrack(
             id: trackID,
@@ -108,19 +108,18 @@ struct OfflineLibraryResourceTests {
         let store = DulcetPresentationStore(source: source)
 
         // Downloaded song always offers Remove Download (even if row is marked offline).
-        let removeAction = store.downloadAction(for: track, unavailableOffline: true)
+        let removeAction = store.downloadAction(for: track)
         #expect(removeAction != nil)
         removeAction?()
         #expect(source.actions == [.removeDownloads([trackID])])
 
-        // Missing file offers Download Again online, never offline.
+        // A missing file offers Download Again.
         source.actions = []
         source.state = .missingFile
-        let onlineRedownload = store.downloadAction(for: track, unavailableOffline: false)
+        let onlineRedownload = store.downloadAction(for: track)
         #expect(onlineRedownload != nil)
         onlineRedownload?()
         #expect(source.actions == [.requestDownload(track)])
-        #expect(store.downloadAction(for: track, unavailableOffline: true) == nil)
     }
 
     @Test @MainActor func waitingForWiFiStateShowsWaitingReasonAndOffersDownloadNow() {
@@ -143,7 +142,7 @@ struct OfflineLibraryResourceTests {
         )
         let source = DownloadActionTestSource(state: .waitingForWiFi)
         let store = DulcetPresentationStore(source: source)
-        let action = store.downloadAction(for: track, unavailableOffline: false)
+        let action = store.downloadAction(for: track)
         #expect(action != nil)
         action?()
         #expect(source.actions == [.downloadNow(track)])

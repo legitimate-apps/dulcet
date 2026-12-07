@@ -701,7 +701,7 @@ enum DulcetStrings {
     static let readerNotAvailableOffline = text("reader.notAvailableOffline", "Not available offline")
     static let readerDownloaded = text("reader.downloaded", "Downloaded")
     static let readerPlaysOnReconnect = text("reader.playsOnReconnect", "Not downloaded. It\u{2019}ll play when you reconnect.")
-    static let downloadUnavailableOffline = text("download.unavailableOffline", "Connect to your server to download.")
+    static let downloadUnavailableOffline = text("download.unavailableOffline", "Connect to your server to load the album’s songs.")
     static let readerNothingPlayable = text("reader.nothingPlayable", "Nothing here can play right now.")
     static let readerFreshness = text("reader.freshness", "Last Updated")
     static let readerNoEpoch = text("reader.noEpoch", "Your server doesn\u{2019}t say when its library changes, so a long list can occasionally miss an item while the library is changing.")

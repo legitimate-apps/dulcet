@@ -13,6 +13,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser()
 parser.add_argument('--source-ref', help='read the download controller from this commit')
+parser.add_argument('--review-control', choices=['staging', 'path-refresh', 'legacy-resume'],
+                    help='run one review regression in isolation')
 parser.add_argument('--negative-control', action='store_true', help='remove replacement permission propagation and require failure')
 args = parser.parse_args()
 path = 'apple/DulcetAppleShared/DulcetCoreDownloads.swift'
@@ -30,6 +32,12 @@ if args.negative_control:
     # Model the dangerous alternate-route bypass: fresh ephemeral defaults and a widened request.
     bodies = '\n'.join(line for line in bodies.splitlines()
         if 'configuration.allows' not in line and 'request.allows' not in line)
+refusal = ''
+if has_wifi_gate:
+    bodies += '\n' + method('taskMatchesNetworkPolicy')
+    refusal_start = source.index('        if let urlError = error as? URLError,', source.index('private func finishInterruptedTask'))
+    refusal_end = source.index('        if rejectedResumeData {', refusal_start)
+    refusal = source[refusal_start:refusal_end]
 strict = (ROOT / 'apple/DulcetKit/Sources/DulcetKit/DulcetStrictMediaTransport.swift').read_text()
 a = strict.index('        let parameters: NWParameters\n')
 b = strict.index('        let connection = NWConnection(', a)
@@ -54,6 +62,8 @@ struct ApplePreparedDownloadDto {
 }
 @MainActor final class Client {
     var useResumeData = false
+    var discardedResumeData = false
+    func discardResumeData(downloadIdentifier: String) { discardedResumeData = true }
     func isPreparedRequestCurrent(routeBaseUrl: String, routeGeneration: Int64) -> Bool { true }
     func status(rawId: String) -> (errorKind: String?, state: String) { (nil, "downloading") }
     func ownsDownloadTask(downloadIdentifier: String) -> Bool { downloadIdentifier == "same-download-id" }
@@ -93,11 +103,13 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     }
 }
 typealias URLSessionDownloadTask = SessionTask
+typealias URLSessionTask = SessionTask
 @MainActor final class Session {
     static var path = 0
     static var resumptions = 0
     static var dispatched = 0
     static var opaqueResumptions = 0
+    static var legacyRestrictedResume = false
     let configuration: URLSessionConfiguration
     init(configuration: URLSessionConfiguration, delegate: FramingDownloadDelegate? = nil, delegateQueue: OperationQueue? = nil) {
         self.configuration = configuration.copy() as! URLSessionConfiguration
@@ -105,7 +117,9 @@ typealias URLSessionDownloadTask = SessionTask
     func downloadTask(with request: URLRequest) -> SessionTask { SessionTask(request: request, configuration: configuration) }
     func downloadTask(withResumeData data: Data) -> SessionTask {
         Self.opaqueResumptions += 1
-        return downloadTask(with: URLRequest(url: URL(string: "https://alternate.example.invalid/music/rest/stream")!))
+        var request = URLRequest(url: URL(string: "https://alternate.example.invalid/music/rest/stream")!)
+        request.allowsCellularAccess = !Self.legacyRestrictedResume
+        return downloadTask(with: request)
     }
     func downloadTask(with request: URLRequest, completionHandler: @escaping (URL?, URLResponse?, Error?) -> Void) -> SessionTask {
         downloadTask(with: request)
@@ -138,6 +152,21 @@ enum DulcetMediaTransport {
     var wifiOnly = false
     var allowAutomaticDownloadsOnCurrentNetwork = false
     var canStageWiFiOnlyTasks = true
+    var hasWiFiStagingCapacity: Bool { canStageWiFiOnlyTasks }
+    var removedTaskIdentifiers: Set<Int> = []
+    var scheduledNext = false
+    var networkReachable = true
+    var refreshDownloadNetworkPath: (() -> Void)?
+    var scheduledRetry = false
+    var pausedForWiFi = false
+    func networkPathChanged(reachable: Bool, restricted: Bool) {
+        networkReachable = reachable
+        allowAutomaticDownloadsOnCurrentNetwork = !restricted
+    }
+    func scheduleRetry(at: Int64) { scheduledRetry = true }
+    func routePolicyFailure(_ error: Error?, downloadIdentifier: String) {
+__REFUSAL__
+    }
     var missingFileRawIDs: Set<String> = []
     var pendingMissingNoticeRawIDs: Set<String> = []
     var pendingRouteStarts: [String: (prepared: ApplePreparedDownloadDto, itemID: DulcetProviderItemID, request: URLRequest, generation: Int)] = [:]
@@ -151,17 +180,65 @@ enum DulcetMediaTransport {
     var framingVerificationSessions: [UUID: FramingVerification] = [:]
     init(_ configuration: URLSessionConfiguration) { sessionConfiguration = configuration }
     func requiresWiFi(_ identifier: String) -> Bool { wifiOnly }
-    func pauseDownloadForWiFi(identifier: String) { preconditionFailure("background tasks must stage") }
+    func pauseDownloadForWiFi(identifier: String) { pausedForWiFi = true }
     func status(for item: DulcetProviderItemID) -> DulcetDownloadState { .downloading }
     func publish(_ state: DulcetDownloadState, for item: DulcetProviderItemID) {}
-    func scheduleNextDownload() {}
+    func scheduleNextDownload() { scheduledNext = true }
     func probe(_ message: String) {}
     func framingVerificationFailed(task: SessionTask, error: Error) { fatalError("unexpected framing refusal") }
     func handleCompletedDownload(task: SessionTask, location: URL, verifiedResponse: HTTPURLResponse?, authorizedGenerationOverride: Int?, deliveryAuthorityOverride: DeliveryAuthority?) {}
 __BODIES__
 }
 @main struct Controls {
+    @MainActor static func runReviewControl(_ reviewControl: String) {
+        let configuration = URLSessionConfiguration.ephemeral
+        let request = URLRequest(url: URL(string: "https://alternate.example.invalid/music/rest/stream")!)
+        switch reviewControl {
+        case "staging":
+            for restricted in [true, false] {
+                let controller = Controller(configuration)
+                controller.allowAutomaticDownloadsOnCurrentNetwork = !restricted
+                controller.wifiOnly = true
+                controller.startTask(prepared: ApplePreparedDownloadDto(), itemID: .init(rawID: "stage"), request: request)
+                precondition(controller.scheduledNext, "a started request must wake the next download")
+            }
+        case "path-refresh":
+            let controller = Controller(configuration)
+            controller.wifiOnly = true
+            controller.allowAutomaticDownloadsOnCurrentNetwork = true
+            var refreshed = false
+            controller.refreshDownloadNetworkPath = { refreshed = true }
+            let error = URLError(.notConnectedToInternet, userInfo: [NSURLErrorNetworkUnavailableReasonKey: 2])
+            precondition(error.networkUnavailableReason == .constrained)
+            controller.routePolicyFailure(error, downloadIdentifier: "refused")
+            precondition(refreshed && controller.pausedForWiFi && controller.allowAutomaticDownloadsOnCurrentNetwork &&
+                         controller.scheduledRetry, "a transfer refusal must re-read the path and keep Wi-Fi available")
+        case "legacy-resume":
+            let controller = Controller(configuration)
+            controller.client!.useResumeData = true
+            Session.legacyRestrictedResume = true
+            Session.path = 0
+            controller.startTask(prepared: ApplePreparedDownloadDto(), itemID: .init(rawID: "resume"), request: request)
+            precondition(controller.client!.discardedResumeData && controller.resumedTaskIdentifiers.isEmpty &&
+                         Session.dispatched == 1, "old restricted resume data must fall back to a permitted fresh request")
+        default:
+            break
+        }
+        print("PASS review control \(reviewControl)")
+    }
+
     @MainActor static func main() {
+        let reviewControl = __REVIEW_CONTROL__
+        if !reviewControl.isEmpty {
+            runReviewControl(reviewControl)
+            return
+        }
+        if __RUN_REVIEW_CONTROLS__ {
+            for control in ["staging", "path-refresh", "legacy-resume"] {
+                runReviewControl(control)
+            }
+            Session.legacyRestrictedResume = false
+        }
         var count = 0
         for path in 0..<3 {
             for permitted in [false, true] {
@@ -237,7 +314,9 @@ __BODIES__
 }
 '''
 harness = (harness.replace('__PARAMETERS__', mapping).replace('__BODIES__', bodies)
-           .replace('__HAS_WIFI_GATE__', str(has_wifi_gate).lower()))
+           .replace('__HAS_WIFI_GATE__', str(has_wifi_gate).lower())
+           .replace('__REFUSAL__', refusal).replace('__REVIEW_CONTROL__', '"' + (args.review_control or '') + '"')
+           .replace('__RUN_REVIEW_CONTROLS__', str(not args.source_ref and not args.negative_control).lower()))
 with tempfile.TemporaryDirectory(prefix='dulcet-download-permissions-') as temporary:
     directory = Path(temporary)
     source_path = directory / 'main.swift'

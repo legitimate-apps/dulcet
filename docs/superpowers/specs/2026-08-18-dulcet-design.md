@@ -3125,11 +3125,13 @@ and reconciliation against a changed server item. The platform owns the **execut
 - **Apple network policy.** With Download Over Cellular off, explicit and automatic downloads
   wait for unmetered Wi-Fi or Ethernet with Low Data Mode off. Download Now allows cellular
   and Low Data Mode for the selected pending transfer, or for the pending songs in the selected
-  album or playlist. The allowance follows that download ID across a retry or relaunch. The
-  setting and later downloads keep their existing policy. Background URLSession receives
-  Wi-Fi-only requests with cellular, expensive and constrained access disabled so it can
-  start them while the app is suspended. Restored requests must match the current policy;
-  Wi-Fi-only downloads restart without opaque resume data.
+  album or playlist. Retries and relaunches keep the allowance for that pending request.
+  An ordinary Download after retries stop follows the setting again. While waiting for Wi-Fi,
+  the app stages up to 50 Wi-Fi-only requests in Background URLSession, which can start those
+  transfers during suspension. Further requests can stage as slots open and the app runs. The
+  staging limit applies only while the network is restricted. Restored tasks and resumed
+  requests must match the current policy. Wi-Fi-only downloads restart without opaque resume
+  data. With no network, known tracks and albums with known songs can still queue a download.
 - **Credential change mid-flight** invalidates outstanding tasks; the reconciler re-issues them.
 - **Server-side change** (duration or size changed since download) is detected at the next sync and
   marks the file stale; stale files still play but are flagged for re-download. **Revision 104:**

@@ -925,6 +925,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         }
         librarySession?.onTracksSeen = { [weak self] tracks in
             self?.restoreQueue(from: tracks)
+            self?.downloadController?.refreshWaitingAlbums()
         }
         downloadController?.setStatusHandler { [weak self] id, state in
             self?.receiveDownloadState(state, for: id)

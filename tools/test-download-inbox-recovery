@@ -135,6 +135,7 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     var completedDownloadDelivery: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
     var reconciliationGeneration = 1
     var stateRefreshHandler: (() -> Void)?
+    func notifyDownloadStateChanged() { stateRefreshHandler?() }
     var securedAttempts = 0
     var identityRejected = false
     var remoteEligible = true

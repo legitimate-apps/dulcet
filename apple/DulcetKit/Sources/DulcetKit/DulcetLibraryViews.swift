@@ -1195,7 +1195,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         } else {
             DulcetTrackMenuItems(track: track, onPlay: unavailableOffline ? nil : onActivate,
                 queueAddition: queueAddition, offersAlbum: showAlbum, publishedRating: publishedRating,
-                onDownload: (offline && track.downloadState != .downloaded && track.downloadState != .stale) ? nil : onDownload,
+                onDownload: onDownload,
                 onNavigate: {}, unavailableOffline: unavailableOffline)
             extraMenuActions
         }
@@ -2072,6 +2072,37 @@ private struct DulcetTrackContextMenu: ViewModifier {
     }
 }
 
+/// The same download labels for the full track menu and the offline row's smaller menu.
+struct DulcetTrackDownloadMenuItem: View {
+    let state: DulcetDownloadState
+    let onDownload: (() -> Void)?
+    var downloadIdentifier: String = "dulcet.track.download"
+
+    var body: some View {
+        if let onDownload {
+            switch state {
+            case .notDownloaded, .cached:
+                Button(DulcetStrings.download, systemImage: "arrow.down.circle", action: onDownload)
+                    .accessibilityIdentifier(downloadIdentifier)
+            case .waitingForWiFi:
+                Button(DulcetStrings.downloadNow, systemImage: "arrow.down.circle", action: onDownload)
+                    .accessibilityIdentifier(downloadIdentifier)
+            case .interrupted, .failed:
+                Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise", action: onDownload)
+                    .accessibilityIdentifier(downloadIdentifier)
+            case .missingFile:
+                Button(DulcetStrings.downloadAgain, systemImage: "arrow.down.circle", action: onDownload)
+                    .accessibilityIdentifier(downloadIdentifier)
+            case .downloaded, .stale:
+                Button(DulcetStrings.removeDownload, systemImage: "minus.circle", role: .destructive, action: onDownload)
+                    .accessibilityIdentifier(downloadIdentifier)
+            case .queued, .downloading:
+                EmptyView()
+            }
+        }
+    }
+}
+
 /// One action vocabulary for the row's More button and its context menu.
 struct DulcetTrackMenuItems: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -2141,28 +2172,8 @@ struct DulcetTrackMenuItems: View {
         )
     }
 
-    @ViewBuilder private var downloadMenuItem: some View {
-        if let onDownload, track.availability == .playable {
-            switch track.downloadState {
-            case .notDownloaded, .cached:
-                Button(DulcetStrings.download, systemImage: "arrow.down.circle", action: onDownload)
-                    .accessibilityIdentifier(downloadIdentifier)
-            case .waitingForWiFi:
-                Button(DulcetStrings.downloadNow, systemImage: "arrow.down.circle", action: onDownload)
-                    .accessibilityIdentifier(downloadIdentifier)
-            case .interrupted, .failed:
-                Button(DulcetStrings.retryDownload, systemImage: "arrow.clockwise", action: onDownload)
-                    .accessibilityIdentifier(downloadIdentifier)
-            case .missingFile:
-                Button(DulcetStrings.downloadAgain, systemImage: "arrow.down.circle", action: onDownload)
-                    .accessibilityIdentifier(downloadIdentifier)
-            case .downloaded, .stale:
-                Button(DulcetStrings.removeDownload, systemImage: "minus.circle", role: .destructive, action: onDownload)
-                    .accessibilityIdentifier(downloadIdentifier)
-            case .queued, .downloading:
-                EmptyView()
-            }
-        }
+    private var downloadMenuItem: some View {
+        DulcetTrackDownloadMenuItem(state: track.downloadState, onDownload: onDownload, downloadIdentifier: downloadIdentifier)
     }
 
     @ViewBuilder private var ratingMenu: some View {
