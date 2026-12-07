@@ -286,15 +286,35 @@ import UIKit
         #expect(DulcetQueueCarryDirectionLock.direction(for: CGSize(width: -12, height: 5)) == .horizontal)
     }
 
-    @Test func onlyAFastLongHorizontalFlickCommitsRemoval() {
+    @Test func flickVelocityUsesOnlyTheMovingPhase() throws {
+        var measurement = DulcetQueueFlickVelocity()
+        measurement.record(CGPoint(x: 350, y: 370), at: 0.1)
+        measurement.record(CGPoint(x: 200, y: 370), at: 0.2)
+        measurement.record(CGPoint(x: 65, y: 370), at: 0.29)
+        let velocity = try #require(measurement.velocity)
+        #expect(abs(velocity.x + 1500) < 0.001)
+        #expect(abs(velocity.y) < 0.001)
+    }
+
+    @Test func oneMovementSampleDoesNotInventAFlickVelocity() {
+        var measurement = DulcetQueueFlickVelocity()
+        measurement.record(CGPoint(x: 350, y: 370), at: 0.1)
+        #expect(measurement.velocity == nil)
+    }
+
+    @Test func aFastShortFlickOrMostOfTheRowCommitsRemoval() {
         #expect(DulcetQueueCarryDirectionLock.removesOnRelease(
-            translation: CGSize(width: -220, height: 4), velocity: CGPoint(x: -1500, y: 0)))
+            translation: CGSize(width: -220, height: 4), velocity: CGPoint(x: -1500, y: 0), rowWidth: 402))
         #expect(!DulcetQueueCarryDirectionLock.removesOnRelease(
-            translation: CGSize(width: -220, height: 4), velocity: CGPoint(x: -400, y: 0)))
+            translation: CGSize(width: -220, height: 4), velocity: CGPoint(x: -400, y: 0), rowWidth: 402))
         #expect(!DulcetQueueCarryDirectionLock.removesOnRelease(
-            translation: CGSize(width: -80, height: 2), velocity: CGPoint(x: -2000, y: 0)))
+            translation: CGSize(width: -80, height: 2), velocity: CGPoint(x: -2000, y: 0), rowWidth: 402))
         #expect(!DulcetQueueCarryDirectionLock.removesOnRelease(
-            translation: CGSize(width: -100, height: 180), velocity: CGPoint(x: -1500, y: 0)))
+            translation: CGSize(width: -100, height: 180), velocity: CGPoint(x: -1500, y: 0), rowWidth: 402))
+        #expect(DulcetQueueCarryDirectionLock.removesOnRelease(
+            translation: CGSize(width: -310, height: 0), velocity: .zero, rowWidth: 402))
+        #expect(!DulcetQueueCarryDirectionLock.removesOnRelease(
+            translation: CGSize(width: -300, height: 0), velocity: .zero, rowWidth: 402))
     }
 
     @Test func onlyAClearVerticalDragBeginsAReorder() {
@@ -303,7 +323,7 @@ import UIKit
         #expect(DulcetQueueCarryDirectionLock.direction(for: CGSize(width: 3, height: 4)) == .undecided)
     }
 
-    @MainActor @Test func aNativeSwipeCannotCancelTheHandleBeforeItMeasuresTheRelease() {
+    @MainActor @Test func aNativeSwipeCannotCancelTheHandlesDirectionTracking() {
         let recognizer = DulcetQueueCarryRecognizer(target: nil, action: nil)
         #expect(!recognizer.canBePrevented(by: UIPanGestureRecognizer()))
     }
