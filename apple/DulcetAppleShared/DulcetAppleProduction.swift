@@ -180,9 +180,10 @@ enum DulcetAppleProduction {
             foreground: initialForeground
         )
         #if os(macOS) || os(iOS)
-        if let downloads = downloads as? DulcetCoreDownloadController {
-            reachability.onCostChange = { [weak downloads] constrained in
-                downloads?.setNetworkExpensiveOrConstrained(constrained)
+        let coreDownloads = downloads as? DulcetCoreDownloadController
+        if let downloads = coreDownloads {
+            reachability.onCostChange = { [weak downloads] metered in
+                downloads?.setNetworkExpensiveOrConstrained(metered)
             }
             downloads.syncDownloadedAssets = { [weak artworkFetcher, weak librarySession, weak downloads] account, targets in
                 let serverID = account.providerInstanceID
@@ -242,6 +243,24 @@ enum DulcetAppleProduction {
             }
         }
         #endif
+        _ = reachability.addStateObserver { [weak connections, weak downloads] state in
+            guard state.isReachable else { return }
+            connections?.recheckSelection()
+            #if os(macOS) || os(iOS)
+            (downloads as? DulcetCoreDownloadController)?.notifyNetworkOrRouteAvailable()
+            #endif
+        }
+        connections.startRouteSwitchNotifications { [weak librarySession, weak downloads] switchedLabel, hasActiveRoute in
+            if let switchedLabel {
+                librarySession?.post(DulcetConnectionMessaging.switchedNotice(routeLabel: switchedLabel))
+            }
+            if hasActiveRoute {
+                #if os(macOS) || os(iOS)
+                (downloads as? DulcetCoreDownloadController)?.notifyNetworkOrRouteAvailable()
+                #endif
+                librarySession?.notifyRouteRecovered()
+            }
+        }
         let accountSource = DulcetAccountDataSource(
             connector: DulcetCoreAccountConnector(),
             credentialStore: credentialStore,
@@ -1658,42 +1677,147 @@ private final class DulcetCoreReaderCancellable: DulcetLibraryReaderCancellable 
     }
 }
 
-/// The system's reachability, forwarded to the reader on every change (§16.14). "Reachable" is
-/// the path's own verdict; a constrained or expensive path is Low Data Mode or a metered network,
-/// which stops speculative reads (§16.13).
+/// The system's reachability, forwarded to the reader, downloads, and connection route selector
+/// on every change (§16.14). Exposes ``currentState`` (`DulcetNetworkPathState`) and
+/// ``addStateObserver(_:)`` so playback recovery and other subsystems can read and observe live
+/// network reachability without duplicating `NWPathMonitor` or clobbering each other.
 @MainActor
 final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
     private var monitor: NWPathMonitor?
     private var previousPath: NWPath?
-    var onCostChange: (@MainActor (Bool) -> Void)?
+    private var pathHandler: (@MainActor (Bool, Bool, Bool) -> Void)?
+    private var lastSatisfiedMetered: Bool?
+    private var hasObservedPath = false
+    private var hasDeliveredInitialPath = false
+    private var stateGeneration: UInt64 = 0
+    private var stateObservers: [(id: UUID, handler: @MainActor (DulcetNetworkPathState) -> Void)] = []
+    #if os(iOS) || os(tvOS)
+    private var foregroundObserver: NSObjectProtocol?
+    private var activeObserver: NSObjectProtocol?
+    #endif
+
+    /// Current live network path snapshot (readable by downloads, route selector, and playback).
+    private(set) var currentState = DulcetNetworkPathState()
+
+    /// Fired on every satisfied path change with whether automatic downloads should wait for Wi-Fi
+    /// (cellular or expensive/hotspot only — never Wi-Fi Low Data Mode or transient unsatisfied paths).
+    var onCostChange: (@MainActor (Bool) -> Void)? {
+        didSet {
+            if let metered = lastSatisfiedMetered {
+                onCostChange?(metered)
+            }
+        }
+    }
+
+    /// Registers a reachability observer that receives the current state immediately (if observed)
+    /// and every subsequent ``DulcetNetworkPathState`` change. Returns a token for removal.
+    @discardableResult
+    func addStateObserver(_ handler: @escaping @MainActor (DulcetNetworkPathState) -> Void) -> UUID {
+        let id = UUID()
+        stateObservers.append((id, handler))
+        if hasObservedPath {
+            handler(currentState)
+        }
+        return id
+    }
+
+    func removeStateObserver(_ id: UUID) {
+        stateObservers.removeAll { $0.id == id }
+    }
 
     func start(_ handler: @escaping @MainActor (Bool, Bool, Bool) -> Void) {
         stop()
+        pathHandler = handler
+        hasDeliveredInitialPath = false
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self, weak monitor] path in
-            let reachable = path.status == .satisfied
-            let constrained = path.isConstrained || path.isExpensive
-            let report = Self.describe(path)
             MainActor.assumeIsolated {
                 guard let self, let monitor, self.monitor === monitor else { return }
-                let changed = self.previousPath != path
-                let handoff = changed && self.previousPath?.status == .satisfied && reachable
-                if changed {
-                    self.previousPath = path
-                    ConnectionNetworkEvents.shared.topologyChanged()
-                }
-                DulcetReachabilityLog.write("path \(report)")
-                self.onCostChange?(constrained)
-                handler(reachable, constrained, handoff)
+                self.applyPath(path, source: "path")
             }
         }
         monitor.start(queue: .main)
         self.monitor = monitor
+        #if os(iOS) || os(tvOS)
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshCurrentPath() }
+        }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshCurrentPath() }
+        }
+        #endif
+    }
+
+    func refreshCurrentPath() {
+        guard let monitor else { return }
+        applyPath(monitor.currentPath, source: "refresh")
     }
 
     func stop() {
         monitor?.cancel()
         monitor = nil
+        pathHandler = nil
+        hasDeliveredInitialPath = false
+        #if os(iOS) || os(tvOS)
+        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
+        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
+        foregroundObserver = nil
+        activeObserver = nil
+        #endif
+    }
+
+    private func applyPath(_ path: NWPath, source: String) {
+        let reachable = path.status == .satisfied
+        let constrained = path.isConstrained || path.isExpensive
+        let changed = previousPath != path
+        let handoff = changed && previousPath?.status == .satisfied && reachable
+        let firstObservation = !hasObservedPath
+        let initialForHandler = !hasDeliveredInitialPath
+        hasObservedPath = true
+        hasDeliveredInitialPath = true
+        if changed {
+            previousPath = path
+            stateGeneration &+= 1
+            ConnectionNetworkEvents.shared.topologyChanged()
+        }
+        let nextState = DulcetNetworkPathState(
+            isReachable: reachable,
+            isExpensive: path.isExpensive,
+            isConstrained: path.isConstrained,
+            usesWiFi: path.usesInterfaceType(.wifi),
+            usesCellular: path.usesInterfaceType(.cellular),
+            usesWired: path.usesInterfaceType(.wiredEthernet),
+            generation: stateGeneration
+        )
+        let stateChanged = firstObservation || nextState != currentState
+        currentState = nextState
+        if changed || firstObservation || initialForHandler {
+            DulcetReachabilityLog.write("\(source) \(Self.describe(path))")
+        }
+        if reachable {
+            let metered = nextState.isMeteredForDownloads
+            let costChanged = lastSatisfiedMetered != metered
+            lastSatisfiedMetered = metered
+            if costChanged || firstObservation {
+                onCostChange?(metered)
+            }
+        }
+        if stateChanged {
+            for observer in stateObservers {
+                observer.handler(nextState)
+            }
+        }
+        if changed || initialForHandler {
+            pathHandler?(reachable, constrained, handoff)
+        }
     }
 
     /// The path in words for the log: its status, why it is unsatisfied, and the kinds of
@@ -1737,6 +1861,9 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
     private let credentialStore: any DulcetProviderInstanceCredentialStoring
     private let client: AppleConnectionsClient
     private var operation: (any ApplePlaybackWireOperation)?
+    private var recheckOperation: (any ApplePlaybackWireOperation)?
+    private var appSwitchObservation: (any ApplePlaybackWireOperation)?
+    private var lastObservedRouteByAccount: [String: String?] = [:]
     private let localAccess = DulcetConnectionAccessPresentation()
     private var selectionObserver: (id: UUID, changed: @MainActor () -> Void)?
     init(databaseName: String, credentialStore: any DulcetProviderInstanceCredentialStoring) {
@@ -1758,16 +1885,19 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
         let raw = DulcetConnectionsState(ownership: ownership, routes: value.routes.map {
             DulcetConnectionRow(id: $0.id, address: $0.baseUrl, label: $0.label,
                 verifiedAtEnrollment: $0.verifiedAtEnrollment, removed: $0.removed, selected: $0.selected,
-                checkResult: $0.checkResult, checkedAt: $0.checkedAtEpochMilliseconds.map { Date(timeIntervalSince1970: $0.doubleValue / 1000) })
+                checkResult: $0.checkResult, checkedAt: $0.checkedAtEpochMilliseconds.map { Date(timeIntervalSince1970: $0.doubleValue / 1000) },
+                checkErrorKind: $0.checkErrorKind)
         }, enrolled: value.enrolled, canUpgrade: request.serverURL.lowercased().hasPrefix("http://"),
-           error: value.errorKind == nil ? nil : "Connections could not be verified. Your saved library is unchanged.")
+           error: value.errorKind.map { DulcetConnectionMessaging.errorMessage(for: $0) },
+           isManual: value.isManual)
         guard let observer = selectionObserver else { return raw }
         return localAccess.refresh(raw, changed: observer.changed)
     }
     func restore() -> DulcetConnectionsState? {
         guard let (id, request, identity) = saved() else { return nil }
         return state(client.restore(accountId: id, anchorUrl: request.serverURL, username: request.username,
-            serverIdentity: identity), ownership: ownership((id, request, identity)), request: request)
+            serverIdentity: identity, allowLocalHttp: request.allowLocalHTTP),
+            ownership: ownership((id, request, identity)), request: request)
     }
     func observeSelection(_ changed: @escaping @MainActor () -> Void) -> (any DulcetAccountConnectOperation)? {
         let id = UUID()
@@ -1781,6 +1911,52 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
             self.localAccess.cancel()
         })
     }
+
+    /// App-lifetime observer that detects automatic switches between routes for the active account
+    /// without interfering with Settings's own view-scoped observer.
+    func startRouteSwitchNotifications(_ handler: @escaping @MainActor (_ switchedRouteLabel: String?, _ hasActiveRoute: Bool) -> Void) {
+        appSwitchObservation?.cancel()
+        if let initial = restore(), initial.enrolled {
+            let selected = initial.routes.first { $0.selected && !$0.removed }?.id
+            lastObservedRouteByAccount[initial.ownership.accountID] = selected
+        }
+        appSwitchObservation = client.startObserveSelection { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let current = self.restore() else { return }
+                let accountID = current.ownership.accountID
+                guard current.enrolled else {
+                    self.lastObservedRouteByAccount.removeValue(forKey: accountID)
+                    return
+                }
+                let selectedRoute = current.routes.first { $0.selected && !$0.removed }
+                let newID = selectedRoute?.id
+                let priorKnown = self.lastObservedRouteByAccount.index(forKey: accountID) != nil
+                let oldID = priorKnown ? (self.lastObservedRouteByAccount[accountID] ?? nil) : nil
+                self.lastObservedRouteByAccount[accountID] = newID
+                guard priorKnown else { return }
+                if let oldID, let newID, oldID != newID {
+                    let label = selectedRoute?.label ?? selectedRoute?.id.capitalized
+                    handler(label, true)
+                } else if oldID == nil, newID != nil {
+                    handler(nil, true)
+                }
+            }
+        }
+    }
+
+    func recheckSelection() {
+        guard let (id, request, identity) = saved() else { return }
+        let snapshot = client.restore(accountId: id, anchorUrl: request.serverURL, username: request.username,
+            serverIdentity: identity, allowLocalHttp: request.allowLocalHTTP)
+        guard snapshot.enrolled else { return }
+        recheckOperation?.cancel()
+        recheckOperation = client.startRecheckSelection(anchorUrl: request.serverURL, username: request.username) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.recheckOperation = nil
+            }
+        }
+    }
+
     #if os(tvOS)
     func initializeFreshOwnershipIfNeeded(providerInstanceID expectedID: String, serverIdentity expectedIdentity: String) {
         guard let (id, request, identity) = saved(), id == expectedID, identity == expectedIdentity else { return }
@@ -1791,7 +1967,8 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
     }
     #endif
     func enrollCurrentIfNeeded() {
-        guard operation == nil, let current = restore(), !current.enrolled, !current.canUpgrade else { return }
+        guard operation == nil, let current = restore(), !current.enrolled, !current.canUpgrade,
+              current.ownership.hasDulcetLineage else { return }
         enroll(ownership: current.ownership, httpsURL: nil) { _ in }
     }
     func enroll(ownership expected: DulcetConnectionOwnership, httpsURL: String?, completion: @escaping @MainActor (DulcetConnectionsState?) -> Void) {
@@ -1808,7 +1985,8 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
                     // A refused Add changes no enrolled routes. The failure-only wire DTO
                     // must not temporarily hide the current durable account presentation.
                     completion(DulcetConnectionsState(ownership: expected, routes: durable.routes,
-                        enrolled: durable.enrolled, canUpgrade: durable.canUpgrade, error: result.error))
+                        enrolled: durable.enrolled, canUpgrade: durable.canUpgrade, error: result.error,
+                        isManual: durable.isManual))
                 } else {
                     completion(result)
                 }
@@ -1822,10 +2000,81 @@ final class DulcetCoreConnectionsManager: DulcetAccountConnectionsManaging {
                 username: request.username, serverIdentity: identity, bootstrapUrl: bootstrap, password: request.password, completion: receive)
         }
     }
+
+    func saveHomeAway(
+        ownership expected: DulcetConnectionOwnership,
+        homeURL: String?,
+        awayURL: String?,
+        completion: @escaping @MainActor (DulcetConnectionsState?) -> Void
+    ) {
+        guard operation == nil, let (id, request, identity) = saved(),
+              ownership((id, request, identity)) == expected else { completion(restore()); return }
+        operation = client.startSaveHomeAway(
+            accountId: id,
+            anchorUrl: request.serverURL,
+            username: request.username,
+            serverIdentity: identity,
+            password: request.password,
+            allowLocalHttp: request.allowLocalHTTP,
+            homeUrl: homeURL,
+            awayUrl: awayURL
+        ) { [weak self] value in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.operation = nil
+                guard self.currentOwnership == expected else { completion(self.restore()); return }
+                let result = self.state(value, ownership: expected, request: request)
+                if result.error != nil, let durable = self.restore(), durable.ownership == expected {
+                    completion(DulcetConnectionsState(ownership: expected, routes: durable.routes,
+                        enrolled: durable.enrolled, canUpgrade: durable.canUpgrade, error: result.error,
+                        isManual: durable.isManual))
+                } else {
+                    completion(result)
+                }
+            }
+        }
+    }
+
+    func testConnections(
+        ownership expected: DulcetConnectionOwnership,
+        completion: @escaping @MainActor (DulcetConnectionsState?) -> Void
+    ) {
+        guard operation == nil, let (id, request, identity) = saved(),
+              ownership((id, request, identity)) == expected else { completion(restore()); return }
+        let current = restore()
+        if current?.isServerDirectory == true {
+            enroll(ownership: expected, httpsURL: nil, completion: completion)
+            return
+        }
+        operation = client.startTestConnections(
+            accountId: id,
+            anchorUrl: request.serverURL,
+            username: request.username,
+            serverIdentity: identity,
+            password: request.password,
+            allowLocalHttp: request.allowLocalHTTP
+        ) { [weak self] value in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.operation = nil
+                guard self.currentOwnership == expected else { completion(self.restore()); return }
+                let result = self.state(value, ownership: expected, request: request)
+                if result.error != nil, let durable = self.restore(), durable.ownership == expected {
+                    completion(DulcetConnectionsState(ownership: expected, routes: durable.routes,
+                        enrolled: durable.enrolled, canUpgrade: durable.canUpgrade, error: result.error,
+                        isManual: durable.isManual))
+                } else {
+                    completion(result)
+                }
+            }
+        }
+    }
+
     func remove(ownership expected: DulcetConnectionOwnership, routeID: String) -> DulcetConnectionsState? {
         guard let (id, request, identity) = saved(), ownership((id, request, identity)) == expected else { return restore() }
         return state(client.remove(accountId: id, anchorUrl: request.serverURL, username: request.username,
-            serverIdentity: identity, routeId: routeID), ownership: expected, request: request)
+            serverIdentity: identity, routeId: routeID, allowLocalHttp: request.allowLocalHTTP),
+            ownership: expected, request: request)
     }
 }
 

@@ -265,6 +265,7 @@ private final class PlaylistEditingReader: RecordingReader, DulcetPlaylistEditin
 @MainActor
 private final class ManualReachability: DulcetReachabilityMonitoring {
     private(set) var started = 0
+    private(set) var refreshed = 0
     private var handler: (@MainActor (Bool, Bool, Bool) -> Void)?
 
     func start(_ handler: @escaping @MainActor (Bool, Bool, Bool) -> Void) {
@@ -273,6 +274,10 @@ private final class ManualReachability: DulcetReachabilityMonitoring {
     }
 
     func stop() { handler = nil }
+
+    func refreshCurrentPath() {
+        refreshed += 1
+    }
 
     func report(reachable: Bool, constrained: Bool = false, pathChanged: Bool = false) {
         handler?(reachable, constrained, pathChanged)
@@ -3684,4 +3689,26 @@ func unavailableAlbumSongsUseTheDevicePathForTheirLabel() {
     #expect(DulcetReleaseDatePresentation.originalDate("-1994-02-14") == nil)
     #expect(DulcetReleaseDatePresentation.year(nil, originalReleaseDate: "-1994-02-14") == nil)
     #expect(DulcetReleaseDatePresentation.year(1994, originalReleaseDate: "-1994-02-14") == 1994)
+}
+
+@Test @MainActor
+func returningToForegroundRefreshesLiveNetworkPathAndRouteRecoveryReconnects() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, foreground: true)
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+
+    #expect(reachability.refreshed == 0)
+    session.setForeground(false)
+    #expect(reachability.refreshed == 0, "Backgrounding must not trigger a foreground path refresh")
+    session.setForeground(true)
+    #expect(reachability.refreshed == 1, "Returning to foreground must refresh the live network path")
+
+    // Simulate a connection failure, then route recovery: session must reconnect automatically.
+    reader.answerConnections(DulcetReaderConnection(
+        epochKnown: false, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: "transport"))
+    let reconnectsBefore = reader.events.filter { $0 == "reconnect" }.count
+    session.notifyRouteRecovered()
+    #expect(reader.events.filter { $0 == "reconnect" }.count == reconnectsBefore + 1)
 }

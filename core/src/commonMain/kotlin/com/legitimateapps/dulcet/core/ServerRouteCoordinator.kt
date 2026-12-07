@@ -41,10 +41,14 @@ internal class ServerRouteCoordinator(
     private val quarantine: (RouteLease) -> Unit = {},
     private val recheckVersion: () -> Long = { 0 },
     private val checked: (RouteLease, DomainError?) -> Unit = { _, _ -> },
+    private val allowLocalHttpRoutes: Boolean = false,
+    initialQuarantined: Set<String> = emptySet(),
 ) {
     private val mutex = Mutex()
-    private val ordered = candidates.filter { !it.route.removed && it.route.baseUrl.startsWith("https://") }
-        .sortedWith(compareBy<RouteCandidate> { it.route.priority }.thenBy { it.route.id })
+    private val ordered = candidates.filter {
+        !it.route.removed && (it.route.baseUrl.startsWith("https://") ||
+            (allowLocalHttpRoutes && it.route.id == MANUAL_HOME_ROUTE_ID && it.route.baseUrl.startsWith("http://")))
+    }.sortedWith(compareBy<RouteCandidate> { it.route.priority }.thenBy { it.route.id })
     private data class Failure(val count: Int, val until: Long)
     private class Round(val topology: Long, val attempt: Long) {
         val first = CompletableDeferred<RouteLease?>()
@@ -62,7 +66,7 @@ internal class ServerRouteCoordinator(
     private var selected: RouteLease? = null
     private var lastUse = Long.MIN_VALUE
     private val failures = mutableMapOf<String, Failure>()
-    private val quarantined = mutableSetOf<String>()
+    private val quarantined = initialQuarantined.toMutableSet()
 
     suspend fun acquire(): RouteLease? {
         val pending = mutex.withLock {

@@ -3434,20 +3434,54 @@ public struct DulcetConnectionRow: Identifiable, Sendable {
     public let checkResult: String?
     public let checkedAt: Date?
     public let localNetworkAccessDenied: Bool
+    public let checkErrorKind: String?
+
+    public var isLocalHTTP: Bool {
+        address.lowercased().hasPrefix("http://")
+    }
+
+    public var isTailscaleAddress: Bool {
+        guard let host = URL(string: address)?.host?.lowercased() else { return false }
+        return host.hasSuffix(".ts.net")
+    }
+
     public var statusText: String {
         if checkResult == "Unavailable" && localNetworkAccessDenied { return DulcetStrings.connectionLocalNetworkBlocked }
-        return switch checkResult {
-        case "DifferentServer": DulcetStrings.connectionDifferentServer
-        case "Unavailable": DulcetStrings.connectionUnavailable
-        default: selected ? DulcetStrings.connectionCurrentHTTPS : ((verifiedAtEnrollment || checkResult == "Ready") ? DulcetStrings.connectionVerifiedHTTPS : DulcetStrings.connectionUnavailable)
+        switch checkResult {
+        case "DifferentServer":
+            return DulcetStrings.connectionDifferentServer
+        case "Unavailable":
+            return unavailableStatusText
+        default:
+            if selected {
+                return isLocalHTTP ? DulcetStrings.connectionCurrentLocal : DulcetStrings.connectionCurrentHTTPS
+            }
+            if verifiedAtEnrollment || checkResult == "Ready" {
+                return isLocalHTTP ? DulcetStrings.connectionVerifiedLocal : DulcetStrings.connectionVerifiedHTTPS
+            }
+            return unavailableStatusText
         }
     }
+
+    private var unavailableStatusText: String {
+        switch checkErrorKind {
+        case "timeout": DulcetStrings.connectionFailureTimeout
+        case "tlsUntrusted": DulcetStrings.connectionFailureTls
+        case "notSubsonic": DulcetStrings.connectionFailureNotSubsonic
+        case "authentication", "forbidden": DulcetStrings.connectionFailureAuth
+        case "redirectRejected": DulcetStrings.connectionFailureRedirect
+        default: DulcetStrings.connectionUnavailable
+        }
+    }
+
     public init(id: String, address: String, label: String?, verifiedAtEnrollment: Bool, removed: Bool, selected: Bool,
-                checkResult: String? = nil, checkedAt: Date? = nil, localNetworkAccessDenied: Bool = false) {
+                checkResult: String? = nil, checkedAt: Date? = nil, localNetworkAccessDenied: Bool = false,
+                checkErrorKind: String? = nil) {
         self.id = id; self.address = address; self.label = label
         self.verifiedAtEnrollment = verifiedAtEnrollment; self.removed = removed; self.selected = selected
         self.checkResult = checkResult; self.checkedAt = checkedAt
         self.localNetworkAccessDenied = localNetworkAccessDenied
+        self.checkErrorKind = checkErrorKind
     }
 }
 
@@ -3457,6 +3491,15 @@ public struct DulcetConnectionOwnership: Hashable, Sendable {
     public let anchorURL: String
     public let username: String
     public let serverIdentity: String
+
+    /// True when the accepted server identity carries a Dulcet Server instance UUID.
+    public var hasDulcetLineage: Bool {
+        guard let data = serverIdentity.data(using: .utf8),
+              let parts = try? JSONSerialization.jsonObject(with: data) as? [String],
+              parts.count >= 2 else { return false }
+        return !parts[1].isEmpty
+    }
+
     public init(accountID: String, anchorURL: String, username: String, serverIdentity: String) {
         self.accountID = accountID; self.anchorURL = anchorURL
         self.username = username; self.serverIdentity = serverIdentity
@@ -3469,9 +3512,35 @@ public struct DulcetConnectionsState: Sendable {
     public let enrolled: Bool
     public let canUpgrade: Bool
     public let error: String?
-    /// Verification uses admitted HTTPS transport, separately from the immutable saved address.
+    public let isManual: Bool
+
+    /// True when the server itself published a `dulcetRoutes:1` directory.
+    public var isServerDirectory: Bool { enrolled && !isManual }
+
+    public var homeRoute: DulcetConnectionRow? {
+        routes.first { $0.id == "home" && !$0.removed }
+    }
+
+    public var awayRoute: DulcetConnectionRow? {
+        routes.first { $0.id == "away" && !$0.removed }
+    }
+
+    /// Short display label of the route currently in use, or nil when no alternate routes are set.
+    public var activeRouteDisplayName: String? {
+        guard enrolled else { return nil }
+        if let active = routes.first(where: { $0.selected && !$0.removed }) {
+            return active.label ?? active.id.capitalized
+        }
+        return nil
+    }
+
+    /// Verification uses admitted HTTPS transport for server directories, or active manual routes.
     public var verificationAddress: String? {
         guard enrolled else { return ownership.anchorURL.lowercased().hasPrefix("https://") ? ownership.anchorURL : nil }
+        if isManual {
+            let active = routes.filter { !$0.removed }
+            return (active.first { $0.selected } ?? active.first)?.address
+        }
         let admitted = routes.filter { ($0.verifiedAtEnrollment || ($0.selected && $0.checkResult == "Ready")) && !$0.removed && $0.address.lowercased().hasPrefix("https://") }
         return (admitted.first { $0.selected } ?? admitted.first)?.address
     }
@@ -3480,15 +3549,17 @@ public struct DulcetConnectionsState: Sendable {
     public func mergingRuntimeRefresh(_ refreshed: Self) -> Self {
         guard ownership == refreshed.ownership else { return refreshed }
         return Self(ownership: refreshed.ownership, routes: refreshed.routes, enrolled: refreshed.enrolled,
-                    canUpgrade: refreshed.canUpgrade, error: error ?? refreshed.error)
+                    canUpgrade: refreshed.canUpgrade, error: error ?? refreshed.error, isManual: refreshed.isManual)
     }
     /// An explicit new intent acknowledges the prior error before its asynchronous result.
     public func clearingOperationError() -> Self {
-        Self(ownership: ownership, routes: routes, enrolled: enrolled, canUpgrade: canUpgrade)
+        Self(ownership: ownership, routes: routes, enrolled: enrolled, canUpgrade: canUpgrade, isManual: isManual)
     }
-    public init(ownership: DulcetConnectionOwnership, routes: [DulcetConnectionRow], enrolled: Bool, canUpgrade: Bool, error: String? = nil) {
+    public init(ownership: DulcetConnectionOwnership, routes: [DulcetConnectionRow], enrolled: Bool, canUpgrade: Bool,
+                error: String? = nil, isManual: Bool = false) {
         self.ownership = ownership
         self.routes = routes; self.enrolled = enrolled; self.canUpgrade = canUpgrade; self.error = error
+        self.isManual = isManual
     }
 }
 
@@ -3499,8 +3570,42 @@ public protocol DulcetAccountConnectionsManaging: AnyObject {
     func observeSelection(_ changed: @escaping @MainActor () -> Void) -> (any DulcetAccountConnectOperation)?
     func enroll(ownership: DulcetConnectionOwnership, httpsURL: String?, completion: @escaping @MainActor (DulcetConnectionsState?) -> Void)
     func remove(ownership: DulcetConnectionOwnership, routeID: String) -> DulcetConnectionsState?
+    func saveHomeAway(ownership: DulcetConnectionOwnership, homeURL: String?, awayURL: String?, completion: @escaping @MainActor (DulcetConnectionsState?) -> Void)
+    func testConnections(ownership: DulcetConnectionOwnership, completion: @escaping @MainActor (DulcetConnectionsState?) -> Void)
+    func recheckSelection()
 }
 
 public extension DulcetAccountConnectionsManaging {
     func observeSelection(_ changed: @escaping @MainActor () -> Void) -> (any DulcetAccountConnectOperation)? { nil }
+    func saveHomeAway(ownership: DulcetConnectionOwnership, homeURL: String?, awayURL: String?, completion: @escaping @MainActor (DulcetConnectionsState?) -> Void) {
+        enroll(ownership: ownership, httpsURL: awayURL ?? homeURL, completion: completion)
+    }
+    func testConnections(ownership: DulcetConnectionOwnership, completion: @escaping @MainActor (DulcetConnectionsState?) -> Void) {
+        enroll(ownership: ownership, httpsURL: nil, completion: completion)
+    }
+    func recheckSelection() {}
+}
+
+/// Shared localized connection copy for Apple app targets (never embeds URLs or credentials).
+public enum DulcetConnectionMessaging {
+    public static func errorMessage(for errorKind: String?) -> String {
+        switch errorKind {
+        case "invalidUrl": DulcetStrings.connectionErrorInvalidURL
+        case "localHttpRejected": DulcetStrings.connectionErrorAwayRequiresHTTPS
+        case "tlsUntrusted": DulcetStrings.connectionErrorTls
+        case "notSubsonic": DulcetStrings.connectionErrorNotSubsonic
+        case "authentication", "forbidden": DulcetStrings.connectionErrorAuth
+        case "serverIdentityChanged": DulcetStrings.connectionErrorDifferentServer
+        case "timeout": DulcetStrings.connectionErrorTimeout
+        case "unreachable", "transport": DulcetStrings.connectionErrorUnreachable
+        default: DulcetStrings.connectionErrorGeneric
+        }
+    }
+
+    public static func switchedNotice(routeLabel: String?) -> String {
+        if let label = routeLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+            return DulcetStrings.connectionSwitchedTo(label)
+        }
+        return DulcetStrings.connectionSwitchedAlternate
+    }
 }

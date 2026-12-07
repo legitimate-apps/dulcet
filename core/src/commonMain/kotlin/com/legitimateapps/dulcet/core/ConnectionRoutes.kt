@@ -58,7 +58,36 @@ public data class ConnectionCheck(
     val result: ConnectionCheckResult,
     val checkedAtEpochMilliseconds: Long,
     internal val attemptGeneration: Long = 0,
+    val errorKind: String? = null,
 )
+
+/** Stable, credential-free failure tag for Settings connection diagnostics. */
+internal fun DomainError.connectionFailureKind(): String = when (this) {
+    DomainError.Transport.Timeout -> "timeout"
+    DomainError.Transport.Unreachable -> "unreachable"
+    DomainError.Transport.Cancelled -> "cancelled"
+    is DomainError.Security.TlsUntrusted -> "tlsUntrusted"
+    DomainError.Security.LocalExceptionViolated -> "localHttpRejected"
+    is DomainError.Security.RedirectRejected,
+    DomainError.Security.ResourceOutsideRoute,
+    -> "redirectRejected"
+    DomainError.Auth.InvalidCredentials -> "authentication"
+    DomainError.Auth.Forbidden -> "forbidden"
+    DomainError.Auth.TokenAuthUnsupported,
+    DomainError.Auth.UnsupportedAuthenticationChallenge,
+    -> "authentication"
+    is DomainError.Auth.CrossOriginRedirectRejected -> "redirectRejected"
+    DomainError.Protocol.NotASubsonicServer -> "notSubsonic"
+    DomainError.Protocol.ServerIdentityChanged -> "serverIdentityChanged"
+    is DomainError.Protocol.Incompatible -> "incompatible"
+    is DomainError.Protocol -> "malformed"
+    is DomainError.Input.InvalidServerUrl -> "invalidUrl"
+    is DomainError.Server.Busy -> "serverBusy"
+    is DomainError.Server -> "server"
+    is DomainError.CapabilityUnsupported,
+    is DomainError.Playback,
+    -> "protocol"
+}
 
 public data class ConnectionSnapshot(
     val anchor: OwnershipAnchor,
@@ -67,6 +96,7 @@ public data class ConnectionSnapshot(
     val revision: Long,
     val enrolled: Boolean,
     val checks: Map<String, ConnectionCheck> = emptyMap(),
+    val isManual: Boolean = false,
 )
 
 internal data class RouteLease(
@@ -85,7 +115,7 @@ internal data class RouteSelectionSnapshot(val enrolled: Boolean, val lease: Rou
 /** Immutable atomic publications let native media workers consult the same route at dispatch. */
 @OptIn(ExperimentalAtomicApi::class)
 internal object ConnectionRouteRegistry {
-    private data class Configuration(val candidates: List<RouteCandidate>)
+    private data class Configuration(val candidates: List<RouteCandidate>, val allowLocalHttpRoutes: Boolean = false)
     private data class Authority(val routeId: String, val baseUrl: String, val instanceId: String,
         val firstGeneration: Long, val lastGeneration: Long)
     private fun RouteLease.authority() = Authority(routeId, baseUrl, instanceId, generation, generation)
@@ -137,9 +167,12 @@ internal object ConnectionRouteRegistry {
     /** Publish one consistent database snapshot; delayed restores cannot resurrect revoked routes. */
     fun publishConfiguration(anchor: OwnershipAnchor, selected: RouteLease?, generation: Long,
         candidates: List<RouteCandidate>, probe: ConnectionCandidateProbe = TlsConnectionCandidateProbe(),
+        allowLocalHttpRoutes: Boolean = false,
+        initialChecks: Map<String, ConnectionCheck> = emptyMap(),
+        quarantinedRouteIds: Set<String> = emptySet(),
     ): Boolean {
         val key = key(anchor.normalizedBaseUrl, anchor.username)
-        val configuration = Configuration(candidates)
+        val configuration = Configuration(candidates, allowLocalHttpRoutes)
         while (true) {
             val before = entries.load()
             val current = before[key]?.takeIf { it.accountId == anchor.accountId }
@@ -164,9 +197,11 @@ internal object ConnectionRouteRegistry {
                 topologyVersion = { ConnectionNetworkEvents.generation() },
                 quarantine = { lease -> quarantineRoute(anchor, generation, lease) },
                 recheckVersion = { ConnectionNetworkEvents.recheckGeneration() },
-                checked = { lease, error -> recordCheck(anchor, generation, lease, error) })
+                checked = { lease, error -> recordCheck(anchor, generation, lease, error) },
+                allowLocalHttpRoutes = allowLocalHttpRoutes,
+                initialQuarantined = quarantinedRouteIds)
             val after = before + (key to Entry(anchor.accountId, generation, selected, setOfNotNull(selected), retained,
-                configuration, coordinator, scope))
+                configuration, coordinator, scope, checks = initialChecks))
             if (entries.compareAndSet(before, after)) {
                 changed()
                 before[key]?.scope?.cancel()
@@ -188,7 +223,8 @@ internal object ConnectionRouteRegistry {
                 DomainError.Protocol.ServerIdentityChanged -> ConnectionCheckResult.DifferentServer
                 else -> ConnectionCheckResult.Unavailable
             }
-            val check = ConnectionCheck(result, kotlin.time.Clock.System.now().toEpochMilliseconds(), lease.attemptGeneration)
+            val check = ConnectionCheck(result, kotlin.time.Clock.System.now().toEpochMilliseconds(),
+                lease.attemptGeneration, errorKind = error?.connectionFailureKind())
             if (entries.compareAndSet(before, before + (key to current.copy(checks = current.checks + (lease.routeId to check))))) {
                 changed(); return
             }
@@ -278,6 +314,14 @@ internal object ConnectionRouteRegistry {
 
     suspend fun recheck(anchorBaseUrl: String, username: String) {
         entries.load()[key(anchorBaseUrl, username)]?.coordinator?.recheck()
+    }
+
+    /** Trigger a fresh probe round and wait for the winning route (or null if all failed). */
+    suspend fun recheckAndAcquire(anchorBaseUrl: String, username: String): RouteSelectionSnapshot {
+        val coordinator = entries.load()[key(anchorBaseUrl, username)]?.coordinator
+            ?: return selectionFor(anchorBaseUrl, username)
+        coordinator.recheck()
+        return acquireSelection(anchorBaseUrl, username)
     }
 
     fun forget(accountId: String) {

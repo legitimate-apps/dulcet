@@ -1485,8 +1485,8 @@ struct DulcetTrackRow<Trailing: View>: View {
     /// Where this row's download stands, read with the row: nothing until a download exists.
     private var downloadStateAccessibilityValue: String {
         if track.downloadState == .missingFile { return DulcetStrings.downloadMissing }
-        guard !offline || track.downloadState == .downloaded || track.downloadState == .stale,
-              onDownload != nil else { return "" }
+        guard !offline || track.downloadState == .downloaded || track.downloadState == .stale || track.downloadState == .waitingForWiFi,
+              onDownload != nil || track.downloadState == .waitingForWiFi else { return "" }
         switch track.downloadState {
         case .notDownloaded: return ""
         case .cached: return "Cached for offline playback"
