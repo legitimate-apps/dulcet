@@ -179,6 +179,12 @@ enum DulcetAppleProduction {
             reachability: reachability,
             foreground: initialForeground
         )
+        librarySession.wantsPlaybackConnectionRecovery = { [weak playbackController] in
+            playbackController?.wantsPlaybackConnectionRecovery == true
+        }
+        playbackController.onPlaybackTransportRecovery = { [weak librarySession] in
+            librarySession?.retryConnectionForPlayback()
+        }
         playbackController.lookupQueuedTrack = { [weak librarySession] id, completion in
             guard let librarySession, librarySession.mode == .connected,
                   librarySession.account?.providerInstanceID == id.providerInstanceID,
