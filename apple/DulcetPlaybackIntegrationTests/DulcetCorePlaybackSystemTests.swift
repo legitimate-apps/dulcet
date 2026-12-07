@@ -486,6 +486,48 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
+    func testRemoteSuccessorRecoversBeforeItsFirstAudioAtANaturalBoundary() async throws {
+        for pausedByListener in [false, true] {
+            let (fixture, first) = try await playingWithUnreadSuccessor()
+            let successor = try XCTUnwrap(fixture.tracks.last)
+            var delays: [Int64] = []
+            fixture.controller.routeRecoverySleep = { delay in
+                delays.append(delay)
+                if delay > 0 { try await Task.sleep(for: .seconds(120)) }
+            }
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+            // The unread successor can be looked up at the boundary after its earlier preload failed.
+            fixture.controller.lookupQueuedTrack = { _, completion in
+                completion(successor)
+                return HeldQueueTrackLookup()
+            }
+            fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
+            let attempt = try await fixture.waitForPrepare(rawID: successor.id.rawID, after: 1)
+            let session = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession)
+
+            fixture.emit(.failedBeforeStart(attemptID: attempt, error: .transport))
+            await fixture.waitFor { !delays.isEmpty }
+            XCTAssertGreaterThan(try XCTUnwrap(delays.first), 0)
+            if pausedByListener { fixture.controller.send(.pause) }
+            fixture.controller.setServerAvailable(true)
+
+            if pausedByListener {
+                try await Task.sleep(for: .milliseconds(50))
+                XCTAssertEqual(delays.count, 1)
+                XCTAssertEqual(fixture.engine.count("prepare"), 2)
+            } else {
+                let retry = try await fixture.waitForPrepare(rawID: successor.id.rawID, after: 2)
+                XCTAssertNotEqual(retry, attempt)
+                XCTAssertEqual(delays.last, 0)
+                XCTAssertEqual(fixture.session(ofPrepare: retry), session.playbackSessionId)
+                XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.queueEntryId, session.queueEntryId)
+                XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds, session.positionMilliseconds)
+                XCTAssertEqual(fixture.engine.count("seek"), 0)
+            }
+        }
+    }
+
     func testServerReturnWhileNetworkStaysSatisfiedWakesOnlyWantedPlayback() async throws {
         for pausedByListener in [false, true] {
             let fixture = makeFixture(tracks: ["a"])
