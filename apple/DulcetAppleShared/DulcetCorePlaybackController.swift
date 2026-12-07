@@ -715,16 +715,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let id = DulcetProviderItemID(providerInstanceID: selection.providerInstanceId, rawID: selection.rawId)
         guard catalog[id] == nil, restoreLookupEntryID != entryID else { return }
         restoreLookupEntryID = entryID
-        restoringTrackLookup = lookupQueuedTrack(id) { [weak self] track in
-            guard let self, restoreLookupEntryID == entryID, hasIdentityAuthority,
+        let operation = lookupQueuedTrack(id) { [weak self] track in
+            guard let self, restoreLookupEntryID == entryID else { return }
+            restoreLookupEntryID = nil
+            restoringTrackLookup = nil
+            guard hasIdentityAuthority,
                   let snapshot = queueClient.snapshot().snapshot, snapshot.currentSession == nil,
                   snapshot.entries.indices.contains(Int(snapshot.currentIndex)),
                   snapshot.entries[Int(snapshot.currentIndex)].queueEntryId == entryID,
                   let track, track.id == id else { return }
-            restoringTrackLookup = nil
             restorePersistedQueue(with: [track], catalogCoverage: .partial)
         }
-        if restoringTrackLookup == nil { restoreLookupEntryID = nil }
+        if restoreLookupEntryID == entryID {
+            restoringTrackLookup = operation
+            if operation == nil { restoreLookupEntryID = nil }
+        }
     }
 
     func send(_ intent: DulcetPlaybackControlIntent) {

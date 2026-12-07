@@ -47,6 +47,12 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await seed.waitFor { complete != nil }
         XCTAssertEqual(requested, [seed.tracks[0].id])
         XCTAssertEqual(engine.count("prepare"), 0)
+        controller.setServerAvailable(false)
+        try XCTUnwrap(complete)(nil)
+        complete = nil
+        controller.setServerAvailable(true)
+        await seed.waitFor { complete != nil }
+        XCTAssertEqual(requested, [seed.tracks[0].id, seed.tracks[0].id])
         try XCTUnwrap(complete)(seed.tracks[0])
         complete = nil
         await seed.waitFor { engine.count("prepare") == 1 }
@@ -59,7 +65,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         controller.send(.play)
         XCTAssertTrue(engine.emit(.playbackProgressBegan(attemptID: outgoing, wallClock: Date(), mediaPosition: 2)))
         await seed.waitFor { complete != nil }
-        XCTAssertEqual(requested, seed.tracks.map(\.id))
+        XCTAssertEqual(requested, [seed.tracks[0].id, seed.tracks[0].id, seed.tracks[1].id])
         XCTAssertEqual(engine.count("preload"), 0, "The successor needs its own exact metadata")
         try XCTUnwrap(complete)(seed.tracks[1])
         await seed.waitFor { engine.count("preload") == 1 }
