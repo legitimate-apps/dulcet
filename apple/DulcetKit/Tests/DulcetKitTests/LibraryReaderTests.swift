@@ -3571,6 +3571,34 @@ func aLockedHandoffRevalidatesTheReaderWithBoundedRetriesWhilePlaybackWantsIt() 
 }
 
 @Test @MainActor
+func aPauseDiscardsTheOldBackgroundRecoveryBudget() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays)
+    var wantsPlayback = true
+    session.wantsPlaybackConnectionRecovery = { wantsPlayback }
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    reachability.report(reachable: true)
+    session.setForeground(false)
+    reachability.report(reachable: true, pathChanged: true)
+    session.noteSurfaceTransportFailure()
+    wantsPlayback = false
+    delays.advance(by: .seconds(1))
+    func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
+    #expect(reconnects() == 1)
+
+    wantsPlayback = true
+    session.noteSurfaceTransportFailure()
+    delays.advance(by: .seconds(3))
+    #expect(reconnects() == 1, "An unrelated failure cannot spend the paused song's remaining budget")
+    session.retryConnectionForPlayback()
+    delays.advance(by: .seconds(3))
+    #expect(reconnects() == 2, "A new playback recovery grants its own retry budget")
+}
+
+@Test @MainActor
 func prolongedServerOutageKeepsTheNextForegroundRetryWithinTheRecoveryBudget() throws {
     let factory = RecordingReaderFactory()
     let reachability = ManualReachability()

@@ -576,7 +576,7 @@ public final class DulcetLibrarySession {
         onConnectionEnvironmentChanged?(foreground, lastReachable != false)
         if foreground {
             reconnect()
-        } else if !canRetryConnection {
+        } else if !canRetryConnection() {
             endRecoveryRetries()
         }
     }
@@ -754,12 +754,15 @@ public final class DulcetLibrarySession {
         }
     }
 
-    private var canRetryConnection: Bool {
-        foreground || (backgroundRecoveryRetries > 0 && wantsPlaybackConnectionRecovery?() == true)
+    private func canRetryConnection() -> Bool {
+        if wantsPlaybackConnectionRecovery?() != true {
+            backgroundRecoveryRetries = 0
+        }
+        return foreground || backgroundRecoveryRetries > 0
     }
 
     private func scheduleRecoveryRetry() {
-        guard recoveryRetry == nil, canRetryConnection, lastReachable == true, heldUnreachable == nil,
+        guard recoveryRetry == nil, canRetryConnection(), lastReachable == true, heldUnreachable == nil,
               mode == .connected, !serverIdentityRejected else { return }
         let generation = readerGeneration
         let wait = recoveryDelay
@@ -769,7 +772,7 @@ public final class DulcetLibrarySession {
         recoveryRetry = delays.schedule(after: wait) { [weak self] in
             guard let self else { return }
             self.recoveryRetry = nil
-            guard self.readerGeneration == generation, self.canRetryConnection, !self.serverIdentityRejected,
+            guard self.readerGeneration == generation, self.canRetryConnection(), !self.serverIdentityRejected,
                   self.lastReachable == true, self.heldUnreachable == nil, self.mode == .connected else { return }
             if !self.foreground { self.backgroundRecoveryRetries -= 1 }
             self.reachabilityLog("server retry while foreground=\(self.foreground)")
