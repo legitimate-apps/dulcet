@@ -3412,9 +3412,15 @@ struct AVPlayerEngineTests {
         let (engine, events, playbackPlan) = try await startedPolicyEngine(
             audioSession: audioSession, mediaControls: mediaControls)
         #expect(audioSession.activationCount == 1)
+        try await waitUntil("initial playing state was not published", engine: engine) {
+            mediaControls.transportPlayingStates.last == true
+        }
 
         // Control: a resumption the system allows activates once more, then resumes.
         try await interrupt(audioSession, events: events, engine: engine)
+        try await waitUntil("paused state after interruption was not published", engine: engine) {
+            mediaControls.transportPlayingStates.last == false
+        }
         let allowedMark = events.snapshot.count
         audioSession.publish(.interruptionEnded(systemAllowsResume: true))
         try await waitUntil("allowed interruption end was not emitted", engine: engine) {
@@ -3425,10 +3431,15 @@ struct AVPlayerEngineTests {
             .resumed(attemptID: playbackPlan.attemptID, position: 0.5),
         ])
         #expect(audioSession.activationCount == 2)
-        #expect(mediaControls.transportPlayingStates.last == true)
+        try await waitUntil("resumed playing state was not published", engine: engine) {
+            mediaControls.transportPlayingStates.last == true
+        }
 
         // The system allows a resumption it then refuses to activate for.
         try await interrupt(audioSession, events: events, engine: engine)
+        try await waitUntil("paused state after interruption was not published", engine: engine) {
+            mediaControls.transportPlayingStates.last == false
+        }
         audioSession.failActivations()
         let refusedMark = events.snapshot.count
         audioSession.publish(.interruptionEnded(systemAllowsResume: true))

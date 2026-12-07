@@ -103,11 +103,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// restarted forever, opening a new stream each time. A failure more than 30 s of song past
     /// the previous one is a new loss, not the same one, and starts the count again.
     private var routeRecoveryRestarts: (queueEntryID: String, count: Int, failedAtMilliseconds: Int64)?
+    private var boundaryTransportRecoveryAttempt: String?
     /// The attempt the engine last reported failed. The engine still reports device events
     /// (an interruption, a lost output) for it, which must reach recovery but not the core.
     private var lastFailedAttemptID: String?
     /// Where the song stood when the failure route recovery now holds was reported.
-    private var routeRecoveryFailedAtMilliseconds: Int64 = 0
+    private(set) var routeRecoveryFailedAtMilliseconds: Int64 = 0
     private static let routeRecoveryRestartLimit = 5
     /// Per-queue-entry cap on automatic recovery episodes without sustained playback progress past
     /// the failure position, and separate per-item cap on failed preloads. Ordinary outages clear
@@ -128,6 +129,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
     private var serverOffsetAttempt: (id: String, milliseconds: Int64)?
     private var routePlaybackWanted = false
+    var wantsPlaybackConnectionRecovery: Bool { routePlaybackWanted && wireClient != nil && hasIdentityAuthority }
+    var onPlaybackTransportRecovery: (@MainActor () -> Void)?
     private var serverAvailable = true
     private var identityRejected = false
     private var networkAvailable = true
@@ -135,9 +138,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// A restored queue can have entries chosen by a previous process whose metadata was never read.
     var lookupQueuedTrack: ((DulcetProviderItemID, @escaping @MainActor (DulcetTrack?) -> Void)
         -> (any DulcetLibraryReaderCancellable)?)?
-    private var startingTrackLookup: (any DulcetLibraryReaderCancellable)?
-    private var preloadingTrackLookup: (any DulcetLibraryReaderCancellable)?
-    private var preloadLookupID: DulcetProviderItemID?
+    var startTrackLookupSleep: @MainActor () async throws -> Void = {
+        // Bound automatic lookups while there is still time to retry during the engine's
+        // ten-second empty-queue audio assertion.
+        try await Task.sleep(for: .seconds(4))
+    }
+    private var startingTrackLookup: (id: UUID, operation: (any DulcetLibraryReaderCancellable)?, deadline: Task<Void, Never>?)?
+    private var preloadingTrackLookup: (id: String, trackID: DulcetProviderItemID, operation: (any DulcetLibraryReaderCancellable)?)?
+    private(set) var preloadLookupRetry: (trackID: DulcetProviderItemID, at: ContinuousClock.Instant?)?
     private var restoringTrackLookup: (any DulcetLibraryReaderCancellable)?
     private var restoreLookupEntryID: String?
     /// Explicit fixture injection only; ordinary app composition leaves it absent.
@@ -564,6 +572,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if returned && networkAvailable {
             // Wi-Fi and cellular can both be satisfied while only Wi-Fi reaches this server.
             retryRouteRecoveryNow()
+            if preloadLookupRetry != nil {
+                preloadLookupRetry = nil
+                requestPreloadIfNeeded()
+            }
         }
         // Playback can be configured before the library reader opens its connection.
         // A successful reader publication can make the lookup possible without a false-to-true edge.
@@ -1040,7 +1052,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if let directive = transition.startDirective {
             // The edit discarded a preload the core had held a natural end for: the next entry
             // starts now, or nothing ever would.
-            start(directive)
+            start(directive, continuingAtBoundary: true)
             return true
         }
         requestPreloadIfNeeded()
@@ -1052,6 +1064,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func retireStart() {
+        boundaryTransportRecoveryAttempt = nil
         if let activeDirectiveIdentity { pendingStarts[activeDirectiveIdentity] = nil }
         activeDirectiveIdentity = nil
         resolveOperation?.cancel()
@@ -1060,12 +1073,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func cancelQueueMetadataLookups() {
-        preloadLookupID = nil
         restoreLookupEntryID = nil
-        startingTrackLookup?.cancel()
+        let start = startingTrackLookup
         startingTrackLookup = nil
-        preloadingTrackLookup?.cancel()
+        start?.deadline?.cancel()
+        start?.operation?.cancel()
+        let preload = preloadingTrackLookup
         preloadingTrackLookup = nil
+        preload?.operation?.cancel()
+        preloadLookupRetry = nil
         restoringTrackLookup?.cancel()
         restoringTrackLookup = nil
     }
@@ -1076,7 +1092,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func start(_ directive: ApplePlaybackStartDirectiveDto?, allowsUnavailableServerProbe: Bool = false,
-        preservingRouteRecovery: Bool = false, presentsPausedSelection: Bool = false) {
+        preservingRouteRecovery: Bool = false, presentsPausedSelection: Bool = false,
+        continuingAtBoundary: Bool = false) {
         attemptAwaitingLocalMedia = nil
         guard let directive else {
             publish(queueClient.snapshot())
@@ -1084,10 +1101,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         retireStart()
         activeDirectiveIdentity = directive.attemptId
+        if continuingAtBoundary { boundaryTransportRecoveryAttempt = directive.attemptId }
         retryLimitReachedForCurrentTrack = false
         if !preservingRouteRecovery {
             resetRouteRecovery()
             routeRecoveryRestarts = nil
+            routeRecoveryFailedAtMilliseconds = max(0, directive.resumePositionMilliseconds)
             // Preload failures for a track must never restrict it once it becomes current.
             let startingItem = DulcetProviderItemID(
                 providerInstanceID: directive.providerInstanceId,
@@ -1117,13 +1136,26 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             let generation = mediaBindingGeneration
             pendingStarts[attemptID] = PendingStart(shouldAutoPlay: shouldAutoPlay,
                 resumePositionMilliseconds: directive.resumePositionMilliseconds)
+            let usesLookupDeadline = continuingAtBoundary || preservingRouteRecovery
+            let lookupID = UUID()
+            startingTrackLookup = (lookupID, nil, nil)
             publishPreparing()
             let complete: @MainActor (DulcetTrack?) -> Void = { [weak self] track in
-                guard let self, mediaBindingGeneration == generation, hasIdentityAuthority,
-                      isCurrentStart(attemptID), let pending = pendingStarts.removeValue(forKey: attemptID) else { return }
+                guard let self, let lookup = startingTrackLookup, lookup.id == lookupID else { return }
                 startingTrackLookup = nil
+                lookup.deadline?.cancel()
+                let pending = pendingStarts.removeValue(forKey: attemptID)
+                guard mediaBindingGeneration == generation, hasIdentityAuthority, isCurrentStart(attemptID),
+                      let pending else {
+                    if activeDirectiveIdentity == attemptID { activeDirectiveIdentity = nil }
+                    return
+                }
                 guard let track = catalog[trackID] ?? track, track.id == trackID else {
-                    // Missing metadata says nothing about the playability of the item itself.
+                    // An automatic start without metadata can retry this entry. Let the next
+                    // authenticated server answer wake it even if the network path stayed up.
+                    if usesLookupDeadline && routePlaybackWanted {
+                        setServerAvailable(false)
+                    }
                     if presentsPausedSelection && !pending.shouldAutoPlay {
                         _ = presentPausedSelection(nil, directive: directive)
                     }
@@ -1136,11 +1168,23 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     allowsUnavailableServerProbe: allowsUnavailableServerProbe,
                     presentsPausedSelection: presentsPausedSelection)
             }
-            if let operation = lookupQueuedTrack?(trackID, complete) {
-                if pendingStarts[attemptID] != nil && catalog[trackID] == nil { startingTrackLookup = operation }
-            } else {
+            guard let operation = lookupQueuedTrack?(trackID, complete) else {
                 complete(nil)
+                return
             }
+            guard startingTrackLookup?.id == lookupID else { return }
+            startingTrackLookup?.operation = operation
+            // Explicit Play keeps the reader's normal timeout.
+            guard usesLookupDeadline else { return }
+            let sleep = startTrackLookupSleep
+            let deadline = Task { @MainActor [weak self] in
+                do { try await sleep() } catch { return }
+                guard !Task.isCancelled, self?.startingTrackLookup?.id == lookupID else { return }
+                Self.log.notice("queue metadata lookup reached its start deadline")
+                complete(nil)
+                operation.cancel()
+            }
+            startingTrackLookup?.deadline = deadline
             return
         }
         startKnownTrack(track, directive: directive, shouldAutoPlay: shouldAutoPlay,
@@ -1216,7 +1260,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                       self.attemptAwaitingLocalMedia == directive.attemptId else { return }
                 self.attemptSettledLocalMedia = directive.attemptId
                 self.start(directive, allowsUnavailableServerProbe: allowsUnavailableServerProbe,
-                           presentsPausedSelection: presentsPausedSelection)
+                           preservingRouteRecovery: self.routeRecoveryBegan != nil,
+                           presentsPausedSelection: presentsPausedSelection,
+                           continuingAtBoundary: self.boundaryTransportRecoveryAttempt == directive.attemptId)
             }
             downloads.whenLocalMediaSettles(resume)
             let limit = localMediaSettleLimit
@@ -1410,9 +1456,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
         }
         var holdingForPreload = false
+        var continuingAtBoundary = false
         if case let .endedNaturally(attemptID, _) = event,
            let session = queueClient.snapshot().snapshot?.currentSession,
            session.attemptId == attemptID.rawValue {
+            continuingAtBoundary = progressingSessions.contains(session.playbackSessionId)
             automaticRecoveryEpisodesByEntry[session.queueEntryId] = nil
             recoveryConfirmBaselineByEntry[session.queueEntryId] = nil
             let endedItem = DulcetProviderItemID(providerInstanceID: session.providerInstanceId, rawID: session.rawId)
@@ -1477,6 +1525,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             preloadLog.append("advanced")
             automaticPreloadFailuresByItem[currentPreload.track.id] = nil
             currentRemoteAttemptID = currentPreload.corePlan == nil ? nil : newAttemptID.rawValue
+            boundaryTransportRecoveryAttempt = currentPreload.endHeld ? newAttemptID.rawValue : nil
+            routeRecoveryFailedAtMilliseconds = 0
             currentPlanIsTranscoded = currentPreload.corePlan?.isTranscoded ?? false
             preload = nil
         }
@@ -1499,6 +1549,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
            let session = transition.snapshot?.currentSession,
            session.attemptId == attemptID.rawValue {
             noteRecoveryProgress(attemptID: attemptID, mediaPosition: mediaPosition, entryID: session.queueEntryId, beganProgress: false)
+            if routePlaybackWanted, networkAvailable, serverAvailable,
+               let retryAt = preloadLookupRetry?.at, routeRecoveryNow() >= retryAt {
+                requestPreloadIfNeeded()
+            }
         }
         if recovering && routePlaybackWanted { publishPreparing() }
         else if !(holdingForPreload && transition.startDirective == nil) {
@@ -1514,7 +1568,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             completePendingStart(attemptID: attemptID, seekability: seekability)
         }
         if let directive = transition.startDirective {
-            start(directive, presentsPausedSelection: recoveryError != nil && !directive.shouldAutoPlay)
+            start(directive, presentsPausedSelection: recoveryError != nil && !directive.shouldAutoPlay,
+                continuingAtBoundary: continuingAtBoundary)
         } else if case let .playbackProgressBegan(attemptID, _, _) = event,
                   transition.snapshot?.currentSession?.attemptId == attemptID.rawValue {
             // Current playback is established before its successor may compete for the server
@@ -1821,26 +1876,49 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let transition = queueClient.preloadNextForSession(playbackSessionId: session.playbackSessionId)
         guard transition.errorKind == nil else { return }
         handleDiscardedPreload(transition.discardedPreloadAttemptId)
-        guard let directive = transition.preloadDirective else { return }
+        guard let directive = transition.preloadDirective else {
+            preloadLookupRetry = nil
+            return
+        }
         let trackID = DulcetProviderItemID(providerInstanceID: directive.providerInstanceId, rawID: directive.rawId)
+        if preloadLookupRetry?.trackID != trackID { preloadLookupRetry = nil }
         guard let track = catalog[trackID] else {
             // Do this while the current item holds the audio assertion. Leaving the core
             // preload registered without an engine item would hold an end we cannot hand over.
             _ = queueClient.discardPreload(attemptId: directive.attemptId)
-            guard preloadLookupID != trackID, let lookupQueuedTrack else { return }
-            preloadLookupID = trackID
-            preloadingTrackLookup?.cancel()
+            guard preloadingTrackLookup?.trackID != trackID else { return }
+            let isRetry = preloadLookupRetry?.trackID == trackID
+            if isRetry {
+                guard let at = preloadLookupRetry?.at, routeRecoveryNow() >= at else { return }
+            }
+            preloadLookupRetry = nil
+            let oldLookup = preloadingTrackLookup
+            let lookupID = directive.attemptId
+            preloadingTrackLookup = (lookupID, trackID, nil)
+            oldLookup?.operation?.cancel()
             let generation = mediaBindingGeneration
-            preloadingTrackLookup = lookupQueuedTrack(trackID) { [weak self] track in
-                guard let self, mediaBindingGeneration == generation, hasIdentityAuthority,
-                      preloadLookupID == trackID, let track, track.id == trackID else { return }
+            let complete: @MainActor (DulcetTrack?) -> Void = { [weak self] track in
+                guard let self, preloadingTrackLookup?.id == lookupID else { return }
                 preloadingTrackLookup = nil
+                guard mediaBindingGeneration == generation, hasIdentityAuthority else { return }
+                guard let track, track.id == trackID else {
+                    // A missing item can stay missing. Retry once during playback, then wait for
+                    // a fresh server connection or let the actual boundary resolve the item.
+                    preloadLookupRetry = (trackID, isRetry ? nil : routeRecoveryNow().advanced(by: .seconds(5)))
+                    return
+                }
                 catalog[trackID] = catalog[trackID] ?? track
                 Self.log.notice("queue metadata recovered for preload")
                 requestPreloadIfNeeded()
             }
+            if let operation = lookupQueuedTrack?(trackID, complete) {
+                if preloadingTrackLookup?.id == lookupID { preloadingTrackLookup?.operation = operation }
+            } else {
+                complete(nil)
+            }
             return
         }
+        preloadLookupRetry = nil
         guard let sourceContainer = track.sourceContainer?.coreContainer else {
             _ = queueClient.discardPreload(attemptId: directive.attemptId)
             preloadLog.append("declined-unresolvable")
@@ -1970,7 +2048,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if startsHeldEnd, let directive = transition.startDirective {
             // The end was already held for this preload; nothing else will advance the queue.
             preloadLog.append("resumed-held-end")
-            start(directive)
+            start(directive, continuingAtBoundary: true)
         }
     }
 
@@ -2658,14 +2736,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// its confirmed position once the network answers (spec §12.9), the way Music carries on
     /// after a dropout. An enrolled account may also move to another admitted route. Every other
     /// account -- one address, plain http on a home network among them -- recovers a song that
-    /// had begun playing, and stays in a recovery that has begun, on its one route; a first start
-    /// against a server that is simply down still reports at once. A certificate failure only
-    /// recovers where another route exists.
+    /// had begun playing, its naturally reached successor (including a failed metadata read),
+    /// and a recovery that has begun. A first explicit start on a single address reports its
+    /// failure normally. A certificate failure only recovers where another route exists.
     private func canRecoverRoute(attemptID: String, error: DulcetPlaybackFailure, afterProgress: Bool = false) -> Bool {
         guard let wireClient else { return false }
         let enrolled = wireClient.connectionsEnrolled
+        let continuingQueue = routePlaybackWanted && boundaryTransportRecoveryAttempt == attemptID
         let recoverable = enrolled ? (error == .transport || error == .tlsUntrusted)
-            : error == .transport && (afterProgress || routeRecoveryBegan != nil)
+            : error == .transport && (afterProgress || continuingQueue || routeRecoveryBegan != nil)
         let allowedByEpisodeCap = routeRecoveryBegan != nil || !hasExhaustedRecoveryEpisodesForCurrentEntry()
         return recoverable && hasIdentityAuthority &&
             queueClient.snapshot().snapshot?.currentSession?.attemptId == attemptID &&
@@ -2693,7 +2772,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             automaticRecoveryEpisodesByEntry[entryID] = nextCount
             recoveryConfirmBaselineByEntry[entryID] = routeRecoveryFailedAtMilliseconds
         }
-        if routeRecoveryBegan == nil { routeRecoveryBegan = routeRecoveryNow() }
+        if startingNewEpisode {
+            routeRecoveryBegan = routeRecoveryNow()
+            if error == .transport { onPlaybackTransportRecovery?() }
+        }
         let scheduled = client.routeRecoveryRetryDelay(errorKind: error.coreName,
             elapsedMilliseconds: routeRecoveryElapsedMilliseconds(), previousDelayMilliseconds: routeRecoveryDelayMilliseconds)
         // Within the same budget: an immediate ask is still refused once the budget is spent.

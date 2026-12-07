@@ -35,6 +35,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
         let engine = RecordingCommandEngine()
         let controller = DulcetCorePlaybackController(queueClient: queue, engine: engine, catalog: [seed.tracks[0]])
+        let clock = VirtualRecoveryClock()
+        controller.routeRecoveryNow = { clock.now }
         defer { controller.disconnect(); queue.close() }
         var requested: [DulcetProviderItemID] = []
         var complete: (@MainActor (DulcetTrack?) -> Void)?
@@ -73,6 +75,24 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await seed.waitFor { complete != nil }
         XCTAssertEqual(requested, [seed.tracks[0].id, seed.tracks[0].id, seed.tracks[1].id])
         XCTAssertEqual(engine.count("preload"), 0, "The successor needs its own exact metadata")
+        try XCTUnwrap(complete)(nil)
+        complete = nil
+        clock.advance(milliseconds: 5_000)
+        XCTAssertTrue(engine.emit(.positionChanged(attemptID: outgoing, mediaPosition: 7,
+            monotonicTime: .init(uptimeNanoseconds: 7_000_000_000))))
+        await seed.waitFor { complete != nil }
+        try XCTUnwrap(complete)(nil)
+        complete = nil
+        clock.advance(milliseconds: 30_000)
+        XCTAssertTrue(engine.emit(.positionChanged(attemptID: outgoing, mediaPosition: 37,
+            monotonicTime: .init(uptimeNanoseconds: 37_000_000_000))))
+        await seed.waitFor { queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 37_000 }
+        XCTAssertNil(complete, "Active playback cannot poll repeatedly for a missing item")
+
+        controller.setServerAvailable(false)
+        controller.setServerAvailable(true)
+        await seed.waitFor { complete != nil }
+        XCTAssertEqual(requested, [seed.tracks[0].id, seed.tracks[0].id, seed.tracks[1].id, seed.tracks[1].id, seed.tracks[1].id])
         try XCTUnwrap(complete)(seed.tracks[1])
         await seed.waitFor { engine.count("preload") == 1 }
         let next = try XCTUnwrap(engine.commands.first { $0.kind == "preload" })
@@ -84,6 +104,209 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(controller.currentPresentation.nowPlaying?.current.id, seed.tracks[1].id)
         XCTAssertEqual(controller.currentPresentation.nowPlaying?.isPlaying, true)
         XCTAssertEqual(engine.count("prepare"), 1, "The successor uses the native preload")
+    }
+
+    func testBoundaryLookupPreparesOnlyTheSelectedEntryAndHonorsPause() async throws {
+        for pause in [false, true] {
+            let (fixture, first) = try await playingWithUnreadSuccessor()
+            let hidden = try XCTUnwrap(fixture.tracks.last)
+            var lookups: [HeldQueueTrackLookup] = []
+            var replies: [@MainActor (DulcetTrack?) -> Void] = []
+            fixture.controller.lookupQueuedTrack = { id, reply in
+                XCTAssertEqual(id, hidden.id)
+                let request = HeldQueueTrackLookup()
+                lookups.append(request)
+                replies.append(reply)
+                return request
+            }
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { lookups.count == 1 }
+            fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
+            await fixture.waitFor { lookups.count == 2 }
+            XCTAssertTrue(try XCTUnwrap(lookups.first).cancelled, "The boundary retires the hung preload")
+            let selected = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession)
+            XCTAssertEqual(selected.rawId, hidden.id.rawID)
+            XCTAssertEqual(fixture.engine.count("prepare"), 1)
+            if pause { fixture.controller.send(.pause) }
+            let priorPlays = fixture.engine.count("play")
+            try XCTUnwrap(replies.first)(hidden) // Delivery can race the preload cancellation.
+            XCTAssertEqual(fixture.engine.count("prepare"), 1)
+            try XCTUnwrap(replies.last)(hidden)
+            let incoming = try await fixture.waitForPrepare(rawID: hidden.id.rawID, after: 1)
+            XCTAssertEqual(incoming.rawValue, selected.attemptId)
+            fixture.emit(.ready(attemptID: incoming, duration: 120, seekability: .seekable))
+            await fixture.waitFor {
+                pause ? fixture.controller.currentPresentation.nowPlaying?.phase == .paused
+                    : fixture.engine.count("play") > priorPlays
+            }
+            XCTAssertEqual(fixture.engine.count("play") - priorPlays, pause ? 0 : 1)
+            XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.playbackSessionId, selected.playbackSessionId)
+        }
+    }
+
+    func testExplicitPlayCanFinishAnUnreadLookupAfterFiveSeconds() async throws {
+        let seed = makeFixture(tracks: ["a"])
+        seed.controller.replaceQueueAndPlay(seed.intent(startIndex: 0))
+        _ = try await seed.waitForPrepare(rawID: "a")
+
+        let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
+        let engine = RecordingCommandEngine()
+        let controller = DulcetCorePlaybackController(queueClient: queue, engine: engine, catalog: [])
+        defer { controller.disconnect(); queue.close() }
+        controller.configure(account: account(provider))
+        XCTAssertNil(queue.snapshot().snapshot?.currentSession)
+        let lookup = HeldQueueTrackLookup()
+        var reply: (@MainActor (DulcetTrack?) -> Void)?
+        controller.lookupQueuedTrack = { _, completion in
+            reply = completion
+            return lookup
+        }
+        controller.send(.play)
+        let finish = try XCTUnwrap(reply)
+        try await Task.sleep(for: .seconds(5))
+        XCTAssertFalse(lookup.cancelled)
+        finish(seed.tracks[0])
+        await seed.waitFor { engine.count("prepare") == 1 }
+        let attempt = try XCTUnwrap(queue.snapshot().snapshot?.currentSession?.attemptId)
+        XCTAssertTrue(engine.emit(.ready(attemptID: .init(attempt), duration: 120, seekability: .seekable)))
+        await seed.waitFor { engine.count("play") == 1 }
+        XCTAssertEqual(engine.count("play"), 1)
+    }
+
+    func testUnreadSuccessorRecoversAfterLookupFailureOrDeadlineOnASingleAddress() async throws {
+        for timesOut in [false, true] {
+            let (fixture, first) = try await playingWithUnreadSuccessor()
+            let successor = try XCTUnwrap(fixture.tracks.last)
+            let lookup = HeldQueueTrackLookup()
+            var replies: [@MainActor (DulcetTrack?) -> Void] = []
+            var expire: CheckedContinuation<Void, Never>?
+            var delays: [Int64] = []
+            fixture.controller.startTrackLookupSleep = {
+                await withCheckedContinuation { expire = $0 }
+            }
+            fixture.controller.routeRecoverySleep = { delay in
+                delays.append(delay)
+                if delay > 0 { try await Task.sleep(for: .seconds(120)) }
+            }
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+            fixture.controller.lookupQueuedTrack = { id, completion in
+                XCTAssertEqual(id, successor.id)
+                replies.append(completion)
+                return replies.count == 1 ? lookup : HeldQueueTrackLookup()
+            }
+            fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
+            await fixture.waitFor { expire != nil }
+            let held = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession)
+            XCTAssertEqual(held.rawId, successor.id.rawID)
+            let expireFirst = try XCTUnwrap(expire)
+            expire = nil
+            if !timesOut { try XCTUnwrap(replies.first)(nil) }
+            expireFirst.resume()
+            await fixture.waitFor { !delays.isEmpty }
+            if timesOut { XCTAssertTrue(lookup.cancelled) }
+            XCTAssertGreaterThan(try XCTUnwrap(delays.first), 0)
+            XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.attemptId, held.attemptId)
+            XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed)
+            try XCTUnwrap(replies.first)(successor)
+            XCTAssertEqual(fixture.engine.count("prepare"), 1, "The expired lookup is no longer authoritative")
+
+            fixture.controller.setServerAvailable(true)
+            await fixture.waitFor { replies.count == 2 && expire != nil }
+            let expireRetry = try XCTUnwrap(expire)
+            try XCTUnwrap(replies.last)(successor)
+            expireRetry.resume()
+            let retried = try await fixture.waitForPrepare(rawID: successor.id.rawID, after: 1)
+            XCTAssertEqual(delays, [2_000, 0])
+            XCTAssertNotEqual(retried.rawValue, held.attemptId)
+            XCTAssertEqual(fixture.session(ofPrepare: retried), held.playbackSessionId)
+            XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.queueEntryId, held.queueEntryId)
+        }
+    }
+
+    func testAResumedStartSeedsRecoveryAtItsSavedPosition() async throws {
+        let seed = makeFixture(tracks: ["a"])
+        seed.controller.replaceQueueAndPlay(seed.intent(startIndex: 0))
+        let outgoing = try await seed.waitForPrepare(rawID: "a")
+        seed.emit(.ready(attemptID: outgoing, duration: 120, seekability: .seekable))
+        seed.emit(.playbackProgressBegan(attemptID: outgoing, wallClock: Date(), mediaPosition: 90))
+        seed.emit(.paused(attemptID: outgoing, position: 90))
+        await seed.waitFor { seed.queue.snapshot().snapshot?.currentSession?.phase == "Paused" }
+
+        let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
+        let engine = RecordingCommandEngine()
+        let controller = DulcetCorePlaybackController(queueClient: queue, engine: engine, catalog: seed.tracks)
+        defer { controller.disconnect(); queue.close() }
+        controller.configure(account: account(provider))
+        controller.restorePersistedQueue(with: seed.tracks, catalogCoverage: .wholeLibrary)
+        await seed.waitFor { engine.count("prepare") == 1 }
+        XCTAssertEqual(engine.count("prepare"), 1)
+        XCTAssertEqual(controller.routeRecoveryFailedAtMilliseconds, 90_000,
+                       "A failure before first audio must keep the resumed start's recovery baseline")
+    }
+
+    func testEditingAwayAnUnreadSuccessorRetiresItsPreloadRetry() async throws {
+        for replace in [false, true] {
+            let (fixture, first) = try await playingWithUnreadSuccessor()
+            let successor = try XCTUnwrap(fixture.tracks.last)
+            let clock = VirtualRecoveryClock()
+            fixture.controller.routeRecoveryNow = { clock.now }
+            var requested: [DulcetProviderItemID] = []
+            fixture.controller.lookupQueuedTrack = { id, reply in
+                requested.append(id)
+                reply(nil)
+                return HeldQueueTrackLookup()
+            }
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { requested == [successor.id] }
+            XCTAssertEqual(fixture.controller.preloadLookupRetry?.trackID, successor.id)
+            if replace {
+                XCTAssertTrue(fixture.controller.edit(.playNext(fixture.addition(["b"]))))
+                _ = try await fixture.waitForPreload(rawID: "b")
+            } else {
+                XCTAssertTrue(fixture.controller.edit(.clearUpcoming))
+            }
+            XCTAssertNil(fixture.controller.preloadLookupRetry)
+            clock.advance(milliseconds: 6_000)
+            fixture.emit(.positionChanged(attemptID: first, mediaPosition: 7,
+                monotonicTime: .init(uptimeNanoseconds: 7_000_000_000)))
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 7_000 }
+            XCTAssertEqual(requested, [successor.id])
+        }
+    }
+
+    func testNextRetiresBoundaryLookupBeforeLateSuccess() async throws {
+        let (fixture, first) = try await playingWithUnreadSuccessor()
+        let hidden = try XCTUnwrap(fixture.tracks.last)
+        let lookup = HeldQueueTrackLookup()
+        var reply: (@MainActor (DulcetTrack?) -> Void)?
+        fixture.controller.lookupQueuedTrack = { _, completion in
+            reply = completion
+            return lookup
+        }
+        fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
+        await fixture.waitFor { reply != nil }
+        fixture.controller.send(.next)
+        let next = try await fixture.waitForPrepare(rawID: "b", after: 1)
+        XCTAssertTrue(lookup.cancelled)
+        try XCTUnwrap(reply)(hidden)
+        await Task.yield()
+        XCTAssertEqual(fixture.engine.count("prepare"), 2)
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.attemptId, next.rawValue)
+    }
+
+    private func playingWithUnreadSuccessor() async throws -> (Fixture, DulcetPlaybackAttemptID) {
+        let fixture = makeFixture(tracks: ["a", "b", "x"], unreadRawID: "x")
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        await fixture.waitFor { fixture.engine.count("play") > 0 }
+        let insertion = fixture.queue.enqueue(insertion: ApplePlaybackQueueInsertionDto(
+            items: [ApplePlaybackQueueItemDto(providerInstanceId: provider, rawId: "x", durationMilliseconds: 120_000)],
+            sourceKind: "search", sourceRawId: nil, sourceDisplayName: "Search", mode: "playNext"
+        ))
+        XCTAssertNil(insertion.errorKind)
+        return (fixture, first)
     }
 
     func testColdTranscodeAtZeroServerOffsetNeverClaimsNativeSeekability() async throws {
@@ -368,13 +591,64 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
+    func testRemoteSuccessorRecoversBeforeItsFirstAudioAtANaturalBoundary() async throws {
+        for pausedByListener in [false, true] {
+            let (fixture, first) = try await playingWithUnreadSuccessor()
+            let successor = try XCTUnwrap(fixture.tracks.last)
+            var delays: [Int64] = []
+            var backoffCancelled = false
+            fixture.controller.routeRecoverySleep = { delay in
+                delays.append(delay)
+                if delay > 0 {
+                    defer { backoffCancelled = Task.isCancelled }
+                    try await Task.sleep(for: .seconds(120))
+                }
+            }
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+            // The unread successor can be looked up at the boundary after its earlier preload failed.
+            fixture.controller.lookupQueuedTrack = { _, completion in
+                completion(successor)
+                return HeldQueueTrackLookup()
+            }
+            fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
+            let attempt = try await fixture.waitForPrepare(rawID: successor.id.rawID, after: 1)
+            let session = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession)
+
+            fixture.emit(.failedBeforeStart(attemptID: attempt, error: .transport))
+            await fixture.waitFor { !delays.isEmpty }
+            XCTAssertGreaterThan(try XCTUnwrap(delays.first), 0)
+            if pausedByListener { fixture.controller.send(.pause) }
+            fixture.controller.setServerAvailable(true)
+
+            if pausedByListener {
+                await fixture.waitFor { backoffCancelled }
+                XCTAssertTrue(backoffCancelled)
+                XCTAssertEqual(delays.count, 1)
+                XCTAssertEqual(fixture.engine.count("prepare"), 2)
+            } else {
+                let retry = try await fixture.waitForPrepare(rawID: successor.id.rawID, after: 2)
+                XCTAssertNotEqual(retry, attempt)
+                XCTAssertEqual(delays.last, 0)
+                XCTAssertEqual(fixture.session(ofPrepare: retry), session.playbackSessionId)
+                XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.queueEntryId, session.queueEntryId)
+                XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds, session.positionMilliseconds)
+                XCTAssertEqual(fixture.engine.count("seek"), 0)
+            }
+        }
+    }
+
     func testServerReturnWhileNetworkStaysSatisfiedWakesOnlyWantedPlayback() async throws {
         for pausedByListener in [false, true] {
             let fixture = makeFixture(tracks: ["a"])
             var delays: [Int64] = []
+            var backoffCancelled = false
             fixture.controller.routeRecoverySleep = { delay in
                 delays.append(delay)
-                if delay > 0 { try await Task.sleep(for: .seconds(120)) }
+                if delay > 0 {
+                    defer { backoffCancelled = Task.isCancelled }
+                    try await Task.sleep(for: .seconds(120))
+                }
             }
             fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
             let attempt = try await fixture.waitForPrepare(rawID: "a")
@@ -391,7 +665,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             fixture.controller.setServerAvailable(true)
 
             if pausedByListener {
-                try await Task.sleep(for: .milliseconds(50))
+                await fixture.waitFor { backoffCancelled }
+                XCTAssertTrue(backoffCancelled)
                 XCTAssertEqual(delays.count, 1)
                 XCTAssertEqual(fixture.engine.count("prepare"), 1)
             } else {
@@ -402,6 +677,36 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 42)
             }
         }
+    }
+
+    func testServerReturnCannotWakeAnArmedRecoveryForASupersededAttempt() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        var sleeping = false
+        var cancelled = false
+        fixture.controller.routeRecoverySleep = { delay in
+            sleeping = true
+            if delay > 0 {
+                do { try await Task.sleep(for: .seconds(120)) }
+                catch { cancelled = true; throw error }
+            }
+        }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+        fixture.emit(.failedAfterPartial(attemptID: first, position: 42, error: .transport))
+        await fixture.waitFor { sleeping }
+        XCTAssertTrue(sleeping)
+
+        // Move the core without sending a native control that independently cancels the task.
+        let new = try XCTUnwrap(fixture.queue.next(shouldAutoPlay: true).startDirective)
+        XCTAssertNotEqual(new.attemptId, first.rawValue)
+        fixture.controller.setServerAvailable(true)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(cancelled, "The server-return edge must leave the superseded attempt alone")
+        XCTAssertEqual(fixture.engine.count("prepare"), 1)
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.attemptId, new.attemptId)
     }
 
     func testUnknownServerDurationReachesTheQueueAndDecoderDurationReachesPresentation() async throws {
@@ -2685,7 +2990,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         sourceContainer: DulcetAudioContainer = .mp3,
         downloadController: (any DulcetDownloadControlling)? = nil,
         duration: Duration? = .seconds(120),
-        databaseName: String = ":memory:"
+        databaseName: String = ":memory:",
+        unreadRawID: String? = nil
     ) -> Fixture {
         let tracks = rawIDs.map { rawID in
             DulcetTrack(
@@ -2709,7 +3015,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         let controller = DulcetCorePlaybackController(
             queueClient: queue,
             engine: engine,
-            catalog: tracks,
+            catalog: tracks.filter { $0.id.rawID != unreadRawID },
             downloadController: downloadController,
             artworkFetcher: artwork == nil ? nil : fetcher,
             identityDatabaseName: databaseName
@@ -2747,7 +3053,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
 
 @MainActor
 private final class HeldQueueTrackLookup: DulcetLibraryReaderCancellable {
-    func cancel() {}
+    private(set) var cancelled = false
+    func cancel() { cancelled = true }
 }
 
 /// Only the OS engine is simulated: cache promotion and local validation use the exported
