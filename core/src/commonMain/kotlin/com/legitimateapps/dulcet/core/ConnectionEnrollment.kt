@@ -662,7 +662,7 @@ internal class ConnectionEnrollmentService(
                 }
                 is AccountConnectionResult.Failed -> {
                     // When saving Home + Away while away on WAN/cellular, an explicit local HTTP Home
-                    // hostname (e.g. http://nas.local:4533) cannot resolve via LAN DNS, which
+                    // hostname (such as a .local LAN name) cannot resolve via LAN DNS, which
                     // LocalHttpConnectionPolicy maps to LocalExceptionViolated. If DNS returned no
                     // addresses (never a public IP) and the host is a local-only name or the saved
                     // anchor, treat it as Unreachable so the pair can still be saved via Away.

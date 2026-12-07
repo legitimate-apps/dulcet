@@ -545,7 +545,12 @@ public class AccountConnector private constructor(
                 ) {
                     val parsed = try { Url(resource) } catch (_: Exception) { null }
                     if (parsed != null && parsed.protocol.name == "http" && parsed.host.isPermittedLocalHttpAddress()) {
-                        "http://$hostHeader${parsed.encodedPath}"
+                        buildString {
+                            append(parsed.protocol.name)
+                            append("://")
+                            append(hostHeader)
+                            append(parsed.encodedPath)
+                        }
                     } else {
                         resource
                     }
