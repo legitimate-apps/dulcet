@@ -25,6 +25,7 @@ def method(name):
     return source[start:end].replace('    private func ', '    func ', 1)
 
 bodies = '\n'.join(method(name) for name in ('startTask', 'startFramingVerification'))
+has_wifi_gate = 'requiresWiFi(' in bodies
 if args.negative_control:
     # Model the dangerous alternate-route bypass: fresh ephemeral defaults and a widened request.
     bodies = '\n'.join(line for line in bodies.splitlines()
@@ -96,13 +97,15 @@ typealias URLSessionDownloadTask = SessionTask
     static var path = 0
     static var resumptions = 0
     static var dispatched = 0
+    static var opaqueResumptions = 0
     let configuration: URLSessionConfiguration
     init(configuration: URLSessionConfiguration, delegate: FramingDownloadDelegate? = nil, delegateQueue: OperationQueue? = nil) {
         self.configuration = configuration.copy() as! URLSessionConfiguration
     }
     func downloadTask(with request: URLRequest) -> SessionTask { SessionTask(request: request, configuration: configuration) }
     func downloadTask(withResumeData data: Data) -> SessionTask {
-        downloadTask(with: URLRequest(url: URL(string: "https://alternate.example.invalid/music/rest/stream")!))
+        Self.opaqueResumptions += 1
+        return downloadTask(with: URLRequest(url: URL(string: "https://alternate.example.invalid/music/rest/stream")!))
     }
     func downloadTask(with request: URLRequest, completionHandler: @escaping (URL?, URLResponse?, Error?) -> Void) -> SessionTask {
         downloadTask(with: request)
@@ -118,7 +121,11 @@ enum DulcetMediaTransport {
     static func requireCompleteHTTPBodies(in configuration: URLSessionConfiguration) {}
 }
 @MainActor final class Controller {
-    struct FramingVerification { let session: Session; let downloadIdentifier: String }
+    struct FramingVerification {
+        let session: Session
+        let downloadIdentifier: String
+        var wifiOnly: Bool = false
+    }
     struct DeliveryAuthority { let downloadIdentifier: String; let token: UUID; let routeBaseURL: String; let routeGeneration: Int64 }
     let sessionConfiguration: URLSessionConfiguration
     lazy var session = Session(configuration: sessionConfiguration)
@@ -127,6 +134,10 @@ enum DulcetMediaTransport {
     var identityRejected = false
     var reconciliationGeneration = 1
     var knownTaskIdentifiers: [Int: String] = [:]
+    var knownTasks: [Int: SessionTask] = [:]
+    var wifiOnly = false
+    var allowAutomaticDownloadsOnCurrentNetwork = false
+    var canStageWiFiOnlyTasks = true
     var missingFileRawIDs: Set<String> = []
     var pendingMissingNoticeRawIDs: Set<String> = []
     var pendingRouteStarts: [String: (prepared: ApplePreparedDownloadDto, itemID: DulcetProviderItemID, request: URLRequest, generation: Int)] = [:]
@@ -139,6 +150,9 @@ enum DulcetMediaTransport {
     var authorizedTaskGenerations: [Int: Int] = [:]
     var framingVerificationSessions: [UUID: FramingVerification] = [:]
     init(_ configuration: URLSessionConfiguration) { sessionConfiguration = configuration }
+    func requiresWiFi(_ identifier: String) -> Bool { wifiOnly }
+    func pauseDownloadForWiFi(identifier: String) { preconditionFailure("background tasks must stage") }
+    func status(for item: DulcetProviderItemID) -> DulcetDownloadState { .downloading }
     func publish(_ state: DulcetDownloadState, for item: DulcetProviderItemID) {}
     func scheduleNextDownload() {}
     func probe(_ message: String) {}
@@ -192,11 +206,38 @@ __BODIES__
             precondition(Session.resumptions == 1 && Session.dispatched == 0, "a request denial cannot be widened by recovery")
             count += 1
         }
+        if __HAS_WIFI_GATE__ {
+            for path in 0..<3 {
+                for mode in ["fresh", "resume", "framing"] {
+                    let configuration = URLSessionConfiguration.ephemeral
+                    let controller = Controller(configuration)
+                    controller.wifiOnly = true
+                    controller.client!.useResumeData = mode == "resume"
+                    let request = URLRequest(url: URL(string: "https://alternate.example.invalid/music/rest/stream")!)
+                    Session.path = path
+                    Session.resumptions = 0
+                    Session.dispatched = 0
+                    Session.opaqueResumptions = 0
+                    if mode == "framing" {
+                        let old = SessionTask(request: request, configuration: configuration)
+                        old.taskDescription = "same-download-id"
+                        controller.startFramingVerification(task: old, authorizedGeneration: 1, authority: nil)
+                    } else {
+                        controller.startTask(prepared: ApplePreparedDownloadDto(), itemID: DulcetProviderItemID(rawID: "song"), request: request)
+                    }
+                    precondition(Session.resumptions == 1 && Session.dispatched == 0,
+                                 "Wi-Fi-only request must stage without dispatching on the restricted path")
+                    precondition(Session.opaqueResumptions == 0, "an old resume blob must not widen the Wi-Fi-only policy")
+                    count += 1
+                }
+            }
+        }
         print("DOWNLOAD NETWORK PERMISSIONS controls=\(count) denied-dispatches=0 positive-controls=9")
     }
 }
 '''
-harness = harness.replace('__PARAMETERS__', mapping).replace('__BODIES__', bodies)
+harness = (harness.replace('__PARAMETERS__', mapping).replace('__BODIES__', bodies)
+           .replace('__HAS_WIFI_GATE__', str(has_wifi_gate).lower()))
 with tempfile.TemporaryDirectory(prefix='dulcet-download-permissions-') as temporary:
     directory = Path(temporary)
     source_path = directory / 'main.swift'

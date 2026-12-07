@@ -1789,9 +1789,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                                         routeBaseURL: routeBasesByTaskIdentifier[task.taskIdentifier],
                                         routeGeneration: routeGenerationsByTaskIdentifier[task.taskIdentifier] ?? -1), delegateQueue: .main)
         let wifiOnly = requiresWiFi(downloadIdentifier)
-        request.allowsCellularAccess = !wifiOnly && configuration.allowsCellularAccess
-        request.allowsExpensiveNetworkAccess = !wifiOnly && configuration.allowsExpensiveNetworkAccess
-        request.allowsConstrainedNetworkAccess = !wifiOnly && configuration.allowsConstrainedNetworkAccess
+        request.allowsCellularAccess = request.allowsCellularAccess && configuration.allowsCellularAccess && !wifiOnly
+        request.allowsExpensiveNetworkAccess = request.allowsExpensiveNetworkAccess && configuration.allowsExpensiveNetworkAccess && !wifiOnly
+        request.allowsConstrainedNetworkAccess = request.allowsConstrainedNetworkAccess && configuration.allowsConstrainedNetworkAccess && !wifiOnly
         framingVerificationSessions[token] = FramingVerification(session: verification, downloadIdentifier: downloadIdentifier, wifiOnly: wifiOnly)
         let replacement = verification.downloadTask(with: request) { [weak self] location, response, error in
             MainActor.assumeIsolated {
