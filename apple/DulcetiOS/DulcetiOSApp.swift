@@ -48,7 +48,7 @@ struct DulcetiOSApp: App {
                 source: DulcetDeterministicDataSource(
                     initialState: .accountConnectIdle,
                     failingTrackTitles: failingTrack.map { [$0] } ?? [],
-                    // Up Next's reorder proof needs a queue with entry identities.
+                    // Up Next's gesture proofs need a queue with entry identities.
                     queueEditingEnabled: arguments.contains("-dulcet-layout-fixture-editable-queue")
                 )
             ))

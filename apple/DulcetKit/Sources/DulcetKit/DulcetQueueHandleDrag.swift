@@ -168,6 +168,24 @@ enum DulcetQueueCarryDirection {
     case horizontal
 }
 
+struct DulcetQueueFlickVelocity {
+    private var first: (point: CGPoint, time: CFTimeInterval)?
+    private var last: (point: CGPoint, time: CFTimeInterval)?
+
+    mutating func record(_ point: CGPoint, at time: CFTimeInterval) {
+        if first == nil { first = (point, time) }
+        last = (point, time)
+    }
+
+    var velocity: CGPoint? {
+        guard let first, let last else { return nil }
+        let elapsed = last.time - first.time
+        guard elapsed > 0 else { return nil }
+        return CGPoint(x: (last.point.x - first.point.x) / elapsed,
+                       y: (last.point.y - first.point.y) / elapsed)
+    }
+}
+
 enum DulcetQueueCarryDirectionLock {
     static let distance: CGFloat = 8 // design-token: allow gesture direction threshold, not layout
 
@@ -178,8 +196,10 @@ enum DulcetQueueCarryDirectionLock {
         return vertical > horizontal ? .vertical : .horizontal
     }
 
-    static func removesOnRelease(translation: CGSize, velocity: CGPoint) -> Bool {
-        translation.width <= -120 && velocity.x <= -1000 && abs(translation.width) > abs(translation.height)
+    static func removesOnRelease(translation: CGSize, velocity: CGPoint, rowWidth: CGFloat) -> Bool {
+        abs(translation.width) > abs(translation.height)
+            && (translation.width <= -rowWidth * 0.75
+                || (translation.width <= -120 && velocity.x <= -1000))
     }
 }
 
@@ -254,9 +274,9 @@ final class DulcetQueueHandleMarkerView: UIView {
 }
 
 /// The Up Next reorder drag, owned by the list's scroll view rather than by a row: a touch starts
-/// on a grabber, but only clear vertical movement claims it. Horizontal motion stays out of reorder:
-/// native partial swipes reveal Remove and a fast flick commits once here. During a vertical carry
-/// the recognizer takes the touch from the list's pan
+/// on a grabber, but only clear vertical movement claims it. Horizontal motion leaves native partial
+/// swipes free to reveal Remove; a fast flick or a swipe past most of the row commits once here.
+/// During a vertical carry the recognizer takes the touch from the list's pan
 /// (so the list does not scroll under the finger as well), and near the list's top or bottom edge
 /// it scrolls the list itself, so a row can be carried past the screen in one drag.
 final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
@@ -283,7 +303,7 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
     private var horizontal = false
     private var startX: CGFloat = 0
     private var startY: CGFloat = 0
-    private var startTime: CFTimeInterval = 0
+    private var flickVelocity = DulcetQueueFlickVelocity()
     private var displayLink: CADisplayLink?
     private var lastTick: CFTimeInterval?
     private var zoneEntered: CFTimeInterval?
@@ -311,11 +331,12 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
         DulcetUIProofMarkers.record("queue-carry:touch")
         startX = first.location(in: nil).x
         startY = first.location(in: nil).y
-        startTime = first.timestamp
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let touch, touches.contains(touch), !horizontal else { return }
+        guard let touch, touches.contains(touch) else { return }
+        flickVelocity.record(touch.location(in: nil), at: touch.timestamp)
+        guard !horizontal else { return }
         let point = touch.location(in: nil)
         let translation = CGSize(width: point.x - startX, height: point.y - startY)
         if state == .possible {
@@ -348,11 +369,11 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
         if state == .possible {
             let point = touch.location(in: nil)
             let translation = CGSize(width: point.x - startX, height: point.y - startY)
-            let elapsed = max(touch.timestamp - startTime, 0.001)
-            let velocity = CGPoint(x: translation.width / elapsed, y: translation.height / elapsed)
-            if horizontal, DulcetQueueCarryDirectionLock.removesOnRelease(
-                translation: translation, velocity: velocity
-            ) {
+            let velocity = flickVelocity.velocity ?? .zero
+            if horizontal, let rowWidth = view?.bounds.width,
+               DulcetQueueCarryDirectionLock.removesOnRelease(
+                   translation: translation, velocity: velocity, rowWidth: rowWidth
+               ) {
                 callbacks?.remove()
                 callbacks = nil
                 state = .ended
@@ -378,6 +399,7 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
         finish(.cancelled)
         touch = nil
         horizontal = false
+        flickVelocity = DulcetQueueFlickVelocity()
         lastTick = nil
         zoneEntered = nil
     }
@@ -439,7 +461,9 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
         if let marker = view as? DulcetQueueHandleMarkerView { return marker }
         for child in view.subviews where !child.isHidden && child.alpha > 0.01 && child.isUserInteractionEnabled {
             let local = view.convert(point, to: child)
-            guard child.bounds.contains(local) else { continue }
+            // Include the handle's trailing edge; keep vertical bounds half-open between adjacent rows.
+            guard local.x >= child.bounds.minX, local.x <= child.bounds.maxX,
+                  local.y >= child.bounds.minY, local.y < child.bounds.maxY else { continue }
             if let marker = marker(at: local, in: child) { return marker }
         }
         return nil
