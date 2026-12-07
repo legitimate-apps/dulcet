@@ -6,6 +6,7 @@ import SwiftUI
 
 enum DulcetAccountConnectionFocus: String, Sendable {
     case serverAddress
+    case connectionHomeAddress
     case connectionHTTPSAddress
     case username
     case password
@@ -16,7 +17,7 @@ enum DulcetAccountConnectionFocus: String, Sendable {
     /// A text field or secure field, which takes focus whatever the keyboard-navigation setting.
     var editsText: Bool {
         switch self {
-        case .serverAddress, .connectionHTTPSAddress, .username, .password: true
+        case .serverAddress, .connectionHomeAddress, .connectionHTTPSAddress, .username, .password: true
         case .allowLocalHTTP, .primaryAction, .tryAgain: false
         }
     }
@@ -53,6 +54,7 @@ struct DulcetAccountConnectionView: View {
     /// with the person's own attempt, whose snapshot can equal the retry's; this draws it anyway.
     @State private var primaryActionCount = 0
     @State private var connectionState: DulcetConnectionsState?
+    @State private var connectionHomeAddress = ""
     @State private var connectionHTTPSAddress = ""
     @State private var enrollingConnections = false
     @State private var connectionEnrollmentID: UUID?
@@ -487,10 +489,23 @@ struct DulcetAccountConnectionView: View {
                         .accessibilityIdentifier("dulcet.connections")
 #endif
                 } label: {
-                    Label(DulcetStrings.connectionsTitle, systemImage: "network")
+                    LabeledContent {
+                        if let active = connectionState?.activeRouteDisplayName {
+                            Text(active)
+                                .dulcetForeground(.secondaryTextOnControl)
+                                .accessibilityIdentifier("dulcet.account.connections.active")
+                        }
+                    } label: {
+                        Label(DulcetStrings.connectionsTitle, systemImage: "network")
+                    }
                 }
                 .accessibilityIdentifier("dulcet.account.connections")
                 .dulcetAccessibilityNavigationRowInsets()
+                .task(id: manager.currentOwnership) {
+                    if connectionState?.ownership != manager.currentOwnership {
+                        connectionState = manager.restore()
+                    }
+                }
             }
 #endif
         }
@@ -517,9 +532,10 @@ struct DulcetAccountConnectionView: View {
             if let connectionState, connectionState.ownership == manager.currentOwnership {
                 let routes = connectionState.routes.filter { !$0.removed }
                 let offline = connectionState.enrolled && !connectionState.routes.contains(where: { $0.selected && ($0.verifiedAtEnrollment || $0.checkResult == "Ready") && !$0.removed })
+                let usesManualForm = connectionState.isManual || (!connectionState.enrolled && !connectionState.ownership.hasDulcetLineage)
                 if connectionState.enrolled {
                     Section {
-                        Text(DulcetStrings.connectionsAutomatic)
+                        Text(connectionState.isManual ? DulcetStrings.connectionsManualAutomatic : DulcetStrings.connectionsAutomatic)
                             .font(.subheadline)
                             .dulcetForeground(.secondaryTextOnControl)
                             .accessibilityIdentifier("dulcet.connections.automatic")
@@ -555,11 +571,32 @@ struct DulcetAccountConnectionView: View {
                             Text(error).accessibilityIdentifier("dulcet.connections.error")
                         }
                     }
+                    if usesManualForm {
+#if os(macOS)
+                        TextField(text: $connectionHomeAddress, prompt: Text(DulcetStrings.serverAddressPlaceholder)) {
+                            Text(DulcetStrings.connectionHomeAddress)
+                        }
+                        .textFieldStyle(.roundedBorder)
+                        .dulcetCredentialInput(.serverAddress)
+                        .focused($focusedControl, equals: .connectionHomeAddress)
+                        .accessibilityIdentifier("dulcet.connections.home-address")
+#elseif os(tvOS)
+                        DulcetTVConnectionsAddressField(
+                            text: $connectionHomeAddress,
+                            title: DulcetStrings.connectionHomeAddress,
+                            identifier: "dulcet.connections.home-address"
+                        )
+#else
+                        TextField(DulcetStrings.connectionHomeAddress, text: $connectionHomeAddress)
+                            .dulcetCredentialInput(.serverAddress)
+                            .accessibilityIdentifier("dulcet.connections.home-address")
+#endif
+                    }
 #if os(macOS)
                     // A Mac form row reads as a field only with its edge and a prompt in it; bare,
                     // the label sat alone and read as static text.
                     TextField(text: $connectionHTTPSAddress, prompt: Text(DulcetStrings.serverAddressPlaceholder)) {
-                        Text(DulcetStrings.connectionHTTPSAddress)
+                        Text(usesManualForm ? DulcetStrings.connectionAwayAddress : DulcetStrings.connectionHTTPSAddress)
                     }
                     .textFieldStyle(.roundedBorder)
                     .dulcetCredentialInput(.serverAddress)
@@ -569,23 +606,44 @@ struct DulcetAccountConnectionView: View {
                     .focused($focusedControl, equals: .connectionHTTPSAddress)
                     .accessibilityIdentifier("dulcet.connections.https-address")
 #elseif os(tvOS)
-                    DulcetTVConnectionsAddressField(text: $connectionHTTPSAddress)
+                    DulcetTVConnectionsAddressField(
+                        text: $connectionHTTPSAddress,
+                        title: usesManualForm ? DulcetStrings.connectionAwayAddress : DulcetStrings.connectionHTTPSAddress,
+                        identifier: "dulcet.connections.https-address"
+                    )
 #else
-                    TextField(DulcetStrings.connectionHTTPSAddress, text: $connectionHTTPSAddress)
+                    TextField(usesManualForm ? DulcetStrings.connectionAwayAddress : DulcetStrings.connectionHTTPSAddress, text: $connectionHTTPSAddress)
                         .dulcetCredentialInput(.serverAddress)
                         .focused($focusedConnectionControl, equals: "")
                         .accessibilityIdentifier("dulcet.connections.https-address")
 #endif
                     connectionsActionRow {
-                        Button(connectionState.canUpgrade && !connectionState.enrolled ? DulcetStrings.upgradeConnectionHTTPS : DulcetStrings.addHTTPSConnection) { enrollConnections(manager, url: connectionHTTPSAddress) }
-                            .disabled(!DulcetConnectionsEnrollmentInput.canSubmit(address: connectionHTTPSAddress, enrolling: enrollingConnections))
-                            .accessibilityIdentifier(connectionState.canUpgrade && !connectionState.enrolled ? "dulcet.connections.upgrade" : "dulcet.connections.add")
+                        if usesManualForm {
+                            Button(DulcetStrings.saveConnections) {
+                                saveHomeAwayConnections(manager, homeURL: connectionHomeAddress, awayURL: connectionHTTPSAddress)
+                            }
+                            .disabled(enrollingConnections || (
+                                connectionHomeAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                connectionHTTPSAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ))
+                            .accessibilityIdentifier("dulcet.connections.add")
+                        } else {
+                            Button(connectionState.canUpgrade && !connectionState.enrolled ? DulcetStrings.upgradeConnectionHTTPS : DulcetStrings.addHTTPSConnection) { enrollConnections(manager, url: connectionHTTPSAddress) }
+                                .disabled(!DulcetConnectionsEnrollmentInput.canSubmit(address: connectionHTTPSAddress, enrolling: enrollingConnections))
+                                .accessibilityIdentifier(connectionState.canUpgrade && !connectionState.enrolled ? "dulcet.connections.upgrade" : "dulcet.connections.add")
+                        }
                     }
-                    if connectionState.verificationAddress != nil {
+                    if connectionState.verificationAddress != nil && (connectionState.enrolled || !usesManualForm) {
                         connectionsActionRow {
-                            Button(DulcetStrings.verifyConnections) { enrollConnections(manager, url: nil) }
-                                .disabled(enrollingConnections)
-                                .accessibilityIdentifier("dulcet.connections.verify")
+                            Button(connectionState.isServerDirectory ? DulcetStrings.verifyConnections : DulcetStrings.testConnections) {
+                                if connectionState.isServerDirectory {
+                                    enrollConnections(manager, url: nil)
+                                } else {
+                                    testManualConnections(manager)
+                                }
+                            }
+                            .disabled(enrollingConnections)
+                            .accessibilityIdentifier("dulcet.connections.verify")
                         }
                     }
                     if enrollingConnections { ProgressView().accessibilityIdentifier("dulcet.connections.verifying") }
@@ -607,8 +665,9 @@ struct DulcetAccountConnectionView: View {
         .task(id: manager.currentOwnership) {
             connectionEnrollmentID = nil
             enrollingConnections = false
-            connectionHTTPSAddress = ""
-            connectionState = manager.restore()
+            let restored = manager.restore()
+            connectionState = restored
+            seedConnectionFields(from: restored)
             connectionObservation?.cancel()
             connectionObservation = manager.observeSelection {
                 connectionState = manager.restore().map { refreshed in
@@ -641,11 +700,11 @@ struct DulcetAccountConnectionView: View {
     /// Local Network link when access was denied, then Remove.
     @ViewBuilder
     private func connectionRouteRows(_ route: DulcetConnectionRow, manager: any DulcetAccountConnectionsManaging, ownership: DulcetConnectionOwnership, neighbour: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: route.statusText == DulcetStrings.connectionDifferentServer ? "exclamationmark.triangle.fill" : (route.selected ? "lock.fill" : "lock"))
+        HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.sm) {
+            Image(systemName: connectionRouteSymbol(for: route))
                 .dulcetForeground(route.selected ? .accentIconOnWindow : .secondaryTextOnControl)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                 // A route without a label is named by its address, shown once.
                 if let label = route.label {
                     Text(label)
@@ -666,6 +725,12 @@ struct DulcetAccountConnectionView: View {
                         .truncationMode(.middle)
                         .accessibilityIdentifier("dulcet.connections.address.\(route.id)")
                 }
+                if route.checkResult == "Unavailable" && route.isTailscaleAddress {
+                    Text(DulcetStrings.connectionTailscaleHint)
+                        .font(.footnote)
+                        .dulcetForeground(.secondaryTextOnControl)
+                        .accessibilityIdentifier("dulcet.connections.tailscale-hint.\(route.id)")
+                }
                 if let checkedAt = route.checkedAt {
                     Text(DulcetStrings.connectionLastChecked(checkedAt.formatted(date: .abbreviated, time: .shortened)))
                         .font(.footnote)
@@ -681,7 +746,11 @@ struct DulcetAccountConnectionView: View {
         }
 #endif
         Button(DulcetStrings.removeConnection, role: .destructive) {
-            self.connectionState = manager.remove(ownership: ownership, routeID: route.id)
+            let updated = manager.remove(ownership: ownership, routeID: route.id)
+            self.connectionState = updated
+            if updated?.isManual == true || updated?.enrolled == false {
+                seedConnectionFields(from: updated)
+            }
 #if os(tvOS)
             // A removed focused button leaves the remote to the system, which falls back to the
             // tab bar, where moving changes tabs. Keep the remote on this page instead.
@@ -705,6 +774,86 @@ struct DulcetAccountConnectionView: View {
 #else
         action()
 #endif
+    }
+
+    private func connectionRouteSymbol(for route: DulcetConnectionRow) -> String {
+        if route.statusText == DulcetStrings.connectionDifferentServer {
+            return "exclamationmark.triangle.fill"
+        }
+        if route.isLocalHTTP {
+            return "network"
+        }
+        return route.selected ? "lock.fill" : "lock"
+    }
+
+    private func seedConnectionFields(from state: DulcetConnectionsState?) {
+        guard let state else {
+            connectionHomeAddress = ""
+            connectionHTTPSAddress = ""
+            return
+        }
+        if state.isServerDirectory || (!state.enrolled && state.ownership.hasDulcetLineage) {
+            connectionHomeAddress = ""
+            connectionHTTPSAddress = ""
+        } else if state.enrolled && state.isManual {
+            connectionHomeAddress = state.homeRoute?.address ?? ""
+            connectionHTTPSAddress = state.awayRoute?.address ?? ""
+        } else {
+            connectionHomeAddress = state.ownership.anchorURL
+            connectionHTTPSAddress = ""
+        }
+    }
+
+    private func saveHomeAwayConnections(_ manager: any DulcetAccountConnectionsManaging, homeURL: String, awayURL: String) {
+        guard let owner = connectionState?.ownership, owner == manager.currentOwnership else { return }
+        let trimmedHome = homeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedAway = awayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedHome.isEmpty && !trimmedAway.isEmpty &&
+            trimmedHome.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/")) ==
+            trimmedAway.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/")) {
+            if let current = connectionState {
+                connectionState = DulcetConnectionsState(
+                    ownership: current.ownership,
+                    routes: current.routes,
+                    enrolled: current.enrolled,
+                    canUpgrade: current.canUpgrade,
+                    error: DulcetStrings.connectionErrorDuplicateAddresses,
+                    isManual: current.isManual
+                )
+            }
+            return
+        }
+        let enrollmentID = UUID()
+        connectionEnrollmentID = enrollmentID
+        connectionState = connectionState?.clearingOperationError()
+        enrollingConnections = true
+        manager.saveHomeAway(
+            ownership: owner,
+            homeURL: trimmedHome.isEmpty ? nil : trimmedHome,
+            awayURL: trimmedAway.isEmpty ? nil : trimmedAway
+        ) { result in
+            guard connectionEnrollmentID == enrollmentID, manager.currentOwnership == owner else { return }
+            connectionState = result
+            if result?.error == nil {
+                seedConnectionFields(from: result)
+            }
+            enrollingConnections = false
+            connectionEnrollmentID = nil
+        }
+    }
+
+    private func testManualConnections(_ manager: any DulcetAccountConnectionsManaging) {
+        guard let owner = connectionState?.ownership, owner == manager.currentOwnership else { return }
+        let enrollmentID = UUID()
+        connectionEnrollmentID = enrollmentID
+        connectionState = connectionState?.clearingOperationError()
+        enrollingConnections = true
+        manager.testConnections(ownership: owner) { result in
+            guard connectionEnrollmentID == enrollmentID, manager.currentOwnership == owner else { return }
+            connectionState = result
+            enrollingConnections = false
+            connectionEnrollmentID = nil
+        }
     }
 
     private func enrollConnections(_ manager: any DulcetAccountConnectionsManaging, url: String?) {
@@ -1587,17 +1736,19 @@ struct DulcetAccountConnectionView: View {
 /// Connections page's scope rather than the previous Account page's scope.
 private struct DulcetTVConnectionsAddressField: View {
     @Binding var text: String
+    var title: String = DulcetStrings.connectionHTTPSAddress
+    var identifier: String = "dulcet.connections.https-address"
     @FocusState private var isFocused: Bool
 
     var body: some View {
         TextField(text: $text,
-            prompt: Text(DulcetStrings.connectionHTTPSAddress).dulcetPromptForeground(
+            prompt: Text(title).dulcetPromptForeground(
                 isFocused ? .accountPromptOnTVFocus : .accountPromptOnTVWindow)) {
-            Text(DulcetStrings.connectionHTTPSAddress)
+            Text(title)
         }
         .focused($isFocused)
         .dulcetCredentialInput(.serverAddress)
-        .accessibilityIdentifier("dulcet.connections.https-address")
+        .accessibilityIdentifier(identifier)
 #if DEBUG
         .onChange(of: isFocused) { _, focused in
             DulcetNativeTrace.arrival("connectionsAddress focused=\(focused)")

@@ -22,6 +22,8 @@ public object ServerIdentityPolicy {
     internal fun requiresDiscovery(previous: String, serverType: String): Boolean =
         decode(previous)?.let { it.first == serverType.trim().lowercase() && it.second.isNotEmpty() } == true
 
+    internal fun serverType(identity: String): String = decode(identity)?.first.orEmpty()
+
     private fun decode(value: String): Pair<String, String>? = try {
         val parts = Json.parseToJsonElement(value).jsonArray
         if (parts.size != 2 || parts.any { !it.jsonPrimitive.isString }) null

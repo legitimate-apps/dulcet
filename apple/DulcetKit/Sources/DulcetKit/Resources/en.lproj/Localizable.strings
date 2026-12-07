@@ -655,9 +655,35 @@
 "discover.discoverSongPosition" = "Song %ld";
 
 "account.connections.automatic" = "Automatic · Uses the server administrator’s connection order";
+"account.connections.manualAutomatic" = "Automatic · Switches between Home and Away when your network changes";
 "account.connections.differentServer" = "Different server · Connection refused";
 "account.connections.lastChecked" = "Last checked: %@";
 "account.connections.remove.named" = "Remove connection: %@";
+"account.connections.currentLocal" = "Current local connection";
+"account.connections.verifiedLocal" = "Verified local connection";
+"account.connections.failure.timeout" = "Unavailable · Timed out";
+"account.connections.failure.tls" = "Unavailable · Untrusted certificate";
+"account.connections.failure.notSubsonic" = "Unavailable · Not a music server";
+"account.connections.failure.auth" = "Unavailable · Sign-in refused";
+"account.connections.failure.redirect" = "Unavailable · Redirect blocked";
+"account.connections.tailscaleHint" = "Check that Tailscale is connected on this device.";
+"account.connections.homeAddress" = "Home address";
+"account.connections.awayAddress" = "Away address (HTTPS)";
+"account.connections.save" = "Save Connections";
+"account.connections.test" = "Test Connections";
+"account.connections.error.invalidUrl" = "Enter a valid server address.";
+"account.connections.error.awayHttps" = "This server address must use HTTPS.";
+"account.connections.error.duplicate" = "Home and Away addresses must be different.";
+"account.connections.error.tls" = "The server’s TLS certificate is not trusted.";
+"account.connections.error.notSubsonic" = "That address did not answer like a music server. Check for a proxy or sign-in page.";
+"account.connections.error.auth" = "Your saved username and password were refused at that address.";
+"account.connections.error.differentServer" = "That address belongs to a different server. Your saved library is unchanged.";
+"account.connections.error.unreachable" = "Could not reach that server address. Check your network and try again.";
+"account.connections.error.timeout" = "The connection timed out. Check the address and try again.";
+"account.connections.error.generic" = "Connections could not be verified. Your saved library is unchanged.";
+"account.connections.switchedTo" = "Switched connection to %@";
+"account.connections.switchedAlternate" = "Switched to alternate connection";
+"download.unavailableOffline" = "Connect to your server to download.";
 
 "account.connections.localNetworkBlocked" = "Local Network access blocked";
 "reader.favorites.empty.title" = "No Favorites Yet";

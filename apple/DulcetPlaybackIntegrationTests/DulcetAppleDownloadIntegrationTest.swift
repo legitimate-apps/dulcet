@@ -441,6 +441,170 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertEqual(stoppedNotices, 0)
     }
 
+    func testWaitingAutomaticDownloadResumesImmediatelyWhenWiFiReturnsAfterOfflineValidationFailure() async throws {
+        let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let audio = try Data(contentsOf: audioURL)
+        let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true, holdStreams: true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-wifi-offline-resume-\(UUID())")
+        let databaseName = "dulcet-wifi-offline-resume-\(UUID()).db"
+        let suiteName = "dulcet-wifi-offline-resume-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let providerInstanceID = "wifi-offline-resume-\(UUID())"
+        XCTAssertTrue(AppleMediaBindingClient.shared.acceptServerIdentity(
+            databaseName: databaseName,
+            providerInstanceId: providerInstanceID,
+            identity: #"["navidrome",""]"#
+        ))
+        let controller = DulcetCoreDownloadController(
+            databaseName: databaseName,
+            downloadRootURL: root,
+            sessionConfiguration: .ephemeral,
+            defaults: defaults
+        )
+        let account = DulcetPlaybackAccount(
+            providerInstanceID: providerInstanceID,
+            normalizedServerURL: server.baseURL.absoluteString,
+            username: fixtureUsername,
+            password: fixturePassword,
+            allowLocalHTTP: true,
+            credentialGeneration: 1
+        )
+        defer {
+            controller.disconnect()
+            server.stop()
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: root)
+            removeAdapterTestDatabase(databaseName)
+        }
+        controller.configure(account: account)
+        controller.setAutomaticDownloadContactPermitted(true)
+        try await waitUntil(timeout: .seconds(5), failureMessage: "controller did not reconcile") {
+            controller.offlineLibraryStorage.cacheBudgetBytes > 0
+        }
+
+        // Start a download on Wi-Fi and convert its retention to automatic-only.
+        let autoTrack = DulcetTrack(
+            id: .init(providerInstanceID: providerInstanceID, rawID: "auto-wifi-offline-track"),
+            title: "Auto Offline Track",
+            credits: [],
+            albumTitle: "Wi-Fi Return Album",
+            duration: .seconds(31),
+            sourceContainer: .mp3,
+            mediaSourceID: nil,
+            artwork: .init(seed: "w", palette: .indigoCoral),
+            albumID: .init(providerInstanceID: providerInstanceID, rawID: "auto-wifi-offline-album")
+        )
+        controller.setAutomaticDownloadsEnabled(true)
+        controller.requestDownload(autoTrack)
+        try await waitUntil(timeout: .seconds(10), failureMessage: "initial stream did not start") {
+            server.requestPaths.filter { $0.contains("stream") }.count >= 1
+        }
+        let databaseFile = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Library/Application Support/databases").appendingPathComponent(databaseName)
+        var dbHandle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(databaseFile.path, &dbHandle), SQLITE_OK)
+        XCTAssertEqual(
+            sqlite3_exec(
+                dbHandle,
+                "UPDATE offline_media_retention SET explicit_download = 0, automatic_download = 1 WHERE raw_id = 'auto-wifi-offline-track';",
+                nil, nil, nil
+            ),
+            SQLITE_OK
+        )
+        sqlite3_close(dbHandle)
+
+        // Simulate leaving Wi-Fi onto cellular while the home server is unreachable:
+        // validation fails and drops remoteEligible to false, and the automatic download waits for Wi-Fi.
+        server.setOffline(true)
+        controller.setNetworkExpensiveOrConstrained(true)
+        try await waitUntil(timeout: .seconds(10), failureMessage: "automatic download did not enter waitingForWiFi") {
+            controller.status(for: autoTrack.id) == .waitingForWiFi
+        }
+        // Reconfigure while offline so remoteEligible is guaranteed false (as after a real LTE validation failure).
+        // Keep automatic contact off during the offline reconfigure so the synthetic automatic row isn't pruned by My Library sync.
+        controller.setAutomaticDownloadContactPermitted(false)
+        controller.configure(account: account)
+        try await waitUntil(timeout: .seconds(5), failureMessage: "offline validation did not hit server") {
+            server.requestPaths.filter { $0.contains("ping") }.count >= 2 &&
+                controller.status(for: autoTrack.id) == .waitingForWiFi
+        }
+        XCTAssertEqual(controller.status(for: autoTrack.id), .waitingForWiFi)
+
+        // Return to Wi-Fi with the server reachable: controller must revalidate remoteEligible
+        // immediately (without waiting for a 30 s retry timer) and finish the waiting download.
+        server.setOffline(false)
+        server.releaseStreams()
+        controller.setNetworkExpensiveOrConstrained(false)
+        try await waitUntil(timeout: .seconds(10), failureMessage: "waiting automatic download stalled after Wi-Fi returned") {
+            controller.status(for: autoTrack.id) == .downloaded
+        }
+    }
+
+    func testPendingManualDownloadShowsQueuedWhileValidationIsPendingAndCompletesOnRecovery() async throws {
+        let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let audio = try Data(contentsOf: audioURL)
+        let server = try ProductionPathLoopbackServer(audio: audio, answersIdentity: true)
+        server.setOffline(true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-pending-queued-\(UUID())")
+        let databaseName = "dulcet-pending-queued-\(UUID()).db"
+        let suiteName = "dulcet-pending-queued-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let providerInstanceID = "pending-queued-\(UUID())"
+        XCTAssertTrue(AppleMediaBindingClient.shared.acceptServerIdentity(
+            databaseName: databaseName,
+            providerInstanceId: providerInstanceID,
+            identity: #"["navidrome",""]"#
+        ))
+        let controller = DulcetCoreDownloadController(
+            databaseName: databaseName,
+            downloadRootURL: root,
+            sessionConfiguration: .ephemeral,
+            defaults: defaults
+        )
+        let account = DulcetPlaybackAccount(
+            providerInstanceID: providerInstanceID,
+            normalizedServerURL: server.baseURL.absoluteString,
+            username: fixtureUsername,
+            password: fixturePassword,
+            allowLocalHTTP: true,
+            credentialGeneration: 1
+        )
+        defer {
+            controller.disconnect()
+            server.stop()
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: root)
+            removeAdapterTestDatabase(databaseName)
+        }
+        controller.configure(account: account)
+        try await waitUntil(timeout: .seconds(5), failureMessage: "controller did not reconcile while offline") {
+            controller.offlineLibraryStorage.cacheBudgetBytes > 0 &&
+                server.requestPaths.contains { $0.contains("ping") }
+        }
+
+        let track = DulcetTrack(
+            id: .init(providerInstanceID: providerInstanceID, rawID: "manual-pending-track"),
+            title: "Pending Manual",
+            credits: [],
+            albumTitle: "Pending Album",
+            duration: .seconds(31),
+            sourceContainer: .mp3,
+            mediaSourceID: nil,
+            artwork: .init(seed: "p", palette: .indigoCoral),
+            albumID: .init(providerInstanceID: providerInstanceID, rawID: "pending-album")
+        )
+        controller.requestDownload(track)
+        XCTAssertEqual(controller.status(for: track.id), .queued,
+            "A manual download queued while validation is pending must report .queued rather than vanishing")
+
+        // Server/route recovers: notifyNetworkOrRouteAvailable triggers validation and completes the queued download.
+        server.setOffline(false)
+        controller.notifyNetworkOrRouteAvailable()
+        try await waitUntil(timeout: .seconds(10), failureMessage: "pending manual download did not complete after recovery") {
+            controller.status(for: track.id) == .downloaded
+        }
+    }
+
     func testChunkedDownloadsRequireTheTerminatingChunkBeforePromotion() async throws {
         let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
         let audio = try Data(contentsOf: audioURL)
@@ -3237,6 +3401,9 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
     private var holdingIdentity = false
     private var heldIdentityResponses: [@Sendable () -> Void] = []
     var hasHeldIdentityAnswer: Bool { lock.withLock { !heldIdentityResponses.isEmpty } }
+    private var offlineStorage = false
+    func setOffline(_ offline: Bool) { lock.withLock { offlineStorage = offline } }
+
     func holdIdentityAnswers() { lock.withLock { holdingIdentity = true } }
     func releaseIdentityAnswers() {
         let answers = lock.withLock {
@@ -3341,7 +3508,14 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
         let request = String(decoding: requestData, as: UTF8.self)
         let path = request.split(separator: " ").dropFirst().first?
             .split(separator: "?").first.map(String.init) ?? ""
-        lock.withLock { pathStorage.append(path) }
+        let isOffline = lock.withLock {
+            pathStorage.append(path)
+            return offlineStorage
+        }
+        if isOffline {
+            connection.cancel()
+            return
+        }
         let rangeHeader = request
             .split(separator: "\r\n")
             .first { $0.lowercased().hasPrefix("range:") }

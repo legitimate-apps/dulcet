@@ -16,12 +16,14 @@ public class AppleConnectionRouteDto internal constructor(
     public val selected: Boolean,
     public val checkResult: String?,
     public val checkedAtEpochMilliseconds: Long?,
+    public val checkErrorKind: String? = null,
 )
 
 public class AppleConnectionsOutcomeDto internal constructor(
     public val routes: List<AppleConnectionRouteDto>,
     public val enrolled: Boolean,
     public val errorKind: String?,
+    public val isManual: Boolean = false,
 )
 
 /** Main-thread facade. SQLite state and the registry restore before any network consumer starts. */
@@ -29,7 +31,16 @@ public class AppleConnectionsClient(private val databaseName: String) {
     private val scope: CoroutineScope = MainScope()
 
     public fun restore(accountId: String, anchorUrl: String, username: String, serverIdentity: String): AppleConnectionsOutcomeDto =
-        withStore { service -> service.restore(OwnershipAnchor(accountId, anchorUrl, username, serverIdentity)).toDto() }
+        restore(accountId, anchorUrl, username, serverIdentity, allowLocalHttp = false)
+
+    public fun restore(
+        accountId: String,
+        anchorUrl: String,
+        username: String,
+        serverIdentity: String,
+        allowLocalHttp: Boolean,
+    ): AppleConnectionsOutcomeDto =
+        withStore { service -> service.restore(OwnershipAnchor(accountId, anchorUrl, username, serverIdentity), allowLocalHttp).toDto() }
 
     /**
      * Establishes only a fresh saved account's media nonce before its first reader opens.
@@ -51,7 +62,17 @@ public class AppleConnectionsClient(private val databaseName: String) {
     }
 
     public fun remove(accountId: String, anchorUrl: String, username: String, serverIdentity: String, routeId: String): AppleConnectionsOutcomeDto =
-        withStore { service -> service.remove(OwnershipAnchor(accountId, anchorUrl, username, serverIdentity), routeId).toDto() }
+        remove(accountId, anchorUrl, username, serverIdentity, routeId, allowLocalHttp = false)
+
+    public fun remove(
+        accountId: String,
+        anchorUrl: String,
+        username: String,
+        serverIdentity: String,
+        routeId: String,
+        allowLocalHttp: Boolean,
+    ): AppleConnectionsOutcomeDto =
+        withStore { service -> service.remove(OwnershipAnchor(accountId, anchorUrl, username, serverIdentity), routeId, allowLocalHttp).toDto() }
 
     public fun startEnroll(
         accountId: String, anchorUrl: String, username: String, serverIdentity: String,
@@ -66,6 +87,93 @@ public class AppleConnectionsClient(private val databaseName: String) {
         bootstrapUrl: String, password: String, completion: (AppleConnectionsOutcomeDto) -> Unit,
     ): ApplePlaybackWireOperation = startEnrollment(accountId, anchorUrl, username, serverIdentity,
         bootstrapUrl, password, true, completion)
+
+    public fun startSaveHomeAway(
+        accountId: String,
+        anchorUrl: String,
+        username: String,
+        serverIdentity: String,
+        password: String,
+        allowLocalHttp: Boolean,
+        homeUrl: String?,
+        awayUrl: String?,
+        completion: (AppleConnectionsOutcomeDto) -> Unit,
+    ): ApplePlaybackWireOperation {
+        val job = scope.launch {
+            val store = try { DulcetDriverFactory(databaseName).openDulcetDatabase() }
+            catch (_: Throwable) { completion(AppleConnectionsOutcomeDto(emptyList(), false, "persistence")); return@launch }
+            val result = try {
+                when (val saved = service(store).saveManualAddresses(
+                    ManualConnectionsSaveRequest(
+                        anchor = OwnershipAnchor(accountId, anchorUrl, username, serverIdentity),
+                        password = password,
+                        allowLocalHttp = allowLocalHttp,
+                        homeUrl = homeUrl,
+                        awayUrl = awayUrl,
+                    ),
+                )) {
+                    is ConnectionEnrollmentResult.Enrolled -> saved.snapshot.toDto()
+                    is ConnectionEnrollmentResult.Failed -> AppleConnectionsOutcomeDto(
+                        emptyList(),
+                        false,
+                        saved.error.connectionFailureKind(),
+                    )
+                }
+            } catch (_: Throwable) { AppleConnectionsOutcomeDto(emptyList(), false, "persistence") }
+            finally { store.close() }
+            completion(result)
+        }
+        return object : ApplePlaybackWireOperation { override fun cancel() { job.cancel() } }
+    }
+
+    public fun startTestConnections(
+        accountId: String,
+        anchorUrl: String,
+        username: String,
+        serverIdentity: String,
+        password: String,
+        allowLocalHttp: Boolean,
+        completion: (AppleConnectionsOutcomeDto) -> Unit,
+    ): ApplePlaybackWireOperation {
+        val job = scope.launch {
+            val store = try { DulcetDriverFactory(databaseName).openDulcetDatabase() }
+            catch (_: Throwable) { completion(AppleConnectionsOutcomeDto(emptyList(), false, "persistence")); return@launch }
+            val result = try {
+                when (val tested = service(store).testManualConnections(
+                    anchor = OwnershipAnchor(accountId, anchorUrl, username, serverIdentity),
+                    password = password,
+                    allowLocalHttp = allowLocalHttp,
+                )) {
+                    is ConnectionEnrollmentResult.Enrolled -> tested.snapshot.toDto()
+                    is ConnectionEnrollmentResult.Failed -> AppleConnectionsOutcomeDto(
+                        emptyList(),
+                        false,
+                        tested.error.connectionFailureKind(),
+                    )
+                }
+            } catch (_: Throwable) { AppleConnectionsOutcomeDto(emptyList(), false, "persistence") }
+            finally { store.close() }
+            completion(result)
+        }
+        return object : ApplePlaybackWireOperation { override fun cancel() { job.cancel() } }
+    }
+
+    /** Proactively re-probes configured routes (e.g. after a network change) and returns the selected route ID. */
+    public fun startRecheckSelection(
+        anchorUrl: String,
+        username: String,
+        completion: (String?) -> Unit,
+    ): ApplePlaybackWireOperation {
+        val job = scope.launch {
+            val selected = try {
+                ConnectionRouteRegistry.recheckAndAcquire(anchorUrl, username).lease?.routeId
+            } catch (_: Throwable) {
+                null
+            }
+            completion(selected)
+        }
+        return object : ApplePlaybackWireOperation { override fun cancel() { job.cancel() } }
+    }
 
     private fun startEnrollment(
         accountId: String, anchorUrl: String, username: String, serverIdentity: String,
@@ -103,7 +211,16 @@ public class AppleConnectionsClient(private val databaseName: String) {
 private fun ConnectionSnapshot.toDto(): AppleConnectionsOutcomeDto {
     val current = ConnectionRouteRegistry.displayed(this)
     return AppleConnectionsOutcomeDto(current.routes.map {
-    AppleConnectionRouteDto(it.id, it.baseUrl, it.label, it.verifiedAtEnrollment, it.removed, it.id == current.selectedRouteId,
-        current.checks[it.id]?.result?.name, current.checks[it.id]?.checkedAtEpochMilliseconds)
-}, enrolled, null)
+        AppleConnectionRouteDto(
+            it.id,
+            it.baseUrl,
+            it.label,
+            it.verifiedAtEnrollment,
+            it.removed,
+            it.id == current.selectedRouteId,
+            current.checks[it.id]?.result?.name,
+            current.checks[it.id]?.checkedAtEpochMilliseconds,
+            current.checks[it.id]?.errorKind,
+        )
+    }, enrolled, null, isManual = isManual)
 }

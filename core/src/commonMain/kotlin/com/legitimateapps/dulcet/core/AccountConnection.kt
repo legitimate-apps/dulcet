@@ -501,7 +501,11 @@ public class AccountConnector private constructor(
             SavedRouteScope(request.serverUrl, request.username, null))
         val lease = savedLease
             ?: return AccountConnectionResult.Failed(DomainError.Transport.Unreachable)
-        val result = connectObserved(request.copy(serverUrl = lease.baseUrl, allowLocalHttp = false),
+        val allowLocalHttpForRoute = request.allowLocalHttp &&
+            lease.revision == 0L &&
+            lease.routeId == MANUAL_HOME_ROUTE_ID &&
+            lease.baseUrl.startsWith("http://")
+        val result = connectObserved(request.copy(serverUrl = lease.baseUrl, allowLocalHttp = allowLocalHttpForRoute),
             identityOnly, expectedIdentity, SavedRouteScope(request.serverUrl, request.username, lease))
         if (!ConnectionRequestAuthorization.isCurrent(request.serverUrl, request.username, lease.baseUrl, lease.generation)) {
             return AccountConnectionResult.Failed(DomainError.Transport.Cancelled)
@@ -531,10 +535,26 @@ public class AccountConnector private constructor(
                 throw RedirectPolicyFailure(DomainError.Transport.Cancelled)
             }
         }
-        fun checkResource(resource: String) {
+        fun checkResource(resource: String, hostHeader: String? = null) {
             checkCurrent()
-            if (lease != null && ConnectionResourcePolicy.resolve(lease.baseUrl, resource) == null) {
-                throw RedirectPolicyFailure(DomainError.Security.ResourceOutsideRoute)
+            if (lease != null) {
+                val candidate = if (lease.revision == 0L &&
+                    lease.routeId == MANUAL_HOME_ROUTE_ID &&
+                    lease.baseUrl.startsWith("http://") &&
+                    !hostHeader.isNullOrBlank()
+                ) {
+                    val parsed = try { Url(resource) } catch (_: Exception) { null }
+                    if (parsed != null && parsed.protocol.name == "http" && parsed.host.isPermittedLocalHttpAddress()) {
+                        "http://$hostHeader${parsed.encodedPath}"
+                    } else {
+                        resource
+                    }
+                } else {
+                    resource
+                }
+                if (ConnectionResourcePolicy.resolve(lease.baseUrl, candidate) == null) {
+                    throw RedirectPolicyFailure(DomainError.Security.ResourceOutsideRoute)
+                }
             }
         }
     }
@@ -556,7 +576,7 @@ public class AccountConnector private constructor(
                 install(RequestTracePlugin) {
                     observe = { request, content ->
                         (logSink as? AccountConnectionDiagnostics)?.observeRequest(request.executionContext)
-                        routeScope?.checkResource(request.url.toString())
+                        routeScope?.checkResource(request.url.toString(), request.headers[HttpHeaders.Host])
                         traceRecorder.observe(request, content)
                     }
                 }
@@ -1550,7 +1570,7 @@ private object SecureSaltSource : SaltSource {
     override fun nextSalt(): String = secureRandomBytes(16).toLowerHex()
 }
 
-private sealed interface NormalizedServerUrl {
+internal sealed interface NormalizedServerUrl {
     data class Valid(val candidates: List<String>) : NormalizedServerUrl
     data class Invalid(val error: DomainError) : NormalizedServerUrl
 }
@@ -1561,7 +1581,7 @@ internal fun savedServerEndpointMatches(savedInput: String, connectedUrl: String
     (normalizeServerUrl(savedInput, allowLocalHttp = true) as? NormalizedServerUrl.Valid)
         ?.candidates?.any { MediaBindingIdentity.sameEndpoint(it, connectedUrl) } == true
 
-private fun normalizeServerUrl(input: String, allowLocalHttp: Boolean): NormalizedServerUrl {
+internal fun normalizeServerUrl(input: String, allowLocalHttp: Boolean): NormalizedServerUrl {
     val trimmed = input.trim()
     if (trimmed.isEmpty()) {
         return NormalizedServerUrl.Invalid(

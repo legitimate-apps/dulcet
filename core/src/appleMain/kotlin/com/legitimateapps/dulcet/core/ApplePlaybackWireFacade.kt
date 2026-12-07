@@ -396,6 +396,19 @@ public class ApplePlaybackWireClient(
         if (!ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)) {
             return evaluateRedirect(sourceUrl, proposedUrl, redirectsAlreadyFollowed)
         }
+        val manualLocalHttp = account.allowLocalHttp &&
+            routeBaseUrl.startsWith("http://") &&
+            ConnectionRouteRegistry.leaseFor(account.normalizedBaseUrl, account.username)?.let {
+                it.revision == 0L && it.routeId == MANUAL_HOME_ROUTE_ID && it.baseUrl == routeBaseUrl
+            } == true
+        if (manualLocalHttp) {
+            // A manual local-HTTP Home route may be pinned to its resolved local IP by LocalHttpConnectionPolicy.
+            // Require both URLs to stay on http:// and delegate local-network + redirect enforcement to evaluateRedirect.
+            if (!sourceUrl.startsWith("http://") || !proposedUrl.startsWith("http://")) {
+                return ApplePlaybackRedirectDecisionDto("reject", emptyList())
+            }
+            return evaluateRedirect(sourceUrl, proposedUrl, redirectsAlreadyFollowed)
+        }
         if (!routeBaseUrl.startsWith("https://") ||
             ConnectionResourcePolicy.resolve(routeBaseUrl, sourceUrl) == null ||
             ConnectionResourcePolicy.resolve(routeBaseUrl, proposedUrl) == null

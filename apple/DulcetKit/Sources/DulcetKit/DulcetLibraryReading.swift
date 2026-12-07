@@ -128,11 +128,57 @@ public protocol DulcetLibraryReaderMaking: AnyObject {
 
 /// What the platform reports about the network, forwarded to the reader (§16.14). The app target
 /// adapts the system's path monitor; tests drive it by hand.
+/// Observable snapshot of the current OS network path (never contains addresses or hostnames).
+/// Shared across reachability consumers (downloads, library reader, and playback recovery).
+public struct DulcetNetworkPathState: Equatable, Sendable {
+    public let isReachable: Bool
+    public let isExpensive: Bool
+    public let isConstrained: Bool
+    public let usesWiFi: Bool
+    public let usesCellular: Bool
+    public let usesWired: Bool
+    public let generation: UInt64
+
+    public init(
+        isReachable: Bool = true,
+        isExpensive: Bool = false,
+        isConstrained: Bool = false,
+        usesWiFi: Bool = false,
+        usesCellular: Bool = false,
+        usesWired: Bool = false,
+        generation: UInt64 = 0
+    ) {
+        self.isReachable = isReachable
+        self.isExpensive = isExpensive
+        self.isConstrained = isConstrained
+        self.usesWiFi = usesWiFi
+        self.usesCellular = usesCellular
+        self.usesWired = usesWired
+        self.generation = generation
+    }
+
+    /// True when the active satisfied path is cellular or otherwise metered/expensive (e.g. a
+    /// Personal Hotspot). Wi-Fi Low Data Mode (`isConstrained` alone) and transient unsatisfied
+    /// handoffs are deliberately excluded so Wi-Fi is never misreported as "Waiting for Wi-Fi".
+    public var isMeteredForDownloads: Bool {
+        guard isReachable else { return false }
+        if isExpensive { return true }
+        return usesCellular && !usesWiFi && !usesWired
+    }
+}
+
 @MainActor
 public protocol DulcetReachabilityMonitoring: AnyObject {
     /// Starts reporting; the handler receives the current state at once and every change after.
     func start(_ handler: @escaping @MainActor (_ reachable: Bool, _ constrained: Bool, _ pathChanged: Bool) -> Void)
     func stop()
+    /// Re-reads the platform's live path (for example on foreground return after toggling Wi-Fi
+    /// in Control Center or Settings) and publishes any missed transition.
+    func refreshCurrentPath()
+}
+
+public extension DulcetReachabilityMonitoring {
+    func refreshCurrentPath() {}
 }
 
 /// Runs an action once, after a delay measured by the monotonic clock, on the main actor. The
@@ -568,12 +614,24 @@ public final class DulcetLibrarySession {
     public func setForeground(_ foreground: Bool) {
         guard foreground != self.foreground else { return }
         self.foreground = foreground
+        if foreground {
+            reachability?.refreshCurrentPath()
+        }
         reader?.setForeground(foreground)
         onConnectionEnvironmentChanged?(foreground, lastReachable != false)
         if foreground {
             reconnect()
         } else {
             endRecoveryRetries()
+        }
+    }
+
+    /// Called when the connection route selector chooses a working route (e.g. switching from Home
+    /// to Away or recovering from an outage) so offline/degraded screens reconnect immediately.
+    public func notifyRouteRecovered() {
+        guard mode != .none, !serverIdentityRejected else { return }
+        if mode == .deviceOnly || connectionFailure != nil || lastReachable == false {
+            reconnect()
         }
     }
 

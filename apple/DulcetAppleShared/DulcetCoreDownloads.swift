@@ -145,6 +145,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var remoteEligible = false
     private var identityRejected = false
     private var identityValidationOperation: (any AppleDownloadOperation)?
+    private var identityValidationID: UUID?
     private var validatingDeliveries: Set<String> = []
     private var deferredPreparations: [(outcome: AppleDownloadPreparationOutcomeDto,
         itemID: DulcetProviderItemID?, generation: Int)] = []
@@ -229,10 +230,32 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard networkExpensiveOrConstrained != effective else { return }
         networkExpensiveOrConstrained = effective
         if allowAutomaticDownloadsOnCurrentNetwork {
-            scheduleNextDownload()
+            notifyNetworkOrRouteAvailable()
         } else {
             cancelAutomaticOnlyTasksForWiFi()
         }
+        stateRefreshHandler?()
+    }
+
+    /// Wakes pending/waiting downloads whenever Wi-Fi returns, a network path becomes reachable,
+    /// or the active connection route switches/recovers — including when `remoteEligible` dropped
+    /// to false during a prior offline/outage window.
+    func notifyNetworkOrRouteAvailable() {
+        guard reconciled, !identityRejected else { return }
+        if !remoteEligible {
+            // Cancel any validation that may be hung waiting on a dead route/socket and probe fresh.
+            identityValidationOperation?.cancel()
+            identityValidationOperation = nil
+            identityValidationID = nil
+            cancelRetry()
+            beginRemoteValidation()
+            return
+        }
+        cancelRetry()
+        if automaticDownloadContactPermitted {
+            reconcileMyLibrary()
+        }
+        resumePendingDownloads()
         stateRefreshHandler?()
     }
 
@@ -580,6 +603,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 pendingTracks.append(track)
             }
             publish(.queued, for: track.id)
+            if reconciled, !remoteEligible, !identityRejected, identityValidationOperation == nil {
+                cancelRetry()
+                beginRemoteValidation()
+            }
             return
         }
         guard prepareOperations[track.id] == nil else { return }
@@ -759,6 +786,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             missingFileRawIDs.remove(id.rawID)
             stoppedNoticeRawIDs.remove(id.rawID)
             return parsed
+        }
+        if pendingTracks.contains(where: { $0.id == id }) || prepareOperations[id] != nil {
+            return .queued
         }
         if parsed == .interrupted && missingFileRawIDs.contains(id.rawID) {
             return .missingFile
@@ -991,10 +1021,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private func validateRemoteAccess(_ completion: @escaping @MainActor (Bool) -> Void) {
         guard let client, !identityRejected else { completion(false); return }
+        identityValidationOperation?.cancel()
         let generation = reconciliationGeneration
+        let validationID = UUID()
+        identityValidationID = validationID
         identityValidationOperation = client.startValidateServerIdentity { [weak self] error in
             Task { @MainActor [weak self] in
-                guard let self, generation == reconciliationGeneration, !identityRejected else { return }
+                guard let self, generation == reconciliationGeneration, !identityRejected,
+                      self.identityValidationID == validationID else { return }
+                self.identityValidationOperation = nil
+                self.identityValidationID = nil
                 if error == "serverIdentityChanged" { rejectServerIdentity(); completion(false); return }
                 if let error {
                     remoteEligible = false
@@ -1005,7 +1041,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                                 .forEach { if $0.state == .running { $0.suspend() } }
                         }
                     }
-                    if ["transport", "timeout", "serverBusy", "server"].contains(error) {
+                    if error == "cancelled" {
+                        scheduleRetry(at: Date().downloadWallClockMilliseconds + 1_000)
+                    } else if ["transport", "timeout", "serverBusy", "server"].contains(error) {
                         scheduleRetry(at: Date().downloadWallClockMilliseconds + 30_000)
                     }
                 }
@@ -1462,7 +1500,6 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             if !prepared.isExplicit && !automaticDownloadsOnCellular {
                 request.allowsCellularAccess = false
                 request.allowsExpensiveNetworkAccess = false
-                request.allowsConstrainedNetworkAccess = false
             }
             prepared.hostHeader.map { request.setValue($0, forHTTPHeaderField: "Host") }
             startTask(
