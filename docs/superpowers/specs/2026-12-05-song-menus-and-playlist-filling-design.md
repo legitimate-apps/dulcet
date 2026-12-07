@@ -32,7 +32,7 @@ A seeded read reuses `ListenNowTransport` and `listenNowSpec`, calling `getSimil
 
 ### Add songs from the playlist
 
-`DulcetPlaylistSongPicker` is a sheet with Search and Library choices. Search uses the existing `DulcetReaderSearchModel`; Library uses the existing `.songs` reader window. Song rows reuse the shared row presentation, but activation appends only that song through `DulcetPlaylistEditor.perform(.append(...))` and dismisses the picker. This is the same optimistic, durable editing path as Add to Playlist elsewhere.
+`DulcetPlaylistSongPicker` is a sheet with Search and Library choices. Search uses the existing `DulcetReaderSearchModel`; Library uses the existing `.songs` reader window. Song rows reuse the shared row presentation and hold an ordered pending selection across both sources. Activating a row toggles its check and Added value; Done appends every picked song in pick order through `DulcetPlaylistEditor.perform(.append(...))` and dismisses the picker. Nothing is appended before Done. This is the same optimistic, durable editing path as Add to Playlist elsewhere.
 
 An editable playlist offers Add Songs from its empty state's prominent action, its More menu and Edit's toolbar. Read-only playlists expose none of these. The empty state uses `DulcetStateMessage` without a redundant helper caption, and Play and Shuffle stay hidden until the playlist has songs. On iPhone the resulting confirmation sits below the navigation bar rather than covering Edit. No new layout tokens or search/ranking behavior are introduced.
 
@@ -54,4 +54,4 @@ An iPhone UI proof against the disposable fixture opens Search, Library > Songs,
 
 - Create Station uses the existing `getSimilarSongs2` endpoint directly rather than adding a server or Dulcet API contract.
 - A station action can appear while its candidate read is pending; a live empty or unsupported answer hides it, and activation still requires returned songs.
-- Choosing a song in Add Songs appends it and closes the sheet; another activation repeats the flow.
+- Choosing songs keeps the sheet open; Done appends the pending picks in order, and a later pass may add the same song again.

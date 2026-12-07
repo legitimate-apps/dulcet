@@ -6,6 +6,7 @@ enum DulcetQueueStrings {
     static let nothingUpNext = text("queue.nothingUpNext", "Nothing Up Next")
     static let clear = text("queue.clear", "Clear")
     static let remove = text("queue.remove", "Remove")
+    static let reorder = text("queue.reorder", "Reorder")
     static let playNow = text("queue.playNow", "Play Now")
     static let playNext = text("queue.playNext", "Play Next")
     static let playLater = text("queue.playLater", "Play Last")
@@ -155,7 +156,7 @@ public struct DulcetUpNextSection: View {
                 observeRowFrames()
             }
             .zIndex(lifted ? 1 : 0)
-            .swipeActions(edge: .trailing) {
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if !isEditing && handleDrag == nil {
                     Button(role: .destructive) { remove(entry.id) } label: {
                         Label(DulcetQueueStrings.remove, systemImage: "trash")
@@ -177,6 +178,7 @@ public struct DulcetUpNextSection: View {
     }
 
     private func reorderHandle(entryID: DulcetQueueEntryID) -> AnyView? {
+        DulcetUIProofMarkers.input("handle", touch: model.upcoming.count, point: CGPoint(x: isEditing ? 1 : 0, y: dynamicTypeSize.isAccessibilitySize ? 1 : 0))
         guard showsReorderHandle else { return nil }
         return AnyView(DulcetQueueReorderHandle(callbacks: DulcetQueueHandleCallbacks(
             began: { beginHandleDrag(entryID: entryID) },
@@ -188,6 +190,7 @@ public struct DulcetUpNextSection: View {
                 }
             },
             isActive: { handleDrag != nil },
+            remove: { remove(entryID) },
             finished: { endHandleDrag($0) }
         )))
     }

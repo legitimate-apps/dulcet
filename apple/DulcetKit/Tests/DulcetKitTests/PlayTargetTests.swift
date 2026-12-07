@@ -78,6 +78,19 @@ func anUnknownOrIdlessSourceMatchesNoPage() {
 }
 
 @Test
+func anArtistPlayDoesNotClaimAnArtistSeededStation() {
+    let artist = id("artist-1")
+    let station = playTargetNowPlaying(source: .station, isPlaying: true)
+    #expect(!station.isPlayingTarget(.collection(.artist, artist)))
+
+    let direct = playTargetNowPlaying(
+        source: DulcetPlaybackSource(kind: .artist, id: artist),
+        isPlaying: true
+    )
+    #expect(direct.isPlayingTarget(.collection(.artist, artist)))
+}
+
+@Test
 func aTopResultSongShowsPauseWhateverQueueItIsPlayingFrom() {
     // Played from search, an album or a playlist: it is the same song.
     for source in [

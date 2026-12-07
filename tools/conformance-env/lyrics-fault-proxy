@@ -94,6 +94,10 @@ nothing about whether the create landed. One create is lost per arming, and the 
 `lost` counts the answers dropped, and `creates` every `createPlaylist` of that name forwarded, lost
 or not, since it was last armed; a proof shows from it that the app never sent the create again.
 
+For an album-presentation proof, `POST /__dulcet/year-sentinel?album=<id>&state=on|off`
+injects `year=1` into that album's `getAlbum` and `getAlbumList2` responses. This exercises a
+sentinel a server can send without weakening the scanner's real tag parser.
+
 Requests carry credentials in their query strings, so nothing here ever prints a request line,
 a query or a header: the base handler's request log is silenced, and the only output is the
 listening line and the names of the endpoints that were failed.
@@ -149,6 +153,14 @@ class FaultState:
         self.rule_held = 0
         self.subsonic_error: tuple[str, int] | None = None
         self.subsonic_errors_answered = 0
+        self.year_sentinel: set[str] = set()
+
+    def set_year_sentinel(self, album: str, enabled: bool) -> None:
+        with self.lock:
+            if enabled:
+                self.year_sentinel.add(album)
+            else:
+                self.year_sentinel.discard(album)
 
     def record(self, endpoint: str, fields: dict[str, list[str]]) -> dict[str, object]:
         """Logs a `/rest` request by its endpoint and its `type` and `id`, never anything else."""
@@ -449,6 +461,15 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if path in {"/__dulcet/create-answer-loss", "/__dulcet/create-observations"}:
             self._create_control(path, query)
             return
+        if path == "/__dulcet/year-sentinel":
+            album = (query.get("album") or [""])[0]
+            state = (query.get("state") or [""])[0]
+            if not album or self.command != "POST" or state not in {"on", "off"}:
+                self._send_json(400, {"error": "album and state=on|off are required"})
+                return
+            self.server.state.set_year_sentinel(album, state == "on")
+            self._send_json(200, {"album": album, "sentinel": state == "on"})
+            return
         if path == "/__dulcet/requests":
             since = (query.get("since") or ["0"])[0]
             if not since.isdigit():
@@ -564,6 +585,27 @@ class ProxyHandler(BaseHTTPRequestHandler):
             headers["Host"] = f"{self.server.upstream_host}:{self.server.upstream_port}"
             upstream.request(self.command, self.path, body=body or None, headers=headers)
             response = upstream.getresponse()
+            if rest_endpoint(urlsplit(self.path).path) in {"getAlbum", "getAlbumList2"} and self.server.state.year_sentinel:
+                data = response.read()
+                try:
+                    document = json.loads(data)
+                    payload = document["subsonic-response"]
+                    if isinstance(payload.get("album"), dict) and payload["album"].get("id") in self.server.state.year_sentinel:
+                        payload["album"]["year"] = 1
+                    for album in (payload.get("albumList2") or {}).get("album") or []:
+                        if album.get("id") in self.server.state.year_sentinel:
+                            album["year"] = 1
+                except (ValueError, KeyError, TypeError):
+                    self.send_response(response.status, response.reason)
+                    for name, value in response.getheaders():
+                        if name.lower() not in HOP_BY_HOP:
+                            self.send_header(name, value)
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(data)
+                else:
+                    self._send_json(response.status, document)
+                return response.status
             if lose_answer:
                 # The server has applied it; the app hears only that a gateway failed.
                 response.read()

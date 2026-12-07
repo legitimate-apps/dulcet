@@ -56,6 +56,44 @@ func recognizesTheStockPictureAtEverySizeItIsDecodedTo() {
     }
 }
 
+private func serverStockAlbumLike(_ pixels: Int) -> CGImage {
+    let context = CGContext(
+        data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+    )!
+    context.setFillColor(red: 0x2B / 255, green: 0x2D / 255, blue: 0x33 / 255, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: pixels, height: pixels))
+    context.setFillColor(red: 0x6C / 255, green: 0x70 / 255, blue: 0x7A / 255, alpha: 1)
+    let unit = CGFloat(pixels) / 10
+    // Core Graphics starts at the bottom left; the server's note starts at the top.
+    context.fillEllipse(in: CGRect(x: 3 * unit, y: 2 * unit, width: 3 * unit, height: 2 * unit))
+    context.fill(CGRect(x: 5.5 * unit, y: 3 * unit, width: 0.5 * unit, height: 5 * unit))
+    context.fill(CGRect(x: 5.5 * unit, y: 7.5 * unit, width: 2 * unit, height: 0.5 * unit))
+    return context.makeImage()!
+}
+
+@Test
+func recognizesTheServerStockAlbumAtEveryArtworkSize() {
+    for pixels in [64, 128, 256, 300, 512, 600] {
+        #expect(DulcetStockAlbumImage.measure(serverStockAlbumLike(pixels)), "at \(pixels)")
+    }
+}
+
+@Test
+func stockAlbumDetectionLeavesRealAndDifferentImagesAlone() {
+    let real = square(256, side: 8) { column, row in
+        (column + row) % 2 == 0 ? (130, 90, 200) : (90, 140, 110)
+    }
+    #expect(!DulcetStockAlbumImage.measure(real), "real colour art")
+    #expect(!DulcetStockAlbumImage.measure(stockLike(256)), "the artist stock picture is not an album placeholder")
+    let flat = square(256, side: 8) { _, _ in (0x2B, 0x2D, 0x33) }
+    #expect(!DulcetStockAlbumImage.measure(flat), "a flat dark cover has no note")
+    let samePalette = square(600, side: 20) { column, row in
+        (column / 3 + row / 4) % 2 == 0 ? (0x2B, 0x2D, 0x33) : (0x6C, 0x70, 0x7A)
+    }
+    #expect(!DulcetStockAlbumImage.measure(samePalette), "same-palette art is not the server's note")
+}
+
 @Test
 func leavesRealPicturesAlone() {
     let stripes = square(256, side: 8) { column, row in (column + row) % 2 == 0 ? (130, 90, 200) : (90, 140, 110) }

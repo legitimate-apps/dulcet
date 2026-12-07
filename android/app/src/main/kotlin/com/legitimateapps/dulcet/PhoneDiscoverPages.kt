@@ -250,7 +250,7 @@ internal fun PhoneDiscoverAlbum(
                             item = header,
                             source = WishSource("album", mbid),
                             headerTag = "discover.album.header",
-                            metadata = listOfNotNull(header.releaseDate?.take(4) ?: header.year?.toString(),
+                            metadata = listOfNotNull(displayReleaseYear(header.year, header.releaseDate),
                                 selectedEdition?.trackCount?.let { pluralStringResource(R.plurals.discover_pages_track_count, it, it).replace(" ", "\u00a0") })
                                 .metadataLine(),
                             artwork = {
@@ -271,14 +271,14 @@ internal fun PhoneDiscoverAlbum(
                     if (album?.editions.orEmpty().size > 3) androidx.compose.foundation.layout.Box {
                         val selectedIndex = album?.editions.orEmpty().indexOfFirst { it.releaseId == selectedRelease }.coerceAtLeast(0)
                         androidx.compose.material3.OutlinedButton({ editionsOpen = true }, Modifier.fillMaxWidth().testTag("discover.album.editions")) {
-                            Text(album?.editions?.getOrNull(selectedIndex)?.releaseDate
+                            Text(displayReleaseDate(album?.editions?.getOrNull(selectedIndex)?.releaseDate)
                                 ?: stringResource(R.string.discover_pages_edition_number, selectedIndex + 1), Modifier.weight(1f))
                             Icon(DulcetIcons.ExpandMore, null)
                         }
                         androidx.compose.material3.DropdownMenu(editionsOpen, { editionsOpen = false }) {
                             album?.editions.orEmpty().forEachIndexed { index, edition ->
                                 PhoneMenuItem(
-                                    text = { Text(listOfNotNull(edition.releaseDate?.let(::discoverEditionDate), edition.trackCount?.let {
+                                    text = { Text(listOfNotNull(displayReleaseDate(edition.releaseDate)?.let(::discoverEditionDate), edition.trackCount?.let {
                                         pluralStringResource(R.plurals.discover_pages_track_count, it, it) }).metadataLine()
                                         .ifBlank { stringResource(R.string.discover_pages_edition_number, index + 1) }) },
                                     leadingIcon = { if (edition.releaseId == selectedRelease) Icon(DulcetIcons.Check, null) },
@@ -296,7 +296,7 @@ internal fun PhoneDiscoverAlbum(
                                 onClick = { if (edition.releaseId != selectedRelease) requestedRelease = edition.releaseId },
                                 modifier = Modifier.testTag("discover.album.edition.$index"),
                                 leadingIcon = { if (edition.releaseId == selectedRelease) Icon(DulcetIcons.Check, null) },
-                                label = { Text(listOfNotNull(edition.releaseDate?.let(::discoverEditionDate),
+                                label = { Text(listOfNotNull(displayReleaseDate(edition.releaseDate)?.let(::discoverEditionDate),
                                     edition.trackCount?.let { pluralStringResource(R.plurals.discover_pages_track_count, it, it) })
                                     .metadataLine().ifBlank { stringResource(R.string.discover_pages_edition_number, index + 1) },
                                     maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) })

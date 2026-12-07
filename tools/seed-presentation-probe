@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+
+"""Add the opt-in album-presentation fixtures to a disposable music folder.
+
+The default corpus stays count-sensitive and unchanged. This adds two art-less albums whose server year is
+sentinel 1 and whose artwork resolves to the server's stock note. A real folder cover on the existing
+Durationless album is the positive control.
+The caller starts a fresh server scan.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+from pathlib import Path
+import sys
+
+
+def load_source(name: str, path: Path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.modules[name] = module
+    loader.exec_module(module)
+    return module
+
+
+TOOLS = Path(__file__).resolve().parent
+seed_corpus = load_source("seed_corpus", TOOLS / "seed-corpus")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--music", required=True)
+    parser.add_argument("--runtime", choices=("native", "docker"), required=True)
+    parser.add_argument("--ffmpeg", default="ffmpeg")
+    parser.add_argument("--image")
+    args = parser.parse_args()
+
+    music = Path(args.music).resolve()
+    tools = seed_corpus.MediaTools(music, args.runtime, args.ffmpeg, args.image)
+    undated = music / "Dulcet Fixtures" / "Undated Placeholder" / "01 - Undated Stock Song.flac"
+    if undated.parent.exists():
+        raise SystemExit("Undated Placeholder already exists; use a fresh disposable corpus")
+    seed_corpus.encode(
+        tools, undated, duration=2.0, frequency=540, title="Undated Stock Song",
+        album="Undated Placeholder", track="1", date="1",
+    )
+    tags, _, _ = seed_corpus.assert_media(
+        tools, undated,
+        expected_tags={"title": "Undated Stock Song", "album": "Undated Placeholder", "track": "1", "date": "1"},
+        duration=2.0,
+    )
+    if tags.get("date") != "1":
+        raise SystemExit(f"sentinel year did not round-trip: {tags}")
+
+    artless = music / "Undated Without Artist" / "01 - Undated Without Artist Song.flac"
+    if artless.parent.exists():
+        raise SystemExit("Undated Without Artist already exists; use a fresh disposable corpus")
+    seed_corpus.encode(
+        tools, artless, duration=2.0, frequency=580, title="Undated Without Artist Song",
+        artist="No Photo Artist", album="Undated Without Artist", album_artist="No Photo Artist", track="1", date="1",
+    )
+    seed_corpus.assert_media(
+        tools, artless,
+        expected_tags={"title": "Undated Without Artist Song", "album": "Undated Without Artist", "track": "1", "date": "1"},
+        duration=2.0,
+    )
+
+    cover = music / "Durationless" / "cover.jpg"
+    if cover.exists():
+        raise SystemExit("Durationless cover.jpg already exists; use a fresh disposable corpus")
+    tools.ffmpeg_run([
+        "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        "-f", "lavfi", "-i", "color=c=0x536F9F:s=256x256", "-frames:v", "1", str(cover),
+    ])
+    if not cover.is_file() or cover.read_bytes()[:2] != b"\xff\xd8":
+        raise SystemExit("the real-cover positive control was not encoded as JPEG")
+    print("PRESENTATION PROBE PASS sentinel-year=1 stock=Undated Placeholder,Undated Without Artist real-cover=Durationless")
+
+
+if __name__ == "__main__":
+    main()
