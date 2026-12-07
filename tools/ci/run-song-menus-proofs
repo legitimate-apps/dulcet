@@ -18,7 +18,8 @@ xcodebuild test-without-building \
     -only-testing:DulcetiOSUITests/DulcetiOSUITests/testSongMenusOfferPlaylistRatingAndStationAcrossSurfacesOnIPhone \
     -only-testing:DulcetiOSUITests/DulcetiOSUITests/testAlbumPresentationOmitsUnknownYearsAndUsesDesignedStockFallbackOnIPhone \
     -only-testing:DulcetiOSUITests/DulcetiOSUITests/testCreateStationFromSongAndArtistStartsTheirQueuesOnIPhone \
-    -only-testing:DulcetiOSUITests/DulcetiOSUITests/testASkipNamesTheNextTrackAtOnceAndTheBarSwipesOnIPhone 2>&1 |
+    -only-testing:DulcetiOSUITests/DulcetiOSUITests/testASkipNamesTheNextTrackAtOnceAndTheBarSwipesOnIPhone \
+    -only-testing:DulcetiOSUITests/DulcetiOSUITests/testUpNextPhoneSpeedFlicksRemoveRowsAndASlowSwipeOnlyRevealsRemove 2>&1 |
     tee "$RUNNER_TEMP/dulcet-ios-song-menus.log"
 python3 tools/verify-xcode-test-execution \
     "$RUNNER_TEMP/dulcet-ios-song-menus.xcresult" \
@@ -28,7 +29,8 @@ python3 tools/verify-xcode-test-execution \
     testSongMenusOfferPlaylistRatingAndStationAcrossSurfacesOnIPhone \
     testAlbumPresentationOmitsUnknownYearsAndUsesDesignedStockFallbackOnIPhone \
     testCreateStationFromSongAndArtistStartsTheirQueuesOnIPhone \
-    testASkipNamesTheNextTrackAtOnceAndTheBarSwipesOnIPhone
+    testASkipNamesTheNextTrackAtOnceAndTheBarSwipesOnIPhone \
+    testUpNextPhoneSpeedFlicksRemoveRowsAndASlowSwipeOnlyRevealsRemove
 python3 tools/swift-testing-junit \
     "$RUNNER_TEMP/dulcet-ios-song-menus.xcresult" \
     "$RUNNER_TEMP/dulcet-ios-song-menus-junit/TEST-DulcetiOSUITests.xml" \
