@@ -559,14 +559,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let returned = available && !serverAvailable
         serverAvailable = available
         refreshQueueAvailability()
-        if available { serviceAutoplay() }
+        guard available else { return }
+        serviceAutoplay()
         if returned && networkAvailable {
             // Wi-Fi and cellular can both be satisfied while only Wi-Fi reaches this server.
             retryRouteRecoveryNow()
-            // The reader can now look up a selection left by an older build before its metadata
-            // was read. An active or already staged session is never replaced by this lookup.
-            restoreUnreadSelection()
         }
+        // Playback can be configured before the library reader opens its connection.
+        // A successful reader publication can make the lookup possible without a false-to-true edge.
+        restoreUnreadSelection()
     }
 
     func rejectServerIdentity() {

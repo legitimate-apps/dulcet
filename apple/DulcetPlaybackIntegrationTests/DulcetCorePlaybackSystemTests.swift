@@ -38,12 +38,18 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         defer { controller.disconnect(); queue.close() }
         var requested: [DulcetProviderItemID] = []
         var complete: (@MainActor (DulcetTrack?) -> Void)?
+        var readerConnected = false
         controller.lookupQueuedTrack = { id, completion in
+            guard readerConnected else { return nil }
             requested.append(id)
             complete = completion
             return HeldQueueTrackLookup()
         }
+        controller.configureOffline(account: account(provider))
         controller.configure(account: account(provider))
+        XCTAssertTrue(requested.isEmpty)
+        readerConnected = true
+        controller.setServerAvailable(true)
         await seed.waitFor { complete != nil }
         XCTAssertEqual(requested, [seed.tracks[0].id])
         XCTAssertEqual(engine.count("prepare"), 0)
