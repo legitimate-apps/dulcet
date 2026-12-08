@@ -1034,6 +1034,10 @@ internal class LibraryReaderSession(
             searches.removeAll { it.isClosed }
             searches.toList().forEach(LibrarySearchSession::republishLocalPlayability)
         }
+        reader.tracksMarkedGone = { rawIds ->
+            searches.removeAll { it.isClosed }
+            searches.toList().forEach { it.removeGoneTracks(rawIds) }
+        }
         reader.addVisibleSurface {discoverAccountRef?.revalidate()}
         // The reader, not this session, owns reachability: it revalidates the searches when it goes
         // offline and when a reconnect revalidates the screen, whichever entry point the shell called.

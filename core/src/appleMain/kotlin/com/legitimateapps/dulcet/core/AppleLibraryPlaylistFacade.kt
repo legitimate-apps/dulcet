@@ -212,6 +212,7 @@ public class AppleLibraryPlaylistOutcome internal constructor(
     public val intendedEntries: List<String>?,
     public val fields: List<String>,
     public val errorKind: String?,
+    public val droppedCount: Int = 0,
 )
 
 /** One queued playlist change, so a shell can list it and offer to withdraw it. */
@@ -308,14 +309,15 @@ internal fun PlaylistEditOutcome.toApple(): AppleLibraryPlaylistOutcome {
         intendedEntries: List<String>? = null,
         fields: List<String> = emptyList(),
         errorKind: String? = null,
-    ) = AppleLibraryPlaylistOutcome(kind, playlistId, change, localId, name, candidates, serverEntries, intendedEntries, fields, errorKind)
+        droppedCount: Int = 0,
+    ) = AppleLibraryPlaylistOutcome(kind, playlistId, change, localId, name, candidates, serverEntries, intendedEntries, fields, errorKind, droppedCount)
     return when (this) {
         is PlaylistEditOutcome.Saved -> outcome("saved", change = kind.appleKind())
         is PlaylistEditOutcome.Created -> outcome("created", change = "create", localId = localId)
         is PlaylistEditOutcome.NotSaved -> outcome("notSaved", change = kind.appleKind(), errorKind = error.readerErrorKind())
         is PlaylistEditOutcome.ChangedElsewhere -> outcome("changedElsewhere", change = "entries", serverEntries = serverEntries)
         is PlaylistEditOutcome.Diverged ->
-            outcome("diverged", change = kind.appleKind(), serverEntries = serverEntries, intendedEntries = intendedEntries)
+            outcome("diverged", change = kind.appleKind(), serverEntries = serverEntries, intendedEntries = intendedEntries, droppedCount = droppedCount)
         is PlaylistEditOutcome.Held -> outcome("held", change = kind.appleKind(), errorKind = error.readerErrorKind())
         is PlaylistEditOutcome.Superseded ->
             outcome("superseded", change = "details", fields = fields.map { it.appleKind() }.sorted())

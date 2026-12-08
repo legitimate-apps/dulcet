@@ -179,6 +179,10 @@
     <string name="playlist_outcome_not_saved">Couldn\'t save a change to this playlist — %1$s. Showing your server\'s version.</string>
     <string name="playlist_outcome_changed_elsewhere">This playlist changed on another device, so your change wasn\'t sent. Showing your server\'s version.</string>
     <string name="playlist_outcome_diverged">Your server saved something different from what you meant. Showing your server\'s version.</string>
+    <plurals name="playlist_outcome_songs_not_added">
+        <item quantity="one">%1$d song wasn\'t added — your server no longer has it.</item>
+        <item quantity="other">%1$d songs weren\'t added — your server no longer has them.</item>
+    </plurals>
     <string name="playlist_outcome_held">A change to this playlist isn\'t sent yet — %1$s. It\'s kept, and will be sent once your server accepts it.</string>
     <string name="playlist_outcome_superseded">Renamed on another device — showing your server\'s name.</string>
     <string name="playlist_outcome_possibly_created">“%1$s” may already have been made on your server. Check your playlists.</string>

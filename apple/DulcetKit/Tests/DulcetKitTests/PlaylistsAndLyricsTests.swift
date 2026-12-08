@@ -189,6 +189,20 @@ func aHeldChangeCanBeWithdrawnAndOtherFailuresOnlyExplained() {
     }
     #expect(DulcetPlaylistPresentation.problem(for: outcome("saved")) == nil)
     #expect(DulcetPlaylistPresentation.notice(for: outcome("saved")) == nil)
+
+    let droppedOne = DulcetPlaylistOutcome(
+        kind: "diverged", playlistID: "p1", change: "entries", localID: nil, name: nil,
+        candidates: [], fields: [], errorKind: nil, droppedCount: 1
+    )!
+    #expect(DulcetPlaylistPresentation.notice(for: droppedOne) == "1 song wasn\u{2019}t added \u{2014} your server no longer has it.")
+    #expect(DulcetPlaylistPresentation.problem(for: droppedOne)?.message == "1 song wasn\u{2019}t added \u{2014} your server no longer has it.")
+
+    let droppedTwo = DulcetPlaylistOutcome(
+        kind: "diverged", playlistID: "p1", change: "entries", localID: nil, name: nil,
+        candidates: [], fields: [], errorKind: nil, droppedCount: 2
+    )!
+    #expect(DulcetPlaylistPresentation.notice(for: droppedTwo) == "2 songs weren\u{2019}t added \u{2014} your server no longer has them.")
+    #expect(DulcetPlaylistPresentation.notice(for: outcome("diverged")) == DulcetStrings.playlistDiverged)
 }
 
 @Test

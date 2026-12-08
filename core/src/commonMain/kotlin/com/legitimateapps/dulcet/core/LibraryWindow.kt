@@ -1917,11 +1917,11 @@ internal suspend fun LibraryReader.readPlaylistDetail(
     )
     cache.markPlaylistDetail(sent.issueSeq, rawId)
     liveListReads[listKey] = cache.now()
-    return PlaylistDetailRead(playlist, entries)
+    return PlaylistDetailRead(playlist, entries, sent.issueSeq)
 }
 
-/** A playlist as one `getPlaylist` read it: its header and its entries in the server's order. */
-internal class PlaylistDetailRead(val playlist: CachePlaylistRecord, val entries: List<CacheTrackRecord>) {
+/** A playlist as one `getPlaylist` read it: its header, entries in the server's order, and issue sequence. */
+internal class PlaylistDetailRead(val playlist: CachePlaylistRecord, val entries: List<CacheTrackRecord>, val issueSeq: Long = 0L) {
     val ids: List<String> get() = entries.map { it.rawId }
 }
 

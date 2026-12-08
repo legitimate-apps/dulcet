@@ -129,12 +129,13 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                 val row = db.read { playlistRows("p.id = ?", existingId).firstOrNull() } ?: throw SubsonicError.notFound("Playlist")
                 if (row.ownerId != call.user.id) throw SubsonicError.notAuthorized()
                 db.write {
-                    if(songIds.any { !ctx.access.canReadCatalog(call.user.id,"track",it) }) throw SubsonicError.notFound()
+                    // Drop unknown or unreadable song ids silently (spec §18.6); never reveal which were dropped.
+                    val readableSongIds = songIds.filter { ctx.access.canReadCatalog(call.user.id, "track", it) }
                     call.param("name")?.takeIf(String::isNotEmpty)?.let { execute("UPDATE playlist SET name = ? WHERE id = ?", it, existingId) }
                     // A replace with no songId leaves the entries alone.
                     if (songIds.isNotEmpty()) {
                         execute("DELETE FROM playlist_track WHERE playlist_id = ?", existingId)
-                        songIds.forEachIndexed { index, songId -> execute("INSERT INTO playlist_track VALUES (?,?,?)", existingId, index, songId) }
+                        readableSongIds.forEachIndexed { index, songId -> execute("INSERT INTO playlist_track VALUES (?,?,?)", existingId, index, songId) }
                     }
                     execute("UPDATE playlist SET changed = ? WHERE id = ?", now, existingId)
                 }
@@ -143,9 +144,10 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                 val name = call.required("name")
                 val newId = Ids.of("playlist", call.user.id, name, now.toString(), System.nanoTime().toString())
                 db.write {
-                    if(songIds.any { !ctx.access.canReadCatalog(call.user.id,"track",it) }) throw SubsonicError.notFound()
+                    // Drop unknown or unreadable song ids silently (spec §18.6); never reveal which were dropped.
+                    val readableSongIds = songIds.filter { ctx.access.canReadCatalog(call.user.id, "track", it) }
                     execute("INSERT INTO playlist(id, owner_id, name, comment, public, created, changed) VALUES (?,?,?,?,?,?,?)", newId, call.user.id, name, "", false, now, now)
-                    songIds.forEachIndexed { index, songId -> execute("INSERT INTO playlist_track VALUES (?,?,?)", newId, index, songId) }
+                    readableSongIds.forEachIndexed { index, songId -> execute("INSERT INTO playlist_track VALUES (?,?,?)", newId, index, songId) }
                 }
                 newId
             }
@@ -160,13 +162,14 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             val remove = call.params("songIndexToRemove").mapNotNull { it.toIntOrNull() }.toSet()
             db.write {
                 if(call.bool("public",false) && !ctx.access.share(call.user.id)) throw SubsonicError.notAuthorized()
-                if(add.any { !ctx.access.canReadCatalog(call.user.id,"track",it) }) throw SubsonicError.notFound()
+                // Drop unknown or unreadable song ids silently (spec §18.6); never reveal which were dropped.
+                val readableAdd = add.filter { ctx.access.canReadCatalog(call.user.id, "track", it) }
                 call.param("name")?.takeIf(String::isNotEmpty)?.let { execute("UPDATE playlist SET name = ? WHERE id = ?", it, id) }
                 call.param("comment")?.let { execute("UPDATE playlist SET comment = ? WHERE id = ?", it, id) }
                 call.param("public")?.let { execute("UPDATE playlist SET public = ? WHERE id = ?", it.equals("true", true), id) }
-                if (add.isNotEmpty() || remove.isNotEmpty()) {
+                if (readableAdd.isNotEmpty() || remove.isNotEmpty()) {
                     val current = query("SELECT track_id FROM playlist_track WHERE playlist_id = ? ORDER BY position", id) { it.string("track_id") }
-                    val next = current.filterIndexed { index, _ -> index !in remove } + add
+                    val next = current.filterIndexed { index, _ -> index !in remove } + readableAdd
                     execute("DELETE FROM playlist_track WHERE playlist_id = ?", id)
                     next.forEachIndexed { index, songId -> execute("INSERT INTO playlist_track VALUES (?,?,?)", id, index, songId) }
                 }

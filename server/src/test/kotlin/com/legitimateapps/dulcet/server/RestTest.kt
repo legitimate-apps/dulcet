@@ -121,6 +121,60 @@ class RestTest {
         assertEquals(50, client.rest("deletePlaylist", "bob", "bob-pw", "id" to playlistId).code())
     }
 
+    @Test fun updatePlaylistDropsAnUnknownSongIdAndAppendsTheKnownOne() = testApplication {
+        application { dulcetModule(ctx) }
+        val created = client.rest("createPlaylist", "alice", "alice-pw", "name" to "Empty")["playlist"]!!.jsonObject
+        val playlistId = created["id"]!!.jsonPrimitive.content
+        val updated = client.rest(
+            "updatePlaylist", "alice", "alice-pw",
+            "playlistId" to playlistId,
+            "songIdToAdd" to songIds[0],
+            "songIdToAdd" to "does-not-exist",
+        )
+        assertEquals("ok", updated["status"]!!.jsonPrimitive.content)
+        val playlist = client.rest("getPlaylist", "alice", "alice-pw", "id" to playlistId)["playlist"]!!.jsonObject
+        assertEquals(1, playlist["songCount"]!!.jsonPrimitive.int)
+        assertEquals(listOf(songIds[0]), playlist["entry"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+
+        // Both createPlaylist paths drop unknown song ids the same way, and an unknown playlist stays 70.
+        val createdWithUnknown = client.rest(
+            "createPlaylist", "alice", "alice-pw",
+            "name" to "WithUnknown",
+            "songId" to songIds[1],
+            "songId" to "does-not-exist",
+        )
+        assertEquals("ok", createdWithUnknown["status"]!!.jsonPrimitive.content)
+        val createdPl = createdWithUnknown["playlist"]!!.jsonObject
+        assertEquals(1, createdPl["songCount"]!!.jsonPrimitive.int)
+        assertEquals(listOf(songIds[1]), createdPl["entry"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+
+        val replaced = client.rest(
+            "createPlaylist", "alice", "alice-pw",
+            "playlistId" to playlistId,
+            "songId" to songIds[1],
+            "songId" to "does-not-exist",
+        )
+        assertEquals("ok", replaced["status"]!!.jsonPrimitive.content)
+        val replacedPl = replaced["playlist"]!!.jsonObject
+        assertEquals(1, replacedPl["songCount"]!!.jsonPrimitive.int)
+        assertEquals(listOf(songIds[1]), replacedPl["entry"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+
+        assertEquals(70, client.rest("updatePlaylist", "alice", "alice-pw", "playlistId" to "no-such-playlist", "songIdToAdd" to songIds[0]).code())
+        assertEquals(70, client.rest("createPlaylist", "alice", "alice-pw", "playlistId" to "no-such-playlist", "songId" to songIds[0]).code())
+
+        // Folder-scoped access: tracks outside the user's sources are dropped identically to unknown ids.
+        val scoped = ctx.users.create("scoped", "scoped-pw", false)
+        ctx.apiUsers.update(scoped.id, com.legitimateapps.dulcet.server.v1.j("sourceIds" to emptyList<String>()))
+        val scopedCreated = client.rest("createPlaylist", "scoped", "scoped-pw", "name" to "Scoped", "songId" to songIds[0])
+        assertEquals("ok", scopedCreated["status"]!!.jsonPrimitive.content)
+        val scopedPl = scopedCreated["playlist"]!!.jsonObject
+        assertEquals(0, scopedPl["songCount"]!!.jsonPrimitive.int)
+        val scopedId = scopedPl["id"]!!.jsonPrimitive.content
+        val scopedUpdated = client.rest("updatePlaylist", "scoped", "scoped-pw", "playlistId" to scopedId, "songIdToAdd" to songIds[0])
+        assertEquals("ok", scopedUpdated["status"]!!.jsonPrimitive.content)
+        assertEquals(0, client.rest("getPlaylist", "scoped", "scoped-pw", "id" to scopedId)["playlist"]!!.jsonObject["songCount"]!!.jsonPrimitive.int)
+    }
+
     @Test fun adminCanReadButCannotEditAnotherUsersPlaylist() = testApplication {
         application { dulcetModule(ctx) }
         val pl = client.rest("createPlaylist", "bob", "bob-pw", "name" to "Bob", "songId" to songIds[0])["playlist"]!!.jsonObject["id"]!!.jsonPrimitive.content
