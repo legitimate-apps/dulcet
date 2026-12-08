@@ -90,6 +90,8 @@ public struct DulcetPlaylistOutcome: Sendable, Hashable {
     public let kind: DulcetPlaylistOutcomeKind
     public let playlistID: String
     public let change: DulcetPlaylistChangeKind?
+    /// Number of newly added songs silently dropped because the server no longer has them; 0 otherwise.
+    public let droppedCount: Int
 
     /// Nil for a word outside the vocabulary: it is not drawn as some other outcome.
     public init?(
@@ -100,7 +102,8 @@ public struct DulcetPlaylistOutcome: Sendable, Hashable {
         name: String?,
         candidates: [String],
         fields: [String],
-        errorKind: String?
+        errorKind: String?,
+        droppedCount: Int = 0
     ) {
         let error = DulcetReaderErrorKind(coreName: errorKind)
         switch kind {
@@ -124,6 +127,7 @@ public struct DulcetPlaylistOutcome: Sendable, Hashable {
         }
         self.playlistID = playlistID
         self.change = change.flatMap(DulcetPlaylistChangeKind.init(rawValue:))
+        self.droppedCount = max(0, droppedCount)
     }
 }
 
@@ -259,7 +263,10 @@ public enum DulcetPlaylistPresentation {
         case .saved, .created: nil
         case let .notSaved(error): DulcetStrings.playlistNotSaved(DulcetStrings.readerErrorPhrase(error))
         case .changedElsewhere: DulcetStrings.playlistChangedElsewhere
-        case .diverged: DulcetStrings.playlistDiverged
+        case .diverged:
+            outcome.droppedCount > 0
+                ? DulcetStrings.playlistSongsNotAdded(outcome.droppedCount)
+                : DulcetStrings.playlistDiverged
         case let .held(error):
             error == .serverBusy
                 ? DulcetStrings.playlistHeldBusy
@@ -689,6 +696,9 @@ extension DulcetStrings {
     static let playlistAlreadySent = dynamicText("playlist.alreadySent", fallback: "That change may already have reached your server, so it can\u{2019}t be taken back.")
     static let playlistChangedElsewhere = dynamicText("playlist.changedElsewhere", fallback: "This playlist was changed somewhere else, so your change wasn\u{2019}t made. It now shows your server\u{2019}s list.")
     static let playlistDiverged = dynamicText("playlist.diverged", fallback: "Your server\u{2019}s playlist isn\u{2019}t quite what you changed it to \u{2014} it may have been edited somewhere else at the same time. It now shows your server\u{2019}s list.")
+    static func playlistSongsNotAdded(_ count: Int) -> String {
+        pluralized("playlist.songsNotAdded", fallback: "%d songs weren\u{2019}t added \u{2014} your server no longer has them.", count: count)
+    }
     static let playlistHeldBusy = dynamicText("playlist.heldBusy", fallback: "A playlist change isn\u{2019}t sent yet \u{2014} your server is busy. It will be sent later.")
     static let playlistSuperseded = dynamicText("playlist.superseded", fallback: "This playlist\u{2019}s details were changed somewhere else, and those changes were kept.")
     static let playlistChangesPending = dynamicText("playlist.pending", fallback: "Changes not yet on your server")

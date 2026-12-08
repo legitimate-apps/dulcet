@@ -14,12 +14,14 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
         for sessionID: DulcetPlaybackSessionID
     ) -> Bool
     func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID)
+    func wakeTransportRetries(topologyChanged: Bool)
 }
 
 extension DulcetCorePlaybackEngine {
     func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?) {}
     func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID) {}
+    func wakeTransportRetries(topologyChanged: Bool) {}
 }
 
 extension DulcetAVPlayerEngine: DulcetCorePlaybackEngine {}
@@ -97,11 +99,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var routeRecoveryBegan: ContinuousClock.Instant?
     private var routeRecoveryDelayMilliseconds: Int64 = 2_000
     private var heldRouteFailureAttempt: String?
-    /// Automatic restarts route recovery has made of one queue entry, and the position the last
-    /// one failed at. Progress resets the 60 s recovery budget, so a song that fails again at the
-    /// same place (a stall the watchdog reports, a decoder that hangs) would otherwise be
-    /// restarted forever, opening a new stream each time. A failure more than 30 s of song past
-    /// the previous one is a new loss, not the same one, and starts the count again.
+    /// Automatic recovery episodes route recovery has started for one queue entry, and the
+    /// position the last one failed at. Progress resets the outage recovery clock, so a song that
+    /// fails again at the same place (a stall the watchdog reports, a decoder that hangs) would
+    /// otherwise be restarted forever, opening a new stream each time. Counting per recovery
+    /// episode — rather than per failed probe inside one continuous outage — lets a single outage
+    /// probe until the 30-minute ceiling while still capping repeated same-spot drop loops at 5.
+    /// A failure more than 30 s of song past the previous one is a new loss and starts the count
+    /// again.
     private var routeRecoveryRestarts: (queueEntryID: String, count: Int, failedAtMilliseconds: Int64)?
     private var boundaryTransportRecoveryAttempt: String?
     /// The attempt the engine last reported failed. The engine still reports device events
@@ -121,8 +126,19 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var recoveryConfirmBaselineByEntry: [String: Int64] = [:]
     private var automaticPreloadFailuresByItem: [DulcetProviderItemID: Int] = [:]
     private var retryLimitReachedForCurrentTrack = false
-    /// Route-recovery monotonic clock & sleeper. Tests override these to prove the 60 s budget
-    /// and multi-outage recovery deterministically without wall-clock sleeps.
+    /// Route-recovery monotonic clock, sleeper, and outage ceiling (spec §12.9). The ceiling and
+    /// slow-probe threshold come from ``DulcetPlaybackTransportRetryPolicy`` and are never
+    /// persisted; tests override the clock, sleeper, or budget for deterministic checks.
+    private static let routeRecoverySlowProbeAfterMilliseconds: Int64 =
+        Int64(DulcetPlaybackTransportRetryPolicy.outageSlowProbeAfter * 1_000)
+    private static let routeRecoverySlowProbeIntervalMilliseconds: Int64 =
+        Int64(DulcetPlaybackTransportRetryPolicy.outageSlowProbeInterval * 1_000)
+    private static let tlsRecoveryBudgetMilliseconds: Int64 =
+        Int64(DulcetPlaybackTransportRetryPolicy.tlsRecoveryBudget * 1_000)
+    var routeRecoveryBudgetMilliseconds: Int64 =
+        Int64(DulcetPlaybackTransportRetryPolicy.outageMaximumDuration * 1_000)
+    var routeRecoveryConnectionsEnrolledOverride: Bool? = nil
+    private var routeRecoveryError: DulcetPlaybackFailure = .transport
     var routeRecoveryNow: () -> ContinuousClock.Instant = { ContinuousClock.now }
     var routeRecoverySleep: @MainActor (Int64) async throws -> Void = { milliseconds in
         try await Task.sleep(for: .milliseconds(milliseconds))
@@ -547,8 +563,19 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let returned = available && !networkAvailable
         networkAvailable = available
         refreshQueueAvailability()
-        if available { serviceAutoplay() }
+        if available {
+            serviceAutoplay()
+            engine.wakeTransportRetries(topologyChanged: returned)
+        }
         if returned { retryRouteRecoveryNow() }
+    }
+
+    /// The OS reported a different usable network path (for example, cellular to Wi-Fi): wake
+    /// any byte-range read or held route recovery immediately so it moves to the new path.
+    func notifyNetworkTopologyChanged() {
+        Self.log.notice("network topology changed")
+        engine.wakeTransportRetries(topologyChanged: true)
+        retryRouteRecoveryNow()
     }
 
     /// The network came back while a recovery waits out its backoff: ask now rather than at the
@@ -559,7 +586,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
               queueClient.snapshot().snapshot?.currentSession?.attemptId == attemptID else { return }
         routeRecoveryTask?.cancel()
         routeRecoveryTask = nil
-        scheduleRouteRecovery(attemptID: attemptID, error: .transport, immediately: true)
+        scheduleRouteRecovery(attemptID: attemptID, error: routeRecoveryError, immediately: true)
     }
     func setServerAvailable(_ available: Bool) {
         guard hasIdentityAuthority else { return }
@@ -571,6 +598,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         serviceAutoplay()
         if returned && networkAvailable {
             // Wi-Fi and cellular can both be satisfied while only Wi-Fi reaches this server.
+            engine.wakeTransportRetries(topologyChanged: false)
             retryRouteRecoveryNow()
             if preloadLookupRetry != nil {
                 preloadLookupRetry = nil
@@ -1503,11 +1531,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             heldRouteFailureAttempt = event.attemptID.rawValue
             scheduleRouteRecovery(attemptID: event.attemptID.rawValue, error: recoveryError)
         } else if let recoveryError,
-                  (recoveryError == .transport || recoveryError == .tlsUntrusted),
-                  hasExhaustedRecoveryEpisodesForCurrentEntry() {
-            retryLimitReachedForCurrentTrack = true
+                  (recoveryError == .transport || recoveryError == .tlsUntrusted) {
+            if hasExhaustedRecoveryEpisodesForCurrentEntry() {
+                retryLimitReachedForCurrentTrack = true
+            }
             routePlaybackWanted = false
             routeRecoveryTask?.cancel(); routeRecoveryTask = nil
+            routeRecoveryBegan = nil; routeRecoveryDelayMilliseconds = 2_000
+            routeRecoveryError = .transport
+            engine.withdrawPausedSelection(for: event.attemptID)
         }
         switch event {
         case .paused:
@@ -2651,14 +2683,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The recursion through `start` is bounded by the core's chain guard.
     private func recordStartFailure(attemptId: String, errorKind: String) {
         Self.log.notice("start failed kind=\(Self.closedFailureKind(errorKind), privacy: .public)")
-        let recoverable = ["transport", "timeout", "tlsUntrusted"].contains(errorKind) && canRecoverRoute(attemptID: attemptId, error: .transport)
+        let recoveryError: DulcetPlaybackFailure = errorKind == "tlsUntrusted" ? .tlsUntrusted : .transport
+        let recoverable = ["transport", "timeout", "tlsUntrusted"].contains(errorKind) &&
+            canRecoverRoute(attemptID: attemptId, error: recoveryError)
         let unavailableOffset = heldRouteFailureAttempt != nil && errorKind.hasPrefix("capabilityUnsupported:")
         if unavailableOffset { heldRouteFailureAttempt = attemptId; routePlaybackWanted = false }
         let transition = (recoverable || unavailableOffset) ? queueClient.recordRouteFailedBeforeStart(attemptId: attemptId, errorKind: errorKind)
             : queueClient.recordFailedBeforeStart(attemptId: attemptId, errorKind: errorKind)
         if recoverable {
             heldRouteFailureAttempt = attemptId
-            scheduleRouteRecovery(attemptID: attemptId, error: .transport)
+            scheduleRouteRecovery(attemptID: attemptId, error: recoveryError)
             if routeRecoveryTask == nil {
                 engine.withdrawPausedSelection(for: .init(attemptId))
             }
@@ -2666,9 +2700,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             else { publish(transition) }
             return
         }
-        if ["transport", "timeout", "tlsUntrusted"].contains(errorKind), hasExhaustedRecoveryEpisodesForCurrentEntry() {
-            retryLimitReachedForCurrentTrack = true
+        if ["transport", "timeout", "tlsUntrusted"].contains(errorKind) {
+            if hasExhaustedRecoveryEpisodesForCurrentEntry() {
+                retryLimitReachedForCurrentTrack = true
+            }
             routePlaybackWanted = false
+            routeRecoveryTask?.cancel(); routeRecoveryTask = nil
+            routeRecoveryBegan = nil; routeRecoveryDelayMilliseconds = 2_000
+            routeRecoveryError = .transport
         }
         noteSkippedAfterFailure(transition)
         if transition.errorKind == nil, let directive = transition.startDirective {
@@ -2682,7 +2721,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func resetRouteRecovery() {
         routeRecoveryTask?.cancel(); routeRecoveryTask = nil
         routeRecoveryBegan = nil; routeRecoveryDelayMilliseconds = 2_000
+        routeRecoveryError = .transport
         heldRouteFailureAttempt = nil
+    }
+
+    private func effectiveRouteRecoveryBudgetMilliseconds(for error: DulcetPlaybackFailure) -> Int64 {
+        if error == .tlsUntrusted {
+            return min(routeRecoveryBudgetMilliseconds, Self.tlsRecoveryBudgetMilliseconds)
+        }
+        return routeRecoveryBudgetMilliseconds
     }
 
     private func routeRecoveryElapsedMilliseconds() -> Int64 {
@@ -2741,14 +2788,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// failure normally. A certificate failure only recovers where another route exists.
     private func canRecoverRoute(attemptID: String, error: DulcetPlaybackFailure, afterProgress: Bool = false) -> Bool {
         guard let wireClient else { return false }
-        let enrolled = wireClient.connectionsEnrolled
+        let enrolled = routeRecoveryConnectionsEnrolledOverride ?? wireClient.connectionsEnrolled
         let continuingQueue = routePlaybackWanted && boundaryTransportRecoveryAttempt == attemptID
         let recoverable = enrolled ? (error == .transport || error == .tlsUntrusted)
             : error == .transport && (afterProgress || continuingQueue || routeRecoveryBegan != nil)
         let allowedByEpisodeCap = routeRecoveryBegan != nil || !hasExhaustedRecoveryEpisodesForCurrentEntry()
+        let withinBudget = routeRecoveryElapsedMilliseconds() < effectiveRouteRecoveryBudgetMilliseconds(for: error)
         return recoverable && hasIdentityAuthority &&
             queueClient.snapshot().snapshot?.currentSession?.attemptId == attemptID &&
-            routeRecoveryElapsedMilliseconds() < 60_000 &&
+            withinBudget &&
             allowedByEpisodeCap
     }
 
@@ -2769,31 +2817,62 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 publishFailure()
                 return
             }
+            let failedAt = routeRecoveryFailedAtMilliseconds
+            let restarts = if let previous = routeRecoveryRestarts, previous.queueEntryID == entryID,
+                failedAt - previous.failedAtMilliseconds <= 30_000 { previous.count + 1 } else { 1 }
+            if restarts > Self.routeRecoveryRestartLimit {
+                retryLimitReachedForCurrentTrack = true
+                routePlaybackWanted = false
+                engine.withdrawPausedSelection(for: .init(attemptID))
+                publishFailure()
+                return
+            }
+            routeRecoveryRestarts = (entryID, restarts, failedAt)
             automaticRecoveryEpisodesByEntry[entryID] = nextCount
-            recoveryConfirmBaselineByEntry[entryID] = routeRecoveryFailedAtMilliseconds
+            recoveryConfirmBaselineByEntry[entryID] = failedAt
         }
         if startingNewEpisode {
             routeRecoveryBegan = routeRecoveryNow()
+            routeRecoveryError = error
             if error == .transport { onPlaybackTransportRecovery?() }
+        } else if error == .tlsUntrusted {
+            routeRecoveryError = .tlsUntrusted
         }
+        let elapsed = routeRecoveryElapsedMilliseconds()
+        let budget = effectiveRouteRecoveryBudgetMilliseconds(for: error)
+        let remaining = budget - elapsed
         let scheduled = client.routeRecoveryRetryDelay(errorKind: error.coreName,
-            elapsedMilliseconds: routeRecoveryElapsedMilliseconds(), previousDelayMilliseconds: routeRecoveryDelayMilliseconds)
-        // Within the same budget: an immediate ask is still refused once the budget is spent.
-        var delay = immediately && scheduled >= 0 ? 0 : scheduled
-        // The backoff doubles (2, 4, 8, 16 s), so the next step would cross the 60 s budget
-        // about 30 s in and leave half of it unused. One last try just inside it instead: a
-        // network that comes back after 45 s still plays on by itself. A returning network
-        // still asks for that try at once.
-        let remaining = 60_000 - routeRecoveryElapsedMilliseconds()
-        Self.log.notice("retry schedule delay_ms=\(delay, privacy: .public) remaining_ms=\(remaining, privacy: .public) network=\(self.networkAvailable, privacy: .public) server=\(self.serverAvailable, privacy: .public)")
-        if delay < 0, remaining > 2_000 { delay = immediately ? 0 : remaining - 1_000 }
+            elapsedMilliseconds: elapsed, previousDelayMilliseconds: routeRecoveryDelayMilliseconds)
+        var delay: Int64
+        if budget <= Self.tlsRecoveryBudgetMilliseconds {
+            // Bounded 60 s schedule (TLS/certificate failures or tests pinning a short budget):
+            // follow core's backoff and refuse once the budget is spent.
+            delay = immediately && scheduled >= 0 ? 0 : scheduled
+            if delay < 0, remaining > 2_000 { delay = immediately ? 0 : remaining - 1_000 }
+        } else if remaining <= 0 {
+            delay = -1
+        } else if immediately {
+            delay = 0
+        } else {
+            // Prolonged transport-outage ride-out (spec §12.9): ramp through core's schedule
+            // (2, 4, 8 s), probe every 15 s through 10 minutes, then back off to 60 s probes
+            // until the 30-minute ceiling.
+            let steadyInterval: Int64 = elapsed >= Self.routeRecoverySlowProbeAfterMilliseconds
+                ? Self.routeRecoverySlowProbeIntervalMilliseconds
+                : 15_000
+            let candidate: Int64 = (scheduled >= 0 && scheduled < steadyInterval) ? scheduled : steadyInterval
+            delay = min(candidate, remaining)
+        }
+        Self.log.notice("retry schedule delay_ms=\(delay, privacy: .public) elapsed_ms=\(elapsed, privacy: .public) remaining_ms=\(remaining, privacy: .public) network=\(self.networkAvailable, privacy: .public) server=\(self.serverAvailable, privacy: .public)")
         guard delay >= 0 else {
             routePlaybackWanted = false
+            routeRecoveryBegan = nil; routeRecoveryDelayMilliseconds = 2_000
+            routeRecoveryError = .transport
             engine.withdrawPausedSelection(for: .init(attemptID))
             publishFailure()
             return
         }
-        routeRecoveryDelayMilliseconds = min(60_000, routeRecoveryDelayMilliseconds * 2)
+        routeRecoveryDelayMilliseconds = min(30_000, routeRecoveryDelayMilliseconds * 2)
         let binding = mediaBindingGeneration
         routeRecoveryTask = Task { @MainActor [weak self] in
             do { try await self?.routeRecoverySleep(delay) } catch { return }
@@ -2807,19 +2886,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             guard networkAvailable else {
                 scheduleRouteRecovery(attemptID: attemptID, error: error, countingAttempt: false)
                 return
-            }
-            if let entryID = queueClient.snapshot().snapshot?.currentSession?.queueEntryId {
-                let failedAt = routeRecoveryFailedAtMilliseconds
-                let restarts = if let previous = routeRecoveryRestarts, previous.queueEntryID == entryID,
-                    failedAt - previous.failedAtMilliseconds <= 30_000 { previous.count + 1 } else { 1 }
-                routeRecoveryRestarts = (entryID, restarts, failedAt)
-                guard restarts <= Self.routeRecoveryRestartLimit else {
-                    retryLimitReachedForCurrentTrack = true
-                    routePlaybackWanted = false
-                    engine.withdrawPausedSelection(for: .init(attemptID))
-                    publishFailure()
-                    return
-                }
             }
             Self.log.notice("retry begin position_ms=\(self.routeRecoveryFailedAtMilliseconds, privacy: .public)")
             let transition = queueClient.retryCurrentForRouteRecovery(shouldAutoPlay: routePlaybackWanted)

@@ -415,6 +415,8 @@ internal sealed interface PlaylistEditOutcome {
         val kind: PlaylistRowKind,
         val serverEntries: List<String>?,
         val intendedEntries: List<String>?,
+        /** Number of newly added entries silently dropped because the server no longer has those song ids; 0 otherwise. */
+        val droppedCount: Int = 0,
     ) : PlaylistEditOutcome
 
     /**
@@ -1285,13 +1287,13 @@ internal class PlaylistEditor(
             val row = outbox.all().firstOrNull { it.key !in tally.deferred && !(it is PendingPlaylistRow.Create && it.awaitsChoice) } ?: break
             // Only a failure of a request is the server's to classify; anything else — the device's
             // own database — propagates to [flush], which reports it as local.
-            val failure = try {
+            val thrown = try {
                 deliver(row, tally)
                 null
-            } catch (thrown: LibraryRequestFailure) {
-                thrown.error
+            } catch (failure: LibraryRequestFailure) {
+                failure
             }
-            if (failure == null) continue
+            if (thrown == null) continue
             // A send of a create the person deleted while it was out, refused: nothing to tell them.
             // The refusal proves that send made nothing, and either the tombstone went with it (no
             // earlier send in doubt) or it survives and the next flush looks for what an earlier send
@@ -1301,11 +1303,17 @@ internal class PlaylistEditor(
                 tombstonesProvenUnsent.remove(row.key) ||
                     (!row.cancelled && (outbox.find(row.playlistId, row.kind) as? PendingPlaylistRow.Create)?.cancelled == true)
                 )
-            val (error, failureClass) = classify(failure, tally)
+            val (error, failureClass) = classify(thrown.error, tally)
             when (failureClass) {
                 PlaylistFailureClass.Refused -> {
                     outbox.removeIfUnchanged(outbox.current(row) ?: row)
-                    if (error.isNotFound() && row !is PendingPlaylistRow.Create) cache.markPlaylistNotFound(cache.issue(), row.playlistId)
+                    // A code 70 from a write that followed a successful read in the same attempt
+                    // can name an unknown song id on servers that reject the whole write. The read
+                    // that followed it ([writeAfterRead]) answered ok, so the playlist is there:
+                    // never mark it gone or wipe its cached entries.
+                    if (error.isNotFound() && row !is PendingPlaylistRow.Create && thrown !is PlaylistWriteAfterReadFailure) {
+                        cache.markPlaylistNotFound(cache.issue(), row.playlistId)
+                    }
                     changed(setOf(row.playlistId))
                     if (!deletedHere) {
                         tally.refused += 1
@@ -1427,6 +1435,21 @@ internal class PlaylistEditor(
 
     private suspend fun EntriesSend.read(playlistId: String): PlaylistDetailRead = reader.readPlaylistDetail(playlistId, epoch, slot)
 
+    /**
+     * An entries write that follows this attempt's successful read. A code 70 from it is ambiguous —
+     * a server that rejects an unknown song id, or the playlist deleted or made private since the
+     * read — so one more read settles it: a 70 there is the read's own failure, which marks the
+     * playlist gone; an ok keeps the page and the write's failure stands (§18.6).
+     */
+    private suspend fun EntriesSend.writeAfterRead(row: PendingPlaylistRow, endpoint: String, parameters: List<Pair<String, String>>) {
+        try {
+            writeChecked(row, endpoint, parameters, slot, afterRead = true)
+        } catch (thrown: PlaylistWriteAfterReadFailure) {
+            if (thrown.error.isNotFound()) read(row.playlistId)
+            throw thrown
+        }
+    }
+
     /** Steps 3 and 4 of the class comment for one entries row, all on one held slot. */
     private suspend fun sendEntries(row: PendingPlaylistRow.Entries, send: EntriesSend): EntriesEnd {
         val read = send.read(row.playlistId)
@@ -1446,7 +1469,7 @@ internal class PlaylistEditor(
         // one of its songs removed or moved. If it landed, those songs are on the server, so what
         // remains is positional against that list, not an append.
         val inDoubtStillHeads = inDoubt == null || neverArrived || row.added.drop(row.appended).take(inDoubt.size) == inDoubt
-        if (row.base == null || (row.appendOnly && inDoubtStillHeads)) return sendAppend(row, server, send)
+        if (row.base == null || (row.appendOnly && inDoubtStillHeads)) return sendAppend(row, read, send)
         val rowBase = row.base
         var base = rowBase
         // The list an append in doubt was sent onto must be the one this edit was made on: one sent
@@ -1459,8 +1482,13 @@ internal class PlaylistEditor(
             } else if (server != rowBase && droppedOnly(server, sent, introduced = sent.toSet() - rowBase.toSet())) {
                 // (A server still holding the list the write was sent onto holds a write that
                 // never arrived, which is sent again — never one whose every new id was dropped.)
-                // It landed, less song ids this device added that the server does not know.
-                if (target == sent) return EntriesEnd.Finish(row, PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, server, target))
+                // It landed, less song ids this device added that the server does not know: told
+                // and marked gone as on a first attempt.
+                val missing = droppedIds(server, sent, introduced = sent.toSet() - rowBase.toSet())
+                noteDroppedTracks(read.issueSeq, missing)
+                if (target == sent) {
+                    return EntriesEnd.Finish(row, PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, server, target, droppedCount = sent.size - server.size))
+                }
                 base = server
             }
         }
@@ -1487,7 +1515,7 @@ internal class PlaylistEditor(
             val after = expected.filterIndexed { position, _ -> position !in positions }
             current = mark(current) { it.copy(attempted = true, sent = after) } ?: return EntriesEnd.Replaced
             send.tally.sent += 1
-            writeChecked(current, "updatePlaylist", listOf("playlistId" to row.playlistId) + batch.map { "songIndexToRemove" to it.toString() }, send.slot)
+            send.writeAfterRead(current, "updatePlaylist", listOf("playlistId" to row.playlistId) + batch.map { "songIndexToRemove" to it.toString() })
             val readBack = send.read(row.playlistId).ids
             // Kept only if exactly the chosen entries went missing and nothing else changed.
             if (readBack != after) return EntriesEnd.Finish(current, PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, readBack, row.target))
@@ -1518,10 +1546,17 @@ internal class PlaylistEditor(
         }
         val attempted = mark(row) { it.copy(attempted = true, sent = target) } ?: return EntriesEnd.Replaced
         send.tally.sent += 1
-        writeChecked(attempted, "createPlaylist", parameters, send.slot)
+        send.writeAfterRead(attempted, "createPlaylist", parameters)
         val after = send.read(row.playlistId)
         val outcome = when {
-            after.ids != target -> PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, after.ids, target)
+            after.ids != target -> {
+                val missing = if (after.playlist.header() == before.playlist.header()) {
+                    droppedIds(after.ids, target, introduced = target.toSet() - before.ids.toSet())
+                } else emptySet()
+                noteDroppedTracks(after.issueSeq, missing)
+                val droppedCount = if (missing.isNotEmpty()) target.size - after.ids.size else 0
+                PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, after.ids, target, droppedCount)
+            }
             after.playlist.header() != before.playlist.header() -> PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, after.ids, target)
             else -> PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Entries)
         }
@@ -1535,9 +1570,11 @@ internal class PlaylistEditor(
      * now holds — in order, and without `formPost` in batches, each recorded once it is on the
      * server so a later failure never sends it again.
      */
-    private suspend fun sendAppend(row: PendingPlaylistRow.Entries, server: List<String>, send: EntriesSend): EntriesEnd {
+    private suspend fun sendAppend(row: PendingPlaylistRow.Entries, read: PlaylistDetailRead, send: EntriesSend): EntriesEnd {
+        val server = read.ids
         var appended = row.appended
-        var dropped = false
+        // Entries of an append in doubt that landed less song ids the server does not know.
+        var droppedInDoubt = 0
         val inDoubt = row.sentAdded
         val sent = row.sent
         // The caller sends an append here only while the songs in doubt still head those to add, or
@@ -1549,7 +1586,11 @@ internal class PlaylistEditor(
                 // Still the list it was sent onto: it never arrived (sending it again is harmless
                 // even if it did and the server dropped every id).
                 server == onto -> false
-                droppedOnly(server, sent, introduced = inDoubt.toSet() - onto.toSet()) -> true.also { dropped = true }
+                droppedOnly(server, sent, introduced = inDoubt.toSet() - onto.toSet()) -> true.also {
+                    // Told and marked gone as on a first attempt (§18.6).
+                    noteDroppedTracks(read.issueSeq, droppedIds(server, sent, introduced = inDoubt.toSet() - onto.toSet()))
+                    droppedInDoubt = sent.size - server.size
+                }
                 // ASSUMED (§18.6): the list also changed elsewhere, and a list that ends with the
                 // songs that request appended ends with this device's own songs.
                 server.endsWith(inDoubt) -> true
@@ -1559,7 +1600,9 @@ internal class PlaylistEditor(
         }
         val pending = row.added.drop(appended)
         if (pending.isEmpty()) {
-            val outcome = if (dropped) PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, server, sent) else PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Entries)
+            val outcome = if (droppedInDoubt > 0) {
+                PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, server, sent, droppedCount = droppedInDoubt)
+            } else PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Entries)
             return EntriesEnd.Finish(row, outcome)
         }
         var current = row
@@ -1570,7 +1613,7 @@ internal class PlaylistEditor(
             val done = appended
             current = mark(current) { it.copy(attempted = true, sent = onto + songs, sentAdded = songs, appended = done) } ?: return EntriesEnd.Replaced
             send.tally.sent += 1
-            writeChecked(current, "updatePlaylist", listOf("playlistId" to row.playlistId) + songs.map { "songIdToAdd" to it }, send.slot)
+            send.writeAfterRead(current, "updatePlaylist", listOf("playlistId" to row.playlistId) + songs.map { "songIdToAdd" to it })
             expected = onto + songs
             appended += songs.size
             if (index < chunks.lastIndex) {
@@ -1578,9 +1621,17 @@ internal class PlaylistEditor(
                 current = rewriteCurrent(current) { it.copy(attempted = false, sent = null, sentAdded = null, appended = progress) } ?: return EntriesEnd.Replaced
             }
         }
-        val readBack = send.read(row.playlistId).ids
-        val outcome = if (readBack == expected && !dropped) PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Entries)
-            else PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, readBack, expected)
+        val after = send.read(row.playlistId)
+        val readBack = after.ids
+        val outcome = if (readBack == expected && droppedInDoubt == 0) {
+            PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Entries)
+        } else {
+            // A drop found now adds to one an append in doubt already showed.
+            val missing = droppedIds(readBack, expected, introduced = pending.toSet() - server.toSet())
+            noteDroppedTracks(after.issueSeq, missing)
+            val droppedCount = droppedInDoubt + if (missing.isNotEmpty()) expected.size - readBack.size else 0
+            PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, readBack, expected, droppedCount)
+        }
         return EntriesEnd.Finish(current, outcome)
     }
 
@@ -1709,6 +1760,7 @@ internal class PlaylistEditor(
             sentName = attempted.name
             sentSongs = songs
         }
+        var readBackIssueSeq = 0L
         val deletedMeanwhile = reader.listLock(playlistDetailListKey(id)).withLock {
             // Checked as late as it can be, just before the first write to [id]: deleted here while the
             // flush looked for it — or waited for this lock — a playlist found by inference is named,
@@ -1729,7 +1781,7 @@ internal class PlaylistEditor(
                     database.transaction { putDetails(id, extra.associate { (f, v) -> f to PendingFieldChange(v, null) }) }
                 }
             }
-            reader.readPlaylistDetail(id, reader.sessionEpoch)
+            readBackIssueSeq = reader.readPlaylistDetail(id, reader.sessionEpoch).issueSeq
             false
         }
         if (deletedMeanwhile) return nameInsteadOfDeleting(row.playlistId, sentName, id)
@@ -1742,7 +1794,12 @@ internal class PlaylistEditor(
         changed(setOf(row.playlistId, id))
         emit(PlaylistEditOutcome.Created(row.playlistId, id))
         val entries = cachedEntries(id)
-        if (entries != null && entries != sentSongs) emit(PlaylistEditOutcome.Diverged(id, PlaylistRowKind.Create, entries, sentSongs))
+        if (entries != null && entries != sentSongs) {
+            val missing = if (!inferred) droppedIds(entries, sentSongs, introduced = sentSongs.toSet()) else emptySet()
+            noteDroppedTracks(readBackIssueSeq, missing)
+            val droppedCount = if (missing.isNotEmpty()) sentSongs.size - entries.size else 0
+            emit(PlaylistEditOutcome.Diverged(id, PlaylistRowKind.Create, entries, sentSongs, droppedCount))
+        }
     }
 
     /** The songs a create's own request carries: all, or — without `formPost` — those that fit. */
@@ -2061,13 +2118,21 @@ internal class PlaylistEditor(
         endpoint: String,
         parameters: List<Pair<String, String>>,
         slot: LibraryReader.HeldSlot? = null,
+        afterRead: Boolean = false,
     ): SentResponse = try {
         slot?.sendRepeatedChecked(endpoint, parameters, formPost) ?: reader.sendRepeatedChecked(endpoint, parameters, formPost)
     } catch (thrown: LibraryRequestFailure) {
         if (thrown.provesNotApplied() && unmarkUnapplied(row)) changed(setOf(row.playlistId))
-        throw thrown
+        throw if (afterRead) PlaylistWriteAfterReadFailure(thrown.error, thrown.mayHaveArrived) else thrown
     } finally {
         beforeMark.remove(row.key)
+    }
+
+    /** Marks tracks the server dropped from a playlist write as gone in cache and drops them from open searches. */
+    private fun noteDroppedTracks(issueSeq: Long, missing: Set<String>) {
+        if (missing.isEmpty()) return
+        cache.markTracksNotFound(issueSeq, missing)
+        reader.tracksMarkedGone?.invoke(missing)
     }
 
     /**
@@ -2205,14 +2270,29 @@ private fun List<String>.startsWith(prefix: List<String>): Boolean =
     size >= prefix.size && subList(0, prefix.size) == prefix
 
 /**
+ * The distinct ids in [introduced] whose EVERY occurrence in [sent] is missing from [server],
+ * when nothing else differs — what a server that silently drops unknown song ids (OBSERVED, §18.6)
+ * makes of [sent]. Empty when [server] == [sent] or anything else differs.
+ */
+internal fun droppedIds(server: List<String>, sent: List<String>, introduced: Set<String>): Set<String> {
+    val missing = sent.toSet() - server.toSet()
+    if (missing.isEmpty() || !missing.all { it in introduced }) return emptySet()
+    return if (sent.filter { it !in missing } == server) missing else emptySet()
+}
+
+/**
  * Whether [server] is [sent] with EVERY occurrence of some of the ids in [introduced] missing — what
  * a server that silently drops a song id it does not know (OBSERVED, §18.6) makes of [sent]. Only
  * ids this device added can be unknown to the server; equal lists count.
  */
-internal fun droppedOnly(server: List<String>, sent: List<String>, introduced: Set<String>): Boolean {
-    val missing = sent.toSet() - server.toSet()
-    return missing.all { it in introduced } && sent.filter { it !in missing } == server
-}
+internal fun droppedOnly(server: List<String>, sent: List<String>, introduced: Set<String>): Boolean =
+    server == sent || droppedIds(server, sent, introduced).isNotEmpty()
+
+/**
+ * A write failed after reading the playlist succeeded in the same attempt: code 70 may name an
+ * unknown song id rather than the playlist itself.
+ */
+private class PlaylistWriteAfterReadFailure(error: DomainError, mayHaveArrived: Boolean) : LibraryRequestFailure(error, mayHaveArrived)
 
 /**
  * The positions of [base] a change to [target] removes, when [target] is [base] with entries

@@ -203,6 +203,7 @@ public sealed interface AndroidPlaylistOutcome {
         val change: AndroidPlaylistChange,
         val serverEntries: List<String>?,
         val intendedEntries: List<String>?,
+        val droppedCount: Int = 0,
     ) : AndroidPlaylistOutcome
 
     /** Kept unsent, with every change after it: the account was refused, or the server asked to wait. */
@@ -313,7 +314,7 @@ internal fun PlaylistEditOutcome.toAndroid(): AndroidPlaylistOutcome = when (thi
     is PlaylistEditOutcome.Created -> AndroidPlaylistOutcome.Created(localId, playlistId)
     is PlaylistEditOutcome.NotSaved -> AndroidPlaylistOutcome.NotSaved(playlistId, kind.toAndroid(), error)
     is PlaylistEditOutcome.ChangedElsewhere -> AndroidPlaylistOutcome.ChangedElsewhere(playlistId, serverEntries)
-    is PlaylistEditOutcome.Diverged -> AndroidPlaylistOutcome.Diverged(playlistId, kind.toAndroid(), serverEntries, intendedEntries)
+    is PlaylistEditOutcome.Diverged -> AndroidPlaylistOutcome.Diverged(playlistId, kind.toAndroid(), serverEntries, intendedEntries, droppedCount)
     is PlaylistEditOutcome.Held -> AndroidPlaylistOutcome.Held(playlistId, kind.toAndroid(), error)
     is PlaylistEditOutcome.Superseded -> AndroidPlaylistOutcome.Superseded(playlistId, fields.map { it.toAndroid() }.toSet())
     is PlaylistEditOutcome.NotRecorded -> AndroidPlaylistOutcome.NotRecorded(playlistId)

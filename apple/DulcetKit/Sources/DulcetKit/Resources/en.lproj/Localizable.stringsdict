@@ -130,6 +130,22 @@
             <string>%d songs selected</string>
         </dict>
     </dict>
+    <key>playlist.songsNotAdded</key>
+    <dict>
+        <key>NSStringLocalizedFormatKey</key>
+        <string>%#@songs@</string>
+        <key>songs</key>
+        <dict>
+            <key>NSStringFormatSpecTypeKey</key>
+            <string>NSStringPluralRuleType</string>
+            <key>NSStringFormatValueTypeKey</key>
+            <string>d</string>
+            <key>one</key>
+            <string>%d song wasn’t added — your server no longer has it.</string>
+            <key>other</key>
+            <string>%d songs weren’t added — your server no longer has them.</string>
+        </dict>
+    </dict>
     <key>reader.count.playlists</key>
     <dict>
         <key>NSStringLocalizedFormatKey</key>

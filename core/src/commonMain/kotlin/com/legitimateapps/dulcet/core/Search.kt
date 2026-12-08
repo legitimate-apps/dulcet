@@ -555,6 +555,22 @@ internal class LibrarySearchSession(
         }
     }
 
+    /** Tracks learned gone from the server: drop them from the published search rows at once. */
+    fun removeGoneTracks(rawIds: Set<String>) {
+        reader.checkConfined()
+        if (closed || rawIds.isEmpty()) return
+        val remaining = items.filterNot { it.type == SearchResultType.Track && it.id.rawId in rawIds }
+        if (remaining.size == items.size) return
+        items = remaining
+        try {
+            publish()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // As in updateQuery: nothing crosses the facade.
+        }
+    }
+
     /** Idempotent; cancels the server request. Nothing is published after it. */
     fun close() {
         reader.checkConfined()

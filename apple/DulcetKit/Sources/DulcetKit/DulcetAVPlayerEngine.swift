@@ -37,7 +37,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// player is not paused, before the stall watchdog acts: first by asking the player to play
     /// again, then, after as long again, by reporting the song as failed so route recovery
     /// restarts it at the confirmed position (spec §12.9). Reads still outstanding belong to the
-    /// network layer's own budgets and keep the watchdog quiet.
+    /// loader's network-loss retry budget (up to 30 minutes) and keep the watchdog quiet.
     static let stallWatchdogInterval: TimeInterval = 15
     static let startupRecoveryVerdictBudget: TimeInterval = 120
 
@@ -297,6 +297,16 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     ) {
         performOnQueueSynchronously { [self] in
             remoteCommandRouter = router
+        }
+    }
+
+    /// Wakes any active resource byte-range read that is waiting out a network loss.
+    public func wakeTransportRetries(topologyChanged: Bool) {
+        enqueue { engine in
+            (engine.current?.plan.resource as? any DulcetPlaybackResourceLoading)?
+                .wakeTransportRetries(topologyChanged: topologyChanged)
+            (engine.preloaded?.plan.resource as? any DulcetPlaybackResourceLoading)?
+                .wakeTransportRetries(topologyChanged: topologyChanged)
         }
     }
 

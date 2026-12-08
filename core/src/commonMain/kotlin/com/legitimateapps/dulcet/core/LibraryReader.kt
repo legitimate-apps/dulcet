@@ -856,6 +856,7 @@ internal class LibraryReader(
 
     internal var localCollectionsChanged: (() -> Unit)? = null
     internal var localPlayabilityChanged: (() -> Unit)? = null
+    internal var tracksMarkedGone: ((Set<String>) -> Unit)? = null
 
     /** Recomputes local download playability without reading the server. */
     fun downloadsChanged() {

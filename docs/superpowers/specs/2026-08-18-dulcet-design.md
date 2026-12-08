@@ -1479,7 +1479,10 @@ core waits **at least** that long — the server has stated its own recovery tim
 substitutes a shorter schedule of its own is simply re-attacking the limiter. Rules: honour the header
 value; apply jitter **on top of** it, never below it; cap the total wait at 60 s before surfacing the
 failure to the user; and never let a `Server.Busy` retry silently occupy a playback session for longer
-than the user would tolerate without UI feedback.
+than the user would tolerate without UI feedback. Core's `PlaybackRetryPolicy.maximumTotalWait = 60.seconds`
+continues to govern `Server.Busy`, TLS/certificate route recovery, and Android playback network recovery
+(Android parity with Apple's 30-minute transport-outage ride-out in §12.9 is a known divergence tracked
+as a follow-up).
 
 **Events (engine -> core).** This list is the **required minimum**, not a claim of completeness; adding
 an event is a spec change, and no implementation may fake one to fit the list.
@@ -2022,26 +2025,38 @@ Listing route and interruption events is not a policy. The normative policy:
   reports it first, and an end with no interruption under way is dropped (OBSERVED: Apple's "Handling audio interruptions"
   and the iOS 27 SDK headers; the order of the two families on a device is ASSUMED, so neither is
   relied on).
-- **A short network loss mid-song (Apple)** is ridden out from the buffer: a byte-range read of a
-  raw stream that has already answered a read, failing with a network loss (connection lost, no
-  connection, timed out, host unreachable), is asked again for the same range after 0.5, 1, 2 and
-  4 s, then every 4 s, until 30 s have passed since the first loss (a try already under way can
-  still run to the request timeout); meanwhile the engine shows buffering. A refusal (TLS,
-  status, envelope) is never asked again, a transcoded (progressive) read is never asked again,
-  and a stream that has answered no read fails at once. A loss that outlasts the budget is
-  reported and route recovery takes over: it restarts the entry at the confirmed position (a
-  transcode at that position only with `transcodeOffset`, §12.5), for enrolled accounts and, once
-  the song has played, for single-address accounts, and a returning network retries a waiting
-  recovery at once rather than at its next backoff step. Recovery tries again 2, 4, 8 and 16 s
-  apart and once more just inside 60 s after it began, then gives up (OBSERVED on the iPhone
-  simulator, 2026-12-06: a 45 s loss resumed by itself at the position it stopped), and it gives
-  up after five automatic restarts of the same entry that each failed within 30 s of song of the
-  one before. A Pause, an interruption or a lost output (unplugged or out of range, not a speaker
-  the person picks; also when nothing was sounding: a song waiting for recovery, a restart still
-  opening) withdraws the Play a recovery restarts with: a recovery waiting then is presented as
-  the failure with Try Again, a restart still opening opens paused, and nothing starts by itself
-  when the network returns. A Play the system refuses to activate for withdraws it too. While
-  recovery holds a song the time row keeps its last position and reads as buffering.
+- **A network loss mid-song (Apple)** is ridden out from the buffer: a byte-range read of a
+  raw stream that has already answered a read, failing with a real connectivity loss (not
+  connected, connection lost, cannot connect to host, cannot find host, timed out, DNS failure),
+  is asked again for the same range after 0.5, 1, 2, 4, 8 and 15 s through 10 minutes, then
+  every 60 s until 30 minutes have passed since the first loss on the monotonic clock (never
+  persisted; a try already under way can still run to the request timeout). A returning network
+  or path/topology change wakes any waiting or in-flight read immediately so the same item
+  resumes without pausing `AVPlayer` (avoiding background suspension on a locked iPhone);
+  meanwhile the engine shows buffering once buffered audio runs out. A refusal, rejected
+  redirect, validation failure, or TLS/certificate error (`NSURLError` server-certificate family
+  and `secureConnectionFailed`) is never asked again at the byte-range layer, a transcoded
+  (progressive) read is never asked again, and a stream that has answered no read fails at once.
+  A loss that outlasts the loader's budget or fails on a progressive stream hands off to route
+  recovery: it restarts the entry at the confirmed position (a transcode at that position only
+  with `transcodeOffset`, §12.5), for enrolled accounts and, once the song has played, for
+  single-address accounts, and a returning network, topology change, or server answer wakes a
+  waiting recovery at once. For real connectivity loss, route recovery ramps through 2, 4 and
+  8 s, probes every 15 s through 10 minutes, backs off to 60 s probes after 10 minutes, and
+  stops at 30 minutes (monotonic, never persisted), failing into the normal visible playback
+  error (player paused, manual Play/Try Again retries, and nothing restarts by itself later).
+  TLS/certificate failures on enrolled accounts stay on the bounded 60 s budget (2, 4, 8, 16 s
+  and one last try inside 60 s) and fail immediately on single-address accounts. The five-restart
+  limit counts recovery episodes (not individual probes inside one continuous outage), stopping
+  repeated same-spot drop loops whose episodes each fail within 30 s of song of the one before.
+  Android still enforces `PlaybackRetryPolicy.maximumTotalWait = 60.seconds` (known divergence;
+  Android parity with Apple's 30-minute ride-out is a follow-up). A Pause, an interruption or a
+  lost output (unplugged or out of range, not a speaker the person picks; also when nothing was
+  sounding: a song waiting for recovery, a restart still opening) withdraws the Play a recovery
+  restarts with: a recovery waiting then is presented as the failure with Try Again, a restart
+  still opening opens paused, and nothing starts by itself when the network returns. A Play the
+  system refuses to activate for withdraws it too. While recovery holds a song the time row keeps
+  its last position and reads as buffering.
 - **A silent stall (Apple)** -- playback asked for at a positive rate, no read in flight, and the
   position not moving for 15 s -- is first nudged by asking the player to play again; if the
   position still stands 15 s later, the song fails as a network loss after partial playback and
@@ -2997,6 +3012,9 @@ clear vertical movement; a horizontal gesture stays out of reorder, leaving the 
 including one that starts on the handle. Flick velocity comes from moving touch samples, excluding the initial press and
 held lift: a left flick of at least 120 pt at 1000 pt/s commits Remove, as does any release past 75% of the row, even slowly.
 The handle's trailing edge participates in the gesture. One gesture removes once; a slow partial swipe only reveals Remove.
+A lone queued row and AutoPlay rows on iOS share the same trailing Remove swipe action and flick-to-remove gesture through an
+unlabelled flick-only area in the same trailing spot, with no reorder grabber, keeping More in one column across both sections;
+vertical drags starting there fail at once so the list scrolls.
 A phone row is a title and an artist on one line each beside a small cover, so a long queue reads as one.
 
 **Android (2026-09-30)** edits through the same core calls. Its shell differs in one respect: a
@@ -4308,6 +4326,11 @@ So neither code 70 nor `getSong` is a presence test, and `songCount` is not a me
    album's complete track list *now*. A cached track of that album that is **absent from that list is
    `gone`**. This is the rule that holds under both settings.
 2. **Code 70** on a detail read (`getAlbum`, `getArtist`, `getPlaylist`) marks that entity `gone`.
+   A playlist write is one more source, for tracks only: when the `getPlaylist` read-back right after
+   a write this device made lacks every occurrence of a song id that write introduced, and nothing
+   else differs (the header included), the server dropped an id it does not know (§18.6), and that
+   track is marked `gone`. A track marked this way comes back like any other `gone` track, on the
+   next list, search or detail read that holds it.
 3. **An album whose successful detail read has zero tracks is `gone`**, not an empty album — a
    Subsonic album exists because its songs do (§16.2 rule 3), and under the default setting this is
    exactly how a fully removed album answers.
@@ -5853,6 +5876,22 @@ disposable Navidrome 0.63.2 (fixture configuration), pinned by CONF-88:
 | a `false` visibility | the `public` field is omitted, not `false` |
 | `formPost` | advertised; the repeated parameters above work as a form body — a 2,400-entry replace, duplicates in a scrambled order, kept exactly |
 | `getPlaylists` | each playlist carries `owner` and a `created` time with a UTC offset (for example `…T22:48:25.888372-04:00`) |
+
+**Dulcet Server's rows the caller can't see.** Dulcet Server keeps a playlist row whose track has left
+the catalog (the file was removed, or a rescan gave it a new id) or sits in a folder the caller can no
+longer read; `getPlaylist` omits such rows. Its writes are defined against what `getPlaylist` showed
+that caller, and never remove a row it hid: `songIndexToRemove` counts the visible entries, in order;
+an append goes after every row; and a whole-list replace (`createPlaylist` with `playlistId`) replaces
+the visible entries, and each hidden row travels with the visible entry it followed: it goes
+immediately after the nearest visible entry before it that survives in the new list, matched by track
+id and occurrence. Rows anchored to the same entry keep their order; rows with no surviving visible
+entry before them go first, in their original order. So `[A, h1, B, h2]` replaced with `[B, A]`
+becomes `[B, h2, A, h1]`. A replace whose every `songId` is dropped empties what the
+caller sees and keeps the hidden rows. Unknown or unreadable song ids in any write are dropped
+silently, as the reference server drops unknown ones, and are never stored. The Dulcet API addresses
+entries by `entryId` and lists every row (a hidden one with a `null` track); its whole-list `PUT`
+may name an id the list already holds even when the caller can no longer read it, and refuses only
+new ids it can't read.
 
 **The hazard.** Because removal is positional, silent past the end, and unacknowledged, an index
 computed from a view another client has since changed removes whichever song now sits at that
@@ -8178,6 +8217,59 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-08 — Playlist writes drop unknown songs, keep rows the caller can't see, and read once more
+on an ambiguous 70 (§16.11, §18.6).** Dulcet Server answered a playlist write naming any unknown or
+unreadable song id with code 70 and wrote nothing; it now drops such ids silently and writes the
+rest, as the table in §18.6 already said servers do. It also removed or replaced rows `getPlaylist`
+hides from the caller: `songIndexToRemove` counted raw rows, so with a row whose track left the
+catalog before an entry, removing visible entry *i* deleted another song, and a whole-list replace
+deleted every hidden row. Writes are now defined against the visible entries and keep every hidden
+row in place (§18.6, "Dulcet Server's rows the caller can't see"). OBSERVED read-only on a household
+Dulcet Server: 1 such row among 123, at raw position 23 of 32, whose track id the scanner would
+restore if the file came back. In the core, a code 70 from an entries write that followed a
+successful read no longer marks the playlist gone by itself: one more `getPlaylist` decides, and only
+its own code 70 marks it gone (this narrows the 2026-10-03 entry's refusal to a playlist the read
+confirms is gone). A song id a write introduced and the read-back lacks, with nothing else changed,
+marks that track `gone` (§16.11 rule 2) and is told as "N songs weren't added", also when the drop is
+found on the retry of a write whose answer was lost. OBSERVED in the server tests (`RestTest`,
+`ApiUserDataTest`) and with the fake server (`PlaylistEditingTest`): the tests for hidden rows, the
+Dulcet API replace, the drop found on a retry and the 70 settled by a read fail before the change;
+three that cover the existing first-attempt drop paths (a whole-list write, a create, and a header
+changed elsewhere) pass before and after.
+ASSUMED: another client removing the very song this device just appended, between the write and its
+read-back, is indistinguishable from a drop and marks that track `gone` until a later read holds it.
+
+**2026-12-08 — iOS AutoPlay and lone queued rows match Up Next's Remove swipe and trailing flick (§14.1, §14.8).**
+On iOS, `DulcetAutoplaySection` replaces `.onDelete` with the same non-full-swipe red Remove/trash `.swipeActions`
+(exposing Remove to VoiceOver) and places a flick-only trailing area (no grabber glyph, hidden from VoiceOver, past
+the More button) in the same trailing slot as queued rows' reorder handle. A lone queued row in `DulcetUpNextSection`
+uses the same flick-only area with no grabber so every row in Up Next flicks the same way and More stays in one column.
+Vertical drags starting on the flick area fail immediately so the list scrolls without reordering; horizontal flicks commit
+the row's removal intent once with `DulcetHaptic.remove`. macOS and tvOS are unchanged. OBSERVED on an iPhone 18 Pro
+(iOS 27.0) simulator: slow partial swipe reveals red Remove (not Delete) with zero removal haptics, vertical drag from the
+flick area scrolls without reordering, More stays aligned between a lone queued row and AutoPlay rows, and 285 pt
+phone-speed flicks remove both an AutoPlay row and the lone queued row once.
+
+**2026-12-08 — Apple playback rides out prolonged network outages with 10-minute backoff and 30-minute ceiling (§12.9).**
+On Apple, a playing stream's byte-range loader and route recovery ride out prolonged real
+connectivity loss (not connected, connection lost, cannot connect to host, cannot find host,
+timed out, DNS failure) so buffered audio plays out and the same item stays alive without pausing
+`AVPlayer` or letting iOS suspend the process mid-outage. Both the loader and route recovery wake
+immediately when the network path returns, changes interface/topology, or the server answers;
+while nothing changes, both probe every 15 s through 10 minutes, back off to 60 s probes after
+10 minutes, and stop at 30 minutes on the monotonic clock (never persisted), failing into the
+normal visible playback error (player paused, manual Play retries, and nothing restarts by itself
+later). Certificate and TLS failures (`NSURLError` server-certificate family and
+`secureConnectionFailed`) stay outside the network-loss retry set and stay on the bounded 60 s
+budget on enrolled accounts (failing immediately on single-address accounts). The five-restart
+limit counts recovery episodes rather than individual probes within one continuous outage, and
+library reader reconnect re-arms for still-failed windows are capped at 3 per reconnect episode.
+Android still enforces `PlaybackRetryPolicy.maximumTotalWait = 60.seconds` (known divergence;
+Android parity is tracked as a follow-up). OBSERVED on a physical iPhone (2026-12-08): 30 s
+unlocked, 3-minute locked, and 10-minute locked Wi-Fi cuts kept the process alive with no
+suspension, resumed audio output within 1.35 s of Wi-Fi return at the stopped position, left a
+deliberately paused track paused, and cleared Home's server-unreachable state automatically.
+
 **2026-12-07 — Up Next flicks use the moving touch phase (§14.1).**
 Queue-row flick velocity excludes the stationary press and held lift, and the handle's trailing edge participates in
 hit-testing. A fast 120 pt left flick or any release past 75% of the row removes once; a slow partial swipe still reveals
@@ -8186,20 +8278,26 @@ press and hold, removed their rows once and advanced the following row; the slow
 
 **2026-12-06 — Apple playback rides out network loss, stalls and interruptions (§12.9).**
 A song that has already played rides out a mid-song network loss from the buffer by asking for the
-same byte range again for up to 30 s, then route recovery restarts it at the confirmed position, now
-for single-address accounts too; a returning network retries a waiting recovery at once. A silent
-stall is nudged after 15 s and recovered after 30 s. Recovery makes one last try just inside its 60 s
-budget instead of stopping about 30 s in. A system pause withdraws recovery's Play, and an unplugged
-output or an interruption still reaches recovery after the song has failed, without taking the failed
-attempt out of Failed; one entry is restarted automatically at most five times. A resume after an interruption, by the system's
-hint or a later Play, activates the session first and stays paused if the activation is refused; a
-media services reset activates again before the next Play. iOS and tvOS 27's life-cycle interruption
-notifications are observed beside the legacy ones, each half published once. OBSERVED on an iPhone
-simulator against a disposable Navidrome behind a dropout proxy: before the change an 8 s loss
-27 s into a song with about 20 s buffered stopped it with "stopped partway through"; after it, the
-same loss and a 45 s loss both played on without a tap, a 75 s loss resumed by the last try, and
-an unplug while recovery waited left the song paused at Try Again after the network returned. A real call, Bluetooth, a cellular handoff
-and hours in a pocket are ASSUMED to take the same paths and are left to a device use test.
+same byte range again for up to 30 s (superseded 2026-12-08: now up to 30 minutes with 60 s
+backoff after 10 minutes and immediate topology wake), then route recovery restarts it at the
+confirmed position, now for single-address accounts too; a returning network retries a waiting
+recovery at once. A silent stall is nudged after 15 s and recovered after 30 s. Recovery makes one
+last try just inside its 60 s budget instead of stopping about 30 s in (superseded 2026-12-08:
+60 s budget kept for TLS/certificate failures and Android; Apple connectivity-loss recovery rides
+out up to 30 minutes with 60 s probes after 10 minutes). A system pause withdraws recovery's Play,
+and an unplugged output or an interruption still reaches recovery after the song has failed,
+without taking the failed attempt out of Failed; one entry is restarted automatically at most five
+times (superseded 2026-12-08: counted per recovery episode rather than per failed probe within one
+continuous outage). A resume after an interruption, by the system's hint or a later Play, activates
+the session first and stays paused if the activation is refused; a media services reset activates
+again before the next Play. iOS and tvOS 27's life-cycle interruption notifications are observed
+beside the legacy ones, each half published once. OBSERVED on an iPhone simulator against a
+disposable Navidrome behind a dropout proxy: before the change an 8 s loss 27 s into a song with
+about 20 s buffered stopped it with "stopped partway through"; after it, the same loss and a 45 s
+loss both played on without a tap, a 75 s loss resumed by the last try, and an unplug while
+recovery waited left the song paused at Try Again after the network returned. A real call,
+Bluetooth, a cellular handoff and hours in a pocket are ASSUMED to take the same paths and are left
+to a device use test.
 **2026-12-06 — Multi-select playlist building and presentation corrections (§14.1, §16.14, §18.5, §18.6).**
 Add Songs keeps an ordered pending selection across Search and Library, with row-level undo and one append on Done.
 Artist-seeded stations no longer claim the artist's own Play target. Malformed release years and years below 1000

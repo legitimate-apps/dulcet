@@ -185,6 +185,11 @@ enum DulcetAppleProduction {
         playbackController.onPlaybackTransportRecovery = { [weak librarySession] in
             librarySession?.retryConnectionForPlayback()
         }
+        reachability.onPlaybackPathChange = { [weak playbackController] reachable, changed in
+            if reachable && changed {
+                playbackController?.notifyNetworkTopologyChanged()
+            }
+        }
         playbackController.lookupQueuedTrack = { [weak librarySession] id, completion in
             guard let librarySession, librarySession.mode == .connected,
                   librarySession.account?.providerInstanceID == id.providerInstanceID,
@@ -1684,6 +1689,7 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
     private var previousPath: NWPath?
     private var deliverPath: (@Sendable (NWPath) -> Void)?
     var onDownloadPathChange: (@MainActor (Bool, Bool, Bool) -> Void)?
+    var onPlaybackPathChange: (@MainActor (Bool, Bool) -> Void)?
 
     func start(_ handler: @escaping @MainActor (Bool, Bool, Bool) -> Void) {
         stop()
@@ -1705,6 +1711,7 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
                 }
                 DulcetReachabilityLog.write("path \(report)")
                 self.onDownloadPathChange?(reachable, downloadRestricted, changed)
+                self.onPlaybackPathChange?(reachable, changed)
                 handler(reachable, constrained, handoff)
             }
         }

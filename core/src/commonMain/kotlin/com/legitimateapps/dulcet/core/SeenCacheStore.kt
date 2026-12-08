@@ -951,6 +951,16 @@ internal class BoundSeenCache internal constructor(
         if (queries.deleteList(serverId, playlistDetailListKey(playlistRawId)).value > 0) rowCounts().lists -= 1
     }
 
+    /** Tracks the server silently dropped on a playlist write: mark gone so local Search stops offering them. */
+    fun markTracksNotFound(issueSeq: Long, trackRawIds: Collection<String>) {
+        if (trackRawIds.isEmpty()) return
+        database.transaction {
+            trackRawIds.forEach { rawId ->
+                queries.markTrackGone(issue_seq = issueSeq, server_id = serverId, raw_id = rawId)
+            }
+        }
+    }
+
     fun markPlaylistDetail(issueSeq: Long, playlistRawId: String) {
         queries.markPlaylistDetail(issueSeq, serverId, playlistRawId)
     }

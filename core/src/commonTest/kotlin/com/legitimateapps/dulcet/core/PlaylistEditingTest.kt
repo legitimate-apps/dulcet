@@ -387,6 +387,192 @@ class PlaylistEditingTest {
         assertEquals(0L, session.playlists.pendingCount())
     }
 
+    @Test
+    fun aWriteStep70AfterAnOkReadDoesNotMarkThePlaylistNotFound() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1"))
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        env.server.failWithCode["updatePlaylist"] = 70
+        session.playlists.append(p.id, listOf("song-2"))
+        advanceUntilIdle()
+        val refused = assertIs<PlaylistEditOutcome.NotSaved>(env.outcomes.last())
+        assertTrue(refused.error.isNotFound(), "${refused.error}")
+        assertEquals(LibraryItemsState.Present, detail.last.itemsState, "playlist page must not become notFound")
+        assertEquals(listOf("song-1"), detail.last.items.map { it.rawId }, "playlist page must not be emptied")
+        assertEquals(false, session.reader.cache.playlist(p.id)?.row?.gone, "playlist must not be marked gone in cache")
+        env.server.failWithCode.clear()
+        assertEquals(PlaylistEditRecord.Pending, session.playlists.append(p.id, listOf("song-2")), "subsequent add must still work")
+        advanceUntilIdle()
+        assertEquals(listOf("song-1", "song-2"), p.entries)
+    }
+
+    @Test
+    fun anAppendWhoseUnknownSongIsDroppedMarksItGoneForSearchAndReportsTheCount() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1"))
+        val session = env.session()
+        env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        val cache = session.reader.cache
+        val staleTrack = CacheTrackRecord(
+            rawId = "song-stale",
+            title = "Call Me",
+            albumRawId = "album-old",
+            albumTitle = "Old Album",
+            credits = listOf(CacheCredit(CreditRole.Artist, "Artist", "artist-1")),
+            discNumber = 1,
+            trackNumber = 2,
+            durationMilliseconds = 180_000L,
+            sourceContainer = null,
+            artworkKey = null,
+            userState = CacheUserState(),
+        )
+        cache.writeEntities(CacheWriteStamp(cache.issue(), cache.now(), null), CacheEntitySource.Search, CacheEntities(tracks = listOf(staleTrack)))
+        val searchPubs = mutableListOf<LibrarySearchPublication>()
+        val search = session.openSearch { searchPubs += it }
+        search.updateQuery("Call Me")
+        assertTrue(searchPubs.last().rows.any { it.item.id.rawId == "song-stale" }, "stale cached track starts visible in Search")
+
+        session.playlists.append(p.id, listOf("song-2", "song-stale"))
+        advanceUntilIdle()
+
+        assertEquals(listOf("song-1", "song-2"), p.entries, "known song lands even when another is unknown")
+        assertEquals(
+            PlaylistEditOutcome.Diverged(p.id, PlaylistRowKind.Entries, listOf("song-1", "song-2"), listOf("song-1", "song-2", "song-stale"), droppedCount = 1),
+            env.outcomes.last(),
+        )
+        assertEquals(true, cache.track("song-stale")?.row?.gone, "dropped track is marked gone in cache")
+        assertTrue(searchPubs.last().rows.none { it.item.id.rawId == "song-stale" }, "open Search stops offering the dropped track")
+        assertTrue(SeenCacheSearch(cache).search("Call Me").items.none { it.id.rawId == "song-stale" }, "future Search stops offering the dropped track")
+        search.close()
+    }
+
+    /** A track this device saw in an earlier search, whose id the server no longer knows. */
+    private fun seedStaleTrack(cache: BoundSeenCache, rawId: String = "song-stale") = cache.writeEntities(
+        CacheWriteStamp(cache.issue(), cache.now(), null), CacheEntitySource.Search,
+        CacheEntities(
+            tracks = listOf(
+                CacheTrackRecord(
+                    rawId = rawId, title = "Call Me", albumRawId = "album-old", albumTitle = "Old Album",
+                    credits = listOf(CacheCredit(CreditRole.Artist, "Artist", "artist-1")), discNumber = 1, trackNumber = 2,
+                    durationMilliseconds = 180_000L, sourceContainer = null, artworkKey = null, userState = CacheUserState(),
+                ),
+            ),
+        ),
+    )
+
+    @Test
+    fun aDroppedSongFoundOnlyOnARetryStillGetsTheNoticeAndTheGoneMark() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1"))
+        val session = env.session()
+        env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        val cache = session.reader.cache
+        seedStaleTrack(cache)
+        // The append lands, less the id the server does not know, and its answer is lost.
+        env.server.applyThenLose += "updatePlaylist"
+        session.playlists.append(p.id, listOf("song-2", "song-stale"))
+        advanceUntilIdle()
+        assertEquals(1L, session.playlists.pendingCount(), "a lost answer stays pending")
+        env.server.applyThenLose.clear()
+        session.playlists.flush()
+        advanceUntilIdle()
+        assertEquals(listOf("song-1", "song-2"), p.entries)
+        assertEquals(
+            PlaylistEditOutcome.Diverged(p.id, PlaylistRowKind.Entries, listOf("song-1", "song-2"), listOf("song-1", "song-2", "song-stale"), droppedCount = 1),
+            env.outcomes.last(),
+        )
+        assertEquals(true, cache.track("song-stale")?.row?.gone, "the dropped track is marked gone on the retry too")
+        assertEquals(1, env.server.count("updatePlaylist"), "nothing sent again")
+    }
+
+    @Test
+    fun aWholeListInDoubtThatLandedLessADroppedSongGetsTheNoticeAndTheGoneMark() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1", "song-2"))
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        val cache = session.reader.cache
+        seedStaleTrack(cache)
+        env.server.applyThenLose += "createPlaylist"
+        session.playlists.insert(p.id, listOf("song-stale", "song-3"), 0, detail.last.items.map { it.rawId })
+        advanceUntilIdle()
+        env.server.applyThenLose.clear()
+        session.playlists.flush()
+        advanceUntilIdle()
+        assertEquals(listOf("song-3", "song-1", "song-2"), p.entries)
+        assertEquals(1, env.server.count("createPlaylist"), "the re-read showed it landed: nothing sent again")
+        val outcome = assertIs<PlaylistEditOutcome.Diverged>(env.outcomes.last())
+        assertEquals(1, outcome.droppedCount)
+        assertEquals(true, cache.track("song-stale")?.row?.gone)
+    }
+
+    @Test
+    fun aWholeListWriteWhoseNewSongIsDroppedMarksItGoneAndReportsTheCount() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1", "song-2"))
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        val cache = session.reader.cache
+        seedStaleTrack(cache)
+        session.playlists.insert(p.id, listOf("song-stale", "song-3"), 1, detail.last.items.map { it.rawId })
+        advanceUntilIdle()
+        assertEquals(listOf("song-1", "song-3", "song-2"), p.entries)
+        assertEquals(
+            PlaylistEditOutcome.Diverged(p.id, PlaylistRowKind.Entries, listOf("song-1", "song-3", "song-2"), listOf("song-1", "song-stale", "song-3", "song-2"), droppedCount = 1),
+            env.outcomes.last(),
+        )
+        assertEquals(true, cache.track("song-stale")?.row?.gone)
+    }
+
+    @Test
+    fun aWholeListWriteWithAHeaderChangedElsewhereMarksNothingGone() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1", "song-2"))
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        val cache = session.reader.cache
+        seedStaleTrack(cache)
+        // Another client renames the playlist as this write arrives: the read-back can't vouch for a drop.
+        env.server.beforeWrite = { if (it.endpoint == "createPlaylist") p.name = "Renamed elsewhere" }
+        session.playlists.insert(p.id, listOf("song-stale"), 0, detail.last.items.map { it.rawId })
+        advanceUntilIdle()
+        val outcome = assertIs<PlaylistEditOutcome.Diverged>(env.outcomes.last())
+        assertEquals(0, outcome.droppedCount)
+        assertEquals(false, cache.track("song-stale")?.row?.gone, "nothing is marked gone on a list another client also changed")
+    }
+
+    @Test
+    fun aCreateWhoseSongIsDroppedMarksItGoneAndReportsTheCount() = playlistTest { env ->
+        val session = env.session()
+        val cache = session.reader.cache
+        seedStaleTrack(cache)
+        session.playlists.create("New", listOf("song-1", "song-stale"))
+        advanceUntilIdle()
+        val made = env.server.playlists.single()
+        assertEquals(listOf("song-1"), made.entries)
+        assertEquals(
+            PlaylistEditOutcome.Diverged(made.id, PlaylistRowKind.Create, listOf("song-1"), listOf("song-1", "song-stale"), droppedCount = 1),
+            env.outcomes.last(),
+        )
+        assertEquals(true, cache.track("song-stale")?.row?.gone)
+    }
+
+    @Test
+    fun aWriteStep70ForAPlaylistDeletedSinceTheReadMarksItGoneAfterOneRead() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1"))
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        // Another client deletes the playlist between this device's read and its write.
+        env.server.beforeWrite = { if (it.endpoint == "updatePlaylist") env.server.playlists -= p }
+        session.playlists.append(p.id, listOf("song-2"))
+        advanceUntilIdle()
+        assertIs<PlaylistEditOutcome.NotSaved>(env.outcomes.last())
+        assertEquals(true, session.reader.cache.playlist(p.id)?.row?.gone, "one more read settles that the playlist is gone")
+        assertEquals(LibraryItemsState.Unavailable, detail.last.itemsState)
+    }
+
     // ---- At least once -----------------------------------------------------------------------------------
 
     @Test
