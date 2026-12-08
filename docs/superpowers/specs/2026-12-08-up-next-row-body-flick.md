@@ -53,8 +53,9 @@ Add focused iPhone XCUITest cases using the paused editable-queue layout fixture
 - a title-start phone-speed flick removes an ordinary queued row and advances the next queued row;
 - the same gesture removes the lone queued row after setup reduces the queue through native Remove;
 - the same gesture removes an AutoPlay row and advances the next AutoPlay row;
-- slow partial swipe reveals Remove without removal, More opens and dismisses, vertical and mostly
-  vertical drags leave the row present, and a row tap jumps to that song.
+- a fresh-launch row tap jumps to that song and advances the following queued row;
+- slow partial swipe reveals Remove without removal, More opens and dismisses, and vertical and mostly
+  vertical drags leave the row present.
 
 Run each new flick case against the unchanged `fbfe4c0d3` production code and record its failure
 before implementing the marker. After implementation, run those cases, the existing trailing-flick

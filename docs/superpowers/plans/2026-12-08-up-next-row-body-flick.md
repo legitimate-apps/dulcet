@@ -25,12 +25,13 @@
 
 **Files:**
 - Modify: `apple/DulcetiOSUITests/DulcetiOSUITests.swift:8506-8708`
+- Modify: `apple/DulcetKit/Sources/DulcetKit/DeterministicFixture.swift:449-470`
 
 **Interfaces:**
 - Consumes: `presentationLaunchArguments`, `settledWindowWidth`, `openDestination`, `scrollIntoView`, `withoutIdleWaits`, `proofMarkers`, `waitForLabelContaining`, and `attachScreenshot` already in `DulcetiOSUITests`.
-- Produces: `testUpNextTitleFlickRemovesQueuedRow`, `testUpNextTitleFlickRemovesLoneQueuedRow`, `testUpNextTitleFlickRemovesAutoPlayRow`, and `testUpNextRowBodyGestureControls`, plus private helpers local to `DulcetiOSUITests`.
+- Produces: `testUpNextTitleFlickRemovesQueuedRow`, `testUpNextTitleFlickRemovesLoneQueuedRow`, `testUpNextTitleFlickRemovesAutoPlayRow`, `testUpNextRowTapPlays`, and `testUpNextRowBodyGestureControls`, plus private helpers local to `DulcetiOSUITests`.
 
-- [ ] **Step 1: Add the paused queue fixture driver**
+- [x] **Step 1: Add the paused queue fixture driver**
 
 Add a private `@MainActor` helper that launches with the editable queue and optional AutoPlay fixtures, opens Library > Double Lines, plays Disc 1 Track 1, pauses it, opens Now Playing > Up Next, and returns the app only after `dulcet.upNext` and Disc 1 Track 2 exist. Use these exact launch arguments:
 
@@ -43,7 +44,7 @@ app.launchArguments = presentationLaunchArguments([
 
 The driver must fail rather than silently pass when the destination is not compact or any fixture control is absent.
 
-- [ ] **Step 2: Add one shared title-start flick helper and three independent failing cases**
+- [x] **Step 2: Add one shared title-start flick helper and three independent failing cases**
 
 The helper starts at the row button's horizontal midpoint (the title column, before More and the handle), moves left 220 pt at 1500 pt/s with a 0.05 s press and no held lift, and disables idle waits around the real gesture:
 
@@ -69,12 +70,12 @@ XCTAssertTrue(waitForLabelContaining("Soft Relay", of: leadingAutoPlayRow, timeo
 
 For the lone case, use slow native partial swipes and their Remove buttons to remove Disc 1 Track 2 and Disc 2 Track 1 before the measured flick. Require no reorder handle, flick Disc 2 Track 2 from its title, require its disappearance, and require the leading AutoPlay row's `frame.minY` to move up after the lone row leaves.
 
-- [ ] **Step 3: Add the non-removal controls**
+- [x] **Step 3: Add the non-removal controls**
 
-In `testUpNextRowBodyGestureControls`, use the same fixture and prove:
+In `testUpNextRowBodyGestureControls`, use the same fixture and prove the controls below. Add `.jump` handling to the fixture's `applyQueueEdit`: select the named entry, preserve entry IDs and AutoPlay state, reset elapsed to zero, and start it playing. The fixture previously ignored Jump, which made the required tap control unobservable.
 
 ```swift
-let beforeSlow = proofMarkers(in: app)
+let beforeSlow = proofMarkers(in: app).count
 let slowStart = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
 slowStart.press(forDuration: 0.05,
                 thenDragTo: target.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)),
@@ -92,30 +93,42 @@ XCTAssertTrue(menuRemove.waitForExistence(timeout: 3))
 app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 XCTAssertTrue(menuRemove.waitForNonExistence(timeout: 3))
 
+let verticalTarget = upNextGestureRow("Low Orbit", autoplay: true, in: app)
 let beforeVertical = proofMarkers(in: app).count
-let oldY = target.frame.minY
-let verticalStart = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+let oldY = verticalTarget.frame.minY
+let verticalStart = verticalTarget.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
 verticalStart.press(forDuration: 0.05,
                     thenDragTo: verticalStart.withOffset(CGVector(dx: 0, dy: -100)),
                     withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.25)
-XCTAssertLessThan(target.frame.minY, oldY - 20)
+XCTAssertLessThan(verticalTarget.frame.minY, oldY - 20)
 XCTAssertEqual(proofMarkers(in: app).dropFirst(beforeVertical).filter { $0 == "haptic:remove" }.count, 0)
+let queue = app.descendants(matching: .any)["dulcet.upNext"].firstMatch
+let scrollBackStart = queue.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+scrollBackStart.press(forDuration: 0.05,
+                      thenDragTo: scrollBackStart.withOffset(CGVector(dx: 0, dy: 320)),
+                      withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.1)
+XCTAssertTrue(target.waitForExistence(timeout: 5))
 
 let beforeDiagonal = proofMarkers(in: app).count
 let diagonalStart = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
 diagonalStart.press(forDuration: 0.05,
-                    thenDragTo: diagonalStart.withOffset(CGVector(dx: -100, dy: -160)),
+                    thenDragTo: diagonalStart.withOffset(CGVector(dx: -100, dy: 160)),
                     withVelocity: XCUIGestureVelocity(1200), thenHoldForDuration: 0)
 XCTAssertTrue(target.exists)
 XCTAssertEqual(proofMarkers(in: app).dropFirst(beforeDiagonal).filter { $0 == "haptic:remove" }.count, 0)
+```
 
+Add the independent clean-launch tap case, querying fresh elements after activation:
+
+```swift
 target.tap()
-XCTAssertTrue(waitForLabelContaining("Disc 1 Track 2", of: nowPlayingTitle, timeout: 5))
+XCTAssertTrue(app.staticTexts["Disc 1 Track 2"].waitForExistence(timeout: 5))
+XCTAssertTrue(upNextGestureRow("Disc 2 Track 1", in: app).waitForExistence(timeout: 5))
 ```
 
 Attach rest, release, and settled-after-removal screenshots in the ordinary queued-row case for later visual evidence.
 
-- [ ] **Step 4: Type-check and run all four cases on the unchanged production code**
+- [x] **Step 4: Type-check and run all five cases on the unchanged recognizer**
 
 Use a leased DerivedData path and an external `RESULTS_DIR`. Run:
 
@@ -130,15 +143,16 @@ anybuild -- xcodebuild test -project apple/Dulcet.xcodeproj -scheme DulcetiOS -c
   -only-testing:DulcetiOSUITests/DulcetiOSUITests/testUpNextTitleFlickRemovesQueuedRow \
   -only-testing:DulcetiOSUITests/DulcetiOSUITests/testUpNextTitleFlickRemovesLoneQueuedRow \
   -only-testing:DulcetiOSUITests/DulcetiOSUITests/testUpNextTitleFlickRemovesAutoPlayRow \
+  -only-testing:DulcetiOSUITests/DulcetiOSUITests/testUpNextRowTapPlays \
   -only-testing:DulcetiOSUITests/DulcetiOSUITests/testUpNextRowBodyGestureControls
 ```
 
-Expected: all three flick cases FAIL because the row remains and no removal haptic is recorded; the controls PASS. Inspect the result bundle to confirm all four actually executed. If a control fails or a flick fails only in setup, correct the test and repeat the base run before changing production code.
+Expected: all three flick cases FAIL because no removal haptic is recorded and the next row does not advance; the controls and clean tap PASS. Inspect result bundles to confirm every case actually executed. If a control fails or a flick fails only in setup, correct the test and repeat the base run before changing the recognizer.
 
 - [ ] **Step 5: Commit the failing-first proofs and base evidence summary**
 
 ```bash
-git add apple/DulcetiOSUITests/DulcetiOSUITests.swift
+git add apple/DulcetiOSUITests/DulcetiOSUITests.swift apple/DulcetKit/Sources/DulcetKit/DeterministicFixture.swift docs/superpowers/plans/2026-12-08-up-next-row-body-flick.md
 git -c user.name='legitimate-apps' -c user.email='309192374+legitimate-apps@users.noreply.github.com' commit -m "Prove Up Next title flicks need row-body tracking"
 ```
 

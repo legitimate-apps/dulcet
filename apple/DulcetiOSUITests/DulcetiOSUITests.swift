@@ -8503,6 +8503,254 @@ extension DulcetiOSUITests {
                       "A queue drag must leave the presentation open")
     }
 
+    @MainActor
+    private func prepareUpNextRowBodyGestureFixture(
+        autoplay: Bool = true,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> XCUIApplication? {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        var arguments = [
+            "-dulcet-account-connect-layout-fixture", "-dulcet-layout-fixture-editable-queue",
+            "-dulcet-debug-ui-markers",
+        ]
+        if autoplay { arguments.append("-dulcet-layout-fixture-autoplay") }
+        app.launchArguments = presentationLaunchArguments(arguments)
+        app.launch()
+        guard let width = settledWindowWidth(app.windows.firstMatch) else {
+            XCTFail("The Up Next fixture needs a settled window", file: file, line: line)
+            return nil
+        }
+        guard width < 700 else {
+            XCTFail("This proof is the iPhone's compact Up Next; the destination was \(width) pt wide", file: file, line: line)
+            return nil
+        }
+        guard openDestination("Library", sidebarIdentifier: "dulcet.sidebar.library", in: app, compact: true) else {
+            XCTFail("The Up Next fixture must open Library", file: file, line: line)
+            return nil
+        }
+        let album = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Double Lines")).firstMatch
+        guard album.waitForExistence(timeout: 10),
+              scrollIntoView(album, in: app, probingBlockingSystemAlerts: false) else {
+            XCTFail("The editable queue fixture must show Double Lines", file: file, line: line)
+            return nil
+        }
+        album.tap()
+        let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Disc 1 Track 1")).firstMatch
+        guard first.waitForExistence(timeout: 10) else {
+            XCTFail("Double Lines must show Disc 1 Track 1", file: file, line: line)
+            return nil
+        }
+        first.tap()
+        let pause = app.buttons["dulcet.mini-player.play-pause"].firstMatch
+        guard pause.waitForExistence(timeout: 10) else {
+            XCTFail("Starting the fixture queue must show the mini player", file: file, line: line)
+            return nil
+        }
+        pause.tap()
+        guard waitForLabel("Play", of: pause, timeout: 5) else {
+            XCTFail("The fixture queue must be paused so it cannot advance during a gesture", file: file, line: line)
+            return nil
+        }
+        app.buttons["dulcet.mini-player.open"].firstMatch.tap()
+        guard app.staticTexts["dulcet.now-playing.title"].firstMatch.waitForExistence(timeout: 5) else {
+            XCTFail("The mini player must open Now Playing", file: file, line: line)
+            return nil
+        }
+        app.buttons["dulcet.now-playing.up-next"].firstMatch.tap()
+        guard app.descendants(matching: .any)["dulcet.upNext"].firstMatch.waitForExistence(timeout: 10),
+              upNextGestureRow("Disc 1 Track 2", in: app).waitForExistence(timeout: 10) else {
+            XCTFail("Up Next must show the editable fixture queue", file: file, line: line)
+            return nil
+        }
+        return app
+    }
+
+    private func upNextGestureRow(
+        _ title: String,
+        autoplay: Bool = false,
+        in app: XCUIApplication
+    ) -> XCUIElement {
+        let identifier = autoplay ? "dulcet.upNext.autoplay.row." : "dulcet.upNext.row."
+        return app.descendants(matching: .any)["dulcet.upNext"].firstMatch.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", identifier, title
+        )).firstMatch
+    }
+
+    @MainActor
+    private func flickUpNextRowFromTitle(
+        _ target: XCUIElement,
+        moreIdentifier: String,
+        in app: XCUIApplication,
+        onRelease: @MainActor () -> Void = {}
+    ) {
+        let more = app.buttons[moreIdentifier].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        XCTAssertLessThan(target.frame.midX, more.frame.minX,
+                          "The gesture must start in the title column, not on More or the reorder handle")
+        let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        withoutIdleWaits(app) {
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -220, dy: 0)),
+                        withVelocity: XCUIGestureVelocity(1500), thenHoldForDuration: 0)
+        }
+        onRelease()
+    }
+
+    @MainActor
+    private func assertTitleFlickRemoved(
+        _ target: XCUIElement,
+        before: [String],
+        in app: XCUIApplication
+    ) {
+        XCTAssertTrue(target.waitForNonExistence(timeout: 15),
+                      "A title-start phone-speed flick must remove its row: " + app.debugDescription)
+        let newMarkers = proofMarkers(in: app).dropFirst(before.count)
+        XCTAssertEqual(newMarkers.filter { $0 == "haptic:remove" }.count, 1,
+                       "One title-start flick must call the removal handler exactly once")
+        XCTAssertTrue(newMarkers.contains("queue-carry:touch") && newMarkers.contains("queue-carry:horizontal"),
+                      "The row-body recognizer must track the horizontal flick: \(newMarkers)")
+        XCTAssertFalse(app.buttons["Remove"].firstMatch.exists,
+                       "A title-start flick must not stop at the native Remove button")
+        XCTAssertFalse(app.staticTexts["dulcet.queue.edit-refused"].exists,
+                       "A successful title-start flick must not cause a duplicate refused removal")
+    }
+
+    @MainActor
+    private func removeUpNextRowThroughNativeSwipe(_ target: XCUIElement, in app: XCUIApplication) {
+        let remove = app.buttons["Remove"].firstMatch
+        let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05,
+                    thenDragTo: target.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)),
+                    withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.1)
+        guard remove.waitForExistence(timeout: 3) else {
+            XCTFail("The lone-row setup needs the native Remove action: " + app.debugDescription)
+            return
+        }
+        remove.tap()
+        XCTAssertTrue(target.waitForNonExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testUpNextTitleFlickRemovesQueuedRow() {
+        guard let app = prepareUpNextRowBodyGestureFixture() else { return }
+        let target = upNextGestureRow("Disc 1 Track 2", in: app)
+        let leading = app.buttons["dulcet.upNext.row.0"].firstMatch
+        attachScreenshot(named: "up-next-title-flick-rest", app: app)
+        let before = proofMarkers(in: app)
+        flickUpNextRowFromTitle(target, moreIdentifier: "dulcet.upNext.more.0", in: app) {
+            attachScreenshot(named: "up-next-title-flick-release", app: app)
+        }
+        assertTitleFlickRemoved(target, before: before, in: app)
+        XCTAssertTrue(waitForLabelContaining("Disc 2 Track 1", of: leading, timeout: 3),
+                      "The next queued song must move into the removed row's place")
+        attachScreenshot(named: "up-next-title-flick-settled", app: app)
+    }
+
+    @MainActor
+    func testUpNextTitleFlickRemovesLoneQueuedRow() {
+        guard let app = prepareUpNextRowBodyGestureFixture() else { return }
+        removeUpNextRowThroughNativeSwipe(upNextGestureRow("Disc 1 Track 2", in: app), in: app)
+        removeUpNextRowThroughNativeSwipe(upNextGestureRow("Disc 2 Track 1", in: app), in: app)
+        let target = upNextGestureRow("Disc 2 Track 2", in: app)
+        XCTAssertTrue(target.waitForExistence(timeout: 10))
+        let queue = app.descendants(matching: .any)["dulcet.upNext"].firstMatch
+        XCTAssertEqual(queue.descendants(matching: .any).matching(identifier: "dulcet.queue.reorder.handle").count, 0,
+                       "A lone queued row must not expose a reorder handle")
+        let leadingAutoPlay = app.buttons["dulcet.upNext.autoplay.row.0"].firstMatch
+        XCTAssertTrue(waitForLabelContaining("Low Orbit", of: leadingAutoPlay, timeout: 5))
+        let oldAutoPlayY = leadingAutoPlay.frame.minY
+        let before = proofMarkers(in: app)
+        flickUpNextRowFromTitle(target, moreIdentifier: "dulcet.upNext.more.0", in: app)
+        assertTitleFlickRemoved(target, before: before, in: app)
+        var movedUp = false
+        for _ in 0..<20 {
+            if leadingAutoPlay.frame.minY < oldAutoPlayY - 20 {
+                movedUp = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        XCTAssertTrue(movedUp, "Removing the lone queued row must move the following AutoPlay row up")
+    }
+
+    @MainActor
+    func testUpNextTitleFlickRemovesAutoPlayRow() {
+        guard let app = prepareUpNextRowBodyGestureFixture() else { return }
+        let target = upNextGestureRow("Low Orbit", autoplay: true, in: app)
+        XCTAssertTrue(target.waitForExistence(timeout: 10))
+        let leading = app.buttons["dulcet.upNext.autoplay.row.0"].firstMatch
+        let before = proofMarkers(in: app)
+        flickUpNextRowFromTitle(target, moreIdentifier: "dulcet.upNext.autoplay.more.0", in: app)
+        assertTitleFlickRemoved(target, before: before, in: app)
+        XCTAssertTrue(waitForLabelContaining("Soft Relay", of: leading, timeout: 3),
+                      "The next AutoPlay song must move into the removed row's place")
+    }
+
+    @MainActor
+    func testUpNextRowTapPlays() {
+        guard let app = prepareUpNextRowBodyGestureFixture() else { return }
+        let target = upNextGestureRow("Disc 1 Track 2", in: app)
+        target.tap()
+        XCTAssertTrue(app.staticTexts["Disc 1 Track 2"].waitForExistence(timeout: 5),
+                      "A title tap must show the selected song as playing")
+        XCTAssertTrue(upNextGestureRow("Disc 2 Track 1", in: app).waitForExistence(timeout: 5),
+                      "A title tap must advance the following queued row")
+    }
+
+    @MainActor
+    func testUpNextRowBodyGestureControls() {
+        guard let app = prepareUpNextRowBodyGestureFixture() else { return }
+        let target = upNextGestureRow("Disc 1 Track 2", in: app)
+        let remove = app.buttons["Remove"].firstMatch
+        let beforeSlow = proofMarkers(in: app).count
+        let slowStart = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        slowStart.press(forDuration: 0.05,
+                        thenDragTo: target.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)),
+                        withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.1)
+        XCTAssertTrue(remove.waitForExistence(timeout: 3), "A slow title-start swipe must reveal Remove")
+        XCTAssertTrue(target.exists, "A slow title-start swipe must leave its row in the queue")
+        XCTAssertEqual(proofMarkers(in: app).dropFirst(beforeSlow).filter { $0 == "haptic:remove" }.count, 0)
+        attachScreenshot(named: "up-next-title-slow-reveal", app: app)
+        target.swipeRight(velocity: .fast)
+        XCTAssertTrue(remove.waitForNonExistence(timeout: 3))
+
+        let more = app.buttons["dulcet.upNext.more.0"].firstMatch
+        more.tap()
+        let menuRemove = app.buttons["Remove"].firstMatch
+        XCTAssertTrue(menuRemove.waitForExistence(timeout: 3), "More must still open the row menu")
+        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(menuRemove.waitForNonExistence(timeout: 3), "The row menu must dismiss without activating it")
+
+        let verticalTarget = upNextGestureRow("Low Orbit", autoplay: true, in: app)
+        XCTAssertTrue(verticalTarget.waitForExistence(timeout: 5))
+        let oldY = verticalTarget.frame.minY
+        let beforeVertical = proofMarkers(in: app).count
+        let verticalStart = verticalTarget.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        verticalStart.press(forDuration: 0.05,
+                            thenDragTo: verticalStart.withOffset(CGVector(dx: 0, dy: -100)),
+                            withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.25)
+        XCTAssertLessThan(verticalTarget.frame.minY, oldY - 20,
+                          "A vertical title-start drag must scroll the list")
+        XCTAssertTrue(verticalTarget.exists)
+        XCTAssertEqual(proofMarkers(in: app).dropFirst(beforeVertical).filter { $0 == "haptic:remove" }.count, 0)
+        let queue = app.descendants(matching: .any)["dulcet.upNext"].firstMatch
+        let scrollBackStart = queue.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        scrollBackStart.press(forDuration: 0.05,
+                              thenDragTo: scrollBackStart.withOffset(CGVector(dx: 0, dy: 320)),
+                              withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.1)
+        XCTAssertTrue(target.waitForExistence(timeout: 5),
+                      "The vertical control must return to the queued row")
+
+        let beforeDiagonal = proofMarkers(in: app).count
+        let diagonalStart = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        diagonalStart.press(forDuration: 0.05,
+                            thenDragTo: diagonalStart.withOffset(CGVector(dx: -100, dy: 160)),
+                            withVelocity: XCUIGestureVelocity(1200), thenHoldForDuration: 0)
+        XCTAssertTrue(target.exists, "A mostly vertical flick must not remove its row")
+        XCTAssertEqual(proofMarkers(in: app).dropFirst(beforeDiagonal).filter { $0 == "haptic:remove" }.count, 0)
+    }
+
     /// A phone-style press, 1500 pt/s drag and held lift removes queued and AutoPlay rows at the
     /// observed phone distances, while a slow partial swipe only reveals Remove. The paused,
     /// deterministic queue cannot advance between the gestures.

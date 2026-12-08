@@ -234,7 +234,7 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
     public private(set) var currentSnapshot: DulcetSnapshot
     public let downloadsEnabled = true
     /// Off by default, so the fixture's captures keep the read-only queue listing. Queue gesture proofs
-    /// turn it on: the queue then carries entry identities and applies moves and removals.
+    /// turn it on: the queue then carries entry identities and applies moves, removals and jumps.
     public let queueEditingEnabled: Bool
     /// Off by default, so existing captures and proofs see no AutoPlay rows. Queue gesture proofs
     /// turn it on to append deterministic AutoPlay entries after the album's tracks.
@@ -446,7 +446,7 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
         )
     }
 
-    /// Move and remove use entry identities, keeping the paused current entry stable for gesture proofs.
+    /// Edits use entry identities; Move and Remove keep the paused current entry stable for gesture proofs.
     private func applyQueueEdit(_ intent: DulcetQueueEditIntent) {
         guard queueEditingEnabled, let current = playing, let currentEntry = current.currentEntryIndex else { return }
         var entries = current.queueEntries
@@ -458,6 +458,30 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
         case let .remove(id):
             guard let from = entries.firstIndex(where: { $0.id == id }), from != currentEntry else { return }
             entries.remove(at: from)
+        case let .jump(id):
+            guard let destination = entries.firstIndex(where: { $0.id == id }) else { return }
+            playing = DulcetNowPlaying(
+                current: entries[destination].track,
+                queue: entries.map(\.track),
+                currentIndex: destination,
+                sourceDisplayName: current.sourceDisplayName,
+                source: current.source,
+                elapsed: .zero,
+                isPlaying: true,
+                outputName: current.outputName,
+                volume: current.volume,
+                audioFormat: current.audioFormat,
+                seekability: current.seekability,
+                repeatMode: current.repeatMode,
+                shuffleEnabled: current.shuffleEnabled,
+                canGoNext: destination + 1 < entries.count,
+                canGoPrevious: destination > 0,
+                queueEntries: entries,
+                currentEntryIndex: destination,
+                autoplayActive: current.autoplayActive,
+                sleepTimer: current.sleepTimer
+            )
+            return
         default:
             return
         }
