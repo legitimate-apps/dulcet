@@ -601,7 +601,7 @@ class LibrarySearchSessionTest {
     }
 
     @Test
-    fun aFullServerPageProvesNothingAboutSongsItLeftOutButStillShadowsStaleCopies() = sessionTest { env ->
+    fun aFullServerPageStillShadowsStaleCopiesAndKeepsSongsItLeftOut() = sessionTest { env ->
         val session = primed(env)
         env.seed(
             song("old-1", "Call Me", "Kali Uchis", "Por vida", 192),
@@ -633,7 +633,9 @@ class LibrarySearchSessionTest {
     }
 
     @Test
-    fun aNotDownloadedDeviceOnlySongTheServerDidNotReturnIsNotOffered() = sessionTest { env ->
+    fun aDeviceOnlySongTheServerDidNotReturnStaysMarkedFromThisDevice() = sessionTest { env ->
+        // §16.15: the server's matcher can miss what the device matched (CONF-43), so a device-only
+        // row that is not a stale copy of a song the server returned stays, marked as from this device.
         val session = primed(env)
         env.seed(song("deleted-1", "Call Me Maybe", "Carly Rae Jepsen", "Kiss", 200))
         env.server.answerInstead = { endpoint ->
@@ -651,10 +653,9 @@ class LibrarySearchSessionTest {
         advanceUntilIdle()
         assertEquals(SearchScope.ServerAndDevice, pubs.last.scope)
         val tracks = pubs.last.trackIds()
-        assertTrue(
-            "deleted-1" !in tracks,
-            "a song only this device has seen and the server did not return is not offered: $tracks",
-        )
+        val row = pubs.last.rows.firstOrNull { it.item.id.rawId == "deleted-1" }
+        assertTrue(row != null, "a device-only song the server did not return stays: $tracks")
+        assertEquals(SearchResultSource.Device, row.source, "and it is marked as from this device")
     }
 
     @Test
