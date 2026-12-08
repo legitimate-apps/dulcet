@@ -195,13 +195,17 @@ func decodedArtworkMemoryCacheReusesPixelsAcrossSizesAndStaysBounded() throws {
     let first = DulcetArtworkCacheKey(serverID: "art-A", artworkKey: "cover-A", sizeBucket: .pixels256)
     let second = DulcetArtworkCacheKey(serverID: "art-A", artworkKey: "cover-B", sizeBucket: .pixels96)
     let third = DulcetArtworkCacheKey(serverID: "art-B", artworkKey: "cover-C", sizeBucket: .pixels96)
-    cache.insert(png, for: first)
-    cache.insert(png, for: second)
+    func insert(_ cache: DulcetArtworkMemoryCache, _ key: DulcetArtworkCacheKey) throws {
+        let image = try #require(DulcetArtworkMemoryCache.decode(png, maximumPixelSize: key.sizeBucket.rawValue))
+        cache.insert(png, image: image, for: key)
+    }
+    try insert(cache, first)
+    try insert(cache, second)
     let image = try #require(cache.image(for: first))
     let fallback = try #require(cache.image(for: .init(serverID: first.serverID,
         artworkKey: first.artworkKey, sizeBucket: .pixels512)))
     #expect(image === fallback, "Another size reuses the decoded pixels for the first paint")
-    cache.insert(png, for: third)
+    try insert(cache, third)
     #expect(cache.data(for: second) == nil)
     #expect(cache.data(for: first) == png)
     #expect(cache.entryCount == 2)
@@ -212,7 +216,7 @@ func decodedArtworkMemoryCacheReusesPixelsAcrossSizesAndStaysBounded() throws {
     #expect(cache.data(for: third) == png)
     let tooSmall = DulcetArtworkMemoryCache(maximumByteCount: png.count, maximumEntryCount: 2)
     #expect(DulcetArtworkMemoryCache.decode(png, maximumByteCount: png.count) == nil)
-    tooSmall.insert(png, for: first)
+    try insert(tooSmall, first)
     #expect(tooSmall.entryCount == 0, "Encoded bytes plus decoded pixels must fit the byte bound")
 }
 

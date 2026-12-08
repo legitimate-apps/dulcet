@@ -197,7 +197,27 @@ public final class DulcetPresentationStore {
     public func confirmServerReplacement() { (source as? any DulcetSavedServerManaging)?.confirmServerReplacement() }
     public func cancelServerReplacement() { (source as? any DulcetSavedServerManaging)?.cancelServerReplacement() }
 
-    public private(set) var snapshot: DulcetSnapshot
+    /// What the source published last.
+    ///
+    /// A playback tick -- a publication that moves only `nowPlaying.elapsed`, twice a second
+    /// while music plays -- updates this in place without notifying the views that read it.
+    /// Notifying them re-evaluated every screen that reads the snapshot, Listen Now and each of
+    /// its covers included, and made scrolling hitch while a song played. So a read here at the
+    /// moment of an action (seek back, seek forward) always gets the live position, and a view
+    /// that draws the position reads ``playbackElapsed`` instead, which ticks do notify.
+    public var snapshot: DulcetSnapshot {
+        access(keyPath: \.snapshot)
+        return storedSnapshot
+    }
+    @ObservationIgnored private var storedSnapshot: DulcetSnapshot
+
+    /// The playing track's position, live: the one store value a playback tick changes. Only a
+    /// view that draws the time should read it, because each tick re-evaluates its readers (see
+    /// ``DulcetLivePlaybackTime``). Zero when nothing is playing.
+    public var playbackElapsed: Duration {
+        access(keyPath: \.playbackElapsed)
+        return storedSnapshot.nowPlaying?.elapsed ?? .zero
+    }
     public private(set) var selectedDestination: DulcetSidebarDestination {
         didSet { navigationWrite(oldDestination: oldValue) }
     }
@@ -429,7 +449,7 @@ public final class DulcetPresentationStore {
     public init(source: any DulcetDataSource) {
         self.source = source
         let initialSnapshot = source.currentSnapshot
-        snapshot = initialSnapshot
+        storedSnapshot = initialSnapshot
         selectedDestination = initialSnapshot.selectedDestination
         libraryPath = DulcetLibraryRoute.page(in: initialSnapshot).map { [$0] } ?? []
         searchQuery = initialSnapshot.searchQuery
@@ -1026,6 +1046,17 @@ public final class DulcetPresentationStore {
             reference, sizeBucket: sizeBucket, allowingOtherSizes: allowingOtherSizes)
     }
 
+    /// The decoded picture a ``loadArtwork(_:sizeBucket:completion:)`` outcome left in the
+    /// memory cache: the requested size, or the other size the device cache answered with.
+    func cachedArtwork(
+        _ reference: DulcetArtworkReference,
+        loadedAs outcome: DulcetArtworkFetchOutcome,
+        requested: DulcetArtworkSizeBucket
+    ) -> CGImage? {
+        let bucket = if case let .loadedFromOtherSize(_, actual) = outcome { actual } else { requested }
+        return cachedArtwork(reference, sizeBucket: bucket, allowingOtherSizes: false)
+    }
+
     @discardableResult
     public func loadArtwork(
         _ reference: DulcetArtworkReference,
@@ -1040,13 +1071,19 @@ public final class DulcetPresentationStore {
     }
 
     private func receive(_ snapshot: DulcetSnapshot) {
+        if Self.isPlaybackTick(snapshot, after: storedSnapshot) {
+            withMutation(keyPath: \.playbackElapsed) { storedSnapshot = snapshot }
+            return
+        }
         let previousWriter = navigationWriter
         navigationWriter = "receive"
         defer { navigationWriter = previousWriter }
         isApplyingSourceSnapshot = true
         followLibraryPage(in: snapshot, arrivingFrom: self.snapshot.selectedDestination)
         if !snapshot.playbackFailed { dismissedPlaybackFailure = nil }
-        self.snapshot = snapshot
+        withMutation(keyPath: \.snapshot) {
+            withMutation(keyPath: \.playbackElapsed) { storedSnapshot = snapshot }
+        }
         let destination = requestedBrowse && snapshot.selectedDestination == .library
             ? .browse : snapshot.selectedDestination
         if destination != selectedDestination {
@@ -1065,6 +1102,17 @@ public final class DulcetPresentationStore {
         accountPassword = snapshot.accountForm.password
         accountAllowLocalHTTP = snapshot.accountForm.allowLocalHTTP
         isApplyingSourceSnapshot = false
+    }
+
+    /// Whether `next` differs from `previous` only in the playing track's elapsed time. An
+    /// identical publication is not a tick: a source republishes unchanged to say that
+    /// something read beside the snapshot (saved servers, say) has changed.
+    static func isPlaybackTick(_ next: DulcetSnapshot, after previous: DulcetSnapshot) -> Bool {
+        guard let elapsed = previous.nowPlaying?.elapsed, next.nowPlaying != nil,
+              next.nowPlaying?.elapsed != elapsed else { return false }
+        var aligned = next
+        aligned.nowPlaying?.elapsed = elapsed
+        return aligned == previous
     }
 
     /// Keeps the library stack in step with the page the source is showing. A page already in the

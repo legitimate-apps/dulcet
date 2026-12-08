@@ -423,9 +423,14 @@ final class DulcetArtistHeroPicture {
         operation = store.loadArtwork(reference, sizeBucket: bucket) { [weak self] outcome in
             guard let self, requested == self.generation else { return }
             self.operation = nil
-            if let data = outcome.imageData,
-               let image = DulcetArtworkMemoryCache.decode(data, maximumPixelSize: bucket.rawValue) {
+            if let image = self.store?.cachedArtwork(reference, loadedAs: outcome, requested: bucket) {
                 accept(image)
+            } else if let data = outcome.imageData {
+                Task { @MainActor [weak self] in
+                    let image = await DulcetArtworkMemoryCache.decodeOffMain(data, maximumPixelSize: bucket.rawValue)
+                    guard let self, requested == self.generation else { return }
+                    if let image { accept(image) } else { otherwise() }
+                }
             } else if case .cancelled = outcome {
                 return
             } else {
