@@ -2691,20 +2691,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         isPlaying: Bool,
         progressBegan: Bool
     ) -> DulcetNowPlaying {
-        let queue = snapshot.entries.compactMap { entry in
-            catalog[DulcetProviderItemID(
-                providerInstanceID: entry.providerInstanceId,
-                rawID: entry.rawId
-            )]
-        }
         let (queueEntries, currentEntryIndex) = presentedEntries(snapshot)
         let repeatMode = DulcetRepeatMode(rawValue: snapshot.repeatMode) ?? .off
         let index = Int(snapshot.currentIndex)
         return DulcetNowPlaying(
             sessionID: DulcetPlaybackSessionID(session.playbackSessionId),
             current: current,
-            queue: queue,
-            currentIndex: index,
+            // The rows and the current row's place among them, as every other publication gives
+            // them: an entry the catalog cannot name yet is left out, so the snapshot's index would
+            // mark a later row whenever one before the current entry is unnamed.
+            queue: queueEntries.map(\.track),
+            currentIndex: currentEntryIndex ?? index,
             sourceDisplayName: snapshot.entries.indices.contains(index)
                 ? snapshot.entries[index].sourceDisplayName
                 : nil,
