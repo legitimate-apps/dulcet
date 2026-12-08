@@ -151,7 +151,8 @@ private final class DulcetCorePlaylistOutcomeListener: NSObject, AppleLibraryPla
             name: outcome.name,
             candidates: outcome.candidates,
             fields: outcome.fields,
-            errorKind: outcome.errorKind
+            errorKind: outcome.errorKind,
+            droppedCount: Int(outcome.droppedCount)
         ) else { return }
         MainActor.assumeIsolated { handler(copy) }
     }

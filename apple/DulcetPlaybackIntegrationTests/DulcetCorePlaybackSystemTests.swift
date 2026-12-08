@@ -506,10 +506,11 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 "route recovery must resume at the confirmed failure position")
         }
 
-        // (b) Server staying down through the 60 s recovery budget transitions to .failed once spent.
+        // (b) Server staying down through a configured 60 s recovery budget transitions to .failed once spent.
         do {
             let fixture = makeFixture(tracks: ["a", "b"])
             let clock = VirtualRecoveryClock()
+            fixture.controller.routeRecoveryBudgetMilliseconds = 60_000
             fixture.controller.routeRecoveryNow = { clock.now }
             fixture.controller.routeRecoverySleep = { ms in
                 clock.advance(milliseconds: ms)
@@ -589,6 +590,194 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             XCTAssertNotEqual(recoveredAfterSkip, restartedA,
                 "explicit Next/Previous must reset the recovery count so the song can recover again")
         }
+    }
+
+    func testLongOutagePastSixtySecondsResumesAtConfirmedPositionWhenServerReturns() async throws {
+        for pausedByListener in [false, true] {
+            let fixture = makeFixture(tracks: ["a", "b"])
+            let clock = VirtualRecoveryClock()
+            var delays: [Int64] = []
+            var waitingOnLastSleep = false
+            var lastSleepCancelled = false
+            var holdNextSleep = false
+            fixture.controller.routeRecoveryNow = { clock.now }
+            fixture.controller.routeRecoverySleep = { ms in
+                delays.append(ms)
+                if ms > 0 { clock.advance(milliseconds: ms) }
+                if holdNextSleep && ms > 0 {
+                    waitingOnLastSleep = true
+                    defer { lastSleepCancelled = Task.isCancelled }
+                    try await Task.sleep(for: .seconds(120))
+                } else {
+                    await Task.yield()
+                }
+            }
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.ready(attemptID: first, duration: 240, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+            let initialSession = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession)
+
+            // Mid-song transport failure at 129 s, followed by a 10-minute (600 s) outage spanning
+            // more than 5 failed probes while the OS path remains satisfied (e.g. dead cellular).
+            var prepares = fixture.engine.count("prepare")
+            fixture.emit(.failedAfterPartial(attemptID: first, position: 129, error: .transport))
+            for probe in 1 ... 8 {
+                let probeAttempt = try await fixture.waitForPrepare(rawID: "a", after: prepares)
+                prepares = fixture.engine.count("prepare")
+                XCTAssertEqual(fixture.controller.currentPresentation.status, .ready,
+                    "long outage probe \(probe) must stay in recovery instead of failing")
+                // Simulate a 10-minute outage elapsed well past the old 60 s budget.
+                if probe == 8 {
+                    clock.advance(milliseconds: 600_000)
+                    holdNextSleep = true
+                }
+                fixture.emit(.failedBeforeStart(attemptID: probeAttempt, error: .transport))
+            }
+
+            await fixture.waitFor { waitingOnLastSleep }
+            XCTAssertEqual(fixture.controller.currentPresentation.status, .ready,
+                "a 10-minute outage must stay held in recovery until the server answers or the listener pauses")
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .buffering)
+            XCTAssertEqual(fixture.controller.currentPresentation.failure?.retryLimitReached, nil)
+
+            if pausedByListener {
+                fixture.controller.send(.pause)
+                fixture.controller.setServerAvailable(true)
+                await fixture.waitFor { lastSleepCancelled }
+                XCTAssertTrue(lastSleepCancelled)
+                XCTAssertEqual(fixture.engine.count("prepare"), prepares,
+                    "Pause during a long outage must prevent automatic resume when the server returns")
+            } else {
+                fixture.controller.setServerAvailable(true)
+                let resumed = try await fixture.waitForPrepare(rawID: "a", after: prepares)
+                XCTAssertEqual(delays.last, 0, "server return must wake the long outage immediately")
+                XCTAssertNotEqual(resumed, first)
+                XCTAssertEqual(fixture.session(ofPrepare: resumed), initialSession.playbackSessionId,
+                    "long-outage recovery must keep the same playback session")
+                XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.queueEntryId,
+                    initialSession.queueEntryId,
+                    "long-outage recovery must keep the same queue entry")
+                fixture.emit(.ready(attemptID: resumed, duration: 240, seekability: .seekable))
+                await fixture.waitFor { fixture.engine.commands.last { $0.kind == "seek" }?.position == 129 }
+                XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 129)
+                fixture.emit(.playbackProgressBegan(attemptID: resumed, wallClock: Date(), mediaPosition: 129))
+                await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+            }
+        }
+    }
+
+    func testEndlessOutageBacksOffAfterTenMinutesAndFailsAtThirtyMinutes() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        let clock = VirtualRecoveryClock()
+        let outageStart = clock.now
+        var scheduled: [(elapsedBeforeMs: Int64, delayMs: Int64)] = []
+        fixture.controller.routeRecoveryNow = { clock.now }
+        fixture.controller.routeRecoverySleep = { ms in
+            let elapsedBefore = outageStart.duration(to: clock.now).components
+            let elapsedMs = elapsedBefore.seconds * 1_000 + elapsedBefore.attoseconds / 1_000_000_000_000_000
+            scheduled.append((elapsedMs, ms))
+            if ms > 0 { clock.advance(milliseconds: ms) }
+            await Task.yield()
+        }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 240, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+
+        var prepares = fixture.engine.count("prepare")
+        fixture.emit(.failedAfterPartial(attemptID: first, position: 75, error: .transport))
+
+        // Cap the loop well past 30 min so an unbounded implementation fails cleanly instead of hanging.
+        for _ in 0 ..< 160 {
+            await fixture.waitFor {
+                fixture.engine.count("prepare") > prepares || fixture.controller.currentPresentation.status == .failed
+            }
+            if fixture.controller.currentPresentation.status == .failed { break }
+            let probeAttempt = try await fixture.waitForPrepare(rawID: "a", after: prepares)
+            prepares = fixture.engine.count("prepare")
+            fixture.emit(.failedBeforeStart(attemptID: probeAttempt, error: .transport))
+        }
+
+        let elapsedComponents = outageStart.duration(to: clock.now).components
+        let totalElapsedMs = elapsedComponents.seconds * 1_000 + elapsedComponents.attoseconds / 1_000_000_000_000_000
+
+        XCTAssertEqual(fixture.controller.currentPresentation.status, .failed,
+            "an endless transport outage must stop and show the visible playback error at 30 minutes")
+        XCTAssertEqual(fixture.controller.currentPresentation.failure?.retryLimitReached, false,
+            "exhausting the 30-minute outage ceiling is not a repeated-failure loop")
+        XCTAssertGreaterThanOrEqual(totalElapsedMs, 1_740_000,
+            "outage must keep riding out until the 30-minute ceiling")
+        XCTAssertLessThanOrEqual(totalElapsedMs, 1_800_000,
+            "outage must give up at 30 minutes rather than probing past it")
+
+        let slowPhaseDelays = scheduled.filter { $0.elapsedBeforeMs >= 600_000 && $0.elapsedBeforeMs <= 1_700_000 }.map(\.delayMs)
+        XCTAssertFalse(slowPhaseDelays.isEmpty, "must run slow-phase probes between 10 and 30 minutes")
+        XCTAssertTrue(slowPhaseDelays.allSatisfy { $0 == 60_000 },
+            "probes after 10 minutes must back off to 60 s intervals, got \(slowPhaseDelays)")
+
+        // Nothing restarts by itself if the server or network answers after the 30-minute give-up.
+        let preparesAtFailure = fixture.engine.count("prepare")
+        fixture.controller.setNetworkAvailable(false)
+        fixture.controller.setNetworkAvailable(true)
+        fixture.controller.setServerAvailable(true)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(fixture.engine.count("prepare"), preparesAtFailure,
+            "after giving up at 30 minutes, nothing may restart by itself when connectivity returns")
+        XCTAssertEqual(fixture.controller.currentPresentation.status, .failed)
+
+        // The person can press Play to retry manually.
+        fixture.controller.send(.play)
+        let manualRetry = try await fixture.waitForPrepare(rawID: "a", after: preparesAtFailure)
+        XCTAssertNotEqual(manualRetry, first)
+    }
+
+    func testCertificateFailureDuringPlaybackSurfacesWithinSixtySecondBudget() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        let clock = VirtualRecoveryClock()
+        let failureStart = clock.now
+        fixture.controller.routeRecoveryConnectionsEnrolledOverride = true
+        fixture.controller.routeRecoveryNow = { clock.now }
+        fixture.controller.routeRecoverySleep = { ms in
+            if ms > 0 { clock.advance(milliseconds: ms) }
+            await Task.yield()
+        }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 240, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+
+        var prepares = fixture.engine.count("prepare")
+        fixture.emit(.failedAfterPartial(attemptID: first, position: 42, error: .tlsUntrusted))
+
+        // Cap probes so an unbounded TLS loop fails cleanly instead of hanging.
+        for _ in 0 ..< 15 {
+            await fixture.waitFor {
+                fixture.engine.count("prepare") > prepares || fixture.controller.currentPresentation.status == .failed
+            }
+            if fixture.controller.currentPresentation.status == .failed { break }
+            let probeAttempt = try await fixture.waitForPrepare(rawID: "a", after: prepares)
+            prepares = fixture.engine.count("prepare")
+            fixture.emit(.failedBeforeStart(attemptID: probeAttempt, error: .tlsUntrusted))
+        }
+
+        let elapsedComponents = failureStart.duration(to: clock.now).components
+        let totalElapsedMs = elapsedComponents.seconds * 1_000 + elapsedComponents.attoseconds / 1_000_000_000_000_000
+
+        XCTAssertEqual(fixture.controller.currentPresentation.status, .failed,
+            "a TLS/certificate failure during playback must surface an error within the 60 s budget")
+        XCTAssertLessThanOrEqual(totalElapsedMs, 60_000,
+            "certificate failure must stay within the 60 s budget, elapsed \(totalElapsedMs) ms")
+        XCTAssertEqual(fixture.controller.currentPresentation.failure?.retryLimitReached, false)
+
+        // Nothing restarts automatically later.
+        let preparesAtFailure = fixture.engine.count("prepare")
+        fixture.controller.setServerAvailable(true)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(fixture.engine.count("prepare"), preparesAtFailure)
     }
 
     func testRemoteSuccessorRecoversBeforeItsFirstAudioAtANaturalBoundary() async throws {

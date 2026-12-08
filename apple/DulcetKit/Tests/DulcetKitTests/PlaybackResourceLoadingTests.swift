@@ -536,7 +536,18 @@ extension PlaybackResourceLoadingTests {
         #expect(log.observed.count == 1)
     }
 
-    @Test(arguments: [URLError.Code.serverCertificateUntrusted, .badServerResponse, .cancelled])
+    @Test(arguments: [
+        URLError.Code.serverCertificateUntrusted,
+        .serverCertificateHasBadDate,
+        .serverCertificateHasUnknownRoot,
+        .serverCertificateNotYetValid,
+        .secureConnectionFailed,
+        .internationalRoamingOff,
+        .callIsActive,
+        .dataNotAllowed,
+        .badServerResponse,
+        .cancelled,
+    ])
     func aRefusalIsNeverAskedAgain(code: URLError.Code) async throws {
         let log = ScriptedRequestLog()
         let resource = ridingResource(log: log) { _ in .failure(code) }

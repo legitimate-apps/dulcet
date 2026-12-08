@@ -217,7 +217,7 @@ public struct DulcetDeterministicFixture {
 
 /// Test and capture adapter that keeps scenario selection out of ``DulcetDataSource``.
 @MainActor
-public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibraryNavigating {
+public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibraryNavigating, DulcetListeningSetting {
     private let fixture: DulcetDeterministicFixture
     private var snapshotHandler: (@MainActor (DulcetSnapshot) -> Void)?
     /// A queue started through this source. The fixture has no engine, so this is presentation
@@ -236,19 +236,45 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
     /// Off by default, so the fixture's captures keep the read-only queue listing. Queue gesture proofs
     /// turn it on: the queue then carries entry identities and applies moves and removals.
     public let queueEditingEnabled: Bool
+    /// Off by default, so existing captures and proofs see no AutoPlay rows. Queue gesture proofs
+    /// turn it on to append deterministic AutoPlay entries after the album's tracks.
+    public let autoplayEnabled: Bool
+    public private(set) var listeningPreference: DulcetListeningPreference
 
     public init(
         fixture: DulcetDeterministicFixture = DulcetDeterministicFixture(),
         initialState: DulcetPresentationState = .libraryBrowse,
         playbackStartNavigation: DulcetPlaybackStartNavigation = .platformDefault,
         failingTrackTitles: Set<String> = [],
-        queueEditingEnabled: Bool = false
+        queueEditingEnabled: Bool = false,
+        autoplayEnabled: Bool = false
     ) {
         self.queueEditingEnabled = queueEditingEnabled
+        self.autoplayEnabled = autoplayEnabled
+        self.listeningPreference = DulcetListeningPreference(autoplayEnabled: autoplayEnabled, crossfadeSeconds: 0)
         self.fixture = fixture
         self.playbackStartNavigation = playbackStartNavigation
         self.failingTrackTitles = failingTrackTitles
         currentSnapshot = fixture.snapshot(for: initialState)
+    }
+
+    public func setListeningPreference(_ preference: DulcetListeningPreference) {
+        listeningPreference = preference
+        if !preference.autoplayEnabled, let current = playing {
+            let kept = current.queueEntries.filter { !$0.isAutoplay }
+            if kept.count != current.queueEntries.count,
+               let currentEntry = current.currentEntryIndex,
+               current.queueEntries.indices.contains(currentEntry) {
+                let currentID = current.queueEntries[currentEntry].id
+                playing = current.replacing(
+                    isPlaying: current.isPlaying,
+                    queueEntries: kept,
+                    currentEntryIndex: kept.firstIndex { $0.id == currentID }
+                )
+                currentSnapshot = currentSnapshot.replacingPlayback(presentation)
+                snapshotHandler?(currentSnapshot)
+            }
+        }
     }
 
     public func setSnapshotHandler(
@@ -385,12 +411,25 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
         }
         failed = nil
         // One identity per position: a track queued twice is two entries.
-        let entries = queueEditingEnabled
+        var entries: [DulcetQueueEntry] = queueEditingEnabled
             ? tracks.enumerated().map { DulcetQueueEntry(id: DulcetQueueEntryID("fixture-\($0.offset)-\($0.element.id)"), track: $0.element) }
             : []
+        let includeAutoplay = queueEditingEnabled && autoplayEnabled && listeningPreference.autoplayEnabled
+        if includeAutoplay {
+            let queuedIDs = Set(tracks.map(\.id))
+            let autoplayTracks = DulcetDeterministicFixture.autoplayFixtureTracks.filter { !queuedIDs.contains($0.id) }
+            entries.append(contentsOf: autoplayTracks.enumerated().map {
+                DulcetQueueEntry(
+                    id: DulcetQueueEntryID("fixture-autoplay-\($0.offset)-\($0.element.id)"),
+                    track: $0.element,
+                    isAutoplay: true
+                )
+            })
+        }
+        let queueTracks = entries.isEmpty ? tracks : entries.map(\.track)
         playing = DulcetNowPlaying(
             current: tracks[index],
-            queue: tracks,
+            queue: queueTracks,
             currentIndex: index,
             sourceDisplayName: source,
             elapsed: .zero,
@@ -399,10 +438,11 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
             volume: 1,
             audioFormat: DulcetAudioFormat(codec: "FLAC", sampleRateKilohertz: 44.1),
             shuffleEnabled: shuffle,
-            canGoNext: index + 1 < tracks.count,
+            canGoNext: index + 1 < queueTracks.count,
             canGoPrevious: index > 0,
             queueEntries: entries,
-            currentEntryIndex: entries.isEmpty ? nil : index
+            currentEntryIndex: entries.isEmpty ? nil : index,
+            autoplayActive: includeAutoplay && !shuffle
         )
     }
 
@@ -510,7 +550,8 @@ private extension DulcetNowPlaying {
             canGoNext: canGoNext,
             canGoPrevious: canGoPrevious,
             queueEntries: entries,
-            currentEntryIndex: entryIndex
+            currentEntryIndex: entryIndex,
+            autoplayActive: autoplayActive
         )
     }
 }
@@ -805,6 +846,9 @@ private extension DulcetDeterministicFixture {
         album(id: "album-field-notes", title: "Field Notes, Vol. 3", artists: ["Common Hours"], year: 2024, artwork: DulcetArtwork(seed: "field-notes", palette: .tealSun), titles: ["Margin", "Index", "Pressed Flower"]),
         album(id: "album-quiet-machines", title: "Quiet Machines", artists: ["Nia Form"], year: 2021, artwork: DulcetArtwork(seed: "quiet-machines", palette: .plumIce), titles: ["Idle State", "Copper Sleep"]),
     ]
+
+    static let autoplayFixtureTracks: [DulcetTrack] =
+        Array(library.dropFirst(6).prefix(4)).flatMap(\.tracks)
 
     static let trackWithoutAlbum = DulcetTrack(
         id: "track-no-album",

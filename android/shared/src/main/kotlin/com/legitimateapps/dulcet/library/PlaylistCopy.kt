@@ -54,7 +54,9 @@ public fun Resources.playlistOutcomeLine(outcome: AndroidPlaylistOutcome?): Stri
     null, is AndroidPlaylistOutcome.Saved, is AndroidPlaylistOutcome.Created -> null
     is AndroidPlaylistOutcome.NotSaved -> getString(R.string.playlist_outcome_not_saved, errorPhrase(outcome.error))
     is AndroidPlaylistOutcome.ChangedElsewhere -> getString(R.string.playlist_outcome_changed_elsewhere)
-    is AndroidPlaylistOutcome.Diverged -> getString(R.string.playlist_outcome_diverged)
+    is AndroidPlaylistOutcome.Diverged ->
+        if (outcome.droppedCount > 0) getQuantityString(R.plurals.playlist_outcome_songs_not_added, outcome.droppedCount, outcome.droppedCount)
+        else getString(R.string.playlist_outcome_diverged)
     is AndroidPlaylistOutcome.Held -> when (val error = outcome.error) {
         is DomainError.Server.Busy -> getString(R.string.library_change_held_busy)
         else -> getString(R.string.playlist_outcome_held, heldPhrase(error))
