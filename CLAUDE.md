@@ -79,7 +79,7 @@ Do not re-derive the architecture. If the spec is wrong, change it in the same s
 | bundle id (all platforms, universal purchase) | `com.legitimateapps.dulcet.dev` | `com.legitimateapps.dulcet` |
 | display name | **Dulcet DEV** (distinct icon) | **Dulcet** |
 | TestFlight | internal testers | external group, Beta App Review |
-| CI gate on the commit | merge gate (`core-ci`, `parity-gate`, `apple-ci` with `apple-platform` green) | the full run: every `apple-ci` leg green in one suite |
+| CI gate on the commit | merge gate (`core-ci`, `parity-gate`, `apple-ci` with all three platform legs green) | the full run: every `apple-ci` leg green in one suite |
 
 - 🚨 The `.dev` App Store Connect record is **never** submitted for App Store release.
 - 🚨 **PROD ships no preconfigured server URL**, and the build configuration makes that structurally
@@ -111,11 +111,14 @@ Do not re-derive the architecture. If the spec is wrong, change it in the same s
 - **Merge gate** (maintainer, 2026-11-15; spec §21.6): a PR and a push to `main` run the same checks
   — `core-ci` (`core-build`, `conformance-env-linux` and the phone/TV `android-emulator` playback
   legs; `discover-wishlist-android` is dispatch-only), `parity-gate`, and `apple-ci`'s merge-gate
-  legs (`tools/ci/plan-apple-legs`). When the change has an Apple input, `apple-platform` builds
-  every Apple app, runs the Kit tests and a UI smoke (macOS captures, four iPhone UI tests), and
-  `apple-release-compile` runs in parallel to build every app scheme `release.yml` archives
-  (`DulcetMac`, `DulcetMacRelease`, `DulcetiOS`, `DulcetiOSRelease`, `DulcetTV`) in Release without
-  signing so `#if DEBUG`-only references fail on the PR rather than at TestFlight archive time.
+  legs (`tools/ci/plan-apple-legs`). When the change has an Apple input, three parallel platform
+  legs build every Apple app, run the Kit tests and a UI smoke on their own runners — `apple-platform`
+  (iOS: Kit, four iPhone UI tests, the compact shell, and the iPadOS steps only when the
+  conformance input is set), `apple-platform-macos` (the macOS shell, its package tests and design
+  captures) and `apple-platform-tvos` (DulcetTV) — and `apple-release-compile` runs in parallel to
+  build every app scheme `release.yml` archives (`DulcetMac`, `DulcetMacRelease`, `DulcetiOS`,
+  `DulcetiOSRelease`, `DulcetTV`) in Release without signing so `#if DEBUG`-only references fail on
+  the PR rather than at TestFlight archive time.
   When the change touches shared Kotlin core or Gradle build inputs, `apple-core-native-test` also
   runs in parallel to execute `:core:macosArm64Test` against the native SQLite driver. `apple-ci`
   requires each leg whenever its plan output is true. Server sources remain Apple inputs.
@@ -124,8 +127,8 @@ Do not re-derive the architecture. If the spec is wrong, change it in the same s
   `apple-conformance-core`, `apple-conformance-connections` and its three native device jobs, the
   `apple-conformance-ipad-iphone` matrix and the three Discover/Wishlist jobs — and a plain
   `workflow_dispatch` of `core-ci` adds `discover-wishlist-android`. Dispatch the full suite on
-  demand for server-protocol changes and before a PROD cut; `conformance_only=true` skips
-  `apple-platform` and `apple-release-compile`. A DEV build requires the merge gate green on its
+  demand for server-protocol changes and before a PROD cut; `conformance_only=true` skips the three
+  platform legs and `apple-release-compile`. A DEV build requires the merge gate green on its
   commit; a PROD build requires every leg and every required check green in one full run on its
   commit (`tools/release_plan.py`). `android-test-soak` stays available for manual dispatch when an
   Android host test is suspected of flaking.

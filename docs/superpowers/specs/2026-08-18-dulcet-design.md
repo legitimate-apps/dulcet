@@ -4823,7 +4823,7 @@ itself is retried by itself:
   where it was, while the status underneath stays `connecting` for every guard on a running attempt.
   Reconnect pressed during that retry replaces it with the person's own attempt, shown as
   connecting. The launch attempt and any attempt the person starts are shown as connecting (2026-11-19,
-  OBSERVED in nightly 44333665671: each retry's flip moved the iPhone Connections row about 130 pt
+  OBSERVED in run 44333665671: each retry's flip moved the iPhone Connections row about 130 pt
   within 0.3 s of a tap, and on Apple TV disabled the row holding focus). The shell states whether the app
   is in the foreground when it constructs the reader — a required argument with no default, because
   either default fails silently: `false` disables the retry for a shell that forgot, `true` reads
@@ -6919,23 +6919,26 @@ nothing while carrying the fork-PR exposure that made §21.3 hard.
    fans out** and a broad matrix makes CI slower, not faster. **OBSERVED 2026-09-24** (GitHub Docs,
    *Actions limits*, https://docs.github.com/en/actions/reference/limits): the maximum concurrent
    macOS jobs on standard hosted runners is 5 on the Free, Pro and Team plans, against 20 to 60 jobs
-   in total, and the macOS figure is shared with larger runners. **`apple-ci` is three parallel
-   hosted-macOS legs behind one required aggregator job (§21.5):** `apple-platform` runs the macOS,
-   iOS/iPadOS-simulator and tvOS shells and their presentation, capture and compact-shell legs;
-   `apple-conformance-core` runs `macosArm64Test`, the §12.4 measurement and the half of the native
-   Darwin conformance composite that holds the `core-conformance` suites; `apple-conformance-ipad-iphone`
-   runs the other half, the iPadOS and iPhone app proofs, as a two-member device matrix
-   (`apple-conformance-ipad`, `apple-conformance-iphone`), each member against its own server; the
-   job named `apple-ci` runs on Linux and passes only when every leg the run planned succeeds. That
-   device axis is the only Apple matrix, and the run holds four hosted macOS slots. A fifth slot, or
-   any other Apple job or matrix axis, is a design decision that belongs in §21.5, not a workflow
-   convenience.
+   in total, and the macOS figure is shared with larger runners, so jobs beyond that queue. **`apple-ci`
+   is six parallel hosted-macOS legs and one two-member device matrix behind one required aggregator job
+   (§21.5):** `apple-platform` runs the iOS-simulator shell, its DulcetKit and Keychain tests, the iPhone
+   UI smoke, the iPadOS block on a full run and the compact shell; `apple-platform-macos` runs the macOS
+   shell, its presentation and contrast tests, the stale-queue check, the deterministic capture and the
+   shipping reference; `apple-platform-tvos` links the tvOS-simulator framework and runs DulcetKit and
+   the stored Keychain attributes on an Apple TV; `apple-conformance-core` runs `macosArm64Test`, the
+   §12.4 measurement and the half of the native Darwin conformance composite that holds the
+   `core-conformance` suites; `apple-conformance-ipad-iphone` runs the other half, the iPadOS and iPhone
+   app proofs, as a two-member device matrix (`apple-conformance-ipad`,
+   `apple-conformance-iphone`), each member against its own server; the job named `apple-ci` runs on
+   Linux and passes only when every leg the run planned succeeds. That device axis is the only Apple
+   matrix, and the run holds twelve hosted macOS slots. A thirteenth slot, or any other Apple job or
+   matrix axis, is a design decision that belongs in §21.5, not a workflow convenience.
 
 | workflow | runner | contents |
 |---|---|---|
 | `core-ci.yml` | `ubuntu-latest`; `core-build` pinned to `ubuntu-24.04` | `core-build` runs the Gradle build/test/licence baseline and the Android shell unit tests; the `android-emulator` matrix runs the phone and TV playback proofs on an emulator, one leg per surface, and exports one attempt output per surface (`attempt-phone`, `attempt-tv`); `conformance-env-linux` runs the pinned-Navidrome environment self-assertion followed by `core-conformance:jvmTest`, a stopped-server cold-cache reset with a `cached=false` server-log proof, and `core-conformance:testAndroidHostTest`; the branch-protection-required `core-ci` aggregator first requires every job it needs to report `success`, then downloads the Android-only JUnit artifacts, each by the attempt that produced it (a job output, as in §21.5 item 4), and resolves every cited Android/AndroidTV evidence identity to a passing non-skipped testcase. The Android host task compiles the Android source set and executes the common controls on the JVM; it is wire/protocol evidence, not device-runtime evidence. Future parser-parity, wire-pathology, lint, and migration gates join this fail-closed dependency graph as implemented |
 | `android-ci.yml` | `ubuntu-latest` | assemble; instrumented tests on an emulator |
-| `apple-ci.yml` | pinned standard `xcode-27` for the platform and conformance legs (eight slots: the iPadOS-and-iPhone leg is a two-member device matrix); `ubuntu-latest` for the aggregator | parallel platform and conformance legs and a required aggregator (§21.5). `apple-platform`: the Kotlin/Native frameworks the shells link; `xcodebuild` for macOS, iOS/iPadOS simulator, and tvOS simulator with their DulcetKit, Keychain and layout tests; macOS presentation and deterministic capture; the compact shell; OS-floor assertion. `apple-conformance-core`: all five Kotlin/Native frameworks and `macosArm64Test`; checksum-pinned native Navidrome plus the complete Darwin ffmpeg closure; the app schemes its `test-without-building` legs reuse; the §12.4 resource-loader negative canary and strengthened measurement; generated corpus, fail-loud conformance preconditions, the macOS app-host proofs, the library-sync, download and playback-integration legs on macOS, iOS/iPadOS and tvOS, the `core-conformance` suites on all three, and the tvOS UI proofs. `apple-conformance-ipad-iphone`, one member per device, each with the same closure, corpus and preconditions on its own server and the iOS-simulator framework: `apple-conformance-ipad` builds the iPadOS scheme and runs the play-count canary and the iPadOS proofs; `apple-conformance-iphone` builds the iPhone scheme and runs the iPhone search proof and the iPhone proofs through the skip probe and the streaming-quality cap. Each member uploads its own evidence artifact and reports its own attempt output (`attempt-ipad`, `attempt-iphone`), as `core-ci`'s emulator matrix does. `apple-plan` (Linux) decides which legs a run needs (§21.6). `apple-ci`: passes only when every leg the plan asked for reports `success` and every other leg reports `skipped`, and on a run that planned every leg resolves every Apple `FEATURES.yml` evidence identity against every leg's JUnit. `apple-conformance-connections` runs Mac connection proofs plus iPhone ratings/playlist, account-state and download-handoff proofs; `apple-conformance-connections-iphone`, `apple-conformance-connections-ipad` and `apple-conformance-connections-tvos` each run one native device’s connections proofs. Future Apple-only measurements and tests join these legs; additional simultaneous macOS slots require a §21.5 change |
+| `apple-ci.yml` | pinned standard `xcode-27` for the platform and conformance legs (twelve slots: the iPadOS-and-iPhone leg is a two-member device matrix); `ubuntu-latest` for the aggregator | parallel platform and conformance legs and a required aggregator (§21.5). `apple-platform`: the iOS-simulator framework; `xcodebuild` for the iPhone and, on a full run, the iPadOS simulator with their DulcetKit, Keychain and layout tests; the iPhone UI smoke; the compact shell; its OS-floor assertion. `apple-platform-macos`: the macOS framework; the macOS shell, its presentation and registered-pair contrast tests, the stale-queue restoration check, the deterministic design capture, the shipping reference and the macOS OS-floor assertion. `apple-platform-tvos`: the tvOS-simulator framework; the Apple TV's DulcetKit and stored-Keychain tests and the tvOS OS-floor assertion. Each platform leg links only its own framework; the three share no files and run on separate runners (2026-12-08). `apple-conformance-core`: all five Kotlin/Native frameworks and `macosArm64Test`; checksum-pinned native Navidrome plus the complete Darwin ffmpeg closure; the app schemes its `test-without-building` legs reuse; the §12.4 resource-loader negative canary and strengthened measurement; generated corpus, fail-loud conformance preconditions, the macOS app-host proofs, the library-sync, download and playback-integration legs on macOS, iOS/iPadOS and tvOS, the `core-conformance` suites on all three, and the tvOS UI proofs. `apple-conformance-ipad-iphone`, one member per device, each with the same closure, corpus and preconditions on its own server and the iOS-simulator framework: `apple-conformance-ipad` builds the iPadOS scheme and runs the play-count canary and the iPadOS proofs; `apple-conformance-iphone` builds the iPhone scheme and runs the iPhone search proof and the iPhone proofs through the skip probe and the streaming-quality cap. Each member uploads its own evidence artifact and reports its own attempt output (`attempt-ipad`, `attempt-iphone`), as `core-ci`'s emulator matrix does. `apple-plan` (Linux) decides which legs a run needs (§21.6). `apple-ci`: passes only when every leg the plan asked for reports `success` and every other leg reports `skipped`, and on a run that planned every leg resolves every Apple `FEATURES.yml` evidence identity against every leg's JUnit. `apple-conformance-connections` runs Mac connection proofs plus iPhone ratings/playlist, account-state and download-handoff proofs; `apple-conformance-connections-iphone`, `apple-conformance-connections-ipad` and `apple-conformance-connections-tvos` each run one native device’s connections proofs. Future Apple-only measurements and tests join these legs; additional simultaneous macOS slots require a §21.5 change |
 | `parity-gate.yml` | `ubuntu-latest` | the `FEATURES.yml` gate (§19.3) |
 | `android-test-soak.yml` | `ubuntu-latest` | `workflow_dispatch` only: repeats one `--tests` filter of an Android host-test task N times, counting each repetition from its JUnit XML; fails on any failing repetition or on a filter that executes zero tests. A measurement instrument, never a gate |
 | `apple-core-test-soak.yml` | `xcode-27` | `workflow_dispatch` only: the same instrument for a Kotlin/Native core test task (default `:core:macosArm64Test`) on apple-ci's macOS image, with optional busy loops (`cpu_load`) because apple-ci runs these tests while linking every framework. A measurement instrument, never a gate |
@@ -7260,8 +7263,9 @@ because the median is above 75 minutes. Either reading adopts the split.
    diagnostics.
 3. **Every step that existed before the split runs exactly once across the legs.** The only
    exceptions are setup steps that each macOS leg needs: checkout, toolchain pins, host-pressure
-   start and summary, Xcode selection, Java, Gradle, and the failure-diagnostics inventory and
-   upload. Two kinds of step are new. The platform leg links the three frameworks its shells read,
+   start and summary, Xcode selection, the Spotlight opt-out, Java, Gradle, the parity-evidence
+   upload, the OS-floor assertion for that leg's own platform, and the failure-diagnostics inventory
+   and upload. Two kinds of step are new. Each platform leg links the one framework its shell reads,
    and the conformance leg builds the three app schemes that its `test-without-building` legs used
    to inherit from the platform legs. A change to this workflow proves the invariant mechanically:
    compare the multiset of step names and `run` bodies before and after, never by reading a text
@@ -7280,8 +7284,13 @@ because the median is above 75 minutes. Either reading adopts the split.
    conformance leg and the aggregator. Attempt 2's aggregator downloaded
    `dulcet-apple-parity-evidence-apple-platform-36188503621-1` alongside the conformance leg's
    `…-2` and verified 55 tests in 44 reports, the same counts as the single job's green runs.
-5. **Each leg's timeout is 1.5 times its measured maximum, rounded up to a multiple of 5:** 80
-   minutes for `apple-platform` (measured maximum 51.5, run 36196670168), 120 for
+5. **Each leg's timeout is 1.5 times its measured maximum, rounded up to a multiple of 5:**
+   *since 2026-12-08* 120 minutes for `apple-platform` (iOS: 77.4 projected from green run
+   47893604353's 103.6-minute single job, whose steps this leg owns), 40 for `apple-platform-macos`
+   (23.6 projected from the same run: 16.0 of steps and setup) and 30 for `apple-platform-tvos` (19.8
+   projected: 7.5 of steps and setup). Before the split the single platform leg was 80 minutes from
+   its measured maximum of 51.5 (run 36196670168), then 105 as the USB-retry and drain steps
+   joined it, which run 47923567094 cancelled at 107.2. 120 for
    `apple-conformance-core` and 115 for `apple-conformance-ipad-iphone`. *Since 2026-10-03* the two
    conformance figures are projections from green run 37105472578, whose single conformance job took
    123 minutes with a 103-minute composite, divided by phase: the core job's setup 19.6 and composite
@@ -7322,7 +7331,9 @@ because the median is above 75 minutes. Either reading adopts the split.
    test each leg's result for `success` in an unconditional step. It must make exactly one direct
    evidence-verification call, in an unconditional, blocking step that runs after every download,
    and those downloads may not be optional either. No leg may verify evidence, and no Apple job may
-   set `continue-on-error`. There may be at most three macOS jobs (two until 2026-10-03). Runners must use standard labels only. Every job needs a timeout,
+   set `continue-on-error`. There may be at most twelve concurrent macOS slots, counting each matrix
+   member as one (three jobs until 2026-10-03, ten from 2026-11-15, twelve since 2026-12-08, when the
+   three platform legs run in parallel). Runners must use standard labels only. Every job needs a timeout,
    and every workflow needs `cancel-in-progress` concurrency. *Amended by §21.6:* a leg the plan may
    skip is checked against the plan instead of against `success` alone, and the downloads and the
    verification call run only on a run that planned every leg. No JUnit directory may be written by
@@ -7468,10 +7479,11 @@ the event name, so a merge cannot cancel a release's full dispatch.
 4. **A release build requires its channel's gate** (maintainer decision 2026-11-16, "Full suite
    for PROD only"). `release.yml` runs `tools/release_plan.py full-run-gate` with the plan's
    channel before any step reads a secret. **DEV** needs the merge gate on the exact commit: every
-   required check green, and one `apple-ci` check suite in which `apple-ci`, `apple-platform`, and
-   `apple-release-compile` succeeded (the push to `main` provides it; a plain dispatch suite
-   qualifies too). A push that skipped `apple-platform` does not qualify. **PROD** needs the full
-   run: every required check and `apple-platform`, `apple-release-compile`, `apple-conformance-core`,
+   required check green, and one `apple-ci` check suite in which `apple-ci`, all three platform legs
+   (`apple-platform`, `apple-platform-macos`, `apple-platform-tvos`) and `apple-release-compile`
+   succeeded (the push to `main` provides it; a plain dispatch suite
+   qualifies too). A push that skipped any platform leg does not qualify. **PROD** needs the full
+   run: every required check and the three platform legs, `apple-release-compile`, `apple-conformance-core`,
    `apple-conformance-ipad`, `apple-conformance-iphone`, `apple-conformance-connections` and its
    three native device jobs all concluded `success` on the exact commit, all in the latest
    `apple-ci` aggregator's check suite; results from separate runs cannot be combined. Check IDs
@@ -7493,7 +7505,7 @@ the event name, so a merge cannot cancel a release's full dispatch.
 a change that breaks Darwin conformance, an iPad layout, a conformance-only control
 (`tools/test-darwin-*` and the other steps in that leg), `discover-wishlist-android`, or a
 `FEATURES.yml` citation. The main push does not catch it either: it runs the same merge gate, and
-there is no nightly scheduled run to surface it between dispatches. No PROD release can ship without
+there is no scheduled run to surface it between dispatches. No PROD release can ship without
 a full dispatch and full evidence resolution on its commit; a DEV build needs only the merge gate.
 A pull request that changes server-protocol or conformance machinery can be proved before merge by
 dispatching `apple-ci` (or `core-ci`) on its branch. A plain `apple-ci` dispatch plans every leg;
@@ -8369,6 +8381,33 @@ the row's removal intent once with `DulcetHaptic.remove`. macOS and tvOS are unc
 (iOS 27.0) simulator: slow partial swipe reveals red Remove (not Delete) with zero removal haptics, vertical drag from the
 flick area scrolls without reordering, More stays aligned between a lone queued row and AutoPlay rows, and 285 pt
 phone-speed flicks remove both an AutoPlay row and the lone queued row once.
+
+**2026-12-08 — apple-platform runs as parallel jobs (§21.5, §21.6).**
+The single `apple-platform` job booted the iPhone, then the iPad, then the Apple TV, then the iPhone
+again, and one run hit its 105-minute limit. It is now three jobs behind the same required
+`apple-ci`: `apple-platform` keeps the iOS half (the iPhone boot, the iPhone Kit/Keychain tests, the
+four iPhone UI proofs, the iPadOS steps on a full run and the compact shell), `apple-platform-macos`
+takes the macOS shell, its native package tests, the stale-queue check, the design capture and the
+shipping reference, and `apple-platform-tvos` links the tvOS-simulator framework and runs the Apple
+TV's Kit and Keychain tests. Each links only the one framework it reads, starts its own host-pressure
+record, publishes its own parity artifact under its own attempt output, and asserts the OS floor for
+its own platform. No step left the run: OBSERVED by comparing the three legs' step-name multiset with
+the single job's, which differs only by the per-leg setup, the per-leg framework link and the
+per-leg OS-floor call. The first-boot iPhone settle stays on the leg that runs the UI proofs, and
+the compact-shell pressure settle stays because a full run still reboots the iPhone after the iPadOS
+block. OBSERVED on public runs 2026-12-07 (all `xcode-27`, standard hosted): green run 47907526441's
+platform job took 97.82 minutes, a full dispatch 47893604353 took 103.60, a cancellation of the
+preceding head 47923567094 reached 107.2 under the 105-minute cap, and run 47891593685 failed after
+79.0 minutes at the compact-shell step. The steps each new leg owns totalled 19.1 minutes (macOS) and
+16.1 (tvOS) in 47907526441, so with setup and its one framework link each is projected at 23.6 and
+19.8 minutes; the iOS leg owns about 77 minutes of the 103.60-minute dispatch. ASSUMED until this
+change's own runs land. The concurrency budget rises from ten macOS slots to twelve (§21.5 rule 6),
+which is what three parallel platform legs plus Release-compile, core-native-test and the
+conformance legs need at their widest; nothing merges on a leg that did not run, because
+`tools/verify_ci_policy.py` now requires every merge-gate selector in the leg that owns it and
+`apple-ci` requires each platform leg against the plan. `tools/release_plan.py` requires all three
+legs for DEV's merge gate and for PROD's full run, and `tools/verify_release_policy.py` proves a
+skipped platform leg refuses both.
 
 **2026-12-08 — Apple playback rides out prolonged network outages with 10-minute backoff and 30-minute ceiling (§12.9).**
 On Apple, a playing stream's byte-range loader and route recovery ride out prolonged real
