@@ -63,8 +63,17 @@ internal fun backfillSearchIndex(database: DulcetDatabase) = database.transactio
  * The local half of §16.15: the seen-cache, searched with the same normalization and the same
  * ranker as the server's results. No wire request. `gone` rows are never returned (the queries
  * exclude them), and neither are identity-only tracks, which have no title to match.
+ *
+ * One recording the cache holds more than once — a rescan minted a new id before the old album was
+ * re-read — is one device row. The downloaded copy wins, because that is the one that plays; among
+ * copies neither of which is downloaded, the most recently written wins. The server's answer, when
+ * it comes, decides for itself which copies stay ([oneRowPerSongAfterTheServerAnswers]).
  */
-internal class SeenCacheSearch(private val cache: BoundSeenCache) {
+internal class SeenCacheSearch(
+    private val cache: BoundSeenCache,
+    /** Which of these rows play offline, so a recording's downloaded copy is the one kept. */
+    private val downloads: DownloadedTrackSource = DownloadedTrackSource.None,
+) {
     data class Matches(val items: List<SearchResultItem>, val userStates: Map<CacheListMember, CacheUserState>)
 
     fun search(query: String, checkCurrent: () -> Unit = {}): Matches {
@@ -83,14 +92,77 @@ internal class SeenCacheSearch(private val cache: BoundSeenCache) {
             it.record.toSearchResult(provider)
         }
         checkCurrent()
-        val tracks = cache.searchTracks(normalized, checkCurrent).mapNotNull { cached ->
-            cached.record?.let {
-                userStates[CacheListMember(CacheItemKind.Track, it.rawId)] = cached.userState
-                it.toSearchResult(provider)
+        val matches = cache.searchTracks(normalized, checkCurrent)
+        val downloaded = if (matches.isEmpty()) {
+            emptySet()
+        } else {
+            runCatching { downloads.localTrackRawIds(cache.serverId) }.getOrDefault(emptySet())
+        }
+        val tracks = collapseDuplicateRecordings(matches, downloaded, provider)
+        checkCurrent()
+        tracks.forEach { userStates[CacheListMember(CacheItemKind.Track, it.rawId)] = it.userState }
+        return Matches(rankResultsStably(trimmed, artists + albums + tracks.mapNotNull { it.record?.toSearchResult(provider) }), userStates)
+    }
+
+    /**
+     * One device row per recording: the downloaded copy, else the most recently written. Rows that
+     * cannot name their recording ([RecordingKey.of] is null) are never collapsed into anything.
+     */
+    private fun collapseDuplicateRecordings(
+        matches: List<CachedTrack>,
+        downloaded: Set<String>,
+        provider: String,
+    ): List<CachedTrack> {
+        val kept = mutableListOf<CachedTrack>()
+        val rows = mutableListOf<SearchResultItem?>()
+        val indexesByRecording = HashMap<RecordingKey, MutableList<Int>>()
+        fun keep(cached: CachedTrack, track: SearchResultItem?) {
+            val recording = track?.let { RecordingKey.of(it) }
+            if (recording != null) indexesByRecording.getOrPut(recording) { mutableListOf() } += kept.size
+            kept += cached
+            rows += track
+        }
+        for (cached in matches) {
+            val track = cached.record?.toSearchResult(provider)
+            val recording = track?.let { RecordingKey.of(it) }
+            // sameRecordingAs refuses a row that cannot name its recording, and needs the lengths
+            // to agree; rows it refuses stand on their own rather than merging into a neighbour.
+            val at = if (track == null || recording == null) {
+                null
+            } else {
+                indexesByRecording[recording]?.firstOrNull { rows[it]?.let(track::sameRecordingAs) == true }
+            }
+            when (if (at == null) null else preferred(kept[at], cached, downloaded)) {
+                // Equally recent, neither downloaded: neither is "the one" yet, so both stand.
+                null, Preference.Neither -> keep(cached, track)
+                Preference.Candidate -> {
+                    kept[at!!] = cached
+                    rows[at] = track
+                }
+                Preference.Held -> Unit
             }
         }
-        checkCurrent()
-        return Matches(rankResultsStably(trimmed, artists + albums + tracks), userStates)
+        return kept
+    }
+
+    private enum class Preference { Held, Candidate, Neither }
+
+    /**
+     * The downloaded copy wins; between two of a kind the newer write wins — never by id order.
+     * Two rows written by the same read are equally recent, and neither is "the most recently
+     * written": both stand until the server's answer decides which copies of that song remain.
+     */
+    private fun preferred(held: CachedTrack, candidate: CachedTrack, downloaded: Set<String>): Preference {
+        val heldDownloaded = held.rawId in downloaded
+        val candidateDownloaded = candidate.rawId in downloaded
+        if (heldDownloaded != candidateDownloaded) {
+            return if (candidateDownloaded) Preference.Candidate else Preference.Held
+        }
+        return when {
+            candidate.row.issueSeq > held.row.issueSeq -> Preference.Candidate
+            candidate.row.issueSeq < held.row.issueSeq -> Preference.Held
+            else -> Preference.Neither
+        }
     }
 
     /** What this device has seen, for the offline label: "1,204 albums and 9,870 tracks". */
