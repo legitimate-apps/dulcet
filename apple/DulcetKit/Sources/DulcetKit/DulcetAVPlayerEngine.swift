@@ -44,9 +44,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private let queue: DispatchQueue
     private let queueKey = DispatchSpecificKey<UInt8>()
     private let mediaSamplingQueue: DispatchQueue
-    /// The queue the byte-range reader hands every resource-loader callback to, separate from the
-    /// engine queue so a read never waits behind item teardown, audio-session activation or a
-    /// Now Playing call -- and never blocks one while it reads a file's bytes.
+    /// The queue AVFoundation hands every resource-loader callback to, separate from the engine
+    /// queue so a range request is never held behind item teardown, audio-session activation or a
+    /// Now Playing call, and none of those waits behind one. The delegate guards its own state.
     private let resourceLoaderQueue: DispatchQueue
     private var player: AVQueuePlayer
     private let clock: any DulcetAVPlayerEngineClock

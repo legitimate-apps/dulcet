@@ -4254,10 +4254,12 @@ private final class ReentrantRemoteCommandRouter: DulcetRemotePlaybackCommandRou
     }
 }
 
-/// True when the signal arrived inside the 50 ms a call that returns without waiting the engine
-/// queue needs. Synchronous on purpose: no async context may block on a semaphore.
+/// True when the signal arrived within 2 s. A call that waits for the occupied engine queue waits
+/// until the test releases it, which comes only after this, so the budget can be generous enough
+/// for a loaded test host to schedule the calling task and still tell the two apart.
+/// Synchronous on purpose: no async context may block on a semaphore.
 private func waitForSignal(_ semaphore: DispatchSemaphore) -> Bool {
-    semaphore.wait(timeout: .now() + 0.05) == .success
+    semaphore.wait(timeout: .now() + 2) == .success
 }
 
 private func execute(
