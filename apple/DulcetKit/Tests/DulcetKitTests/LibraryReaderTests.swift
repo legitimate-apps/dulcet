@@ -1889,6 +1889,77 @@ func aColdOfflineSearchWaitsOnlyForTheDeviceAndKeepsTheQueryOnReconnect() throws
     #expect(search.queries == ["", "Echo"])
 }
 
+/// Leaving Search and coming back asks the reader the same query again, so its rows must not be
+/// wiped while that answer is on its way: the screen would flash "Searching the server..." and
+/// wait, when it already held the answer to the text in the field (round 18).
+@Test @MainActor
+func reopeningAsSearchOnTheSameQueryKeepsItsRows() throws {
+    let factory = RecordingReaderFactory()
+    let (store, session, _) = readerModeStore(
+        persisted: DulcetAccountConnectRequest(
+            serverURL: "https://music.example.invalid", username: "listener",
+            password: "fixture-password", allowLocalHTTP: false),
+        providerInstanceID: "provider-reader",
+        factory: factory
+    )
+    store.navigate(to: .search)
+    let model = DulcetReaderSearchModel()
+    model.open(in: session, query: "echo")
+    let reader = try #require(factory.made.first)
+    let search = try #require(reader.searches.first)
+    search.publish(DulcetReaderSearchPublication(
+        query: "echo", sequence: 1, scope: .serverAndDevice, rows: []))
+    #expect(model.current?.scope == .serverAndDevice, "control: the answer to the query is held")
+
+    // The screen is gone: Search left for Now Playing, say, and comes back to the same text.
+    model.close()
+    model.open(in: session, query: "echo")
+    let reopened = try #require(reader.searches.last)
+    #expect(reopened !== search, "the screens' own disappearance still closes what it opened")
+    #expect(model.current?.scope == .serverAndDevice, "the rows the reopened subscription will answer are held")
+    #expect(DulcetReaderSearchContent(query: model.query, publication: model.current, onActivate: { _ in })
+        .presentation != .waiting, "no second wait for an answer this session already has")
+
+    // A query the field no longer holds is not kept: the rows under another text are not this one.
+    model.close()
+    model.open(in: session, query: "echoes")
+    #expect(try #require(reader.searches.last).queries.last == "echoes")
+}
+
+/// A reconnect takes a while, and the round-18 diagnostic caught a cellular interface blinking on
+/// a working Wi-Fi route 195 times in 1.7 h: every blink asked again while the last reconnect was
+/// still running, and each answer queued its own snapshot rebuild behind the reader. Requests made
+/// while one runs must coalesce into at most one follow-up, however many arrive.
+@Test @MainActor
+func reconnectsAskedForWhileOneRunsCoalesceIntoAtMostOneFollowUp() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays)
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    reader.answerConnections(DulcetReaderConnection(
+        epochKnown: true, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: nil))
+    reachability.report(reachable: true)
+    let mark = reader.events.count
+    func reconnects() -> Int { reader.events.dropFirst(mark).filter { $0 == "reconnect" }.count }
+
+    for _ in 0 ..< 9 { session.reconnect() }
+    #expect(reconnects() == 1, "one reconnect runs; the other eight join it: \(reader.events.dropFirst(mark))")
+    #expect(reader.connectCompletions.count == 1)
+
+    // The network returns again while it runs: one follow-up, never nine.
+    for _ in 0 ..< 9 { reachability.report(reachable: true, pathChanged: true) }
+    #expect(reconnects() == 1, "while one runs, no second starts")
+
+    reader.answerConnections(DulcetReaderConnection(
+        epochKnown: true, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: nil))
+    #expect(reconnects() == 2, "the follow-up runs once its predecessor has answered")
+    reader.answerConnections(DulcetReaderConnection(
+        epochKnown: true, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: nil))
+    #expect(reconnects() == 2, "and nothing more: requests that arrived with it were one")
+}
+
 /// SwiftUI can report the search screen gone while it is still showing: on Apple TV, choosing
 /// Search with a Library page pushed ran the screen's onAppear and then its onDisappear a
 /// millisecond later, with no second onAppear, and the field went on taking text. The screen must

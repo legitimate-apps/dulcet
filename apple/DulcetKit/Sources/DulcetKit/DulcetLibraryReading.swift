@@ -216,6 +216,11 @@ public final class DulcetLibrarySession {
     private var heldUnreachable: (timer: any DulcetLibraryReaderCancellable, since: ContinuousClock.Instant)?
     private var recoveryGrace: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var connectionAttempt = 0
+    /// A reconnect this session started and has not seen answered, and whether another request
+    /// arrived while it ran (§16.14, round 18): many requests during one reconnect make one
+    /// follow-up, not one each, and a request answered straight away never starts a follow-up.
+    @ObservationIgnored private var reconnectInFlight = false
+    @ObservationIgnored private var reconnectFollowUp = false
     @ObservationIgnored private var requestedInitialMyLibraryRefresh = false
     @ObservationIgnored private var serverAnswerRevision = 0
     @ObservationIgnored private var surfaceFailureRevision = 0
@@ -593,6 +598,12 @@ public final class DulcetLibrarySession {
     /// setup failed has nothing to reconnect: it is replaced by a new one, which connects.
     public func reconnect() {
         failedWindowReconnectRearms = 0
+        if reconnectInFlight {
+            // A reconnect is running: whatever is asked for now is answered by one follow-up
+            // when it answers, however many arrive (§16.14, round 18).
+            reconnectFollowUp = true
+            return
+        }
         performReconnect()
     }
 
@@ -606,7 +617,18 @@ public final class DulcetLibrarySession {
             retrySetup()
             return
         }
-        observeConnection(start: reader.reconnect)
+        reconnectInFlight = true
+        reconnectFollowUp = false
+        let generation = readerGeneration
+        observeConnection(start: reader.reconnect) { [weak self] _ in
+            // Only the reconnect this state belongs to clears it: an answer for a reader that was
+            // replaced meanwhile is not this one's.
+            guard let self, self.reconnectInFlight, self.readerGeneration == generation, self.reader === reader else { return }
+            self.reconnectInFlight = false
+            guard self.reconnectFollowUp else { return }
+            self.reconnectFollowUp = false
+            self.performReconnect()
+        }
     }
 
     private func observeConnection(
@@ -1371,7 +1393,12 @@ public final class DulcetReaderSearchModel {
         if subscription == nil || subscribedGeneration != session.readerGeneration {
             close()
             let revision = subscriptionRevision
-            publication = nil
+            // Coming back to Search with the same text keeps the answer held for it: the reader is
+            // asked again, but the screen does not flash "Searching the server..." and wait for an
+            // answer it already has (§16.15, round 18). Another text's answer is not kept.
+            if publication?.query != query {
+                publication = nil
+            }
             subscribedGeneration = session.readerGeneration
             subscription = session.subscribeSearch { [weak self, weak session] publication in
                 guard let self, let session, self.subscriptionRevision == revision,
