@@ -1,6 +1,9 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+#if canImport(UIKit) && !os(watchOS)
+import UIKit
+#endif
 
 public struct DulcetArtworkFetchRequest: Sendable,
     CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
@@ -107,8 +110,10 @@ public extension DulcetArtworkLoading {
 /// 512 px bucket: such a cover costs about 1 MB of pixels plus its encoded bytes, so the old
 /// 32 MB held about 30 and scrolling back fetched and decoded again. 160 MB holds about 140 of
 /// them -- every row of the screen with room to scroll back -- and 400 entries leaves room for
-/// the small list and queue thumbnails beside them. That is a small share of a current iPhone's
-/// memory.
+/// the small list and queue thumbnails beside them. It gives that memory back when it is wanted:
+/// all of it when the system reports memory pressure, and all but the most recent
+/// ``backgroundByteCount`` when the app goes to the background, where it may play for hours and
+/// the system ends the largest apps first.
 @MainActor
 final class DulcetArtworkMemoryCache {
     private struct Entry {
@@ -124,10 +129,42 @@ final class DulcetArtworkMemoryCache {
     private let maximumByteCount: Int
     private let maximumEntryCount: Int
 
+    /// What a cache keeps while the app is in the background: the covers last drawn, such as the
+    /// queue's and the player's, for the moment the app comes back.
+    static let backgroundByteCount = 32 * 1024 * 1024
+    nonisolated(unsafe) private let memoryPressure: any DispatchSourceMemoryPressure
+    nonisolated(unsafe) private var backgroundObserver: (any NSObjectProtocol)?
+
     init(maximumByteCount: Int = 160 * 1024 * 1024, maximumEntryCount: Int = 400) {
         precondition(maximumByteCount > 0 && maximumEntryCount > 0)
         self.maximumByteCount = maximumByteCount
         self.maximumEntryCount = maximumEntryCount
+        memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        memoryPressure.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.trim(toByteCount: 0) }
+        }
+        memoryPressure.resume()
+        #if canImport(UIKit) && !os(watchOS)
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trim(toByteCount: Self.backgroundByteCount) }
+        }
+        #endif
+    }
+
+    deinit {
+        memoryPressure.cancel()
+        if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
+    }
+
+    /// Drops the least recently used entries until at most `limit` bytes remain.
+    func trim(toByteCount limit: Int) {
+        guard byteCount > limit else { return }
+        for key in entries.sorted(by: { $0.value.access < $1.value.access }).map(\.key) {
+            guard byteCount > limit else { return }
+            remove(key)
+        }
     }
 
     /// Decodes on a background thread, and measures the picture against the servers' stock
