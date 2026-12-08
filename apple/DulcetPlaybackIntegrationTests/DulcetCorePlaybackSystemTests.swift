@@ -250,7 +250,116 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     /// after). The core keeps all four rows; the catalog starts with just the current track and
     /// `ap-3`, as if only those were cached, and the queued-track lookup can answer for the rest.
     func testARelaunchedQueuePresentsEveryAutoPlayRow() async throws {
-        // The last launch: its track paused part-way through, with four AutoPlay rows behind it.
+        let (seed, autoplayIDs) = try await seedPausedQueueWithFourAutoPlayRows()
+        let relaunch = relaunchCachingOnlyCurrentAndAp3(seed)
+        let controller = relaunch.controller, engine = relaunch.engine
+        defer { controller.disconnect(); relaunch.queue.close() }
+        var asked: [String] = []
+        // Wired after configure: the launch's own unread-selection lookup must not stand in for
+        // the metadata fill these rows need. It answers at once, as a cached reader can.
+        controller.lookupQueuedTrack = { id, completion in
+            asked.append(id.rawID)
+            completion(seed.tracks.first { $0.id == id && $0.id.rawID.hasPrefix("ap-") })
+            return HeldQueueTrackLookup()
+        }
+        controller.restorePersistedQueue(with: relaunch.cached, catalogCoverage: .wholeLibrary)
+        controller.setServerAvailable(true)
+        let restored = try XCTUnwrap(controller.currentPresentation.nowPlaying)
+        XCTAssertEqual(restored.current.id.rawID, "current")
+        XCTAssertEqual(restored.phase, .paused)
+        XCTAssertFalse(restored.isPlaying, "a cold restore never starts playing")
+        XCTAssertEqual(engine.count("play"), 0)
+
+        await seed.waitFor {
+            controller.currentPresentation.nowPlaying?.queueEntries.map(\.track.id.rawID)
+                == ["current"] + autoplayIDs
+        }
+        XCTAssertEqual(
+            controller.currentPresentation.nowPlaying?.queueEntries.map(\.track.id.rawID),
+            ["current"] + autoplayIDs,
+            "every persisted AutoPlay row is presented, in order"
+        )
+        XCTAssertEqual(asked.sorted(), ["ap-1", "ap-2", "ap-4"],
+                       "each missing row is read once, though every answer arrives before the batch ends")
+        XCTAssertEqual(engine.count("play"), 0, "filling missing metadata starts nothing")
+        let after = try XCTUnwrap(controller.currentPresentation.nowPlaying)
+        XCTAssertEqual(after.current.id.rawID, "current", "the restored selection is unchanged")
+        XCTAssertEqual(after.elapsed, restored.elapsed, "the restored position is unchanged")
+        XCTAssertEqual(after.phase, restored.phase, "the rows arrive without a new playback state")
+        XCTAssertEqual(controller.routeRecoveryFailedAtMilliseconds, 90_000,
+                       "the restored start still resumes from the saved position")
+    }
+
+    /// The server drops while the fill's reads are out and comes back before they answer. The
+    /// late answers belong to the old connection and change nothing; the new connection reads
+    /// the rows again and shows them.
+    func testARelaunchFillInterruptedByAServerDropFillsOnTheNextConnection() async throws {
+        let (seed, autoplayIDs) = try await seedPausedQueueWithFourAutoPlayRows()
+        let relaunch = relaunchCachingOnlyCurrentAndAp3(seed)
+        let controller = relaunch.controller
+        defer { controller.disconnect(); relaunch.queue.close() }
+        var held: [(id: DulcetProviderItemID, reply: @MainActor (DulcetTrack?) -> Void)] = []
+        controller.lookupQueuedTrack = { id, completion in
+            held.append((id, completion))
+            return HeldQueueTrackLookup()
+        }
+        controller.restorePersistedQueue(with: relaunch.cached, catalogCoverage: .wholeLibrary)
+        controller.setServerAvailable(true)
+        XCTAssertFalse(held.isEmpty, "the fill reads the missing rows")
+        let firstConnection = held
+        held = []
+
+        controller.setServerAvailable(false)
+        controller.setServerAvailable(true)
+        for lookup in firstConnection {
+            lookup.reply(seed.tracks.first { $0.id == lookup.id })
+        }
+        XCTAssertEqual(controller.currentPresentation.nowPlaying?.queueEntries.map(\.track.id.rawID),
+                       ["current", "ap-3"], "answers to the connection that ended change nothing")
+
+        // The new connection asked again, and its answers are the ones that count.
+        while let lookup = held.first {
+            held.removeFirst()
+            lookup.reply(seed.tracks.first { $0.id == lookup.id })
+        }
+        await seed.waitFor {
+            controller.currentPresentation.nowPlaying?.queueEntries.map(\.track.id.rawID)
+                == ["current"] + autoplayIDs
+        }
+        XCTAssertEqual(controller.currentPresentation.nowPlaying?.queueEntries.map(\.track.id.rawID),
+                       ["current"] + autoplayIDs)
+    }
+
+    /// The reader can say "server available" while it is still connecting, and answer nothing.
+    /// When it then connects without the server ever going away, the rows that answered nothing
+    /// are read again, rather than staying hidden until the next disconnect.
+    func testARelaunchFillAsksAgainWhenTheReaderFinishesConnecting() async throws {
+        let (seed, autoplayIDs) = try await seedPausedQueueWithFourAutoPlayRows()
+        let relaunch = relaunchCachingOnlyCurrentAndAp3(seed)
+        let controller = relaunch.controller
+        defer { controller.disconnect(); relaunch.queue.close() }
+        var readerConnected = false
+        controller.lookupQueuedTrack = { id, completion in
+            completion(readerConnected ? seed.tracks.first { $0.id == id } : nil)
+            return HeldQueueTrackLookup()
+        }
+        controller.restorePersistedQueue(with: relaunch.cached, catalogCoverage: .wholeLibrary)
+        controller.setServerAvailable(true)
+        XCTAssertEqual(controller.currentPresentation.nowPlaying?.queueEntries.map(\.track.id.rawID),
+                       ["current", "ap-3"], "a reader still connecting names nothing")
+
+        readerConnected = true
+        controller.setServerAvailable(true)
+        await seed.waitFor {
+            controller.currentPresentation.nowPlaying?.queueEntries.map(\.track.id.rawID)
+                == ["current"] + autoplayIDs
+        }
+        XCTAssertEqual(controller.currentPresentation.nowPlaying?.queueEntries.map(\.track.id.rawID),
+                       ["current"] + autoplayIDs)
+    }
+
+    /// The last launch: `current` paused at 90 s with four AutoPlay rows behind it.
+    private func seedPausedQueueWithFourAutoPlayRows() async throws -> (Fixture, [String]) {
         let seed = makeFixture(tracks: ["current", "ap-1", "ap-2", "ap-3", "ap-4"])
         let current = try XCTUnwrap(seed.tracks.first { $0.id.rawID == "current" })
         seed.controller.replaceQueueAndPlay(DulcetPlaybackQueueIntent(
@@ -276,43 +385,20 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertNil(appended.errorKind)
         XCTAssertEqual(seed.queue.snapshot().snapshot?.entries.map(\.rawId),
                        ["current"] + autoplayIDs, "the seed is what the relaunch must restore")
+        return (seed, autoplayIDs)
+    }
 
-        // The relaunch: only the current track and ap-3 are cached, so only they are in the catalog.
+    /// The relaunch: only the current track and `ap-3` are cached, so only they are in the catalog.
+    private func relaunchCachingOnlyCurrentAndAp3(_ seed: Fixture) -> (
+        controller: DulcetCorePlaybackController, engine: RecordingCommandEngine,
+        queue: ApplePlaybackQueueClient, cached: [DulcetTrack]
+    ) {
         let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
         let engine = RecordingCommandEngine()
         let cached = seed.tracks.filter { ["current", "ap-3"].contains($0.id.rawID) }
         let controller = DulcetCorePlaybackController(queueClient: queue, engine: engine, catalog: cached)
-        defer { controller.disconnect(); queue.close() }
         controller.configure(account: account(provider))
-        // Wired after configure: the launch's own unread-selection lookup must not stand in for
-        // the metadata fill these rows need.
-        controller.lookupQueuedTrack = { id, completion in
-            completion(seed.tracks.first { $0.id == id && $0.id.rawID.hasPrefix("ap-") })
-            return HeldQueueTrackLookup()
-        }
-        controller.restorePersistedQueue(with: cached, catalogCoverage: .wholeLibrary)
-        controller.setServerAvailable(true)
-        let restored = try XCTUnwrap(controller.currentPresentation.nowPlaying)
-        XCTAssertEqual(restored.current.id.rawID, "current")
-        XCTAssertEqual(restored.phase, .paused)
-        XCTAssertFalse(restored.isPlaying, "a cold restore never starts playing")
-        XCTAssertEqual(engine.count("play"), 0)
-
-        await seed.waitFor {
-            controller.currentPresentation.nowPlaying?.queueEntries.map(\.track.id.rawID)
-                == ["current"] + autoplayIDs
-        }
-        XCTAssertEqual(
-            controller.currentPresentation.nowPlaying?.queueEntries.map(\.track.id.rawID),
-            ["current"] + autoplayIDs,
-            "every persisted AutoPlay row is presented, in order"
-        )
-        XCTAssertEqual(engine.count("play"), 0, "filling missing metadata starts nothing")
-        let after = try XCTUnwrap(controller.currentPresentation.nowPlaying)
-        XCTAssertEqual(after.current.id.rawID, "current", "the restored selection is unchanged")
-        XCTAssertEqual(after.elapsed, restored.elapsed, "the restored position is unchanged")
-        XCTAssertEqual(controller.routeRecoveryFailedAtMilliseconds, 90_000,
-                       "the restored start still resumes from the saved position")
+        return (controller, engine, queue, cached)
     }
 
     func testEditingAwayAnUnreadSuccessorRetiresItsPreloadRetry() async throws {
