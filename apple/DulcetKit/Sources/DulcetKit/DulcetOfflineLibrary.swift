@@ -158,6 +158,9 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
             completion(outcome)
         }
     }
+    public func wakeTransportRetries(topologyChanged: Bool) {
+        source.wakeTransportRetries(topologyChanged: topologyChanged)
+    }
 }
 
 struct DulcetOfflineLibrarySection: View {

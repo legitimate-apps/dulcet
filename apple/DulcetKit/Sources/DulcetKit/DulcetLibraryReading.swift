@@ -592,6 +592,11 @@ public final class DulcetLibrarySession {
     /// negotiation first; a running negotiation is joined. A reader whose
     /// setup failed has nothing to reconnect: it is replaced by a new one, which connects.
     public func reconnect() {
+        failedWindowReconnectRearms = 0
+        performReconnect()
+    }
+
+    private func performReconnect() {
         if serverIdentityRejected || mode == .deviceOnly {
             onSavedReconnectRequested?()
             return
@@ -731,11 +736,15 @@ public final class DulcetLibrarySession {
         lastReachable = nil
     }
 
+    private static let failedWindowReconnectRearmLimit = 3
+    private var failedWindowReconnectRearms = 0
+
     private func endRecoveryRetries() {
         recoveryRetry?.cancel()
         recoveryRetry = nil
         recoveryDelay = .seconds(1)
         backgroundRecoveryRetries = 0
+        failedWindowReconnectRearms = 0
     }
 
     /// The media stream can fail on an unchanged network before an open library surface notices.
@@ -782,7 +791,7 @@ public final class DulcetLibrarySession {
                   self.lastReachable == true, self.heldUnreachable == nil, self.mode == .connected else { return }
             if !self.foreground { self.backgroundRecoveryRetries -= 1 }
             self.reachabilityLog("server retry while foreground=\(self.foreground)")
-            self.reconnect()
+            self.performReconnect()
         }
     }
 
@@ -813,7 +822,16 @@ public final class DulcetLibrarySession {
         if connection.epochKnown {
             connectionFailure = nil
             serverReportsNoEpoch = connection.serverReportsNoEpoch
-            if !surfaceFailedDuringAttempt { endRecoveryRetries() }
+            let hasFailedWindow = surfaceFailedDuringAttempt ||
+                windows.allObjects.contains { $0.window?.freshness.isConnectionFailure == true }
+            if !hasFailedWindow {
+                endRecoveryRetries()
+            } else if recoveryRetry == nil, failedWindowReconnectRearms < Self.failedWindowReconnectRearmLimit {
+                failedWindowReconnectRearms += 1
+                scheduleRecoveryRetry()
+            } else if recoveryRetry == nil {
+                endRecoveryRetries()
+            }
         } else if let error = connection.error, error != .cancelled, error != .closed {
             connectionFailure = error
             if error.isTransportFailure {
