@@ -8228,6 +8228,30 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-08 — A re-downloaded or upgraded song keeps its id (§29.2).** The scanner gave a track a new id
+whenever the audio at its path changed, or the song came back under another file name, so a
+re-download or quality upgrade of the same song dropped
+it from every playlist and lost its stars, plays and My Library membership; clients kept the old id
+as a song the server no longer had. OBSERVED read-only on a household Dulcet Server: one album's
+files were rewritten at the same paths twice in 18 hours (2026-12-07 14:46Z and 2026-12-08 07:54Z),
+each time with a new audio fingerprint and new track ids, and a Search row for one of its songs then
+failed to join a playlist. The same server held 438 identities of vanished files, 375 of them MP3s
+whose path came back as a FLAC in the same folder, each under a new id. New audio overwriting a
+cataloged file, or a new file in the folder of a song that vanished in the same scan, now keeps the
+id when title, artist, album, disc, track number and length (within 3 s) show it is the same song,
+never for an untagged file; moves and every other case behave as before. OBSERVED from `ScannerTest`:
+`replacedAudioOfTheSameSongKeepsItsIdAndUserData` and
+`aFormatUpgradeInTheSameFolderKeepsTheSongsIdAndUserData` fail before the change, and
+`anUntaggedFileOverwrittenWithNewAudioGetsANewId`,
+`sameTitledSongsSwappedBetweenPathsDoNotKeepEachOthersIds`,
+`aDifferentSongWrittenOverAPathGetsANewId`,
+`aDifferentSongReplacingAVanishedFileInItsFolderGetsANewId`,
+`theSameSongReappearingInAnotherFolderGetsANewId`,
+`aMovedFileKeepsItsIdWhenAnUpgradeOfTheSameSongArrivesBesideIt`,
+`oneVanishedSongWithTwoSameSongArrivalsGivesItsIdToNeither`,
+`aSongWithNoTrackNumberNeverCarriesAnId` and `aRenameWithTheSameAudioKeepsItsIdAndLyrics` guard the
+cases where an id must not carry over, or must not lose what it has.
+
 **2026-12-08 — Playlist writes drop unknown songs, keep rows the caller can't see, and read once more
 on an ambiguous 70 (§16.11, §18.6).** Dulcet Server answered a playlist write naming any unknown or
 unreadable song id with code 70 and wrote nothing; it now drops such ids silently and writes the
@@ -15853,6 +15877,21 @@ them.
   - Existing track ids migrate unchanged into a persistent identity table. A retag at the same
     relative path keeps its id; new tracks start with a path-derived id. A unique file-content
     fingerprint recovers the id after a move, and saved path identities recover it after restoration.
+  - New audio overwriting a file the catalog still holds keeps that track's id when it is plainly the
+    same song, such as a re-download or a library manager's quality upgrade: the same title, artist,
+    album, disc and track number (case and spacing aside), a length within 3 seconds, and neither
+    version an untagged file (an unknown artist or album) or without a track number. It keeps its added date and user data;
+    cached remote lyrics are dropped so they are looked up again. Audio whose fingerprint belongs to a
+    path that is gone takes that path's id first, as a move. Anything else at the path, and a file a
+    scan saw missing before it was written again, gets a new id.
+  - A format upgrade writes the song under another file name (an MP3 replaced by a FLAC). A new file
+    takes the id of a song that vanished in the same scan from the same folder when, by the same test,
+    each is the only match for the other, so the order files are read in never decides. A vanished
+    file whose audio is still present moved, and keeps its id as a move. Added date, user data and the
+    lyrics rule are as above, and the old path's identity is dropped. The same song turning up in
+    another folder is a new song (ASSUMED: it may be another release), and so is a disc moved into a
+    subfolder, a folder renamed only in case, and an upgrade a scan saw half done (the new file read
+    while the old one was still there, or the old one gone before the new one was readable).
   - Stars, ratings, plays, playlist entries, lyrics caches and My Library membership retain that
     identity. When a retag completely replaces an album or album-artist group with one new group,
     its user data is merged into that group. Ambiguous splits retain the old data for restoration.
