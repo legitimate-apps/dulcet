@@ -43,14 +43,19 @@ if args.configuration_only:
     print("OS-floor configuration agrees: Kotlin flags and Xcode targets are macOS 14.0, iOS/tvOS 17.0")
     raise SystemExit(0)
 
+# A caller that names no framework at all has proved nothing: the original single platform job
+# always linked all three, and a leg that linked none of them is a mis-invocation. A leg naming
+# only its own asserts that one.
 frameworks = {
     "macos": args.macos_framework,
     "ios": args.ios_framework,
     "tvos": args.tvos_framework,
 }
+if not any(frameworks.values()):
+    raise SystemExit("no framework given; pass at least one of --macos-framework, --ios-framework, --tvos-framework")
 for platform, framework in frameworks.items():
     if not framework:
-        raise SystemExit(f"missing --{platform}-framework")
+        continue
     output = subprocess.run(
         ["xcrun", "otool", "-l", framework],
         check=True,
