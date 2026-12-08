@@ -539,7 +539,7 @@ class LibrarySearchSessionTest {
     )
 
     private fun serverSong(rawId: String, title: String, artist: String, album: String, seconds: Int) =
-        """{"id":"$rawId","title":"$title","album":"$album","albumId":"${album.lowercase().replace(' ', '-')}","artist":"$artist","artistId":"artist-kali","duration":$seconds,"suffix":"flac"}"""
+        """{"id":"$rawId","title":"$title","album":"$album","albumId":"${album.lowercase().replace(' ', '-')}","artist":"$artist","artistId":"artist-kali","duration":$seconds,"track":1,"discNumber":1,"suffix":"flac"}"""
 
     /** [primed], over a reader whose downloads are known: an offline-playable song must stay findable. */
     private suspend fun TestScope.primedWithDownloads(
@@ -598,6 +598,38 @@ class LibrarySearchSessionTest {
         assertEquals(1, tracks.count { it == "new-1" }, "the live song is offered exactly once: $tracks")
         assertTrue("old-1" !in tracks, "a stale device row for the same recording is not offered: $tracks")
         assertTrue("old-2" !in tracks, "a second stale device row for the same recording is not offered: $tracks")
+    }
+
+    @Test
+    fun aFullServerPageProvesNothingAboutSongsItLeftOutButStillShadowsStaleCopies() = sessionTest { env ->
+        val session = primed(env)
+        env.seed(
+            song("old-1", "Call Me", "Kali Uchis", "Por vida", 192),
+            song("kept-1", "Call Me Maybe", "Carly Rae Jepsen", "Kiss", 200),
+        )
+        // A common query fills the server's page, so a song it left out may still be on the server.
+        env.server.answerInstead = { endpoint ->
+            if (endpoint == "search3") {
+                search3Body(
+                    serverSong("new-1", "Call Me", "Kali Uchis", "Por vida", 192),
+                    *(2..30).map { serverSong("filler-$it", "Call Me $it", "Artist $it", "Album $it", 100 + it) }.toTypedArray(),
+                )
+            } else {
+                null
+            }
+        }
+        val pubs = Recorder<LibrarySearchPublication>(env.server)
+        val search = session.openSearch(listener = pubs)
+        search.updateQuery("Call Me")
+        val pending = pubs.last.trackIds()
+        assertTrue("old-1" in pending && "kept-1" in pending, "fixture: both device rows matched before the answer: $pending")
+
+        advanceUntilIdle()
+        assertEquals(SearchScope.ServerAndDevice, pubs.last.scope)
+        val tracks = pubs.last.trackIds()
+        assertEquals(30, tracks.count { it == "new-1" || it.startsWith("filler-") }, "fixture: the server's page is full: $tracks")
+        assertTrue("old-1" !in tracks, "a stale copy of a song the server returned is not offered, even on a full page: $tracks")
+        assertTrue("kept-1" in tracks, "a full page proves nothing about songs it left out, so that device row stays: $tracks")
     }
 
     @Test
