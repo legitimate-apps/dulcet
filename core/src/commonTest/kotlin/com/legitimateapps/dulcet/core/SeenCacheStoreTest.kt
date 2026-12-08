@@ -147,6 +147,44 @@ class SeenCacheStoreTest {
         assertEquals(true, cache.track("track:3")?.row?.gone)
     }
 
+    // ---- AutoPlay's tracks (§14.8) -----------------------------------------------------------------
+
+    @Test
+    fun autoplayTracksFillOnlyRowsTheCacheLacksAndNeverClaimPresenceOrMembership() = withSeenCache { store, _ ->
+        val cache = store.bind(BINDING)
+        val memberships = mutableListOf<String>()
+        cache.membershipSink = { _, rawId, _, _, _ -> memberships += rawId }
+        cache.writeAlbumDetail(stamp(cache.issue()), album("album:1", "A"),
+            listOf(track("track:fresh", "album:1"), track("track:gone", "album:1")))
+        cache.writeAlbumDetail(stamp(cache.issue()), album("album:1", "A"), listOf(track("track:fresh", "album:1")))
+        assertEquals(true, cache.track("track:gone")?.row?.gone)
+        val freshSeq = cache.track("track:fresh")?.row?.issueSeq
+        memberships.clear()
+
+        val inLibrary = CacheUserState(inLibrary = true)
+        val written = cache.rememberUnseenTracks(listOf(
+            track("track:new", "album:9").copy(title = "New", userState = inLibrary),
+            track("track:fresh", "album:1").copy(title = "AutoPlay's older title"),
+            track("track:gone", "album:1").copy(title = "Back again?"),
+        ))
+
+        assertEquals(setOf("track:new"), written)
+        val remembered = assertNotNull(cache.track("track:new"))
+        assertEquals("New", remembered.record?.title)
+        assertFalse(remembered.row.gone)
+        assertFalse(remembered.metadataMissing)
+        assertEquals("track:fresh", cache.track("track:fresh")?.record?.title, "a row the reader holds was rewritten")
+        assertEquals(freshSeq, cache.track("track:fresh")?.row?.issueSeq)
+        assertEquals(true, cache.track("track:gone")?.row?.gone, "AutoPlay restored a track a detail read found gone")
+        assertEquals("track:gone", cache.track("track:gone")?.record?.title)
+        assertEquals(emptyList(), memberships, "AutoPlay's answer was taken as library membership")
+
+        // Any later read outranks the remembered row.
+        cache.writeEntities(stamp(cache.issue()), CacheEntitySource.SongLookup,
+            CacheEntities(tracks = listOf(track("track:new", "album:9").copy(title = "Read later"))))
+        assertEquals("Read later", cache.track("track:new")?.record?.title)
+    }
+
     // ---- CONF-78: eviction order and pins ----------------------------------------------------------
 
     @Test
