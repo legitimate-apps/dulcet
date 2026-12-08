@@ -173,15 +173,18 @@ def prod_gate(marketing: str, tags_at_head: list[str], check_runs: list[dict[str
 
 
 # spec §21.6: the merge gate (pull requests and pushes to main) runs apple-ci without its conformance
-# legs, and skips the platform leg too when nothing Apple-affecting changed; the nightly run and a
-# plain dispatch run every leg. So a green required check on main does not mean the live-server
+# legs, and skips the platform legs too when nothing Apple-affecting changed; a full dispatch runs
+# every leg. So a green required check on main does not mean the live-server
 # conformance ran. What a PROD build ships must (DEV needs only the merge gate, 2026-11-16): every required check AND every Apple leg --
-# the platform leg and every conformance job -- green on the exact commit. A skipped leg reports
+# the platform legs and every conformance job -- green on the exact commit. A skipped leg reports
 # `skipped`, never `success`, so a run that planned less than everything cannot satisfy this.
 # All Apple checks must belong to the same check suite as the latest apple-ci aggregator;
 # a PR's platform success cannot fill in for a conformance-only dispatch's skipped platform.
 # The iPad/iPhone job is a matrix whose check runs carry its members' names, one per device.
-FULL_RUN_JOBS = {"apple-platform", "apple-conformance-core", "apple-conformance-ipad",
+# The three legs one planned platform run splits into (spec §28, 2026-12-08): iOS, macOS and tvOS.
+# The merge gate needs all three, since a leg that was planned but did not succeed proves nothing.
+PLATFORM_LEGS = ("apple-platform", "apple-platform-macos", "apple-platform-tvos")
+FULL_RUN_JOBS = {*PLATFORM_LEGS, "apple-conformance-core", "apple-conformance-ipad",
                  "apple-conformance-iphone", "apple-conformance-connections",
                  "apple-conformance-connections-iphone", "apple-conformance-connections-ipad",
                  "apple-conformance-connections-tvos"}
@@ -209,11 +212,11 @@ def require_green(check_runs: list[dict], names: set[str], reason: str) -> None:
 
 
 def merge_gate_suite(check_runs: list[dict]) -> int | None:
-    """The newest apple-ci check suite whose aggregator and apple-platform both succeeded.
+    """The newest apple-ci check suite whose aggregator and platform legs all succeeded.
 
     That is the merge gate as a push to main runs it (spec §21.6): every Apple app built, the Kit
-    tests and the UI smoke. The nightly and full-dispatch suites qualify too, since they run the
-    platform leg. A failed nightly suite does not hide a green push suite on the same commit.
+    tests and the UI smoke. Full-dispatch suites qualify too, since they run the platform legs. A
+    failed full dispatch does not hide a green push suite on the same commit.
     """
     suites = {}
     for run in check_runs:
@@ -223,7 +226,7 @@ def merge_gate_suite(check_runs: list[dict]) -> int | None:
                 suite[run["name"]] = run
     green = [suite_id for suite_id, runs in suites.items()
              if all(runs.get(name, {}).get("conclusion") == "success"
-                    for name in ("apple-ci", "apple-platform"))]
+                    for name in ("apple-ci", *PLATFORM_LEGS))]
     return max(green, key=lambda suite_id: max(run.get("id", 0) for run in suites[suite_id].values()),
                default=None)
 
@@ -250,14 +253,14 @@ def full_run_gate(upload: str, waive: str, check_runs: list[dict] | None,
                             "CI gate green on this commit")
         return "RELEASE CI GATE WAIVED for this dry run: nothing will be uploaded"
     if channel == "dev":
-        # apple-ci is judged per suite below, so a newer failed nightly cannot hold DEV back.
+        # apple-ci is judged per suite below, so a newer failed full run cannot hold DEV back.
         require_green(check_runs or [], required - {"apple-ci"},
                       "a DEV build needs every required check green on this commit (spec §21.6)")
         if merge_gate_suite(check_runs or []) is None:
-            raise PlanError("a DEV build needs an apple-ci run on this commit with apple-platform "
-                            "green (the merge gate, spec §21.6); a run that skipped the platform "
-                            "leg does not prove the apps build here")
-        return ("MERGE GATE passed for DEV: " + ", ".join(sorted(required | {"apple-platform"}))
+            raise PlanError("a DEV build needs an apple-ci run on this commit with every platform "
+                            "leg green (the merge gate, spec §21.6); a run that skipped the platform "
+                            "legs does not prove the apps build here")
+        return ("MERGE GATE passed for DEV: " + ", ".join(sorted(required | set(PLATFORM_LEGS)))
                 + " green on this commit")
     require_green(check_runs or [], required | FULL_RUN_JOBS,
                   "a PROD build needs the full CI run green on this commit (spec §21.6)")

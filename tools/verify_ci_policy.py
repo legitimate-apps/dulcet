@@ -1354,10 +1354,12 @@ for missing in sorted(read - written):
 # leg merge, or would break the evidence handoff only at the end of a 70-minute run.
 APPLE_AGGREGATOR = "apple-ci"
 # §21.5 gives connections one Mac/account job and three independent native device jobs, plus
-# apple-release-compile and apple-core-native-test running in parallel with apple-platform on the
-# merge gate (so Release compilation and native core tests never lengthen PR wall time). Discover
-# jobs remain sequenced behind conformance. Count each matrix member as one slot.
-MAX_APPLE_MACOS_JOBS = 10
+# apple-release-compile, apple-core-native-test and the iOS, macOS and tvOS platform legs running
+# in parallel with each other on the merge gate (2026-12-08), so Release compilation, native core
+# tests and each platform's proofs never lengthen one another's wall time. Discover jobs remain
+# sequenced behind conformance. Count each matrix member as one slot; the three platform legs make
+# the measured maximum twelve.
+MAX_APPLE_MACOS_JOBS = 12
 
 def max_concurrent_macos_slots(dependencies, weights):
     """Maximum weighted antichain: dependency paths serialize jobs, including through Linux."""
@@ -1412,17 +1414,23 @@ def parity_artifact_download_directory(patterns: list[str]) -> str:
 # Debug and Release, the Kit tests, native Kotlin/SQLite core tests on core changes and a UI smoke.
 # The full UI conformance runs on workflow_dispatch only (including before a PROD release). These
 # are the properties whose loss would quietly undo that split.
+# Each entry: the platform leg that runs it, and the selector. The three platform legs are
+# independent jobs, so a selector is required in the one that owns it -- a leg that lost its
+# whole build still has to fail the gate.
 APPLE_SMOKE_SELECTORS = (
-    "-only-testing:DulcetiOSUITests/DulcetiOSUITests/testIPhoneWindowUsesFullDisplay",
-    "-only-testing:DulcetiOSUITests/DulcetAccountConnectStatesUITests/testCredentialEntryClearsThePersistentActionDockOnIPhone",
-    "-only-testing:DulcetiOSUITests/DulcetiOSUITests/testTheFirstRunLibraryUsesOneVisibleNativeTitleOnIPhone",
-    "-only-testing:DulcetiOSUITests/DulcetiOSUITests/testCompactShellKeepsTheAlbumAndOpensNowPlayingFromTheBar",
-    "-only-testing:DulcetKitIOSTests",
-    "-only-testing:DulcetKitTVOSTests",
-    "-scheme DulcetKit-Package",
-    "-scheme DulcetMac",
-    "-scheme DulcetTV",
+    ("apple-platform", "-only-testing:DulcetiOSUITests/DulcetiOSUITests/testIPhoneWindowUsesFullDisplay"),
+    ("apple-platform", "-only-testing:DulcetiOSUITests/DulcetAccountConnectStatesUITests/testCredentialEntryClearsThePersistentActionDockOnIPhone"),
+    ("apple-platform", "-only-testing:DulcetiOSUITests/DulcetiOSUITests/testTheFirstRunLibraryUsesOneVisibleNativeTitleOnIPhone"),
+    ("apple-platform", "-only-testing:DulcetiOSUITests/DulcetiOSUITests/testCompactShellKeepsTheAlbumAndOpensNowPlayingFromTheBar"),
+    ("apple-platform", "-only-testing:DulcetKitIOSTests"),
+    ("apple-platform-macos", "-scheme DulcetKit-Package"),
+    ("apple-platform-macos", "-scheme DulcetMac"),
+    ("apple-platform-tvos", "-only-testing:DulcetKitTVOSTests"),
+    ("apple-platform-tvos", "-scheme DulcetTV"),
 )
+# The legs the merge gate builds and tests on. Each must be planned, run when planned, and keep its
+# smoke selectors unconditional.
+APPLE_PLATFORM_LEGS = ("apple-platform", "apple-platform-macos", "apple-platform-tvos")
 APPLE_RELEASE_COMPILE_SCHEMES = (
     ("DulcetMac", "generic/platform=macOS"),
     ("DulcetMacRelease", "generic/platform=macOS"),
@@ -1456,24 +1464,29 @@ def merge_gate_errors(apple_lines: list[str], tour_lines: list[str] | None) -> l
         errors.append(".github/workflows/apple-design-tour.yml: must not declare a schedule trigger; "
                       "the design tour runs on dispatch only (spec §21.6)")
     spans = {name: (start, end) for name, start, end in job_spans(apple_lines)}
-    if "apple-platform" not in spans:
-        return errors + [f"{where}: the merge gate's apple-platform job is missing"]
-    start, end = spans["apple-platform"]
-    if job_properties(apple_lines, start, end).get("if") != PLATFORM_PLAN:
-        errors.append(f"{where}: apple-platform must run exactly when the plan says `platform`, "
-                      f"`if: {PLATFORM_PLAN}`")
-    steps = job_steps(apple_lines, start, end)
-    unconditional = "\n".join(str(step.get("run", "")) for step in steps
-                              if "if" not in step and "continue-on-error" not in step)
-    for selector in APPLE_SMOKE_SELECTORS:
+    leg_steps = {}
+    for leg in APPLE_PLATFORM_LEGS:
+        if leg not in spans:
+            errors.append(f"{where}: the merge gate's {leg} job is missing")
+            continue
+        start, end = spans[leg]
+        if job_properties(apple_lines, start, end).get("if") != PLATFORM_PLAN:
+            errors.append(f"{where}: {leg} must run exactly when the plan says `platform`, "
+                          f"`if: {PLATFORM_PLAN}`")
+        steps = job_steps(apple_lines, start, end)
+        leg_steps[leg] = steps
+        for step in steps:
+            condition = str(step.get("if", ""))
+            if "needs.apple-plan.outputs" in condition and condition != FULL_RUN_STEP:
+                errors.append(f"{where}: {leg} step {step.get('name', '?')!r} reads the plan in its "
+                              f"condition; a full-run-only step uses exactly `if: {FULL_RUN_STEP}`")
+    for leg, selector in APPLE_SMOKE_SELECTORS:
+        steps = leg_steps.get(leg, [])
+        unconditional = "\n".join(str(step.get("run", "")) for step in steps
+                                  if "if" not in step and "continue-on-error" not in step)
         if not re.search(re.escape(selector) + r"(?![\w/-])", unconditional):
-            errors.append(f"{where}: apple-platform must run `{selector}` in an unconditional step; it is "
+            errors.append(f"{where}: {leg} must run `{selector}` in an unconditional step; it is "
                           "part of the merge gate's build, Kit tests and UI smoke (spec §21.6)")
-    for step in steps:
-        condition = str(step.get("if", ""))
-        if "needs.apple-plan.outputs" in condition and condition != FULL_RUN_STEP:
-            errors.append(f"{where}: apple-platform step {step.get('name', '?')!r} reads the plan in its "
-                          f"condition; a full-run-only step uses exactly `if: {FULL_RUN_STEP}`")
     if "apple-release-compile" not in spans:
         errors.append(f"{where}: the merge gate's apple-release-compile job is missing")
     else:

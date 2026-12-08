@@ -126,7 +126,7 @@ CONFORMANCE_JOBS = ("apple-conformance-core", "apple-conformance-ipad", "apple-c
                     "apple-conformance-connections-tvos")
 full = green + [{"name": name, "conclusion": "success", "app": "github-actions",
                  "id": 5 + index, "check_suite_id": 1}
-                for index, name in enumerate(("apple-platform", *CONFORMANCE_JOBS))]
+                for index, name in enumerate((*plan.PLATFORM_LEGS, *CONFORMANCE_JOBS))]
 expect("passed" in plan.full_run_gate("true", "false", full, required, "prod"), "a full green run passes")
 passed += 1
 expect("passed" in plan.full_run_gate("false", "false", full, required, "prod"), "a dry run is gated too")
@@ -191,24 +191,26 @@ for upload, waive in (("", "false"), ("true", ""), ("yes", "false"), ("false", "
             f"inexact spellings {upload!r}/{waive!r}")
 
 # DEV's merge gate (maintainer decision 2026-11-16, "Full suite for PROD only", spec §21.6).
-merge_push = [dict(run, conclusion="success") if run["name"] == "apple-platform" else run for run in skipped_push]
+merge_push = [dict(run, conclusion="success") if run["name"] in plan.PLATFORM_LEGS else run for run in skipped_push]
 expect("MERGE GATE passed" in plan.full_run_gate("true", "false", merge_push, required, "dev"),
-       "DEV passes on a push run with the platform leg green and conformance skipped")
+       "DEV passes on a push run with every platform leg green and conformance skipped")
 passed += 1
-refused(lambda: plan.full_run_gate("true", "false", skipped_push, required, "dev"),
-        "skipped the platform", "DEV refuses a push run that skipped the platform leg")
+for leg in plan.PLATFORM_LEGS:
+    without = [run for run in merge_push if run["name"] != leg or run["conclusion"] != "success"]
+    refused(lambda: plan.full_run_gate("true", "false", without, required, "dev"),
+            "skipped the platform", f"DEV refuses a push run whose {leg} leg did not succeed")
 refused(lambda: plan.full_run_gate("true", "false", [r for r in full if r["name"] != "parity-gate"], required, "dev"),
         "parity-gate=None", "DEV refuses a missing required check")
-red_nightly = [dict(run, id=run["id"] + 200, check_suite_id=3,
-                    conclusion="failure" if run["name"] in ("apple-ci", "apple-conformance-core") else "success")
-               for run in full if run.get("check_suite_id") == 1]
-expect("MERGE GATE passed" in plan.full_run_gate("true", "false", merge_push + red_nightly, required, "dev"),
-       "a newer failed nightly does not hold DEV back")
-refused(lambda: plan.full_run_gate("true", "false", merge_push + red_nightly, required, "prod"),
-        "not green", "a failed nightly holds PROD back")
-split = [dict(run, check_suite_id=4) if run["name"] == "apple-platform" else run for run in merge_push]
+red_full_run = [dict(run, id=run["id"] + 200, check_suite_id=3,
+                     conclusion="failure" if run["name"] in ("apple-ci", "apple-conformance-core") else "success")
+                for run in full if run.get("check_suite_id") == 1]
+expect("MERGE GATE passed" in plan.full_run_gate("true", "false", merge_push + red_full_run, required, "dev"),
+       "a newer failed full run does not hold DEV back")
+refused(lambda: plan.full_run_gate("true", "false", merge_push + red_full_run, required, "prod"),
+        "not green", "a failed full run holds PROD back")
+split = [dict(run, check_suite_id=4) if run["name"] in plan.PLATFORM_LEGS else run for run in merge_push]
 refused(lambda: plan.full_run_gate("true", "false", split, required, "dev"), "skipped the platform",
-        "DEV cannot combine apple-ci from one suite with apple-platform from another")
+        "DEV cannot combine apple-ci from one suite with the platform legs from another")
 for channel in ("", "Dev", "PROD", "staging"):
     refused(lambda: plan.full_run_gate("true", "false", full, required, channel), "exactly 'dev' or 'prod'",
             f"inexact channel {channel!r}")
@@ -1005,15 +1007,15 @@ MUTATIONS = [
     ("DEV released without the platform leg",
      edit("tools/release_plan.py", '        if merge_gate_suite(check_runs or []) is None:\n',
           '        if False:\n'),
-     "DEV must refuse a commit whose apple-ci run skipped apple-platform"),
+     "DEV must refuse a commit whose apple-ci run skipped a platform leg"),
     ("DEV released without the required checks",
      edit("tools/release_plan.py", '        require_green(check_runs or [], required - {"apple-ci"},\n',
           '        require_green(check_runs or [], set(),\n'),
      "DEV must refuse a commit without every required check green"),
-    ("DEV held by the latest apple-ci check, a failed nightly",
+    ("DEV held by the latest apple-ci check, a failed full run",
      edit("tools/release_plan.py", '        require_green(check_runs or [], required - {"apple-ci"},\n',
           '        require_green(check_runs or [], required,\n'),
-     "DEV must not be held by a failed nightly run"),
+     "DEV must not be held by a failed full run"),
     ("a full-run apple-ci leg the release gate does not name",
      edit(".github/workflows/apple-ci.yml", "    name: apple-conformance-connections-tvos\n",
           "    name: apple-conformance-connections-appletv\n"),
