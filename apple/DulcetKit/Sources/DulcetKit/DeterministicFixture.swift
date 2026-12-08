@@ -233,8 +233,8 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
 
     public private(set) var currentSnapshot: DulcetSnapshot
     public let downloadsEnabled = true
-    /// Off by default, so the fixture's captures keep the read-only queue listing. A UI proof of
-    /// Up Next's reorder turns it on: the queue then carries entry identities and applies moves.
+    /// Off by default, so the fixture's captures keep the read-only queue listing. Queue gesture proofs
+    /// turn it on: the queue then carries entry identities and applies moves and removals.
     public let queueEditingEnabled: Bool
 
     public init(
@@ -276,7 +276,7 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
             currentSnapshot = fixture.snapshot(for: state, selectedDestination: destination)
         case let .updateSearchQuery(query):
             currentSnapshot = currentSnapshot.replacingSearchQuery(query)
-        case .loadMoreSearchResults, .retrySearch, .downloadTrack, .requestDownload, .removeDownloads,
+        case .loadMoreSearchResults, .retrySearch, .downloadTrack, .requestDownload, .downloadNow, .removeDownloads,
              .verifyStoredDownloads, .activateSearchResult,
              .retryAlbumTracks, .reportRefusedQueueEdit, .setSleepTimer:
             // The fixture's albums always carry their tracks, so there is nothing to re-read.
@@ -406,15 +406,21 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
         )
     }
 
-    /// Reorder only, which is what the fixture's queue proofs drive; other edits are ignored.
+    /// Move and remove use entry identities, keeping the paused current entry stable for gesture proofs.
     private func applyQueueEdit(_ intent: DulcetQueueEditIntent) {
-        guard queueEditingEnabled, let current = playing, let currentEntry = current.currentEntryIndex,
-              case let .move(id, toIndex) = intent,
-              let from = current.queueEntries.firstIndex(where: { $0.id == id }),
-              current.queueEntries.indices.contains(toIndex) else { return }
+        guard queueEditingEnabled, let current = playing, let currentEntry = current.currentEntryIndex else { return }
         var entries = current.queueEntries
-        let moved = entries.remove(at: from)
-        entries.insert(moved, at: toIndex)
+        switch intent {
+        case let .move(id, toIndex):
+            guard let from = entries.firstIndex(where: { $0.id == id }), entries.indices.contains(toIndex) else { return }
+            let moved = entries.remove(at: from)
+            entries.insert(moved, at: toIndex)
+        case let .remove(id):
+            guard let from = entries.firstIndex(where: { $0.id == id }), from != currentEntry else { return }
+            entries.remove(at: from)
+        default:
+            return
+        }
         let currentID = current.queueEntries[currentEntry].id
         playing = current.replacing(
             isPlaying: current.isPlaying,

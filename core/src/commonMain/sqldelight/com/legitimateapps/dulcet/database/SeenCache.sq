@@ -346,6 +346,13 @@ SELECT * FROM cache_track
 WHERE server_id = ? AND album_raw_id = ? AND album_ordinal IS NOT NULL AND gone = 0
 ORDER BY album_ordinal, raw_id;
 
+selectAlbumMembershipForPendingDownloads:
+SELECT DISTINCT cache_track.raw_id, cache_track.album_raw_id
+FROM cache_track JOIN download ON download.server_id = cache_track.server_id AND download.raw_id = cache_track.raw_id
+WHERE cache_track.server_id = ? AND cache_track.album_raw_id IS NOT NULL
+  AND cache_track.album_ordinal IS NOT NULL AND cache_track.gone = 0
+  AND download.state IN ('queued', 'interrupted', 'downloading');
+
 selectTrackIdsForAlbum:
 SELECT raw_id FROM cache_track
 WHERE server_id = ? AND album_raw_id = ? AND gone = 0;

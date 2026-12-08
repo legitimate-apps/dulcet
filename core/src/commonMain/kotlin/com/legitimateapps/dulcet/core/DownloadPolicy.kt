@@ -145,7 +145,7 @@ public sealed interface DownloadScheduleResult {
     public data object NothingQueued : DownloadScheduleResult
     public data object DiskBudgetExceeded : DownloadScheduleResult
     public data object TranscodeBudgetReservedForPlayback : DownloadScheduleResult
-    /** Automatic-only downloads are queued, but the current network is expensive or constrained. */
+    /** Downloads are queued, but none can start on the current network. */
     public data object WaitingForUnmeteredNetwork : DownloadScheduleResult
 }
 
@@ -451,7 +451,13 @@ internal class DownloadPolicyEngine(
         }
     }
 
-    fun schedule(context: DownloadSchedulingContext): DownloadScheduleResult {
+    fun schedule(context: DownloadSchedulingContext): DownloadScheduleResult = schedule(context, { true }, { false })
+
+    internal fun schedule(
+        context: DownloadSchedulingContext,
+        eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean,
+        prioritize: (DownloadRecord) -> Boolean,
+    ): DownloadScheduleResult {
         requireReconciled()
         requireMediaBinding(context.serverId)
         val rows = store.forServer(context.serverId)
@@ -479,9 +485,10 @@ internal class DownloadPolicyEngine(
             (ownership == null || ownership.explicit_download == 1L || ownership.automatic_download == 1L) &&
                 isRetryEligible(row)
         }
-        val eligible = candidates.firstOrNull { row ->
-            context.allowAutomaticDownloads || isManual(row)
-        } ?: return if (!context.allowAutomaticDownloads && candidates.isNotEmpty()) {
+        val allowed = candidates.filter { row ->
+            (context.allowAutomaticDownloads || isManual(row)) && eligibleOnCurrentNetwork(row)
+        }
+        val eligible = (allowed.firstOrNull(prioritize) ?: allowed.firstOrNull()) ?: return if (candidates.isNotEmpty()) {
             DownloadScheduleResult.WaitingForUnmeteredNetwork
         } else {
             DownloadScheduleResult.NothingQueued
@@ -530,7 +537,14 @@ internal class DownloadPolicyEngine(
         )
     }
 
-    fun nextRetryNotBefore(serverId: String, includeAutomatic: Boolean = true): Long? {
+    fun nextRetryNotBefore(serverId: String, includeAutomatic: Boolean = true): Long? =
+        nextRetryNotBefore(serverId, includeAutomatic) { true }
+
+    internal fun nextRetryNotBefore(
+        serverId: String,
+        includeAutomatic: Boolean,
+        eligibleOnCurrentNetwork: (DownloadRecord) -> Boolean,
+    ): Long? {
         requireReconciled()
         requireMediaBinding(serverId)
         require(serverId.isNotBlank())
@@ -551,6 +565,7 @@ internal class DownloadPolicyEngine(
                     ownership == null || ownership.explicit_download == 1L || row.identity.rawId in explicitPlaylistTracks
                 }
             }
+            .filter(eligibleOnCurrentNetwork)
             .mapNotNull(DownloadRecord::retryNotBeforeWallClock)
             .filter { it != Long.MAX_VALUE }
             .minOrNull()

@@ -753,7 +753,7 @@ struct DulcetSearchView: View {
             showsIndex: false,
             queueAddition: .searchResult(track),
             onActivate: { activate(result.id) },
-            onDownload: store.downloadAction(for: track, unavailableOffline: row?.isUnavailableOffline == true),
+            onDownload: store.downloadAction(for: track),
             activationIdentifier: "dulcet.search.result.\(rank)"
         ) {
             if let row {
@@ -920,7 +920,7 @@ private struct DulcetSearchResultMenuItems: View {
                     queueAddition: .searchResult(track),
                     offersAlbum: true,
                     publishedRating: readerRow?.rating,
-                    onDownload: store.downloadAction(for: track, unavailableOffline: unavailable),
+                    onDownload: store.downloadAction(for: track),
                     onNavigate: {},
                     unavailableOffline: unavailable
                 )

@@ -133,6 +133,11 @@ public protocol DulcetReachabilityMonitoring: AnyObject {
     /// Starts reporting; the handler receives the current state at once and every change after.
     func start(_ handler: @escaping @MainActor (_ reachable: Bool, _ constrained: Bool, _ pathChanged: Bool) -> Void)
     func stop()
+    func refreshCurrentPath()
+}
+
+public extension DulcetReachabilityMonitoring {
+    func refreshCurrentPath() {}
 }
 
 /// Runs an action once, after a delay measured by the monotonic clock, on the main actor. The
@@ -215,9 +220,12 @@ public final class DulcetLibrarySession {
     @ObservationIgnored private var serverAnswerRevision = 0
     @ObservationIgnored private var surfaceFailureRevision = 0
     @ObservationIgnored private var surfaceFailedDuringHeldLoss = false
-    /// After an unanswered request, share one foreground retry across the reader's open screens.
+    /// Share one retry across all screens and playback. Only a new path or a playback failure
+    /// grants the locked app a bounded retry budget.
     @ObservationIgnored private var recoveryRetry: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var recoveryDelay: Duration = .seconds(1)
+    @ObservationIgnored private var backgroundRecoveryRetries = 0
+    private static let backgroundRecoveryRetryLimit = 3
     @ObservationIgnored private var noticeSequence = 0
     /// The reader to make once the previous one has closed.
     @ObservationIgnored private var awaitingOpen: OpenRequest?
@@ -282,6 +290,7 @@ public final class DulcetLibrarySession {
     @ObservationIgnored public var onSavedReconnectRequested: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerIdentityChanged: (@MainActor () -> Void)?
     @ObservationIgnored public var onServerConnectionChanged: (@MainActor (Bool) -> Void)?
+    @ObservationIgnored public var wantsPlaybackConnectionRecovery: (@MainActor () -> Bool)?
     @ObservationIgnored public var onConnectionEnvironmentChanged: (@MainActor (Bool, Bool) -> Void)?
     /// Receives the playable tracks of every screen publication, for queue restoration.
     @ObservationIgnored public var onTracksSeen: (@MainActor ([DulcetTrack]) -> Void)?
@@ -571,8 +580,9 @@ public final class DulcetLibrarySession {
         reader?.setForeground(foreground)
         onConnectionEnvironmentChanged?(foreground, lastReachable != false)
         if foreground {
+            reachability?.refreshCurrentPath()
             reconnect()
-        } else {
+        } else if !canRetryConnection() {
             endRecoveryRetries()
         }
     }
@@ -690,6 +700,7 @@ public final class DulcetLibrarySession {
     private func beginRecoveryGrace() {
         releaseRecoveryGrace()
         endRecoveryRetries()
+        backgroundRecoveryRetries = Self.backgroundRecoveryRetryLimit
         if connectionFailure?.isTransportFailure == true { connectionFailure = nil }
         recoveryGrace = delays.schedule(after: Self.defaultRecoveryGrace) { [weak self] in
             self?.recoveryGrace = nil
@@ -724,6 +735,14 @@ public final class DulcetLibrarySession {
         recoveryRetry?.cancel()
         recoveryRetry = nil
         recoveryDelay = .seconds(1)
+        backgroundRecoveryRetries = 0
+    }
+
+    /// The media stream can fail on an unchanged network before an open library surface notices.
+    public func retryConnectionForPlayback() {
+        guard wantsPlaybackConnectionRecovery?() == true else { return }
+        backgroundRecoveryRetries = Self.backgroundRecoveryRetryLimit
+        scheduleRecoveryRetry()
     }
 
     func noteSurfaceTransportFailure() {
@@ -741,8 +760,15 @@ public final class DulcetLibrarySession {
         }
     }
 
+    private func canRetryConnection() -> Bool {
+        if wantsPlaybackConnectionRecovery?() != true {
+            backgroundRecoveryRetries = 0
+        }
+        return foreground || backgroundRecoveryRetries > 0
+    }
+
     private func scheduleRecoveryRetry() {
-        guard recoveryRetry == nil, foreground, lastReachable == true, heldUnreachable == nil,
+        guard recoveryRetry == nil, canRetryConnection(), lastReachable == true, heldUnreachable == nil,
               mode == .connected, !serverIdentityRejected else { return }
         let generation = readerGeneration
         let wait = recoveryDelay
@@ -752,9 +778,10 @@ public final class DulcetLibrarySession {
         recoveryRetry = delays.schedule(after: wait) { [weak self] in
             guard let self else { return }
             self.recoveryRetry = nil
-            guard self.readerGeneration == generation, self.foreground,
+            guard self.readerGeneration == generation, self.canRetryConnection(), !self.serverIdentityRejected,
                   self.lastReachable == true, self.heldUnreachable == nil, self.mode == .connected else { return }
-            self.reachabilityLog("a server read did not answer; reconnecting again")
+            if !self.foreground { self.backgroundRecoveryRetries -= 1 }
+            self.reachabilityLog("server retry while foreground=\(self.foreground)")
             self.reconnect()
         }
     }

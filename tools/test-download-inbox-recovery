@@ -127,6 +127,7 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     let session = Session()
     var removedTaskIdentifiers: Set<Int> = []
     var knownTaskIdentifiers: [Int: String] = [:]
+    var knownTasks: [Int: SessionTask] = [:]
     var completedTaskIdentifiers: Set<Int> = []
     var authorizedTaskGenerations: [Int: Int] = [:]
     var latestDeliveryTokens: [String: UUID] = [:]
@@ -134,6 +135,7 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     var completedDownloadDelivery: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
     var reconciliationGeneration = 1
     var stateRefreshHandler: (() -> Void)?
+    func notifyDownloadStateChanged() { stateRefreshHandler?() }
     var securedAttempts = 0
     var identityRejected = false
     var remoteEligible = true
@@ -215,6 +217,7 @@ struct Failure: Error, CustomStringConvertible { let description: String }
             }
             try run("membership-cancellation-before-enumeration") { controller, root in
                 controller.knownTaskIdentifiers = [42: "auto", 43: "explicit"]
+                controller.knownTasks = [42: SessionTask(42, "auto"), 43: SessionTask(43, "explicit")]
                 let automaticFraming = FramingSession()
                 let explicitFraming = FramingSession()
                 controller.framingVerificationSessions = [

@@ -130,6 +130,14 @@ internal class OfflineLibraryPolicy(
         serverId: String,
         playlistId: String,
         allowAutomaticDownloads: Boolean = true,
+    ): PlaylistDownloadSummary = playlistDownloadSummary(serverId, playlistId) {
+        engine.isWaitingForUnmeteredNetwork(it, allowAutomaticDownloads)
+    }
+
+    internal fun playlistDownloadSummary(
+        serverId: String,
+        playlistId: String,
+        isWaiting: (DownloadRecord) -> Boolean,
     ): PlaylistDownloadSummary {
         val automatic = settings(serverId).automaticDownloadsEnabled
         val intent = playlistDownloadIntents(serverId)[playlistId]
@@ -151,7 +159,7 @@ internal class OfflineLibraryPolicy(
                         !engine.isRetryExhausted(it)
                 } -> {
                     pending++
-                    if (rows.any { engine.isWaitingForUnmeteredNetwork(it, allowAutomaticDownloads) }) {
+                    if (rows.any(isWaiting)) {
                         waitingForWiFi++
                     }
                 }
@@ -167,6 +175,9 @@ internal class OfflineLibraryPolicy(
             waitingForWiFiCount = waitingForWiFi,
         )
     }
+
+    internal fun knownPlaylistTrackIds(serverId: String, playlistId: String): Set<String> =
+        playlistTracks(serverId) { it == playlistId }.tracks.keys
 
     /** Incomplete expansion may ADD resolved songs, but cannot remove unresolved album children. */
     fun reconcileAutomaticDownloads(
@@ -370,11 +381,14 @@ internal class OfflineLibraryPolicy(
         return PlaylistTracks(tracks, complete, missing)
     }
 
-    fun stats(serverId: String, allowAutomaticDownloads: Boolean = true): OfflineLibraryStats {
+    fun stats(serverId: String, allowAutomaticDownloads: Boolean = true): OfflineLibraryStats =
+        stats(serverId) { engine.isWaitingForUnmeteredNetwork(it, allowAutomaticDownloads) }
+
+    internal fun stats(serverId: String, isWaiting: (DownloadRecord) -> Boolean): OfflineLibraryStats {
         val rows = engine.records(serverId)
         val cache = rows.filter { isCache(it.identity) }
         val automatic = rows.filter { engine.retention(it.identity)?.automatic_download == 1L }
-        val waitingForWiFi = automatic.count { engine.isWaitingForUnmeteredNetwork(it, allowAutomaticDownloads) }
+        val waitingForWiFi = automatic.count(isWaiting)
         return OfflineLibraryStats(
             rows.filterNot { isCache(it.identity) }.sumOf { it.fileSizeBytes },
             cache.sumOf { it.fileSizeBytes },

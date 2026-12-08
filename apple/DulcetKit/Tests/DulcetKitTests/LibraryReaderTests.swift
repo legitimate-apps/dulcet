@@ -2706,13 +2706,52 @@ private final class SystemActionTestSource: DulcetDataSource, DulcetLibrarySessi
     let fixture = DulcetDeterministicDataSource(initialState: .nowPlaying)
     let librarySession: DulcetLibrarySession?
     var queues: [DulcetPlaybackQueueIntent] = []
+    var downloads: [DulcetTrack] = []
+    var downloadsEnabled = false
     init(_ session: DulcetLibrarySession) { librarySession = session }
     var currentSnapshot: DulcetSnapshot { fixture.currentSnapshot }
     func setSnapshotHandler(_ handler: @escaping @MainActor (DulcetSnapshot) -> Void) { fixture.setSnapshotHandler(handler) }
     func send(_ action: DulcetPresentationAction) {
         if case let .playTracks(intent) = action { queues.append(intent) }
+        if case let .requestDownload(track) = action { downloads.append(track) }
         fixture.send(action)
     }
+}
+
+@Test @MainActor
+func albumAndTrackDownloadQueueKnownSongsWithoutNetwork() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays)
+    session.open(account: readerAccount, mode: .deviceOnly)
+    reachability.report(reachable: false)
+    delays.advance(by: DulcetLibrarySession.defaultUnreachableGrace)
+    #expect(session.isDeviceOffline)
+    let source = SystemActionTestSource(session)
+    source.downloadsEnabled = true
+    let store = DulcetPresentationStore(source: source)
+    let reader = try #require(factory.made.first)
+    let album = item("album", "album-1")
+    let cached = item("track", "known-song", playability: "unavailableOffline")
+
+    let knownTrack = try #require(item("track", "known-song").playableTrack)
+    let trackAction = store.downloadAction(for: knownTrack)
+    #expect(trackAction != nil)
+    trackAction?()
+    #expect(source.downloads.map(\.id) == [knownTrack.id])
+    source.downloads.removeAll()
+
+    store.resolveAndDownload(album)
+    let subscription = try #require(reader.windows.last)
+    subscription.publish(window([cached], freshness: .cached(.offline, asOf: nil)))
+    #expect(source.downloads.map(\.id) == [knownTrack.id])
+
+    source.downloads.removeAll()
+    store.resolveAndDownload(album)
+    try #require(reader.windows.last).publish(window([], freshness: .cached(.offline, asOf: nil)))
+    #expect(source.downloads.isEmpty)
+    #expect(session.notice?.message == "Connect to your server to load the album’s songs.")
 }
 
 @Test @MainActor
@@ -3522,6 +3561,80 @@ func aServerSlowBehindTheReturnedNetworkIsRetriedSoonAndStopsAtTheFirstAnswer() 
     delays.advance(by: .seconds(60))
     #expect(reconnects() == before, "no retry fires into a network that is gone")
     #expect(session.connectionIndicator()?.cause == .deviceOffline)
+}
+
+@Test @MainActor
+func aLockedHandoffRevalidatesTheReaderWithBoundedRetriesWhilePlaybackWantsIt() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays)
+    var wantsPlayback = true
+    session.wantsPlaybackConnectionRecovery = { wantsPlayback }
+    var availability: [Bool] = []
+    session.onServerConnectionChanged = { availability.append($0) }
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    let up = DulcetReaderConnection(epochKnown: true, serverReportsNoEpoch: false,
+                                    discardedPendingChanges: 0, errorKind: nil)
+    let down = DulcetReaderConnection(epochKnown: false, serverReportsNoEpoch: false,
+                                      discardedPendingChanges: 0, errorKind: "unreachable")
+    reachability.report(reachable: true)
+    reader.answerConnections(up)
+    session.setForeground(false)
+    reachability.report(reachable: true, pathChanged: true)
+    func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
+    #expect(reconnects() == 1)
+    reader.answerConnections(down)
+    delays.advance(by: .seconds(1))
+    #expect(reconnects() == 2)
+    reader.answerConnections(up)
+    #expect(availability.suffix(2) == [false, true])
+    #expect(!session.isForeground)
+
+    reachability.report(reachable: true, pathChanged: true)
+    reader.answerConnections(down)
+    wantsPlayback = false
+    delays.advance(by: .seconds(10))
+    #expect(reconnects() == 3, "A Pause before the timer fires withdraws its playback reason")
+
+    wantsPlayback = true
+    session.retryConnectionForPlayback()
+    for wait in [2, 3, 3] {
+        delays.advance(by: .seconds(wait))
+        reader.answerConnections(down)
+    }
+    #expect(reconnects() == 6)
+    delays.advance(by: .seconds(60))
+    #expect(reconnects() == 6, "A locked reader has a bounded retry budget on an unchanged path")
+}
+
+@Test @MainActor
+func aPauseDiscardsTheOldBackgroundRecoveryBudget() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays)
+    var wantsPlayback = true
+    session.wantsPlaybackConnectionRecovery = { wantsPlayback }
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    reachability.report(reachable: true)
+    session.setForeground(false)
+    reachability.report(reachable: true, pathChanged: true)
+    session.noteSurfaceTransportFailure()
+    wantsPlayback = false
+    delays.advance(by: .seconds(1))
+    func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
+    #expect(reconnects() == 1)
+
+    wantsPlayback = true
+    session.noteSurfaceTransportFailure()
+    delays.advance(by: .seconds(3))
+    #expect(reconnects() == 1, "An unrelated failure cannot spend the paused song's remaining budget")
+    session.retryConnectionForPlayback()
+    delays.advance(by: .seconds(3))
+    #expect(reconnects() == 2, "A new playback recovery grants its own retry budget")
 }
 
 @Test @MainActor

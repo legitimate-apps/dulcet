@@ -338,6 +338,16 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
     /// The track the player needs, for a track the device knows how to ask the server for. Nil for
     /// anything else. An unknown duration is learned from the decoder after queueing.
     public var playableTrack: DulcetTrack? {
+        track(availability: isUnavailableOffline ? .metadataOnly : .playable)
+    }
+
+    /// A known remote song can be requested even while it cannot play on this device.
+    var downloadableTrack: DulcetTrack? {
+        guard sourceContainer != nil else { return nil }
+        return track(availability: .playable)
+    }
+
+    private func track(availability: DulcetMediaAvailability) -> DulcetTrack? {
         guard kind == .track else { return nil }
         return DulcetTrack(
             id: id,
@@ -350,7 +360,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
             sourceContainer: sourceContainer,
             mediaSourceID: nil,
             artwork: artwork,
-            availability: isUnavailableOffline ? .metadataOnly : .playable,
+            availability: availability,
             isFavorite: isFavourite == true,
             albumID: albumID
         )

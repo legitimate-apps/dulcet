@@ -725,9 +725,9 @@ struct DulcetPlaylistDownloadMenuItem: View {
     var body: some View {
         if item.kind == .playlist, store.offersPlaylistDownloads {
             if let download = store.playlistDownload(for: item.id), download.wanted {
-                if download.isWaitingForWiFi && download.automatic {
+                if download.isWaitingForWiFi {
                     Button(DulcetStrings.downloadNow, systemImage: "arrow.down.circle") {
-                        store.setPlaylistDownload(item.id, wanted: true)
+                        store.downloadPlaylistNow(item.id)
                     }
                     .accessibilityIdentifier("dulcet.playlist.downloadNow")
                 }

@@ -2993,9 +2993,11 @@ the list's top or bottom edge, the row carries the list on beneath it, and it la
 lifts. The carry captures the ordered Up Next entry IDs at its start. A drop resolves the held ID
 and the gap against the live queue while that order still matches. A change to the upcoming order
 or a system cancellation clears the carry without editing the queue. The handle's recognizer claims a drag only after
-clear vertical movement; a horizontal gesture stays with the row's native swipe action, including one that starts on
-the handle. A fast full swipe commits Remove, while a slow partial swipe reveals it without removing the entry. A
-phone row is a title and an artist on one line each beside a small cover, so a long queue reads as one.
+clear vertical movement; a horizontal gesture stays out of reorder, leaving the row's native partial swipe action available,
+including one that starts on the handle. Flick velocity comes from moving touch samples, excluding the initial press and
+held lift: a left flick of at least 120 pt at 1000 pt/s commits Remove, as does any release past 75% of the row, even slowly.
+The handle's trailing edge participates in the gesture. One gesture removes once; a slow partial swipe only reveals Remove.
+A phone row is a title and an artist on one line each beside a small cover, so a long queue reads as one.
 
 **Android (2026-09-30)** edits through the same core calls. Its shell differs in one respect: a
 new queue starts only once its first entry has been read from the server, so for that moment the
@@ -3120,6 +3122,16 @@ and reconciliation against a changed server item. The platform owns the **execut
   Android build the request from one core function.
 - **Partial files** keep platform-supplied resume data; resume data older than 7 days, or rejected by
   the platform, causes a restart from zero rather than a stuck row.
+- **Apple network policy.** With Download Over Cellular off, explicit and automatic downloads
+  wait for unmetered Wi-Fi or Ethernet with Low Data Mode off. Download Now allows cellular
+  and Low Data Mode for the selected pending transfer, or for the pending songs in the selected
+  album or playlist. Retries and relaunches keep the allowance for that pending request.
+  An ordinary Download after retries stop follows the setting again. While waiting for Wi-Fi,
+  the app stages up to 50 Wi-Fi-only requests in Background URLSession, which can start those
+  transfers during suspension. Further requests can stage as slots open and the app runs. The
+  staging limit applies only while the network is restricted. Restored tasks and resumed
+  requests must match the current policy. Wi-Fi-only downloads restart without opaque resume
+  data. With no network, known tracks and albums with known songs can still queue a download.
 - **Credential change mid-flight** invalidates outstanding tasks; the reconciler re-issues them.
 - **Server-side change** (duration or size changed since download) is detected at the next sync and
   marks the file stale; stale files still play but are flagged for re-download. **Revision 104:**
@@ -8197,6 +8209,12 @@ PR #566 broke DEV TestFlight archive (`release.yml` run `47800789821`) with a `#
 that Debug PR CI could not see. Full UI suites now run on plain `workflow_dispatch` (including the
 required full run before every PROD cut); `core-build`, `conformance-env-linux`, and the phone/TV
 `android-emulator` playback legs continue to gate every PR and `main` push.
+
+**2026-12-07 — Up Next flicks use the moving touch phase (§14.1).**
+Queue-row flick velocity excludes the stationary press and held lift, and the handle's trailing edge participates in
+hit-testing. A fast 120 pt left flick or any release past 75% of the row removes once; a slow partial swipe still reveals
+Remove. OBSERVED on an iPhone simulator in light and dark: 285 and 370 pt drags at 1500 pt/s, each surrounded by a 0.1 s
+press and hold, removed their rows once and advanced the following row; the slow-reveal and vertical-reorder controls passed.
 
 **2026-12-06 — Apple playback rides out network loss, stalls and interruptions (§12.9).**
 A song that has already played rides out a mid-song network loss from the buffer by asking for the

@@ -525,10 +525,9 @@ extension DulcetPresentationStore {
         read(albums.compactMap(\.trackListQuery)[...], into: [])
     }
 
-    /// The same per-track download eligibility in every song menu. Downloaded songs always offer
-    /// Remove Download (including offline) through the core ownership path; a missing or new
-    /// download can only start when the server is reachable.
-    func downloadAction(for track: DulcetTrack, unavailableOffline: Bool = false) -> (() -> Void)? {
+    /// The same per-track download eligibility in every song menu. Known songs can queue
+    /// a request offline, and downloaded songs can still be removed.
+    func downloadAction(for track: DulcetTrack) -> (() -> Void)? {
         guard downloadsEnabled, track.availability == .playable else { return nil }
         let state = downloadState(for: track)
         switch state {
@@ -537,25 +536,44 @@ extension DulcetPresentationStore {
         case .queued, .downloading:
             return nil
         case .notDownloaded, .cached, .waitingForWiFi, .interrupted, .failed, .missingFile:
-            guard !unavailableOffline, librarySession?.isDeviceOffline != true else { return nil }
-            return { self.requestDownload(track) }
+            return { self.requestDownload(track, downloadNow: state == .waitingForWiFi) }
         }
     }
 
-    /// An album's tracks, read from the reader, each requested for download unless it is already
-    /// on this device or on its way. The same request a track row's Download makes, once per
-    /// track, so the controller's own rules (connection, storage, duplicates) still decide.
-    func resolveAndDownload(_ item: DulcetReaderItem) {
-        guard downloadsEnabled, let query = item.trackListQuery else { return }
-        librarySession?.resolveTracks(of: query) { [weak self] tracks, _ in
+    /// An album's tracks, read from the reader (or already loaded on the page), each requested for
+    /// download unless it is already on this device or on its way. The same request a track row's
+    /// Download makes, once per track, so the controller's own rules (connection, storage,
+    /// duplicates) still decide.
+    func resolveAndDownload(_ item: DulcetReaderItem, knownTracks: [DulcetTrack]? = nil, downloadNow: Bool = false) {
+        guard downloadsEnabled else { return }
+        let enqueue: @MainActor ([DulcetTrack]) -> Void = { [weak self] tracks in
             guard let self else { return }
-            guard !tracks.isEmpty else {
-                self.librarySession?.post(DulcetStrings.readerNothingPlayable)
+            let playable = tracks.filter { $0.availability == .playable }
+            guard !playable.isEmpty else {
+                self.librarySession?.post(
+                    self.librarySession?.isDeviceOffline == true
+                        ? DulcetStrings.downloadUnavailableOffline
+                        : DulcetStrings.readerNothingPlayable
+                )
                 return
             }
-            for track in Self.tracksToDownload(tracks, state: { self.downloadState(for: $0) }) {
-                self.requestDownload(track)
+            let candidates = downloadNow
+                ? playable.filter { self.downloadState(for: $0) == .waitingForWiFi }
+                : Self.tracksToDownload(playable, state: { self.downloadState(for: $0) })
+            for track in candidates {
+                self.requestDownload(track, downloadNow: downloadNow)
             }
+            if knownTracks == nil, candidates.contains(where: { self.downloadState(for: $0) == .waitingForWiFi }) {
+                self.librarySession?.post(DulcetStrings.downloadWaitingForWiFi)
+            }
+        }
+        if let knownTracks, !knownTracks.isEmpty {
+            enqueue(knownTracks)
+            return
+        }
+        guard let query = item.trackListQuery else { return }
+        librarySession?.resolveTracks(of: query) { _, window in
+            enqueue(window.items.compactMap(\.downloadableTrack))
         }
     }
 
@@ -1229,6 +1247,7 @@ struct DulcetReaderTrackRow: View {
                     offersAlbum: showsAlbum, publishedRating: item.rating)
 #else
                 .contextMenu {
+                    DulcetTrackDownloadMenuItem(state: store.downloadState(for: track), onDownload: downloadAction(track))
                     if let target = item.favouriteTarget {
                         DulcetMyLibraryButton(target: target, albumRawID: item.albumID?.rawID, menu: true)
                     }
@@ -1366,7 +1385,7 @@ struct DulcetReaderTrackRow: View {
     /// Download is offered wherever a track the device can ask the server for is listed, and
     /// only where this device keeps downloads (spec §14.5).
     private func downloadAction(_ track: DulcetTrack) -> (() -> Void)? {
-        store.downloadAction(for: track, unavailableOffline: item.isUnavailableOffline)
+        store.downloadAction(for: item.downloadableTrack ?? track)
     }
 }
 
@@ -1469,8 +1488,16 @@ struct DulcetReaderItemMenuItems: View {
     /// Known tracks when shown on an album's own detail page, for exact Download / Remove Download state.
     var albumTracks: [DulcetTrack]? = nil
 
+    private var albumHasWaitingForWiFi: Bool {
+        guard item.kind == .album, store.downloadsEnabled else { return false }
+        guard let albumTracks, !albumTracks.isEmpty else {
+            return store.albumHasDownloadsWaitingForWiFi(item.id)
+        }
+        return albumTracks.contains { store.downloadState(for: $0) == .waitingForWiFi }
+    }
+
     private var albumOffersDownload: Bool {
-        guard item.kind == .album, store.downloadsEnabled, !item.isUnavailableOffline else { return false }
+        guard item.kind == .album, store.downloadsEnabled else { return false }
         guard let albumTracks, !albumTracks.isEmpty else { return true }
         return !DulcetPresentationStore.tracksToDownload(albumTracks, state: { store.downloadState(for: $0) }).isEmpty
     }
@@ -1480,7 +1507,7 @@ struct DulcetReaderItemMenuItems: View {
         if let albumTracks, !albumTracks.isEmpty {
             return albumTracks.contains { track in
                 let state = store.downloadState(for: track)
-                return state == .downloaded || state == .stale || state == .queued || state == .downloading
+                return state == .downloaded || state == .stale || state == .queued || state == .downloading || state == .waitingForWiFi
             }
         }
         return item.playability == .downloaded
@@ -1530,9 +1557,16 @@ struct DulcetReaderItemMenuItems: View {
         }
         DulcetLibraryPinControl(item: item, menu: true)
         if let target = item.favouriteTarget { DulcetFavouriteMenuItem(target: target, published: item.isFavourite) }
-        if albumOffersDownload {
-            Button(DulcetStrings.download, systemImage: "arrow.down.circle") { store.resolveAndDownload(item) }
-                .accessibilityIdentifier("dulcet.album.download")
+        if albumHasWaitingForWiFi {
+            Button(DulcetStrings.downloadNow, systemImage: "arrow.down.circle") {
+                store.resolveAndDownload(item, knownTracks: albumTracks, downloadNow: true)
+            }
+            .accessibilityIdentifier("dulcet.album.downloadNow")
+        } else if albumOffersDownload {
+            Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
+                store.resolveAndDownload(item, knownTracks: albumTracks)
+            }
+            .accessibilityIdentifier("dulcet.album.download")
         }
         if albumOffersRemoveDownload {
             Button(DulcetStrings.removeDownload, systemImage: "minus.circle", role: .destructive) {
@@ -1576,10 +1610,17 @@ struct DulcetReaderItemMenuItems: View {
                 DulcetMyLibraryButton(target: target, menu: true)
                 DulcetFavouriteMenuItem(target: target, published: item.isFavourite)
             }
-            if albumOffersDownload {
+            if albumHasWaitingForWiFi {
+                Button(DulcetStrings.downloadNow, systemImage: "arrow.down.circle") {
+                    store.resolveAndDownload(item, knownTracks: albumTracks, downloadNow: true)
+                }
+                .accessibilityIdentifier("dulcet.album.downloadNow")
+            } else if albumOffersDownload {
                 // Music's album menu offers Download; the same per-track requests a row makes.
-                Button(DulcetStrings.download, systemImage: "arrow.down.circle") { store.resolveAndDownload(item) }
-                    .accessibilityIdentifier("dulcet.album.download")
+                Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
+                    store.resolveAndDownload(item, knownTracks: albumTracks)
+                }
+                .accessibilityIdentifier("dulcet.album.download")
             }
             if albumOffersRemoveDownload {
                 Button(DulcetStrings.removeDownload, systemImage: "minus.circle", role: .destructive) {
@@ -1597,6 +1638,40 @@ struct DulcetReaderItemMenuItems: View {
             }
             DulcetPlaylistItemMenuItems(item: item, offersDeletion: offersPlaylistDeletion)
         }
+    }
+}
+
+/// An album's download status under its detail header: mirrors playlist download status so a
+/// person sees when tracks are waiting for Wi-Fi, downloading, or all on this device.
+struct DulcetAlbumDownloadStatus: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let tracks: [DulcetTrack]
+
+    var body: some View {
+        if !tracks.isEmpty {
+            let states = tracks.map { store.downloadState(for: $0) }
+            let downloadedCount = states.filter { $0 == .downloaded || $0 == .stale }.count
+            let waitingCount = states.filter { $0 == .waitingForWiFi }.count
+            let activeCount = states.filter { $0 == .queued || $0 == .downloading }.count
+            if downloadedCount == tracks.count {
+                statusLabel(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
+            } else if waitingCount > 0 && activeCount == 0 {
+                statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "wifi")
+            } else if activeCount > 0 {
+                statusLabel(
+                    DulcetStrings.playlistDownloading(downloadedCount, of: tracks.count),
+                    systemImage: "arrow.down.circle"
+                )
+            }
+        }
+    }
+
+    private func statusLabel(_ title: String, systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(.caption)
+            .dulcetForeground(.secondaryTextOnWindow)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("dulcet.album.downloadStatus")
     }
 }
 
@@ -2602,7 +2677,7 @@ struct DulcetReaderTrackListPage: View {
                 DulcetTVDetailMoreMenu(identifier: "dulcet.\(kind.rawValue).more") {
                     DulcetReaderItemMenuItems(
                         item: item,
-                        albumTracks: kind == .album ? window.items.compactMap(\.playableTrack) : nil
+                        albumTracks: kind == .album ? window.items.compactMap(\.downloadableTrack) : nil
                     )
                 }
             }
@@ -2615,7 +2690,7 @@ struct DulcetReaderTrackListPage: View {
         Menu {
             DulcetReaderItemMenuItems(
                 item: item,
-                albumTracks: kind == .album ? window.items.compactMap(\.playableTrack) : nil
+                albumTracks: kind == .album ? window.items.compactMap(\.downloadableTrack) : nil
             )
         }
         label: { Image(systemName: "ellipsis") }
@@ -2691,7 +2766,9 @@ struct DulcetReaderTrackListPage: View {
                 DulcetArtistLink(credits: item.credits, font: .title3)
             }
         } accessory: {
-            EmptyView()
+            if kind == .album, store.downloadsEnabled {
+                DulcetAlbumDownloadStatus(tracks: window.items.compactMap(\.playableTrack))
+            }
         } actions: {
 #if os(tvOS)
             // Apple TV hides a pushed page's navigation bar, so More is a page control here.
@@ -2725,7 +2802,7 @@ struct DulcetReaderTrackListPage: View {
                 Menu {
                     DulcetReaderItemMenuItems(
                         item: item,
-                        albumTracks: kind == .album ? window?.items.compactMap(\.playableTrack) : nil
+                        albumTracks: kind == .album ? window?.items.compactMap(\.downloadableTrack) : nil
                     )
                 }
                 label: { Label(DulcetStrings.more, systemImage: "ellipsis") }
