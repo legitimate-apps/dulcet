@@ -58,9 +58,60 @@ final class DulcetSurfacePublisher {
         let sharedDefaults = UserDefaults(suiteName: group)
         value.write(to: sharedDefaults)
         sharedDefaults?.set(provider, forKey: "dulcet.surface.account")
-        WidgetCenter.shared.reloadTimelines(ofKind: "DulcetNowPlaying")
-        WidgetCenter.shared.reloadTimelines(ofKind: "DulcetRecent")
-        WidgetCenter.shared.reloadTimelines(ofKind: "DulcetPinned")
+        DulcetWidgetTimelineReloader.shared.schedule()
         #endif
     }
 }
+
+#if !os(tvOS)
+/// Falls the three surface timelines' reloads together into one per burst, off the main actor.
+///
+/// Starting a track changes the snapshot several times in under a second -- now playing, then
+/// recent, then pinned -- and each call used to reload all three timelines synchronously on the
+/// main actor, so the work landed on the same thread that had just asked for playback to start.
+/// A request fires a reload on this queue and sets a window; requests that arrive inside the
+/// window collapse into one more reload when it closes (OBSERVED 2026-12-07).
+final class DulcetWidgetTimelineReloader: @unchecked Sendable {
+    static let shared = DulcetWidgetTimelineReloader()
+    static let kinds = ["DulcetNowPlaying", "DulcetRecent", "DulcetPinned"]
+    static let window: TimeInterval = 0.5
+
+    private let queue = DispatchQueue(
+        label: "com.legitimateapps.dulcet.widget-timeline-reloads",
+        qos: .utility
+    )
+    private let lock = NSLock()
+    private var reloadIsScheduled = false
+    private var requestDuringWindow = false
+
+    /// Never blocks the caller, and reloads at most once per `window` however often it is called.
+    func schedule() {
+        lock.lock()
+        guard !reloadIsScheduled else {
+            requestDuringWindow = true
+            lock.unlock()
+            return
+        }
+        reloadIsScheduled = true
+        lock.unlock()
+        queue.async { [self] in
+            reload()
+            queue.asyncAfter(deadline: .now() + Self.window) { [self] in
+                lock.lock()
+                let again = requestDuringWindow
+                requestDuringWindow = false
+                reloadIsScheduled = false
+                lock.unlock()
+                // A request that arrived during the window gets the reload this one deferred.
+                if again { schedule() }
+            }
+        }
+    }
+
+    private func reload() {
+        for kind in Self.kinds {
+            WidgetCenter.shared.reloadTimelines(ofKind: kind)
+        }
+    }
+}
+#endif

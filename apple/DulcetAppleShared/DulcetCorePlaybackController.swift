@@ -8,11 +8,10 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool
     func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?)
     func setRemoteCommandRouter(_ router: (any DulcetRemotePlaybackCommandRouting)?)
-    @discardableResult
     func updateRemoteCommandCapabilities(
         _ capabilities: DulcetRemoteCommandCapabilities,
         for sessionID: DulcetPlaybackSessionID
-    ) -> Bool
+    )
     func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID)
     func wakeTransportRetries(topologyChanged: Bool)
 }
