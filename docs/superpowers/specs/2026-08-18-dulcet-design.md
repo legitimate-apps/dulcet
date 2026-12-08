@@ -3430,6 +3430,18 @@ the switch.
   upcoming one, so the person's additions and AutoPlay's never interleave, and Play Next goes after
   the current entry as always. Switching AutoPlay off, or turning Shuffle or Repeat on, removes the
   AutoPlay entries that have not played; the current one plays on.
+- **A relaunch shows every persisted AutoPlay row.** The queue keeps each row's identity and policy
+  when the process exits; what it does not keep is the display metadata of a row nobody had read
+  yet, which lived only in that process's memory. On the next launch the shell reads the missing
+  metadata for the AutoPlay rows after the current entry — at most 25 of them, at most 4 reads in
+  flight — merges each answer into its track catalog and republishes, so Up Next shows every row the
+  queue kept, in order, named from the same server. A row whose read returns nothing stays hidden.
+  The fill starts nothing: it never plays, and it leaves the restored selection, position and paused
+  state as they were. It runs after the saved queue is restored and whenever the server becomes
+  available, so a reader that connects after configuration still fills the rows; it asks each row
+  once per server connection, and an answer that lands after the queue was replaced, the account
+  changed or the account was disconnected changes nothing. Apple fills these rows this way because
+  its queue store keeps no titles; Android reads the same window on restore.
 - AutoPlay entries are ordinary plays: scrobbles, resume positions and failures (§12.12) apply to
   them unchanged. Offline, nothing is asked; the request waits for a connection.
 
@@ -8284,6 +8296,21 @@ song" section: `onceTheServerAnswersASongShowsOnceThoughTwoStaleDeviceRowsMatch`
 change; `aDeviceOnlySongTheServerDidNotReturnStaysMarkedFromThisDevice` and
 `aDownloadedDeviceOnlySongTheServerDidNotReturnIsStillOffered` pass before and after. ASSUMED: the
 3-second slack is the re-encode and retag movement seen on household libraries, not a measured bound.
+
+**2026-12-08 — A relaunch shows every AutoPlay row (§14.8).** The core keeps every queued entry
+across a relaunch, but the Apple shell presents only an entry whose track its in-memory catalog can
+name, and that catalog starts from what the device had cached. A queue paused with seven AutoPlay
+rows showed one after the app was relaunched. The Apple controller now reads the missing metadata
+for the AutoPlay rows after the current entry, bounded like Android's fill (at most 25 rows, at most
+4 reads in flight, once per row per server connection), merges each answer into the catalog and
+republishes, so every persisted row appears in order; a read that returns nothing leaves its row
+hidden. It starts nothing, and a late answer after a replaced queue, a changed account or a
+disconnect changes nothing. OBSERVED in
+`DulcetCorePlaybackSystemTests/testARelaunchedQueuePresentsEveryAutoPlayRow`: a queue seeded with a
+current track and four AutoPlay rows, restored with only the current track and one of the four
+AutoPlay rows cached and the rest answered by the queued-track lookup, presents all five in order,
+with no play and the restored position unchanged. The same test on the code before the change
+presented only the current track and the cached AutoPlay row.
 
 **2026-12-08 — Playlist writes drop unknown songs, keep rows the caller can't see, and read once more
 on an ambiguous 70 (§16.11, §18.6).** Dulcet Server answered a playlist write naming any unknown or

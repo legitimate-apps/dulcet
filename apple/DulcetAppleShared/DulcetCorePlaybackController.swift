@@ -164,6 +164,22 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private(set) var preloadLookupRetry: (trackID: DulcetProviderItemID, at: ContinuousClock.Instant?)?
     private var restoringTrackLookup: (any DulcetLibraryReaderCancellable)?
     private var restoreLookupEntryID: String?
+    /// Upcoming queue entries whose metadata was never read by a previous process (§14.8). The
+    /// core keeps their identities; Up Next can only show an entry the catalog can name, so each
+    /// is looked up once per playback binding and merged into the catalog (§14.8).
+    private struct QueueMetadataFill {
+        let trackID: DulcetProviderItemID
+        var operation: (any DulcetLibraryReaderCancellable)?
+    }
+    /// At most this many entries after the current one are filled, as Android does.
+    static let queueMetadataFillLimit = 25
+    /// At most this many lookups are asked for at once; the reader answers one song per call.
+    static let queueMetadataFillConcurrency = 4
+    private var queueMetadataFillLookups: [UUID: QueueMetadataFill] = [:]
+    private var queueMetadataFillAttempted: Set<DulcetProviderItemID> = []
+    /// Which server connection the lookups belong to: an answer to a connection that ended is
+    /// dropped, and the next connection asks again.
+    private var queueMetadataFillServerRun: UInt64 = 0
     /// Explicit fixture injection only; ordinary app composition leaves it absent.
     var fixtureRequestOrigin: ((AppleRemotePlaybackPlanDto) -> String?)?
     /// Allows native boundary tests to hold a real core result after cancellation.
@@ -330,6 +346,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         mediaBindingGeneration &+= 1
         engine.setEventListener(nil)
         retireStart()
+        cancelQueueMetadataFill()
         abandonPreload(reason: "media-binding")
         cancelArtwork()
         cancelAutoplay(clearRetry: true)
@@ -482,7 +499,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         resolveOperation?.cancel()
         resolveOperation = nil
-        if !sameBinding { cancelQueueMetadataLookups() }
+        if !sameBinding {
+            cancelQueueMetadataLookups()
+            cancelQueueMetadataFill()
+        }
         // An installed representation belongs to the unchanged media binding, not a password.
         // Only an unresolved candidate needs the refreshed credentials for a new resolve.
         if let preload, !sameBinding || !preload.inEngine {
@@ -595,6 +615,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         serverAvailable = available
         refreshQueueAvailability()
         guard available else { return }
+        if returned {
+            // A saved queue's missing titles get another chance on this fresh connection; an
+            // entry that answered once is not asked again in this process.
+            queueMetadataFillServerRun &+= 1
+            queueMetadataFillAttempted = []
+        }
         serviceAutoplay()
         if returned && networkAvailable {
             // Wi-Fi and cellular can both be satisfied while only Wi-Fi reaches this server.
@@ -608,6 +634,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // Playback can be configured before the library reader opens its connection.
         // A successful reader publication can make the lookup possible without a false-to-true edge.
         restoreUnreadSelection()
+        fillQueueMetadata()
     }
 
     func rejectServerIdentity() {
@@ -629,6 +656,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         resolveOperation?.cancel()
         resolveOperation = nil
         cancelQueueMetadataLookups()
+        cancelQueueMetadataFill()
         if let preload, preload.resolve != nil || preload.corePlan != nil {
             discardPreload(preload, reason: "server-identity", startsHeldEnd: false)
         }
@@ -729,9 +757,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             publishFailure()
             return
         }
-        // A bypass has no playback work and must not republish a live session's snapshot.
-        guard let directive = transition.startDirective else { return }
+        // The selected entry starts first; the rest of the saved queue's titles follow behind it
+        // (§14.8), so Up Next shows every row the core kept.
+        guard let directive = transition.startDirective else {
+            fillQueueMetadata()
+            return
+        }
         start(directive)
+        // A partial catalog that did not cover the selection restores nothing yet, and the fill
+        // would have only the current entry to look at. Every other restore has a queue to fill.
+        if catalogCoversPersistedSelection() { fillQueueMetadata() }
     }
 
     /// Whether the merged catalog holds the entry the saved queue is currently pointing at.
@@ -770,6 +805,88 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if restoreLookupEntryID == entryID {
             restoringTrackLookup = operation
             if operation == nil { restoreLookupEntryID = nil }
+        }
+    }
+
+    /// Upcoming AutoPlay entries a previous process queued as identities alone: the core
+    /// persisted them, but their titles were only ever in that process's memory, so Up Next
+    /// showed nothing for them (§14.8). Read each missing one once per server connection and
+    /// merge it into the catalog, then republish, so the row appears where the queue says it is.
+    /// The person's own upcoming entries are left to the start and preload lookups that already
+    /// name them when playback reaches each one.
+    /// This starts nothing: no play, and the restored selection, position and paused state are
+    /// untouched. A lookup that returns nil leaves its row hidden, as before.
+    private func fillQueueMetadata() {
+        guard serverAvailable, networkAvailable, wireClient != nil, let lookupQueuedTrack,
+              let account, let snapshot = queueClient.snapshot().snapshot else { return }
+        let currentIndex = Int(snapshot.currentIndex)
+        // A queue with no selected entry is not one anybody is listening to.
+        guard snapshot.entries.indices.contains(currentIndex) else { return }
+        // Counted once per row for the whole connection, so a row is never read twice while the
+        // reader can answer; the next connection asks again.
+        let budget = Self.queueMetadataFillLimit - queueMetadataFillAttempted.count
+        guard budget > 0, queueMetadataFillLookups.count < Self.queueMetadataFillConcurrency else {
+            return
+        }
+        var missing: [DulcetProviderItemID] = []
+        for entry in snapshot.entries[(currentIndex + 1)...].prefix(Self.queueMetadataFillLimit)
+        where entry.isAutoplay {
+            let trackID = DulcetProviderItemID(providerInstanceID: entry.providerInstanceId,
+                rawID: entry.rawId)
+            // A start, preload or restored-selection lookup already asking for this row is left
+            // alone: the fill never asks the same entry twice while a lookup is in flight.
+            guard trackID.providerInstanceID == account.providerInstanceId,
+                  catalog[trackID] == nil,
+                  trackID != preloadingTrackLookup?.trackID,
+                  !queueMetadataFillAttempted.contains(trackID),
+                  !queueMetadataFillLookups.values.contains(where: { $0.trackID == trackID })
+            else { continue }
+            missing.append(trackID)
+            if missing.count == budget { break }
+        }
+        guard !missing.isEmpty else { return }
+        Self.log.notice("queue metadata fill asks \(missing.count, privacy: .public) rows")
+        let generation = mediaBindingGeneration
+        let serverRun = queueMetadataFillServerRun
+        for trackID in missing {
+            // A lookup that answers synchronously re-enters this function; it must not start a
+            // second read for a row this batch is already asking about.
+            guard !queueMetadataFillLookups.values.contains(where: { $0.trackID == trackID }),
+                  queueMetadataFillLookups.count < Self.queueMetadataFillConcurrency
+            else { continue }
+            let lookupID = UUID()
+            queueMetadataFillAttempted.insert(trackID)
+            queueMetadataFillLookups[lookupID] = QueueMetadataFill(trackID: trackID, operation: nil)
+            let complete: @MainActor (DulcetTrack?) -> Void = { [weak self] track in
+                guard let self, mediaBindingGeneration == generation,
+                      queueMetadataFillServerRun == serverRun,
+                      let fill = queueMetadataFillLookups.removeValue(forKey: lookupID) else { return }
+                // A queue replaced while this lookup was out no longer has the entry, and a
+                // track it does not show must not reach the next queue's catalog.
+                let stillQueued = queueClient.snapshot().snapshot?.entries.contains {
+                    $0.providerInstanceId == fill.trackID.providerInstanceID
+                        && $0.rawId == fill.trackID.rawID
+                } ?? false
+                if hasIdentityAuthority, let track, track.id == fill.trackID, stillQueued {
+                    catalog[track.id] = catalog[track.id] ?? track
+                    Self.log.notice("queue metadata filled")
+                    publish(queueClient.snapshot())
+                }
+                // A window larger than the concurrency continues with the next batch. An entry
+                // that answered nothing stays attempted until the next server connection asks
+                // again, so a missing song cannot loop.
+                fillQueueMetadata()
+            }
+            if let operation = lookupQueuedTrack(trackID, complete) {
+                if queueMetadataFillLookups[lookupID] != nil {
+                    queueMetadataFillLookups[lookupID]?.operation = operation
+                }
+            } else {
+                // No reader can answer yet: this row was never asked, so a later fill (the
+                // reader connecting, the server returning) may ask it.
+                queueMetadataFillLookups[lookupID] = nil
+                queueMetadataFillAttempted.remove(trackID)
+            }
         }
     }
 
@@ -1112,6 +1229,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         preloadLookupRetry = nil
         restoringTrackLookup?.cancel()
         restoringTrackLookup = nil
+    }
+
+    /// A replaced queue or account's AutoPlay fill can change nothing when it lands, and its
+    /// lookups must not linger against a server this binding no longer speaks to.
+    private func cancelQueueMetadataFill() {
+        for fill in queueMetadataFillLookups.values { fill.operation?.cancel() }
+        queueMetadataFillLookups = [:]
+        queueMetadataFillAttempted = []
+        queueMetadataFillServerRun &+= 1
     }
 
     private func isCurrentStart(_ attemptID: String) -> Bool {
