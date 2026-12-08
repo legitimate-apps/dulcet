@@ -29,27 +29,32 @@ one pull request in flight this **serialises**: merging one invalidates the othe
 status and each must re-run. Land them deliberately in dependency order, and tell the other branches
 when `main` moves so they rebase once instead of twice.
 
-**What a merge waits for** (spec §21.6, decided 2026-11-15). A PR run and the push to `main` run
-the same gate: `core-ci`, `parity-gate`, and `apple-platform` when Apple inputs change — every Apple
-app built, the Kit tests and a UI smoke. Darwin conformance, connections, Discover/Wishlist and the
-iPadOS steps run in the nightly scheduled full run, whose failure on `main` opens the main-health
-issue. A PR that touches conformance machinery can be proved before merge by dispatching on its
-branch:
+**What a merge waits for** (spec §21.6, decided 2026-11-15, amended 2026-12-07). A PR run and the
+push to `main` run the same gate: `core-ci` (`core-build`, `conformance-env-linux` and the phone/TV
+`android-emulator` playback legs; `discover-wishlist-android` is dispatch-only), `parity-gate`, and
+`apple-ci`'s parallel merge-gate legs — `apple-platform` and `apple-release-compile` when Apple
+inputs change (every Apple app built in Debug and unsigned Release covering every scheme
+`release.yml` archives, the Kit tests and a UI smoke), plus `apple-core-native-test`
+(`:core:macosArm64Test`) when shared Kotlin core or Gradle build inputs change. Darwin conformance,
+connections, Discover/Wishlist, `apple-design-tour` and the iPadOS steps run on `workflow_dispatch`
+only (there are no nightly `schedule` triggers). A PR that touches conformance or server-protocol
+machinery can be proved before merge by dispatching on its branch:
 
 ```sh
 gh workflow run apple-ci.yml --ref <pr-branch> -f conformance_only=true
 ```
 
 Check that the dispatched run's head SHA equals the PR head and that every conformance job and the
-`apple-ci` aggregator concluded `success`; `apple-platform` is `skipped` in this mode. That dispatch
-is reviewer evidence, not a merge gate. Omitting the input runs every leg.
+`apple-ci` aggregator concluded `success`; `apple-platform` and `apple-release-compile` are
+`skipped` in this mode. That dispatch is reviewer evidence, not a merge gate. Omitting the input
+runs every leg.
 
 **Before a release** (maintainer, 2026-11-16: "Full suite for PROD only"): a DEV commit needs
 the merge gate green, which its push to `main` provides. A PROD commit needs one full `apple-ci`
-run with every leg successful in the latest check suite: the nightly run on that SHA, or a plain
-dispatch. A conformance-only dispatch or a merge-gate push cannot satisfy PROD's
-`tools/release_plan.py full-run-gate`. Apple
-`FEATURES.yml` evidence is resolved only on full runs.
+run with every leg successful in the latest check suite from a plain dispatch on that SHA. A
+conformance-only dispatch or a merge-gate push cannot satisfy PROD's
+`tools/release_plan.py full-run-gate`. Full `FEATURES.yml` evidence resolution runs on full
+dispatches (`apple-ci` and `core-ci`).
 
 **History, so nobody re-derives the two-account dance.** There really was a wall here: on 2026-08-20
 an approving review from a pull request's own author was refused with

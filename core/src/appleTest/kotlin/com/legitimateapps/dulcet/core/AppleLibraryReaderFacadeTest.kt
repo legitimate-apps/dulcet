@@ -1329,7 +1329,7 @@ class AppleLibraryReaderFacadeTest {
         assertEquals(1, calls.load())
     }
 
-    /** Offline, a search's track rows say they cannot play; online, streamable. Albums carry none. */
+    /** Offline, a search's undownloaded track and non-track rows say they cannot play; online, tracks are streamable and albums carry none (§16.14). */
     @Test
     fun searchTrackRowsCrossWithTheirPlayability() = facadeTest { h ->
         val c = h.client()
@@ -1348,7 +1348,16 @@ class AppleLibraryReaderFacadeTest {
         assertTrue(tracks.all { it.playability == "unavailableOffline" }, "offline tracks: ${tracks.map { it.playability }}")
         sub.updateQuery("Album 0001")
         pumpUntil("album rows") { search.last.query == "Album 0001" && search.last.rows.any { it.kind == "album" } }
-        assertTrue(search.last.rows.filter { it.kind != "track" }.all { it.playability == null })
+        assertTrue(
+            search.last.rows.filter { it.kind != "track" }.all { it.playability == "unavailableOffline" },
+            "offline non-track rows: ${search.last.rows.filter { it.kind != "track" }.map { it.kind to it.playability }}",
+        )
+        c.client.setOnline(true)
+        pumpUntil("online album rows") { search.last.scope == "serverAndDevice" && search.last.rows.any { it.kind == "album" } }
+        assertTrue(
+            search.last.rows.filter { it.kind != "track" }.all { it.playability == null },
+            "online non-track rows: ${search.last.rows.filter { it.kind != "track" }.map { it.kind to it.playability }}",
+        )
     }
 
     /**

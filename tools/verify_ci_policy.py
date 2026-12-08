@@ -1353,9 +1353,11 @@ for missing in sorted(read - written):
 # thing branch protection sees. Every property below is one whose loss would let a red or absent
 # leg merge, or would break the evidence handoff only at the end of a 70-minute run.
 APPLE_AGGREGATOR = "apple-ci"
-# §21.5 gives connections one Mac/account job and three independent native device jobs.
-# Discover jobs remain sequenced behind conformance. Count each matrix member as one slot.
-MAX_APPLE_MACOS_JOBS = 8
+# §21.5 gives connections one Mac/account job and three independent native device jobs, plus
+# apple-release-compile and apple-core-native-test running in parallel with apple-platform on the
+# merge gate (so Release compilation and native core tests never lengthen PR wall time). Discover
+# jobs remain sequenced behind conformance. Count each matrix member as one slot.
+MAX_APPLE_MACOS_JOBS = 10
 
 def max_concurrent_macos_slots(dependencies, weights):
     """Maximum weighted antichain: dependency paths serialize jobs, including through Linux."""
@@ -1405,9 +1407,11 @@ def parity_artifact_download_directory(patterns: list[str]) -> str:
     return '${{ runner.temp }}'
 
 
-# spec §21.6, decided 2026-11-15: the merge gate is core-ci, parity-gate and apple-ci's platform leg
-# -- every Apple app built, the Kit tests and a UI smoke. The full UI conformance runs nightly and on a
-# release's full dispatch. These are the properties whose loss would quietly undo that split.
+# spec §21.6, decided 2026-11-15 and amended 2026-12-07: the merge gate is core-ci, parity-gate
+# and apple-ci's platform, release-compile and core-native-test legs -- every Apple app built in
+# Debug and Release, the Kit tests, native Kotlin/SQLite core tests on core changes and a UI smoke.
+# The full UI conformance runs on workflow_dispatch only (including before a PROD release). These
+# are the properties whose loss would quietly undo that split.
 APPLE_SMOKE_SELECTORS = (
     "-only-testing:DulcetiOSUITests/DulcetiOSUITests/testIPhoneWindowUsesFullDisplay",
     "-only-testing:DulcetiOSUITests/DulcetAccountConnectStatesUITests/testCredentialEntryClearsThePersistentActionDockOnIPhone",
@@ -1419,25 +1423,38 @@ APPLE_SMOKE_SELECTORS = (
     "-scheme DulcetMac",
     "-scheme DulcetTV",
 )
+APPLE_RELEASE_COMPILE_SCHEMES = (
+    ("DulcetMac", "generic/platform=macOS"),
+    ("DulcetMacRelease", "generic/platform=macOS"),
+    ("DulcetiOS", "generic/platform=iOS"),
+    ("DulcetiOSRelease", "generic/platform=iOS"),
+    ("DulcetTV", "generic/platform=tvOS"),
+)
 PLATFORM_PLAN = "${{ needs.apple-plan.outputs.platform == 'true' }}"
+CORE_NATIVE_PLAN = "${{ needs.apple-plan.outputs.core_native == 'true' }}"
 FULL_RUN_STEP = "${{ needs.apple-plan.outputs.conformance == 'true' }}"
 
 
 def merge_gate_errors(apple_lines: list[str], tour_lines: list[str] | None) -> list[str]:
     errors = []
     where = ".github/workflows/apple-ci.yml"
-    missing = {"pull_request", "push", "schedule", "workflow_dispatch"} - workflow_triggers(apple_lines)
+    triggers = workflow_triggers(apple_lines)
+    missing = {"pull_request", "push", "workflow_dispatch"} - triggers
     if missing:
-        errors.append(f"{where}: must trigger on pull_request, push, schedule (the nightly full run) and "
-                      f"workflow_dispatch; missing {sorted(missing)}")
+        errors.append(f"{where}: must trigger on pull_request, push and workflow_dispatch; "
+                      f"missing {sorted(missing)}")
+    if "schedule" in triggers:
+        errors.append(f"{where}: must not declare a schedule trigger; the full UI suite runs on "
+                      "dispatch only (spec §21.6)")
     group = next((nested_mapping(apple_lines, index, 0, len(apple_lines)).get("group", "")
                   for index, line in enumerate(apple_lines)
                   if mapping_entry(line) == (0, "concurrency", "")), "")
     if "github.event_name" not in group:
         errors.append(f"{where}: the concurrency group must include github.event_name, so a merge cannot "
-                      "cancel the nightly or a release's full dispatch on main")
-    if tour_lines is not None and "schedule" not in workflow_triggers(tour_lines):
-        errors.append(".github/workflows/apple-design-tour.yml: must keep its nightly schedule trigger")
+                      "cancel a release's full dispatch on main")
+    if tour_lines is not None and "schedule" in workflow_triggers(tour_lines):
+        errors.append(".github/workflows/apple-design-tour.yml: must not declare a schedule trigger; "
+                      "the design tour runs on dispatch only (spec §21.6)")
     spans = {name: (start, end) for name, start, end in job_spans(apple_lines)}
     if "apple-platform" not in spans:
         return errors + [f"{where}: the merge gate's apple-platform job is missing"]
@@ -1457,12 +1474,63 @@ def merge_gate_errors(apple_lines: list[str], tour_lines: list[str] | None) -> l
         if "needs.apple-plan.outputs" in condition and condition != FULL_RUN_STEP:
             errors.append(f"{where}: apple-platform step {step.get('name', '?')!r} reads the plan in its "
                           f"condition; a full-run-only step uses exactly `if: {FULL_RUN_STEP}`")
+    if "apple-release-compile" not in spans:
+        errors.append(f"{where}: the merge gate's apple-release-compile job is missing")
+    else:
+        rel_start, rel_end = spans["apple-release-compile"]
+        rel_props = job_properties(apple_lines, rel_start, rel_end)
+        if rel_props.get("if") != PLATFORM_PLAN:
+            errors.append(f"{where}: apple-release-compile must run exactly when the plan says `platform`, "
+                          f"`if: {PLATFORM_PLAN}`")
+        if listed(rel_props.get("needs")) != ["apple-plan"]:
+            errors.append(f"{where}: apple-release-compile must need only [apple-plan] so it runs in "
+                          f"parallel with apple-platform; found {listed(rel_props.get('needs'))}")
+        compiled: set[tuple[str, str]] = set()
+        for step in job_steps(apple_lines, rel_start, rel_end):
+            if "if" in step or str(step.get("continue-on-error", "false")) != "false":
+                continue
+            for words in direct_commands(str(step.get("run", ""))):
+                if words[:2] != ["xcodebuild", "build"]:
+                    continue
+                if "CODE_SIGNING_ALLOWED=NO" not in words:
+                    continue
+                def flag(name: str) -> str | None:
+                    return words[words.index(name) + 1] if name in words and words.index(name) + 1 < len(words) else None
+                if flag("-configuration") == "Release":
+                    scheme, destination = flag("-scheme"), flag("-destination")
+                    if scheme and destination:
+                        compiled.add((scheme, destination))
+        for scheme, destination in APPLE_RELEASE_COMPILE_SCHEMES:
+            if (scheme, destination) not in compiled:
+                errors.append(f"{where}: apple-release-compile must build scheme `{scheme}` for "
+                              f"`{destination}` in Release with CODE_SIGNING_ALLOWED=NO in an "
+                              "unconditional step")
+    if "apple-core-native-test" not in spans:
+        errors.append(f"{where}: the merge gate's apple-core-native-test job is missing")
+    else:
+        native_start, native_end = spans["apple-core-native-test"]
+        native_props = job_properties(apple_lines, native_start, native_end)
+        if native_props.get("if") != CORE_NATIVE_PLAN:
+            errors.append(f"{where}: apple-core-native-test must run exactly when the plan says "
+                          f"`core_native`, `if: {CORE_NATIVE_PLAN}`")
+        if listed(native_props.get("needs")) != ["apple-plan"]:
+            errors.append(f"{where}: apple-core-native-test must need only [apple-plan] so it runs "
+                          f"in parallel with apple-platform; found {listed(native_props.get('needs'))}")
+        native_unconditional = "\n".join(
+            str(step.get("run", ""))
+            for step in job_steps(apple_lines, native_start, native_end)
+            if "if" not in step and str(step.get("continue-on-error", "false")) == "false"
+        )
+        if ":core:macosArm64Test" not in native_unconditional:
+            errors.append(f"{where}: apple-core-native-test must run `:core:macosArm64Test` in an "
+                          "unconditional step")
     return errors
 
 
 VERIFY_CALL = re.compile(r"(?m)^\s*(?:-\s+)?(?:run:\s*)?python3\s+tools/verify-parity-evidence\b")
-# Applies to the repository, whose nightly pairs apple-ci with the design tour; the synthetic
-# single-purpose fixtures in tools/test-verify-ci-policy have no tour and test these rules directly.
+# Applies to the repository, where both apple-ci and apple-design-tour are dispatch-only for full
+# runs; the synthetic single-purpose fixtures in tools/test-verify-ci-policy have no tour and test
+# these rules directly.
 _tour = Path(".github/workflows/apple-design-tour.yml")
 if apple_ci and _tour in workflows:
     errors.extend(merge_gate_errors(apple_ci.splitlines(), _tour.read_text().splitlines()))

@@ -109,22 +109,28 @@ Do not re-derive the architecture. If the spec is wrong, change it in the same s
 - `main` requires `core-ci`, `parity-gate`, `apple-ci`, with `strict` up-to-date and **no required
   review**. Merging one PR invalidates the others; land in dependency order. Detail: `docs/MERGING.md`.
 - **Merge gate** (maintainer, 2026-11-15; spec §21.6): a PR and a push to `main` run the same checks
-  — `core-ci`, `parity-gate`, and `apple-ci`'s `apple-platform` leg when the change has an Apple
-  input (`tools/ci/plan-apple-legs`): every Apple app built, the Kit tests and a UI smoke (macOS
-  captures, four iPhone UI tests). Server sources remain Apple inputs.
-- **Nightly and release run the full UI suite**: `apple-ci`'s `schedule` run and a plain dispatch
-  plan every leg — the iPadOS steps, `apple-conformance-core`, `apple-conformance-connections` and
-  its three native device jobs, the `apple-conformance-ipad-iphone` matrix and the three
-  Discover/Wishlist jobs; `apple-design-tour` runs nightly. A nightly failure on `main` opens the
-  main-health issue; those failures are fix work, not a DEV hold. `conformance_only=true` skips
-  `apple-platform`. A DEV build requires the merge gate green on its commit; a PROD build requires
-  every leg and every required check green in one full run on its commit (`tools/release_plan.py`).
+  — `core-ci` (`core-build`, `conformance-env-linux` and the phone/TV `android-emulator` playback
+  legs; `discover-wishlist-android` is dispatch-only), `parity-gate`, and `apple-ci`'s merge-gate
+  legs (`tools/ci/plan-apple-legs`). When the change has an Apple input, `apple-platform` builds
+  every Apple app, runs the Kit tests and a UI smoke (macOS captures, four iPhone UI tests), and
+  `apple-release-compile` runs in parallel to build every app scheme `release.yml` archives
+  (`DulcetMac`, `DulcetMacRelease`, `DulcetiOS`, `DulcetiOSRelease`, `DulcetTV`) in Release without
+  signing so `#if DEBUG`-only references fail on the PR rather than at TestFlight archive time.
+  When the change touches shared Kotlin core or Gradle build inputs, `apple-core-native-test` also
+  runs in parallel to execute `:core:macosArm64Test` against the native SQLite driver. `apple-ci`
+  requires each leg whenever its plan output is true. Server sources remain Apple inputs.
+- **Dispatch and release run the full UI suite**: neither `apple-ci` nor `apple-design-tour` runs on
+  a `schedule`. A plain `workflow_dispatch` of `apple-ci` plans every leg — the iPadOS steps,
+  `apple-conformance-core`, `apple-conformance-connections` and its three native device jobs, the
+  `apple-conformance-ipad-iphone` matrix and the three Discover/Wishlist jobs — and a plain
+  `workflow_dispatch` of `core-ci` adds `discover-wishlist-android`. Dispatch the full suite on
+  demand for server-protocol changes and before a PROD cut; `conformance_only=true` skips
+  `apple-platform` and `apple-release-compile`. A DEV build requires the merge gate green on its
+  commit; a PROD build requires every leg and every required check green in one full run on its
+  commit (`tools/release_plan.py`). `android-test-soak` stays available for manual dispatch when an
+  Android host test is suspected of flaking.
 - When several unrelated PRs go red together, check the Darwin conformance environment first: a source
   URL or cache failure in `install-darwin-ffmpeg` fails every run alike (`docs/TRAPS.md` 36).
-- **Soak Android host tests on Linux before the PR.** A pull request that adds or changes Android
-  host (Robolectric/JVM) tests first dispatches `android-test-soak` with the changed classes as the
-  `--tests` filter and 20 repetitions, and cites its `SOAK RESULT passed=N failed=M` line. Local
-  Apple Silicon loops have passed 18 of 18 for tests that then raced on `ubuntu-latest`.
 - A test asserting on intermediate request logs must accept every request the design makes — e.g. a
   short page's end-confirming read — not only the ones one host's timing happened to produce.
 
