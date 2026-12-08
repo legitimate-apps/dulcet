@@ -177,6 +177,61 @@ class ScannerTest {
         }
     }
 
+    @Test fun aFormatUpgradeInTheSameFolderKeepsTheSongsIdAndUserData() {
+        // A library manager replaces an MP3 with a FLAC of the same song: a new file name in the same
+        // folder, and the old file gone by the next scan. The song keeps its id, plays, playlist entry
+        // and added date.
+        val folder = "Kali Uchis/Por vida (2015)"
+        val tags = mapOf("title" to "Call Me", "artist" to "Kali Uchis", "album" to "Por vida", "track" to "2")
+        val mp3 = music.resolve("$folder/02 - Call Me.mp3")
+        Fixtures.track(mp3, seconds = 1.0, tags = tags)
+        ctx.scanner.scan()
+        val user = ctx.users.create("reader", "pw", false)
+        val (id, created) = ctx.db.read { single("SELECT id, created FROM track") { it.string("id") to it.long("created") }!! }
+        ctx.db.write {
+            execute("INSERT INTO annotation VALUES (?,?,?,123,4,7,456)", user.id, "song", id)
+            execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
+            execute("INSERT INTO playlist_track VALUES ('pl',0,?)", id)
+        }
+        Files.delete(mp3)
+        Fixtures.track(music.resolve("$folder/02 - Call Me.flac"), seconds = 1.2, tags = tags)
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals(1L, long("SELECT COUNT(*) FROM track"), "the MP3's row is gone and the FLAC's is the only one")
+            assertEquals(id, string("SELECT id FROM track WHERE path = ?", "$folder/02 - Call Me.flac"), "the upgraded file keeps the song's id")
+            assertEquals(created, long("SELECT created FROM track WHERE id = ?", id), "and its added date")
+            assertEquals(id, string("SELECT track_id FROM playlist_track WHERE playlist_id = 'pl'"))
+            assertEquals(7L, long("SELECT play_count FROM annotation WHERE item_type = 'song' AND item_id = ?", id))
+        }
+    }
+
+    @Test fun aDifferentSongReplacingAVanishedFileInItsFolderGetsANewId() {
+        val folder = "Artist/Album"
+        Fixtures.track(music.resolve("$folder/01 - First.mp3"), seconds = 1.0,
+            tags = mapOf("title" to "First", "artist" to "Artist", "album" to "Album", "track" to "1"))
+        ctx.scanner.scan()
+        val id = ctx.db.read { string("SELECT id FROM track")!! }
+        Files.delete(music.resolve("$folder/01 - First.mp3"))
+        Fixtures.track(music.resolve("$folder/01 - Other.flac"), seconds = 1.0,
+            tags = mapOf("title" to "Other", "artist" to "Artist", "album" to "Album", "track" to "1"))
+        ctx.scanner.scan()
+        val now = ctx.db.read { string("SELECT id FROM track WHERE path = ?", "$folder/01 - Other.flac") }
+        assertTrue(now != null && now != id, "another song in the vanished file's place is a new song: $id -> $now")
+    }
+
+    @Test fun theSameSongReappearingInAnotherFolderGetsANewId() {
+        // Only a same-folder replacement is taken as an upgrade; a copy elsewhere may be another release.
+        val tags = mapOf("title" to "Call Me", "artist" to "Kali Uchis", "album" to "Por vida", "track" to "2")
+        Fixtures.track(music.resolve("Kali Uchis/Por vida (2015)/02 - Call Me.mp3"), seconds = 1.0, tags = tags)
+        ctx.scanner.scan()
+        val id = ctx.db.read { string("SELECT id FROM track")!! }
+        Files.delete(music.resolve("Kali Uchis/Por vida (2015)/02 - Call Me.mp3"))
+        Fixtures.track(music.resolve("Kali Uchis/Por vida (Deluxe)/02 - Call Me.flac"), seconds = 1.2, tags = tags)
+        ctx.scanner.scan()
+        val now = ctx.db.read { string("SELECT id FROM track") }
+        assertTrue(now != null && now != id, "the same song in another folder gets a new id: $id -> $now")
+    }
+
     @Test fun anUntaggedFileOverwrittenWithNewAudioGetsANewId() {
         // Without tags the title is the file name, so it says nothing about which song the audio is.
         val relative = "Rips/Track 01.flac"

@@ -219,6 +219,12 @@ class Scanner(
             val oldArtistMembers=oldCredits.groupBy { it.artist }
             fun artistSuccessors(members:List<OldCredit>):List<String> = members.mapNotNull { string("SELECT artist_id FROM track_artist WHERE track_id=? AND role=? AND position=?",it.track,it.role,it.position) }.distinct()
 
+            fun priorSong(path: String): PriorSong? =
+                single("SELECT title, artist, album, track_no, disc_no, duration FROM track WHERE path = ?", path) { row ->
+                    PriorSong(row.string("title"), row.string("artist"), row.string("album"), row.intOrNull("track_no"), row.intOrNull("disc_no"), row.double("duration"))
+                }
+            // Songs whose files vanish in this scan, read before their rows go, for a format upgrade below.
+            val vanished = removed.mapNotNull { path -> priorSong(path)?.let { VanishedSong(path, existing.getValue(path).id, existing.getValue(path).created, it) } }
             removed.forEach { path ->
                 val id = existing.getValue(path).id
                 execute("DELETE FROM track WHERE path = ?", path)
@@ -231,11 +237,7 @@ class Scanner(
                 fun credit(c: Credit): Credit = c.copy(id = groupId("artist", c.id))
                 val track = rawTrack.copy(artists=rawTrack.artists.map(::credit), albumArtists=rawTrack.albumArtists.map(::credit), composers=rawTrack.composers.map(::credit), albumId=string("SELECT id FROM api_group_identity WHERE type='album' AND key=?",rawTrack.albumId) ?: rawTrack.albumId)
                 val previous = existing[track.path]
-                val prior = previous?.let {
-                    single("SELECT title, artist, album, track_no, disc_no, duration FROM track WHERE path = ?", track.path) { row ->
-                        PriorSong(row.string("title"), row.string("artist"), row.string("album"), row.intOrNull("track_no"), row.intOrNull("disc_no"), row.double("duration"))
-                    }
-                }
+                val prior = previous?.let { priorSong(track.path) }
                 if (previous != null) {
                     execute("DELETE FROM track WHERE path = ?", track.path)
                     execute("DELETE FROM track_artist WHERE track_id = ?", previous.id)
@@ -256,13 +258,20 @@ class Scanner(
                 // file), is a re-download or quality upgrade: it keeps its id, playlists, stars and plays.
                 // A move to a vanished path's id comes first; anything else is a new song with a new id.
                 val rewrittenInPlace = previous?.id?.takeIf { !sameAudio && prior != null && prior.isSameSongAs(track) }
-                var id = previous?.id?.takeIf { sameAudio } ?: stored ?: moved ?: rewrittenInPlace ?: legacy ?: java.util.UUID.randomUUID().toString()
+                // A format upgrade writes the song under another file name in the same folder (an MP3
+                // replaced by a FLAC) and the old file goes in the same scan. The new file takes the
+                // vanished song's id when exactly one song that vanished from that folder is plainly it.
+                val upgraded = if (previous != null) null else vanished.filter {
+                    it.id !in claimed && it.path.folder() == track.path.folder() && it.song.isSameSongAs(track)
+                }.singleOrNull()
+                var id = previous?.id?.takeIf { sameAudio } ?: stored ?: moved ?: rewrittenInPlace ?: upgraded?.id ?: legacy ?: java.util.UUID.randomUUID().toString()
                 val holder = claimed[id]
                 if (holder != null && holder != track.path) id = java.util.UUID.randomUUID().toString()
                 // Lyrics fetched for the old audio may be timed for another master; look them up again.
-                if (rewrittenInPlace != null && id == rewrittenInPlace) execute("DELETE FROM lyrics_cache WHERE track_id = ?", id)
+                if (id == rewrittenInPlace || id == upgraded?.id) execute("DELETE FROM lyrics_cache WHERE track_id = ?", id)
                 claimed[id] = track.path
-                insertTrack(id, track, created = previous?.created?.takeIf { previous.id == id } ?: now, updated = now)
+                val created = previous?.created?.takeIf { previous.id == id } ?: upgraded?.created?.takeIf { upgraded.id == id } ?: now
+                insertTrack(id, track, created = created, updated = now)
                 execute("INSERT INTO track_identity VALUES (?,?,?) ON CONFLICT(path) DO UPDATE SET track_id = excluded.track_id, fingerprint = excluded.fingerprint", track.path, id, fingerprint)
             }
             // A full retag keeps the album identity. Many-to-one changes merge onto a
@@ -410,6 +419,10 @@ class Scanner(
         }
         clocksSuppressed.forEach { (user,item) -> execute("DELETE FROM api_state_mutation WHERE user_id=? AND item_id=?",user,item) }
     }
+
+    private data class VanishedSong(val path: String, val id: String, val created: Long, val song: PriorSong)
+
+    private fun String.folder(): String = substringBeforeLast('/', "")
 
     private data class PriorSong(val title: String, val artist: String, val album: String, val trackNo: Int?, val discNo: Int?, val duration: Double) {
         fun isSameSongAs(next: TrackInfo): Boolean {
