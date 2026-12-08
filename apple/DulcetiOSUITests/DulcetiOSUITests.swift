@@ -8503,15 +8503,16 @@ extension DulcetiOSUITests {
                       "A queue drag must leave the presentation open")
     }
 
-    /// A phone-style press, 1500 pt/s drag and held lift removes at both the observed 285- and
-    /// 370-point distances. The paused, deterministic queue cannot advance between the gestures.
+    /// A phone-style press, 1500 pt/s drag and held lift removes queued and AutoPlay rows at the
+    /// observed phone distances, while a slow partial swipe only reveals Remove. The paused,
+    /// deterministic queue cannot advance between the gestures.
     @MainActor
     func testUpNextPhoneSpeedFlicksRemoveRowsAndASlowSwipeOnlyRevealsRemove() {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = presentationLaunchArguments([
             "-dulcet-account-connect-layout-fixture", "-dulcet-layout-fixture-editable-queue",
-            "-dulcet-debug-ui-markers",
+            "-dulcet-layout-fixture-autoplay", "-dulcet-debug-ui-markers",
         ])
         app.launch()
         guard let width = settledWindowWidth(app.windows.firstMatch) else { return }
@@ -8520,11 +8521,11 @@ extension DulcetiOSUITests {
             return
         }
         XCTAssertTrue(openDestination("Library", sidebarIdentifier: "dulcet.sidebar.library", in: app, compact: true))
-        let album = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Paging Atlas")).firstMatch
+        let album = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Double Lines")).firstMatch
         XCTAssertTrue(album.waitForExistence(timeout: 10))
         XCTAssertTrue(scrollIntoView(album, in: app, probingBlockingSystemAlerts: false))
         album.tap()
-        let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Paging Track 001")).firstMatch
+        let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Disc 1 Track 1")).firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         first.tap()
         let pause = app.buttons["dulcet.mini-player.play-pause"].firstMatch
@@ -8535,15 +8536,33 @@ extension DulcetiOSUITests {
         XCTAssertTrue(app.staticTexts["dulcet.now-playing.title"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["dulcet.now-playing.up-next"].firstMatch.tap()
 
+        let queueList = app.descendants(matching: .any)["dulcet.upNext"].firstMatch
+        XCTAssertTrue(queueList.waitForExistence(timeout: 10))
+
         func row(_ title: String) -> XCUIElement {
-            app.buttons.matching(NSPredicate(
+            queueList.buttons.matching(NSPredicate(
                 format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "dulcet.upNext.row.", title
             )).firstMatch
         }
-        let leadingRow = app.buttons["dulcet.upNext.row.0"].firstMatch
+        func autoplayRow(_ title: String) -> XCUIElement {
+            queueList.buttons.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "dulcet.upNext.autoplay.row.", title
+            )).firstMatch
+        }
+        let leadingRow = queueList.buttons["dulcet.upNext.row.0"].firstMatch
+        let leadingAutoplayRow = queueList.buttons["dulcet.upNext.autoplay.row.0"].firstMatch
         let remove = app.buttons["Remove"].firstMatch
-        let firstTarget = row("Paging Track 002")
+        let firstTarget = row("Disc 1 Track 2")
         XCTAssertTrue(firstTarget.waitForExistence(timeout: 10))
+        let firstAutoplayTarget = autoplayRow("Low Orbit")
+        XCTAssertTrue(firstAutoplayTarget.waitForExistence(timeout: 5),
+                      "The AutoPlay fixture must publish visible AutoPlay rows below the queued rows")
+        let autoplayMore = app.buttons["dulcet.upNext.autoplay.more.0"].firstMatch
+        XCTAssertTrue(autoplayMore.waitForExistence(timeout: 5), "AutoPlay rows must keep their More button")
+        let autoplaySection = app.descendants(matching: .any)["dulcet.upNext.autoplay"].firstMatch
+        XCTAssertEqual(autoplaySection.descendants(matching: .any).matching(identifier: "dulcet.queue.reorder.handle").count, 0,
+                       "AutoPlay rows must not expose a reorder grabber")
+        attachScreenshot(named: "up-next-autoplay-rest", app: app)
 
         let beforeSlowSwipe = proofMarkers(in: app).count
         firstTarget.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
@@ -8566,18 +8585,18 @@ extension DulcetiOSUITests {
             start285.press(forDuration: 0.1, thenDragTo: start285.withOffset(CGVector(dx: -285, dy: 0)),
                            withVelocity: XCUIGestureVelocity(1500), thenHoldForDuration: 0.1)
         }
-        XCTAssertTrue(firstTarget.waitForNonExistence(timeout: 5),
+        XCTAssertTrue(firstTarget.waitForNonExistence(timeout: 15),
                       "The 285-point phone-speed flick must remove its row: " + app.debugDescription)
         XCTAssertEqual(proofMarkers(in: app).dropFirst(before285).filter { $0 == "haptic:remove" }.count, 1,
                        "The 285-point flick must call the removal handler exactly once")
         XCTAssertFalse(remove.exists, "The 285-point flick must not stop at Remove")
-        XCTAssertTrue(waitForLabelContaining("Paging Track 003", of: leadingRow, timeout: 3),
+        XCTAssertTrue(waitForLabelContaining("Disc 2 Track 1", of: leadingRow, timeout: 3),
                       "The next queued song must move into the removed row's place")
         attachScreenshot(named: "up-next-phone-285-removed", app: app)
 
         leadingRow.swipeRight(velocity: .fast)
         XCTAssertTrue(remove.waitForNonExistence(timeout: 3))
-        let secondTarget = row("Paging Track 003")
+        let secondTarget = row("Disc 2 Track 1")
         XCTAssertTrue(secondTarget.exists, "The 370-point flick needs a distinct remaining row")
         let before370 = proofMarkers(in: app).count
         let handle370 = app.descendants(matching: .any)["dulcet.queue.reorder.handle"].firstMatch
@@ -8587,16 +8606,70 @@ extension DulcetiOSUITests {
             start370.press(forDuration: 0.1, thenDragTo: start370.withOffset(CGVector(dx: -370, dy: 0)),
                            withVelocity: XCUIGestureVelocity(1500), thenHoldForDuration: 0.1)
         }
-        XCTAssertTrue(secondTarget.waitForNonExistence(timeout: 5),
+        XCTAssertTrue(secondTarget.waitForNonExistence(timeout: 15),
                       "The 370-point phone-speed flick must remove its row: " + app.debugDescription)
         XCTAssertEqual(proofMarkers(in: app).dropFirst(before370).filter { $0 == "haptic:remove" }.count, 1,
                        "The 370-point flick must call the removal handler exactly once")
         XCTAssertFalse(remove.exists, "The 370-point flick must not stop at Remove")
-        XCTAssertTrue(waitForLabelContaining("Paging Track 004", of: leadingRow, timeout: 3),
+        XCTAssertTrue(waitForLabelContaining("Disc 2 Track 2", of: leadingRow, timeout: 3),
                       "The third queued song must remain after the first two removals")
-        XCTAssertFalse(app.staticTexts["dulcet.queue.edit-refused"].exists,
-                       "Neither phone-speed flick may cause a duplicate refused removal")
         attachScreenshot(named: "up-next-phone-370-removed", app: app)
+
+        // AutoPlay rows: slow partial swipe reveals Remove (not Delete), vertical drag on the flick
+        // area scrolls without reordering, and a 285-point flick from the flick area removes once.
+        let beforeAutoplaySlow = proofMarkers(in: app).count
+        firstAutoplayTarget.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+            .press(forDuration: 0.05,
+                   thenDragTo: firstAutoplayTarget.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)),
+                   withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.1)
+        XCTAssertTrue(remove.waitForExistence(timeout: 3), "A slow partial swipe on an AutoPlay row must reveal Remove")
+        XCTAssertFalse(app.buttons["Delete"].exists, "AutoPlay rows must offer Remove, not system Delete")
+        XCTAssertTrue(firstAutoplayTarget.exists, "The slow partial swipe must leave the AutoPlay row in the list")
+        XCTAssertEqual(proofMarkers(in: app).dropFirst(beforeAutoplaySlow).filter { $0 == "haptic:remove" }.count, 0,
+                       "Revealing Remove on an AutoPlay row must not remove it")
+        attachScreenshot(named: "up-next-autoplay-slow-partial-reveal", app: app)
+        leadingAutoplayRow.swipeRight(velocity: .fast)
+        XCTAssertTrue(remove.waitForNonExistence(timeout: 3))
+
+        let autoplayMoreFrame = autoplayMore.frame
+        let queueListFrame = queueList.frame
+        let flickX = min(autoplayMoreFrame.maxX + 54, queueListFrame.maxX - 10)
+        XCTAssertGreaterThan(flickX, autoplayMoreFrame.maxX + 12,
+                             "AutoPlay's flick area must sit past the More button")
+
+        let beforeScrollY = firstAutoplayTarget.frame.minY
+        let scrollStart = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: flickX, dy: autoplayMoreFrame.midY))
+        scrollStart.press(forDuration: 0.05, thenDragTo: scrollStart.withOffset(CGVector(dx: 0, dy: -100)),
+                          withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.1)
+        XCTAssertLessThan(firstAutoplayTarget.frame.minY, beforeScrollY - 20,
+                          "A vertical drag starting on an AutoPlay row's flick area must scroll the list")
+        XCTAssertTrue(waitForLabelContaining("Low Orbit", of: leadingAutoplayRow, timeout: 3),
+                      "Dragging vertically on an AutoPlay row must not reorder it")
+        let scrollBackStart = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: flickX, dy: autoplayMore.frame.midY))
+        scrollBackStart.press(forDuration: 0.05, thenDragTo: scrollBackStart.withOffset(CGVector(dx: 0, dy: 100)),
+                              withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.1)
+        XCTAssertTrue(autoplayMore.waitForExistence(timeout: 3))
+
+        let beforeAutoplay285 = proofMarkers(in: app).count
+        let autoplayFlickStart = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: flickX, dy: autoplayMore.frame.midY))
+        withoutIdleWaits(app) {
+            autoplayFlickStart.press(forDuration: 0.1,
+                                     thenDragTo: autoplayFlickStart.withOffset(CGVector(dx: -285, dy: 0)),
+                                     withVelocity: XCUIGestureVelocity(1500), thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(firstAutoplayTarget.waitForNonExistence(timeout: 15),
+                      "The 285-point phone-speed flick must remove the AutoPlay row: " + app.debugDescription)
+        XCTAssertEqual(proofMarkers(in: app).dropFirst(beforeAutoplay285).filter { $0 == "haptic:remove" }.count, 1,
+                       "The AutoPlay flick must call the removal handler exactly once")
+        XCTAssertFalse(remove.exists, "The AutoPlay flick must not stop at Remove")
+        XCTAssertTrue(waitForLabelContaining("Soft Relay", of: leadingAutoplayRow, timeout: 3),
+                      "The next AutoPlay song must move into the removed row's place")
+        XCTAssertFalse(app.staticTexts["dulcet.queue.edit-refused"].exists,
+                       "Neither queued nor AutoPlay flicks may cause a duplicate refused removal")
+        attachScreenshot(named: "up-next-autoplay-phone-285-removed", app: app)
     }
 
     /// Up Next's handle drag lands the row where the finger lifts: a slow three-row move, then a

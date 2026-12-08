@@ -338,6 +338,15 @@ import UIKit
         recognizer.cancelPendingForTesting()
         #expect(finishes.isEmpty)
     }
+
+    @Test func flickOnlyCallbacksRefuseVerticalReorderAndCommitRemoval() {
+        var removals = 0
+        let callbacks = DulcetQueueHandleCallbacks.flickOnly { removals += 1 }
+        #expect(!callbacks.began())
+        #expect(!callbacks.isActive())
+        callbacks.remove()
+        #expect(removals == 1)
+    }
 }
 #endif
 

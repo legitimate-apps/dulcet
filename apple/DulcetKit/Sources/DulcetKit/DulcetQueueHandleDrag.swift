@@ -211,6 +211,18 @@ struct DulcetQueueHandleCallbacks {
     let isActive: () -> Bool
     let remove: () -> Void
     let finished: (DulcetQueueCarryCompletion) -> Void
+
+    /// Callbacks for a row that supports flick-to-remove without reordering: vertical drags fail at
+    /// once so the list scrolls, while horizontal flicks commit `remove`.
+    static func flickOnly(remove: @escaping () -> Void) -> Self {
+        Self(
+            began: { false },
+            changed: { _ in },
+            isActive: { false },
+            remove: remove,
+            finished: { _ in }
+        )
+    }
 }
 
 /// The grabber at a row's trailing edge. A drag that starts on it moves the row at once, as the
@@ -230,24 +242,47 @@ struct DulcetQueueReorderHandle: View {
             .dulcetForeground(.primaryTextOnWindow)
             .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget)
             .overlay {
-                DulcetQueueHandleMarker(callbacks: callbacks)
-                    .frame(width: DulcetMetrics.minimumTouchTarget, height: DulcetMetrics.minimumTouchTarget)
+                DulcetQueueHandleMarker(
+                    callbacks: callbacks,
+                    accessibilityIdentifier: "dulcet.queue.reorder.handle",
+                    accessibilityLabel: DulcetQueueStrings.reorder
+                )
+                .frame(width: DulcetMetrics.minimumTouchTarget, height: DulcetMetrics.minimumTouchTarget)
             }
     }
 }
 
+/// Trailing flick-only touch area for AutoPlay rows: occupies the same trailing slot as a queued
+/// row's reorder handle with no grabber glyph, fails vertical drags immediately so the list scrolls,
+/// and stays out of VoiceOver (which reaches Remove through the row's swipe action).
+struct DulcetQueueFlickArea: View {
+    let remove: () -> Void
+
+    var body: some View {
+        DulcetQueueHandleMarker(
+            callbacks: .flickOnly(remove: remove),
+            accessibilityIdentifier: nil,
+            accessibilityLabel: nil
+        )
+        .frame(width: DulcetMetrics.minimumTouchTarget, height: DulcetMetrics.minimumTouchTarget)
+    }
+}
+
 /// The grabber's touch area as a UIKit view, so the list's recognizer can tell from the touched
-/// view that a touch began on a grabber, and which one.
+/// view that a touch began on a grabber or flick area, and which one.
 private struct DulcetQueueHandleMarker: UIViewRepresentable {
     let callbacks: DulcetQueueHandleCallbacks
+    let accessibilityIdentifier: String?
+    let accessibilityLabel: String?
 
     func makeUIView(context: Context) -> DulcetQueueHandleMarkerView {
         let view = DulcetQueueHandleMarkerView(frame: CGRect(x: 0, y: 0, width: DulcetMetrics.minimumTouchTarget, height: DulcetMetrics.minimumTouchTarget))
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = true
-        view.isAccessibilityElement = true
-        view.accessibilityIdentifier = "dulcet.queue.reorder.handle"
-        view.accessibilityLabel = DulcetQueueStrings.reorder
+        view.isAccessibilityElement = accessibilityLabel != nil
+        view.accessibilityElementsHidden = accessibilityLabel == nil
+        view.accessibilityIdentifier = accessibilityIdentifier
+        view.accessibilityLabel = accessibilityLabel
         return view
     }
 
@@ -257,6 +292,10 @@ private struct DulcetQueueHandleMarker: UIViewRepresentable {
 
     func updateUIView(_ view: DulcetQueueHandleMarkerView, context: Context) {
         view.callbacks = callbacks
+        view.isAccessibilityElement = accessibilityLabel != nil
+        view.accessibilityElementsHidden = accessibilityLabel == nil
+        view.accessibilityIdentifier = accessibilityIdentifier
+        view.accessibilityLabel = accessibilityLabel
     }
 }
 
