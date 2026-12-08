@@ -7286,9 +7286,10 @@ because the median is above 75 minutes. Either reading adopts the split.
    `…-2` and verified 55 tests in 44 reports, the same counts as the single job's green runs.
 5. **Each leg's timeout is 1.5 times its measured maximum, rounded up to a multiple of 5:**
    *since 2026-12-08* 120 minutes for `apple-platform` (iOS: 77.4 projected from green run
-   47893604353's 103.6-minute single job, whose steps this leg owns), 40 for `apple-platform-macos`
-   (23.6 projected from the same run: 16.0 of steps and setup) and 30 for `apple-platform-tvos` (19.8
-   projected: 7.5 of steps and setup). Before the split the single platform leg was 80 minutes from
+   47893604353's 103.6-minute single job, whose steps this leg owns; OBSERVED 46.95 on run
+   48103325636), 40 for `apple-platform-macos` (23.6 projected from the same run: 16.0 of steps and
+   setup; OBSERVED 15.13 through its contrast step on 48103325636) and 30 for
+   `apple-platform-tvos` (19.8 projected: 7.5 of steps and setup; OBSERVED 19.47). Before the split the single platform leg was 80 minutes from
    its measured maximum of 51.5 (run 36196670168), then 105 as the USB-retry and drain steps
    joined it, which run 47923567094 cancelled at 107.2. 120 for
    `apple-conformance-core` and 115 for `apple-conformance-ipad-iphone`. *Since 2026-10-03* the two
@@ -8400,8 +8401,14 @@ platform job took 97.82 minutes, a full dispatch 47893604353 took 103.60, a canc
 preceding head 47923567094 reached 107.2 under the 105-minute cap, and run 47891593685 failed after
 79.0 minutes at the compact-shell step. The steps each new leg owns totalled 19.1 minutes (macOS) and
 16.1 (tvOS) in 47907526441, so with setup and its one framework link each is projected at 23.6 and
-19.8 minutes; the iOS leg owns about 77 minutes of the 103.60-minute dispatch. ASSUMED until this
-change's own runs land. The concurrency budget rises from ten macOS slots to twelve (§21.5 rule 6),
+19.8 minutes; the iOS leg owns about 77 minutes of the 103.60-minute dispatch. **OBSERVED** on run
+48103325636, 2026-12-08, head `fe0932bfa`: the iOS leg took 46.95 minutes of wall time (6.40
+minutes of queue behind a running `main`), the tvOS leg 19.47 (4.12 queued, against its 19.8
+projection) and the macOS leg 15.13 (0.15) — the slowest leg 46.95 minutes against the single
+job's 97.82, so the split is well inside the half. The macOS leg's own run ended at its contrast
+step, whose 4-minute cap was sized on a 1.80-minute maximum and now runs 2.92-3.42 minutes on
+every passing run, so it has 60-90 seconds of headroom; the leg did not reach its later steps.
+The concurrency budget rises from ten macOS slots to twelve (§21.5 rule 6),
 which is what three parallel platform legs plus Release-compile, core-native-test and the
 conformance legs need at their widest; nothing merges on a leg that did not run, because
 `tools/verify_ci_policy.py` now requires every merge-gate selector in the leg that owns it and
