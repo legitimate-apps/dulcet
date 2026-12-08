@@ -47,7 +47,7 @@
 7. That gate names every leg the merge gate leaves out (spec §21.6, 2026-11-15): release_plan.py's
    FULL_RUN_JOBS holds apple-platform and the check name of every apple-ci job planned only on a
    full run (`needs.apple-plan.outputs.conformance == 'true'`, matrix members expanded), so a full
-   UI leg added for the nightly run cannot be missing from what a release requires.
+   UI leg added for the full dispatch cannot be missing from what a release requires.
 
 Reads files relative to the current directory, so tools/test-release-channel can run it against
 mutated copies. Exits 1 with every violation listed. A file it parses (project.yml, the committed
@@ -58,7 +58,7 @@ Every allowlist below is a spec §22.3 decision. A refusal names the constant to
 is a reviewed change to this file, never a workaround elsewhere.
 8. The gate is per channel (maintainer, 2026-11-16, "Full suite for PROD only"): release.yml
    passes the plan's channel, and release_plan.py's full_run_gate refuses a PROD commit with only
-   the merge gate green, accepts a DEV commit whose merge gate is green even after a failed nightly
+   the merge gate green, accepts a DEV commit whose merge gate is green even after a failed full run
    run, and refuses a DEV commit whose apple-ci run skipped apple-platform or lacks a required check.
 """
 
@@ -1254,7 +1254,9 @@ def check_full_run_jobs(errors: list[str]) -> None:
     release_plan = load_release_plan()
     text = APPLE_CI.read_text()
     jobs = re.split(r"(?m)^(?=  [a-z][a-z0-9-]*:\s*$)", text.split("\njobs:\n", 1)[1])
-    full_only = {"apple-platform"}
+    # The platform legs run on a full run and on the merge gate alike, so their `if:` is the
+    # platform plan output rather than the conformance one; they are seeded here.
+    full_only = set(release_plan.PLATFORM_LEGS)
     for block in jobs:
         condition = re.search(r"(?m)^    if: (.*)$", block)
         if not condition or FULL_RUN_CONDITION not in condition[1]:
@@ -1275,7 +1277,7 @@ def check_full_run_jobs(errors: list[str]) -> None:
     missing = sorted(full_only - set(release_plan.FULL_RUN_JOBS))
     if missing:
         errors.append(f"tools/release_plan.py: FULL_RUN_JOBS omits full-run apple-ci legs {missing}; a release "
-                      "must require every leg the merge gate leaves to the nightly and release runs (spec §21.6)")
+                      "must require every leg the merge gate leaves to the full dispatch and release runs (spec §21.6)")
 
 
 def load_release_plan():
@@ -1296,13 +1298,16 @@ def check_channel_gates(errors: list[str]) -> None:
         return {"name": name, "conclusion": conclusion, "app": "github-actions", "id": number,
                 "check_suite_id": suite}
     merge_gate = ([run(name, "success", None, number) for number, name in enumerate(["core-ci", "parity-gate"], 1)]
-                  + [run("apple-ci", "success", 7, 10), run("apple-platform", "success", 7, 11)]
-                  + [run(name, "skipped", 7, 12 + index) for index, name in enumerate(sorted(plan.FULL_RUN_JOBS - {"apple-platform"}))])
+                  + [run("apple-ci", "success", 7, 10)]
+                  + [run(leg, "success", 7, 11 + index) for index, leg in enumerate(plan.PLATFORM_LEGS)]
+                  + [run(name, "skipped", 7, 20 + index) for index, name in enumerate(sorted(plan.FULL_RUN_JOBS - set(plan.PLATFORM_LEGS)))])
     full = [dict(item, conclusion="success") for item in merge_gate]
-    failed_nightly = merge_gate + [dict(item, id=item["id"] + 100, check_suite_id=8,
-                                        conclusion="failure" if item["name"] == "apple-conformance-core" or item["name"] == "apple-ci" else "success")
-                                   for item in full if item["check_suite_id"] == 7]
-    skipped_platform = [dict(item, conclusion="skipped") if item["name"] == "apple-platform" else item
+    # A full run that failed after every leg reported, so the platform legs are green and the
+    # conformance leg and the aggregator are red: a newer failed full run must not hold DEV.
+    failed_full_run = merge_gate + [dict(item, id=item["id"] + 100, check_suite_id=8,
+                                         conclusion="failure" if item["name"] in ("apple-conformance-core", "apple-ci") else "success")
+                                    for item in full if item["check_suite_id"] == 7]
+    skipped_platform = [dict(item, conclusion="skipped") if item["name"] in plan.PLATFORM_LEGS else item
                         for item in merge_gate]
     no_core = [item for item in merge_gate if item["name"] != "core-ci"]
 
@@ -1316,8 +1321,8 @@ def check_channel_gates(errors: list[str]) -> None:
         ("prod", merge_gate, "refused", "PROD must refuse a commit with only the merge gate green"),
         ("prod", full, "passed", "PROD must accept a commit whose full run is green"),
         ("dev", merge_gate, "passed", "DEV must accept a commit whose merge gate is green"),
-        ("dev", failed_nightly, "passed", "DEV must not be held by a failed nightly run on a commit whose merge gate is green"),
-        ("dev", skipped_platform, "refused", "DEV must refuse a commit whose apple-ci run skipped apple-platform"),
+        ("dev", failed_full_run, "passed", "DEV must not be held by a failed full run on a commit whose merge gate is green"),
+        ("dev", skipped_platform, "refused", "DEV must refuse a commit whose apple-ci run skipped a platform leg"),
         ("dev", no_core, "refused", "DEV must refuse a commit without every required check green"),
     ]
     for channel, runs, expected, reason in expectations:

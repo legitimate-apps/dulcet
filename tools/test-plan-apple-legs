@@ -279,6 +279,7 @@ with tempfile.TemporaryDirectory() as directory:
            "RUN_APPLE_CONFORMANCE": "false", "RUN_APPLE_DISCOVER": "false",
            "DISCOVER_MACOS_RESULT": "skipped", "DISCOVER_IPHONE_RESULT": "skipped",
            "DISCOVER_IPAD_RESULT": "skipped", "APPLE_PLATFORM_RESULT": "skipped",
+           "APPLE_PLATFORM_MACOS_RESULT": "skipped", "APPLE_PLATFORM_TVOS_RESULT": "skipped",
            "APPLE_RELEASE_COMPILE_RESULT": "skipped",
            "APPLE_CORE_NATIVE_TEST_RESULT": "skipped",
            "APPLE_CONFORMANCE_CORE_RESULT": "skipped",
@@ -294,6 +295,8 @@ with tempfile.TemporaryDirectory() as directory:
            f"real aggregator must accept planned skips: {result.stdout} {result.stderr}")
     for key, value in (("APPLE_PLAN_RESULT", "failure"), ("RUN_APPLE_PLATFORM", ""),
                        ("RUN_APPLE_CORE_NATIVE", ""),
+                       ("APPLE_PLATFORM_MACOS_RESULT", "failure"),
+                       ("APPLE_PLATFORM_TVOS_RESULT", "failure"),
                        ("APPLE_RELEASE_COMPILE_RESULT", "failure"),
                        ("APPLE_RELEASE_COMPILE_RESULT", "success"),
                        ("APPLE_CORE_NATIVE_TEST_RESULT", "failure"),
@@ -326,12 +329,15 @@ with tempfile.TemporaryDirectory() as directory:
            "skipped run summary must explicitly disclaim FEATURES resolution")
     # The merge gate's shape: the platform, Release-compile and core-native legs ran and every conformance and Discover leg skipped.
     gate_env = {**env, "RUN_APPLE_PLATFORM": "true", "RUN_APPLE_CORE_NATIVE": "true",
-                "APPLE_PLATFORM_RESULT": "success", "APPLE_RELEASE_COMPILE_RESULT": "success",
+                "APPLE_PLATFORM_RESULT": "success", "APPLE_PLATFORM_MACOS_RESULT": "success",
+                "APPLE_PLATFORM_TVOS_RESULT": "success",
+                "APPLE_RELEASE_COMPILE_RESULT": "success",
                 "APPLE_CORE_NATIVE_TEST_RESULT": "success"}
     gate = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell], cwd=ROOT,
                           env=gate_env, capture_output=True, text=True)
     expect(gate.returncode == 0, f"aggregator must accept the merge gate's plan: {gate.stderr}")
-    for key in ("APPLE_PLATFORM_RESULT", "APPLE_RELEASE_COMPILE_RESULT", "APPLE_CORE_NATIVE_TEST_RESULT"):
+    for key in ("APPLE_PLATFORM_RESULT", "APPLE_PLATFORM_MACOS_RESULT", "APPLE_PLATFORM_TVOS_RESULT",
+                "APPLE_RELEASE_COMPILE_RESULT", "APPLE_CORE_NATIVE_TEST_RESULT"):
         for value in ("skipped", "failure", "cancelled", ""):
             bad = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell], cwd=ROOT,
                                  env={**gate_env, key: value},
