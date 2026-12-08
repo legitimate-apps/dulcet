@@ -133,6 +133,7 @@ struct Outcome { var errorKind: String? = nil }
     }
     func cancelRetry() {}
     func removeSecuredDownloadInbox() { inboxRemovals += 1 }
+    func notifyDownloadStateChanged() { stateRefreshHandler?() }
     func allSessionTasks() async -> [SessionTask] {
         if !shouldSuspend { return [sessionTask] }
         return await withCheckedContinuation { continuation = $0 }

@@ -925,6 +925,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         }
         librarySession?.onTracksSeen = { [weak self] tracks in
             self?.restoreQueue(from: tracks)
+            self?.downloadController?.refreshWaitingAlbums()
         }
         downloadController?.setStatusHandler { [weak self] id, state in
             self?.receiveDownloadState(state, for: id)
@@ -1108,6 +1109,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                   let track = libraryAlbums.lazy.flatMap(\.tracks).first(where: { $0.id == id }),
                   downloadController?.downloadsEnabled == true else { return }
             downloadController?.requestDownload(track)
+        case let .downloadNow(track):
+            guard currentSnapshot.accountConnection.isConnected,
+                  track.availability == .playable,
+                  downloadController?.downloadsEnabled == true else { return }
+            downloadController?.downloadNow(track)
         case let .requestDownload(track):
             guard currentSnapshot.accountConnection.isConnected,
                   track.availability == .playable,
@@ -3053,6 +3059,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
 }
 
 extension DulcetAccountDataSource: DulcetDownloadStateReading {
+    public func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool {
+        downloadController?.albumHasDownloadsWaitingForWiFi(albumID) == true
+    }
+
     public func downloadState(for id: DulcetProviderItemID) -> DulcetDownloadState {
         if let cached = downloadStateCache[id] { return cached }
         guard let downloadController else { return .notDownloaded }
@@ -3416,6 +3426,9 @@ extension DulcetAccountDataSource: DulcetOfflineLibraryControlling {
 extension DulcetAccountDataSource: DulcetPlaylistDownloading {
     public func playlistDownload(_ playlistRawID: String) -> DulcetPlaylistDownload? {
         (downloadController as? any DulcetPlaylistDownloading)?.playlistDownload(playlistRawID)
+    }
+    public func downloadPlaylistNow(_ playlistRawID: String) {
+        (downloadController as? any DulcetPlaylistDownloading)?.downloadPlaylistNow(playlistRawID)
     }
     public func setPlaylistDownload(_ playlistRawID: String, wanted: Bool) {
         (downloadController as? any DulcetPlaylistDownloading)?.setPlaylistDownload(playlistRawID, wanted: wanted)

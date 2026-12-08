@@ -195,8 +195,11 @@ enum DulcetAppleProduction {
         }
         #if os(macOS) || os(iOS)
         if let downloads = downloads as? DulcetCoreDownloadController {
-            reachability.onCostChange = { [weak downloads] constrained in
-                downloads?.setNetworkExpensiveOrConstrained(constrained)
+            reachability.onDownloadPathChange = { [weak downloads] reachable, restricted, changed in
+                downloads?.networkPathChanged(reachable: reachable, restricted: restricted, topologyChanged: changed)
+            }
+            downloads.refreshDownloadNetworkPath = { [weak reachability] in
+                reachability?.refreshCurrentPath()
             }
             downloads.syncDownloadedAssets = { [weak artworkFetcher, weak librarySession, weak downloads] account, targets in
                 let serverID = account.providerInstanceID
@@ -1679,14 +1682,18 @@ private final class DulcetCoreReaderCancellable: DulcetLibraryReaderCancellable 
 final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
     private var monitor: NWPathMonitor?
     private var previousPath: NWPath?
-    var onCostChange: (@MainActor (Bool) -> Void)?
+    private var deliverPath: (@Sendable (NWPath) -> Void)?
+    var onDownloadPathChange: (@MainActor (Bool, Bool, Bool) -> Void)?
 
     func start(_ handler: @escaping @MainActor (Bool, Bool, Bool) -> Void) {
         stop()
         let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+        let deliver: @Sendable (NWPath) -> Void = { [weak self, weak monitor] path in
             let reachable = path.status == .satisfied
             let constrained = path.isConstrained || path.isExpensive
+            let cellularOnly = path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi) &&
+                !path.usesInterfaceType(.wiredEthernet)
+            let downloadRestricted = path.isConstrained || path.isExpensive || cellularOnly
             let report = Self.describe(path)
             MainActor.assumeIsolated {
                 guard let self, let monitor, self.monitor === monitor else { return }
@@ -1697,17 +1704,24 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
                     ConnectionNetworkEvents.shared.topologyChanged()
                 }
                 DulcetReachabilityLog.write("path \(report)")
-                self.onCostChange?(constrained)
+                self.onDownloadPathChange?(reachable, downloadRestricted, changed)
                 handler(reachable, constrained, handoff)
             }
         }
-        monitor.start(queue: .main)
+        monitor.pathUpdateHandler = deliver
+        deliverPath = deliver
         self.monitor = monitor
+        monitor.start(queue: .main)
+    }
+
+    func refreshCurrentPath() {
+        if let monitor { deliverPath?(monitor.currentPath) }
     }
 
     func stop() {
         monitor?.cancel()
         monitor = nil
+        deliverPath = nil
     }
 
     /// The path in words for the log: its status, why it is unsatisfied, and the kinds of

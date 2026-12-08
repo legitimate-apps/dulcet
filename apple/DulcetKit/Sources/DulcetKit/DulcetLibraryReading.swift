@@ -133,6 +133,11 @@ public protocol DulcetReachabilityMonitoring: AnyObject {
     /// Starts reporting; the handler receives the current state at once and every change after.
     func start(_ handler: @escaping @MainActor (_ reachable: Bool, _ constrained: Bool, _ pathChanged: Bool) -> Void)
     func stop()
+    func refreshCurrentPath()
+}
+
+public extension DulcetReachabilityMonitoring {
+    func refreshCurrentPath() {}
 }
 
 /// Runs an action once, after a delay measured by the monotonic clock, on the main actor. The
@@ -575,6 +580,7 @@ public final class DulcetLibrarySession {
         reader?.setForeground(foreground)
         onConnectionEnvironmentChanged?(foreground, lastReachable != false)
         if foreground {
+            reachability?.refreshCurrentPath()
             reconnect()
         } else if !canRetryConnection() {
             endRecoveryRetries()

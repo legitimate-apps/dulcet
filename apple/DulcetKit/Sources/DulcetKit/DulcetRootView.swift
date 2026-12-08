@@ -1255,7 +1255,7 @@ private struct DulcetLibraryRouteView: View {
                                 if state == .downloaded || state == .stale {
                                     store.removeDownload(track.id)
                                 } else {
-                                    store.downloadTrack(track.id)
+                                    store.requestDownload(track, downloadNow: state == .waitingForWiFi)
                                 }
                             }
                             : nil,
@@ -1651,7 +1651,7 @@ private struct DulcetStateSurface: View {
                             if state == .downloaded || state == .stale {
                                 store.removeDownload(track.id)
                             } else {
-                                store.downloadTrack(track.id)
+                                store.requestDownload(track, downloadNow: state == .waitingForWiFi)
                             }
                         }
                         : nil,
