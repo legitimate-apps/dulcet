@@ -2,22 +2,24 @@
 """Decide which apple-ci legs a run needs, and check afterwards that each did what was planned.
 
 spec §21.6. The merge gate is small: a pull request and a push to `main` run `apple-platform` (every
-Apple app built, the Kit tests and the UI smoke) only when their diff changes something an Apple build
-can read, and never run the full UI conformance jobs. The nightly schedule and a plain dispatch run
-every leg; a release requires such a full run green on the exact commit it ships
+Apple app built, the Kit tests and the UI smoke) and `apple-release-compile` only when their diff
+changes something an Apple build can read, run `apple-core-native-test` (`:core:macosArm64Test`)
+when their diff changes core or build inputs, and never run the full UI conformance jobs. A plain
+dispatch runs every leg; a PROD release requires such a full run green on the exact commit it ships
 (tools/release_plan.py). --conformance-only true runs conformance and Discover; --discover-only true
 runs only the three Discover jobs as a diagnostic, without qualifying as a full release run. The
 required `apple-ci` job always runs, because a check that never reports blocks a merge forever.
 
   plan-apple-legs plan --event EVENT [--changed-files FILE] [--push-before SHA]
                        [--conformance-only true|false] [--discover-only true|false]
-      Prints `platform=true|false`, `conformance=true|false` and `discover=true|false` as step
-      outputs on stdout, and the reason on stderr. On a pull request or push the changed paths come
-      from FILE (one per line) or, when it is omitted, from git: the merge commit Actions checks out
-      for a pull request (`HEAD^1..HEAD`), and for a push the single commit whose only parent is
-      --push-before. A diff that cannot be read that way, or reads empty, plans the platform leg.
-      Unknown events plan every leg. --conformance-only and --discover-only apply only to
-      workflow_dispatch; they cannot change an automatic event's plan.
+      Prints `platform=true|false`, `core_native=true|false`, `conformance=true|false` and
+      `discover=true|false` as step outputs on stdout, and the reason on stderr. On a pull request
+      or push the changed paths come from FILE (one per line) or, when it is omitted, from git:
+      the merge commit Actions checks out for a pull request (`HEAD^1..HEAD`), and for a push the
+      single commit whose only parent is --push-before. A diff that cannot be read that way, or
+      reads empty, plans the platform and core_native legs. Unknown events plan every leg.
+      --conformance-only and --discover-only apply only to workflow_dispatch; they cannot change an
+      automatic event's plan.
 
   plan-apple-legs require-leg PLANNED RESULT
       Exits 0 only for (PLANNED=true, RESULT=success) or (PLANNED=false, RESULT=skipped). Every
@@ -115,11 +117,28 @@ NOT_APPLE = (
 ALWAYS_APPLE = (".github/workflows/apple-ci.yml",) + tuple(
     pattern for name in GRADLE_INPUTS for pattern in (name, "*/" + name))
 
+# Subset of Apple-affecting paths that can change `:core:macosArm64Test` (native SQLite driver +
+# Kotlin/Native core tests): Apple-compiled `core/` sources, Gradle/toolchain config, and the
+# workflow/planner definitions themselves. Swift-only `apple/` changes skip this leg.
+CORE_NATIVE_INPUTS = (
+    "core/*",
+    "gradle/*",
+    ".github/workflows/apple-ci.yml",
+    "tools/ci/plan-apple-legs",
+    "tools/export_toolchain.py",
+) + tuple(pattern for name in GRADLE_INPUTS for pattern in (name, "*/" + name))
+
 
 def apple_affecting(path: str) -> bool:
     if any(fnmatch.fnmatchcase(path, pattern) for pattern in ALWAYS_APPLE):
         return True
     return not any(fnmatch.fnmatchcase(path, pattern) for pattern in NOT_APPLE)
+
+
+def core_native_affecting(path: str) -> bool:
+    return apple_affecting(path) and any(
+        fnmatch.fnmatchcase(path, pattern) for pattern in CORE_NATIVE_INPUTS
+    )
 
 
 # Events whose plan is read from their diff. Both are part of the merge gate (spec §21.6).
@@ -182,6 +201,17 @@ def push_diff(before: str) -> list[str] | None:
     return names_between("HEAD^1", "HEAD")
 
 
+def plan_core_native(event: str, changed: list[str] | None, conformance_only: bool = False, discover_only: bool = False) -> bool:
+    """Whether `:core:macosArm64Test` should run for this event and diff."""
+    if event == "workflow_dispatch" and (discover_only or conformance_only):
+        return False
+    if event not in GATE_EVENTS:
+        return True
+    if changed is None or not changed:
+        return True
+    return any(core_native_affecting(path) for path in changed)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -216,14 +246,18 @@ def main() -> int:
         else:
             changed = push_diff(arguments.push_before)
     platform, conformance, reason = plan(arguments.event, changed, arguments.conformance_only == "true", arguments.discover_only == "true")
+    core_native = plan_core_native(arguments.event, changed, arguments.conformance_only == "true", arguments.discover_only == "true")
     discover = conformance or (arguments.event == "workflow_dispatch" and arguments.discover_only == "true")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(f"Apple leg plan: platform={str(platform).lower()}, "
+                         f"core_native={str(core_native).lower()}, "
                          f"conformance={str(conformance).lower()}, discover={str(discover).lower()}. {reason}\n\n")
     print(f"APPLE LEG PLAN platform={str(platform).lower()} "
+          f"core_native={str(core_native).lower()} "
           f"conformance={str(conformance).lower()} discover={str(discover).lower()}: {reason}", file=sys.stderr)
     print(f"platform={str(platform).lower()}")
+    print(f"core_native={str(core_native).lower()}")
     print(f"conformance={str(conformance).lower()}")
     print(f"discover={str(discover).lower()}")
     return 0

@@ -244,8 +244,8 @@ that must argue against the recorded rationale, not a blank to fill in.
 1. **Apple platforms launch first; Android no longer blocks launch.** Android work continues and its
    tests stay in `core-ci`, but an Apple release does not wait for Android parity.
 2. **The merge gate is small:** core, data-safety and server-write tests, a build of every app and a
-   small UI smoke test. **The full UI and screenshot suites run nightly and before each release.**
-   Mechanics: spec §21.6.
+   small UI smoke test. **The full UI and screenshot suites run on dispatch and before each PROD
+   release** (amended 2026-12-07; schedule triggers removed). Mechanics: spec §21.6.
 3. **"Full suite for PROD only"** (2026-11-16). A DEV build needs the merge gate green on its
    commit; the full UI suite is required before a PROD release, never for DEV. Its failures are fix
    work, not a DEV hold.

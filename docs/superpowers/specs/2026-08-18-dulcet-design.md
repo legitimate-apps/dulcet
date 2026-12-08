@@ -7318,41 +7318,50 @@ runs before a release build." `main` requires `apple-ci` with strict up-to-date 
 §21.5 every landing waited for one full run, about 64 minutes (platform leg ~49, conformance leg ~63,
 in parallel), and a docs-only or Android-only pull request paid it too.
 
-**Maintainer decision, 2026-11-15 ("Smaller gate"):** "Required: core, data-safety and server-write
-tests, a build of every app and a small UI smoke test. The full UI and screenshot suites run nightly
-and before each release." The merge gate is `core-ci`, `parity-gate` and `apple-ci`'s
-`apple-platform` leg: every Apple app built, the Kit tests on macOS, iPhone and tvOS, the macOS design
-captures and four iPhone UI tests (full display, credential entry clearing the action dock, the
-first-run library title, and the compact shell opening Now Playing). `apple-platform`'s iPadOS steps,
-the conformance, connections and Discover/Wishlist jobs run in `apple-ci`'s nightly `schedule` run
-and in a plain full dispatch; the design tour runs nightly too. The concurrency group includes the
-event name, so a merge cannot cancel the nightly or a release's full dispatch.
+**Maintainer decision, 2026-11-15 ("Smaller gate"), amended 2026-12-07 (dispatch-only full UI suite):**
+"Required: core, data-safety and server-write tests, a build of every app and a small UI smoke test."
+The merge gate is `core-ci` (`core-build`, `conformance-env-linux`, and the phone/TV `android-emulator`
+playback legs), `parity-gate`, and `apple-ci`'s merge-gate legs: `apple-platform` (every Apple app
+built in Debug, the Kit tests on macOS, iPhone and tvOS, the macOS design captures and four iPhone UI
+tests: full display, credential entry clearing the action dock, the first-run library title, and the
+compact shell opening Now Playing), `apple-release-compile` in parallel (unsigned Release-configuration
+builds of all five app schemes `release.yml` archives), and `apple-core-native-test` in parallel when
+core or Gradle build inputs change (`:core:macosArm64Test` against the native SQLite driver).
+`apple-platform`'s iPadOS steps, the conformance, connections and Apple Discover/Wishlist jobs,
+`apple-design-tour`, and `core-ci`'s `discover-wishlist-android` run on `workflow_dispatch` only —
+neither `apple-ci` nor `apple-design-tour` carries a `schedule` trigger. The concurrency group includes
+the event name, so a merge cannot cancel a release's full dispatch.
 
 **Normative:**
 
 1. **`apple-plan` decides the legs**, on `ubuntu-latest`, with `tools/ci/plan-apple-legs`.
-   **Amended 2026-11-15 (smaller merge gate, decision above):** a pull request and a push
-   to `main` are both merge-gate events. Each plans `apple-platform` when its change has an Apple
-   input and never plans the conformance jobs. A push reads its own diff from the checkout: exactly
+   **Amended 2026-11-15 and 2026-12-07:** a pull request and a push
+   to `main` are both merge-gate events. Each plans `apple-platform` and `apple-release-compile`
+   (`platform=true`) when its change has an Apple input, plans `apple-core-native-test`
+   (`core_native=true`) when its change touches shared Kotlin core or Gradle build inputs, and never
+   plans the conformance or Discover jobs. A push reads its own diff from the checkout: exactly
    one commit whose sole parent is the event's `before`. A missing, all-zero or unrelated `before`,
-   a multi-commit push or a merge commit plans the platform leg. `apple-plan` needs only
-   `contents: read`; it makes no API request, and no run reuses or inherits another run's proof.
-   The nightly `schedule` run and plain manual dispatches plan every leg. The boolean dispatch input
-   `conformance_only` defaults to `false`; setting it to `true` plans all conformance jobs and
-   skips `apple-platform`. It affects only `workflow_dispatch`, never push or pull requests.
+   a multi-commit push or a merge commit plans the merge-gate legs (`platform=true`,
+   `core_native=true`). `apple-plan` needs only `contents: read`; it makes no API request, and no
+   run reuses or inherits another run's proof.
+   Plain manual `workflow_dispatch` runs plan every leg (`platform`, `core_native`, `conformance`,
+   `discover`). Neither `apple-ci.yml` nor `apple-design-tour.yml` declares a `schedule` trigger.
+   The boolean dispatch input `conformance_only` defaults to `false`; setting it to `true` plans all
+   conformance jobs (and `discover`) and skips `apple-platform` and `apple-release-compile`. It
+   affects only `workflow_dispatch`, never push or pull requests.
    A merge-gate run never plans the
    conformance jobs (`apple-conformance-core`, `apple-conformance-connections`, its three native device jobs and
    `apple-conformance-ipad-iphone`, which share one
-   `conformance` plan output since 2026-10-03), and plans `apple-platform` when its change has an Apple
-   input. Apple inputs are
+   `conformance` plan output since 2026-10-03), and plans `apple-platform` and `apple-release-compile`
+   when its change has an Apple input. Apple inputs are
    defined by exclusion: every path counts except documentation, `FEATURES.yml`, Android sources, the
    other workflows and repository metadata, the Kotlin source sets no Apple target compiles
    (`android*` and `jvm*` under `core/src` and `core-conformance/src`), and a named list of tools no
    Apple leg reads. Gradle
    build files count wherever they are, and `apple-ci.yml` always counts. A new directory or tool
    therefore runs the platform leg until someone decides otherwise, and anything the planner cannot
-   establish (a checkout that is not a two-parent merge, a failed or empty diff) plans the platform
-   leg. `tools/test-plan-apple-legs` proves the classification in both directions, and that no
+   establish (a checkout that is not a two-parent merge, a failed or empty diff) plans the merge-gate
+   legs. `tools/test-plan-apple-legs` proves the classification in both directions, and that no
    excluded tool is named in code by any Apple input.
 2. **The legs are skipped by a job condition, never by a workflow `paths:` filter.** **OBSERVED**
    (GitHub Docs, *Troubleshooting required status checks*, fetched 2026-09-29): a workflow skipped by
@@ -7362,49 +7371,51 @@ event name, so a merge cannot cancel the nightly or a release's full dispatch.
    and the required job named `apple-ci`
    always runs (`if: always()`) and decides.
    `discover` follows `conformance`, so a merge-gate run skips all three Discover/Wishlist jobs and
-   a full run runs them; diagnostic Discover-only dispatch remains dispatch-only.
+   a full dispatch runs them; diagnostic Discover-only dispatch remains dispatch-only.
 3. **`apple-ci` checks each leg against the plan:** the plan job must succeed, a planned leg must
    report `success`, and an unplanned leg must report `skipped`. Anything else fails, including an
    empty plan output. It downloads and resolves `FEATURES.yml` evidence only on a run that planned
-   every leg: the nightly run or a plain full dispatch. A merge-gate run does not download JUnit or
+   every leg: a plain full dispatch. A merge-gate run does not download JUnit or
    resolve Apple `FEATURES.yml` identities, and its summary says evidence was not resolved. Full
-   resolution runs before release in the release commit's required full run. A full run reports
-   resolution as pending until the
+   resolution runs before a PROD release in the release commit's required full dispatch. A full run
+   reports resolution as pending until the
    blocking verifier executes; its success remains necessary for a green aggregator.
 4. **A release build requires its channel's gate** (maintainer decision 2026-11-16, "Full suite
    for PROD only"). `release.yml` runs `tools/release_plan.py full-run-gate` with the plan's
    channel before any step reads a secret. **DEV** needs the merge gate on the exact commit: every
-   required check green, and one `apple-ci` check suite in which both `apple-ci` and
-   `apple-platform` succeeded (the push to `main` provides it; a nightly or plain dispatch suite
-   qualifies too). A newer failed nightly does not hold DEV back: full-suite failures are fix work,
-   not a DEV hold. A push that skipped `apple-platform` does not qualify. **PROD** needs the full
-   run: every required check and `apple-platform`, `apple-conformance-core`,
+   required check green, and one `apple-ci` check suite in which `apple-ci`, `apple-platform`, and
+   `apple-release-compile` succeeded (the push to `main` provides it; a plain dispatch suite
+   qualifies too). A push that skipped `apple-platform` does not qualify. **PROD** needs the full
+   run: every required check and `apple-platform`, `apple-release-compile`, `apple-conformance-core`,
    `apple-conformance-ipad`, `apple-conformance-iphone`, `apple-conformance-connections` and its
    three native device jobs all concluded `success` on the exact commit, all in the latest
    `apple-ci` aggregator's check suite; results from separate runs cannot be combined. Check IDs
    determine recency, not API response order. Neither a conformance-only dispatch nor a merge-gate
-   push satisfies PROD; the nightly run or a plain full dispatch on the release commit can.
+   push satisfies PROD; a plain full dispatch on the release commit does.
    `tools/verify_release_policy.py` fails when a full-run-only `apple-ci` job is missing from
    `release_plan.py`'s `FULL_RUN_JOBS`, when `release.yml` does not pass the channel, and when the
    gate accepts PROD on the merge gate alone or refuses DEV with its merge gate green. Only a dry
    run may waive the gate, and only with the explicit `skip_full_run_gate` input, which defaults
    to `false`.
-5. **`core-ci` is unchanged**, including `conformance-env-linux` on every pull request (about 3.5
-   minutes), so the Linux and Android live-server conformance still gates every merge.
+5. **`core-ci` keeps its merge-gate core and playback legs unconditional**, including `core-build`,
+   `conformance-env-linux` (about 3.5 minutes) and the `android-emulator` phone and TV playback legs
+   on every pull request and push to `main`, so Linux and Android live-server conformance and playback
+   still gate every merge. `discover-wishlist-android` runs on `workflow_dispatch` only via
+   `core-plan` (`discover == 'true'`), matching the Apple Discover/Wishlist legs; `core-ci` downloads
+   and resolves Android `FEATURES.yml` parity evidence on that dispatch.
 
 **What this gives up, stated so it is not rediscovered as a defect.** A pull request can merge with
 a change that breaks Darwin conformance, an iPad layout, a conformance-only control
-(`tools/test-darwin-*` and the other steps in that leg) or an Apple `FEATURES.yml` citation. The
-main push does not catch it either: it runs the same merge gate. The nightly full run exposes it to
-`main-health` within a day, and no release can ship without a full run and full evidence
-resolution on its commit. Since 2026-11-16 that holds for PROD; a DEV build needs only the merge
-gate, so a DEV build can carry a Darwin conformance break the nightly run has already reported.
-A pull request that changes the conformance leg's own
-machinery can be proved before merge by dispatching `apple-ci` on its branch. A plain dispatch
-plans every leg; `conformance_only=true` proves just conformance after the same head's PR platform
-check has succeeded, saving one macOS job. The command and required conclusions are in `docs/MERGING.md`.
-A dispatch's checks do not appear on the pull request (same GitHub page), so this is evidence for the
-reviewer, not a merge gate.
+(`tools/test-darwin-*` and the other steps in that leg), `discover-wishlist-android`, or a
+`FEATURES.yml` citation. The main push does not catch it either: it runs the same merge gate, and
+there is no nightly scheduled run to surface it between dispatches. No PROD release can ship without
+a full dispatch and full evidence resolution on its commit; a DEV build needs only the merge gate.
+A pull request that changes server-protocol or conformance machinery can be proved before merge by
+dispatching `apple-ci` (or `core-ci`) on its branch. A plain `apple-ci` dispatch plans every leg;
+`conformance_only=true` proves just conformance after the same head's PR platform check has
+succeeded, saving the platform and release-compile jobs. The command and required conclusions are in
+`docs/MERGING.md`. A dispatch's checks do not appear on the pull request (same GitHub page), so this
+is evidence for the reviewer, not a merge gate.
 
 ---
 
@@ -8165,6 +8176,27 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-07 — the full UI suite runs on dispatch only** (§21.6).
+Removed the `schedule` triggers from `apple-ci.yml` and `apple-design-tour.yml`, moved `core-ci`'s
+`discover-wishlist-android` to `workflow_dispatch` only via `core-plan`, added parallel
+`apple-release-compile` (unsigned Release builds of all five `release.yml` app schemes) and
+`apple-core-native-test` (`:core:macosArm64Test` against the native SQLite driver on core/build
+changes) to `apple-ci`'s merge gate, and removed the pre-PR `android-test-soak` requirement from
+`CLAUDE.md` (the soak workflow remains dispatchable on demand). OBSERVED on public CI runs
+2026-12-03 through 2026-12-07: the scheduled `apple-ci` full run consumed 11 macOS jobs and 9.6 to
+11.8 runner-hours per night and failed on 12-04, 12-05 and 12-06 (runs `47354190539`, `47535364922`,
+`47666429905`) on hosted-simulator UI failures tracked under issue #343 — on 12-06,
+`apple-conformance-core`'s 137-minute step died on a tvOS UI test with "Critical process HeadBoard
+crashed" after the native Kotlin and core-conformance Gradle steps passed — and fired late between
+14:27 and 18:41 UTC during working hours, queueing PR CI behind it on `xcode-27` runners; the
+scheduled `apple-design-tour` run failed on 12-03, 12-04, 12-05 and 12-06 while a 12-02 manual
+dispatch passed; and on `main` at `f8cfab2b`, `discover-wishlist-android` errored in
+`everywherePagesAndHeldRoute` on an Apple-only change, opening main-health issue #574. Meanwhile,
+PR #566 broke DEV TestFlight archive (`release.yml` run `47800789821`) with a `#if DEBUG`-only symbol
+that Debug PR CI could not see. Full UI suites now run on plain `workflow_dispatch` (including the
+required full run before every PROD cut); `core-build`, `conformance-env-linux`, and the phone/TV
+`android-emulator` playback legs continue to gate every PR and `main` push.
 
 **2026-12-06 — Apple playback rides out network loss, stalls and interruptions (§12.9).**
 A song that has already played rides out a mid-song network loss from the buffer by asking for the

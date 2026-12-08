@@ -139,3 +139,12 @@ tasks.withType<AbstractTestTask>().configureEach {
         showStackTraces = true
     }
 }
+
+// AppleConnectionOwnershipTest needs the multipath TLS fixture + CA started by
+// apple-conformance-connections; standalone native SQLite runs exclude only that class.
+val excludeFixtureTests = providers.gradleProperty("dulcet.excludeFixtureTests").orNull == "true"
+tasks.withType<org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeTest>().configureEach {
+    if (name == "macosArm64Test" && excludeFixtureTests) {
+        filter.excludeTestsMatching("com.legitimateapps.dulcet.core.AppleConnectionOwnershipTest")
+    }
+}
