@@ -694,6 +694,11 @@ public final class DulcetLibrarySession {
             } else {
                 if recovers, !serverIdentityRejected {
                     beginRecoveryGrace()
+                    // A new path retires a reconnect still running on the old one, which then
+                    // answers "unreachable" about a route the phone has left. The attempt moves on so
+                    // that answer is dropped, as a fresh reconnect's start would have dropped it; the
+                    // reconnect asked for below runs as its follow-up once it has answered.
+                    if reconnectInFlightGeneration == readerGeneration { connectionAttempt += 1 }
                     reader.networkPathRestored()
                     reconnect()
                 } else {
@@ -1387,6 +1392,12 @@ public final class DulcetReaderSearchModel {
     @ObservationIgnored private var subscription: (any DulcetLibrarySearchSubscribing)?
     @ObservationIgnored private var subscribedGeneration: Int?
     @ObservationIgnored private var subscriptionRevision = 0
+    /// The session and reader generation the held publication was answered by: rows are kept across
+    /// a reopen only for the reader that answered them, never another account's or server's.
+    @ObservationIgnored private var publicationSource: (session: ObjectIdentifier, generation: Int)?
+    /// Whether the open subscription has answered yet. Rows kept across a reopen were the last
+    /// subscription's, so the reopened one's first server answer is still a fresh one.
+    @ObservationIgnored private var subscriptionAnswered = false
 
     public init() {}
 
@@ -1398,20 +1409,29 @@ public final class DulcetReaderSearchModel {
             let revision = subscriptionRevision
             // Coming back to Search with the same text keeps the answer held for it: the reader is
             // asked again, but the screen does not flash "Searching the server..." and wait for an
-            // answer it already has (§16.15, round 18). Another text's answer is not kept.
-            if publication?.query != query {
+            // answer it already has (§16.15, round 18). Another text's answer is not kept, nor one
+            // a replaced reader gave (another account or server): that reader answered nothing for
+            // this one.
+            let source = (session: ObjectIdentifier(session), generation: session.readerGeneration)
+            if publication?.query != query || publicationSource?.session != source.session
+                || publicationSource?.generation != source.generation {
                 publication = nil
+                publicationSource = nil
             }
             subscribedGeneration = session.readerGeneration
+            subscriptionAnswered = false
             subscription = session.subscribeSearch { [weak self, weak session] publication in
                 guard let self, let session, self.subscriptionRevision == revision,
                       publication.query == self.query else { return }
                 if publication.scope.isConnectionFailure {
                     session.noteSurfaceTransportFailure()
-                } else if publication.scope == .serverAndDevice, self.current?.scope != .serverAndDevice {
+                } else if publication.scope == .serverAndDevice,
+                          self.current?.scope != .serverAndDevice || !self.subscriptionAnswered {
                     session.noteFreshServerAnswer()
                 }
                 self.publication = publication
+                self.publicationSource = source
+                self.subscriptionAnswered = true
             }
         }
         subscription?.updateQuery(query)
