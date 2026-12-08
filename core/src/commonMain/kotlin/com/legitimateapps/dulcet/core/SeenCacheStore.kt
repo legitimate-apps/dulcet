@@ -223,6 +223,9 @@ internal enum class CacheEntitySource(val clearsGone: Boolean) {
     SongLookup(false),
 }
 
+/** The lowest sequence a write may carry: every request ever issued outranks it, or ties it. */
+internal const val LOWEST_ISSUE_SEQ = 1L
+
 /** The issue sequence, wall-clock and epoch a response is written under. */
 internal data class CacheWriteStamp(
     val issueSeq: Long,
@@ -562,6 +565,25 @@ internal class BoundSeenCache internal constructor(
      */
     fun writeEntities(stamp: CacheWriteStamp, source: CacheEntitySource, entities: CacheEntities): Set<String> =
         database.transactionWithResult { writeEntitiesInTransaction(stamp, source, entities) }
+
+    /**
+     * Keeps what the device was told about tracks outside a library read (AutoPlay's answer,
+     * §14.8) for tracks this namespace holds no row for, so a relaunch can name their queue rows
+     * without the network. Insert-only, at the lowest issue sequence: a row the reader already
+     * holds (fresher, gone or identity-only) is left exactly as it is, and any later read
+     * rewrites these. Written as a song lookup, so it is neither presence nor membership.
+     * Returns the raw ids written.
+     */
+    fun rememberUnseenTracks(tracks: List<CacheTrackRecord>): Set<String> = database.transactionWithResult {
+        val stamp = CacheWriteStamp(LOWEST_ISSUE_SEQ, now(), null)
+        val written = mutableSetOf<String>()
+        for (track in tracks.distinctBy { it.rawId }) {
+            if (queries.selectTrackIssueSeq(serverId, track.rawId).executeAsOneOrNull() != null) continue
+            val unclaimed = track.copy(userState = track.userState.copy(inLibrary = null))
+            if (upsertTrack(stamp, CacheEntitySource.SongLookup, unclaimed, albumOrdinal = null)) written += track.rawId
+        }
+        written
+    }
 
     private fun writeEntitiesInTransaction(
         stamp: CacheWriteStamp,

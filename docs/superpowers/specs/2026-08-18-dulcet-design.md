@@ -3433,8 +3433,12 @@ the switch.
   the current entry as always. Switching AutoPlay off, or turning Shuffle or Repeat on, removes the
   AutoPlay entries that have not played; the current one plays on.
 - **A relaunch shows every persisted AutoPlay row.** The queue keeps each row's identity and policy
-  when the process exits; what it does not keep is the display metadata of a row nobody had read
-  yet, which lived only in that process's memory. On the next launch the shell reads the missing
+  when the process exits. On Apple, when the queue takes AutoPlay's answer, the device also keeps
+  each taken track's display metadata in the account's seen-cache — only for tracks it holds no row
+  for, at the lowest issue sequence so any later read replaces it, as a song lookup so it never marks
+  a gone track present, and without library membership — so the next launch names those rows from
+  the device, with or without a network. What it cannot name (a row the cache lost, or another
+  platform's queue) is read as follows. On the next launch the shell reads the missing
   metadata for the AutoPlay rows after the current entry — at most 25 of them, at most 2 reads in
   flight, so playback's own start and preload reads never wait behind them — merges each answer
   into its track catalog and refreshes Up Next's rows, so Up Next shows every row the queue kept, in
@@ -8275,6 +8279,26 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-08 — AutoPlay rows restore from the cache after a relaunch (§14.8).** The relaunch fill
+needed the network: offline, a paused queue's AutoPlay rows stayed hidden after the app was relaunched,
+because their metadata lived only in the old process's memory. When the Apple queue takes AutoPlay's
+answer, `ApplePlaybackQueueClient.appendAutoplay(key:items:account:tracks:)` now passes the taken
+tracks to `BoundSeenCache.rememberUnseenTracks`, which inserts a cache row only where the account's
+namespace has none, at issue sequence 1 (any library read outranks it), as a song lookup (it never
+clears `gone`) and with library membership left unknown (it never reaches `membershipSink`). It goes
+through the same identity and exact-binding gate as `cachedQueueTracks` and never purges or rebinds a
+namespace. The launch's existing `cachedQueueTracks` read then names the rows. The fill read stays for
+what the cache cannot name. `DulcetNowPlaying.withQueueRows` now sets `currentIndex` to the current
+row's index in the rows it publishes, which it had left stale when rows arrived before the current
+one. OBSERVED: `SeenCacheStoreTest.autoplayTracksFillOnlyRowsTheCacheLacksAndNeverClaimPresenceOrMembership`
+(a new row is written; an existing row, a gone row and membership are untouched; a later lookup
+rewrites the row), and
+`DulcetCorePlaybackSystemTests/testAutoPlayRowsRestoreFromTheDeviceAfterARelaunchWithNoNetwork` (eight
+AutoPlay tracks no read had seen; the relaunch names all eight, in order, with their title, artist,
+album, artwork and duration, while no queued-track lookup ever answers and none is asked), which fails
+without the change. ASSUMED: Android keeps AutoPlay metadata only in memory as Apple did before this
+change, so Android's relaunch still depends on reads; it is not changed here.
 
 **2026-12-08 — A quick flick anywhere on an Up Next row removes it (§14.1).**
 On iOS, a passive row-sized marker lets the list's existing recognizer track title, artwork and empty-row touches without

@@ -35,6 +35,46 @@ public class ApplePlaybackQueueItemDto(
     )
 }
 
+/** One credit of an [ApplePlaybackAutoplayTrackDto]; [role] is `Artist` or `AlbumArtist`. */
+public class ApplePlaybackQueueCreditDto(
+    public val role: String,
+    public val name: String,
+    public val artistRawId: String?,
+)
+
+/**
+ * What AutoPlay's answer said about one track (§14.8), kept so a relaunch names its queue row
+ * from this device. Negative numbers mean unknown; [sourceContainer] is a core container name.
+ */
+public class ApplePlaybackAutoplayTrackDto(
+    public val rawId: String,
+    public val title: String,
+    public val credits: List<ApplePlaybackQueueCreditDto>,
+    public val albumTitle: String?,
+    public val albumRawId: String?,
+    public val discNumber: Int,
+    public val trackNumber: Int,
+    public val durationMilliseconds: Long,
+    public val sourceContainer: String?,
+    public val artworkKey: String?,
+) {
+    internal fun toCacheRecord(): CacheTrackRecord = CacheTrackRecord(
+        rawId = rawId,
+        albumRawId = albumRawId,
+        title = title,
+        albumTitle = albumTitle,
+        credits = credits.map { credit ->
+            CacheCredit(if (credit.role == "AlbumArtist") CreditRole.AlbumArtist else CreditRole.Artist,
+                credit.name, credit.artistRawId)
+        },
+        discNumber = discNumber.takeIf { it >= 0 },
+        trackNumber = trackNumber.takeIf { it >= 0 },
+        durationMilliseconds = durationMilliseconds.takeIf { it >= 0 },
+        sourceContainer = sourceContainer?.let { name -> AudioContainer.entries.firstOrNull { it.name == name } },
+        artworkKey = artworkKey,
+    )
+}
+
 /** An AutoPlay request (§14.8): fetch up to [count] tracks like the seed, none of [excludedRawIds]. */
 public class ApplePlaybackAutoplayRequestDto internal constructor(
     public val key: String,
@@ -262,17 +302,9 @@ public class ApplePlaybackQueueClient private constructor(
     /** Exact queued metadata from this account's local seen-cache. No download index or
      * network read is needed to name the last selected track at launch. */
     public fun cachedQueueTracks(account: PlaybackEndpointAccount): List<AppleLibraryReaderItem> = try {
-        val store = databaseStore
         val snapshot = controller?.snapshot()
-        val authorized = identityDatabaseName?.let {
-            AppleLibraryReaderIdentityAuthorization.capture(it, account.providerInstanceId).currentToken() != null
-        } ?: false
-        val binding = database?.seenCacheQueries?.selectBinding(account.providerInstanceId)?.executeAsOneOrNull()
-        val sameBinding = binding == null || (binding.normalized_base_url == account.normalizedBaseUrl
-            && binding.username == account.username)
-        if (store == null || snapshot == null || !authorized || !sameBinding) emptyList() else {
-            val cache = SeenCacheStore(store, SeenCacheWallClock { ApplePlaybackWallClock.nowEpochMilliseconds() }).bind(CacheBinding(
-                account.providerInstanceId, account.normalizedBaseUrl, account.username))
+        val cache = snapshot?.let { accountCache(account) }
+        if (snapshot == null || cache == null) emptyList() else {
             snapshot.entries.distinctBy { it.itemId }.mapNotNull { entry ->
                 if (entry.itemId.providerInstanceId != account.providerInstanceId) null else
                     cache.track(entry.itemId.rawId)?.takeUnless { it.row.gone || it.metadataMissing }
@@ -280,6 +312,22 @@ public class ApplePlaybackQueueClient private constructor(
             }
         }
     } catch (_: Throwable) { emptyList() }
+
+    /** This account's seen-cache, only while its identity holds and the stored binding is this
+     * account's own: a queue facade never purges or rebinds a namespace. */
+    private fun accountCache(account: PlaybackEndpointAccount): BoundSeenCache? {
+        val store = databaseStore ?: return null
+        val authorized = identityDatabaseName?.let {
+            AppleLibraryReaderIdentityAuthorization.capture(it, account.providerInstanceId).currentToken() != null
+        } ?: false
+        if (!authorized) return null
+        val binding = database?.seenCacheQueries?.selectBinding(account.providerInstanceId)?.executeAsOneOrNull()
+        val sameBinding = binding == null || (binding.normalized_base_url == account.normalizedBaseUrl
+            && binding.username == account.username)
+        if (!sameBinding) return null
+        return SeenCacheStore(store, SeenCacheWallClock { ApplePlaybackWallClock.nowEpochMilliseconds() }).bind(CacheBinding(
+            account.providerInstanceId, account.normalizedBaseUrl, account.username))
+    }
 
     /** Network reachability changes queue eligibility without changing or deleting queue entries. */
     public fun setNetworkAvailable(available: Boolean) {
@@ -509,6 +557,36 @@ public class ApplePlaybackQueueClient private constructor(
         items: List<ApplePlaybackQueueItemDto>,
     ): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().appendAutoplay(key, items.map(ApplePlaybackQueueItemDto::toQueueItem))
+    }
+
+    /**
+     * Answers AutoPlay request [key] and keeps [tracks]' metadata for the rows the queue took, so
+     * a relaunch restores every AutoPlay row from this device, online or offline (§14.8). Only
+     * rows [account]'s seen-cache lacks are written ([BoundSeenCache.rememberUnseenTracks]).
+     */
+    public fun appendAutoplay(
+        key: String,
+        items: List<ApplePlaybackQueueItemDto>,
+        account: PlaybackEndpointAccount?,
+        tracks: List<ApplePlaybackAutoplayTrackDto>,
+    ): ApplePlaybackQueueTransitionDto {
+        val transition = appendAutoplay(key, items)
+        if (account != null && tracks.isNotEmpty()) rememberQueuedAutoplayTracks(account, tracks)
+        return transition
+    }
+
+    private fun rememberQueuedAutoplayTracks(account: PlaybackEndpointAccount, tracks: List<ApplePlaybackAutoplayTrackDto>) {
+        try {
+            val queued = controller?.snapshot()?.entries.orEmpty()
+                .filter { it.itemId.providerInstanceId == account.providerInstanceId }
+                .mapTo(mutableSetOf()) { it.itemId.rawId }
+            val taken = tracks.filter { it.rawId in queued }
+            if (taken.isEmpty()) return
+            accountCache(account)?.rememberUnseenTracks(taken.map(ApplePlaybackAutoplayTrackDto::toCacheRecord))
+        } catch (_: Throwable) {
+            // Remembering is an optimisation; the relaunch fill still reads missing rows. No
+            // exception crosses Objective-C.
+        }
     }
 
     /** `endOfTrack`, `endOfQueue`, or null to clear. */
