@@ -1960,6 +1960,40 @@ func reconnectsAskedForWhileOneRunsCoalesceIntoAtMostOneFollowUp() throws {
     #expect(reconnects() == 2, "and nothing more: requests that arrived with it were one")
 }
 
+/// A reconnect that is still running when its reader is replaced is never answered to the session.
+/// The new reader's reconnects must still run: a coalescing mark left behind by the old reader would
+/// make every later reconnect join one that can no longer answer, and the library would never
+/// reconnect again until the app was relaunched.
+@Test @MainActor
+func aReconnectLeftRunningByAReplacedReaderDoesNotHoldBackTheNewReadersReconnects() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    let live = DulcetReaderConnection(
+        epochKnown: true, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: nil)
+    session.open(account: readerAccount, mode: .connected)
+    let first = try #require(factory.made.first)
+    first.answerConnections(live)
+    session.reconnect()
+    #expect(first.events.filter { $0 == "reconnect" }.count == 1, "the old reader's reconnect is running")
+
+    let other = DulcetLibraryReaderAccount(
+        providerInstanceID: "provider-reader",
+        normalizedServerURL: "https://music.example.invalid",
+        username: "another-listener",
+        password: "changed-password",
+        allowLocalHTTP: false
+    )
+    session.open(account: other, mode: .connected)
+    first.finishClose()
+    let second = try #require(factory.made.last)
+    #expect(second !== first)
+    second.answerConnections(live)
+
+    session.reconnect()
+    #expect(second.events.filter { $0 == "reconnect" }.count == 1,
+            "the new reader reconnects: \(second.events)")
+}
+
 /// SwiftUI can report the search screen gone while it is still showing: on Apple TV, choosing
 /// Search with a Library page pushed ran the screen's onAppear and then its onDisappear a
 /// millisecond later, with no second onAppear, and the field went on taking text. The screen must

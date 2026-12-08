@@ -216,10 +216,12 @@ public final class DulcetLibrarySession {
     private var heldUnreachable: (timer: any DulcetLibraryReaderCancellable, since: ContinuousClock.Instant)?
     private var recoveryGrace: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var connectionAttempt = 0
-    /// A reconnect this session started and has not seen answered, and whether another request
-    /// arrived while it ran (§16.14, round 18): many requests during one reconnect make one
-    /// follow-up, not one each, and a request answered straight away never starts a follow-up.
-    @ObservationIgnored private var reconnectInFlight = false
+    /// The reader generation of a reconnect this session started and has not seen answered, and
+    /// whether another request arrived while it ran (§16.14, round 18): many requests during one
+    /// reconnect make one follow-up, not one each, and a request answered straight away never
+    /// starts a follow-up. Keyed on the generation because a replaced reader's reconnect is never
+    /// answered to this session: a plain flag would stay set and swallow every later reconnect.
+    @ObservationIgnored private var reconnectInFlightGeneration: Int?
     @ObservationIgnored private var reconnectFollowUp = false
     @ObservationIgnored private var requestedInitialMyLibraryRefresh = false
     @ObservationIgnored private var serverAnswerRevision = 0
@@ -598,7 +600,7 @@ public final class DulcetLibrarySession {
     /// setup failed has nothing to reconnect: it is replaced by a new one, which connects.
     public func reconnect() {
         failedWindowReconnectRearms = 0
-        if reconnectInFlight {
+        if reconnectInFlightGeneration == readerGeneration {
             // A reconnect is running: whatever is asked for now is answered by one follow-up
             // when it answers, however many arrive (§16.14, round 18).
             reconnectFollowUp = true
@@ -617,14 +619,15 @@ public final class DulcetLibrarySession {
             retrySetup()
             return
         }
-        reconnectInFlight = true
-        reconnectFollowUp = false
         let generation = readerGeneration
+        reconnectInFlightGeneration = generation
+        reconnectFollowUp = false
         observeConnection(start: reader.reconnect) { [weak self] _ in
             // Only the reconnect this state belongs to clears it: an answer for a reader that was
-            // replaced meanwhile is not this one's.
-            guard let self, self.reconnectInFlight, self.readerGeneration == generation, self.reader === reader else { return }
-            self.reconnectInFlight = false
+            // replaced meanwhile is not this one's, and the new reader is not waiting on it.
+            guard let self, self.reconnectInFlightGeneration == generation,
+                  self.readerGeneration == generation, self.reader === reader else { return }
+            self.reconnectInFlightGeneration = nil
             guard self.reconnectFollowUp else { return }
             self.reconnectFollowUp = false
             self.performReconnect()
