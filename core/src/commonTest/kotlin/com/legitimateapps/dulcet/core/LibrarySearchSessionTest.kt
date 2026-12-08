@@ -507,4 +507,177 @@ class LibrarySearchSessionTest {
         session.openSearch(listener = pubs).updateQuery("Album 000")
         assertEquals((0..9).map(::albumId) - albumId(3), pubs.last.rows.ids())
     }
+
+    // ---- One row per song: the server's answer decides which device rows stay (§16.15) -------------
+
+    private fun song(rawId: String, title: String, artist: String, album: String, seconds: Int) =
+        CacheTrackRecord(
+            rawId = rawId,
+            albumRawId = album.lowercase().replace(' ', '-'),
+            title = title,
+            albumTitle = album,
+            credits = listOf(CacheCredit(CreditRole.Artist, artist, "artist-kali")),
+            discNumber = 1,
+            trackNumber = 1,
+            durationMilliseconds = seconds * 1_000L,
+        )
+
+    /** Records a track in the seen-cache the way a browse or a search answer leaves it. */
+    private fun SessionEnv.seed(vararg tracks: CacheTrackRecord) {
+        val cache = cache()
+        cache.writeEntities(
+            CacheWriteStamp(cache.issue(), clock.now, null),
+            CacheEntitySource.Search,
+            CacheEntities(tracks = tracks.toList()),
+        )
+    }
+
+    private fun search3Body(vararg songs: String) = LibraryEndpointResponse(
+        200,
+        """{"subsonic-response":{"status":"ok","version":"1.16.1","searchResult3":{"song":[${songs.joinToString(",")}]}}}""",
+        "https://music.example/rest/search3",
+    )
+
+    private fun serverSong(rawId: String, title: String, artist: String, album: String, seconds: Int) =
+        """{"id":"$rawId","title":"$title","album":"$album","albumId":"${album.lowercase().replace(' ', '-')}","artist":"$artist","artistId":"artist-kali","duration":$seconds,"suffix":"flac"}"""
+
+    /** [primed], over a reader whose downloads are known: an offline-playable song must stay findable. */
+    private suspend fun TestScope.primedWithDownloads(
+        env: SessionEnv,
+        downloads: DownloadedTrackSource,
+    ): LibraryReaderSession {
+        val session = LibraryReaderSession(
+            database = env.database.database,
+            cache = env.cache(),
+            transport = env.server,
+            scope = env.scope,
+            config = LibraryReaderConfig(lookAheadMaxPerViewport = 0),
+            downloads = downloads,
+            formPost = false,
+            foreground = false,
+        )
+        session.reader.connect()
+        session.reader.open(grid) {}.also { advanceUntilIdle() }.close()
+        assertEquals(100L, env.cache().counts().albums, "fixture: the grid's first page is what this device has seen")
+        return session
+    }
+
+    private fun LibrarySearchPublication.trackIds() =
+        rows.filter { it.item.type == SearchResultType.Track }.ids()
+
+    @Test
+    fun onceTheServerAnswersASongShowsOnceThoughTwoStaleDeviceRowsMatch() = sessionTest { env ->
+        val session = primed(env)
+        // The server re-scanned the album and minted new ids; the seen-cache still has both old ids.
+        env.seed(
+            song("old-1", "Call Me", "Kali Uchis", "Por vida", 192),
+            song("old-2", "Call Me", "Kali Uchis", "Por vida", 192),
+        )
+        env.server.answerInstead = { endpoint ->
+            if (endpoint == "search3") {
+                search3Body(
+                    serverSong("new-1", "Call Me", "Kali Uchis", "Por vida", 192),
+                    serverSong("other-1", "Call Me Back", "Other Artist", "Other Album", 180),
+                )
+            } else {
+                null
+            }
+        }
+        val pubs = Recorder<LibrarySearchPublication>(env.server)
+        val search = session.openSearch(listener = pubs)
+        search.updateQuery("Call Me")
+        val pending = pubs.last.trackIds()
+        assertTrue(
+            "old-1" in pending && "old-2" in pending,
+            "fixture: both stale rows matched on this device before the answer: $pending",
+        )
+
+        advanceUntilIdle()
+        assertEquals(SearchScope.ServerAndDevice, pubs.last.scope)
+        val tracks = pubs.last.trackIds()
+        assertEquals(1, tracks.count { it == "new-1" }, "the live song is offered exactly once: $tracks")
+        assertTrue("old-1" !in tracks, "a stale device row for the same recording is not offered: $tracks")
+        assertTrue("old-2" !in tracks, "a second stale device row for the same recording is not offered: $tracks")
+    }
+
+    @Test
+    fun aNotDownloadedDeviceOnlySongTheServerDidNotReturnIsNotOffered() = sessionTest { env ->
+        val session = primed(env)
+        env.seed(song("deleted-1", "Call Me Maybe", "Carly Rae Jepsen", "Kiss", 200))
+        env.server.answerInstead = { endpoint ->
+            if (endpoint == "search3") {
+                search3Body(serverSong("new-1", "Call Me", "Kali Uchis", "Por vida", 192))
+            } else {
+                null
+            }
+        }
+        val pubs = Recorder<LibrarySearchPublication>(env.server)
+        val search = session.openSearch(listener = pubs)
+        search.updateQuery("Call Me")
+        assertTrue("deleted-1" in pubs.last.trackIds(), "fixture: the device row matched before the answer")
+
+        advanceUntilIdle()
+        assertEquals(SearchScope.ServerAndDevice, pubs.last.scope)
+        val tracks = pubs.last.trackIds()
+        assertTrue(
+            "deleted-1" !in tracks,
+            "a song only this device has seen and the server did not return is not offered: $tracks",
+        )
+    }
+
+    @Test
+    fun aDownloadedDeviceOnlySongTheServerDidNotReturnIsStillOffered() = sessionTest { env ->
+        val session = primedWithDownloads(env, DownloadedTrackSource { setOf("dl-1") })
+        env.seed(song("dl-1", "ángel sin cielo", "Ed Maverick", "Aurora", 260))
+        env.server.answerInstead = { endpoint ->
+            if (endpoint == "search3") {
+                search3Body(serverSong("unrelated-1", "Call Me", "Kali Uchis", "Por vida", 192))
+            } else {
+                null
+            }
+        }
+        val pubs = Recorder<LibrarySearchPublication>(env.server)
+        val search = session.openSearch(listener = pubs)
+        search.updateQuery("ángel sin cielo")
+
+        advanceUntilIdle()
+        assertEquals(SearchScope.ServerAndDevice, pubs.last.scope)
+        val row = pubs.last.rows.firstOrNull { it.item.id.rawId == "dl-1" }
+        assertTrue(row != null, "a downloaded song the server's answer omitted is still offered: ${pubs.last.trackIds()}")
+        assertEquals(SearchResultSource.Device, row.source, "and it is marked as from this device")
+    }
+
+    @Test
+    fun twoCachedRowsForTheSameRecordingCollapseToTheNewestBeforeTheServerAnswers() = sessionTest { env ->
+        val session = primed(env)
+        env.seed(song("old-1", "Call Me", "Kali Uchis", "Por vida", 192))
+        env.seed(song("old-2", "Call Me", "Kali Uchis", "Por vida", 192))
+        val pubs = Recorder<LibrarySearchPublication>(env.server)
+        val search = session.openSearch(listener = pubs)
+        search.updateQuery("Call Me")
+        assertEquals(
+            listOf("old-2"),
+            pubs.last.trackIds().filter { it == "old-1" || it == "old-2" },
+            "one recording is one row while the server is still pending, and the newest is kept",
+        )
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun offlineTwoCachedRowsForTheSameRecordingCollapseToOnePreferringTheDownloadedOne() = sessionTest { env ->
+        val session = primedWithDownloads(env, DownloadedTrackSource { setOf("old-1") })
+        // old-2 is newer, but old-1 is the copy that plays offline.
+        env.seed(song("old-1", "Call Me", "Kali Uchis", "Por vida", 192))
+        env.seed(song("old-2", "Call Me", "Kali Uchis", "Por vida", 192))
+        session.setOnline(false)
+        val pubs = Recorder<LibrarySearchPublication>(env.server)
+        val search = session.openSearch(listener = pubs)
+        search.updateQuery("Call Me")
+        assertIs<SearchScope.DeviceOffline>(pubs.last.scope)
+        assertEquals(
+            listOf("old-1"),
+            pubs.last.trackIds().filter { it == "old-1" || it == "old-2" },
+            "one recording is one row offline, and the downloaded copy is the one offered",
+        )
+    }
 }
