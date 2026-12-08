@@ -3007,14 +3007,16 @@ remove and context menu stay. The drag belongs to the list's scroll view, not to
 the list's top or bottom edge, the row carries the list on beneath it, and it lands where the finger
 lifts. The carry captures the ordered Up Next entry IDs at its start. A drop resolves the held ID
 and the gap against the live queue while that order still matches. A change to the upcoming order
-or a system cancellation clears the carry without editing the queue. The handle's recognizer claims a drag only after
-clear vertical movement; a horizontal gesture stays out of reorder, leaving the row's native partial swipe action available,
-including one that starts on the handle. Flick velocity comes from moving touch samples, excluding the initial press and
-held lift: a left flick of at least 120 pt at 1000 pt/s commits Remove, as does any release past 75% of the row, even slowly.
-The handle's trailing edge participates in the gesture. One gesture removes once; a slow partial swipe only reveals Remove.
-A lone queued row and AutoPlay rows on iOS share the same trailing Remove swipe action and flick-to-remove gesture through an
-unlabelled flick-only area in the same trailing spot, with no reorder grabber, keeping More in one column across both sections;
-vertical drags starting there fail at once so the list scrolls.
+or a system cancellation clears the carry without editing the queue. On iOS the list's recognizer accepts a touch on an
+interactive handle or trailing flick area first, then falls back to the row's passive, full-row marker. The row body therefore
+uses the same flick-to-remove path without intercepting taps, More, its context menu, native swipe, or accessibility actions.
+Only a clear vertical drag on a reorder handle starts a carry; a vertical drag from a row body or flick-only area fails the
+custom path at once so the list scrolls. Horizontal motion leaves the native partial swipe available. Flick velocity comes
+from moving touch samples, excluding the initial press and held lift: a left flick of at least 120 pt at 1000 pt/s commits
+Remove, as does any release past 75% of the row, even slowly. The handle's trailing edge participates in the gesture. One
+gesture removes once; a slow partial swipe only reveals Remove. A lone queued row and AutoPlay rows on iOS share the same
+row-body flick, trailing Remove swipe action, and unlabelled trailing flick-only area, with no reorder grabber, keeping More
+in one column across both sections.
 A phone row is a title and an artist on one line each beside a small cover, so a long queue reads as one.
 
 **Android (2026-09-30)** edits through the same core calls. Its shell differs in one respect: a
@@ -8216,6 +8218,19 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-08 — A quick flick anywhere on an Up Next row removes it (§14.1).**
+On iOS, a passive row-sized marker lets the list's existing recognizer track title, artwork and empty-row touches without
+intercepting them. Interactive handles and trailing flick areas retain priority, so vertical handle drags still reorder and
+vertical row-body drags scroll; the native partial Remove action stays. A quick left flick uses the existing moving-sample
+velocity and one-removal path for queued, lone queued and AutoPlay rows alike. macOS and tvOS are unchanged. OBSERVED on an
+iPhone 18 Pro (iOS 27.0) simulator: `testUpNextTitleFlickRemovesQueuedRow`,
+`testUpNextTitleFlickRemovesLoneQueuedRow` and `testUpNextTitleFlickRemovesAutoPlayRow` each failed before the recognizer
+change with no removal haptic and no next-row advancement, then passed with exactly one removal haptic and the following
+row advanced. `testUpNextRowTapPlays` and `testUpNextRowBodyGestureControls` passed for tap-to-play, More, slow Remove reveal,
+vertical scrolling and mostly vertical non-removal. The existing trailing-flick proof and
+`testUpNextHandleDragLandsTheRowWhereTheFingerLifts` also passed. Four compressed before/after frames show the correct queued
+and AutoPlay rows leaving and their neighbours moving up; stills do not evidence motion or haptics.
 
 **2026-12-08 — Playlist writes drop unknown songs, keep rows the caller can't see, and read once more
 on an ambiguous 70 (§16.11, §18.6).** Dulcet Server answered a playlist write naming any unknown or
