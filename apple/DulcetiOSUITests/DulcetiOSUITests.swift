@@ -9139,9 +9139,28 @@ extension DulcetiOSUITests {
             XCTAssertEqual(shown[offset], offset < landed ? offset + 3 : offset + 2,
                            "Row \(offset) must keep its order around the carried row")
         }
-        let pitch = row(landed).frame.height + 12
-        XCTAssertLessThan(abs(row(landed).frame.midY - liftY), pitch,
-                          "The carried row must land where the finger lifted")
+        // The finger lifts inside the rows' own slots, so compare against the slots rather than a
+        // constant. Row height + 12 was 51.33 pt, less than the rows' pitch, and the carry stops
+        // with the finger in the partial strip below the last full slot: runs 47891593685 and
+        // 47997448362 land 55.67 and 52.33 pt from that slot's centre, both legitimate. Among
+        // the rows fully inside the list, the one nearest the lift point owns the slot under the
+        // finger, and the carried row must be that row. A row that lands a slot or more away has
+        // another row nearer the finger, so this still fails then.
+        let slots = laidOut.filter { offset in
+            let frame = row(offset).frame
+            return frame.minY >= list.frame.minY && frame.maxY <= visibleBottom
+        }
+        guard let nearest = slots.min(by: {
+            abs(row($0).frame.midY - liftY) < abs(row($1).frame.midY - liftY)
+        }) else {
+            return XCTFail("No Up Next row was fully inside the list after the carry")
+        }
+        print("DULCET UPNEXT EDGE SLOT nearest=\(nearest) nearestMidY=\(row(nearest).frame.midY) "
+              + "carried=\(landed) carriedMidY=\(row(landed).frame.midY) liftY=\(liftY)")
+        XCTAssertEqual(landed, nearest,
+                       "The carried row must land in the slot under the finger: row \(landed) "
+                       + "at midY \(row(landed).frame.midY), slot \(nearest) at midY "
+                       + "\(row(nearest).frame.midY), lifted at \(liftY)")
     }
 
     /// The same distance cancels at rest and finishes when flicked: distance alone is insufficient.

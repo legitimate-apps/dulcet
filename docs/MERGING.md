@@ -32,12 +32,13 @@ when `main` moves so they rebase once instead of twice.
 **What a merge waits for** (spec §21.6, decided 2026-11-15, amended 2026-12-07). A PR run and the
 push to `main` run the same gate: `core-ci` (`core-build`, `conformance-env-linux` and the phone/TV
 `android-emulator` playback legs; `discover-wishlist-android` is dispatch-only), `parity-gate`, and
-`apple-ci`'s parallel merge-gate legs — `apple-platform` and `apple-release-compile` when Apple
-inputs change (every Apple app built in Debug and unsigned Release covering every scheme
+`apple-ci`'s parallel merge-gate legs — the three platform legs (`apple-platform` for iOS,
+`apple-platform-macos`, `apple-platform-tvos`) and `apple-release-compile` when Apple inputs
+change (every Apple app built in Debug and unsigned Release covering every scheme
 `release.yml` archives, the Kit tests and a UI smoke), plus `apple-core-native-test`
 (`:core:macosArm64Test`) when shared Kotlin core or Gradle build inputs change. Darwin conformance,
 connections, Discover/Wishlist, `apple-design-tour` and the iPadOS steps run on `workflow_dispatch`
-only (there are no nightly `schedule` triggers). A PR that touches conformance or server-protocol
+only (neither workflow has a `schedule` trigger). A PR that touches conformance or server-protocol
 machinery can be proved before merge by dispatching on its branch:
 
 ```sh
@@ -45,8 +46,8 @@ gh workflow run apple-ci.yml --ref <pr-branch> -f conformance_only=true
 ```
 
 Check that the dispatched run's head SHA equals the PR head and that every conformance job and the
-`apple-ci` aggregator concluded `success`; `apple-platform` and `apple-release-compile` are
-`skipped` in this mode. That dispatch is reviewer evidence, not a merge gate. Omitting the input
+`apple-ci` aggregator concluded `success`; the three platform legs and `apple-release-compile`
+are `skipped` in this mode. That dispatch is reviewer evidence, not a merge gate. Omitting the input
 runs every leg.
 
 **Before a release** (maintainer, 2026-11-16: "Full suite for PROD only"): a DEV commit needs
