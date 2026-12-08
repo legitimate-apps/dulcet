@@ -171,17 +171,26 @@ public struct DulcetUpNextSection: View {
     }
 
 #if os(iOS)
-    /// The handle shows wherever a row can move by dragging: not while Edit's own controls are up,
-    /// and not at accessibility sizes, where the row stacks and moves by its named actions.
+    /// The trailing gesture slot is active outside Edit mode and accessibility sizes: two or more
+    /// queued rows show the reorder grabber, while a lone queued row gets the flick-only removal
+    /// area (no grabber, since there is nothing to reorder it against), keeping More in one column
+    /// across queued and AutoPlay rows.
+    private var showsTrailingGestureArea: Bool {
+        !isEditing && !dynamicTypeSize.isAccessibilitySize
+    }
+
     private var showsReorderHandle: Bool {
-        !isEditing && !dynamicTypeSize.isAccessibilitySize && model.upcoming.count > 1
+        showsTrailingGestureArea && model.upcoming.count > 1
     }
 
     private func reorderHandle(entryID: DulcetQueueEntryID) -> AnyView? {
 #if DEBUG
         DulcetUIProofMarkers.input("handle", touch: model.upcoming.count, point: CGPoint(x: isEditing ? 1 : 0, y: dynamicTypeSize.isAccessibilitySize ? 1 : 0))
 #endif
-        guard showsReorderHandle else { return nil }
+        guard showsTrailingGestureArea else { return nil }
+        guard showsReorderHandle else {
+            return AnyView(DulcetQueueFlickArea(remove: { remove(entryID) }))
+        }
         return AnyView(DulcetQueueReorderHandle(callbacks: DulcetQueueHandleCallbacks(
             began: { beginHandleDrag(entryID: entryID) },
             changed: { translation in
@@ -498,6 +507,9 @@ public struct DulcetAutoplayToggle {
 /// plays that track now; a swipe or Remove takes it out.
 struct DulcetAutoplaySection: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+#if os(iOS)
+    @Environment(\.editMode) private var editMode
+#endif
     private let model: DulcetUpNextModel
     private let toggle: DulcetAutoplayToggle
     private let onEdit: (DulcetQueueEditIntent) -> Void
@@ -535,11 +547,7 @@ struct DulcetAutoplaySection: View {
 
     @ViewBuilder
     private var autoplayRows: some View {
-        #if os(tvOS)
-        ForEach(Array(model.autoplay.enumerated()), id: \.element.id) { offset, entry in
-            row(entry, offset: offset)
-        }
-        #else
+        #if os(macOS)
         ForEach(Array(model.autoplay.enumerated()), id: \.element.id) { offset, entry in
             row(entry, offset: offset)
         }
@@ -547,6 +555,10 @@ struct DulcetAutoplaySection: View {
             let removals = model.removeAutoplayIntents(atOffsets: offsets)
             if !removals.isEmpty { DulcetHaptic.remove.play() }
             removals.forEach(onEdit)
+        }
+        #else
+        ForEach(Array(model.autoplay.enumerated()), id: \.element.id) { offset, entry in
+            row(entry, offset: offset)
         }
         #endif
     }
@@ -563,15 +575,50 @@ struct DulcetAutoplaySection: View {
             moreIdentifier: "dulcet.upNext.autoplay.more.\(offset)",
             onActivate: { onEdit(model.jumpIntent(to: entry)) },
             menuActions: {
-                Button(DulcetQueueStrings.remove, role: .destructive) { DulcetHaptic.remove.play(); onEdit(.remove(entry.id)) }
+                Button(DulcetQueueStrings.remove, role: .destructive) { removeAutoplay(offset: offset) }
             },
-            editingActions: { EmptyView() }
+            editingActions: { EmptyView() },
+            reorderHandle: platformFlickArea(offset: offset)
         )
+#if os(iOS)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if !isEditing {
+                Button(role: .destructive) { removeAutoplay(offset: offset) } label: {
+                    Label(DulcetQueueStrings.remove, systemImage: "trash")
+                }
+                // Now Playing's white tint would also color the native swipe action.
+                .tint(.red)
+            }
+        }
+#endif
         .accessibilityActions {
             #if !os(iOS)
-            Button(DulcetQueueStrings.remove) { DulcetHaptic.remove.play(); onEdit(.remove(entry.id)) }
+            Button(DulcetQueueStrings.remove) { removeAutoplay(offset: offset) }
             #endif
         }
+    }
+
+    private func platformFlickArea(offset: Int) -> AnyView? {
+#if os(iOS)
+        guard !isEditing && !dynamicTypeSize.isAccessibilitySize else { return nil }
+        return AnyView(DulcetQueueFlickArea(remove: { removeAutoplay(offset: offset) }))
+#else
+        nil
+#endif
+    }
+
+    private var isEditing: Bool {
+#if os(iOS)
+        editMode?.wrappedValue.isEditing == true
+#else
+        false
+#endif
+    }
+
+    private func removeAutoplay(offset: Int) {
+        let removals = model.removeAutoplayIntents(atOffsets: IndexSet(integer: offset))
+        if !removals.isEmpty { DulcetHaptic.remove.play() }
+        removals.forEach(onEdit)
     }
 }
 
