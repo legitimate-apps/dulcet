@@ -43,7 +43,7 @@ alignment and consistency. We are fixing them in small packages, one pull reques
 - Fix the Android TV focus regression behind the current red `main`, issue #439.
 - Split the Apple platform job, so a pull request gets its Apple result sooner.
 - Keep the required gate small: the core, data safety, server writes and sync, a build of every app,
-  and a short UI smoke test. Run the full UI conformance suite and the design tours nightly, and before
+  and a short UI smoke test. Run the full UI conformance suite and the design tours by dispatch, and before
   every release.
 - Close out the review follow-ups that are still open: #342, #343, #347, #362 and #381.
 

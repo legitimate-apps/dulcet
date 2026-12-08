@@ -90,12 +90,31 @@ jobs:
   # §21.5 rule 5, remeasured 2026-10-18: 105 = ceil(1.5 x 69.833 / 5) x 5.
   # Run 39136881185's successful platform leg replaces the old 51.5-minute maximum.
   # This job envelope changes no individual step, simulator acknowledgment or assertion bound.
+  # spec §21.5: three parallel platform legs on the standard hosted image behind the required
+  # `apple-ci` job below. This is the iOS half: the iOS shell, its Kit and Keychain tests, the
+  # iPhone UI smoke and the compact shell, on one acknowledged iPhone boot. It talks to no loopback
+  # fixture.
+  #
+  # It carries the iPhone merge gate (spec §21.6, 2026-11-15): the iOS app built in Debug, the
+  # Kit tests on iPhone and four XCUITest proofs -- full display, credential entry above the dock,
+  # first-run Library title, compact shell to Now Playing. Its iPadOS steps run only on full runs,
+  # which is where the 21-minute iPad boot, settle and launch went.
+  #
+  # Split from one job on 2026-12-08 (spec §28, "apple-platform runs as parallel jobs"): the macOS
+  # and tvOS halves are now `apple-platform-macos` and `apple-platform-tvos`. The single job booted
+  # the iPhone, then the iPad, then the Apple TV, then the iPhone again; no leg does that now. Every
+  # step, simulator acknowledgment and assertion bound moved unchanged, and the shared three-framework
+  # link became one link per leg.
+  #
+  # §21.5 rule 5: 120 = ceil(1.5 x 77.4 / 5) x 5, from the platform leg's full-dispatch run
+  # 47893604353 (103.6 minutes end to end), whose steps this leg now owns totalled about 77 minutes
+  # including the iPadOS block and one framework link.
   apple-platform:
     name: apple-platform
     needs: [apple-plan]
     if: ${{ needs.apple-plan.outputs.platform == 'true' }}
     runs-on: xcode-27
-    timeout-minutes: 105
+    timeout-minutes: 120
     # The required job downloads this leg's artifacts by the attempt that PRODUCED them. See there.
     outputs:
       attempt: ${{ github.run_attempt }}
@@ -199,286 +218,16 @@ jobs:
           java-version: ${{ steps.pins.outputs.jdk }}
       - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
         timeout-minutes: 5
-      # The frameworks this job reads: macOS for the restoration check and the captures, and the
-      # macOS, iOS-simulator and tvOS-simulator ones for the OS-floor assertion. Jobs share no files,
-      # so this job links its own. `Build all Apple frameworks` -- the two device links and
-      # `:core:macosArm64Test` -- runs once, in apple-conformance-core. 10, the cap that step carried
-      # before its measured tail reached it; this step links three of its five frameworks and runs
-      # no tests. Run 40024093810 reached all three links but hit that ten-minute cold-build
-      # cap, with zero swap and load1 at most 28.7. Limit workers and give this compilation
-      # phase fifteen minutes; native execution keeps its separate unchanged bounds.
-      - name: Build the Apple frameworks the platform legs read
+      # Jobs share no files, so each platform leg links its own one framework. `Build all Apple
+      # frameworks` -- the two device links and `:core:macosArm64Test` -- runs once, in
+      # apple-conformance-core. The single platform job linked all three here in 6.65 minutes (run
+      # 47907526441) under a fifteen-minute cap it needed once: run 40024093810 reached all three
+      # links but hit the ten-minute cold-build cap, with zero swap and load1 at most 28.7.
+      - name: Link the iOS-simulator framework this leg reads
         timeout-minutes: 15
         run: >-
           ./gradlew --no-daemon --max-workers=2
-          :core:linkDebugFrameworkMacosArm64
           :core:linkDebugFrameworkIosSimulatorArm64
-          :core:linkDebugFrameworkTvosSimulatorArm64
-      - name: Build macOS shell
-        timeout-minutes: 6
-        run: >-
-          xcodebuild build
-          -project apple/Dulcet.xcodeproj
-          -scheme DulcetMac
-          -configuration Debug
-          -destination 'generic/platform=macOS'
-          -derivedDataPath "$RUNNER_TEMP/DulcetMacDerivedData"
-          CODE_SIGNING_ALLOWED=NO
-      - name: Prove direct uncataloged foreground modifiers fail the source policy
-        run: python3 tools/test-contrast-foreground-policy-gate
-      - name: Require direct custom foreground modifiers to use the contrast registry
-        run: python3 tools/verify_contrast_foreground_policy.py
-      - name: Build the native macOS package tests
-        timeout-minutes: 4
-        run: |
-          set -o pipefail
-          cd apple/DulcetKit
-          # Run 39065179071 passed all 348 native tests in 100.247s, then hit the old
-          # four-minute compile + execution + JUnit budget just after writing the evidence.
-          # Compile separately so the unchanged execution bound measures tests, not compilation.
-          xcodebuild build-for-testing \
-            -scheme DulcetKit-Package \
-            -destination 'platform=macOS' \
-            -parallel-testing-enabled NO \
-            -derivedDataPath "$RUNNER_TEMP/DulcetKitDerivedData"
-      - name: Test native macOS presentation and registered-pair contrast ratios
-        timeout-minutes: 4
-        run: |
-          set -o pipefail
-          cd apple/DulcetKit
-          # -parallel-testing-enabled NO restores the serial execution `swift test` gave us before
-          # the move to result bundles. xcodebuild parallelises by default, and these suites drive
-          # real AVFoundation: under contention a readiness wait that normally settles in ~4s
-          # exceeded its 20s timeout while unrelated instant tests took 6s. The iOS and tvOS
-          # invocations below already pass this flag; the macOS package was the one that did not.
-          xcodebuild test-without-building \
-            -scheme DulcetKit-Package \
-            -destination 'platform=macOS' \
-            -parallel-testing-enabled NO \
-            -derivedDataPath "$RUNNER_TEMP/DulcetKitDerivedData" \
-            -resultBundlePath "$RUNNER_TEMP/dulcet-swift-testing.xcresult" 2>&1 | \
-            tee "$RUNNER_TEMP/dulcet-swift-testing.log"
-          cd "$GITHUB_WORKSPACE"
-          python3 tools/swift-testing-junit \
-            "$RUNNER_TEMP/dulcet-swift-testing.xcresult" \
-            "$RUNNER_TEMP/dulcet-swift-testing-junit/TEST-DulcetKitTests.xml" \
-            DulcetKitTests
-      - name: Verify stale queue restoration through the production playback controller
-        timeout-minutes: 4
-        run: >-
-          python3 tools/check-playback-restoration.py
-          --framework-dir core/build/bin/macosArm64/debugFramework
-      - name: Prove macOS capture rejects an inapplicable Dynamic Type label
-        run: |
-          swift build --package-path apple/DulcetKit --product DulcetCapture
-          capture_binary="$(swift build --package-path apple/DulcetKit --show-bin-path)/DulcetCapture"
-          test -x "$capture_binary"
-          set +e
-          capture_output="$("$capture_binary" \
-            --output "$RUNNER_TEMP/rejected-dynamic-type" \
-            --state empty-library-no-account --appearance light \
-            --dynamic-type accessibility5 2>&1)"
-          capture_exit_code=$?
-          set -e
-          printf '%s\n' "$capture_output"
-          test "$capture_exit_code" -eq 1
-          grep -Fxq 'DULCET CAPTURE ERROR macOS capture cannot claim Dynamic Type accessibility5: SwiftUI dynamicTypeSize does not affect text size on macOS' <<< "$capture_output"
-          test ! -e "$RUNNER_TEMP/rejected-dynamic-type"
-          echo "DYNAMIC TYPE NEGATIVE CONTROL PASS setup=binary-built exact-diagnostic=true label=accessibility5 rejected=true output-created=false"
-      - name: Prove deterministic capture mismatch forensics measure a known delta
-        run: python3 tools/test-design-capture-forensics
-      - name: Prove the capture variant census distinguishes states from processes
-        run: python3 tools/test-design-capture-variant-census
-      - name: Prove macOS capture rejects a focused responder
-        run: |
-          capture_binary="$(swift build --package-path apple/DulcetKit --show-bin-path)/DulcetCapture"
-          test -x "$capture_binary"
-          set +e
-          capture_output="$("$capture_binary" \
-            --output "$RUNNER_TEMP/rejected-focused-responder" \
-            --state empty-library-no-account --appearance light \
-            --negative-control-focused-responder 2>&1)"
-          capture_exit_code=$?
-          set -e
-          printf '%s\n' "$capture_output"
-          test "$capture_exit_code" -eq 1
-          grep -Fq \
-            'DULCET CAPTURE ERROR capture focus state mismatch: stage=after-pinning expected=no-focused-control/window-first-responder observed=non-window-first-responder' \
-            <<< "$capture_output"
-          test ! -e "$RUNNER_TEMP/rejected-focused-responder/manifest.json"
-          test -z "$(find "$RUNNER_TEMP/rejected-focused-responder" -name '*.jpg' -print -quit)"
-          echo "FOCUS STATE NEGATIVE CONTROL PASS wrong-responder=created assertion=rejected-before-bitmap-write"
-      - name: Prove capture inactivity fails with exact-process diagnostics
-        run: python3 tools/test-run-design-capture
-      - name: Capture deterministic macOS design evidence twice
-        timeout-minutes: 9
-        id: deterministic_design_capture
-        env:
-          CAPTURE_ROOT: ${{ runner.temp }}/dulcet-design-captures
-        run: |
-          capture_binary="$(swift build --package-path apple/DulcetKit --show-bin-path)/DulcetCapture"
-          test -x "$capture_binary"
-          tools/run-design-capture --diagnostics "$CAPTURE_ROOT/diagnostics/host-run-a" -- \
-            "$capture_binary" \
-            --output "$CAPTURE_ROOT/run-a/standard" \
-            --diagnostics-output "$CAPTURE_ROOT/diagnostics/run-a.json" \
-            --state all --appearance all --include-control
-          tools/run-design-capture --diagnostics "$CAPTURE_ROOT/diagnostics/host-run-b" -- \
-            "$capture_binary" \
-            --output "$CAPTURE_ROOT/run-b/standard" \
-            --diagnostics-output "$CAPTURE_ROOT/diagnostics/run-b.json" \
-            --state all --appearance all --include-control
-          set +e
-          diff -qr "$CAPTURE_ROOT/run-a" "$CAPTURE_ROOT/run-b" \
-            > "$CAPTURE_ROOT/recursive-byte-diff.txt" 2>&1
-          diff_status=$?
-          set -e
-          if [[ "$diff_status" -ne 0 ]]; then
-            cat "$CAPTURE_ROOT/recursive-byte-diff.txt"
-            if [[ "$diff_status" -eq 1 ]]; then
-              set +e
-              python3 tools/design_capture_forensics.py \
-                "$CAPTURE_ROOT/run-a" \
-                "$CAPTURE_ROOT/run-b" \
-                --run-a-diagnostics "$CAPTURE_ROOT/diagnostics/run-a.json" \
-                --run-b-diagnostics "$CAPTURE_ROOT/diagnostics/run-b.json" \
-                --output "$CAPTURE_ROOT/forensics"
-              forensics_status=$?
-              set -e
-              if [[ -f "$CAPTURE_ROOT/forensics/report.json" ]]; then
-                cp \
-                  "$CAPTURE_ROOT/recursive-byte-diff.txt" \
-                  "$CAPTURE_ROOT/forensics/recursive-byte-diff.txt"
-                echo 'forensics_available=true' >> "$GITHUB_OUTPUT"
-                {
-                  echo '## Deterministic macOS capture mismatch'
-                  echo
-                  echo 'The exact byte gate failed. Both differing image versions and decoded-pixel measurements are retained in the failure artifact.'
-                  echo
-                  echo '```text'
-                  cat "$CAPTURE_ROOT/forensics/summary.txt"
-                  echo '```'
-                } >> "$GITHUB_STEP_SUMMARY"
-              fi
-              if [[ "$forensics_status" -ne 1 ]]; then
-                echo "DESIGN CAPTURE FORENSICS unexpected-exit=$forensics_status"
-              fi
-            else
-              echo "DESIGN CAPTURE DIFF ERROR exit=$diff_status"
-            fi
-            exit 1
-          fi
-          for appearance in light dark; do
-            control="macos-CONTROL-DELIBERATELY-BAD-library-browse-${appearance}.jpg"
-            cmp \
-              "apple/DulcetKit/Sources/DulcetCapture/Resources/PinnedControls/$control" \
-              "$CAPTURE_ROOT/run-a/standard/$control"
-          done
-          capture_verification="$(python3 tools/verify_design_captures.py "$CAPTURE_ROOT/run-a")"
-          echo "$capture_verification"
-          current_run_references="$(
-            sed -n 's/.* current-run-references=\([0-9][0-9]*\) .*/\1/p' \
-              <<< "$capture_verification"
-          )"
-          pinned_controls="$(
-            sed -n 's/.* pinned-controls=\([0-9][0-9]*\) .*/\1/p' \
-              <<< "$capture_verification"
-          )"
-          if [[ -z "$current_run_references" || -z "$pinned_controls" ]]; then
-            echo 'DESIGN CAPTURE SUMMARY FAIL counted fields missing from verifier output'
-            exit 1
-          fi
-          tools/test-design-capture-gates "$CAPTURE_ROOT/run-a"
-          {
-            echo '## macOS design captures'
-            echo
-            echo 'Two complete render runs were byte-identical.'
-            echo
-            echo "Artifact contains ${current_run_references} current-run references plus ${pinned_controls} byte-pinned control JPEGs and makes no inapplicable Dynamic Type claim."
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload deterministic macOS capture process diagnostics
-        if: ${{ always() && steps.deterministic_design_capture.outcome != '' && steps.deterministic_design_capture.outcome != 'skipped' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dulcet-macos-design-capture-process-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dulcet-design-captures/diagnostics
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-      - name: Upload deterministic macOS capture mismatch forensics
-        if: ${{ always() && steps.deterministic_design_capture.outputs.forensics_available == 'true' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dulcet-macos-design-capture-forensics-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dulcet-design-captures/forensics
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-      - name: Upload macOS design evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dulcet-macos-design-captures-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dulcet-design-captures/run-a
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-      - name: Prove shipping-reference capture inactivity fails diagnostically
-        run: python3 tools/test-run-shipping-reference-capture
-      - name: Capture non-deterministic macOS shipping reference
-        timeout-minutes: 3
-        id: shipping_reference
-        continue-on-error: true
-        env:
-          SHIPPING_REFERENCE_ROOT: ${{ runner.temp }}/dulcet-macos-shipping-reference
-        run: |
-          swift build --package-path apple/DulcetKit --product DulcetShippingReferenceCapture
-          capture_binary="$(swift build --package-path apple/DulcetKit --show-bin-path)/DulcetShippingReferenceCapture"
-          test -x "$capture_binary"
-          tools/run-design-capture --kind shipping-reference \
-            --diagnostics "$RUNNER_TEMP/dulcet-macos-shipping-reference-process" -- \
-            "$capture_binary" \
-            --output "$SHIPPING_REFERENCE_ROOT" \
-            --pinned-control-directory \
-              apple/DulcetKit/Sources/DulcetCapture/Resources/PinnedControls
-          python3 - "$SHIPPING_REFERENCE_ROOT/manifest.json" <<'PY'
-          import json
-          import pathlib
-          import sys
-
-          manifest = json.loads(pathlib.Path(sys.argv[1]).read_text())
-          print(manifest["warning"])
-          print(
-              "shipping captures="
-              f'{manifest["successfulShippingCaptureCount"]}/'
-              f'{manifest["expectedShippingCaptureCount"]}'
-          )
-          for missing in manifest["missingCaptures"]:
-              print(
-                  "missing "
-                  f'{missing["fixtureState"]}/{missing["appearance"]}: '
-                  f'{missing["error"]}'
-              )
-          PY
-      - name: Upload macOS shipping-reference process diagnostics
-        continue-on-error: true
-        if: ${{ always() && steps.shipping_reference.outcome != '' && steps.shipping_reference.outcome != 'skipped' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dulcet-macos-shipping-reference-process-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dulcet-macos-shipping-reference-process
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-      - name: Upload non-deterministic macOS shipping reference
-        if: ${{ always() && steps.shipping_reference.outcome != '' && steps.shipping_reference.outcome != 'skipped' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dulcet-macos-shipping-reference-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dulcet-macos-shipping-reference
-          if-no-files-found: warn
-          compression-level: 0
-          retention-days: 14
       # The first short real-media fixture can otherwise run inside the simulator's bootstrap
       # burst. Run 39071372229 missed its entire two-second overlap: the first position was
       # 8.04 s on a six-second item, with load1 155--195 on three CPUs and growing swap.
@@ -785,72 +534,27 @@ jobs:
             "$RUNNER_TEMP/dulcet-ipados-keychain-attributes.xcresult" \
             "$RUNNER_TEMP/dulcet-ipados-keychain-attributes-junit/TEST-DulcetKeychainIOSTests.xml" \
             DulcetKeychainIOSTests
-      - name: Resolve the Apple TV simulator this job uses
-        timeout-minutes: 6
-        run: |
-          set -euo pipefail
-          DULCET_TV_UDID="$(python3 tools/resolve-tvos-destination --print udid)"
-          echo "Apple TV destination: udid=$DULCET_TV_UDID"
-          echo "DULCET_TV_UDID=$DULCET_TV_UDID" >> "$GITHUB_ENV"
-      - name: Leave only the Apple TV booted before playback conformance
-        timeout-minutes: 15
-        run: |
-          python3 tools/ci/isolate-simulator --phase platform-tvos-isolation \
-            --keep "$DULCET_TV_UDID" --require-isolation
-      - name: Build DulcetTV and test DulcetKit plus stored Keychain attributes on tvOS
-        # Passing runs take 14.2–16.6 minutes; the 18-minute cap expired in
-        # runs 39131842852 and 39160676413. Preserve the individual test bounds.
-        timeout-minutes: 30
-        run: |
-          set -o pipefail
-          python3 tools/ci/host-pressure mark "$DULCET_HOST_PRESSURE_LOG" platform-native-tvos
-          xcodebuild test \
-            -project apple/Dulcet.xcodeproj \
-            -scheme DulcetTV \
-            -configuration Debug \
-            -destination "platform=tvOS Simulator,id=$DULCET_TV_UDID" \
-            -derivedDataPath "$RUNNER_TEMP/DulcetTVDerivedData" \
-            -resultBundlePath "$RUNNER_TEMP/dulcet-tvos-swift-testing.xcresult" \
-            -parallel-testing-enabled NO \
-            -only-testing:DulcetKitTVOSTests 2>&1 | \
-          tee "$RUNNER_TEMP/dulcet-tvos-swift-testing.log"
-          python3 tools/swift-testing-junit \
-            "$RUNNER_TEMP/dulcet-tvos-swift-testing.xcresult" \
-            "$RUNNER_TEMP/dulcet-tvos-swift-testing-junit/TEST-DulcetKitTVOSTests.xml" \
-            DulcetKitTVOSTests
-          xcodebuild test-without-building \
-            -project apple/Dulcet.xcodeproj \
-            -scheme DulcetTV \
-            -configuration Debug \
-            -destination "platform=tvOS Simulator,id=$DULCET_TV_UDID" \
-            -derivedDataPath "$RUNNER_TEMP/DulcetTVDerivedData" \
-            -resultBundlePath "$RUNNER_TEMP/dulcet-tvos-keychain-attributes.xcresult" \
-            -parallel-testing-enabled NO \
-            -only-testing:DulcetKeychainTVOSTests/DulcetKeychainAttributeTests/testProductionSaveRecordsDeviceOnlyNonSynchronizableAttributesOnTVOSSimulator 2>&1 | \
-          tee "$RUNNER_TEMP/dulcet-tvos-keychain-attributes.log"
-          python3 tools/verify-xcode-test-execution \
-            "$RUNNER_TEMP/dulcet-tvos-keychain-attributes.xcresult" \
-            DulcetKeychainTVOSTests.DulcetKeychainAttributeTests \
-            testProductionSaveRecordsDeviceOnlyNonSynchronizableAttributesOnTVOSSimulator
-          python3 tools/swift-testing-junit \
-            "$RUNNER_TEMP/dulcet-tvos-keychain-attributes.xcresult" \
-            "$RUNNER_TEMP/dulcet-tvos-keychain-attributes-junit/TEST-DulcetKeychainTVOSTests.xml" \
-            DulcetKeychainTVOSTests
       - name: Leave only the iPhone booted before the compact-shell launch
         # Not measured -- the tool's own bounds: 120 s per `simctl shutdown` and for the boot, 300 s
-        # for `bootstatus -b`, so 13 minutes with the three devices the earlier legs booted. A cap
-        # here reports a hang as this step instead of as the launch after it.
+        # for `bootstatus -b`, so 13 minutes with the iPad the iPadOS steps above boot and do not
+        # shut down. A cap here reports a hang as this step instead of as the launch after it.
         timeout-minutes: 15
-        # The iPhone, iPadOS and tvOS legs above each boot a device and nothing shuts them down, and
-        # this is the first simulator launch after all three. spec 21.5 rule 2 is scoped to phases
-        # that talk to the loopback fixtures; this one does not, but the launch it precedes ran on a
-        # starved host (see the next step), and isolation is the mechanism the host-contention
-        # finding supports. It prints `SIMULATOR ISOLATION ... isolated=true|false` and marks the
-        # host-pressure record with the phase.
+        # On a full run the iPadOS steps above boot the iPad and nothing shuts it down, and this is
+        # the first simulator launch after it. On a merge gate no step shut the iPhone this job
+        # booted down, so isolation finds the requested device already booted and does not reboot
+        # it -- that second boot of the same iPhone, after the Apple TV, is what the 2026-12-08
+        # split removed (spec §28). spec 21.5 rule 2 is scoped to phases that talk to the loopback
+        # fixtures; this one does not, but the launch it precedes ran on a starved host (see the
+        # next step), and isolation is the mechanism the host-contention finding supports. It
+        # prints `SIMULATOR ISOLATION ... isolated=true|false` and marks the host-pressure record
+        # with the phase.
         run: python3 tools/ci/isolate-simulator --phase compact-iphone --keep-name "iPhone 18 Pro"
       - name: Settle iPhone host pressure before the compact-shell launch
-        # Isolation can reboot the iPhone after tvOS. In 41114131492 attempt 2 the
-        # compact phase reached load1 489 on three CPUs; the UI query then timed out.
+        # Isolation can reboot the iPhone after the iPadOS block, and on a full run it does. In
+        # 41114131492 attempt 2 the compact phase reached load1 489 on three CPUs; the UI query
+        # then timed out. The tvOS device that also shared that host is a separate job since
+        # 2026-12-08, but the reboot this guards is still reachable here, and this is the merge
+        # gate's flakiest launch (see the proof's own comment), so the admission stays.
         # Require the same quiet window as the earlier platform phases before XCTest.
         # Keep the gate's existing 15-minute bound plus two for process startup.
         timeout-minutes: 17
@@ -863,10 +567,13 @@ jobs:
         # and its execution check had printed "valid". Its xcresult times the launch actions at
         # 688.5 s: `Launch DulcetiOSUITests` 579.9 s and `Launch Dulcet DEV` 128.7 s, before a
         # 150.3 s test. Over that launch window the host-pressure record shows load1 196-562 on 3
-        # CPUs and 1,715-2,261 MB of swap. The same iPhone had run the two iPhone steps above, and no
-        # step shut it or the iPad and Apple TV down. That a re-boot or the other booted devices
+        # CPUs and 1,715-2,261 MB of swap. The same iPhone had run the iPhone steps above, and no
+        # step shut it, the iPad or the Apple TV down. That a re-boot or the other booted devices
         # caused the slow launch is ASSUMED; what was measured is the runner launch and the
-        # pressure. The step before this one now leaves only this iPhone booted.
+        # pressure. Since the 2026-12-08 split the Apple TV is another job and a merge gate does not
+        # reboot this iPhone, so this launch runs on the device the first-boot step acknowledged;
+        # a full run still reboots it after the iPadOS block, and the step before this one leaves
+        # only this iPhone booted.
         # Under the step's earlier name its shorter test took 2.80-9.58 minutes, median 5.77,
         # across the 20 most recent successful runs that have it. 25 is ceil(2 x 12.05), the rule
         # the job-level comment applies to its measured steps; the input is one observation of
@@ -915,11 +622,611 @@ jobs:
       - name: Assert Kotlin and Xcode OS floors
         run: >-
           python3 tools/verify_os_floors.py
-          --macos-framework core/build/bin/macosArm64/debugFramework/DulcetCore.framework/Versions/A/DulcetCore
           --ios-framework core/build/bin/iosSimulatorArm64/debugFramework/DulcetCore.framework/DulcetCore
-          --tvos-framework core/build/bin/tvosSimulatorArm64/debugFramework/DulcetCore.framework/DulcetCore
-          --macos-app "$RUNNER_TEMP/DulcetMacDerivedData/Build/Products/Debug/Dulcet DEV.app/Contents/MacOS/Dulcet DEV"
           --ios-app "$RUNNER_TEMP/DulcetiOSDerivedData/Build/Products/Debug-iphonesimulator/Dulcet DEV.app/Dulcet DEV"
+      # The required `apple-ci` job resolves FEATURES.yml evidence from these directories on another
+      # machine, so every JUnit directory this job wrote travels as one artifact named per job and
+      # attempt. Only a successful job uploads it: `apple-ci` fails before reading evidence from a
+      # leg that did not succeed, and the failure diagnostics below carry the same directories.
+      - name: Upload Apple parity evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dulcet-apple-parity-evidence-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dulcet-*-junit
+          if-no-files-found: error
+          retention-days: 14
+      # Per-phase memory and CPU pressure for THIS run, green or red. A stall that is paging shows
+      # pageouts/swapouts in the phase it hit; a green run supplies the same numbers as its control.
+      - name: Stop host-pressure sampling and bound unfinished stack captures
+        if: ${{ always() }}
+        timeout-minutes: 1
+        run: python3 tools/ci/host-pressure stop "$DULCET_HOST_PRESSURE_LOG"
+      - name: Summarise host pressure by phase
+        if: ${{ always() }}
+        run: >-
+          python3 tools/ci/host-pressure summarize "$DULCET_HOST_PRESSURE_LOG"
+          || echo "host-pressure record unavailable; see the summary line above"
+      - name: Upload host-pressure observations on every verdict
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dulcet-host-pressure-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dulcet-host-pressure.log
+          if-no-files-found: warn
+          retention-days: 14
+      # Every Apple test step here writes an .xcresult and discards it with the runner -- including
+      # the platform download and Keychain runs -- along with the JUnit directories
+      # `verify-parity-evidence` consumes
+      # and the reference server's own log. Runs 33420584120 and 33457633113 (the latter on main)
+      # failed with "Timed out while launching application via Xcode" and left ~58 seconds of silence
+      # between `t = 1.05s Launch` and the failure; the evidence that would explain it was deleted.
+      # This does not attempt to fix that flake -- two proposed causes have already been refuted.
+      #
+      # `!success()` covers BOTH failure and cancellation. A `timeout-minutes` expiry cancels the job
+      # rather than failing it (observed in the 2026-08-30 sample of 12 runs).
+      # A `failure()`-only condition would therefore miss the long-hang case, which is the one
+      # worth the most here. `concurrency.cancel-in-progress` supersessions also land in this branch,
+      # but they are killed early and so have little on disk for the globs to match.
+      #
+      # NOTE these globs are duplicated in the inventory step below. Keep the two lists in step.
+      - name: Inventory the Apple failure diagnostics
+        if: ${{ !success() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          # Sizes, not just names: a killed `tee` leaves a partial .log and a killed xcodebuild an
+          # unfinalized .xcresult, and a name-only listing renders both exactly like healthy ones.
+          # Globs are collected into one array rather than passed to a single `ls`: `ls a/*.x b/*.y`
+          # exits non-zero when EITHER pattern fails to expand, which printed the files it found and
+          # then reported "NONE" underneath them.
+          shopt -s nullglob
+          found=("$RUNNER_TEMP"/*.xcresult "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/dulcet-*-junit "$RUNNER_TEMP"/*/logs/*.log)
+          echo "APPLE FAILURE DIAGNOSTICS count=${#found[@]}"
+          if [ "${#found[@]}" -eq 0 ]; then
+            echo "  NONE - nothing was written before the job stopped"
+          else
+            du -sk "${found[@]}" | sed 's/^/  /'
+          fi
+      - name: Upload Apple failure diagnostics
+        if: ${{ !success() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dulcet-apple-failure-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/*.xcresult
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/dulcet-*-junit
+            ${{ runner.temp }}/*/logs/*.log
+          if-no-files-found: warn
+          # .xcresult payload is already-compressed media; the three sibling binary uploads in this
+          # file set this for the same reason. Deflate would burn a capped macOS slot for ratio ~1.
+          compression-level: 0
+          retention-days: 14
+
+  # spec §21.5: the macOS half of the platform leg, split from the single job on 2026-12-08
+  # (spec §28). The macOS shell, its presentation and registered-pair contrast tests, the stale
+  # queue restoration check, the deterministic design capture and the shipping reference share one
+  # machine and boot no simulator, so they no longer queue behind three simulator boots.
+  #
+  # §21.5 rule 3: every step here ran exactly once in the single job; this leg repeats only the
+  # setup a macOS leg needs -- checkout, toolchain pins, host-pressure start and summary, Xcode
+  # selection, the Spotlight opt-out, Java, Gradle and the failure diagnostics.
+  #
+  # §21.5 rule 5: 40 = ceil(1.5 x 23.6 / 5) x 5. In run 47907526441 the steps this leg owns took
+  # 19.1 minutes (macOS shell 5.08, package build 3.47, package test 3.33, capture 3.30, stale-queue
+  # check 2.38, shipping reference 1.07, controls and uploads the rest); run 47893604353 took 16.0,
+  # and the setup plus one framework link add about 5.
+  apple-platform-macos:
+    name: apple-platform-macos
+    needs: [apple-plan]
+    if: ${{ needs.apple-plan.outputs.platform == 'true' }}
+    runs-on: xcode-27
+    timeout-minutes: 40
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    env:
+      TZ: UTC
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read toolchain pins
+        id: pins
+        run: python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"
+      # Samples vm_stat, swap and load every 5 s for the rest of the job. The file ends in .log so the
+      # failure upload's `$RUNNER_TEMP/*.log` glob carries it; the summary step prints it per phase.
+      - name: Start host-pressure sampling
+        run: |
+          echo "DULCET_HOST_PRESSURE_LOG=$RUNNER_TEMP/dulcet-host-pressure.log" >> "$GITHUB_ENV"
+          nohup python3 tools/ci/host-pressure sample \
+            --output "$RUNNER_TEMP/dulcet-host-pressure.log" --interval 5 >/dev/null 2>&1 &
+          python3 tools/ci/host-pressure mark "$RUNNER_TEMP/dulcet-host-pressure.log" job-start
+      - name: Select compatible Xcode
+        run: sudo xcode-select -s "/Applications/Xcode_${{ steps.pins.outputs.xcode }}.app/Contents/Developer"
+      # Spotlight indexes what this job writes -- DerivedData, the seeded corpus, simulator data --
+      # while the proofs run. mdworker_shared held the fourth most memory in the starved search
+      # phase of main's run 37550927017 (load1 315 on three cores, 6.7 GB paged in over 329 s), and
+      # nothing here searches with Spotlight. Best effort: a runner image without it changes nothing.
+      - name: Stop Spotlight indexing on the runner
+        run: sudo mdutil -a -i off || echo "mdutil failed; Spotlight indexing left as it was"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: ${{ steps.pins.outputs.jdk }}
+      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        timeout-minutes: 5
+      # Jobs share no files, so each platform leg links its own one framework. `Build all Apple
+      # frameworks` -- the two device links and `:core:macosArm64Test` -- runs once, in
+      # apple-conformance-core. The single platform job linked all three here in 6.65 minutes (run
+      # 47907526441) under a fifteen-minute cap it needed once: run 40024093810 reached all three
+      # links but hit the ten-minute cold-build cap, with zero swap and load1 at most 28.7.
+      - name: Link the macOS framework this leg reads
+        timeout-minutes: 15
+        run: >-
+          ./gradlew --no-daemon --max-workers=2
+          :core:linkDebugFrameworkMacosArm64
+      - name: Build macOS shell
+        timeout-minutes: 10
+        run: >-
+          xcodebuild build
+          -project apple/Dulcet.xcodeproj
+          -scheme DulcetMac
+          -configuration Debug
+          -destination 'generic/platform=macOS'
+          -derivedDataPath "$RUNNER_TEMP/DulcetMacDerivedData"
+          CODE_SIGNING_ALLOWED=NO
+      - name: Prove direct uncataloged foreground modifiers fail the source policy
+        run: python3 tools/test-contrast-foreground-policy-gate
+      - name: Require direct custom foreground modifiers to use the contrast registry
+        run: python3 tools/verify_contrast_foreground_policy.py
+      - name: Build the native macOS package tests
+        timeout-minutes: 4
+        run: |
+          set -o pipefail
+          cd apple/DulcetKit
+          # Run 39065179071 passed all 348 native tests in 100.247s, then hit the old
+          # four-minute compile + execution + JUnit budget just after writing the evidence.
+          # Compile separately so the unchanged execution bound measures tests, not compilation.
+          xcodebuild build-for-testing \
+            -scheme DulcetKit-Package \
+            -destination 'platform=macOS' \
+            -parallel-testing-enabled NO \
+            -derivedDataPath "$RUNNER_TEMP/DulcetKitDerivedData"
+      - name: Test native macOS presentation and registered-pair contrast ratios
+        timeout-minutes: 6
+        run: |
+          set -o pipefail
+          cd apple/DulcetKit
+          # -parallel-testing-enabled NO restores the serial execution `swift test` gave us before
+          # the move to result bundles. xcodebuild parallelises by default, and these suites drive
+          # real AVFoundation: under contention a readiness wait that normally settles in ~4s
+          # exceeded its 20s timeout while unrelated instant tests took 6s. The iOS and tvOS
+          # invocations below already pass this flag; the macOS package was the one that did not.
+          xcodebuild test-without-building \
+            -scheme DulcetKit-Package \
+            -destination 'platform=macOS' \
+            -parallel-testing-enabled NO \
+            -derivedDataPath "$RUNNER_TEMP/DulcetKitDerivedData" \
+            -resultBundlePath "$RUNNER_TEMP/dulcet-swift-testing.xcresult" 2>&1 | \
+            tee "$RUNNER_TEMP/dulcet-swift-testing.log"
+          cd "$GITHUB_WORKSPACE"
+          python3 tools/swift-testing-junit \
+            "$RUNNER_TEMP/dulcet-swift-testing.xcresult" \
+            "$RUNNER_TEMP/dulcet-swift-testing-junit/TEST-DulcetKitTests.xml" \
+            DulcetKitTests
+      - name: Verify stale queue restoration through the production playback controller
+        timeout-minutes: 4
+        run: >-
+          python3 tools/check-playback-restoration.py
+          --framework-dir core/build/bin/macosArm64/debugFramework
+      - name: Prove macOS capture rejects an inapplicable Dynamic Type label
+        run: |
+          swift build --package-path apple/DulcetKit --product DulcetCapture
+          capture_binary="$(swift build --package-path apple/DulcetKit --show-bin-path)/DulcetCapture"
+          test -x "$capture_binary"
+          set +e
+          capture_output="$("$capture_binary" \
+            --output "$RUNNER_TEMP/rejected-dynamic-type" \
+            --state empty-library-no-account --appearance light \
+            --dynamic-type accessibility5 2>&1)"
+          capture_exit_code=$?
+          set -e
+          printf '%s\n' "$capture_output"
+          test "$capture_exit_code" -eq 1
+          grep -Fxq 'DULCET CAPTURE ERROR macOS capture cannot claim Dynamic Type accessibility5: SwiftUI dynamicTypeSize does not affect text size on macOS' <<< "$capture_output"
+          test ! -e "$RUNNER_TEMP/rejected-dynamic-type"
+          echo "DYNAMIC TYPE NEGATIVE CONTROL PASS setup=binary-built exact-diagnostic=true label=accessibility5 rejected=true output-created=false"
+      - name: Prove deterministic capture mismatch forensics measure a known delta
+        run: python3 tools/test-design-capture-forensics
+      - name: Prove the capture variant census distinguishes states from processes
+        run: python3 tools/test-design-capture-variant-census
+      - name: Prove macOS capture rejects a focused responder
+        run: |
+          capture_binary="$(swift build --package-path apple/DulcetKit --show-bin-path)/DulcetCapture"
+          test -x "$capture_binary"
+          set +e
+          capture_output="$("$capture_binary" \
+            --output "$RUNNER_TEMP/rejected-focused-responder" \
+            --state empty-library-no-account --appearance light \
+            --negative-control-focused-responder 2>&1)"
+          capture_exit_code=$?
+          set -e
+          printf '%s\n' "$capture_output"
+          test "$capture_exit_code" -eq 1
+          grep -Fq \
+            'DULCET CAPTURE ERROR capture focus state mismatch: stage=after-pinning expected=no-focused-control/window-first-responder observed=non-window-first-responder' \
+            <<< "$capture_output"
+          test ! -e "$RUNNER_TEMP/rejected-focused-responder/manifest.json"
+          test -z "$(find "$RUNNER_TEMP/rejected-focused-responder" -name '*.jpg' -print -quit)"
+          echo "FOCUS STATE NEGATIVE CONTROL PASS wrong-responder=created assertion=rejected-before-bitmap-write"
+      - name: Prove capture inactivity fails with exact-process diagnostics
+        run: python3 tools/test-run-design-capture
+      - name: Capture deterministic macOS design evidence twice
+        timeout-minutes: 9
+        id: deterministic_design_capture
+        env:
+          CAPTURE_ROOT: ${{ runner.temp }}/dulcet-design-captures
+        run: |
+          capture_binary="$(swift build --package-path apple/DulcetKit --show-bin-path)/DulcetCapture"
+          test -x "$capture_binary"
+          tools/run-design-capture --diagnostics "$CAPTURE_ROOT/diagnostics/host-run-a" -- \
+            "$capture_binary" \
+            --output "$CAPTURE_ROOT/run-a/standard" \
+            --diagnostics-output "$CAPTURE_ROOT/diagnostics/run-a.json" \
+            --state all --appearance all --include-control
+          tools/run-design-capture --diagnostics "$CAPTURE_ROOT/diagnostics/host-run-b" -- \
+            "$capture_binary" \
+            --output "$CAPTURE_ROOT/run-b/standard" \
+            --diagnostics-output "$CAPTURE_ROOT/diagnostics/run-b.json" \
+            --state all --appearance all --include-control
+          set +e
+          diff -qr "$CAPTURE_ROOT/run-a" "$CAPTURE_ROOT/run-b" \
+            > "$CAPTURE_ROOT/recursive-byte-diff.txt" 2>&1
+          diff_status=$?
+          set -e
+          if [[ "$diff_status" -ne 0 ]]; then
+            cat "$CAPTURE_ROOT/recursive-byte-diff.txt"
+            if [[ "$diff_status" -eq 1 ]]; then
+              set +e
+              python3 tools/design_capture_forensics.py \
+                "$CAPTURE_ROOT/run-a" \
+                "$CAPTURE_ROOT/run-b" \
+                --run-a-diagnostics "$CAPTURE_ROOT/diagnostics/run-a.json" \
+                --run-b-diagnostics "$CAPTURE_ROOT/diagnostics/run-b.json" \
+                --output "$CAPTURE_ROOT/forensics"
+              forensics_status=$?
+              set -e
+              if [[ -f "$CAPTURE_ROOT/forensics/report.json" ]]; then
+                cp \
+                  "$CAPTURE_ROOT/recursive-byte-diff.txt" \
+                  "$CAPTURE_ROOT/forensics/recursive-byte-diff.txt"
+                echo 'forensics_available=true' >> "$GITHUB_OUTPUT"
+                {
+                  echo '## Deterministic macOS capture mismatch'
+                  echo
+                  echo 'The exact byte gate failed. Both differing image versions and decoded-pixel measurements are retained in the failure artifact.'
+                  echo
+                  echo '```text'
+                  cat "$CAPTURE_ROOT/forensics/summary.txt"
+                  echo '```'
+                } >> "$GITHUB_STEP_SUMMARY"
+              fi
+              if [[ "$forensics_status" -ne 1 ]]; then
+                echo "DESIGN CAPTURE FORENSICS unexpected-exit=$forensics_status"
+              fi
+            else
+              echo "DESIGN CAPTURE DIFF ERROR exit=$diff_status"
+            fi
+            exit 1
+          fi
+          for appearance in light dark; do
+            control="macos-CONTROL-DELIBERATELY-BAD-library-browse-${appearance}.jpg"
+            cmp \
+              "apple/DulcetKit/Sources/DulcetCapture/Resources/PinnedControls/$control" \
+              "$CAPTURE_ROOT/run-a/standard/$control"
+          done
+          capture_verification="$(python3 tools/verify_design_captures.py "$CAPTURE_ROOT/run-a")"
+          echo "$capture_verification"
+          current_run_references="$(
+            sed -n 's/.* current-run-references=\([0-9][0-9]*\) .*/\1/p' \
+              <<< "$capture_verification"
+          )"
+          pinned_controls="$(
+            sed -n 's/.* pinned-controls=\([0-9][0-9]*\) .*/\1/p' \
+              <<< "$capture_verification"
+          )"
+          if [[ -z "$current_run_references" || -z "$pinned_controls" ]]; then
+            echo 'DESIGN CAPTURE SUMMARY FAIL counted fields missing from verifier output'
+            exit 1
+          fi
+          tools/test-design-capture-gates "$CAPTURE_ROOT/run-a"
+          {
+            echo '## macOS design captures'
+            echo
+            echo 'Two complete render runs were byte-identical.'
+            echo
+            echo "Artifact contains ${current_run_references} current-run references plus ${pinned_controls} byte-pinned control JPEGs and makes no inapplicable Dynamic Type claim."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload deterministic macOS capture process diagnostics
+        if: ${{ always() && steps.deterministic_design_capture.outcome != '' && steps.deterministic_design_capture.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dulcet-macos-design-capture-process-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dulcet-design-captures/diagnostics
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Upload deterministic macOS capture mismatch forensics
+        if: ${{ always() && steps.deterministic_design_capture.outputs.forensics_available == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dulcet-macos-design-capture-forensics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dulcet-design-captures/forensics
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Upload macOS design evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dulcet-macos-design-captures-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dulcet-design-captures/run-a
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Prove shipping-reference capture inactivity fails diagnostically
+        run: python3 tools/test-run-shipping-reference-capture
+      - name: Capture non-deterministic macOS shipping reference
+        timeout-minutes: 3
+        id: shipping_reference
+        continue-on-error: true
+        env:
+          SHIPPING_REFERENCE_ROOT: ${{ runner.temp }}/dulcet-macos-shipping-reference
+        run: |
+          swift build --package-path apple/DulcetKit --product DulcetShippingReferenceCapture
+          capture_binary="$(swift build --package-path apple/DulcetKit --show-bin-path)/DulcetShippingReferenceCapture"
+          test -x "$capture_binary"
+          tools/run-design-capture --kind shipping-reference \
+            --diagnostics "$RUNNER_TEMP/dulcet-macos-shipping-reference-process" -- \
+            "$capture_binary" \
+            --output "$SHIPPING_REFERENCE_ROOT" \
+            --pinned-control-directory \
+              apple/DulcetKit/Sources/DulcetCapture/Resources/PinnedControls
+          python3 - "$SHIPPING_REFERENCE_ROOT/manifest.json" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          manifest = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          print(manifest["warning"])
+          print(
+              "shipping captures="
+              f'{manifest["successfulShippingCaptureCount"]}/'
+              f'{manifest["expectedShippingCaptureCount"]}'
+          )
+          for missing in manifest["missingCaptures"]:
+              print(
+                  "missing "
+                  f'{missing["fixtureState"]}/{missing["appearance"]}: '
+                  f'{missing["error"]}'
+              )
+          PY
+      - name: Upload macOS shipping-reference process diagnostics
+        continue-on-error: true
+        if: ${{ always() && steps.shipping_reference.outcome != '' && steps.shipping_reference.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dulcet-macos-shipping-reference-process-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dulcet-macos-shipping-reference-process
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Upload non-deterministic macOS shipping reference
+        if: ${{ always() && steps.shipping_reference.outcome != '' && steps.shipping_reference.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dulcet-macos-shipping-reference-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dulcet-macos-shipping-reference
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 14
+      - name: Assert Kotlin and Xcode OS floors
+        run: >-
+          python3 tools/verify_os_floors.py
+          --macos-framework core/build/bin/macosArm64/debugFramework/DulcetCore.framework/Versions/A/DulcetCore
+          --macos-app "$RUNNER_TEMP/DulcetMacDerivedData/Build/Products/Debug/Dulcet DEV.app/Contents/MacOS/Dulcet DEV"
+      # The required `apple-ci` job resolves FEATURES.yml evidence from these directories on another
+      # machine, so every JUnit directory this job wrote travels as one artifact named per job and
+      # attempt. Only a successful job uploads it: `apple-ci` fails before reading evidence from a
+      # leg that did not succeed, and the failure diagnostics below carry the same directories.
+      - name: Upload Apple parity evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dulcet-apple-parity-evidence-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dulcet-*-junit
+          if-no-files-found: error
+          retention-days: 14
+      # Per-phase memory and CPU pressure for THIS run, green or red. A stall that is paging shows
+      # pageouts/swapouts in the phase it hit; a green run supplies the same numbers as its control.
+      - name: Stop host-pressure sampling and bound unfinished stack captures
+        if: ${{ always() }}
+        timeout-minutes: 1
+        run: python3 tools/ci/host-pressure stop "$DULCET_HOST_PRESSURE_LOG"
+      - name: Summarise host pressure by phase
+        if: ${{ always() }}
+        run: >-
+          python3 tools/ci/host-pressure summarize "$DULCET_HOST_PRESSURE_LOG"
+          || echo "host-pressure record unavailable; see the summary line above"
+      - name: Upload host-pressure observations on every verdict
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dulcet-host-pressure-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dulcet-host-pressure.log
+          if-no-files-found: warn
+          retention-days: 14
+      # Every Apple test step here writes an .xcresult and discards it with the runner -- including
+      # the platform download and Keychain runs -- along with the JUnit directories
+      # `verify-parity-evidence` consumes
+      # and the reference server's own log. Runs 33420584120 and 33457633113 (the latter on main)
+      # failed with "Timed out while launching application via Xcode" and left ~58 seconds of silence
+      # between `t = 1.05s Launch` and the failure; the evidence that would explain it was deleted.
+      # This does not attempt to fix that flake -- two proposed causes have already been refuted.
+      #
+      # `!success()` covers BOTH failure and cancellation. A `timeout-minutes` expiry cancels the job
+      # rather than failing it (observed in the 2026-08-30 sample of 12 runs).
+      # A `failure()`-only condition would therefore miss the long-hang case, which is the one
+      # worth the most here. `concurrency.cancel-in-progress` supersessions also land in this branch,
+      # but they are killed early and so have little on disk for the globs to match.
+      #
+      # NOTE these globs are duplicated in the inventory step below. Keep the two lists in step.
+      - name: Inventory the Apple failure diagnostics
+        if: ${{ !success() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          # Sizes, not just names: a killed `tee` leaves a partial .log and a killed xcodebuild an
+          # unfinalized .xcresult, and a name-only listing renders both exactly like healthy ones.
+          # Globs are collected into one array rather than passed to a single `ls`: `ls a/*.x b/*.y`
+          # exits non-zero when EITHER pattern fails to expand, which printed the files it found and
+          # then reported "NONE" underneath them.
+          shopt -s nullglob
+          found=("$RUNNER_TEMP"/*.xcresult "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/dulcet-*-junit "$RUNNER_TEMP"/*/logs/*.log)
+          echo "APPLE FAILURE DIAGNOSTICS count=${#found[@]}"
+          if [ "${#found[@]}" -eq 0 ]; then
+            echo "  NONE - nothing was written before the job stopped"
+          else
+            du -sk "${found[@]}" | sed 's/^/  /'
+          fi
+      - name: Upload Apple failure diagnostics
+        if: ${{ !success() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dulcet-apple-failure-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/*.xcresult
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/dulcet-*-junit
+            ${{ runner.temp }}/*/logs/*.log
+          if-no-files-found: warn
+          # .xcresult payload is already-compressed media; the three sibling binary uploads in this
+          # file set this for the same reason. Deflate would burn a capped macOS slot for ratio ~1.
+          compression-level: 0
+          retention-days: 14
+
+  # spec §21.5: the tvOS half of the platform leg, split from the single job on 2026-12-08
+  # (spec §28). It links the tvOS-simulator framework, boots the Apple TV once and runs DulcetKit
+  # plus the stored Keychain attributes on it. Its setup is the same rule-3 list as its sibling legs.
+  #
+  # §21.5 rule 5: 30 = ceil(1.5 x 19.8 / 5) x 5. The steps this leg owns took 16.1 minutes in run
+  # 47907526441 (DulcetTV build and test 13.18, isolation 2.40, resolution 0.55) and 7.5 in
+  # 47893604353 (6.45, 0.95, 0.12); the setup and one framework link add about 5.
+  apple-platform-tvos:
+    name: apple-platform-tvos
+    needs: [apple-plan]
+    if: ${{ needs.apple-plan.outputs.platform == 'true' }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    env:
+      TZ: UTC
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read toolchain pins
+        id: pins
+        run: python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"
+      # Samples vm_stat, swap and load every 5 s for the rest of the job. The file ends in .log so the
+      # failure upload's `$RUNNER_TEMP/*.log` glob carries it; the summary step prints it per phase.
+      - name: Start host-pressure sampling
+        run: |
+          echo "DULCET_HOST_PRESSURE_LOG=$RUNNER_TEMP/dulcet-host-pressure.log" >> "$GITHUB_ENV"
+          nohup python3 tools/ci/host-pressure sample \
+            --output "$RUNNER_TEMP/dulcet-host-pressure.log" --interval 5 >/dev/null 2>&1 &
+          python3 tools/ci/host-pressure mark "$RUNNER_TEMP/dulcet-host-pressure.log" job-start
+      - name: Select compatible Xcode
+        run: sudo xcode-select -s "/Applications/Xcode_${{ steps.pins.outputs.xcode }}.app/Contents/Developer"
+      # Spotlight indexes what this job writes -- DerivedData, the seeded corpus, simulator data --
+      # while the proofs run. mdworker_shared held the fourth most memory in the starved search
+      # phase of main's run 37550927017 (load1 315 on three cores, 6.7 GB paged in over 329 s), and
+      # nothing here searches with Spotlight. Best effort: a runner image without it changes nothing.
+      - name: Stop Spotlight indexing on the runner
+        run: sudo mdutil -a -i off || echo "mdutil failed; Spotlight indexing left as it was"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: ${{ steps.pins.outputs.jdk }}
+      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        timeout-minutes: 5
+      # Jobs share no files, so each platform leg links its own one framework. `Build all Apple
+      # frameworks` -- the two device links and `:core:macosArm64Test` -- runs once, in
+      # apple-conformance-core. The single platform job linked all three here in 6.65 minutes (run
+      # 47907526441) under a fifteen-minute cap it needed once: run 40024093810 reached all three
+      # links but hit the ten-minute cold-build cap, with zero swap and load1 at most 28.7.
+      - name: Link the tvOS-simulator framework this leg reads
+        timeout-minutes: 15
+        run: >-
+          ./gradlew --no-daemon --max-workers=2
+          :core:linkDebugFrameworkTvosSimulatorArm64
+      - name: Resolve the Apple TV simulator this job uses
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          DULCET_TV_UDID="$(python3 tools/resolve-tvos-destination --print udid)"
+          echo "Apple TV destination: udid=$DULCET_TV_UDID"
+          echo "DULCET_TV_UDID=$DULCET_TV_UDID" >> "$GITHUB_ENV"
+      - name: Leave only the Apple TV booted before playback conformance
+        # The single platform job ran this after the iPhone and iPadOS proofs, where shutting those
+        # devices down was half its work. This leg's fresh runner has nothing else booted, so the
+        # step is the Apple TV's one boot, and --require-isolation still proves the booted-device
+        # list is exactly that acknowledged device before the Kit and Keychain tests start.
+        timeout-minutes: 15
+        run: |
+          python3 tools/ci/isolate-simulator --phase platform-tvos-isolation \
+            --keep "$DULCET_TV_UDID" --require-isolation
+      - name: Build DulcetTV and test DulcetKit plus stored Keychain attributes on tvOS
+        # Passing runs take 14.2–16.6 minutes; the 18-minute cap expired in
+        # runs 39131842852 and 39160676413. Preserve the individual test bounds.
+        timeout-minutes: 30
+        run: |
+          set -o pipefail
+          python3 tools/ci/host-pressure mark "$DULCET_HOST_PRESSURE_LOG" platform-native-tvos
+          xcodebuild test \
+            -project apple/Dulcet.xcodeproj \
+            -scheme DulcetTV \
+            -configuration Debug \
+            -destination "platform=tvOS Simulator,id=$DULCET_TV_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/DulcetTVDerivedData" \
+            -resultBundlePath "$RUNNER_TEMP/dulcet-tvos-swift-testing.xcresult" \
+            -parallel-testing-enabled NO \
+            -only-testing:DulcetKitTVOSTests 2>&1 | \
+          tee "$RUNNER_TEMP/dulcet-tvos-swift-testing.log"
+          python3 tools/swift-testing-junit \
+            "$RUNNER_TEMP/dulcet-tvos-swift-testing.xcresult" \
+            "$RUNNER_TEMP/dulcet-tvos-swift-testing-junit/TEST-DulcetKitTVOSTests.xml" \
+            DulcetKitTVOSTests
+          xcodebuild test-without-building \
+            -project apple/Dulcet.xcodeproj \
+            -scheme DulcetTV \
+            -configuration Debug \
+            -destination "platform=tvOS Simulator,id=$DULCET_TV_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/DulcetTVDerivedData" \
+            -resultBundlePath "$RUNNER_TEMP/dulcet-tvos-keychain-attributes.xcresult" \
+            -parallel-testing-enabled NO \
+            -only-testing:DulcetKeychainTVOSTests/DulcetKeychainAttributeTests/testProductionSaveRecordsDeviceOnlyNonSynchronizableAttributesOnTVOSSimulator 2>&1 | \
+          tee "$RUNNER_TEMP/dulcet-tvos-keychain-attributes.log"
+          python3 tools/verify-xcode-test-execution \
+            "$RUNNER_TEMP/dulcet-tvos-keychain-attributes.xcresult" \
+            DulcetKeychainTVOSTests.DulcetKeychainAttributeTests \
+            testProductionSaveRecordsDeviceOnlyNonSynchronizableAttributesOnTVOSSimulator
+          python3 tools/swift-testing-junit \
+            "$RUNNER_TEMP/dulcet-tvos-keychain-attributes.xcresult" \
+            "$RUNNER_TEMP/dulcet-tvos-keychain-attributes-junit/TEST-DulcetKeychainTVOSTests.xml" \
+            DulcetKeychainTVOSTests
+      - name: Assert Kotlin and Xcode OS floors
+        run: >-
+          python3 tools/verify_os_floors.py
+          --tvos-framework core/build/bin/tvosSimulatorArm64/debugFramework/DulcetCore.framework/DulcetCore
           --tvos-app "$RUNNER_TEMP/DulcetTVDerivedData/Build/Products/Debug-appletvsimulator/Dulcet DEV.app/Dulcet DEV"
       # The required `apple-ci` job resolves FEATURES.yml evidence from these directories on another
       # machine, so every JUnit directory this job wrote travels as one artifact named per job and
@@ -4137,7 +4444,7 @@ jobs:
   apple-ci:
     name: apple-ci
     if: ${{ always() }}
-    needs: [apple-plan, apple-platform, apple-release-compile, apple-core-native-test, apple-conformance-core, apple-conformance-ipad-iphone, apple-conformance-connections, apple-conformance-connections-iphone, apple-conformance-connections-ipad, apple-conformance-connections-tvos, discover-wishlist-macos, discover-wishlist-iphone, discover-wishlist-ipad]
+    needs: [apple-plan, apple-platform, apple-platform-macos, apple-platform-tvos, apple-release-compile, apple-core-native-test, apple-conformance-core, apple-conformance-ipad-iphone, apple-conformance-connections, apple-conformance-connections-iphone, apple-conformance-connections-ipad, apple-conformance-connections-tvos, discover-wishlist-macos, discover-wishlist-iphone, discover-wishlist-ipad]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -4150,6 +4457,8 @@ jobs:
       RUN_APPLE_CONFORMANCE: ${{ needs.apple-plan.outputs.conformance }}
       RUN_APPLE_DISCOVER: ${{ needs.apple-plan.outputs.discover }}
       APPLE_PLATFORM_RESULT: ${{ needs.apple-platform.result }}
+      APPLE_PLATFORM_MACOS_RESULT: ${{ needs.apple-platform-macos.result }}
+      APPLE_PLATFORM_TVOS_RESULT: ${{ needs.apple-platform-tvos.result }}
       APPLE_RELEASE_COMPILE_RESULT: ${{ needs.apple-release-compile.result }}
       APPLE_CORE_NATIVE_TEST_RESULT: ${{ needs.apple-core-native-test.result }}
       APPLE_CONNECTIONS_IPHONE_RESULT: ${{ needs.apple-conformance-connections-iphone.result }}
@@ -4166,6 +4475,8 @@ jobs:
         run: |
           echo "apple-plan=$APPLE_PLAN_RESULT platform=$RUN_APPLE_PLATFORM core_native=$RUN_APPLE_CORE_NATIVE conformance=$RUN_APPLE_CONFORMANCE discover=$RUN_APPLE_DISCOVER"
           echo "apple-platform=$APPLE_PLATFORM_RESULT"
+          echo "apple-platform-macos=$APPLE_PLATFORM_MACOS_RESULT"
+          echo "apple-platform-tvos=$APPLE_PLATFORM_TVOS_RESULT"
           echo "apple-release-compile=$APPLE_RELEASE_COMPILE_RESULT"
           echo "apple-core-native-test=$APPLE_CORE_NATIVE_TEST_RESULT"
           echo "apple-conformance-connections=$APPLE_CONFORMANCE_CONNECTIONS_RESULT"
@@ -4179,6 +4490,8 @@ jobs:
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONNECTIONS_IPAD_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONNECTIONS_TVOS_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_PLATFORM" "$APPLE_PLATFORM_RESULT"
+          python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_PLATFORM" "$APPLE_PLATFORM_MACOS_RESULT"
+          python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_PLATFORM" "$APPLE_PLATFORM_TVOS_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_PLATFORM" "$APPLE_RELEASE_COMPILE_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CORE_NATIVE" "$APPLE_CORE_NATIVE_TEST_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONFORMANCE_CONNECTIONS_RESULT"
@@ -4187,7 +4500,7 @@ jobs:
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_DISCOVER" "$DISCOVER_MACOS_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_DISCOVER" "$DISCOVER_IPHONE_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_DISCOVER" "$DISCOVER_IPAD_RESULT"
-          echo "APPLE CI LEGS PASS apple-platform=$APPLE_PLATFORM_RESULT apple-release-compile=$APPLE_RELEASE_COMPILE_RESULT apple-core-native-test=$APPLE_CORE_NATIVE_TEST_RESULT apple-conformance-connections=$APPLE_CONFORMANCE_CONNECTIONS_RESULT apple-conformance-core=$APPLE_CONFORMANCE_CORE_RESULT apple-conformance-ipad-iphone=$APPLE_CONFORMANCE_IPAD_IPHONE_RESULT"
+          echo "APPLE CI LEGS PASS apple-platform=$APPLE_PLATFORM_RESULT apple-platform-macos=$APPLE_PLATFORM_MACOS_RESULT apple-platform-tvos=$APPLE_PLATFORM_TVOS_RESULT apple-release-compile=$APPLE_RELEASE_COMPILE_RESULT apple-core-native-test=$APPLE_CORE_NATIVE_TEST_RESULT apple-conformance-connections=$APPLE_CONFORMANCE_CONNECTIONS_RESULT apple-conformance-core=$APPLE_CONFORMANCE_CORE_RESULT apple-conformance-ipad-iphone=$APPLE_CONFORMANCE_IPAD_IPHONE_RESULT"
       # Evidence is resolved only on a run that planned every leg: a plain dispatch, and so before
       # any PROD release (release.yml requires this run green on the commit it ships). The merge
       # gate runs no conformance job, so its FEATURES.yml citations are resolved by the next full
@@ -4232,6 +4545,18 @@ jobs:
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-apple-parity-evidence-apple-platform-${{ github.run_id }}-${{ needs.apple-platform.outputs.attempt }}
+          path: ${{ runner.temp }}
+      - name: Download macOS platform parity evidence
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: dulcet-apple-parity-evidence-apple-platform-macos-${{ github.run_id }}-${{ needs.apple-platform-macos.outputs.attempt }}
+          path: ${{ runner.temp }}
+      - name: Download tvOS platform parity evidence
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: dulcet-apple-parity-evidence-apple-platform-tvos-${{ github.run_id }}-${{ needs.apple-platform-tvos.outputs.attempt }}
           path: ${{ runner.temp }}
       - name: Download connections conformance parity evidence
         if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
