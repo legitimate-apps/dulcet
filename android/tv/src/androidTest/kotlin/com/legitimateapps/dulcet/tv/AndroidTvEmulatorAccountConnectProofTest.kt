@@ -441,9 +441,16 @@ class AndroidTvEmulatorAccountConnectProofTest {
         awaitNode("the TV's keyboard, for $tag") { keyboardShown(scenario) }
         if (replacing > 0) {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MOVE_END)
-            repeat(replacing + 2) { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DEL) }
             compose.waitForIdle()
-            check(fieldText(tag).isEmpty()) { "$tag was not emptied by backspace" }
+            // Re-read the field after every press, as the phone proof does: a fixed count assumed
+            // each key event landed, and the emulator drops one under load.
+            var presses = 0
+            while (fieldText(tag).isNotEmpty()) {
+                check(presses < MAX_CLEAR_PRESSES) { "$tag still held text after $presses backspaces" }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DEL)
+                compose.waitForIdle()
+                presses++
+            }
         }
         instrumentation.sendStringSync(value)
         compose.waitForIdle()
@@ -538,6 +545,9 @@ class AndroidTvEmulatorAccountConnectProofTest {
 
     private companion object {
         const val WRONG_PASSWORD = "not-the-password"
+
+        /** A bound, never an expectation: clearing re-reads the field, so this only ends a stuck loop. */
+        const val MAX_CLEAR_PRESSES = 256
 
         /** How long a field must keep the keyboard down after the remote lands on it. */
         const val KEYBOARD_SETTLE_MILLIS = 1_500L

@@ -236,7 +236,7 @@ class AndroidEmulatorAccountConnectProofTest {
 
                     touch("account.password", scenario)
                     awaitNode("the keyboard, for the password") { keyboardShown(scenario) && focused("account.password") }
-                    clearField("account.password", WRONG_PASSWORD.length)
+                    clearField("account.password")
                     type(DisposableServerProbe.PASSWORD)
                     closeKeyboard(scenario)
 
@@ -433,16 +433,26 @@ class AndroidEmulatorAccountConnectProofTest {
         compose.waitForIdle()
     }
 
-    private fun clearField(tag: String, length: Int) {
+    private fun clearField(tag: String) {
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MOVE_END)
-        repeat(length + 2) { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DEL) }
         compose.waitForIdle()
-        check(fieldText(tag).isEmpty()) { "$tag was not emptied by backspace" }
+        // Delete until the field actually reads empty, re-reading it after every press. A fixed
+        // press count assumed each key event landed; one dropped on a loaded emulator left text
+        // behind and the check failed only at the end (core-ci run 47987045001 attempt 1). The
+        // bound sits well above any field's length, so a dropped press is retried rather than
+        // mistaken for a field that cannot be emptied.
+        var presses = 0
+        while (fieldText(tag).isNotEmpty()) {
+            check(presses < MAX_CLEAR_PRESSES) { "$tag still held text after $presses backspaces" }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DEL)
+            compose.waitForIdle()
+            presses++
+        }
     }
 
     /** The field holds [text], typed over whatever the channel put there. */
     private fun replaceText(tag: String, text: String) {
-        clearField(tag, fieldText(tag).length)
+        clearField(tag)
         type(text)
     }
 
@@ -523,6 +533,9 @@ class AndroidEmulatorAccountConnectProofTest {
 
     private companion object {
         const val WRONG_PASSWORD = "not-the-password"
+
+        /** A bound, never an expectation: clearing re-reads the field, so this only ends a stuck loop. */
+        const val MAX_CLEAR_PRESSES = 256
 
         /** Long enough for a held request, released, to be answered by the local server. */
         const val SETTLE_MILLIS = 3_000L
