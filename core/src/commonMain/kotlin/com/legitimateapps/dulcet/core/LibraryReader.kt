@@ -1,6 +1,8 @@
 package com.legitimateapps.dulcet.core
 
 import com.legitimateapps.dulcet.database.DulcetDatabase
+import com.legitimateapps.dulcet.database.Offline_media_retention
+import com.legitimateapps.dulcet.database.SelectDownloadsForServer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CloseableCoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -1901,11 +1903,30 @@ internal data class PlaylistOverlayView(
     val deletedLocally: Boolean,
 )
 
+/**
+ * One pass over a server's downloads, split the two ways its callers need it: [local] is every
+ * track whose file is on the device and playable, [downloaded] is the subset the person's download
+ * policy keeps (a cache-only row is local but never downloaded).
+ */
+internal data class DownloadedTrackSets(val local: Set<String>, val downloaded: Set<String>) {
+    companion object {
+        val Empty = DownloadedTrackSets(emptySet(), emptySet())
+    }
+}
+
 /** The tracks whose files are on the device, so they play offline: read from the `download` table. */
 internal fun interface DownloadedTrackSource {
     fun downloadedTrackRawIds(serverId: String): Set<String>
 
     fun localTrackRawIds(serverId: String): Set<String> = downloadedTrackRawIds(serverId)
+
+    /**
+     * Both sets from ONE read of the download table and one file check per row. Callers that need
+     * both (a My Library snapshot needs the local set for every song's playability and the
+     * downloaded set for the device-only rows) read here once instead of scanning twice.
+     */
+    fun trackSets(serverId: String): DownloadedTrackSets =
+        DownloadedTrackSets(localTrackRawIds(serverId), downloadedTrackRawIds(serverId))
 
     /** Playlists whose download is wanted and that have at least one downloaded song, newest first. */
     fun downloadedPlaylistRawIds(serverId: String): List<String> = emptyList()
@@ -1941,20 +1962,39 @@ internal fun interface DownloadedTrackSource {
                 return expectedByteLength == null || size == expectedByteLength
             }
 
-            override fun localTrackRawIds(serverId: String): Set<String> =
-                database.downloadsQueries.selectDownloadsForServer(serverId).executeAsList()
+            /**
+             * The rows whose file is on the device and playable, filtered in memory against ONE
+             * read of the server's retention rows: the per-row `selectRetention` this replaces
+             * issued one query for every downloaded track on every call.
+             */
+            private fun playableRows(serverId: String): Pair<List<SelectDownloadsForServer>, Map<Pair<String, String>, Offline_media_retention>> {
+                val rows = database.downloadsQueries.selectDownloadsForServer(serverId).executeAsList()
                     .filter { (it.state == "complete" || it.state == "stale") && hasPlayableFile(it.file_relative_path, it.expected_byte_length) }
-                    .mapTo(mutableSetOf()) { it.raw_id }
+                val retentions = database.offlineLibraryQueries.selectServerRetentions(serverId).executeAsList()
+                    .associateBy { it.raw_id to it.transcode_profile }
+                return rows to retentions
+            }
+
+            override fun localTrackRawIds(serverId: String): Set<String> =
+                playableRows(serverId).first.mapTo(mutableSetOf()) { it.raw_id }
 
             override fun downloadedTrackRawIds(serverId: String): Set<String> =
-                database.downloadsQueries.selectDownloadsForServer(serverId).executeAsList()
-                    .filter { (it.state == "complete" || it.state == "stale") && hasPlayableFile(it.file_relative_path, it.expected_byte_length) }
-                    .filter { row ->
-                        val ownership = database.offlineLibraryQueries.selectRetention(
-                            serverId, row.raw_id, row.transcode_profile,
-                        ).executeAsOneOrNull()
-                        ownership == null || ownership.explicit_download == 1L || ownership.automatic_download == 1L
-                    }.mapTo(mutableSetOf()) { it.raw_id }
+                trackSets(serverId).downloaded
+
+            override fun trackSets(serverId: String): DownloadedTrackSets {
+                val (rows, retentions) = playableRows(serverId)
+                val local = mutableSetOf<String>()
+                val downloaded = mutableSetOf<String>()
+                for (row in rows) {
+                    local += row.raw_id
+                    // Missing ownership means explicit: pre-feature downloads are always protected.
+                    val ownership = retentions[row.raw_id to row.transcode_profile]
+                    if (ownership == null || ownership.explicit_download == 1L || ownership.automatic_download == 1L) {
+                        downloaded += row.raw_id
+                    }
+                }
+                return DownloadedTrackSets(local, downloaded)
+            }
 
             override fun downloadedPlaylistRawIds(serverId: String): List<String> {
                 val automatic = (database.offlineLibraryQueries.selectSettings(serverId).executeAsOneOrNull()

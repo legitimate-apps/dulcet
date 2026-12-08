@@ -678,7 +678,10 @@ internal class MyLibrary(
         // online and offline, without a server write (spec §28, 2026-11-26). Its pinned metadata is
         // always cached (§16.14), so these rows paint with no network.
         val memberSongIds = members[CacheItemKind.Track].orEmpty()
-        val deviceSongs = guarded(emptySet()) { reader.downloads.downloadedTrackRawIds(cache.serverId) }
+        // One read of the downloads per snapshot, shared by every row: the device-only songs and
+        // each song's playability need the same pass over the download table.
+        val downloads = guarded(DownloadedTrackSets.Empty) { reader.downloads.trackSets(cache.serverId) }
+        val deviceSongs = downloads.downloaded
             .filter { it !in memberSongIds }
             .mapNotNull { id -> cache.track(id)?.record?.let { MyLibrarySong(it, pending = false, rank = MY_LIBRARY_DEVICE_RANK, deviceOnly = true) } }
         val songs = memberSongs + deviceSongs
@@ -753,7 +756,7 @@ internal class MyLibrary(
             },
             songs = reader.applyMyLibraryCategory(songs.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId })), "myLibrary.songs", { it.record.rawId }, { it.rank }, if (sort == MyLibrarySort.RecentlyAdded) "recentlyAdded" else "title") { entry ->
                 val r = entry.record
-                LibraryItem.Track(r.rawId, r.title, r.albumRawId, r.albumTitle, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.discNumber, r.trackNumber, r.durationMilliseconds, r.sourceContainer, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, reader.trackPlayability(r.rawId, reader.downloads.localTrackRawIds(cache.serverId)), false)
+                LibraryItem.Track(r.rawId, r.title, r.albumRawId, r.albumTitle, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.discNumber, r.trackNumber, r.durationMilliseconds, r.sourceContainer, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, reader.trackPlayability(r.rawId, downloads.local), false)
             },
             memberIds = members,
             albumsWithMemberSongs = memberTrackAlbums,
