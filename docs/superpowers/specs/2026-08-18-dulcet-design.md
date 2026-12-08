@@ -8234,8 +8234,12 @@ never for an untagged file; moves and every other case behave as before. OBSERVE
 `anUntaggedFileOverwrittenWithNewAudioGetsANewId`,
 `sameTitledSongsSwappedBetweenPathsDoNotKeepEachOthersIds`,
 `aDifferentSongWrittenOverAPathGetsANewId`,
-`aDifferentSongReplacingAVanishedFileInItsFolderGetsANewId` and
-`theSameSongReappearingInAnotherFolderGetsANewId` guard the cases where an id must not carry over.
+`aDifferentSongReplacingAVanishedFileInItsFolderGetsANewId`,
+`theSameSongReappearingInAnotherFolderGetsANewId`,
+`aMovedFileKeepsItsIdWhenAnUpgradeOfTheSameSongArrivesBesideIt`,
+`oneVanishedSongWithTwoSameSongArrivalsGivesItsIdToNeither`,
+`aSongWithNoTrackNumberNeverCarriesAnId` and `aRenameWithTheSameAudioKeepsItsIdAndLyrics` guard the
+cases where an id must not carry over, or must not lose what it has.
 
 **2026-12-08 — Playlist writes drop unknown songs, keep rows the caller can't see, and read once more
 on an ambiguous 70 (§16.11, §18.6).** Dulcet Server answered a playlist write naming any unknown or
@@ -15844,15 +15848,18 @@ them.
   - New audio overwriting a file the catalog still holds keeps that track's id when it is plainly the
     same song, such as a re-download or a library manager's quality upgrade: the same title, artist,
     album, disc and track number (case and spacing aside), a length within 3 seconds, and neither
-    version an untagged file (an unknown artist or album). It keeps its added date and user data;
+    version an untagged file (an unknown artist or album) or without a track number. It keeps its added date and user data;
     cached remote lyrics are dropped so they are looked up again. Audio whose fingerprint belongs to a
     path that is gone takes that path's id first, as a move. Anything else at the path, and a file a
     scan saw missing before it was written again, gets a new id.
   - A format upgrade writes the song under another file name (an MP3 replaced by a FLAC). A new file
-    takes the id of a song that vanished in the same scan from the same folder when that song is
-    plainly it, by the same test, and exactly one vanished song there matches; added date, user data
-    and the lyrics rule are as above. The same song turning up in another folder is a new song
-    (ASSUMED: it may be another release), as is an upgrade a scan saw half done.
+    takes the id of a song that vanished in the same scan from the same folder when, by the same test,
+    each is the only match for the other, so the order files are read in never decides. A vanished
+    file whose audio is still present moved, and keeps its id as a move. Added date, user data and the
+    lyrics rule are as above, and the old path's identity is dropped. The same song turning up in
+    another folder is a new song (ASSUMED: it may be another release), and so is a disc moved into a
+    subfolder, a folder renamed only in case, and an upgrade a scan saw half done (the new file read
+    while the old one was still there, or the old one gone before the new one was readable).
   - Stars, ratings, plays, playlist entries, lyrics caches and My Library membership retain that
     identity. When a retag completely replaces an album or album-artist group with one new group,
     its user data is merged into that group. Ambiguous splits retain the old data for restoration.

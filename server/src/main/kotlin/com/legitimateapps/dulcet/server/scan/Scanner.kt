@@ -223,8 +223,29 @@ class Scanner(
                 single("SELECT title, artist, album, track_no, disc_no, duration FROM track WHERE path = ?", path) { row ->
                     PriorSong(row.string("title"), row.string("artist"), row.string("album"), row.intOrNull("track_no"), row.intOrNull("disc_no"), row.double("duration"))
                 }
-            // Songs whose files vanish in this scan, read before their rows go, for a format upgrade below.
-            val vanished = removed.mapNotNull { path -> priorSong(path)?.let { VanishedSong(path, existing.getValue(path).id, existing.getValue(path).created, it) } }
+            // A format upgrade writes the song under another file name in the same folder (an MP3
+            // replaced by a FLAC) and the old file is gone. Pair each new file with a song that vanished
+            // from its folder in this scan, read before the old rows go, only when each side matches
+            // exactly one on the other, so the order files are read in never decides. A vanished file
+            // whose audio is still here moved; that is a move, never an upgrade.
+            val upgrades: Map<String, VanishedSong> = if (removed.isEmpty()) emptyMap() else {
+                val probedAudio = probed.mapTo(HashSet()) { fingerprints.getValue(it.path) }
+                val gone = removed.mapNotNull { path ->
+                    val audio = string("SELECT fingerprint FROM track_identity WHERE path = ?", path)
+                    if (audio != null && audio in probedAudio) return@mapNotNull null
+                    priorSong(path)?.let { VanishedSong(path, existing.getValue(path).id, existing.getValue(path).created, it) }
+                }.groupBy { it.path.folder() }
+                val added = probed.filter { it.path !in existing }.groupBy { it.path.folder() }
+                buildMap {
+                    for ((folder, songs) in gone) {
+                        val candidates = added[folder] ?: continue
+                        for (song in songs) {
+                            val only = candidates.filter { song.song.isSameSongAs(it) }.singleOrNull() ?: continue
+                            if (songs.count { it.song.isSameSongAs(only) } == 1) put(only.path, song)
+                        }
+                    }
+                }
+            }
             removed.forEach { path ->
                 val id = existing.getValue(path).id
                 execute("DELETE FROM track WHERE path = ?", path)
@@ -258,19 +279,18 @@ class Scanner(
                 // file), is a re-download or quality upgrade: it keeps its id, playlists, stars and plays.
                 // A move to a vanished path's id comes first; anything else is a new song with a new id.
                 val rewrittenInPlace = previous?.id?.takeIf { !sameAudio && prior != null && prior.isSameSongAs(track) }
-                // A format upgrade writes the song under another file name in the same folder (an MP3
-                // replaced by a FLAC) and the old file goes in the same scan. The new file takes the
-                // vanished song's id when exactly one song that vanished from that folder is plainly it.
-                val upgraded = if (previous != null) null else vanished.filter {
-                    it.id !in claimed && it.path.folder() == track.path.folder() && it.song.isSameSongAs(track)
-                }.singleOrNull()
+                // A format upgrade paired above takes the vanished song's id, after any exact match.
+                val upgraded = upgrades[track.path]?.takeIf { previous == null && stored == null && moved == null && it.id !in claimed }
                 var id = previous?.id?.takeIf { sameAudio } ?: stored ?: moved ?: rewrittenInPlace ?: upgraded?.id ?: legacy ?: java.util.UUID.randomUUID().toString()
                 val holder = claimed[id]
                 if (holder != null && holder != track.path) id = java.util.UUID.randomUUID().toString()
                 // Lyrics fetched for the old audio may be timed for another master; look them up again.
-                if (id == rewrittenInPlace || id == upgraded?.id) execute("DELETE FROM lyrics_cache WHERE track_id = ?", id)
+                val upgradedHere = upgraded != null && id == upgraded.id
+                if (id == rewrittenInPlace || upgradedHere) execute("DELETE FROM lyrics_cache WHERE track_id = ?", id)
+                // The old file's identity goes with its id, so a file returning at that path is a new song.
+                if (upgradedHere) execute("DELETE FROM track_identity WHERE path = ?", upgraded!!.path)
                 claimed[id] = track.path
-                val created = previous?.created?.takeIf { previous.id == id } ?: upgraded?.created?.takeIf { upgraded.id == id } ?: now
+                val created = previous?.created?.takeIf { previous.id == id } ?: upgraded?.created?.takeIf { upgradedHere } ?: now
                 insertTrack(id, track, created = created, updated = now)
                 execute("INSERT INTO track_identity VALUES (?,?,?) ON CONFLICT(path) DO UPDATE SET track_id = excluded.track_id, fingerprint = excluded.fingerprint", track.path, id, fingerprint)
             }
@@ -427,7 +447,9 @@ class Scanner(
     private data class PriorSong(val title: String, val artist: String, val album: String, val trackNo: Int?, val discNo: Int?, val duration: Double) {
         fun isSameSongAs(next: TrackInfo): Boolean {
             fun normal(text: String) = text.trim().lowercase().replace(Regex("\\s+"), " ")
+            // An untagged file's title is its file name, and with no track number nothing places the song.
             if (album == UNKNOWN_ALBUM || artist == UNKNOWN_ARTIST || next.album == UNKNOWN_ALBUM || next.artistDisplay == UNKNOWN_ARTIST) return false
+            if (trackNo == null || next.trackNo == null) return false
             return normal(title) == normal(next.title) && normal(artist) == normal(next.artistDisplay) && normal(album) == normal(next.album) &&
                 trackNo == next.trackNo && (discNo ?: 1) == (next.discNo ?: 1) && kotlin.math.abs(duration - next.duration) <= SAME_SONG_DURATION_SECONDS
         }
