@@ -2997,8 +2997,9 @@ clear vertical movement; a horizontal gesture stays out of reorder, leaving the 
 including one that starts on the handle. Flick velocity comes from moving touch samples, excluding the initial press and
 held lift: a left flick of at least 120 pt at 1000 pt/s commits Remove, as does any release past 75% of the row, even slowly.
 The handle's trailing edge participates in the gesture. One gesture removes once; a slow partial swipe only reveals Remove.
-AutoPlay rows on iOS share the same trailing Remove swipe action and flick-to-remove gesture through an unlabelled flick-only
-area in the same trailing spot, with no reorder grabber; vertical drags starting there fail at once so the list scrolls.
+A lone queued row and AutoPlay rows on iOS share the same trailing Remove swipe action and flick-to-remove gesture through an
+unlabelled flick-only area in the same trailing spot, with no reorder grabber, keeping More in one column across both sections;
+vertical drags starting there fail at once so the list scrolls.
 A phone row is a title and an artist on one line each beside a small cover, so a long queue reads as one.
 
 **Android (2026-09-30)** edits through the same core calls. Its shell differs in one respect: a
@@ -8180,14 +8181,16 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
-**2026-12-08 — iOS AutoPlay rows match Up Next's Remove swipe and trailing flick (§14.1, §14.8).**
+**2026-12-08 — iOS AutoPlay and lone queued rows match Up Next's Remove swipe and trailing flick (§14.1, §14.8).**
 On iOS, `DulcetAutoplaySection` replaces `.onDelete` with the same non-full-swipe red Remove/trash `.swipeActions`
 (exposing Remove to VoiceOver) and places a flick-only trailing area (no grabber glyph, hidden from VoiceOver, past
-the More button) in the same trailing slot as queued rows' reorder handle. Vertical drags starting on the flick area
-fail immediately so the list scrolls without reordering; horizontal flicks commit AutoPlay's removal intent once with
-`DulcetHaptic.remove`. macOS and tvOS are unchanged. OBSERVED on an iPhone 18 Pro (iOS 27.0) simulator: slow partial
-swipe reveals red Remove (not Delete) with zero removal haptics, vertical drag from the flick area scrolls without
-reordering, and a 285 pt phone-speed flick removes the AutoPlay row once and advances the next AutoPlay track.
+the More button) in the same trailing slot as queued rows' reorder handle. A lone queued row in `DulcetUpNextSection`
+uses the same flick-only area with no grabber so every row in Up Next flicks the same way and More stays in one column.
+Vertical drags starting on the flick area fail immediately so the list scrolls without reordering; horizontal flicks commit
+the row's removal intent once with `DulcetHaptic.remove`. macOS and tvOS are unchanged. OBSERVED on an iPhone 18 Pro
+(iOS 27.0) simulator: slow partial swipe reveals red Remove (not Delete) with zero removal haptics, vertical drag from the
+flick area scrolls without reordering, More stays aligned between a lone queued row and AutoPlay rows, and 285 pt
+phone-speed flicks remove both an AutoPlay row and the lone queued row once.
 
 **2026-12-07 — Up Next flicks use the moving touch phase (§14.1).**
 Queue-row flick velocity excludes the stationary press and held lift, and the handle's trailing edge participates in

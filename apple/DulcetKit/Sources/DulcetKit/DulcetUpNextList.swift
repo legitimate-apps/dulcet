@@ -171,17 +171,26 @@ public struct DulcetUpNextSection: View {
     }
 
 #if os(iOS)
-    /// The handle shows wherever a row can move by dragging: not while Edit's own controls are up,
-    /// and not at accessibility sizes, where the row stacks and moves by its named actions.
+    /// The trailing gesture slot is active outside Edit mode and accessibility sizes: two or more
+    /// queued rows show the reorder grabber, while a lone queued row gets the flick-only removal
+    /// area (no grabber, since there is nothing to reorder it against), keeping More in one column
+    /// across queued and AutoPlay rows.
+    private var showsTrailingGestureArea: Bool {
+        !isEditing && !dynamicTypeSize.isAccessibilitySize
+    }
+
     private var showsReorderHandle: Bool {
-        !isEditing && !dynamicTypeSize.isAccessibilitySize && model.upcoming.count > 1
+        showsTrailingGestureArea && model.upcoming.count > 1
     }
 
     private func reorderHandle(entryID: DulcetQueueEntryID) -> AnyView? {
 #if DEBUG
         DulcetUIProofMarkers.input("handle", touch: model.upcoming.count, point: CGPoint(x: isEditing ? 1 : 0, y: dynamicTypeSize.isAccessibilitySize ? 1 : 0))
 #endif
-        guard showsReorderHandle else { return nil }
+        guard showsTrailingGestureArea else { return nil }
+        guard showsReorderHandle else {
+            return AnyView(DulcetQueueFlickArea(remove: { remove(entryID) }))
+        }
         return AnyView(DulcetQueueReorderHandle(callbacks: DulcetQueueHandleCallbacks(
             began: { beginHandleDrag(entryID: entryID) },
             changed: { translation in

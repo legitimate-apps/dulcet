@@ -8641,20 +8641,24 @@ extension DulcetiOSUITests {
         let scrollStart = app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: flickX, dy: autoplayMoreFrame.midY))
         scrollStart.press(forDuration: 0.05, thenDragTo: scrollStart.withOffset(CGVector(dx: 0, dy: -100)),
-                          withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.1)
+                          withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.25)
         XCTAssertLessThan(firstAutoplayTarget.frame.minY, beforeScrollY - 20,
                           "A vertical drag starting on an AutoPlay row's flick area must scroll the list")
         XCTAssertTrue(waitForLabelContaining("Low Orbit", of: leadingAutoplayRow, timeout: 3),
                       "Dragging vertically on an AutoPlay row must not reorder it")
-        let scrollBackStart = app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: flickX, dy: autoplayMore.frame.midY))
-        scrollBackStart.press(forDuration: 0.05, thenDragTo: scrollBackStart.withOffset(CGVector(dx: 0, dy: 100)),
-                              withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.1)
+        // Scroll back to the top of the list from inside the visible list bounds so fast-deceleration
+        // runs never try to start the return drag above the scroll view.
+        let scrollBackStart = queueList.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        scrollBackStart.press(forDuration: 0.05, thenDragTo: scrollBackStart.withOffset(CGVector(dx: 0, dy: 320)),
+                              withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.1)
         XCTAssertTrue(autoplayMore.waitForExistence(timeout: 3))
+        let settledAutoplayMoreFrame = autoplayMore.frame
+        XCTAssertGreaterThanOrEqual(settledAutoplayMoreFrame.minY, queueListFrame.minY,
+                                    "The AutoPlay row must be back inside the list viewport before flicking")
 
         let beforeAutoplay285 = proofMarkers(in: app).count
         let autoplayFlickStart = app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: flickX, dy: autoplayMore.frame.midY))
+            .withOffset(CGVector(dx: flickX, dy: settledAutoplayMoreFrame.midY))
         withoutIdleWaits(app) {
             autoplayFlickStart.press(forDuration: 0.1,
                                      thenDragTo: autoplayFlickStart.withOffset(CGVector(dx: -285, dy: 0)),
@@ -8670,6 +8674,37 @@ extension DulcetiOSUITests {
         XCTAssertFalse(app.staticTexts["dulcet.queue.edit-refused"].exists,
                        "Neither queued nor AutoPlay flicks may cause a duplicate refused removal")
         attachScreenshot(named: "up-next-autoplay-phone-285-removed", app: app)
+
+        // With one queued row left ("Disc 2 Track 2"), it drops its reorder grabber but keeps the
+        // flick-only trailing area so its More button stays aligned with AutoPlay and one flick removes it.
+        XCTAssertEqual(queueList.descendants(matching: .any).matching(identifier: "dulcet.queue.reorder.handle").count, 0,
+                       "A lone queued row must not expose a reorder grabber")
+        let loneQueuedMore = queueList.buttons["dulcet.upNext.more.0"].firstMatch
+        XCTAssertTrue(loneQueuedMore.waitForExistence(timeout: 5))
+        let loneMoreFrame = loneQueuedMore.frame
+        let alignedAutoplayMoreFrame = autoplayMore.frame
+        XCTAssertEqual(loneMoreFrame.minX, alignedAutoplayMoreFrame.minX, accuracy: 1.0,
+                       "A lone queued row's More button must align with AutoPlay rows' More column")
+        let loneQueuedTarget = row("Disc 2 Track 2")
+        XCTAssertTrue(loneQueuedTarget.exists)
+        let beforeLone285 = proofMarkers(in: app).count
+        let loneFlickX = min(loneMoreFrame.maxX + 54, queueList.frame.maxX - 10)
+        XCTAssertGreaterThan(loneFlickX, loneMoreFrame.maxX + 12,
+                             "The lone queued row's flick area must sit past its More button")
+        let loneFlickStart = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: loneFlickX, dy: loneMoreFrame.midY))
+        withoutIdleWaits(app) {
+            loneFlickStart.press(forDuration: 0.1,
+                                 thenDragTo: loneFlickStart.withOffset(CGVector(dx: -285, dy: 0)),
+                                 withVelocity: XCUIGestureVelocity(1500), thenHoldForDuration: 0.1)
+        }
+        XCTAssertTrue(loneQueuedTarget.waitForNonExistence(timeout: 15),
+                      "A 285-point phone-speed flick must remove the lone queued row: " + app.debugDescription)
+        XCTAssertEqual(proofMarkers(in: app).dropFirst(beforeLone285).filter { $0 == "haptic:remove" }.count, 1,
+                       "The lone queued row flick must call the removal handler exactly once")
+        XCTAssertFalse(remove.exists, "The lone queued row flick must not stop at Remove")
+        XCTAssertFalse(app.staticTexts["dulcet.queue.edit-refused"].exists,
+                       "Flicking the lone queued row must not cause a duplicate refused removal")
     }
 
     /// Up Next's handle drag lands the row where the finger lifts: a slow three-row move, then a
