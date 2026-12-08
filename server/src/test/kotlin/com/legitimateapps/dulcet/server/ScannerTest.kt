@@ -139,6 +139,56 @@ class ScannerTest {
         assertEquals(stamp, ctx.lastScanMillis())
     }
 
+    private fun fingerprint(path: String) = ctx.db.read { string("SELECT fingerprint FROM track_identity WHERE path = ?", path) }
+
+    @Test fun replacedAudioOfTheSameSongKeepsItsIdAndUserData() {
+        // A library manager's quality upgrade or re-download rewrites a song in place: same path, same
+        // title, different audio. The song must keep its id, so playlists, stars, plays and My Library
+        // still hold it.
+        val relative = "Kali Uchis/Por vida (2015)/Kali Uchis - Por vida - 02 - Call Me.flac"
+        val file = music.resolve(relative)
+        val tags = mapOf("title" to "Call Me", "artist" to "Kali Uchis", "album" to "Por vida", "track" to "2")
+        Fixtures.track(file, seconds = 1.0, tags = tags)
+        ctx.scanner.scan()
+        val user = ctx.users.create("reader", "pw", false)
+        val id = ctx.db.read { string("SELECT id FROM track")!! }
+        val before = fingerprint(relative)
+        ctx.db.write {
+            execute("INSERT INTO annotation VALUES (?,?,?,123,4,7,456)", user.id, "song", id)
+            execute("INSERT INTO library_item VALUES (?,?,?,123)", user.id, "song", id)
+            execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
+            execute("INSERT INTO playlist_track VALUES ('pl',0,?)", id)
+        }
+        Fixtures.track(file, seconds = 1.5, tags = tags + ("MUSICBRAINZ_ALBUMID" to "6a9cdf2b-0000-4000-8000-0000000000aa"))
+        Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 5000))
+        ctx.scanner.scan()
+        val after = fingerprint(relative)
+        assertTrue(before != null && before.startsWith("packet-sha256:") && after != null && after != before,
+            "the test must replace the audio, not only the tags: $before -> $after")
+        assertEquals(id, ctx.db.read { string("SELECT id FROM track WHERE path = ?", relative) }, "a replaced file of the same song keeps its id")
+        ctx.db.read {
+            assertEquals(id, string("SELECT track_id FROM playlist_track WHERE playlist_id = 'pl'"))
+            assertEquals(7L, long("SELECT play_count FROM annotation WHERE item_type = 'song' AND item_id = ?", id))
+            assertEquals(1L, long("SELECT COUNT(*) FROM library_item WHERE item_type = 'song' AND item_id = ?", id))
+        }
+    }
+
+    @Test fun aDifferentSongWrittenOverAPathGetsANewId() {
+        val relative = "Mix/01 - Track.flac"
+        val file = music.resolve(relative)
+        Fixtures.track(file, seconds = 1.0, tags = mapOf("title" to "First Song", "artist" to "A", "album" to "Mix"))
+        ctx.scanner.scan()
+        val id = ctx.db.read { string("SELECT id FROM track")!! }
+        val before = fingerprint(relative)
+        Fixtures.track(file, seconds = 2.0, tags = mapOf("title" to "Another Song", "artist" to "A", "album" to "Mix"))
+        Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 5000))
+        ctx.scanner.scan()
+        assertTrue(before != fingerprint(relative), "the test must replace the audio")
+        val now = ctx.db.read { string("SELECT id FROM track WHERE path = ?", relative) }
+        assertNotNull(now)
+        assertTrue(now != id, "another song at the same path must not inherit the first song's id")
+    }
+
     @Test fun legacyMigrationFingerprintsUnchangedFilesBeforeAMove() {
         val file = music.resolve("legacy.flac")
         Fixtures.track(file)

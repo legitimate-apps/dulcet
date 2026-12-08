@@ -229,6 +229,7 @@ class Scanner(
                 fun credit(c: Credit): Credit = c.copy(id = groupId("artist", c.id))
                 val track = rawTrack.copy(artists=rawTrack.artists.map(::credit), albumArtists=rawTrack.albumArtists.map(::credit), composers=rawTrack.composers.map(::credit), albumId=string("SELECT id FROM api_group_identity WHERE type='album' AND key=?",rawTrack.albumId) ?: rawTrack.albumId)
                 val previous = existing[track.path]
+                val previousTitle = previous?.let { string("SELECT title FROM track WHERE path = ?", track.path) }
                 if (previous != null) {
                     execute("DELETE FROM track WHERE path = ?", track.path)
                     execute("DELETE FROM track_artist WHERE track_id = ?", previous.id)
@@ -244,7 +245,11 @@ class Scanner(
                 val legacyCandidate = rawTrack.candidateId()
                 val legacy = query("SELECT path FROM track_identity WHERE track_id = ? AND fingerprint IS NULL", legacyCandidate) { it.string("path") }
                     .takeIf { paths -> paths.isNotEmpty() && paths.none { it in present } && legacyCandidate !in claimed }?.let { legacyCandidate }
-                var id = previous?.id?.takeIf { sameAudio } ?: stored ?: moved ?: legacy ?: java.util.UUID.randomUUID().toString()
+                // New audio at the same path with the same title is the same song rewritten in place (a
+                // re-download or quality upgrade), so it keeps its id and its playlists, stars and plays.
+                // Audio that another known file held is a move, and a different title is a different song.
+                val rewrittenInPlace = previous?.id?.takeIf { !sameAudio && moved == null && previousTitle != null && sameSongTitle(previousTitle, track.title) }
+                var id = previous?.id?.takeIf { sameAudio } ?: stored ?: moved ?: rewrittenInPlace ?: legacy ?: java.util.UUID.randomUUID().toString()
                 val holder = claimed[id]
                 if (holder != null && holder != track.path) id = java.util.UUID.randomUUID().toString()
                 claimed[id] = track.path
@@ -395,6 +400,11 @@ class Scanner(
             ratings.forEach { row -> execute("INSERT INTO api_rating(user_id,item_id,value,legacy_value) VALUES(?,?,?,?) ON CONFLICT(user_id,item_id) DO UPDATE SET value=excluded.value,legacy_value=excluded.legacy_value",*row.toTypedArray()) }
         }
         clocksSuppressed.forEach { (user,item) -> execute("DELETE FROM api_state_mutation WHERE user_id=? AND item_id=?",user,item) }
+    }
+
+    private fun sameSongTitle(a: String, b: String): Boolean {
+        fun normal(title: String) = title.trim().lowercase().replace(Regex("\\s+"), " ")
+        return normal(a) == normal(b)
     }
 
     private fun Db.Session.groupId(type: String, key: String): String {
