@@ -661,6 +661,28 @@ class MyLibraryTest {
         assertEquals(0, snapshot(MyLibrarySyncState.Offline).albumCountFor(artist("nobody")))
     }
 
+    /**
+     * A snapshot asks the downloads source once, not once per song: reading it costs a full pass
+     * over the download table and a stat of every downloaded file, so a per-row read stalls the
+     * reader's only thread for seconds on a real library (round 18).
+     */
+    @Test
+    fun aSnapshotReadsTheDownloadsOnceForEverySong() = sessionTest { env ->
+        val server = DulcetLibraryTestServer(SessionTestServer(FakeReaderServer(albumCount = 40)))
+        val ids = server.trackIds().take(60).toSet()
+        assertEquals(60, ids.size, "fixture: 60 distinct songs to download")
+        ids.forEach { server.serverAdd("song", it) }
+        val downloads = CountingDownloads(ids)
+        val session = online(session(env, server, downloads = downloads))
+        session.myLibrary.refresh()
+        val songs = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).songs
+        assertEquals(ids, songs.map { it.record.rawId }.toSet(), "fixture: every downloaded song is a member row")
+
+        downloads.reset()
+        session.myLibrary.snapshot(MyLibrarySort.Alphabetical)
+        assertEquals(1, downloads.calls, "one snapshot asks the downloads source once, not once per song")
+    }
+
     /** A member song that is also downloaded is listed once, as a member. */
     @Test
     fun aDownloadedMemberSongIsListedOnceAsAMember() = sessionTest { env ->
@@ -1052,6 +1074,35 @@ class MyLibraryTest {
         val body = """{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonicExtensions":[{"name":"dulcetLibrary","versions":[1,2]},{"name":"x","versions":[1]}]}}"""
         assertEquals(setOf(1, 2), parseOpenSubsonicExtensionVersions(body, "dulcetLibrary"))
         assertEquals(emptySet(), parseOpenSubsonicExtensionVersions(body, "absent"))
+    }
+}
+
+/**
+ * A downloads source that counts how often a snapshot asks it. The real one reads the whole
+ * download table and stats every file on each call, so the call count is the cost a snapshot pays.
+ */
+private class CountingDownloads(private val tracks: Set<String>) : DownloadedTrackSource {
+    var calls = 0
+        private set
+
+    fun reset() {
+        calls = 0
+    }
+
+    override fun downloadedTrackRawIds(serverId: String): Set<String> {
+        calls += 1
+        return tracks
+    }
+
+    override fun localTrackRawIds(serverId: String): Set<String> {
+        calls += 1
+        return tracks
+    }
+
+    /** Both sets come from the one pass this counts, as the real source's override does. */
+    override fun trackSets(serverId: String): DownloadedTrackSets {
+        calls += 1
+        return DownloadedTrackSets(tracks, tracks)
     }
 }
 
