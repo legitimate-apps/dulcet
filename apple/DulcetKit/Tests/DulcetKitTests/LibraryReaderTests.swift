@@ -1889,6 +1889,203 @@ func aColdOfflineSearchWaitsOnlyForTheDeviceAndKeepsTheQueryOnReconnect() throws
     #expect(search.queries == ["", "Echo"])
 }
 
+/// Leaving Search and coming back asks the reader the same query again, so its rows must not be
+/// wiped while that answer is on its way: the screen would flash "Searching the server..." and
+/// wait, when it already held the answer to the text in the field (round 18).
+@Test @MainActor
+func reopeningAsSearchOnTheSameQueryKeepsItsRows() throws {
+    let factory = RecordingReaderFactory()
+    let (store, session, _) = readerModeStore(
+        persisted: DulcetAccountConnectRequest(
+            serverURL: "https://music.example.invalid", username: "listener",
+            password: "fixture-password", allowLocalHTTP: false),
+        providerInstanceID: "provider-reader",
+        factory: factory
+    )
+    store.navigate(to: .search)
+    let model = DulcetReaderSearchModel()
+    model.open(in: session, query: "echo")
+    let reader = try #require(factory.made.first)
+    let search = try #require(reader.searches.first)
+    search.publish(DulcetReaderSearchPublication(
+        query: "echo", sequence: 1, scope: .serverAndDevice, rows: []))
+    #expect(model.current?.scope == .serverAndDevice, "control: the answer to the query is held")
+
+    // The screen is gone: Search left for Now Playing, say, and comes back to the same text.
+    model.close()
+    model.open(in: session, query: "echo")
+    let reopened = try #require(reader.searches.last)
+    #expect(reopened !== search, "the screens' own disappearance still closes what it opened")
+    #expect(model.current?.scope == .serverAndDevice, "the rows the reopened subscription will answer are held")
+    #expect(DulcetReaderSearchContent(query: model.query, publication: model.current, onActivate: { _ in })
+        .presentation != .waiting, "no second wait for an answer this session already has")
+
+    // A query the field no longer holds is not kept: the rows under another text are not this one.
+    model.close()
+    model.open(in: session, query: "echoes")
+    #expect(try #require(reader.searches.last).queries.last == "echoes")
+}
+
+/// Rows kept across a reopen are the last subscription's answer. The reopened subscription's first
+/// server answer is still fresh, so it must retire a transport failure the session showed meanwhile,
+/// or the banner and Retry would outlive a server that answered (round 18 review).
+@Test @MainActor
+func aReopenedSearchsFirstServerAnswerRetiresATransportFailure() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory, reachability: ManualReachability(), delays: ManualDelays())
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    reader.answerConnections(DulcetReaderConnection(
+        epochKnown: true, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: nil))
+    let model = DulcetReaderSearchModel()
+    model.open(in: session, query: "echo")
+    try #require(reader.searches.first).publish(DulcetReaderSearchPublication(
+        query: "echo", sequence: 1, scope: .serverAndDevice, rows: []))
+    model.close()
+
+    session.reconnect()
+    reader.answerConnections(DulcetReaderConnection(
+        epochKnown: false, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: "unreachable"))
+    #expect(session.connectionFailure == .unreachable, "control: the session shows a transport failure")
+
+    model.open(in: session, query: "echo")
+    #expect(model.current?.scope == .serverAndDevice, "control: the last answer is kept on reopen")
+    try #require(reader.searches.last).publish(DulcetReaderSearchPublication(
+        query: "echo", sequence: 1, scope: .serverAndDevice, rows: []))
+    #expect(session.connectionFailure == nil, "the server answered the reopened search")
+}
+
+/// The rows kept across a reopen belong to the reader that answered them. After the account
+/// changes, Search on the same text must not show the previous account's rows, whose ids mean
+/// nothing to the new reader, while the new one is asked (round 18 review).
+@Test @MainActor
+func reopeningSearchAfterTheAccountChangesDropsThePreviousAccountsRows() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let first = try #require(factory.made.first)
+    let model = DulcetReaderSearchModel()
+    model.open(in: session, query: "echo")
+    try #require(first.searches.first).publish(DulcetReaderSearchPublication(
+        query: "echo", sequence: 1, scope: .serverAndDevice, rows: []))
+    #expect(model.current?.scope == .serverAndDevice, "control: the first account's answer is held")
+
+    model.close()
+    session.open(account: DulcetLibraryReaderAccount(
+        providerInstanceID: "provider-reader", normalizedServerURL: "https://music.example.invalid",
+        username: "another-listener", password: "changed-password", allowLocalHTTP: false), mode: .connected)
+    first.finishClose()
+    let second = try #require(factory.made.last)
+    #expect(second !== first, "control: the account change made a new reader")
+    model.open(in: session, query: "echo")
+    #expect(model.current == nil, "the previous account's rows are not shown under the new one")
+    #expect(try #require(second.searches.last).queries.last == "echo", "the new reader is asked")
+}
+
+/// A reconnect takes a while, and the round-18 diagnostic caught a cellular interface blinking on
+/// a working Wi-Fi route 195 times in 1.7 h: every blink asked again while the last reconnect was
+/// still running, and each answer queued its own snapshot rebuild behind the reader. Requests made
+/// while one runs must coalesce into at most one follow-up, however many arrive.
+@Test @MainActor
+func reconnectsAskedForWhileOneRunsCoalesceIntoAtMostOneFollowUp() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays)
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    reader.answerConnections(DulcetReaderConnection(
+        epochKnown: true, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: nil))
+    reachability.report(reachable: true)
+    let mark = reader.events.count
+    func reconnects() -> Int { reader.events.dropFirst(mark).filter { $0 == "reconnect" }.count }
+
+    for _ in 0 ..< 9 { session.reconnect() }
+    #expect(reconnects() == 1, "one reconnect runs; the other eight join it: \(reader.events.dropFirst(mark))")
+    #expect(reader.connectCompletions.count == 1)
+
+    // The network returns again while it runs: one follow-up, never nine.
+    for _ in 0 ..< 9 { reachability.report(reachable: true, pathChanged: true) }
+    #expect(reconnects() == 1, "while one runs, no second starts")
+
+    reader.answerConnections(DulcetReaderConnection(
+        epochKnown: true, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: nil))
+    #expect(reconnects() == 2, "the follow-up runs once its predecessor has answered")
+    reader.answerConnections(DulcetReaderConnection(
+        epochKnown: true, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: nil))
+    #expect(reconnects() == 2, "and nothing more: requests that arrived with it were one")
+}
+
+/// A reconnect that is still running when its reader is replaced is never answered to the session.
+/// The new reader's reconnects must still run: a coalescing mark left behind by the old reader would
+/// make every later reconnect join one that can no longer answer, and the library would never
+/// reconnect again until the app was relaunched.
+@Test @MainActor
+func aReconnectLeftRunningByAReplacedReaderDoesNotHoldBackTheNewReadersReconnects() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    let live = DulcetReaderConnection(
+        epochKnown: true, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: nil)
+    session.open(account: readerAccount, mode: .connected)
+    let first = try #require(factory.made.first)
+    first.answerConnections(live)
+    session.reconnect()
+    #expect(first.events.filter { $0 == "reconnect" }.count == 1, "the old reader's reconnect is running")
+
+    let other = DulcetLibraryReaderAccount(
+        providerInstanceID: "provider-reader",
+        normalizedServerURL: "https://music.example.invalid",
+        username: "another-listener",
+        password: "changed-password",
+        allowLocalHTTP: false
+    )
+    session.open(account: other, mode: .connected)
+    first.finishClose()
+    let second = try #require(factory.made.last)
+    #expect(second !== first)
+    second.answerConnections(live)
+
+    session.reconnect()
+    #expect(second.events.filter { $0 == "reconnect" }.count == 1,
+            "the new reader reconnects: \(second.events)")
+}
+
+/// A new network path retires the reconnect running on the old one, and that reconnect answers
+/// "unreachable" about a route the phone has left. The session must not take it as the server
+/// gone, which would put playback on downloaded tracks only and show a failure, and the reconnect
+/// the new path asked for must still run (round 18 review).
+@Test @MainActor
+func aReconnectRetiredByANewPathIsNotTakenAsTheServerGone() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays)
+    var serverConnected: [Bool] = []
+    session.onServerConnectionChanged = { serverConnected.append($0) }
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    let live = DulcetReaderConnection(
+        epochKnown: true, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: nil)
+    reader.answerConnections(live)
+    reachability.report(reachable: true)
+    let mark = reader.events.count
+    func reconnects() -> Int { reader.events.dropFirst(mark).filter { $0 == "reconnect" }.count }
+    serverConnected = []
+
+    session.reconnect()
+    #expect(reconnects() == 1, "control: a reconnect is running on the old path")
+    reachability.report(reachable: true, pathChanged: true)
+    // The reader retires the old path's reconnect, which answers as the core does: unreachable.
+    reader.answerConnections(DulcetReaderConnection(
+        epochKnown: false, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: "unreachable"))
+    #expect(session.connectionFailure == nil, "the old route's retired reconnect is not this one's failure")
+    #expect(!serverConnected.contains(false), "playback is not told the server is gone: \(serverConnected)")
+    #expect(reconnects() == 2, "the reconnect the new path asked for runs")
+    reader.answerConnections(live)
+    #expect(session.connectionFailure == nil)
+    #expect(serverConnected.last == true, "the new path's reconnect answers: \(serverConnected)")
+}
+
 /// SwiftUI can report the search screen gone while it is still showing: on Apple TV, choosing
 /// Search with a Library page pushed ran the screen's onAppear and then its onDisappear a
 /// millisecond later, with no second onAppear, and the field went on taking text. The screen must
