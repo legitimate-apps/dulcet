@@ -173,6 +173,95 @@ class RestTest {
         val scopedUpdated = client.rest("updatePlaylist", "scoped", "scoped-pw", "playlistId" to scopedId, "songIdToAdd" to songIds[0])
         assertEquals("ok", scopedUpdated["status"]!!.jsonPrimitive.content)
         assertEquals(0, client.rest("getPlaylist", "scoped", "scoped-pw", "id" to scopedId)["playlist"]!!.jsonObject["songCount"]!!.jsonPrimitive.int)
+        // songCount and entries are both filtered by what the user can read, so check the stored rows:
+        // the unreadable id must never have been written.
+        assertEquals(emptyList(), rawPlaylistRows(scopedId), "an unreadable song id is never stored")
+    }
+
+    /** The stored `playlist_track` rows, in position order, with positions checked dense from 0. */
+    private fun rawPlaylistRows(playlistId: String): List<String> = ctx.db.read {
+        val rows = query("SELECT position, track_id FROM playlist_track WHERE playlist_id = ? ORDER BY position", playlistId) { it.int("position") to it.string("track_id") }
+        assertEquals(rows.indices.toList(), rows.map { it.first }, "positions are dense from 0")
+        rows.map { it.second }
+    }
+
+    /** Stores [trackIds] as the playlist's rows as they would be after a rescan left some unmatched. */
+    private fun storeRawPlaylistRows(playlistId: String, trackIds: List<String>) = ctx.db.write {
+        execute("DELETE FROM playlist_track WHERE playlist_id = ?", playlistId)
+        trackIds.forEachIndexed { index, trackId -> execute("INSERT INTO playlist_track VALUES (?,?,?)", playlistId, index, trackId) }
+    }
+
+    private suspend fun io.ktor.client.HttpClient.visibleEntries(user: String, password: String, playlistId: String): List<String> =
+        (rest("getPlaylist", user, password, "id" to playlistId)["playlist"]!!.jsonObject["entry"] as? JsonArray)
+            .orEmpty().map { it.jsonObject["id"]!!.jsonPrimitive.content }
+
+    @Test fun songIndexToRemoveCountsOnlyTheEntriesGetPlaylistShowed() = testApplication {
+        application { dulcetModule(ctx) }
+        val (first, second) = songIds
+        val playlistId = client.rest("createPlaylist", "alice", "alice-pw", "name" to "Gap")["playlist"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        // A rescan gave a file a new id: its old row stays, hidden from getPlaylist, between two visible entries.
+        storeRawPlaylistRows(playlistId, listOf(first, "orphaned-by-rescan", second))
+        assertEquals(listOf(first, second), client.visibleEntries("alice", "alice-pw", playlistId))
+        val journalBefore = ctx.db.read { long("SELECT COUNT(*) FROM api_journal WHERE id = ?", playlistId) }
+
+        // The person removes the second song they see: visible index 1.
+        assertEquals("ok", client.rest("updatePlaylist", "alice", "alice-pw", "playlistId" to playlistId, "songIndexToRemove" to "1").status())
+
+        assertEquals(listOf(first), client.visibleEntries("alice", "alice-pw", playlistId), "exactly the song the person removed went")
+        assertEquals(listOf(first, "orphaned-by-rescan"), rawPlaylistRows(playlistId), "the hidden row survives in place")
+        assertTrue(ctx.db.read { long("SELECT COUNT(*) FROM api_journal WHERE id = ?", playlistId) } > journalBefore, "the API journal still records the edit")
+
+        // An append keeps the hidden row where it was too.
+        client.rest("updatePlaylist", "alice", "alice-pw", "playlistId" to playlistId, "songIdToAdd" to second)
+        assertEquals(listOf(first, "orphaned-by-rescan", second), rawPlaylistRows(playlistId))
+        // Removing visible index 0 with a hidden row after it removes the first visible song only.
+        client.rest("updatePlaylist", "alice", "alice-pw", "playlistId" to playlistId, "songIndexToRemove" to "0")
+        assertEquals(listOf("orphaned-by-rescan", second), rawPlaylistRows(playlistId))
+    }
+
+    @Test fun aWholeListReplaceKeepsHiddenRowsInPlace() = testApplication {
+        application { dulcetModule(ctx) }
+        val (first, second) = songIds
+        val playlistId = client.rest("createPlaylist", "alice", "alice-pw", "name" to "Replace")["playlist"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        storeRawPlaylistRows(playlistId, listOf("gone-at-start", first, "gone-after-first", "gone-after-first-2", second, first, "gone-after-second-first"))
+
+        // The person reorders to [second, first, first] and adds an id the server doesn't have.
+        val replaced = client.rest(
+            "createPlaylist", "alice", "alice-pw", "playlistId" to playlistId,
+            "songId" to second, "songId" to first, "songId" to "does-not-exist", "songId" to first,
+        )
+        assertEquals("ok", replaced.status())
+        assertEquals(listOf(second, first, first), replaced["playlist"]!!.jsonObject["entry"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+        // Each hidden row follows the visible entry it followed before, matched by id and occurrence;
+        // one with no visible entry before it goes first. The unknown id is dropped, not stored.
+        assertEquals(
+            listOf("gone-at-start", second, first, "gone-after-first", "gone-after-first-2", first, "gone-after-second-first"),
+            rawPlaylistRows(playlistId),
+        )
+
+        // When the entry a hidden row followed is removed, it follows the nearest earlier one that survives.
+        client.rest("createPlaylist", "alice", "alice-pw", "playlistId" to playlistId, "songId" to first)
+        assertEquals(listOf("gone-at-start", first, "gone-after-first", "gone-after-first-2", "gone-after-second-first"), rawPlaylistRows(playlistId))
+
+        // A replace whose every id is dropped empties what the person sees and keeps every hidden row.
+        client.rest("createPlaylist", "alice", "alice-pw", "playlistId" to playlistId, "songId" to "does-not-exist")
+        assertEquals(listOf("gone-at-start", "gone-after-first", "gone-after-first-2", "gone-after-second-first"), rawPlaylistRows(playlistId))
+        assertEquals(emptyList(), client.visibleEntries("alice", "alice-pw", playlistId))
+    }
+
+    @Test fun rowsHiddenByFolderScopeSurviveTheOwnersEdits() = testApplication {
+        application { dulcetModule(ctx) }
+        val (first, second) = songIds
+        val scoped = ctx.users.create("narrowed", "narrowed-pw", false)
+        val playlistId = client.rest("createPlaylist", "narrowed", "narrowed-pw", "name" to "Before", "songId" to first, "songId" to second)["playlist"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        assertEquals(listOf(first, second), rawPlaylistRows(playlistId))
+        // The owner's sources narrow: both songs are now hidden from them, but still in the catalog.
+        ctx.apiUsers.update(scoped.id, com.legitimateapps.dulcet.server.v1.j("sourceIds" to emptyList<String>()))
+        assertEquals(emptyList(), client.visibleEntries("narrowed", "narrowed-pw", playlistId))
+
+        client.rest("updatePlaylist", "narrowed", "narrowed-pw", "playlistId" to playlistId, "songIndexToRemove" to "0")
+        client.rest("createPlaylist", "narrowed", "narrowed-pw", "playlistId" to playlistId, "songId" to first)
+        assertEquals(listOf(first, second), rawPlaylistRows(playlistId), "rows the owner can't read are neither removed nor replaced")
     }
 
     @Test fun adminCanReadButCannotEditAnotherUsersPlaylist() = testApplication {

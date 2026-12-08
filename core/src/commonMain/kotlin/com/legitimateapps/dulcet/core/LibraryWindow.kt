@@ -1921,7 +1921,7 @@ internal suspend fun LibraryReader.readPlaylistDetail(
 }
 
 /** A playlist as one `getPlaylist` read it: its header, entries in the server's order, and issue sequence. */
-internal class PlaylistDetailRead(val playlist: CachePlaylistRecord, val entries: List<CacheTrackRecord>, val issueSeq: Long = 0L) {
+internal class PlaylistDetailRead(val playlist: CachePlaylistRecord, val entries: List<CacheTrackRecord>, val issueSeq: Long) {
     val ids: List<String> get() = entries.map { it.rawId }
 }
 

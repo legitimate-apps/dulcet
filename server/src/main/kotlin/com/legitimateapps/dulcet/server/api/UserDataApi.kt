@@ -132,10 +132,11 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                     // Drop unknown or unreadable song ids silently (spec §18.6); never reveal which were dropped.
                     val readableSongIds = songIds.filter { ctx.access.canReadCatalog(call.user.id, "track", it) }
                     call.param("name")?.takeIf(String::isNotEmpty)?.let { execute("UPDATE playlist SET name = ? WHERE id = ?", it, existingId) }
-                    // A replace with no songId leaves the entries alone.
+                    // A replace with no songId leaves the entries alone. A replace names only the entries
+                    // getPlaylist showed this caller; rows it hid keep their place (spec §18.6).
                     if (songIds.isNotEmpty()) {
-                        execute("DELETE FROM playlist_track WHERE playlist_id = ?", existingId)
-                        readableSongIds.forEachIndexed { index, songId -> execute("INSERT INTO playlist_track VALUES (?,?,?)", existingId, index, songId) }
+                        val rows = playlistTrackRows(ctx, call.user.id, existingId)
+                        storePlaylistTracks(existingId, replaceVisibleRows(rows, readableSongIds))
                     }
                     execute("UPDATE playlist SET changed = ? WHERE id = ?", now, existingId)
                 }
@@ -168,10 +169,12 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                 call.param("comment")?.let { execute("UPDATE playlist SET comment = ? WHERE id = ?", it, id) }
                 call.param("public")?.let { execute("UPDATE playlist SET public = ? WHERE id = ?", it.equals("true", true), id) }
                 if (readableAdd.isNotEmpty() || remove.isNotEmpty()) {
-                    val current = query("SELECT track_id FROM playlist_track WHERE playlist_id = ? ORDER BY position", id) { it.string("track_id") }
-                    val next = current.filterIndexed { index, _ -> index !in remove } + readableAdd
-                    execute("DELETE FROM playlist_track WHERE playlist_id = ?", id)
-                    next.forEachIndexed { index, songId -> execute("INSERT INTO playlist_track VALUES (?,?,?)", id, index, songId) }
+                    // songIndexToRemove counts the entries getPlaylist showed this caller, in that order.
+                    // Rows it hid (a track no longer in the catalog, or one outside the caller's folders)
+                    // are never removed by index and keep their place (spec §18.6).
+                    var visibleIndex = 0
+                    val kept = playlistTrackRows(ctx, call.user.id, id).filter { row -> !row.visible || visibleIndex++ !in remove }
+                    storePlaylistTracks(id, kept.map { it.trackId } + readableAdd)
                 }
                 execute("UPDATE playlist SET changed = ? WHERE id = ?", System.currentTimeMillis(), id)
             }
@@ -276,6 +279,50 @@ internal fun playlistNode(row: PlaylistRow, viewerId: String, ctx: ServerContext
     this["changed"] = Catalog.iso(row.changed)
     this["coverArt"] = "pl-${row.id}"
     this["readonly"] = row.ownerId != viewerId
+}
+
+/** One stored `playlist_track` row and whether `getPlaylist` shows it to the caller. */
+internal data class PlaylistTrackRow(val trackId: String, val visible: Boolean)
+
+/** The playlist's rows in position order. A row is visible when its track exists and the user can read it. */
+internal fun Db.Session.playlistTrackRows(ctx: ServerContext, userId: String, playlistId: String): List<PlaylistTrackRow> = query(
+    """SELECT pt.track_id, EXISTS(SELECT 1 FROM track t WHERE t.id = pt.track_id AND ${ctx.access.catalogPredicate(userId, "track", "t")}) AS visible
+       FROM playlist_track pt WHERE pt.playlist_id = ? ORDER BY pt.position""",
+    playlistId,
+) { PlaylistTrackRow(it.string("track_id"), it.bool("visible")) }
+
+/** Rewrites the rows with dense positions from 0. Delete and insert fire the `api_journal` triggers. */
+internal fun Db.Session.storePlaylistTracks(playlistId: String, trackIds: List<String>) {
+    execute("DELETE FROM playlist_track WHERE playlist_id = ?", playlistId)
+    trackIds.forEachIndexed { index, trackId -> execute("INSERT INTO playlist_track VALUES (?,?,?)", playlistId, index, trackId) }
+}
+
+/**
+ * Replaces the visible entries with [visibleTrackIds] and keeps every hidden row. Each hidden row goes
+ * immediately after the nearest visible entry before it that survives in the new list, matched by track id
+ * and occurrence number; with none it goes first. Hidden rows keep their relative order.
+ */
+internal fun replaceVisibleRows(rows: List<PlaylistTrackRow>, visibleTrackIds: List<String>): List<String> {
+    // Where each (track id, occurrence) lands in the new list.
+    val newIndex = HashMap<Pair<String, Int>, Int>()
+    val newSeen = HashMap<String, Int>()
+    visibleTrackIds.forEachIndexed { index, trackId ->
+        val occurrence = newSeen.merge(trackId, 1, Int::plus)!!
+        newIndex[trackId to occurrence] = index
+    }
+    val leading = ArrayList<String>()
+    val after = HashMap<Int, MutableList<String>>()
+    val oldSeen = HashMap<String, Int>()
+    var anchor: Int? = null // the new index of the nearest earlier visible entry that survives
+    for (row in rows) {
+        if (row.visible) {
+            val occurrence = oldSeen.merge(row.trackId, 1, Int::plus)!!
+            newIndex[row.trackId to occurrence]?.let { anchor = it }
+        } else {
+            anchor?.let { after.getOrPut(it, ::ArrayList).add(row.trackId) } ?: leading.add(row.trackId)
+        }
+    }
+    return leading + visibleTrackIds.flatMapIndexed { index, trackId -> listOf(trackId) + after[index].orEmpty() }
 }
 
 private fun playlistWithEntries(ctx: ServerContext, call: Call, row: PlaylistRow): Node {

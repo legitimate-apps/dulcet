@@ -4308,6 +4308,11 @@ So neither code 70 nor `getSong` is a presence test, and `songCount` is not a me
    album's complete track list *now*. A cached track of that album that is **absent from that list is
    `gone`**. This is the rule that holds under both settings.
 2. **Code 70** on a detail read (`getAlbum`, `getArtist`, `getPlaylist`) marks that entity `gone`.
+   A playlist write is one more source, for tracks only: when the `getPlaylist` read-back right after
+   a write this device made lacks every occurrence of a song id that write introduced, and nothing
+   else differs (the header included), the server dropped an id it does not know (§18.6), and that
+   track is marked `gone`. A track marked this way comes back like any other `gone` track, on the
+   next list, search or detail read that holds it.
 3. **An album whose successful detail read has zero tracks is `gone`**, not an empty album — a
    Subsonic album exists because its songs do (§16.2 rule 3), and under the default setting this is
    exactly how a fully removed album answers.
@@ -5853,6 +5858,20 @@ disposable Navidrome 0.63.2 (fixture configuration), pinned by CONF-88:
 | a `false` visibility | the `public` field is omitted, not `false` |
 | `formPost` | advertised; the repeated parameters above work as a form body — a 2,400-entry replace, duplicates in a scrambled order, kept exactly |
 | `getPlaylists` | each playlist carries `owner` and a `created` time with a UTC offset (for example `…T22:48:25.888372-04:00`) |
+
+**Dulcet Server's rows the caller can't see.** Dulcet Server keeps a playlist row whose track has left
+the catalog (the file was removed, or a rescan gave it a new id) or sits in a folder the caller can no
+longer read; `getPlaylist` omits such rows. Its writes are defined against what `getPlaylist` showed
+that caller, and never remove a row it hid: `songIndexToRemove` counts the visible entries, in order;
+an append goes after every row; and a whole-list replace (`createPlaylist` with `playlistId`) replaces
+the visible entries and puts each hidden row immediately after the nearest visible entry before it
+that survives in the new list, matched by track id and occurrence, or first when there is none,
+hidden rows keeping their relative order. A replace whose every `songId` is dropped empties what the
+caller sees and keeps the hidden rows. Unknown or unreadable song ids in any write are dropped
+silently, as the reference server drops unknown ones, and are never stored. The Dulcet API addresses
+entries by `entryId` and lists every row (a hidden one with a `null` track); its whole-list `PUT`
+may name an id the list already holds even when the caller can no longer read it, and refuses only
+new ids it can't read.
 
 **The hazard.** Because removal is positional, silent past the end, and unacknowledged, an index
 computed from a view another client has since changed removes whichever song now sits at that
@@ -8177,6 +8196,25 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-08 — Playlist writes drop unknown songs, keep rows the caller can't see, and read once more
+on an ambiguous 70 (§16.11, §18.6).** Dulcet Server answered a playlist write naming any unknown or
+unreadable song id with code 70 and wrote nothing; it now drops such ids silently and writes the
+rest, as the table in §18.6 already said servers do. It also removed or replaced rows `getPlaylist`
+hides from the caller: `songIndexToRemove` counted raw rows, so with a row whose track left the
+catalog before an entry, removing visible entry *i* deleted another song, and a whole-list replace
+deleted every hidden row. Writes are now defined against the visible entries and keep every hidden
+row in place (§18.6, "Dulcet Server's rows the caller can't see"). OBSERVED read-only on a household
+Dulcet Server: 1 such row among 123, at raw position 23 of 32, whose track id the scanner would
+restore if the file came back. In the core, a code 70 from an entries write that followed a
+successful read no longer marks the playlist gone by itself: one more `getPlaylist` decides, and only
+its own code 70 marks it gone (this narrows the 2026-10-03 entry's refusal to a playlist the read
+confirms is gone). A song id a write introduced and the read-back lacks, with nothing else changed,
+marks that track `gone` (§16.11 rule 2) and is told as "N songs weren't added", also when the drop is
+found on the retry of a write whose answer was lost. OBSERVED in the server tests (`RestTest`,
+`ApiUserDataTest`) and with the fake server (`PlaylistEditingTest`), each failing before the change.
+ASSUMED: another client removing the very song this device just appended, between the write and its
+read-back, is indistinguishable from a drop and marks that track `gone` until a later read holds it.
 
 **2026-12-07 — Up Next flicks use the moving touch phase (§14.1).**
 Queue-row flick velocity excludes the stationary press and held lift, and the handle's trailing edge participates in

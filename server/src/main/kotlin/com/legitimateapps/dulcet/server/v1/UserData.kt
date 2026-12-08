@@ -460,8 +460,11 @@ class ApiUserData(private val ctx: ServerContext) {
             val original=current.toList()
             val next=when(op) {
                 "replace" -> {
-                    val ids=itemIds(body,true); validateTracks(ids,p)
+                    val ids=itemIds(body,true)
                     val remaining=ids.toMutableList(); val dropped=current.any { val i=remaining.indexOf(it.track); if(i<0) true else { remaining.removeAt(i); false } }
+                    // Only ids new to the list must be readable: an entry the list already holds, such as one
+                    // whose track left the catalog (listed with a null track), can be kept by naming it.
+                    validateTracks(remaining,p)
                     if(dropped) requireScope(p,"user:delete")
                     val pool=current.toMutableList()
                     ids.map { track -> val index=pool.indexOfFirst { it.track==track }; if(index>=0) pool.removeAt(index) else Entry(UUID.randomUUID().toString(),track,System.currentTimeMillis()) }
