@@ -3,6 +3,8 @@ package com.legitimateapps.dulcet.server.scan
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.media.artworkFileIdentity
 import com.legitimateapps.dulcet.server.media.trackFileIdentity
+import com.legitimateapps.dulcet.server.UNKNOWN_ALBUM
+import com.legitimateapps.dulcet.server.UNKNOWN_ARTIST
 import com.legitimateapps.dulcet.server.fold
 import com.legitimateapps.dulcet.server.sortName
 import kotlinx.serialization.json.JsonObject
@@ -229,7 +231,11 @@ class Scanner(
                 fun credit(c: Credit): Credit = c.copy(id = groupId("artist", c.id))
                 val track = rawTrack.copy(artists=rawTrack.artists.map(::credit), albumArtists=rawTrack.albumArtists.map(::credit), composers=rawTrack.composers.map(::credit), albumId=string("SELECT id FROM api_group_identity WHERE type='album' AND key=?",rawTrack.albumId) ?: rawTrack.albumId)
                 val previous = existing[track.path]
-                val previousTitle = previous?.let { string("SELECT title FROM track WHERE path = ?", track.path) }
+                val prior = previous?.let {
+                    single("SELECT title, artist, album, track_no, disc_no, duration FROM track WHERE path = ?", track.path) { row ->
+                        PriorSong(row.string("title"), row.string("artist"), row.string("album"), row.intOrNull("track_no"), row.intOrNull("disc_no"), row.double("duration"))
+                    }
+                }
                 if (previous != null) {
                     execute("DELETE FROM track WHERE path = ?", track.path)
                     execute("DELETE FROM track_artist WHERE track_id = ?", previous.id)
@@ -245,13 +251,16 @@ class Scanner(
                 val legacyCandidate = rawTrack.candidateId()
                 val legacy = query("SELECT path FROM track_identity WHERE track_id = ? AND fingerprint IS NULL", legacyCandidate) { it.string("path") }
                     .takeIf { paths -> paths.isNotEmpty() && paths.none { it in present } && legacyCandidate !in claimed }?.let { legacyCandidate }
-                // New audio at the same path with the same title is the same song rewritten in place (a
-                // re-download or quality upgrade), so it keeps its id and its playlists, stars and plays.
-                // Audio that another known file held is a move, and a different title is a different song.
-                val rewrittenInPlace = previous?.id?.takeIf { !sameAudio && moved == null && previousTitle != null && sameSongTitle(previousTitle, track.title) }
+                // New audio overwriting a file the catalog still holds, when it is plainly the same song
+                // (same title, artist, album, disc and track, length within a few seconds; never an untagged
+                // file), is a re-download or quality upgrade: it keeps its id, playlists, stars and plays.
+                // A move to a vanished path's id comes first; anything else is a new song with a new id.
+                val rewrittenInPlace = previous?.id?.takeIf { !sameAudio && prior != null && prior.isSameSongAs(track) }
                 var id = previous?.id?.takeIf { sameAudio } ?: stored ?: moved ?: rewrittenInPlace ?: legacy ?: java.util.UUID.randomUUID().toString()
                 val holder = claimed[id]
                 if (holder != null && holder != track.path) id = java.util.UUID.randomUUID().toString()
+                // Lyrics fetched for the old audio may be timed for another master; look them up again.
+                if (rewrittenInPlace != null && id == rewrittenInPlace) execute("DELETE FROM lyrics_cache WHERE track_id = ?", id)
                 claimed[id] = track.path
                 insertTrack(id, track, created = previous?.created?.takeIf { previous.id == id } ?: now, updated = now)
                 execute("INSERT INTO track_identity VALUES (?,?,?) ON CONFLICT(path) DO UPDATE SET track_id = excluded.track_id, fingerprint = excluded.fingerprint", track.path, id, fingerprint)
@@ -402,9 +411,13 @@ class Scanner(
         clocksSuppressed.forEach { (user,item) -> execute("DELETE FROM api_state_mutation WHERE user_id=? AND item_id=?",user,item) }
     }
 
-    private fun sameSongTitle(a: String, b: String): Boolean {
-        fun normal(title: String) = title.trim().lowercase().replace(Regex("\\s+"), " ")
-        return normal(a) == normal(b)
+    private data class PriorSong(val title: String, val artist: String, val album: String, val trackNo: Int?, val discNo: Int?, val duration: Double) {
+        fun isSameSongAs(next: TrackInfo): Boolean {
+            fun normal(text: String) = text.trim().lowercase().replace(Regex("\\s+"), " ")
+            if (album == UNKNOWN_ALBUM || artist == UNKNOWN_ARTIST || next.album == UNKNOWN_ALBUM || next.artistDisplay == UNKNOWN_ARTIST) return false
+            return normal(title) == normal(next.title) && normal(artist) == normal(next.artistDisplay) && normal(album) == normal(next.album) &&
+                trackNo == next.trackNo && (discNo ?: 1) == (next.discNo ?: 1) && kotlin.math.abs(duration - next.duration) <= SAME_SONG_DURATION_SECONDS
+        }
     }
 
     private fun Db.Session.groupId(type: String, key: String): String {
@@ -659,3 +672,6 @@ class Scanner(
         val LYRICS_SIDECARS = listOf("lrc", "txt")
     }
 }
+
+/** How far a rewritten file's length may drift and still be the same song (a re-encode or another master). */
+private const val SAME_SONG_DURATION_SECONDS = 3.0

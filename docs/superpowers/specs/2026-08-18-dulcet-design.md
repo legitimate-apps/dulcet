@@ -8223,10 +8223,13 @@ it from every playlist and lost its stars, plays and My Library membership; clie
 as a song the server no longer had. OBSERVED read-only on a household Dulcet Server: one album's
 files were rewritten at the same paths twice in 18 hours (2026-12-07 14:46Z and 2026-12-08 07:54Z),
 each time with a new audio fingerprint and new track ids, and a Search row for one of its songs then
-failed to join a playlist. New audio at the same path with the same title now keeps the id; a move
-and a different title behave as before. OBSERVED from `ScannerTest`
-(`replacedAudioOfTheSameSongKeepsItsIdAndUserData`, failing before the change, and
-`aDifferentSongWrittenOverAPathGetsANewId`).
+failed to join a playlist. New audio overwriting a cataloged file now keeps the id when title,
+artist, album, disc, track number and length (within 3 s) show it is the same song, never for an
+untagged file; moves and every other case behave as before. OBSERVED from `ScannerTest`:
+`replacedAudioOfTheSameSongKeepsItsIdAndUserData` fails before the change, and
+`anUntaggedFileOverwrittenWithNewAudioGetsANewId`,
+`sameTitledSongsSwappedBetweenPathsDoNotKeepEachOthersIds` and
+`aDifferentSongWrittenOverAPathGetsANewId` guard the cases where an id must not carry over.
 
 **2026-12-08 — Playlist writes drop unknown songs, keep rows the caller can't see, and read once more
 on an ambiguous 70 (§16.11, §18.6).** Dulcet Server answered a playlist write naming any unknown or
@@ -15832,10 +15835,13 @@ them.
   - Existing track ids migrate unchanged into a persistent identity table. A retag at the same
     relative path keeps its id; new tracks start with a path-derived id. A unique file-content
     fingerprint recovers the id after a move, and saved path identities recover it after restoration.
-  - New audio at the same relative path with the same title (case and spacing aside) is the same song
-    rewritten in place, such as a re-download or a library manager's quality upgrade, and keeps its
-    id. Audio another known file held is a move, and a different title is a different song with a
-    new id.
+  - New audio overwriting a file the catalog still holds keeps that track's id when it is plainly the
+    same song, such as a re-download or a library manager's quality upgrade: the same title, artist,
+    album, disc and track number (case and spacing aside), a length within 3 seconds, and neither
+    version an untagged file (an unknown artist or album). It keeps its added date and user data;
+    cached remote lyrics are dropped so they are looked up again. Audio whose fingerprint belongs to a
+    path that is gone takes that path's id first, as a move. Anything else at the path, and a file a
+    scan saw missing before it was written again, gets a new id.
   - Stars, ratings, plays, playlist entries, lyrics caches and My Library membership retain that
     identity. When a retag completely replaces an album or album-artist group with one new group,
     its user data is merged into that group. Ambiguous splits retain the old data for restoration.

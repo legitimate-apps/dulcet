@@ -158,8 +158,11 @@ class ScannerTest {
             execute("INSERT INTO library_item VALUES (?,?,?,123)", user.id, "song", id)
             execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
             execute("INSERT INTO playlist_track VALUES ('pl',0,?)", id)
+            execute("INSERT INTO lyrics_cache VALUES (?,'test','found',NULL,'cached',1)", id)
         }
-        Fixtures.track(file, seconds = 1.5, tags = tags + ("MUSICBRAINZ_ALBUMID" to "6a9cdf2b-0000-4000-8000-0000000000aa"))
+        // An upgrade is often another release of the same recording, so the release id changes too; the
+        // length moves a little (another master or encoder delay), within the same-song tolerance.
+        Fixtures.track(file, seconds = 1.2, tags = tags + ("MUSICBRAINZ_ALBUMID" to "6a9cdf2b-0000-4000-8000-0000000000aa"))
         Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 5000))
         ctx.scanner.scan()
         val after = fingerprint(relative)
@@ -170,7 +173,41 @@ class ScannerTest {
             assertEquals(id, string("SELECT track_id FROM playlist_track WHERE playlist_id = 'pl'"))
             assertEquals(7L, long("SELECT play_count FROM annotation WHERE item_type = 'song' AND item_id = ?", id))
             assertEquals(1L, long("SELECT COUNT(*) FROM library_item WHERE item_type = 'song' AND item_id = ?", id))
+            assertEquals(0L, long("SELECT COUNT(*) FROM lyrics_cache WHERE track_id = ?", id), "lyrics timed for the old audio are looked up again")
         }
+    }
+
+    @Test fun anUntaggedFileOverwrittenWithNewAudioGetsANewId() {
+        // Without tags the title is the file name, so it says nothing about which song the audio is.
+        val relative = "Rips/Track 01.flac"
+        val file = music.resolve(relative)
+        Fixtures.track(file, seconds = 1.0)
+        ctx.scanner.scan()
+        val id = ctx.db.read { string("SELECT id FROM track")!! }
+        val before = fingerprint(relative)
+        Fixtures.track(file, seconds = 1.2)
+        Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 5000))
+        ctx.scanner.scan()
+        assertTrue(before != fingerprint(relative), "the test must replace the audio")
+        assertTrue(ctx.db.read { string("SELECT id FROM track WHERE path = ?", relative) } != id, "an untagged rewrite is not known to be the same song")
+    }
+
+    @Test fun sameTitledSongsSwappedBetweenPathsDoNotKeepEachOthersIds() {
+        // Two different songs share a title; a corrected re-download puts each one's audio at the other's path.
+        val tags = { track: String -> mapOf("title" to "Untitled", "artist" to "A", "album" to "Demos", "track" to track) }
+        val first = music.resolve("Demos/01.flac")
+        val second = music.resolve("Demos/02.flac")
+        Fixtures.track(first, seconds = 1.0, tags = tags("1"))
+        Fixtures.track(second, seconds = 5.0, tags = tags("2"))
+        ctx.scanner.scan()
+        val ids = ctx.db.read { query("SELECT path, id FROM track") { it.string("path") to it.string("id") }.toMap() }
+        Fixtures.track(first, seconds = 5.0, tags = tags("1"))
+        Fixtures.track(second, seconds = 1.0, tags = tags("2"))
+        for (file in listOf(first, second)) Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 5000))
+        ctx.scanner.scan()
+        val after = ctx.db.read { query("SELECT path, id FROM track") { it.string("path") to it.string("id") }.toMap() }
+        assertTrue(after["Demos/01.flac"] != ids["Demos/01.flac"], "01 now holds another song's audio: $ids -> $after")
+        assertTrue(after["Demos/02.flac"] != ids["Demos/02.flac"], "02 now holds another song's audio: $ids -> $after")
     }
 
     @Test fun aDifferentSongWrittenOverAPathGetsANewId() {
@@ -180,7 +217,7 @@ class ScannerTest {
         ctx.scanner.scan()
         val id = ctx.db.read { string("SELECT id FROM track")!! }
         val before = fingerprint(relative)
-        Fixtures.track(file, seconds = 2.0, tags = mapOf("title" to "Another Song", "artist" to "A", "album" to "Mix"))
+        Fixtures.track(file, seconds = 1.2, tags = mapOf("title" to "Another Song", "artist" to "A", "album" to "Mix"))
         Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis() + 5000))
         ctx.scanner.scan()
         assertTrue(before != fingerprint(relative), "the test must replace the audio")
