@@ -3528,7 +3528,7 @@ private final class RejectionPlaybackEngine: DulcetCorePlaybackEngine, @unchecke
     }
     func setRemoteCommandRouter(_ router: (any DulcetRemotePlaybackCommandRouting)?) {}
     func updateRemoteCommandCapabilities(_ capabilities: DulcetRemoteCommandCapabilities,
-        for sessionID: DulcetPlaybackSessionID) -> Bool { true }
+        for sessionID: DulcetPlaybackSessionID) {}
 }
 
 final class ProductionPathLoopbackServer: @unchecked Sendable {

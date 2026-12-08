@@ -3721,9 +3721,8 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
     func updateRemoteCommandCapabilities(
         _ capabilities: DulcetRemoteCommandCapabilities,
         for sessionID: DulcetPlaybackSessionID
-    ) -> Bool {
+    ) {
         lock.withLock { capabilityStorage.append((sessionID, capabilities)) }
-        return true
     }
 
     func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID) {
