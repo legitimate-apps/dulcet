@@ -3430,6 +3430,22 @@ the switch.
   upcoming one, so the person's additions and AutoPlay's never interleave, and Play Next goes after
   the current entry as always. Switching AutoPlay off, or turning Shuffle or Repeat on, removes the
   AutoPlay entries that have not played; the current one plays on.
+- **A relaunch shows every persisted AutoPlay row.** The queue keeps each row's identity and policy
+  when the process exits; what it does not keep is the display metadata of a row nobody had read
+  yet, which lived only in that process's memory. On the next launch the shell reads the missing
+  metadata for the AutoPlay rows after the current entry — at most 25 of them, at most 2 reads in
+  flight, so playback's own start and preload reads never wait behind them — merges each answer
+  into its track catalog and refreshes Up Next's rows, so Up Next shows every row the queue kept, in
+  order, named from the same server. A row whose read returns nothing stays hidden. The fill starts
+  nothing: it never plays, and it leaves the restored selection, position and paused state as they
+  were; refreshing the rows changes no playback state, so it cannot show a held route failure, a
+  gapless handover as stopped, or send crossfade early. It runs after the saved queue is restored,
+  whenever the server reports available and whenever the network returns, so a reader that connects
+  after configuration still fills the rows; a row that answered nothing is asked again at the next
+  of these events, never in a loop. Reads still out when the server goes away are cancelled and asked
+  again on the next connection, and an answer that lands after the queue was replaced, the account
+  changed or the account was disconnected changes nothing. Apple fills these rows this way because
+  its queue store keeps no titles; Android reads the same window on restore.
 - AutoPlay entries are ordinary plays: scrobbles, resume positions and failures (§12.12) apply to
   them unchanged. Offline, nothing is asked; the request waits for a connection.
 
@@ -4903,6 +4919,22 @@ match *among what this device has seen*". A local-only row — one the server's 
 did not return (CONF-43 measures that divergence) — stays in the merged list and is marked as coming
 from this device, because it may be the match the person wanted; a local row that is `gone` is never
 shown. Search result *lists* are not cached; entities are (§16.13 item 4).
+
+**One row per song (2026-12-08).** That "a local-only row stays" is what the row is, not a promise
+to show a second copy of a song the server did return. Once the server answers (`serverAndDevice`),
+a device-only song row that is the **same recording** as a song row the server returned is that
+song's stale copy and is dropped. Two rows are the same recording when their normalized title,
+primary artist and album title are equal, they are on the same disc (a missing disc is 1) with the
+same track number, and their durations are within 3 seconds when both are known. A row that cannot
+say — no track number, or an empty title, artist or album — is never a copy of anything. A device-only
+row that is *not* a copy of a returned song stays, marked as from this device, because a full page
+proves nothing about what it left out and another server's matcher can miss what this device matched
+(CONF-43); a downloaded row always stays, because it is the copy that plays offline. Album and artist
+rows are unchanged, and no surviving row moves: a dropped row is the only change (§16.15's order
+rule). Before the server answers, and offline, the device's own rows of one recording are already one
+row: the downloaded copy if there is one, otherwise the most recently written (by the seen-cache's
+issue sequence, never by id), while rows written by the same read and equally recent both stand until
+the answer decides. Rows that never name their recording are never collapsed.
 
 **As implemented (R1c).** The debounce, the two-character minimum and the cancellation of an
 in-flight `search3` by the next keystroke are core policy (`LibrarySearchSession`), and an answer to
@@ -8227,6 +8259,68 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-08 — A re-downloaded or upgraded song keeps its id (§29.2).** The scanner gave a track a new id
+whenever the audio at its path changed, or the song came back under another file name, so a
+re-download or quality upgrade of the same song dropped
+it from every playlist and lost its stars, plays and My Library membership; clients kept the old id
+as a song the server no longer had. OBSERVED read-only on a household Dulcet Server: one album's
+files were rewritten at the same paths twice in 18 hours (2026-12-07 14:46Z and 2026-12-08 07:54Z),
+each time with a new audio fingerprint and new track ids, and a Search row for one of its songs then
+failed to join a playlist. The same server held 438 identities of vanished files, 375 of them MP3s
+whose path came back as a FLAC in the same folder, each under a new id. New audio overwriting a
+cataloged file, or a new file in the folder of a song that vanished in the same scan, now keeps the
+id when title, artist, album, disc, track number and length (within 3 s) show it is the same song,
+never for an untagged file; moves and every other case behave as before. OBSERVED from `ScannerTest`:
+`replacedAudioOfTheSameSongKeepsItsIdAndUserData` and
+`aFormatUpgradeInTheSameFolderKeepsTheSongsIdAndUserData` fail before the change, and
+`anUntaggedFileOverwrittenWithNewAudioGetsANewId`,
+`sameTitledSongsSwappedBetweenPathsDoNotKeepEachOthersIds`,
+`aDifferentSongWrittenOverAPathGetsANewId`,
+`aDifferentSongReplacingAVanishedFileInItsFolderGetsANewId`,
+`theSameSongReappearingInAnotherFolderGetsANewId`,
+`aMovedFileKeepsItsIdWhenAnUpgradeOfTheSameSongArrivesBesideIt`,
+`oneVanishedSongWithTwoSameSongArrivalsGivesItsIdToNeither`,
+`aSongWithNoTrackNumberNeverCarriesAnId` and `aRenameWithTheSameAudioKeepsItsIdAndLyrics` guard the
+cases where an id must not carry over, or must not lose what it has.
+
+**2026-12-08 — Search offers one row per song (§16.15).** Once `search3` answers, `LibrarySearchSession`'s
+merged list drops a device-only song row that is the same recording as a song the server returned —
+normalized title, primary artist and album title equal, the same disc (missing = 1) and track number,
+and durations within 3 seconds when both are known; a row that cannot name its recording is never a
+copy. A device-only row the server did not return still stays, marked as from this device (CONF-43),
+and a downloaded row always stays; album and artist rows are unchanged and no surviving row moves.
+Before the answer, and offline, `SeenCacheSearch` already shows one row per recording among the
+device's own rows: the downloaded copy if there is one, else the newest write (issue sequence, never
+id order), with equal-issue rows left standing. OBSERVED in `LibrarySearchSessionTest`'s "One row per
+song" section: `onceTheServerAnswersASongShowsOnceThoughTwoStaleDeviceRowsMatch`,
+`aFullServerPageStillShadowsStaleCopiesAndKeepsSongsItLeftOut`,
+`twoCachedRowsForTheSameRecordingCollapseToTheNewestBeforeTheServerAnswers` and
+`offlineTwoCachedRowsForTheSameRecordingCollapseToOnePreferringTheDownloadedOne` fail before the
+change; `aDeviceOnlySongTheServerDidNotReturnStaysMarkedFromThisDevice` and
+`aDownloadedDeviceOnlySongTheServerDidNotReturnIsStillOffered` pass before and after. ASSUMED: the
+3-second slack is the re-encode and retag movement seen on household libraries, not a measured bound.
+
+**2026-12-08 — A relaunch shows every AutoPlay row (§14.8).** The core keeps every queued entry
+across a relaunch, but the Apple shell presents only an entry whose track its in-memory catalog can
+name, and that catalog starts from what the device had cached. A queue paused with seven AutoPlay
+rows showed one after the app was relaunched. The Apple controller now reads the missing metadata
+for the AutoPlay rows after the current entry (at most 25 rows, at most 2 reads in flight), merges
+each answer into the catalog and refreshes only Up Next's rows, so every persisted row appears in
+order; a read that returns nothing leaves its row hidden until the next server, network or restore
+event asks again. It starts nothing and changes no playback state, reads out when the server goes
+away are cancelled and asked again on the next connection, and a late answer after a replaced
+queue, a changed account or a disconnect changes nothing. OBSERVED in
+`DulcetCorePlaybackSystemTests/testARelaunchedQueuePresentsEveryAutoPlayRow`: a queue seeded with a
+current track and four AutoPlay rows, restored with only the current track and one of the four
+AutoPlay rows cached and the rest answered by the queued-track lookup, presents all five in order,
+with no play, the restored position unchanged and each missing row read once. The same test on the
+code before the change presented only the current track and the cached AutoPlay row.
+`testARelaunchFillInterruptedByAServerDropFillsOnTheNextConnection` and
+`testARelaunchFillAsksAgainWhenTheReaderFinishesConnecting` cover a server drop with reads out and a
+reader that answers only once it has connected; with the read-once check, all three fail on the
+first version of this fill, which re-read rows a quick answer had already named and left rows hidden
+after both events.
 
 **2026-12-08 — Playlist writes drop unknown songs, keep rows the caller can't see, and read once more
 on an ambiguous 70 (§16.11, §18.6).** Dulcet Server answered a playlist write naming any unknown or
@@ -15853,6 +15947,21 @@ them.
   - Existing track ids migrate unchanged into a persistent identity table. A retag at the same
     relative path keeps its id; new tracks start with a path-derived id. A unique file-content
     fingerprint recovers the id after a move, and saved path identities recover it after restoration.
+  - New audio overwriting a file the catalog still holds keeps that track's id when it is plainly the
+    same song, such as a re-download or a library manager's quality upgrade: the same title, artist,
+    album, disc and track number (case and spacing aside), a length within 3 seconds, and neither
+    version an untagged file (an unknown artist or album) or without a track number. It keeps its added date and user data;
+    cached remote lyrics are dropped so they are looked up again. Audio whose fingerprint belongs to a
+    path that is gone takes that path's id first, as a move. Anything else at the path, and a file a
+    scan saw missing before it was written again, gets a new id.
+  - A format upgrade writes the song under another file name (an MP3 replaced by a FLAC). A new file
+    takes the id of a song that vanished in the same scan from the same folder when, by the same test,
+    each is the only match for the other, so the order files are read in never decides. A vanished
+    file whose audio is still present moved, and keeps its id as a move. Added date, user data and the
+    lyrics rule are as above, and the old path's identity is dropped. The same song turning up in
+    another folder is a new song (ASSUMED: it may be another release), and so is a disc moved into a
+    subfolder, a folder renamed only in case, and an upgrade a scan saw half done (the new file read
+    while the old one was still there, or the old one gone before the new one was readable).
   - Stars, ratings, plays, playlist entries, lyrics caches and My Library membership retain that
     identity. When a retag completely replaces an album or album-artist group with one new group,
     its user data is merged into that group. Ambiguous splits retain the old data for restoration.
