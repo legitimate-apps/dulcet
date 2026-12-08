@@ -247,6 +247,11 @@ class RestTest {
         client.rest("createPlaylist", "alice", "alice-pw", "playlistId" to playlistId, "songId" to "does-not-exist")
         assertEquals(listOf("gone-at-start", "gone-after-first", "gone-after-first-2", "gone-after-second-first"), rawPlaylistRows(playlistId))
         assertEquals(emptyList(), client.visibleEntries("alice", "alice-pw", playlistId))
+
+        // Swapping visible entries moves each hidden row with the entry it followed.
+        storeRawPlaylistRows(playlistId, listOf(first, "h1", second, "h2"))
+        client.rest("createPlaylist", "alice", "alice-pw", "playlistId" to playlistId, "songId" to second, "songId" to first)
+        assertEquals(listOf(second, "h2", first, "h1"), rawPlaylistRows(playlistId))
     }
 
     @Test fun rowsHiddenByFolderScopeSurviveTheOwnersEdits() = testApplication {

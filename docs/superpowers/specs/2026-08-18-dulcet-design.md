@@ -5864,9 +5864,11 @@ the catalog (the file was removed, or a rescan gave it a new id) or sits in a fo
 longer read; `getPlaylist` omits such rows. Its writes are defined against what `getPlaylist` showed
 that caller, and never remove a row it hid: `songIndexToRemove` counts the visible entries, in order;
 an append goes after every row; and a whole-list replace (`createPlaylist` with `playlistId`) replaces
-the visible entries and puts each hidden row immediately after the nearest visible entry before it
-that survives in the new list, matched by track id and occurrence, or first when there is none,
-hidden rows keeping their relative order. A replace whose every `songId` is dropped empties what the
+the visible entries, and each hidden row travels with the visible entry it followed: it goes
+immediately after the nearest visible entry before it that survives in the new list, matched by track
+id and occurrence. Rows anchored to the same entry keep their order; rows with no surviving visible
+entry before them go first, in their original order. So `[A, h1, B, h2]` replaced with `[B, A]`
+becomes `[B, h2, A, h1]`. A replace whose every `songId` is dropped empties what the
 caller sees and keeps the hidden rows. Unknown or unreadable song ids in any write are dropped
 silently, as the reference server drops unknown ones, and are never stored. The Dulcet API addresses
 entries by `entryId` and lists every row (a hidden one with a `null` track); its whole-list `PUT`
@@ -8212,7 +8214,10 @@ its own code 70 marks it gone (this narrows the 2026-10-03 entry's refusal to a 
 confirms is gone). A song id a write introduced and the read-back lacks, with nothing else changed,
 marks that track `gone` (§16.11 rule 2) and is told as "N songs weren't added", also when the drop is
 found on the retry of a write whose answer was lost. OBSERVED in the server tests (`RestTest`,
-`ApiUserDataTest`) and with the fake server (`PlaylistEditingTest`), each failing before the change.
+`ApiUserDataTest`) and with the fake server (`PlaylistEditingTest`): the tests for hidden rows, the
+Dulcet API replace, the drop found on a retry and the 70 settled by a read fail before the change;
+three that cover the existing first-attempt drop paths (a whole-list write, a create, and a header
+changed elsewhere) pass before and after.
 ASSUMED: another client removing the very song this device just appended, between the write and its
 read-back, is indistinguishable from a drop and marks that track `gone` until a later read holds it.
 

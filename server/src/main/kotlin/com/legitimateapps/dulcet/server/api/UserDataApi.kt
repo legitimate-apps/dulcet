@@ -298,9 +298,12 @@ internal fun Db.Session.storePlaylistTracks(playlistId: String, trackIds: List<S
 }
 
 /**
- * Replaces the visible entries with [visibleTrackIds] and keeps every hidden row. Each hidden row goes
- * immediately after the nearest visible entry before it that survives in the new list, matched by track id
- * and occurrence number; with none it goes first. Hidden rows keep their relative order.
+ * Replaces the visible entries with [visibleTrackIds] and keeps every hidden row. Each hidden row travels
+ * with the visible entry it followed: it goes immediately after the nearest visible entry before it that
+ * survives in the new list, matched by track id and occurrence number. Rows anchored to the same entry
+ * keep their order; rows with no surviving visible entry before them go first, in their original order.
+ * When visible entries are reordered, hidden rows anchored to different entries move with them, so
+ * `[A, h1, B, h2]` replaced with `[B, A]` becomes `[B, h2, A, h1]`.
  */
 internal fun replaceVisibleRows(rows: List<PlaylistTrackRow>, visibleTrackIds: List<String>): List<String> {
     // Where each (track id, occurrence) lands in the new list.

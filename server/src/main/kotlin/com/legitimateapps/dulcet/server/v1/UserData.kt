@@ -461,7 +461,10 @@ class ApiUserData(private val ctx: ServerContext) {
             val next=when(op) {
                 "replace" -> {
                     val ids=itemIds(body,true)
-                    val remaining=ids.toMutableList(); val dropped=current.any { val i=remaining.indexOf(it.track); if(i<0) true else { remaining.removeAt(i); false } }
+                    // A full pass, not `any`: every entry the list holds must be matched before what is
+                    // left in `remaining` counts as new.
+                    val remaining=ids.toMutableList(); var dropped=false
+                    current.forEach { val i=remaining.indexOf(it.track); if(i<0) dropped=true else remaining.removeAt(i) }
                     // Only ids new to the list must be readable: an entry the list already holds, such as one
                     // whose track left the catalog (listed with a null track), can be kept by naming it.
                     validateTracks(remaining,p)

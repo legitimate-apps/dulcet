@@ -42,6 +42,19 @@ class ApiUserDataTest {
         val unknown=client.put("/dulcet/v1/playlists/$id/items") { auth(); header(HttpHeaders.IfMatch,tag2); setBody(j("itemIds" to listOf("orphaned-by-rescan","track","does-not-exist")).toString()) }
         assertEquals(HttpStatusCode.NotFound,unknown.status)
     }
+    @Test fun aReplaceThatLeavesOutAnEarlierEntryStillKeepsALaterOneTheCallerCantRead() = testApplication {
+        val (ctx,p)=fixture()
+        val secret=ctx.apiAuth.bootstrapPersonal(p.user,p.scopes)
+        application { dulcetModule(ctx) }
+        fun HttpRequestBuilder.auth() { header(HttpHeaders.Authorization,"Bearer $secret"); contentType(ContentType.Application.Json) }
+        val id=Json.parseToJsonElement(client.post("/dulcet/v1/playlists") { auth(); setBody(j("name" to "Kept","itemIds" to listOf("track")).toString()) }.bodyAsText()).jsonObject["id"]!!.jsonPrimitive.content
+        ctx.db.write { execute("INSERT INTO playlist_track VALUES (?,?,?)",id,1,"orphaned-by-rescan") }
+        val tag=client.get("/dulcet/v1/playlists/$id") { auth() }.headers[HttpHeaders.ETag]!!
+        // The entry before the orphaned one is left out; the orphaned one, already listed, is kept.
+        val replaced=client.put("/dulcet/v1/playlists/$id/items") { auth(); header(HttpHeaders.IfMatch,tag); setBody(j("itemIds" to listOf("orphaned-by-rescan")).toString()) }
+        assertEquals(HttpStatusCode.OK,replaced.status,replaced.bodyAsText())
+        assertEquals(listOf("orphaned-by-rescan"),ctx.db.read { query("SELECT track_id FROM playlist_track WHERE playlist_id=? ORDER BY position",id) { it.string("track_id") } })
+    }
     @Test fun stateUsesPerFieldActionClocksAndKeepsOriginalDates() {
         val (ctx,p)=fixture(); ctx.db.use {
             val data=ctx.apiUserData
