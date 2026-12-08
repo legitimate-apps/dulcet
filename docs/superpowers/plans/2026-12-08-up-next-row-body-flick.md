@@ -149,7 +149,7 @@ anybuild -- xcodebuild test -project apple/Dulcet.xcodeproj -scheme DulcetiOS -c
 
 Expected: all three flick cases FAIL because no removal haptic is recorded and the next row does not advance; the controls and clean tap PASS. Inspect result bundles to confirm every case actually executed. If a control fails or a flick fails only in setup, correct the test and repeat the base run before changing the recognizer.
 
-- [ ] **Step 5: Commit the failing-first proofs and base evidence summary**
+- [x] **Step 5: Commit the failing-first proofs and base evidence summary**
 
 ```bash
 git add apple/DulcetiOSUITests/DulcetiOSUITests.swift apple/DulcetKit/Sources/DulcetKit/DeterministicFixture.swift docs/superpowers/plans/2026-12-08-up-next-row-body-flick.md
@@ -201,7 +201,7 @@ On iOS, behind each existing `DulcetPlayerQueueRow`, add `DulcetQueueRowFlickMar
 
 - [ ] **Step 4: Run the new cases and gesture unit tests**
 
-Repeat the Task 1 UI command into `fixed-row-flicks.xcresult`; expected: four executed, four passed. Run `QueueHandleDirectionTests` through `anybuild -- xcodebuild test` with the `DulcetKit-Package` scheme, an iPhone 18 Pro destination, and parallel testing disabled; expected: all existing direction, velocity, threshold, cancellation, and flick-only callback tests pass.
+Repeat the Task 1 UI command into `fixed-row-flicks.xcresult`; expected: four executed, four passed. Run `DulcetKitIOSTests/QueueHandleDirectionTests` through `anybuild -- xcodebuild test` with the `DulcetiOS` scheme, an iPhone 18 Pro destination, and parallel testing disabled; expected: all existing direction, velocity, threshold, cancellation, and flick-only callback tests pass.
 
 - [ ] **Step 5: Run the existing adjacent UI proofs**
 

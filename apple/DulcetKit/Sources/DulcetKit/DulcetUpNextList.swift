@@ -316,6 +316,13 @@ public struct DulcetUpNextSection: View {
             Button(DulcetQueueStrings.remove) { remove(entry.id) }
             #endif
         }
+#if os(iOS)
+        .background {
+            if showsTrailingGestureArea {
+                DulcetQueueRowFlickMarker(remove: { remove(entry.id) })
+            }
+        }
+#endif
     }
 
     private func platformReorderHandle(entryID: DulcetQueueEntryID) -> AnyView? {
@@ -581,6 +588,11 @@ struct DulcetAutoplaySection: View {
             reorderHandle: platformFlickArea(offset: offset)
         )
 #if os(iOS)
+        .background {
+            if !isEditing && !dynamicTypeSize.isAccessibilitySize {
+                DulcetQueueRowFlickMarker(remove: { removeAutoplay(offset: offset) })
+            }
+        }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if !isEditing {
                 Button(role: .destructive) { removeAutoplay(offset: offset) } label: {

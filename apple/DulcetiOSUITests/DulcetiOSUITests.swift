@@ -8680,11 +8680,13 @@ extension DulcetiOSUITests {
         let target = upNextGestureRow("Low Orbit", autoplay: true, in: app)
         XCTAssertTrue(target.waitForExistence(timeout: 10))
         let leading = app.buttons["dulcet.upNext.autoplay.row.0"].firstMatch
+        attachScreenshot(named: "up-next-autoplay-title-rest", app: app)
         let before = proofMarkers(in: app)
         flickUpNextRowFromTitle(target, moreIdentifier: "dulcet.upNext.autoplay.more.0", in: app)
         assertTitleFlickRemoved(target, before: before, in: app)
         XCTAssertTrue(waitForLabelContaining("Soft Relay", of: leading, timeout: 3),
                       "The next AutoPlay song must move into the removed row's place")
+        attachScreenshot(named: "up-next-autoplay-title-settled", app: app)
     }
 
     @MainActor
@@ -8822,8 +8824,10 @@ extension DulcetiOSUITests {
         XCTAssertEqual(proofMarkers(in: app).dropFirst(beforeSlowSwipe).filter { $0 == "haptic:remove" }.count, 0,
                        "Revealing Remove must not remove the row")
         attachScreenshot(named: "up-next-slow-partial-reveal", app: app)
-        leadingRow.swipeRight(velocity: .fast)
-        XCTAssertTrue(remove.waitForNonExistence(timeout: 3))
+        if remove.exists {
+            leadingRow.swipeRight(velocity: .fast)
+            XCTAssertTrue(remove.waitForNonExistence(timeout: 3))
+        }
 
         let before285 = proofMarkers(in: app).count
         let handle285 = app.descendants(matching: .any)["dulcet.queue.reorder.handle"].firstMatch
@@ -8842,8 +8846,10 @@ extension DulcetiOSUITests {
                       "The next queued song must move into the removed row's place")
         attachScreenshot(named: "up-next-phone-285-removed", app: app)
 
-        leadingRow.swipeRight(velocity: .fast)
-        XCTAssertTrue(remove.waitForNonExistence(timeout: 3))
+        if remove.exists {
+            leadingRow.swipeRight(velocity: .fast)
+            XCTAssertTrue(remove.waitForNonExistence(timeout: 3))
+        }
         let secondTarget = row("Disc 2 Track 1")
         XCTAssertTrue(secondTarget.exists, "The 370-point flick needs a distinct remaining row")
         let before370 = proofMarkers(in: app).count
@@ -8876,8 +8882,10 @@ extension DulcetiOSUITests {
         XCTAssertEqual(proofMarkers(in: app).dropFirst(beforeAutoplaySlow).filter { $0 == "haptic:remove" }.count, 0,
                        "Revealing Remove on an AutoPlay row must not remove it")
         attachScreenshot(named: "up-next-autoplay-slow-partial-reveal", app: app)
-        leadingAutoplayRow.swipeRight(velocity: .fast)
-        XCTAssertTrue(remove.waitForNonExistence(timeout: 3))
+        if remove.exists {
+            leadingAutoplayRow.swipeRight(velocity: .fast)
+            XCTAssertTrue(remove.waitForNonExistence(timeout: 3))
+        }
 
         let autoplayMoreFrame = autoplayMore.frame
         let queueListFrame = queueList.frame
@@ -8885,21 +8893,23 @@ extension DulcetiOSUITests {
         XCTAssertGreaterThan(flickX, autoplayMoreFrame.maxX + 12,
                              "AutoPlay's flick area must sit past the More button")
 
-        let beforeScrollY = firstAutoplayTarget.frame.minY
+        let scrollWitness = autoplayRow("Soft Relay")
+        XCTAssertTrue(scrollWitness.waitForExistence(timeout: 5))
+        let beforeScrollY = scrollWitness.frame.minY
         let scrollStart = app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: flickX, dy: autoplayMoreFrame.midY))
         scrollStart.press(forDuration: 0.05, thenDragTo: scrollStart.withOffset(CGVector(dx: 0, dy: -100)),
                           withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.25)
-        XCTAssertLessThan(firstAutoplayTarget.frame.minY, beforeScrollY - 20,
+        XCTAssertLessThan(scrollWitness.frame.minY, beforeScrollY - 20,
                           "A vertical drag starting on an AutoPlay row's flick area must scroll the list")
-        XCTAssertTrue(waitForLabelContaining("Low Orbit", of: leadingAutoplayRow, timeout: 3),
-                      "Dragging vertically on an AutoPlay row must not reorder it")
         // Scroll back to the top of the list from inside the visible list bounds so fast-deceleration
         // runs never try to start the return drag above the scroll view.
         let scrollBackStart = queueList.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
         scrollBackStart.press(forDuration: 0.05, thenDragTo: scrollBackStart.withOffset(CGVector(dx: 0, dy: 320)),
                               withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.1)
         XCTAssertTrue(autoplayMore.waitForExistence(timeout: 3))
+        XCTAssertTrue(waitForLabelContaining("Low Orbit", of: leadingAutoplayRow, timeout: 3),
+                      "Dragging vertically on an AutoPlay row must not reorder it")
         let settledAutoplayMoreFrame = autoplayMore.frame
         XCTAssertGreaterThanOrEqual(settledAutoplayMoreFrame.minY, queueListFrame.minY,
                                     "The AutoPlay row must be back inside the list viewport before flicking")

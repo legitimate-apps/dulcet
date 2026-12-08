@@ -268,6 +268,34 @@ struct DulcetQueueFlickArea: View {
     }
 }
 
+/// A row-sized marker that lets the list's recognizer track a flick without taking the touch away
+/// from the row's buttons, native swipe, context menu, or scroll view.
+struct DulcetQueueRowFlickMarker: UIViewRepresentable {
+    let remove: () -> Void
+
+    func makeUIView(context: Context) -> DulcetQueueHandleMarkerView {
+        let view = DulcetQueueHandleMarkerView(frame: .zero)
+        view.callbacks = .flickOnly(remove: remove)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = false
+        view.accessibilityElementsHidden = true
+        return view
+    }
+
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        uiView: DulcetQueueHandleMarkerView,
+        context: Context
+    ) -> CGSize? {
+        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
+    }
+
+    func updateUIView(_ view: DulcetQueueHandleMarkerView, context: Context) {
+        view.callbacks = .flickOnly(remove: remove)
+    }
+}
+
 /// The grabber's touch area as a UIKit view, so the list's recognizer can tell from the touched
 /// view that a touch began on a grabber or flick area, and which one.
 private struct DulcetQueueHandleMarker: UIViewRepresentable {
@@ -312,8 +340,9 @@ final class DulcetQueueHandleMarkerView: UIView {
     }
 }
 
-/// The Up Next reorder drag, owned by the list's scroll view rather than by a row: a touch starts
-/// on a grabber, but only clear vertical movement claims it. Horizontal motion leaves native partial
+/// Up Next's reorder and removal gestures, owned by the list's scroll view rather than by a row:
+/// an interactive handle starts a carry; otherwise a passive row marker tracks a body flick. Only
+/// clear vertical movement on a handle claims a reorder. Horizontal motion leaves native partial
 /// swipes free to reveal Remove; a fast flick or a swipe past most of the row commits once here.
 /// During a vertical carry the recognizer takes the touch from the list's pan
 /// (so the list does not scroll under the finger as well), and near the list's top or bottom edge
@@ -359,7 +388,9 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
         DulcetUIProofMarkers.record("queue-carry:began")
         guard state == .possible, touches.count == 1, let first = touches.first,
               let scrollView = view as? UIScrollView,
-              let marker = Self.marker(at: first.location(in: scrollView), in: scrollView), let callbacks = marker.callbacks
+              let marker = Self.marker(at: first.location(in: scrollView), in: scrollView)
+                ?? Self.marker(at: first.location(in: scrollView), in: scrollView, includingPassive: true),
+              let callbacks = marker.callbacks
         else {
             if let first = touches.first { DulcetUIProofMarkers.record("queue-carry:no-marker:\(String(describing: type(of: first.view)))") }
             state = .failed
@@ -496,14 +527,20 @@ final class DulcetQueueCarryRecognizer: UIGestureRecognizer {
         scrollView.contentOffset.y = next
     }
 
-    private static func marker(at point: CGPoint, in view: UIView) -> DulcetQueueHandleMarkerView? {
-        if let marker = view as? DulcetQueueHandleMarkerView { return marker }
-        for child in view.subviews where !child.isHidden && child.alpha > 0.01 && child.isUserInteractionEnabled {
+    private static func marker(
+        at point: CGPoint,
+        in view: UIView,
+        includingPassive: Bool = false
+    ) -> DulcetQueueHandleMarkerView? {
+        if let marker = view as? DulcetQueueHandleMarkerView,
+           includingPassive || marker.isUserInteractionEnabled { return marker }
+        for child in view.subviews where !child.isHidden && child.alpha > 0.01
+            && (includingPassive || child.isUserInteractionEnabled) {
             let local = view.convert(point, to: child)
             // Include the handle's trailing edge; keep vertical bounds half-open between adjacent rows.
             guard local.x >= child.bounds.minX, local.x <= child.bounds.maxX,
                   local.y >= child.bounds.minY, local.y < child.bounds.maxY else { continue }
-            if let marker = marker(at: local, in: child) { return marker }
+            if let marker = marker(at: local, in: child, includingPassive: includingPassive) { return marker }
         }
         return nil
     }
