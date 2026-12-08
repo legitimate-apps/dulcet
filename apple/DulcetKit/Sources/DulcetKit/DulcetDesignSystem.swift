@@ -762,11 +762,23 @@ struct DulcetArtworkView: View {
             guard generation == loadGeneration else { return }
             operation = nil
             switch outcome {
-            case let .loaded(data), let .loadedFromOtherSize(data, _):
+            case .loaded, .loadedFromOtherSize:
                 decodedReference = reference
-                decodedImage = store.cachedArtwork(reference, sizeBucket: sizeBucket, allowingOtherSizes: false)
-                    ?? DulcetArtworkMemoryCache.decode(data, maximumPixelSize: sizeBucket.rawValue)
-                loadFinished = true
+                if let cached = store.cachedArtwork(reference, loadedAs: outcome, requested: sizeBucket) {
+                    decodedImage = cached
+                    loadFinished = true
+                    return
+                }
+                // A source without a memory cache hands over bytes only; they are decoded off the
+                // main actor too.
+                guard let data = outcome.imageData else { return }
+                let bucket = sizeBucket
+                retryTask = Task { @MainActor in
+                    let image = await DulcetArtworkMemoryCache.decodeOffMain(data, maximumPixelSize: bucket.rawValue)
+                    guard !Task.isCancelled, generation == loadGeneration else { return }
+                    decodedImage = image
+                    loadFinished = true
+                }
             case .failed where attempt < Self.transientRetryDelays.count:
                 // Only a transient failure is retried; `.unavailable` means there is no cover.
                 let delay = Self.transientRetryDelays[attempt]

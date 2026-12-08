@@ -1,6 +1,9 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+#if canImport(UIKit) && !os(watchOS)
+import UIKit
+#endif
 
 public struct DulcetArtworkFetchRequest: Sendable,
     CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
@@ -98,6 +101,19 @@ public extension DulcetArtworkLoading {
 /// A device-session LRU shared by artwork views. Admission accounts for both encoded bytes and
 /// decoded pixels; an exact entry supplies bytes without another disk read, and another bucket
 /// can paint immediately while the requested bucket loads.
+///
+/// It holds pixels already decoded: decoding happens off the main actor
+/// (``decodeOffMain(_:maximumPixelSize:)``), because a cover decoded on it as a row scrolled
+/// stalled the frame it arrived in.
+///
+/// The default bounds are sized for Listen Now on an iPhone, whose rows of 161 pt cards draw the
+/// 512 px bucket: such a cover costs about 1 MB of pixels plus its encoded bytes, so the old
+/// 32 MB held about 30 and scrolling back fetched and decoded again. 160 MB holds about 140 of
+/// them -- every row of the screen with room to scroll back -- and 400 entries leaves room for
+/// the small list and queue thumbnails beside them. It gives that memory back when it is wanted:
+/// all of it when the system reports memory pressure, and all but the most recent
+/// ``backgroundByteCount`` when the app goes to the background, where it may play for hours and
+/// the system ends the largest apps first.
 @MainActor
 final class DulcetArtworkMemoryCache {
     private struct Entry {
@@ -113,13 +129,57 @@ final class DulcetArtworkMemoryCache {
     private let maximumByteCount: Int
     private let maximumEntryCount: Int
 
-    init(maximumByteCount: Int = 32 * 1024 * 1024, maximumEntryCount: Int = 128) {
+    /// What a cache keeps while the app is in the background: the covers last drawn, such as the
+    /// queue's and the player's, for the moment the app comes back.
+    static let backgroundByteCount = 32 * 1024 * 1024
+    nonisolated(unsafe) private let memoryPressure: any DispatchSourceMemoryPressure
+    nonisolated(unsafe) private var backgroundObserver: (any NSObjectProtocol)?
+
+    init(maximumByteCount: Int = 160 * 1024 * 1024, maximumEntryCount: Int = 400) {
         precondition(maximumByteCount > 0 && maximumEntryCount > 0)
         self.maximumByteCount = maximumByteCount
         self.maximumEntryCount = maximumEntryCount
+        memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        memoryPressure.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.trim(toByteCount: 0) }
+        }
+        memoryPressure.resume()
+        #if canImport(UIKit) && !os(watchOS)
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trim(toByteCount: Self.backgroundByteCount) }
+        }
+        #endif
     }
 
-    static func decode(
+    deinit {
+        memoryPressure.cancel()
+        if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
+    }
+
+    /// Drops the least recently used entries until at most `limit` bytes remain.
+    func trim(toByteCount limit: Int) {
+        guard byteCount > limit else { return }
+        for key in entries.sorted(by: { $0.value.access < $1.value.access }).map(\.key) {
+            guard byteCount > limit else { return }
+            remove(key)
+        }
+    }
+
+    /// Decodes on a background thread, and measures the picture against the servers' stock
+    /// pictures there too, so a view that then asks ``DulcetStockAlbumImage/isStock(_:)`` or
+    /// ``DulcetStockArtistImage/isStock(_:)`` while drawing gets a remembered answer.
+    nonisolated static func decodeOffMain(_ data: Data, maximumPixelSize: Int) async -> CGImage? {
+        await Task.detached(priority: .userInitiated) {
+            guard let image = decode(data, maximumPixelSize: maximumPixelSize) else { return nil }
+            _ = DulcetStockAlbumImage.isStock(image)
+            _ = DulcetStockArtistImage.isStock(image)
+            return image
+        }.value
+    }
+
+    nonisolated static func decode(
         _ data: Data,
         maximumByteCount: Int = 32 * 1024 * 1024,
         maximumPixelSize: Int = 1024
@@ -140,9 +200,8 @@ final class DulcetArtworkMemoryCache {
         ] as CFDictionary)
     }
 
-    func insert(_ data: Data, for key: DulcetArtworkCacheKey) {
-        guard let image = Self.decode(data, maximumByteCount: maximumByteCount,
-            maximumPixelSize: key.sizeBucket.rawValue) else { return }
+    /// Admits `image`, decoded from `data` by ``decodeOffMain(_:maximumPixelSize:)``.
+    func insert(_ data: Data, image: CGImage, for key: DulcetArtworkCacheKey) {
         let cost = data.count + image.bytesPerRow * image.height
         guard cost <= maximumByteCount else { return }
         remove(key)

@@ -3173,19 +3173,32 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             allowLocalHTTP: form.allowLocalHTTP,
             cachedOnly: cachedOnly
         )) { [weak self] outcome in
-            guard let self, self.artworkGeneration == requestGeneration,
-                  self.providerInstanceID == reference.serverID, self.accountRemovalID == nil else { return }
+            guard let self, self.acceptsArtwork(reference, generation: requestGeneration) else { return }
+            let accepted: DulcetArtworkCacheKey
             switch outcome {
-            case let .loaded(data):
-                self.artworkMemoryCache.insert(data, for: key)
-            case let .loadedFromOtherSize(data, bucket):
-                let actual = DulcetArtworkCacheKey(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: bucket)
-                self.artworkMemoryCache.insert(data, for: actual)
+            case .loaded:
+                accepted = key
+            case let .loadedFromOtherSize(_, bucket):
+                accepted = DulcetArtworkCacheKey(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: bucket)
             case .unavailable, .failed, .cancelled:
-                break
+                completion(outcome)
+                return
             }
-            completion(outcome)
+            guard let data = outcome.imageData else { return }
+            // Decoded off the main actor, then admitted and delivered only if the account is
+            // still the one that asked: it may have changed while the picture was decoding.
+            Task { @MainActor [weak self] in
+                let image = await DulcetArtworkMemoryCache.decodeOffMain(data,
+                    maximumPixelSize: accepted.sizeBucket.rawValue)
+                guard let self, self.acceptsArtwork(reference, generation: requestGeneration) else { return }
+                if let image { self.artworkMemoryCache.insert(data, image: image, for: accepted) }
+                completion(outcome)
+            }
         }
+    }
+
+    private func acceptsArtwork(_ reference: DulcetArtworkReference, generation: Int) -> Bool {
+        artworkGeneration == generation && providerInstanceID == reference.serverID && accountRemovalID == nil
     }
 
     /// A saved account's status on a surface that reads it without connecting: saved -- unless a
