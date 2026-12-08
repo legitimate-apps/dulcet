@@ -175,11 +175,14 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
 
     var description: String { "DulcetCorePlaybackResource(<redacted>)" }
 
-    func load(
-        _ request: DulcetPlaybackResourceLoadRequest,
+    func load(_ request: DulcetPlaybackResourceLoadRequest,
         completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void
     ) -> any DulcetPlaybackResourceLoadOperation {
         sessionResource.load(request, completion: completion)
+    }
+
+    func wakeTransportRetries(topologyChanged: Bool) {
+        sessionResource.wakeTransportRetries(topologyChanged: topologyChanged)
     }
 
     var loadsWholeRepresentationProgressively: Bool { sessionResource.loadsWholeRepresentationProgressively }

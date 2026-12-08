@@ -1479,7 +1479,10 @@ core waits **at least** that long — the server has stated its own recovery tim
 substitutes a shorter schedule of its own is simply re-attacking the limiter. Rules: honour the header
 value; apply jitter **on top of** it, never below it; cap the total wait at 60 s before surfacing the
 failure to the user; and never let a `Server.Busy` retry silently occupy a playback session for longer
-than the user would tolerate without UI feedback.
+than the user would tolerate without UI feedback. Core's `PlaybackRetryPolicy.maximumTotalWait = 60.seconds`
+continues to govern `Server.Busy`, TLS/certificate route recovery, and Android playback network recovery
+(Android parity with Apple's 30-minute transport-outage ride-out in §12.9 is a known divergence tracked
+as a follow-up).
 
 **Events (engine -> core).** This list is the **required minimum**, not a claim of completeness; adding
 an event is a spec change, and no implementation may fake one to fit the list.
@@ -2022,26 +2025,38 @@ Listing route and interruption events is not a policy. The normative policy:
   reports it first, and an end with no interruption under way is dropped (OBSERVED: Apple's "Handling audio interruptions"
   and the iOS 27 SDK headers; the order of the two families on a device is ASSUMED, so neither is
   relied on).
-- **A short network loss mid-song (Apple)** is ridden out from the buffer: a byte-range read of a
-  raw stream that has already answered a read, failing with a network loss (connection lost, no
-  connection, timed out, host unreachable), is asked again for the same range after 0.5, 1, 2 and
-  4 s, then every 4 s, until 30 s have passed since the first loss (a try already under way can
-  still run to the request timeout); meanwhile the engine shows buffering. A refusal (TLS,
-  status, envelope) is never asked again, a transcoded (progressive) read is never asked again,
-  and a stream that has answered no read fails at once. A loss that outlasts the budget is
-  reported and route recovery takes over: it restarts the entry at the confirmed position (a
-  transcode at that position only with `transcodeOffset`, §12.5), for enrolled accounts and, once
-  the song has played, for single-address accounts, and a returning network retries a waiting
-  recovery at once rather than at its next backoff step. Recovery tries again 2, 4, 8 and 16 s
-  apart and once more just inside 60 s after it began, then gives up (OBSERVED on the iPhone
-  simulator, 2026-12-06: a 45 s loss resumed by itself at the position it stopped), and it gives
-  up after five automatic restarts of the same entry that each failed within 30 s of song of the
-  one before. A Pause, an interruption or a lost output (unplugged or out of range, not a speaker
-  the person picks; also when nothing was sounding: a song waiting for recovery, a restart still
-  opening) withdraws the Play a recovery restarts with: a recovery waiting then is presented as
-  the failure with Try Again, a restart still opening opens paused, and nothing starts by itself
-  when the network returns. A Play the system refuses to activate for withdraws it too. While
-  recovery holds a song the time row keeps its last position and reads as buffering.
+- **A network loss mid-song (Apple)** is ridden out from the buffer: a byte-range read of a
+  raw stream that has already answered a read, failing with a real connectivity loss (not
+  connected, connection lost, cannot connect to host, cannot find host, timed out, DNS failure),
+  is asked again for the same range after 0.5, 1, 2, 4, 8 and 15 s through 10 minutes, then
+  every 60 s until 30 minutes have passed since the first loss on the monotonic clock (never
+  persisted; a try already under way can still run to the request timeout). A returning network
+  or path/topology change wakes any waiting or in-flight read immediately so the same item
+  resumes without pausing `AVPlayer` (avoiding background suspension on a locked iPhone);
+  meanwhile the engine shows buffering once buffered audio runs out. A refusal, rejected
+  redirect, validation failure, or TLS/certificate error (`NSURLError` server-certificate family
+  and `secureConnectionFailed`) is never asked again at the byte-range layer, a transcoded
+  (progressive) read is never asked again, and a stream that has answered no read fails at once.
+  A loss that outlasts the loader's budget or fails on a progressive stream hands off to route
+  recovery: it restarts the entry at the confirmed position (a transcode at that position only
+  with `transcodeOffset`, §12.5), for enrolled accounts and, once the song has played, for
+  single-address accounts, and a returning network, topology change, or server answer wakes a
+  waiting recovery at once. For real connectivity loss, route recovery ramps through 2, 4 and
+  8 s, probes every 15 s through 10 minutes, backs off to 60 s probes after 10 minutes, and
+  stops at 30 minutes (monotonic, never persisted), failing into the normal visible playback
+  error (player paused, manual Play/Try Again retries, and nothing restarts by itself later).
+  TLS/certificate failures on enrolled accounts stay on the bounded 60 s budget (2, 4, 8, 16 s
+  and one last try inside 60 s) and fail immediately on single-address accounts. The five-restart
+  limit counts recovery episodes (not individual probes inside one continuous outage), stopping
+  repeated same-spot drop loops whose episodes each fail within 30 s of song of the one before.
+  Android still enforces `PlaybackRetryPolicy.maximumTotalWait = 60.seconds` (known divergence;
+  Android parity with Apple's 30-minute ride-out is a follow-up). A Pause, an interruption or a
+  lost output (unplugged or out of range, not a speaker the person picks; also when nothing was
+  sounding: a song waiting for recovery, a restart still opening) withdraws the Play a recovery
+  restarts with: a recovery waiting then is presented as the failure with Try Again, a restart
+  still opening opens paused, and nothing starts by itself when the network returns. A Play the
+  system refuses to activate for withdraws it too. While recovery holds a song the time row keeps
+  its last position and reads as buffering.
 - **A silent stall (Apple)** -- playback asked for at a positive rate, no read in flight, and the
   position not moving for 15 s -- is first nudged by asking the player to play again; if the
   position still stands 15 s later, the song fails as a network loss after partial playback and
@@ -8178,6 +8193,26 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-08 — Apple playback rides out prolonged network outages with 10-minute backoff and 30-minute ceiling (§12.9).**
+On Apple, a playing stream's byte-range loader and route recovery ride out prolonged real
+connectivity loss (not connected, connection lost, cannot connect to host, cannot find host,
+timed out, DNS failure) so buffered audio plays out and the same item stays alive without pausing
+`AVPlayer` or letting iOS suspend the process mid-outage. Both the loader and route recovery wake
+immediately when the network path returns, changes interface/topology, or the server answers;
+while nothing changes, both probe every 15 s through 10 minutes, back off to 60 s probes after
+10 minutes, and stop at 30 minutes on the monotonic clock (never persisted), failing into the
+normal visible playback error (player paused, manual Play retries, and nothing restarts by itself
+later). Certificate and TLS failures (`NSURLError` server-certificate family and
+`secureConnectionFailed`) stay outside the network-loss retry set and stay on the bounded 60 s
+budget on enrolled accounts (failing immediately on single-address accounts). The five-restart
+limit counts recovery episodes rather than individual probes within one continuous outage, and
+library reader reconnect re-arms for still-failed windows are capped at 3 per reconnect episode.
+Android still enforces `PlaybackRetryPolicy.maximumTotalWait = 60.seconds` (known divergence;
+Android parity is tracked as a follow-up). OBSERVED on a physical iPhone (2026-12-08): 30 s
+unlocked, 3-minute locked, and 10-minute locked Wi-Fi cuts kept the process alive with no
+suspension, resumed audio output within 1.35 s of Wi-Fi return at the stopped position, left a
+deliberately paused track paused, and cleared Home's server-unreachable state automatically.
+
 **2026-12-07 — Up Next flicks use the moving touch phase (§14.1).**
 Queue-row flick velocity excludes the stationary press and held lift, and the handle's trailing edge participates in
 hit-testing. A fast 120 pt left flick or any release past 75% of the row removes once; a slow partial swipe still reveals
@@ -8186,20 +8221,26 @@ press and hold, removed their rows once and advanced the following row; the slow
 
 **2026-12-06 — Apple playback rides out network loss, stalls and interruptions (§12.9).**
 A song that has already played rides out a mid-song network loss from the buffer by asking for the
-same byte range again for up to 30 s, then route recovery restarts it at the confirmed position, now
-for single-address accounts too; a returning network retries a waiting recovery at once. A silent
-stall is nudged after 15 s and recovered after 30 s. Recovery makes one last try just inside its 60 s
-budget instead of stopping about 30 s in. A system pause withdraws recovery's Play, and an unplugged
-output or an interruption still reaches recovery after the song has failed, without taking the failed
-attempt out of Failed; one entry is restarted automatically at most five times. A resume after an interruption, by the system's
-hint or a later Play, activates the session first and stays paused if the activation is refused; a
-media services reset activates again before the next Play. iOS and tvOS 27's life-cycle interruption
-notifications are observed beside the legacy ones, each half published once. OBSERVED on an iPhone
-simulator against a disposable Navidrome behind a dropout proxy: before the change an 8 s loss
-27 s into a song with about 20 s buffered stopped it with "stopped partway through"; after it, the
-same loss and a 45 s loss both played on without a tap, a 75 s loss resumed by the last try, and
-an unplug while recovery waited left the song paused at Try Again after the network returned. A real call, Bluetooth, a cellular handoff
-and hours in a pocket are ASSUMED to take the same paths and are left to a device use test.
+same byte range again for up to 30 s (superseded 2026-12-08: now up to 30 minutes with 60 s
+backoff after 10 minutes and immediate topology wake), then route recovery restarts it at the
+confirmed position, now for single-address accounts too; a returning network retries a waiting
+recovery at once. A silent stall is nudged after 15 s and recovered after 30 s. Recovery makes one
+last try just inside its 60 s budget instead of stopping about 30 s in (superseded 2026-12-08:
+60 s budget kept for TLS/certificate failures and Android; Apple connectivity-loss recovery rides
+out up to 30 minutes with 60 s probes after 10 minutes). A system pause withdraws recovery's Play,
+and an unplugged output or an interruption still reaches recovery after the song has failed,
+without taking the failed attempt out of Failed; one entry is restarted automatically at most five
+times (superseded 2026-12-08: counted per recovery episode rather than per failed probe within one
+continuous outage). A resume after an interruption, by the system's hint or a later Play, activates
+the session first and stays paused if the activation is refused; a media services reset activates
+again before the next Play. iOS and tvOS 27's life-cycle interruption notifications are observed
+beside the legacy ones, each half published once. OBSERVED on an iPhone simulator against a
+disposable Navidrome behind a dropout proxy: before the change an 8 s loss 27 s into a song with
+about 20 s buffered stopped it with "stopped partway through"; after it, the same loss and a 45 s
+loss both played on without a tap, a 75 s loss resumed by the last try, and an unplug while
+recovery waited left the song paused at Try Again after the network returned. A real call,
+Bluetooth, a cellular handoff and hours in a pocket are ASSUMED to take the same paths and are left
+to a device use test.
 **2026-12-06 — Multi-select playlist building and presentation corrections (§14.1, §16.14, §18.5, §18.6).**
 Add Songs keeps an ordered pending selection across Search and Library, with row-level undo and one append on Done.
 Artist-seeded stations no longer claim the artist's own Play target. Malformed release years and years below 1000
