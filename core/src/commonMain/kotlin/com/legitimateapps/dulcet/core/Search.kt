@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlin.math.abs
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -184,6 +185,55 @@ public fun mergeSearchResults(
     }
 }
 
+/** Two durations this close are one recording: a re-encode or a retag moves a length slightly. */
+private const val RECORDING_DURATION_SLACK_MILLIS = 3_000L
+
+/**
+ * What makes two track rows the same recording for search's one-row-per-song rule (§16.15):
+ * normalized title, primary artist, album title, disc (missing = 1) and track number. Null when the
+ * row cannot say — a row with no track number, or with an empty title, artist or album, is never a
+ * copy of anything, because every unknown would otherwise match every other unknown.
+ */
+internal data class RecordingKey(
+    val title: String,
+    val primaryArtist: String,
+    val albumTitle: String,
+    val discNumber: Int,
+    val trackNumber: Int,
+) {
+    companion object {
+        fun of(item: SearchResultItem): RecordingKey? {
+            if (item.type != SearchResultType.Track) return null
+            val title = item.title.normalizedUnlessEmpty() ?: return null
+            val artist = item.primaryArtistName() ?: return null
+            val album = item.albumTitle?.normalizedUnlessEmpty() ?: return null
+            val trackNumber = item.trackNumber ?: return null
+            return RecordingKey(title, artist, album, item.discNumber ?: 1, trackNumber)
+        }
+    }
+}
+
+private fun String.normalizedUnlessEmpty(): String? =
+    normalizeSearchText(this).takeIf(String::isNotEmpty)
+
+/** The first credited artist, or the album artist when the row states no artist credit. */
+private fun SearchResultItem.primaryArtistName(): String? =
+    (credits.firstOrNull { it.role == CreditRole.Artist }
+        ?: credits.firstOrNull { it.role == CreditRole.AlbumArtist })
+        ?.name?.normalizedUnlessEmpty()
+
+/**
+ * Whether [this] and [other] are the same recording (§16.15): equal [RecordingKey]s, and durations
+ * within [RECORDING_DURATION_SLACK_MILLIS] of each other when both are known.
+ */
+internal fun SearchResultItem.sameRecordingAs(other: SearchResultItem): Boolean {
+    val key = RecordingKey.of(this) ?: return false
+    if (key != RecordingKey.of(other)) return false
+    val mine = duration?.inWholeMilliseconds
+    val theirs = other.duration?.inWholeMilliseconds
+    return mine == null || theirs == null || abs(mine - theirs) <= RECORDING_DURATION_SLACK_MILLIS
+}
+
 // ---- Search in a reader (spec §16.15) ----------------------------------------------------------------
 
 /** §18.1's timing and paging. The debounce and the two-character minimum are core policy. */
@@ -315,7 +365,7 @@ internal class LibrarySearchSession(
     private val onClose: () -> Unit = {},
 ) {
     private val cache: BoundSeenCache get() = reader.cache
-    private val local = SeenCacheSearch(reader.cache)
+    private val local = SeenCacheSearch(reader.cache, reader.downloads)
     private var text = ""
     private var generation = 0L
     private var serverJob: Job? = null
@@ -389,7 +439,7 @@ internal class LibrarySearchSession(
             if (submitted != generation || closed) return@launch
             deadlineJob?.cancel()
             deadlineJob = null
-            adopt(outcome) { mergeSearchResults(device, it) }
+            adopt(outcome, device) { local, server -> mergeSearchResults(local, server) }
             publish()
         }
     }
@@ -425,8 +475,15 @@ internal class LibrarySearchSession(
         }
     }
 
-    /** Takes a server outcome in: [merge] places the server's rows among those shown. */
-    private fun adopt(outcome: ServerOutcome, merge: (List<SearchResultItem>) -> List<SearchResultItem>) {
+    /**
+     * Takes a server outcome in: [merge] places the server's rows among the device's, which have
+     * first been reduced to one per song ([oneRowPerSongAfterTheServerAnswers]).
+     */
+    private fun adopt(
+        outcome: ServerOutcome,
+        device: List<SearchResultItem>,
+        merge: (device: List<SearchResultItem>, server: List<SearchResultItem>) -> List<SearchResultItem>,
+    ) {
         when (outcome) {
             is ServerOutcome.Read -> {
                 serverUnreachable = false
@@ -434,7 +491,7 @@ internal class LibrarySearchSession(
                 // Kept across keystrokes (a later local-only publication still knows which song is the hit), bounded.
                 if (listens.size > MAX_REMEMBERED_LISTENS) listens.clear()
                 listens.putAll(outcome.listens)
-                items = merge(outcome.items)
+                items = merge(oneRowPerSongAfterTheServerAnswers(device, outcome.items), outcome.items)
                 serverReadAt = outcome.readAt
                 serverReadEpoch = outcome.epochKey
                 scope = SearchScope.ServerAndDevice
@@ -527,7 +584,7 @@ internal class LibrarySearchSession(
             if (submitted != generation || closed) return@launch
             deadlineJob?.cancel()
             deadlineJob = null
-            adopt(outcome) { server -> keepPositions(local.search(trimmed).items, server) }
+            adopt(outcome, local.search(trimmed).items) { device, server -> keepPositions(device, server) }
             publish()
         }
     }
@@ -539,6 +596,32 @@ internal class LibrarySearchSession(
         val kept = items.mapNotNull { shown -> deviceById[shown.id] ?: shown.takeIf { it.id in serverIdsNow } }
         val keptIds = kept.mapTo(mutableSetOf()) { it.id }
         return mergeSearchResults(kept + device.filter { it.id !in keptIds }, server)
+    }
+
+    /**
+     * §16.15's one row per song once the server has answered: a device-only song that is the same
+     * recording as a song the server returned is that song's stale copy and is dropped. What is
+     * left of the device's rows is what the server did not return — and a page that filled up
+     * proves nothing about the songs it left out, so those stay, as do every downloaded copy (the
+     * one that plays offline) and every album and artist row.
+     */
+    private fun oneRowPerSongAfterTheServerAnswers(
+        device: List<SearchResultItem>,
+        server: List<SearchResultItem>,
+    ): List<SearchResultItem> {
+        val returned = server.filter { it.type == SearchResultType.Track && RecordingKey.of(it) != null }
+        if (returned.isEmpty()) return device
+        val downloaded = if (device.any { it.type == SearchResultType.Track }) {
+            runCatching { reader.downloads.localTrackRawIds(cache.serverId) }.getOrDefault(emptySet())
+        } else {
+            emptySet()
+        }
+        return device.filter { local ->
+            local.type != SearchResultType.Track ||
+                local.id in serverIds ||
+                local.id.rawId in downloaded ||
+                returned.none(local::sameRecordingAs)
+        }
     }
 
     /** A pending favourite or rating changed: republish if any row shows one of [rawIds]. */

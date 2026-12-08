@@ -4904,6 +4904,22 @@ did not return (CONF-43 measures that divergence) — stays in the merged list a
 from this device, because it may be the match the person wanted; a local row that is `gone` is never
 shown. Search result *lists* are not cached; entities are (§16.13 item 4).
 
+**One row per song (2026-12-08).** That "a local-only row stays" is what the row is, not a promise
+to show a second copy of a song the server did return. Once the server answers (`serverAndDevice`),
+a device-only song row that is the **same recording** as a song row the server returned is that
+song's stale copy and is dropped. Two rows are the same recording when their normalized title,
+primary artist and album title are equal, they are on the same disc (a missing disc is 1) with the
+same track number, and their durations are within 3 seconds when both are known. A row that cannot
+say — no track number, or an empty title, artist or album — is never a copy of anything. A device-only
+row that is *not* a copy of a returned song stays, marked as from this device, because a full page
+proves nothing about what it left out and another server's matcher can miss what this device matched
+(CONF-43); a downloaded row always stays, because it is the copy that plays offline. Album and artist
+rows are unchanged, and no surviving row moves: a dropped row is the only change (§16.15's order
+rule). Before the server answers, and offline, the device's own rows of one recording are already one
+row: the downloaded copy if there is one, otherwise the most recently written (by the seen-cache's
+issue sequence, never by id), while rows written by the same read and equally recent both stand until
+the answer decides. Rows that never name their recording are never collapsed.
+
 **As implemented (R1c).** The debounce, the two-character minimum and the cancellation of an
 in-flight `search3` by the next keystroke are core policy (`LibrarySearchSession`), and an answer to
 an older query is never published — checked by query generation as well as by cancellation, because
@@ -8251,6 +8267,23 @@ never for an untagged file; moves and every other case behave as before. OBSERVE
 `oneVanishedSongWithTwoSameSongArrivalsGivesItsIdToNeither`,
 `aSongWithNoTrackNumberNeverCarriesAnId` and `aRenameWithTheSameAudioKeepsItsIdAndLyrics` guard the
 cases where an id must not carry over, or must not lose what it has.
+
+**2026-12-08 — Search offers one row per song (§16.15).** Once `search3` answers, `LibrarySearchSession`'s
+merged list drops a device-only song row that is the same recording as a song the server returned —
+normalized title, primary artist and album title equal, the same disc (missing = 1) and track number,
+and durations within 3 seconds when both are known; a row that cannot name its recording is never a
+copy. A device-only row the server did not return still stays, marked as from this device (CONF-43),
+and a downloaded row always stays; album and artist rows are unchanged and no surviving row moves.
+Before the answer, and offline, `SeenCacheSearch` already shows one row per recording among the
+device's own rows: the downloaded copy if there is one, else the newest write (issue sequence, never
+id order), with equal-issue rows left standing. OBSERVED in `LibrarySearchSessionTest`'s "One row per
+song" section: `onceTheServerAnswersASongShowsOnceThoughTwoStaleDeviceRowsMatch`,
+`aFullServerPageStillShadowsStaleCopiesAndKeepsSongsItLeftOut`,
+`twoCachedRowsForTheSameRecordingCollapseToTheNewestBeforeTheServerAnswers` and
+`offlineTwoCachedRowsForTheSameRecordingCollapseToOnePreferringTheDownloadedOne` fail before the
+change; `aDeviceOnlySongTheServerDidNotReturnStaysMarkedFromThisDevice` and
+`aDownloadedDeviceOnlySongTheServerDidNotReturnIsStillOffered` pass before and after. ASSUMED: the
+3-second slack is the re-encode and retag movement seen on household libraries, not a measured bound.
 
 **2026-12-08 — Playlist writes drop unknown songs, keep rows the caller can't see, and read once more
 on an ambiguous 70 (§16.11, §18.6).** Dulcet Server answered a playlist write naming any unknown or
