@@ -7288,8 +7288,9 @@ because the median is above 75 minutes. Either reading adopts the split.
    *since 2026-12-08* 120 minutes for `apple-platform` (iOS: 77.4 projected from green run
    47893604353's 103.6-minute single job, whose steps this leg owns; OBSERVED 46.95 on run
    48103325636), 40 for `apple-platform-macos` (23.6 projected from the same run: 16.0 of steps and
-   setup; OBSERVED 15.13 through its contrast step on 48103325636) and 30 for
-   `apple-platform-tvos` (19.8 projected: 7.5 of steps and setup; OBSERVED 19.47). Before the split the single platform leg was 80 minutes from
+   setup; OBSERVED 15.13 through its contrast step on 48103325636) and 45 for
+   `apple-platform-tvos` (19.8 projected: 7.5 of steps and setup; OBSERVED 17.6-22.6 on passing
+   attempts, and attempt 1 of run 48115618485 was cancelled at 30.17 minutes under a 30-minute cap). Before the split the single platform leg was 80 minutes from
    its measured maximum of 51.5 (run 36196670168), then 105 as the USB-retry and drain steps
    joined it, which run 47923567094 cancelled at 107.2. 120 for
    `apple-conformance-core` and 115 for `apple-conformance-ipad-iphone`. *Since 2026-10-03* the two
@@ -8406,8 +8407,12 @@ preceding head 47923567094 reached 107.2 under the 105-minute cap, and run 47891
 minutes of queue behind a running `main`), the tvOS leg 19.47 (4.12 queued, against its 19.8
 projection) and the macOS leg 15.13 (0.15) — the slowest leg 46.95 minutes against the single
 job's 97.82, so the split is well inside the half. The macOS leg's own run ended at its contrast
-step, whose 4-minute cap was sized on a 1.80-minute maximum and now runs 2.92-3.42 minutes on
-every passing run, so it has 60-90 seconds of headroom; the leg did not reach its later steps.
+step, whose 4-minute cap was sized on a 1.80-minute maximum and now runs 3:21, 3:30, 3:41 and
+3:42 on the four most recent passing runs (47891593685, 47997448362, 47907526441 and
+47893604353), so a single stall of 18-39 seconds over the usual was enough to kill it; the leg did
+not reach its later steps. That cap is now 6 minutes, and the macOS leg's `Build macOS shell` step
+cap rises from 6 to 10: on the split leg it builds without the single job's warm caches, and ran
+5.3 minutes on run 48115618485 attempt 4 after attempt 3 was cancelled at 6.2.
 The concurrency budget rises from ten macOS slots to twelve (§21.5 rule 6),
 which is what three parallel platform legs plus Release-compile, core-native-test and the
 conformance legs need at their widest; nothing merges on a leg that did not run, because

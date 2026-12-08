@@ -765,7 +765,7 @@ jobs:
           ./gradlew --no-daemon --max-workers=2
           :core:linkDebugFrameworkMacosArm64
       - name: Build macOS shell
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: >-
           xcodebuild build
           -project apple/Dulcet.xcodeproj
@@ -792,7 +792,7 @@ jobs:
             -parallel-testing-enabled NO \
             -derivedDataPath "$RUNNER_TEMP/DulcetKitDerivedData"
       - name: Test native macOS presentation and registered-pair contrast ratios
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: |
           set -o pipefail
           cd apple/DulcetKit
@@ -1125,7 +1125,7 @@ jobs:
     needs: [apple-plan]
     if: ${{ needs.apple-plan.outputs.platform == 'true' }}
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       attempt: ${{ github.run_attempt }}
     env:
