@@ -555,7 +555,10 @@ private struct DulcetDownloadedCollection: View {
                         }
                     }
                 } else {
-                    DulcetReaderGrid(model: model, width: width)
+                    // An album opened here shows what is downloaded of it, as Music's Downloaded does.
+                    DulcetReaderGrid(model: model, width: width, opens: { item in
+                        item.kind == .album ? .downloadedAlbum(item.id) : item.route
+                    })
                 }
             }
         }

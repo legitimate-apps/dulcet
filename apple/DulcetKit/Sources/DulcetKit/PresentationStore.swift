@@ -135,6 +135,8 @@ public struct DulcetReaderReturn: Equatable, Sendable {
 public enum DulcetReaderRoute: Hashable, Sendable {
     case section(DulcetLibrarySection)
     case album(DulcetProviderItemID)
+    /// An album opened from Downloaded: its downloaded songs, the whole album one tap away.
+    case downloadedAlbum(DulcetProviderItemID)
     case artist(DulcetProviderItemID)
     case artistTopSongs(DulcetProviderItemID)
     case playlist(DulcetProviderItemID)

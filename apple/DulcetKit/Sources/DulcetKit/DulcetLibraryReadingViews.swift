@@ -887,9 +887,13 @@ struct DulcetReaderTile: View {
     var takesFocusOnArrival = false
     var showsTVActionsMenu = false
     var showsLibraryQuickAction = false
+    /// The page this tile opens when it is not the item's own (Downloaded opens its album view).
+    var opens: DulcetReaderRoute? = nil
 #if os(tvOS)
     @State private var presentsTVActions = false
 #endif
+
+    private var destination: DulcetReaderRoute? { opens ?? item.route }
 
     @State private var menuOpen = false
 
@@ -947,7 +951,7 @@ struct DulcetReaderTile: View {
     private var styledAction: some View {
         tileButton
             .dulcetMediaButtonStyle(hover: .lift)
-            .dulcetTakesFocusOnReturn(to: item.route)
+            .dulcetTakesFocusOnReturn(to: destination)
             .dulcetTakesFocusOnArrival(isEnabled: takesFocusOnArrival)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(accessibilityLabel)
@@ -956,7 +960,7 @@ struct DulcetReaderTile: View {
 
     private var tileButton: some View {
         Button {
-            if let route = item.route { store.pushReaderPage(route) }
+            if let destination { store.pushReaderPage(destination) }
         } label: { tileContent }
     }
 
@@ -1685,12 +1689,15 @@ struct DulcetReaderGrid: View {
     /// each item's own line.
     var tileSubtitle: ((DulcetReaderItem) -> String)? = nil
     var showsLibraryQuickActions = false
+    /// The page a tile opens when it is not the item's own; nil opens the item's own page.
+    var opens: ((DulcetReaderItem) -> DulcetReaderRoute?)? = nil
 
     var body: some View {
         DulcetArtworkGrid(items: model.window?.items ?? [], width: width) { item, index, size in
             DulcetReaderTile(item: item, width: size, subtitle: tileSubtitle?(item),
                 rank: model.query == .albums(.frequent) ? index + 1 : nil,
-                takesFocusOnArrival: index == 0, showsLibraryQuickAction: showsLibraryQuickActions)
+                takesFocusOnArrival: index == 0, showsLibraryQuickAction: showsLibraryQuickActions,
+                opens: opens?(item))
                 .id(item.id)
                 .dulcetReaderRow(index, in: model)
         }
@@ -2553,6 +2560,7 @@ struct DulcetReaderRouteView: View {
         case let .listenNowShelf(shelf): DulcetListenNowShelfPage(shelf: shelf)
         case let .section(section): DulcetReaderSectionView(section: section)
         case let .album(id): DulcetReaderTrackListPage(query: .album(rawID: id.rawID), kind: .album, id: id)
+        case let .downloadedAlbum(id): DulcetDownloadedAlbumPage(id: id)
         case let .playlist(id): DulcetPlaylistPage(id: id)
         case let .artist(id): DulcetReaderArtistPage(id: id)
         case let .artistTopSongs(id): DulcetArtistTopSongsPage(id: id)
@@ -2560,6 +2568,24 @@ struct DulcetReaderRouteView: View {
         case let .albumList(type): DulcetReaderAlbumGridView(type: type, title: type.title)
         case let .myLibrarySection(section): DulcetMyLibrarySectionPage(section: section)
         }
+    }
+}
+
+/// An album opened from Downloaded: its songs downloaded on this device, in album order with their
+/// own numbers, the header counting them; Show Complete Album lists the whole album in place, as
+/// Music's Downloaded does (spec §14.5.2).
+struct DulcetDownloadedAlbumPage: View {
+    let id: DulcetProviderItemID
+    @State private var showsComplete = false
+
+    var body: some View {
+        DulcetReaderTrackListPage(
+            query: showsComplete ? .album(rawID: id.rawID) : .downloadedAlbum(rawID: id.rawID),
+            kind: .album,
+            id: id,
+            showCompleteAlbum: showsComplete ? nil : { showsComplete = true }
+        )
+        .id(showsComplete)
     }
 }
 
@@ -2571,6 +2597,8 @@ struct DulcetReaderTrackListPage: View {
     let kind: DulcetReaderItemKind
     let id: DulcetProviderItemID?
     var genreName: String?
+    /// Set on Downloaded's view of an album: the row under its songs that lists the whole album.
+    var showCompleteAlbum: (() -> Void)? = nil
 
     var body: some View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
@@ -2883,7 +2911,8 @@ struct DulcetReaderTrackListPage: View {
             }
             DulcetReaderTrackRow(
                 item: item,
-                index: window.leadingOffset + index + 1,
+                // Downloaded's view leaves songs out, so each keeps its own number on the album.
+                index: showCompleteAlbum != nil ? (item.trackNumber ?? index + 1) : window.leadingOffset + index + 1,
                 showsIndex: Self.numbersTracks(kind),
                 showsAlbum: kind != .album,
                 showsArtwork: kind != .album,
@@ -2900,6 +2929,15 @@ struct DulcetReaderTrackListPage: View {
                 songRowShowingIndex: Self.numbersTracks(kind),
                 artwork: kind != .album
             )
+        }
+        if let showCompleteAlbum {
+            Button(DulcetStrings.showCompleteAlbum, action: showCompleteAlbum)
+                .buttonStyle(.borderless)
+                .tint(.accentColor)
+                .frame(maxWidth: .infinity, minHeight: DulcetMetrics.minimumTouchTarget)
+                .contentShape(Rectangle())
+                .padding(.top, DulcetSpacing.sm)
+                .accessibilityIdentifier("dulcet.album.showComplete")
         }
     }
 }

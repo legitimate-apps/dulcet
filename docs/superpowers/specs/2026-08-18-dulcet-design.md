@@ -3314,7 +3314,10 @@ holds the songs under the server's id; a namespace purge keeps every choice.
 Downloaded is browsed by album, artist, playlist and song, as Music's Downloaded is. Albums and
 artists are derived from the downloaded songs (an album with none on the device is not listed;
 an artist is the album artist, else the song's artist); playlists are those whose download is wanted
-and that have at least one downloaded song. Shuffle All plays every downloaded song.
+and that have at least one downloaded song. Shuffle All plays every downloaded song. An album opened from
+Downloaded lists only its downloaded songs, with their own track numbers, a header that counts them,
+and Show Complete Album, which lists the whole album in place (§28, 2026-12-09). What counts as
+downloaded, and what plays offline, is one core rule, `OnDeviceMedia` (§14.5.1).
 
 ### 14.6 Storage budget and eviction priority
 
@@ -8354,6 +8357,21 @@ of the entries either side of the current one ahead of time (system size, at mos
 a start whose cover is not held fetches it as the entry opens rather than at Ready. A collection
 mosaic (Daily Mix, a playlist without its own picture) draws from up to eight distinct album covers
 and leaves out any the server has no picture for, or answers with its stock "no cover" image.
+
+**2026-12-09 — One rule says what is on the phone; Downloaded opens an album to its downloaded songs
+(§14.5.1, §14.5.2).** The core's `OnDeviceMedia` is the only place that decides it. *Playable here* is a
+`download` row that is `complete` or `stale` whose file is a regular, non-empty file of the recorded
+length; a streamed copy the cache kept counts, because it plays without the server for as long as it is
+on the device. *Downloaded* is playable here and owned by an explicit or automatic download (or by no
+retention row, a download from before ownership existed); a streamed copy's retention row owns neither,
+so it is never listed or counted in Downloaded and can be evicted. Offline greying and the queue's
+offline skip use *playable here*; Downloaded's lists, counts and its album view use *Downloaded*. The
+queue holds the playable set in memory and re-reads it when the connection or the downloads change,
+instead of a query and a file check for every entry a skip walks past. An album opened from
+Downloaded lists only its downloaded songs, each with its own number, and its header counts them and
+their running time; Show Complete Album lists the whole album in place, as Music's Downloaded does.
+OBSERVED (unit test `OnDeviceMediaTest`, on the shape of an album copied from a phone's database: one
+explicit and two automatic downloads, two cached streams, one stream still writing).
 
 **2026-12-09 — A skip while playing tells the system Playing throughout (§12.10, §14.1).** On the
 test iPhone a Next pressed while music played showed Play on the Lock Screen for about 1.5 s before

@@ -486,6 +486,8 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case artistTopSongs(rawID: String)
     case artist(rawID: String)
     case album(rawID: String)
+    /// An album as Downloaded shows it: only its songs downloaded on this device (spec §14.5.2).
+    case downloadedAlbum(rawID: String)
     case playlists
     case playlist(rawID: String)
     case favourites
@@ -496,7 +498,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     /// What is on this device, whichever way it is browsed.
     public var isDownloaded: Bool {
         switch self {
-        case .downloaded, .downloadedAlbums, .downloadedArtists, .downloadedPlaylists: true
+        case .downloaded, .downloadedAlbums, .downloadedArtists, .downloadedPlaylists, .downloadedAlbum: true
         default: false
         }
     }
@@ -518,6 +520,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case let .artistTopSongs(rawID): ("artistTopSongs", rawID, nil, nil)
         case let .artist(rawID): ("artist", rawID, nil, nil)
         case let .album(rawID): ("album", rawID, nil, nil)
+        case let .downloadedAlbum(rawID): ("album", rawID, "downloaded", nil)
         case .playlists: ("playlists", nil, nil, nil)
         case let .playlist(rawID): ("playlist", rawID, nil, nil)
         case .favourites: ("starred", nil, nil, nil)
