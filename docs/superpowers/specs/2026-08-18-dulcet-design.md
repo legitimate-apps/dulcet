@@ -2086,12 +2086,15 @@ seekable**), and rating/favourite where the user's role permits it. Not supporte
 from system UI, playback-rate control, and chapter navigation. Metadata updates are ordered — Now
 Playing is updated after `Ready` and after each `AttemptReplaced`. A remote next or previous keeps
 the play state exactly as the in-app skip does (§14.1). Apple also publishes the known
-track metadata at `Preparing`, after audio-session activation, with elapsed time zero and playback
-rate zero until playback starts; stream readiness and artwork must not gate the entry's existence.
+track metadata at `Preparing`, after audio-session activation, with elapsed time zero; the entry is
+paused, rate zero, only when the start was not asked to play. A start asked to play — a skip while
+playing — is published playing, at its rate, from the first write (2026-12-08); stream readiness and
+artwork must not gate the entry's existence.
 Late duration and seekability update both the system entry and the core observation. Release
 withdraws the entry at once; a stop first marks it paused and withdraws it only if no `prepare`
 follows within the 2 s handover (§12.9), so the next start replaces the entry instead of leaving
-"Not Playing". Transport samples restore an evicted system dictionary from retained
+"Not Playing". A skip while playing is one engine command, `handOver`, that stops and prepares in a
+single step and never marks the outgoing entry paused. Transport samples restore an evicted system dictionary from retained
 metadata. Commands arriving for a stale session are rejected, not applied to the current one.
 
 **Revision 106.** Rating and like are **not registered** with the system command centre until a
@@ -2103,8 +2106,10 @@ URL, because every artwork URL this client can build carries credentials. Every 
 engine, and the stop clears its artwork, so an attempt that keeps its session -- Try Again (§12.1) --
 has the artwork delivered again rather than treated as already there. Elapsed time is written
 when the transport changes (play, pause, seek, rate, buffering) or when the system's own
-extrapolation has drifted by more than 0.75 s, not on every position sample; while **buffering** the
-entry stays "playing" with rate 0, so the lock-screen scrubber does not run ahead of the audio.
+extrapolation has drifted by more than 0.75 s, not on every position sample; while **buffering**
+after playback has begun the entry stays "playing" with rate 0, so the lock-screen scrubber does not
+run ahead of the audio. Before the first progress a wanted start keeps its rate: iOS derives the
+system's Playing or Paused from the rate alone, so a rate of zero shows Play (2026-12-08).
 
 ### 12.11 External system surfaces
 
@@ -8310,6 +8315,25 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-08 — A skip while playing tells the system Playing throughout (§12.10, §14.1).** On the
+test iPhone a Next pressed while music played showed Play on the Lock Screen for about 1.5 s before
+the new track sounded, about 1.9 s after the press (OBSERVED in the device log: the app published
+rate 0 at the press, the system logged Playing to Paused 0.35 s later and Paused to Playing 1.47 s
+after that). iOS ignores a third-party app's playback state and derives Playing or Paused from the
+Now Playing rate. Three writes put a zero there: the stop before every start marked the outgoing
+entry paused; the new entry was published before its start was asked to play; and buffering before
+the first progress published rate 0. A skip that keeps playing (§14.1) is now one engine command,
+`handOver(plan, playing: true)`: it stops the current attempt and prepares the next in one step,
+never marks the outgoing entry paused, asks the new item to play before publishing it, and keeps the
+rate while the new item buffers before its first progress. A Pause while the skip opens is sent to
+the engine, and Ready does not then play it. A start that was not asked to play, a resume at a saved
+position, and a stall after progress began are unchanged. No skip uses the preloaded item: every
+start, including Next, discards the preload and opens the next track afresh, so the wait to sound is
+still the new item's open and Ready; promoting the preload on Next is open work. OBSERVED:
+`testNextWhilePlayingNeverPublishesPausedBeforeTheNewTrackSounds` (production engine and controller;
+with the old sequence it recorded a paused transport and two paused publications of the new track).
+The effect on the Lock Screen is ASSUMED until a device run logs it.
 
 **2026-12-08 — A library page costs the main thread no database work unless My Library changes
 (§29.9).** An Instruments trace of the round-17 DEV build on an iPhone put the longest freezes,

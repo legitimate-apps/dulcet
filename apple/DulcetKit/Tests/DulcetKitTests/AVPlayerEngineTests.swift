@@ -2772,8 +2772,9 @@ struct AVPlayerEngineTests {
     @Test
     func aStallKeepsTheSystemEntryPlayingAtRateZeroUntilPlaybackResumes() async throws {
         let mediaControls = RecordingSystemMediaControls()
+        let clock = ManualAVPlayerEngineClock()
         let engine = DulcetAVPlayerEngine(
-            clock: ManualAVPlayerEngineClock(),
+            clock: clock,
             usesAVFoundationMediaStack: false,
             audioSession: RecordingAudioSession(),
             systemMediaControls: mediaControls
@@ -2782,6 +2783,8 @@ struct AVPlayerEngineTests {
         _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: current))
         engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
         _ = await execute(engine, .play(commandID: .init("play")))
+        // A stall mid-track: the audio has been heard.
+        clock.tick(isPlaying: true, mediaPosition: 1, monotonicUptimeNanoseconds: 1_000_000_000)
         let before = mediaControls.transports.count
 
         engine.reportCurrentItemStalledForTesting()
@@ -2790,6 +2793,32 @@ struct AVPlayerEngineTests {
         #expect(stalled.0 == current.playbackSessionID)
         #expect(stalled.3, "still playing to the listener")
         #expect(stalled.2 == 0, "but the system must not extrapolate while stalled")
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    /// Before the first progress, a start that wants to play keeps its rate while it buffers:
+    /// iOS derives Playing or Paused from the Now Playing rate alone, so a zero here shows Play on
+    /// the Lock Screen through every skip's opening.
+    @Test
+    func bufferingBeforeTheFirstProgressKeepsAWantedStartPlayingAtItsRate() async throws {
+        let mediaControls = RecordingSystemMediaControls()
+        let engine = DulcetAVPlayerEngine(
+            clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: false,
+            audioSession: RecordingAudioSession(),
+            systemMediaControls: mediaControls
+        )
+        let current = plan(session: "opening-session", attempt: "opening-attempt")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: current))
+        engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
+        _ = await execute(engine, .play(commandID: .init("play")))
+        let before = mediaControls.transports.count
+
+        engine.reportCurrentItemStalledForTesting()
+
+        let opening = try #require(mediaControls.transports.dropFirst(before).last)
+        #expect(opening.3, "the start is wanted")
+        #expect(opening.2 > 0, "a zero rate reads as Paused on iOS")
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
