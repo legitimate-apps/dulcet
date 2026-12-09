@@ -323,9 +323,6 @@ struct DulcetDiscoverShelfItem: View {
     @ViewBuilder private var notes: some View {
         if row?.pending == true { Text(DulcetStrings.discoverWaiting).font(.caption) }
         if row?.error != nil || model.mutationError != nil { Text(DulcetStrings.discoverNotSaved).font(.caption) }
-        if style == .row && item.target == nil {
-            Text(DulcetStrings.discoverRecordingUnavailable).font(.caption).dulcetForeground(.secondaryTextOnWindow)
-        }
     }
 }
 

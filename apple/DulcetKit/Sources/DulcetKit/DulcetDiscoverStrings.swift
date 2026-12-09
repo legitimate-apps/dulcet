@@ -70,7 +70,6 @@ extension DulcetStrings {
     static let discoverUnavailable = dynamicText("discover.discoverUnavailable", fallback: "Discovery is temporarily unavailable.")
     static let discoverLoading = dynamicText("discover.discoverLoading", fallback: "Loading")
     static let discoverSectionUnavailable = dynamicText("discover.sectionUnavailable", fallback: "Couldn’t load this section.")
-    static let discoverRecordingUnavailable = dynamicText("discover.discoverRecordingUnavailable", fallback: "No recording details available.")
     static let discoverPlaylistSearchPrompt = dynamicText("discover.discoverPlaylistSearchPrompt", fallback: "Search public playlists")
     static let discoverShowingAllPlaylists = dynamicText("discover.discoverShowingAllPlaylists", fallback: "Showing all public playlists")
     static let discoverLoadMore = dynamicText("discover.discoverLoadMore", fallback: "Load More")

@@ -642,7 +642,6 @@
 "discover.discoverAgeUnavailable" = "Age unavailable";
 "discover.discoverUnavailable" = "Discovery is temporarily unavailable.";
 "discover.discoverLoading" = "Loading";
-"discover.discoverRecordingUnavailable" = "No recording details available.";
 "discover.discoverPlaylistSearchPrompt" = "Search public playlists";
 "discover.discoverShowingAllPlaylists" = "Showing all public playlists";
 "discover.discoverLoadMore" = "Load More";
