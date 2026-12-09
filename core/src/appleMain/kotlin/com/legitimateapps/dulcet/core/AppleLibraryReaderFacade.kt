@@ -766,7 +766,7 @@ internal fun AppleLibraryWindowRequest.toTarget(): AppleLibraryWindowTarget {
         )
         "artists" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Artists(folder))
         "artist" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Artist(id()))
-        "album" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Album(id()))
+        "album" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Album(id(), downloadedOnly = listType == "downloaded"))
         "playlists" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Playlists)
         "playlist" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Playlist(id()))
         "shuffleSongs" -> AppleLibraryWindowTarget.Screen(LibraryQuery.ShuffleSongs)

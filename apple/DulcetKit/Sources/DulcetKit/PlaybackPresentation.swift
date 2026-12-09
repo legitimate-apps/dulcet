@@ -265,6 +265,8 @@ public protocol DulcetPlaybackControlling: AnyObject {
     func configureOffline(account: DulcetPlaybackAccount)
     func setNetworkAvailable(_ available: Bool)
     func setServerAvailable(_ available: Bool)
+    /// A download finished, was removed or was evicted: offline eligibility reads the files again.
+    func localMediaChanged()
     /// Retains local playback while permanently retiring this rejected server's remote work.
     func rejectServerIdentity()
     func restorePersistedQueue(
@@ -283,6 +285,7 @@ public extension DulcetPlaybackControlling {
     func configureOffline(account: DulcetPlaybackAccount) {}
     func setNetworkAvailable(_ available: Bool) {}
     func setServerAvailable(_ available: Bool) {}
+    func localMediaChanged() {}
     func rejectServerIdentity() { setServerAvailable(false) }
 }
 

@@ -1326,6 +1326,38 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             "The skip keeps playing: the intent stays wanted")
     }
 
+    /// Play on a new queue reaches the engine as one playing handover, as a skip does: no stop to
+    /// wait for first, and no Ready round trip through the main actor before the engine plays.
+    /// On the test iPhone this took a downloaded album from 0.68-0.78 s to 0.28-0.44 s to sound.
+    func testPlayOnANewQueueHandsOverPlayingInOneEngineStep() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        XCTAssertEqual(fixture.engine.handOvers, [true], "Play on a new queue must hand over playing")
+        XCTAssertEqual(fixture.engine.count("stop"), 1, "The handover is the only stop the start sends")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
+    }
+
+    /// A Pause pressed while a new queue's first track opens reaches the engine, which is already
+    /// starting it, and Ready must not then play it.
+    func testPauseWhileANewQueueOpensPausesTheEngineAndReadyDoesNotPlay() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        XCTAssertEqual(fixture.engine.handOvers, [true], "Play on a new queue must hand over playing")
+        let plays = fixture.engine.count("play")
+        fixture.controller.send(.pause)
+        await fixture.waitFor { fixture.engine.count("pause") > 0 }
+        XCTAssertEqual(fixture.engine.count("pause"), 1, "The opening start must be paused in the engine")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.engine.count("play"), plays, "Ready after a Pause must not play the start")
+        XCTAssertNotEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
+    }
+
     /// The other side of a handed-over skip: the engine is already starting the new track, so a
     /// Pause pressed while it opens must reach the engine, and Ready must not then play it.
     func testPauseWhileAHandedOverSkipOpensPausesTheEngineAndReadyDoesNotPlay() async throws {
@@ -1335,9 +1367,11 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
         await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        let startHandOvers = fixture.engine.handOvers.count
         fixture.controller.send(.next)
         let next = try await fixture.waitForPrepare(rawID: "b", after: 1)
-        XCTAssertEqual(fixture.engine.handOvers, [true], "A playing skip is one handover that keeps playing")
+        XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(startHandOvers)), [true],
+            "A playing skip is one handover that keeps playing")
         let plays = fixture.engine.count("play")
         fixture.controller.send(.pause)
         await fixture.waitFor { fixture.engine.count("pause") > 0 }
@@ -1367,6 +1401,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
         await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        let startHandOvers = fixture.engine.handOvers.count
         fixture.controller.send(.next)
         await fixture.waitFor { releaseSecond != nil }
         let release = try XCTUnwrap(releaseSecond, "The skip's resolution must be held")
@@ -1375,7 +1410,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         release()
         let next = try await fixture.waitForPrepare(rawID: "b", after: 1)
 
-        XCTAssertEqual(fixture.engine.handOvers, [], "A skip paused while it resolved must not be handed over playing")
+        XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(startHandOvers)), [],
+            "A skip paused while it resolved must not be handed over playing")
         let plays = fixture.engine.count("play")
         fixture.emit(.ready(attemptID: next, duration: 120, seekability: .seekable))
         try await Task.sleep(for: .milliseconds(100))
@@ -1986,8 +2022,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(opening.current.id.rawID, "a")
         XCTAssertTrue(opening.isPlaying, "Play was asked for: Pause shows while the entry opens")
         XCTAssertFalse(opening.progressBegan)
-        XCTAssertTrue(fixture.artworkFetcher.requests.isEmpty,
-                      "the system's artwork waits for the engine's item")
+        XCTAssertEqual(fixture.artworkFetcher.requests.first?.reference.artworkKey, "cover-a",
+                       "the cover is fetched as the entry opens, not once it is Ready")
 
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
@@ -2457,10 +2493,14 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.ready(attemptID: retried, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: retried, wallClock: Date(), mediaPosition: 40))
 
-        await fixture.waitFor { fixture.engine.artwork.filter { $0.session == session }.count >= 2 }
-        XCTAssertEqual(fixture.engine.artwork.filter { $0.session == session }.count, 2,
+        // The controller holds the cover it fetched, so the retried item carries it in its plan.
+        let retriedPrepare = try XCTUnwrap(fixture.engine.commands.last {
+            $0.kind == "prepare" && $0.attempt == retried.rawValue
+        })
+        XCTAssertEqual(retriedPrepare.artwork, Data([0xFF, 0xD8, 0xFF, 0x02]),
                        "the retried attempt's engine item must get the artwork again")
-        XCTAssertEqual(fixture.engine.artwork.last?.data, Data([0xFF, 0xD8, 0xFF, 0x02]))
+        XCTAssertEqual(fixture.engine.artwork.filter { $0.session == session }.count, 1,
+                       "a cover the plan carried is not delivered a second time")
     }
 
     /// The only track of a repeating queue has nowhere else to go: Next would start the same
@@ -2754,6 +2794,61 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused)
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.sessionID?.rawValue, session)
         XCTAssertEqual(fixture.engine.count("prepare"), prepares, "Quarantine must not restart the current player")
+    }
+
+    /// A skip -- from the app, the Lock Screen or Control Center -- whose next cover was fetched
+    /// ahead carries it into the engine with the new item, so the system's first entry for the
+    /// new song shows it. Publishing the entry without a cover and setting it at Ready left the
+    /// Lock Screen blank for 1.1-1.4 s on every skip (OBSERVED on an iPhone, 2026-12-09).
+    func testASkipCarriesTheNextCoverFetchedAheadIntoItsFirstEntry() async throws {
+        let cover = Data([0xFF, 0xD8, 0xFF, 0x03])
+        let fixture = makeFixture(tracks: ["a", "b", "c"], artwork: cover)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor {
+            fixture.artworkFetcher.requests.contains { $0.reference.artworkKey == "cover-b" }
+        }
+        XCTAssertTrue(fixture.artworkFetcher.requests.contains { $0.reference.artworkKey == "cover-b" },
+                      "the next entry's cover is fetched while the current one plays")
+        // The fetcher answers on the main actor just after it is asked.
+        try await Task.sleep(for: .milliseconds(100))
+
+        let preparesBefore = fixture.engine.count("prepare")
+        fixture.controller.send(.next)
+        let second = try await fixture.waitForPrepare(rawID: "b", after: preparesBefore)
+        let prepared = try XCTUnwrap(fixture.engine.commands.last {
+            $0.kind == "prepare" && $0.attempt == second.rawValue
+        })
+        XCTAssertEqual(prepared.artwork, cover, "the new item reaches the engine with its cover")
+        XCTAssertEqual(fixture.artworkFetcher.requests.filter { $0.reference.artworkKey == "cover-b" }.count, 1,
+                       "a cover fetched ahead is not fetched again")
+    }
+
+    func testAListThumbnailInMemoryDoesNotStandInForTheSystemSizeCover() async throws {
+        let cover = Data([0xFF, 0xD8, 0xFF, 0x05])
+        let thumbnail = Data([0xFF, 0xD8, 0xFF, 0x06])
+        let fixture = makeFixture(tracks: ["a", "b", "c"], artwork: cover)
+        // A 256 px list thumbnail of b's cover is already in the app's memory cache.
+        fixture.controller.cachedSystemArtwork = { $0.artworkKey == "cover-b" ? thumbnail : nil }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        await fixture.waitFor {
+            fixture.artworkFetcher.requests.contains { $0.reference.artworkKey == "cover-b" }
+        }
+        XCTAssertEqual(fixture.artworkFetcher.requests.filter { $0.reference.artworkKey == "cover-b" }.map(\.sizeBucket),
+                       [.pixels512], "the thumbnail does not stop the system-size cover being fetched ahead")
+        try await Task.sleep(for: .milliseconds(100))
+
+        let preparesBefore = fixture.engine.count("prepare")
+        fixture.controller.send(.next)
+        let second = try await fixture.waitForPrepare(rawID: "b", after: preparesBefore)
+        let prepared = try XCTUnwrap(fixture.engine.commands.last {
+            $0.kind == "prepare" && $0.attempt == second.rawValue
+        })
+        XCTAssertEqual(prepared.artwork, cover, "the skip carries the system-size cover, not the thumbnail")
     }
 
     func testArtworkReachesTheEngineAsValidatedBytesForItsOwnSession() async throws {
@@ -3477,11 +3572,19 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             let downloads = try CacheBackedLocalDownloads(account: account(provider))
             defer { downloads.close() }
             try downloads.cache("a")
-            let fixture = makeFixture(tracks: ["a"], sourceContainer: .wav, downloadController: downloads)
-            fixture.engine.holdStopCompletions = true
+            try downloads.cache("b")
+            let fixture = makeFixture(tracks: ["a", "b"], sourceContainer: .wav, downloadController: downloads)
+            // Play on a new queue hands over in one engine step; a jump still stops, then prepares.
             fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
-            await fixture.waitFor { fixture.engine.count("stop") > 0 }
-            XCTAssertEqual(fixture.engine.count("prepare"), 0)
+            _ = try await fixture.waitForPrepare(rawID: "a")
+            let entries = try XCTUnwrap(fixture.queue.snapshot().snapshot?.entries)
+            let second = try XCTUnwrap(entries.last?.queueEntryId)
+            fixture.engine.holdStopCompletions = true
+            let stops = fixture.engine.count("stop")
+            let prepares = fixture.engine.count("prepare")
+            XCTAssertTrue(fixture.controller.edit(.jump(DulcetQueueEntryID(second))))
+            await fixture.waitFor { fixture.engine.count("stop") > stops }
+            XCTAssertEqual(fixture.engine.count("prepare"), prepares)
             if disconnect {
                 fixture.controller.disconnect()
             } else {
@@ -3492,7 +3595,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             }
             fixture.engine.completeHeldStops()
             try await Task.sleep(for: .milliseconds(50))
-            XCTAssertEqual(fixture.engine.count("prepare"), 0,
+            XCTAssertEqual(fixture.engine.count("prepare"), prepares,
                 "A delayed old stop completion must not prepare after account retirement")
         }
     }
@@ -3767,6 +3870,8 @@ private struct RecordedCommand: Sendable {
     let title: String?
     var position: TimeInterval? = nil
     var container: DulcetAudioContainer? = nil
+    /// The cover the plan carried into the engine, for a prepare or a preload.
+    var artwork: Data? = nil
 }
 
 /// Accepts every command; emits nothing on its own.
@@ -3830,7 +3935,7 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
                 recorded.append(.init(kind: "stop", attempt: nil, session: nil, title: nil))
                 recorded.append(.init(kind: "prepare", attempt: plan.attemptID.rawValue,
                                       session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
-                                      container: plan.expectedContainer))
+                                      container: plan.expectedContainer, artwork: plan.artworkImageData))
                 handOverPlaying.append(playing)
             }
             completion(.accepted(commandID: commandID))
@@ -3842,12 +3947,12 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
         case let .prepare(commandID, plan):
             entry = .init(kind: "prepare", attempt: plan.attemptID.rawValue,
                           session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
-                          container: plan.expectedContainer)
+                          container: plan.expectedContainer, artwork: plan.artworkImageData)
             outcome = .accepted(commandID: commandID)
         case let .preloadNext(commandID, plan):
             entry = .init(kind: "preload", attempt: plan.attemptID.rawValue,
                           session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
-                          container: plan.expectedContainer)
+                          container: plan.expectedContainer, artwork: plan.artworkImageData)
             outcome = .accepted(commandID: commandID)
         case let .discardPreloaded(commandID, attemptID):
             entry = .init(kind: "discard", attempt: attemptID.rawValue, session: nil, title: nil)

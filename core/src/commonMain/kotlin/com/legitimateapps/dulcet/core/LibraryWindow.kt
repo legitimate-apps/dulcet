@@ -1632,6 +1632,44 @@ internal class AlbumDetailWindow(
     }
 
     override fun snapshot(): LibraryPublication {
+        val full = albumSnapshot()
+        if (!album.downloadedOnly) return full
+        val downloaded = reader.downloads.downloadedTrackRawIds(cache.serverId)
+        if (full.itemsState == LibraryItemsState.Present) return full.onlyDownloaded(downloaded)
+        return downloadedFromCachedTracks(full, downloaded) ?: full.onlyDownloaded(downloaded)
+    }
+
+    /**
+     * Downloaded lists an album once one of its songs is downloaded, whether or not its page was
+     * ever opened: songs downloaded from a playlist, a search or an automatic download leave the
+     * album's summary in the cache with no detail. Its Downloaded view lists those songs from the
+     * tracks the cache holds, in album order, offline and before an online read answers, so it
+     * never shows "0 songs" for an album Downloaded listed. Null when none is cached.
+     */
+    private fun downloadedFromCachedTracks(full: LibraryPublication, downloaded: Set<String>): LibraryPublication? {
+        val cached = cache.album(album.rawId) ?: return null
+        val tracks = cache.allTrackIdsForAlbum(album.rawId)
+            .filter { it in downloaded }
+            .mapNotNull { cache.track(it) }
+            .sortedWith(compareBy({ it.record?.discNumber ?: Int.MAX_VALUE }, { it.record?.trackNumber ?: Int.MAX_VALUE }))
+        if (tracks.isEmpty()) return null
+        val albumMember = CacheListMember(CacheItemKind.Album, album.rawId)
+        val pending = reader.overlay.pending(
+            cache.serverId,
+            tracks.mapTo(mutableSetOf(albumMember)) { CacheListMember(CacheItemKind.Track, it.rawId) },
+        )
+        val items = tracks.map {
+            it.toItem(pending[CacheListMember(CacheItemKind.Track, it.rawId)], LibraryPlayability.Downloaded)
+        }
+        return full.copy(
+            header = full.header ?: cached.toItem(pending[albumMember]),
+            items = items,
+            itemsState = LibraryItemsState.Present,
+            itemsUnavailableReason = null,
+        ).onlyDownloaded(downloaded)
+    }
+
+    private fun albumSnapshot(): LibraryPublication {
         val cached = cache.album(album.rawId)
         if (cached == null || cached.row.gone) {
             if (cached != null) {
@@ -1706,6 +1744,24 @@ internal class AlbumDetailWindow(
     override fun loadBefore() = Unit
 
     override fun setViewport(firstIndex: Int, lastIndex: Int) = Unit
+}
+
+/**
+ * An album as Downloaded shows it (§14.5.2): only its songs that are downloaded on this
+ * phone ([OnDeviceMedia]'s kept set, never a streamed copy), with the header's song count and
+ * running time those songs' own. The whole album stays one tap away on the page.
+ */
+internal fun LibraryPublication.onlyDownloaded(downloaded: Set<String>): LibraryPublication {
+    val kept = items.filter { it is LibraryItem.Track && it.rawId in downloaded }
+    val durations = kept.map { (it as LibraryItem.Track).durationMilliseconds }
+    val keptHeader = when (val album = header) {
+        is LibraryItem.Album -> album.copy(
+            songCount = kept.size,
+            durationMilliseconds = if (durations.any { it == null }) null else durations.sumOf { it ?: 0L },
+        )
+        else -> header
+    }
+    return copy(header = keptHeader, items = kept, total = if (itemsState == LibraryItemsState.Present) kept.size else total)
 }
 
 /** An artist (its albums) or a playlist (its entries, duplicates kept). One response each. */

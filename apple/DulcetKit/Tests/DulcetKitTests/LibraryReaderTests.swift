@@ -3995,3 +3995,17 @@ func unavailableAlbumSongsUseTheDevicePathForTheirLabel() {
     #expect(DulcetReleaseDatePresentation.year(nil, originalReleaseDate: "-1994-02-14") == nil)
     #expect(DulcetReleaseDatePresentation.year(1994, originalReleaseDate: "-1994-02-14") == 1994)
 }
+
+/// Downloaded's album asks the core for the album with only its downloaded songs; the whole album is
+/// the plain album request (spec §14.5.2).
+@Test
+func downloadedAlbumAsksForTheDownloadedSongsOfTheAlbum() {
+    let downloaded = DulcetLibraryQuery.downloadedAlbum(rawID: "al-7")
+    #expect(downloaded.request.kind == "album")
+    #expect(downloaded.request.rawID == "al-7")
+    #expect(downloaded.request.listType == "downloaded")
+    #expect(downloaded.isDownloaded)
+    let complete = DulcetLibraryQuery.album(rawID: "al-7")
+    #expect(complete.request.listType == nil)
+    #expect(!complete.isDownloaded)
+}

@@ -33,6 +33,52 @@ class PlaybackQueueSnapshotReadTest {
         }
     }
 
+    /**
+     * The Apple controller asks for an AutoPlay request on every publication, on the main thread.
+     * With the queue unchanged, asking must not read the persisted queue, whether AutoPlay is on
+     * (its request already taken) or off.
+     */
+    @Test
+    fun autoplayChecksWithNoQueueChangeReadTheQueueAtMostOnce() {
+        val fixture = Fixture()
+        try {
+            fixture.controller.setAutoplay(true)
+            fixture.apply(fixture.controller.replaceAndStart(request("a", listOf("1", "2"), startIndex = 1)))
+            assertNotNull(fixture.controller.takeAutoplayRequest())
+            fixture.driver.queueReads = 0
+
+            repeat(50) { assertEquals(null, fixture.controller.takeAutoplayRequest()) }
+            assertEquals(0, fixture.driver.queueReads, "50 AutoPlay checks with AutoPlay on read the queue")
+
+            fixture.controller.setAutoplay(false)
+            fixture.controller.takeAutoplayRequest()
+            fixture.driver.queueReads = 0
+            repeat(50) { assertEquals(null, fixture.controller.takeAutoplayRequest()) }
+            assertEquals(0, fixture.driver.queueReads, "50 AutoPlay checks with AutoPlay off read the queue")
+        } finally {
+            fixture.close()
+        }
+    }
+
+    /** A queue write between two checks is seen: the tail that needs AutoPlay is asked for. */
+    @Test
+    fun anAutoplayCheckAfterAQueueWriteSeesTheNewTail() {
+        val fixture = Fixture()
+        try {
+            fixture.controller.setAutoplay(true)
+            fixture.apply(fixture.controller.replaceAndStart(request("a", listOf("1", "2"), startIndex = 1)))
+            val first = assertNotNull(fixture.controller.takeAutoplayRequest())
+            assertEquals(null, fixture.controller.takeAutoplayRequest())
+
+            fixture.controller.enqueue(insertion("a", listOf("3"), QueueInsertionMode.Append))
+            val second = assertNotNull(fixture.controller.takeAutoplayRequest())
+            assertEquals("3", second.seed.rawId)
+            kotlin.test.assertNotEquals(first.key, second.key)
+        } finally {
+            fixture.close()
+        }
+    }
+
     @Test
     fun snapshotsAfterEveryKindOfControllerWriteMatchAFreshLoad() {
         val fixture = Fixture()

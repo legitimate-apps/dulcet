@@ -367,6 +367,7 @@
 "reader.availableOffline" = "Available offline";
 "reader.notAvailableOffline" = "Not available offline";
 "reader.downloaded" = "Downloaded";
+"album.showComplete" = "Show Complete Album";
 "reader.playsOnReconnect" = "Not downloaded. It’ll play when you reconnect.";
 "reader.nothingPlayable" = "Nothing here can play right now.";
 "reader.noEpoch" = "Your server doesn’t say when its library changes, so a long list can occasionally miss an item while the library is changing.";

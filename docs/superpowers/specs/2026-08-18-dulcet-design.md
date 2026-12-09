@@ -2093,8 +2093,9 @@ artwork must not gate the entry's existence.
 Late duration and seekability update both the system entry and the core observation. Release
 withdraws the entry at once; a stop first marks it paused and withdraws it only if no `prepare`
 follows within the 2 s handover (§12.9), so the next start replaces the entry instead of leaving
-"Not Playing". A skip while playing is one engine command, `handOver`, that stops and prepares in a
-single step and never marks the outgoing entry paused. Transport samples restore an evicted system dictionary from retained
+"Not Playing". A skip while playing, and Play on a new queue from its start (2026-12-09), is one
+engine command, `handOver`, that stops and prepares in a single step, asks the new item to play at
+once and never marks the outgoing entry paused. Transport samples restore an evicted system dictionary from retained
 metadata. Commands arriving for a stale session are rejected, not applied to the current one.
 
 **Revision 106.** Rating and like are **not registered** with the system command centre until a
@@ -2104,7 +2105,8 @@ missing is a shell that reaches it, so the condition is reachability, not existe
 validation, keyed by playback session so a late image cannot land on a later track — never as a
 URL, because every artwork URL this client can build carries credentials. Every start stops the
 engine, and the stop clears its artwork, so an attempt that keeps its session -- Try Again (§12.1) --
-has the artwork delivered again rather than treated as already there. Elapsed time is written
+has the artwork delivered again rather than treated as already there. A start carries a cover the
+shell already holds in its plan, so the new entry's first publication shows it (§28, 2026-12-09). Elapsed time is written
 when the transport changes (play, pause, seek, rate, buffering) or when the system's own
 extrapolation has drifted by more than 0.75 s, not on every position sample; while **buffering**
 after playback has begun the entry stays "playing" with rate 0, so the lock-screen scrubber does not
@@ -3312,7 +3314,10 @@ holds the songs under the server's id; a namespace purge keeps every choice.
 Downloaded is browsed by album, artist, playlist and song, as Music's Downloaded is. Albums and
 artists are derived from the downloaded songs (an album with none on the device is not listed;
 an artist is the album artist, else the song's artist); playlists are those whose download is wanted
-and that have at least one downloaded song. Shuffle All plays every downloaded song.
+and that have at least one downloaded song. Shuffle All plays every downloaded song. An album opened from
+Downloaded lists only its downloaded songs, with their own track numbers, a header that counts them,
+and Show Complete Album, which lists the whole album in place (§28, 2026-12-09). What counts as
+downloaded, and what plays offline, is one core rule, `OnDeviceMedia` (§14.5.1).
 
 ### 14.6 Storage budget and eviction priority
 
@@ -8324,6 +8329,58 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-09 — Play on a new queue starts in one engine step (§12.10, §14.1).** Play on an album, an
+artist's Shuffle or a search result now reaches the engine as `handOver(plan, playing: true)`, as a
+playing skip does, instead of a stop, a prepare that waits for Ready on the main actor, and then a
+play. On the test iPhone, timed from the touch lifting to the audio output starting (both in the
+device log; Release builds, three presses each), a downloaded album went from 0.68-0.78 s to
+0.28-0.44 s, a cached album from 0.96-1.51 s to 0.23-0.32 s, an artist Shuffle from 0.97-2.16 s to
+0.26-0.49 s and a search result from 0.79-0.94 s to 0.23-0.35 s (OBSERVED). The two waits removed
+were the separate stop and its return to the main actor (0.12-0.25 s) and the item's Ready, which
+the engine no longer waits for before playing (0.4-1.4 s). The rules of the skip hand-over carry
+over: only a start asked to play from position zero is handed over, the decision is taken when the
+plan arrives, and a Pause before Ready is sent to the engine and Ready does not then play it.
+Restoring a saved queue, a resume at a saved position, a jump within the queue and Play with no
+current session keep stop-then-prepare. OBSERVED: `testPlayOnANewQueueHandsOverPlayingInOneEngineStep`
+and `testPauseWhileANewQueueOpensPausesTheEngineAndReadyDoesNotPlay` (both failed before the change).
+
+**2026-12-09 — A skip's first system entry carries the new song's cover (§12.10, §14.1).** On the
+test iPhone every Next, from the app, the Lock Screen or Control Center, published the new song's
+system entry with no artwork about 0.1 s after the press, and the cover followed 1.1-1.4 s later,
+once the item was Ready (OBSERVED in the device log, six skips on one album). The skip's stop
+clears the engine's artwork, and the cover was only fetched at Ready. The playback plan now carries
+the cover bytes the shell already holds for its track (`DulcetPlaybackPlan.artworkImageData`), and
+the engine holds them for that session before its first publication; a later cover for the same
+session replaces them, and one for any other session is still dropped. The shell fetches the covers
+of the entries either side of the current one ahead of time (system size, at most eight held), again
+after every queue publication, and a start whose system-size cover is not held fetches it as the
+entry opens rather than at Ready. A smaller copy already in memory, such as a list thumbnail, may
+paint first, but it never stands in for the system-size cover, which is still fetched and replaces
+it. A collection mosaic (Daily Mix, a playlist without its own picture) draws from up to eight
+distinct album covers and leaves out any the server answers with its stock "no cover" image.
+
+**2026-12-09 — One rule says what is on the phone; Downloaded opens an album to its downloaded songs
+(§14.5.1, §14.5.2).** The core's `OnDeviceMedia` states the rule. *Playable here* is a
+`download` row that is `complete` or `stale` whose file is a regular, non-empty file of the recorded
+length; a streamed copy the cache kept counts, because it plays without the server for as long as it is
+on the device. *Downloaded* is playable here and owned by an explicit or automatic download (or by no
+retention row, a download from before ownership existed); a streamed copy's retention row owns neither,
+so it is never listed or counted in Downloaded and can be evicted. Offline greying and the queue's
+offline skip use *playable here*; Downloaded's lists, counts and its album view use *Downloaded*. It is
+read today by the reader's download source (Downloaded's lists and counts, its album view, and every
+song's offline playability) and by the Apple queue's offline eligibility. Four places still keep their
+own copy of the rule and move to it next: `AppleDownloadFacade.status` (a row's badge, which reports a
+stale streamed copy as stale rather than cached), `downloadCount`, `playlistDownloadSummary`, and
+Android playback's `localPlans.isLocallyPlayable`. An album Downloaded lists whose detail was never
+read (its songs were downloaded from a playlist, a search or an automatic download) lists those songs
+from the cached tracks, offline and before an online read answers. The
+queue holds the playable set in memory and re-reads it when the connection or the downloads change,
+instead of a query and a file check for every entry a skip walks past. An album opened from
+Downloaded lists only its downloaded songs, each with its own number, and its header counts them and
+their running time; Show Complete Album lists the whole album in place, as Music's Downloaded does.
+OBSERVED (unit test `OnDeviceMediaTest`, on the shape of an album copied from a phone's database: one
+explicit and two automatic downloads, two cached streams, one stream still writing).
 
 **2026-12-09 — A skip while playing tells the system Playing throughout (§12.10, §14.1).** On the
 test iPhone a Next pressed while music played showed Play on the Lock Screen for about 1.5 s before

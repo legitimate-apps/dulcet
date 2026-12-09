@@ -671,6 +671,10 @@ struct DulcetArtworkView: View {
     var showsBorder = false
     var role: Role = .cover
     var roundsCorners = true
+    /// Told when the server's picture for this reference is its stock "no cover" image, which
+    /// servers send for an item without art. Not told for a failure or a cache-only miss, which
+    /// may yet load.
+    var onNoPicture: ((DulcetArtworkReference) -> Void)? = nil
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.displayScale) private var displayScale
     @State private var decodedImage: CGImage?
@@ -692,6 +696,9 @@ struct DulcetArtworkView: View {
         .onAppear { recordArtworkOutcome(image) }
         .onChange(of: image != nil) { _, _ in recordArtworkOutcome(image) }
         .onChange(of: loadFinished) { _, _ in recordArtworkOutcome(image) }
+        .onChange(of: onNoPicture == nil ? false : showsStockPicture, initial: true) { _, stock in
+            if stock, let reference = artwork.remoteReference { onNoPicture?(reference) }
+        }
         .clipShape(RoundedRectangle(cornerRadius: roundsCorners ? DulcetMetrics.artworkCornerRadius(forSize: size) : 0, style: .continuous))
         .overlay {
             if showsBorder {
@@ -720,14 +727,28 @@ struct DulcetArtworkView: View {
     }
 
     private var shownImage: Image? {
+        guard let image = loadedImage, !isStock(image) else { return nil }
+        return Image(decorative: image, scale: displayScale, orientation: .up)
+    }
+
+    private var loadedImage: CGImage? {
         guard let reference = artwork.remoteReference else { return nil }
-        let image = (decodedReference == reference ? decodedImage : nil)
+        return (decodedReference == reference ? decodedImage : nil)
             ?? store.cachedArtwork(reference, sizeBucket: sizeBucket)
-        // A server's stock "no photo" picture is no picture of this artist or album: the app's own
-        // designed fallback is drawn instead, so every surface has one look.
-        if role == .artist, let image, DulcetStockArtistImage.isStock(image) { return nil }
-        if role == .cover, let image, DulcetStockAlbumImage.isStock(image) { return nil }
-        return image.map { Image(decorative: $0, scale: displayScale, orientation: .up) }
+    }
+
+    /// A server's stock "no photo" picture is no picture of this artist or album: the app's own
+    /// designed fallback is drawn instead, so every surface has one look.
+    private func isStock(_ image: CGImage) -> Bool {
+        switch role {
+        case .artist: DulcetStockArtistImage.isStock(image)
+        case .cover: DulcetStockAlbumImage.isStock(image)
+        }
+    }
+
+    /// The server sent its stock picture for this reference.
+    private var showsStockPicture: Bool {
+        loadedImage.map(isStock) ?? false
     }
 
     private func recordArtworkOutcome(_ image: Image?) {

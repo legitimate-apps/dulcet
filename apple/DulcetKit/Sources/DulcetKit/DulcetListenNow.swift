@@ -338,7 +338,8 @@ struct DulcetListenNowShelfPage: View {
             arrangement: arrangement,
             artworkSize: arrangement.artworkSize(width: width, accessibilitySize: accessibilitySize)
         ) { size in
-            DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.distinctAlbumCovers(in: items),
+            DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.distinctAlbumCovers(
+                in: items, limit: DulcetPlaylistPresentation.mosaicCandidateLimit),
                                     fallback: fallback, size: size)
         } credit: {
             EmptyView()

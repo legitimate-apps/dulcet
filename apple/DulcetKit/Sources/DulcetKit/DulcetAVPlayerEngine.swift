@@ -518,6 +518,13 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
     }
 
+    /// A cover carried by the plan is held for its session unless a cover for that session is
+    /// already held, so the first publish for the session shows it.
+    private func seedArtwork(from plan: DulcetPlaybackPlan) {
+        guard let data = plan.artworkImageData, artworkBySession[plan.playbackSessionID] == nil else { return }
+        artworkBySession[plan.playbackSessionID] = data
+    }
+
     private func applyNowPlayingArtworkOnQueue(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID) {
         dispatchPrecondition(condition: .onQueue(queue))
         guard current?.plan.playbackSessionID == sessionID ||
@@ -583,6 +590,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 return
             }
             let wasRequested = current.playRequested
+            Self.log.notice("start stage engine play ready=\(current.readyEmitted, privacy: .public)")
             requestStartupPlayback(current)
             prerollPreparedIncomingIfReady()
             player.playImmediately(atRate: desiredRate)
@@ -717,7 +725,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             completion(.rejected(commandID: commandID, reason: .invalidState))
             return
         }
+        Self.log.notice("start stage engine prepare playing=\(playing ?? false, privacy: .public)")
         guard activateAudioSessionIfNeeded(for: plan, commandID: commandID, completion: completion) else { return }
+        Self.log.notice("start stage engine session active")
         endOverlap()
         returnPreparedIncomingToNativeQueue()
         removeCrossfadeTimeObserver()
@@ -729,6 +739,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         context.systemDurationHint = pendingPausedSelection?.state.duration
         pendingPausedSelection = nil
         current = context
+        seedArtwork(from: plan)
         if usesAVFoundationMediaStack {
             player.removeAllItems()
             player.insert(context.item, after: nil)
@@ -778,6 +789,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         let context = makeContext(plan: plan, resource: resource, isPreloaded: true)
         preloaded = context
+        seedArtwork(from: plan)
         if usesAVFoundationMediaStack {
             if crossfadeDuration > 0 { prepareCrossfadeIncomingIfNeeded() }
             else { player.insert(context.item, after: current.item) }
@@ -1123,6 +1135,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         seekability: DulcetPlaybackSeekability
     ) {
         guard isActive(context), !context.readyEmitted else { return }
+        Self.log.notice("start stage engine ready")
         context.readyEmitted = true
         context.duration = duration
         context.seekability = seekability

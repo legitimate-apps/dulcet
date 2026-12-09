@@ -933,6 +933,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         downloadController?.setStateRefreshHandler { [weak self] in
             self?.downloadStateCache = [:]
             self?.librarySession?.reader?.downloadsChanged()
+            self?.playbackController?.localMediaChanged()
             self?.downloadStateChangeHandler?()
         }
         downloadController?.setMissingFilesHandler { [weak self] count in
