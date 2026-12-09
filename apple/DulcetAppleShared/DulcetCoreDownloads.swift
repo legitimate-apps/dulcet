@@ -6,6 +6,12 @@ import DulcetCore
 import DulcetKit
 import Foundation
 
+/// The core's artwork trim inputs, handed from its completion -- which runs on the main thread --
+/// to the main-actor caller awaiting it. Immutable, and only ever read on the main thread.
+private struct MainThreadArtworkInputs: @unchecked Sendable {
+    let value: ArtworkCacheInputs?
+}
+
 struct DulcetDownloadedAssetTarget: Sendable, Hashable {
     let rawID: String
     let artist: String?
@@ -157,6 +163,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     /// Counts for the coalescing seam: plans started, and reconciles run on the main thread.
     private(set) var myLibraryPlansStarted = 0
     private(set) var myLibraryReconcilesRun = 0
+    /// Artwork trims' database reads started off the main thread, and plans that read on it.
+    private(set) var artworkInputReadsStarted = 0
+    private(set) var artworkMainThreadPlansRun = 0
     /// Called on the main thread when what the reader's detail warm-up should read has changed.
     var automaticDownloadDetailsChanged: (@MainActor () -> Void)?
     private var reconciled = false
@@ -1308,9 +1317,43 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
     }
 
+    /// A planner for one artwork trim. What its plans read from the database -- the budget, the
+    /// streamed cache's size and the artwork downloads keep -- is read once, off the main thread
+    /// (`readArtworkCacheInputs`), so the plans a trim makes as it protects, trims and reports cost
+    /// the main thread no SQLite. Each cover arriving used to plan three times on the main thread,
+    /// a third of its time while scrolling covers in. Falls back to `artworkCachePlan` when the
+    /// read could not answer (no binding held yet).
+    func artworkCachePlanner(serverID: String, intent: DulcetArtworkCacheIntent) async -> (@MainActor (Int64, Int64) -> ArtworkCacheBudgetPlan?)? {
+        guard reconciled, serverID == account?.providerInstanceID, let client else { return nil }
+        artworkInputReadsStarted += 1
+        let inputs = await withCheckedContinuation { (continuation: CheckedContinuation<MainThreadArtworkInputs, Never>) in
+            // Never cancelled: the completion always runs, closed client or not.
+            _ = client.readArtworkCacheInputs { inputs in continuation.resume(returning: MainThreadArtworkInputs(value: inputs)) }
+        }.value
+        guard reconciled, serverID == account?.providerInstanceID, let client = self.client else { return nil }
+        guard let inputs else {
+            return { [weak self] evictableBytes, pinnedBytes in
+                self?.artworkCachePlan(serverID: serverID, evictableBytes: evictableBytes, pinnedBytes: pinnedBytes,
+                                       intent: intent)
+            }
+        }
+        let (reservationBytes, budgetBytes): (Int64, Int64?) = switch intent {
+        case let .reconcile(reservationBytes, budgetBytesOverride): (reservationBytes, budgetBytesOverride)
+        case .clear: (0, 0)
+        }
+        return { [weak self, weak client] evictableBytes, pinnedBytes in
+            guard let self, let client, self.client === client, self.reconciled,
+                  serverID == self.account?.providerInstanceID else { return nil }
+            return client.planArtworkCacheWithInputs(inputs: inputs, evictableBytes: evictableBytes,
+                pinnedBytes: pinnedBytes, reservationBytes: reservationBytes, budgetBytes: budgetBytes ?? 0,
+                overridesBudget: budgetBytes != nil)
+        }
+    }
+
     func artworkCachePlan(serverID: String, evictableBytes: Int64, pinnedBytes: Int64,
                           intent: DulcetArtworkCacheIntent) -> ArtworkCacheBudgetPlan? {
         guard reconciled, serverID == account?.providerInstanceID else { return nil }
+        artworkMainThreadPlansRun += 1
         switch intent {
         case let .reconcile(reservationBytes, budgetBytesOverride):
             if let budgetBytesOverride {

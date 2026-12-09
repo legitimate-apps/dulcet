@@ -8311,6 +8311,26 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-09 — Track rows and arriving covers stay off the main thread while music plays (§3.1,
+§18.2).** An Instruments trace of the round-18 DEV build on an iPhone, scrolling Listen Now with a
+song playing, put two costs on the main thread. About a third of its time went to artwork: every
+cover that arrived planned the shared cache budget three times on the main thread, each plan
+reading the settings row and the cached-stream total and looking up every downloaded track and
+its album one query at a time. And every track row alive in any tab re-evaluated, in bursts of
+40–160 ms every one to two seconds, each just after a playback publication that was not a pure
+position tick: rows asked the store whether their track was the current one by reading the whole
+snapshot. Rows now read only the current track's identity, which only a change of track notifies.
+An artwork trim's database reads -- budget, cached-stream total and the artwork downloads keep,
+now one query -- run once per trim on the planner lane and connection My Library's plans use;
+the trim's three plans are memory only (the binding checks every plan makes stay). Covers that
+arrive together share one trim, started a quarter-second after the first, and a cover is shown
+without waiting for its trim. OBSERVED: `aTrackRowHearsOnlyAChangeOfCurrentTrack` (fails with
+the old snapshot read), `aBurstOfRequestsSharesOneRunAndRequestsDuringItOneMore` (DulcetKit),
+`artworkInputsReadByThePlannerPlanExactlyAsThePolicyDoes` (core) and
+`testArtworkTrimReadsItsInputsOffMainAndPlansAsThePolicyDoes` (Apple). Which playback field
+changes between ticks on a device is not identified; the fix does not depend on it. The
+frame-time effect on a device is ASSUMED until it is traced again.
+
 **2026-12-08 — A library page costs the main thread no database work unless My Library changes
 (§29.9).** An Instruments trace of the round-17 DEV build on an iPhone put the longest freezes,
 0.43–0.50 s, on library pages arriving: each page asked Apple's download controller to reconcile My

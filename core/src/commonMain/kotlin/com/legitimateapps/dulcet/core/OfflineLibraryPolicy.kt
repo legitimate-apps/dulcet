@@ -47,6 +47,17 @@ public data class PlaylistDownloadSummary(
     val waitingForWiFiCount: Int = 0,
 )
 public data class ArtworkCacheBudgetPlan(val targetEvictableBytes: Long, val protectedArtworkKeys: List<String>)
+
+/**
+ * What an artwork trim plan reads from the database, read once off the main thread
+ * ([OfflineLibraryReconcilePlanner.artworkCacheInputs]) so the plans a trim makes are memory only.
+ * [budgetBytes] is null while the account has no settings row yet.
+ */
+public class ArtworkCacheInputs internal constructor(
+    internal val budgetBytes: Long?,
+    internal val completedCacheBytes: Long,
+    internal val protectedArtworkKeys: List<String>,
+)
 public data class ExplicitDownloadRemovalResult(
     val removed: List<DownloadRecord>,
     val retainedByAutomaticRawIds: Set<String>,
@@ -353,33 +364,32 @@ internal class OfflineLibraryPolicy(
         val remaining = (budget - usedCacheBytes(serverId)).coerceAtLeast(0)
         val afterPinned = (remaining - pinnedBytes).coerceAtLeast(0)
         val target = (afterPinned - reservationBytes).coerceAtLeast(0)
-        return ArtworkCacheBudgetPlan(target, protectedArtworkKeys(serverId))
+        return ArtworkCacheBudgetPlan(target, readProtectedArtworkKeys(database, serverId, protected))
+    }
+
+    /**
+     * [planArtworkCache] from [inputs] read off the main thread: the same arithmetic, with the
+     * database's part taken from them and the in-flight cache writes from memory. Reads the
+     * database only when no settings row existed as the inputs were read and no override is given.
+     */
+    fun planArtworkCache(serverId: String, evictableBytes: Long, pinnedBytes: Long,
+        reservationBytes: Long, budgetBytesOverride: Long?, inputs: ArtworkCacheInputs): ArtworkCacheBudgetPlan {
+        require(serverId.isNotBlank())
+        engine.requireMediaBinding(serverId)
+        require(evictableBytes >= 0 && pinnedBytes >= 0 && reservationBytes >= 0)
+        require(budgetBytesOverride == null || budgetBytesOverride >= 0)
+        artworkUsage[serverId] = ArtworkUsage(evictableBytes, pinnedBytes)
+        val budget = budgetBytesOverride ?: inputs.budgetBytes ?: settings(serverId).cacheBudgetBytes
+        val remaining = (budget - inputs.completedCacheBytes - inFlightCacheBytes(serverId)).coerceAtLeast(0)
+        val afterPinned = (remaining - pinnedBytes).coerceAtLeast(0)
+        val target = (afterPinned - reservationBytes).coerceAtLeast(0)
+        return ArtworkCacheBudgetPlan(target, inputs.protectedArtworkKeys)
     }
 
     /** Clear all evictable artwork without changing the configured budget. Shells trim and
      * acknowledge actual usage before [clearCache] removes unprotected streamed media. */
     fun planClearCache(serverId: String, evictableBytes: Long, pinnedBytes: Long): ArtworkCacheBudgetPlan =
         planArtworkCache(serverId, evictableBytes, pinnedBytes, budgetBytesOverride = 0)
-
-    private fun protectedArtworkKeys(serverId: String): List<String> {
-        val keys = queries.selectProtectedArtworkKeys(serverId).executeAsList().mapNotNull { it.artwork_key }.toMutableSet()
-        engine.records(serverId)
-            .asSequence()
-            .filter { (it.state == DownloadState.Complete || it.state == DownloadState.Stale) && !isCache(it.identity) }
-            .map { it.identity.rawId }
-            .distinct()
-            .forEach { rawId ->
-                val track = database.seenCacheQueries.selectTrack(serverId, rawId).executeAsOneOrNull() ?: return@forEach
-                track.artwork_key?.let(keys::add)
-                track.album_raw_id?.let { database.seenCacheQueries.selectAlbum(serverId, it).executeAsOneOrNull()?.artwork_key }?.let(keys::add)
-            }
-        protected.asSequence().filter { it.serverId == serverId }.map { it.rawId }.distinct().forEach { rawId ->
-            val track = database.seenCacheQueries.selectTrack(serverId, rawId).executeAsOneOrNull() ?: return@forEach
-            track.artwork_key?.let(keys::add)
-            track.album_raw_id?.let { database.seenCacheQueries.selectAlbum(serverId, it).executeAsOneOrNull()?.artwork_key }?.let(keys::add)
-        }
-        return keys.toList()
-    }
 
     /**
      * Removes explicit downloads for [rawIds] through the core ownership model (spec §14.5.1–§14.5.2):
@@ -609,9 +619,11 @@ internal class OfflineLibraryPolicy(
     fun close() { writes.keys.toList().forEach(::abortCacheWrite) }
 
     private fun usedCacheBytes(serverId: String): Long =
-        queries.selectCompletedCacheBytes(serverId).executeAsOne() +
-            writes.values.asSequence().filter { it.row.identity.serverId == serverId && isCache(it.row.identity) }
-                .sumOf { it.expected ?: it.bytes }
+        queries.selectCompletedCacheBytes(serverId).executeAsOne() + inFlightCacheBytes(serverId)
+
+    private fun inFlightCacheBytes(serverId: String): Long =
+        writes.values.asSequence().filter { it.row.identity.serverId == serverId && isCache(it.row.identity) }
+            .sumOf { it.expected ?: it.bytes }
 
     private fun cacheIdentitiesByAccess(serverId: String): List<DownloadIdentity> =
         queries.selectCacheIdentitiesByAccess(serverId).executeAsList().map {
@@ -709,4 +721,25 @@ internal fun carryPlaylistDownloadIntent(database: DulcetDatabase, serverId: Str
         .firstOrNull { it.category == PLAYLIST_DOWNLOAD_CATEGORY && it.raw_id == localId } ?: return
     queries.deleteEntry(serverId, PLAYLIST_DOWNLOAD_CATEGORY, localId)
     if (kept) queries.putEntry(serverId, PLAYLIST_DOWNLOAD_CATEGORY, serverPlaylistId, intent.value_, intent.issue_seq)
+}
+
+/**
+ * Every artwork key a kept download shows, which an artwork trim must keep: the track's own and
+ * its album's for each complete or stale download that is not streaming cache, read in one query,
+ * and those of the tracks playback protects ([protected]). Reads only; runs on the policy's
+ * connection or the planner's.
+ */
+internal fun readProtectedArtworkKeys(
+    database: DulcetDatabase,
+    serverId: String,
+    protected: Set<DownloadIdentity>,
+): List<String> {
+    val keys = database.offlineLibraryQueries.selectProtectedArtworkKeys(serverId).executeAsList()
+        .mapNotNull { it }.toMutableSet()
+    protected.asSequence().filter { it.serverId == serverId }.map { it.rawId }.distinct().forEach { rawId ->
+        val track = database.seenCacheQueries.selectTrack(serverId, rawId).executeAsOneOrNull() ?: return@forEach
+        track.artwork_key?.let(keys::add)
+        track.album_raw_id?.let { database.seenCacheQueries.selectAlbum(serverId, it).executeAsOneOrNull()?.artwork_key }?.let(keys::add)
+    }
+    return keys.toList()
 }

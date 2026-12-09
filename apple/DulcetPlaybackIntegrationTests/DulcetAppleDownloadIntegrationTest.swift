@@ -108,6 +108,55 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertEqual(controller.missingAutomaticDownloadDetails()?.enabled, true)
     }
 
+    /// A cover arriving trims the artwork cache. The trim's database reads happen once, off the
+    /// main thread; the plans it then makes match the policy's own and read nothing on main.
+    func testArtworkTrimReadsItsInputsOffMainAndPlansAsThePolicyDoes() async throws {
+        let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let server = try ProductionPathLoopbackServer(audio: try Data(contentsOf: audioURL), answersIdentity: true,
+                                                      mediaEnding: .complete)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-artwork-plan-\(UUID())")
+        let databaseName = "dulcet-artwork-plan-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(databaseName: databaseName, downloadRootURL: root,
+                                                      sessionConfiguration: .ephemeral)
+        let context = DownloadIntegrationContext(controller: controller, downloadRoot: root,
+            baseURL: server.baseURL.absoluteString, databaseName: databaseName)
+        defer { context.tearDown(); server.stop(); removeAdapterTestDatabase(databaseName) }
+        controller.configure(account: DulcetPlaybackAccount(providerInstanceID: providerInstanceID,
+            normalizedServerURL: server.baseURL.absoluteString, username: fixtureUsername, password: fixturePassword,
+            allowLocalHTTP: true, credentialGeneration: 1))
+        controller.setAutomaticDownloadsEnabled(false)
+        try await waitUntil(timeout: .seconds(5), failureMessage: "cache policy did not reconcile") {
+            controller.offlineLibraryStorage.cacheBudgetBytes > 0
+        }
+        // Let the start-up reconcile and its follow-ups finish: a trim that meets one skips itself.
+        for _ in 0..<50 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(300))
+        let budget = controller.offlineLibraryStorage.cacheBudgetBytes
+        let intents: [DulcetArtworkCacheIntent] = [
+            .reconcile(reservationBytes: 0, budgetBytesOverride: nil),
+            .reconcile(reservationBytes: 1_000, budgetBytesOverride: nil),
+            .reconcile(reservationBytes: 0, budgetBytesOverride: budget / 2),
+            .clear,
+        ]
+        for intent in intents {
+            let reads = controller.artworkInputReadsStarted
+            let answer = await controller.artworkCachePlanner(serverID: providerInstanceID, intent: intent)
+            let planner = try XCTUnwrap(answer, "no planner for \(intent)")
+            XCTAssertEqual(controller.artworkInputReadsStarted, reads + 1)
+            let mainThreadPlans = controller.artworkMainThreadPlansRun
+            // A trim plans three times: before protecting, before trimming, and to report.
+            let planned = (0..<3).compactMap { _ in planner(4_096, 512) }
+            XCTAssertEqual(controller.artworkMainThreadPlansRun, mainThreadPlans, "a trim planned on the main thread")
+            XCTAssertEqual(planned.count, 3)
+            let direct = try XCTUnwrap(controller.artworkCachePlan(serverID: providerInstanceID, evictableBytes: 4_096,
+                                                                   pinnedBytes: 512, intent: intent))
+            XCTAssertEqual(planned.first?.targetEvictableBytes, direct.targetEvictableBytes, "\(intent)")
+            XCTAssertEqual(Set(planned.first?.protectedArtworkKeys ?? []), Set(direct.protectedArtworkKeys))
+        }
+        let otherAccount = await controller.artworkCachePlanner(serverID: "another-account", intent: .clear)
+        XCTAssertNil(otherAccount)
+    }
+
     func testDownloadBackupExclusionMissingFileDetectionRemoveAndQualityKeyedStreamCache() async throws {
         let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
         let audio = try Data(contentsOf: audioURL)
