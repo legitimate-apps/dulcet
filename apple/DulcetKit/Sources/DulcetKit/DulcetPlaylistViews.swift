@@ -366,8 +366,7 @@ private struct DulcetPlaylistPageContent: View {
 #if os(tvOS)
                 DulcetArtworkView(artwork: item.artwork, size: size)
 #else
-                DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.distinctAlbumCovers(
-                    in: window.items, limit: DulcetPlaylistPresentation.mosaicCandidateLimit),
+                DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.mosaicCandidates(in: window.items),
                                         fallback: item.artwork, size: size)
 #endif
             }

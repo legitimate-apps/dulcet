@@ -720,7 +720,7 @@ struct DulcetArtworkView: View {
             // Connection arrival retries a placeholder through this identity, using the same
             // loading path as reference/size changes and avoiding a second connection observer.
             DulcetArtworkLoadIdentity(reference: $0, sizeBucket: sizeBucket,
-                connected: store.snapshot.accountConnected && store.librarySession?.isDeviceOffline != true)
+                connected: store.snapshot.accountConnected && store.librarySession?.isOnline != false)
         }
     }
 

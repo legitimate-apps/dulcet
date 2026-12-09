@@ -81,6 +81,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     var loadSystemArtwork: ((DulcetArtworkFetchRequest, @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void) -> (any DulcetArtworkFetchOperation)?)?
     var cachedSystemArtwork: ((DulcetArtworkReference) -> Data?)?
     private var artworkOperations: [String: any DulcetArtworkFetchOperation] = [:]
+    private var requestedDeviceOnlyArtwork = false
     private var artworkRequestedSessions: Set<String> = []
     /// System-size covers of the tracks around the current one, fetched ahead so a skip's first
     /// Now Playing entry already carries its cover. Bounded; oldest first.
@@ -606,6 +607,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             engine.wakeTransportRetries(topologyChanged: returned)
         }
         if returned {
+            retryDeviceOnlyArtworkIfConnected()
             retryRouteRecoveryNow()
             fillQueueMetadata(afresh: true)
         }
@@ -647,6 +649,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         serviceAutoplay()
         if returned && networkAvailable {
+            retryDeviceOnlyArtworkIfConnected()
             // Wi-Fi and cellular can both be satisfied while only Wi-Fi reaches this server.
             engine.wakeTransportRetries(topologyChanged: false)
             retryRouteRecoveryNow()
@@ -666,7 +669,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     func rejectServerIdentity() {
         guard !identityRejected else { return }
         identityRejected = true
-        artworkAccessGeneration &+= 1
         cancelArtwork()
         if let presentationAccount {
             (artworkFetcher as? any DulcetArtworkRemoteAccessControlling)?.rejectServerIdentity(serverID: presentationAccount.providerInstanceID)
@@ -2365,9 +2367,23 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private func requestSystemArtwork(_ request: DulcetArtworkFetchRequest,
         completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void) -> (any DulcetArtworkFetchOperation)? {
+        if request.cachedOnly { requestedDeviceOnlyArtwork = true }
         if let loadSystemArtwork { return loadSystemArtwork(request, completion) }
         guard let artworkFetcher else { completion(.unavailable); return nil }
         return artworkFetcher.fetch(request, completion: completion)
+    }
+
+    /// A local-only request may have found no picture, an album in place of its song, or a
+    /// thumbnail. Keep the engine's visible picture until the reconnected lookup delivers.
+    private func retryDeviceOnlyArtworkIfConnected() {
+        guard requestedDeviceOnlyArtwork, networkAvailable, serverAvailable, wireClient != nil,
+              let snapshot = queueClient.snapshot().snapshot else { return }
+        cancelArtwork()
+        if let session = snapshot.currentSession,
+           let track = catalog[DulcetProviderItemID(providerInstanceID: session.providerInstanceId, rawID: session.rawId)] {
+            fetchArtwork(for: track, sessionID: session.playbackSessionId, carriedFirstPaint: true)
+        }
+        prefetchNeighbourArtwork(snapshot)
     }
 
     /// Loads artwork through the core's validated artwork path and hands the engine bytes, never
@@ -2548,6 +2564,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             artworkRequestedSessions.remove(sessionID)
             for reference in artworkPrefetchWaiters.keys { artworkPrefetchWaiters[reference]?.remove(sessionID) }
         } else {
+            artworkAccessGeneration &+= 1
+            requestedDeviceOnlyArtwork = false
             artworkOperations.values.forEach { $0.cancel() }
             artworkOperations = [:]
             artworkRequestedSessions = []

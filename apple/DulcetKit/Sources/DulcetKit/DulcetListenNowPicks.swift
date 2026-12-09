@@ -56,7 +56,7 @@ struct DulcetListenNowPick: Identifiable, Hashable, Sendable {
         switch content {
         case .collection: return mosaicCandidates
         case let .mix(_, tracks):
-            let artworks = mosaicCandidates.prefix(4)
+            let artworks = DulcetPlaylistPresentation.mosaicCovers(from: mosaicCandidates, withoutPicture: [])
             if artworks.isEmpty, let first = tracks.first { return [first.artwork] }
             return artworks.count == 4 ? Array(artworks) : Array(artworks.prefix(1))
         }
@@ -68,7 +68,7 @@ struct DulcetListenNowPick: Identifiable, Hashable, Sendable {
         switch content {
         case let .collection(item): return [item.artwork]
         case let .mix(_, tracks):
-            return DulcetPlaylistPresentation.distinctAlbumCovers(in: tracks, limit: DulcetPlaylistPresentation.mosaicCandidateLimit)
+            return DulcetPlaylistPresentation.mosaicCandidates(in: tracks)
         }
     }
 

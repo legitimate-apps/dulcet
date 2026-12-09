@@ -241,9 +241,13 @@ func playlistCollageUsesTheFirstFourDistinctAlbumCoversInOrder() {
         track("seven", album: "d", cover: "cover-d"),
         track("eight", album: "e", cover: "cover-e"),
     ]
-    #expect(DulcetPlaylistPresentation.distinctAlbumCovers(in: tracks).compactMap { $0.remoteReference?.artworkKey }
+    let candidates = DulcetPlaylistPresentation.mosaicCandidates(in: tracks)
+    #expect(DulcetPlaylistPresentation.mosaicCovers(from: candidates, withoutPicture: []).compactMap { $0.remoteReference?.artworkKey }
         == ["cover-a", "cover-b", "cover-c", "cover-d"])
-    #expect(DulcetPlaylistPresentation.distinctAlbumCovers(in: [track("no-cover")]).isEmpty)
+    let missing = Set(candidates.compactMap(\.remoteReference).filter { $0.artworkKey == "cover-a" })
+    #expect(DulcetPlaylistPresentation.mosaicCovers(from: candidates, withoutPicture: missing)
+        .first?.remoteReference?.artworkKey == "other-cover-for-a")
+    #expect(DulcetPlaylistPresentation.mosaicCandidates(in: [track("no-cover")]).isEmpty)
 }
 
 /// A mix's mosaic is built from songs that have a picture: a song whose album the server has no
@@ -258,8 +262,7 @@ func mixMosaicSkipsCoversTheServerHasNoPictureFor() {
         track("five", album: "e", cover: "cover-e"),
         track("six", album: "f", cover: "cover-f"),
     ]
-    let candidates = DulcetPlaylistPresentation.distinctAlbumCovers(
-        in: tracks, limit: DulcetPlaylistPresentation.mosaicCandidateLimit)
+    let candidates = DulcetPlaylistPresentation.mosaicCandidates(in: tracks)
     #expect(candidates.count == 6, "more candidates than tiles, so a coverless one can be replaced")
     let blank: Set<DulcetArtworkReference> = Set(candidates.compactMap(\.remoteReference)
         .filter { ["cover-a", "cover-c"].contains($0.artworkKey) })

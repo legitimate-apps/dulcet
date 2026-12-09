@@ -2784,6 +2784,23 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.artworkFetcher.requests.first?.cachedOnly, true)
     }
 
+    func testPausedStreamCachedSongCanRefreshItsSystemCoverWhenTheNetworkReturns() async throws {
+        let downloads = try CacheBackedLocalDownloads(account: account(provider))
+        let fixture = makeFixture(tracks: ["local"], artwork: Data([1, 2, 3]), downloadController: downloads)
+        defer { fixture.controller.disconnect(); fixture.queue.close(); downloads.close() }
+        try downloads.cache("local")
+        fixture.controller.setNetworkAvailable(false)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let attempt = try await fixture.waitForPrepare(rawID: "local")
+        fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+        fixture.emit(.paused(attemptID: attempt, position: 20))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .paused }
+        XCTAssertEqual(fixture.artworkFetcher.requests.map(\.cachedOnly), [true])
+        fixture.controller.setNetworkAvailable(true)
+        XCTAssertEqual(fixture.artworkFetcher.requests.map(\.cachedOnly), [true, false])
+        XCTAssertEqual(fixture.engine.count("prepare"), 1)
+    }
+
     func testRejectedArtworkCompletionCannotReplacePausedPlayersExistingImage() async throws {
         let fixture = makeFixture(tracks: ["a"], artwork: Data([0xFF, 0xD8, 0xFF, 0x02]))
         defer { fixture.controller.disconnect(); fixture.queue.close() }
