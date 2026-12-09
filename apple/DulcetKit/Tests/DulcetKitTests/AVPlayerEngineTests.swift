@@ -2870,6 +2870,79 @@ struct AVPlayerEngineTests {
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
+    /// A skip whose owner already holds the new track's cover publishes it in the new entry's
+    /// first publication, so the Lock Screen never shows a blank cover between songs. A late
+    /// cover for the session that was skipped away from is dropped; one for the current session
+    /// replaces the cover in a single publication.
+    @Test
+    func aHandOverPublishesTheCarriedCoverFirstAndOnlyTheCurrentSessionsLateCover() async throws {
+        let mediaControls = RecordingSystemMediaControls()
+        let clock = ManualAVPlayerEngineClock()
+        let engine = DulcetAVPlayerEngine(
+            clock: clock,
+            usesAVFoundationMediaStack: false,
+            audioSession: RecordingAudioSession(),
+            systemMediaControls: mediaControls
+        )
+        let outgoingCover = Data([0x01, 0x01])
+        let incomingCover = Data([0x02, 0x02])
+        let lateCover = Data([0x03, 0x03])
+        let outgoing = plan(session: "outgoing-session", attempt: "outgoing-attempt", title: "Outgoing")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: outgoing))
+        engine.setNowPlayingArtwork(outgoingCover, for: outgoing.playbackSessionID)
+        engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
+        _ = await execute(engine, .play(commandID: .init("play")))
+        clock.tick(isPlaying: true, mediaPosition: 1, monotonicUptimeNanoseconds: 1_000_000_000)
+        try #require(mediaControls.publications.last?.artworkImageData == outgoingCover)
+        let publicationsBefore = mediaControls.publications.count
+        var incoming = plan(session: "incoming-session", attempt: "incoming-attempt", title: "Incoming")
+        incoming.artworkImageData = incomingCover
+
+        _ = await execute(engine, .handOver(commandID: .init("skip"), plan: incoming, playing: true))
+
+        let opened = Array(mediaControls.publications.dropFirst(publicationsBefore))
+        #expect(opened.first?.metadata.title == "Incoming")
+        #expect(opened.first?.artworkImageData == incomingCover,
+                "the new entry's first publication carries the cover the owner already held")
+        #expect(!opened.contains { $0.metadata.title == "Incoming" && $0.artworkImageData == outgoingCover },
+                "the previous song's cover is never shown on the new entry")
+
+        let afterSkip = mediaControls.publications.count
+        engine.setNowPlayingArtwork(lateCover, for: outgoing.playbackSessionID)
+        _ = await execute(engine, .setVolume(commandID: .init("barrier"), volume: 1))
+        #expect(mediaControls.publications.count == afterSkip, "a stale session's cover publishes nothing")
+        #expect(!engine.holdsArtworkForTesting(outgoing.playbackSessionID))
+
+        engine.setNowPlayingArtwork(lateCover, for: incoming.playbackSessionID)
+        _ = await execute(engine, .setVolume(commandID: .init("barrier-2"), volume: 1))
+        let late = Array(mediaControls.publications.dropFirst(afterSkip))
+        #expect(late.count == 1, "a late cover re-publishes the current entry once")
+        #expect(late.first?.metadata.title == "Incoming")
+        #expect(late.first?.artworkImageData == lateCover)
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    /// A preloaded next track's carried cover is held for it, and shown when it takes over.
+    @Test
+    func aPreloadedPlanCarriesItsCoverIntoTheHandOff() async throws {
+        let mediaControls = RecordingSystemMediaControls()
+        let engine = DulcetAVPlayerEngine(
+            clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: false,
+            audioSession: RecordingAudioSession(),
+            systemMediaControls: mediaControls
+        )
+        let current = plan(session: "current-session", attempt: "current-attempt", title: "Current")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: current))
+        var next = plan(session: "next-session", attempt: "next-attempt", title: "Next")
+        next.artworkImageData = Data([0x04])
+        try #require(await execute(engine, .preloadNext(commandID: .init("preload"), plan: next)) ==
+            .accepted(commandID: .init("preload")))
+        #expect(engine.holdsArtworkForTesting(next.playbackSessionID),
+                "the preloaded track's carried cover is held for the hand-off")
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
     /// A handed-over track that stops before Ready -- it fails, a call takes the audio, the
     /// output is lost -- must stop showing Playing at once: a failure brings no Ready, and the
     /// entry published playing would otherwise stay Playing at rate 1 with nothing sounding.

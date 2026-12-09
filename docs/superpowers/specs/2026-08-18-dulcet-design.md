@@ -2105,7 +2105,8 @@ missing is a shell that reaches it, so the condition is reachability, not existe
 validation, keyed by playback session so a late image cannot land on a later track — never as a
 URL, because every artwork URL this client can build carries credentials. Every start stops the
 engine, and the stop clears its artwork, so an attempt that keeps its session -- Try Again (§12.1) --
-has the artwork delivered again rather than treated as already there. Elapsed time is written
+has the artwork delivered again rather than treated as already there. A start carries a cover the
+shell already holds in its plan, so the new entry's first publication shows it (§28, 2026-12-09). Elapsed time is written
 when the transport changes (play, pause, seek, rate, buffering) or when the system's own
 extrapolation has drifted by more than 0.75 s, not on every position sample; while **buffering**
 after playback has begun the entry stays "playing" with rate 0, so the lock-screen scrubber does not
@@ -8340,6 +8341,19 @@ plan arrives, and a Pause before Ready is sent to the engine and Ready does not 
 Restoring a saved queue, a resume at a saved position, a jump within the queue and Play with no
 current session keep stop-then-prepare. OBSERVED: `testPlayOnANewQueueHandsOverPlayingInOneEngineStep`
 and `testPauseWhileANewQueueOpensPausesTheEngineAndReadyDoesNotPlay` (both failed before the change).
+
+**2026-12-09 — A skip's first system entry carries the new song's cover (§12.10, §14.1).** On the
+test iPhone every Next, from the app, the Lock Screen or Control Center, published the new song's
+system entry with no artwork about 0.1 s after the press, and the cover followed 1.1-1.4 s later,
+once the item was Ready (OBSERVED in the device log, six skips on one album). The skip's stop
+clears the engine's artwork, and the cover was only fetched at Ready. The playback plan now carries
+the cover bytes the shell already holds for its track (`DulcetPlaybackPlan.artworkImageData`), and
+the engine holds them for that session before its first publication; a later cover for the same
+session replaces them, and one for any other session is still dropped. The shell fetches the covers
+of the entries either side of the current one ahead of time (system size, at most eight held), and
+a start whose cover is not held fetches it as the entry opens rather than at Ready. A collection
+mosaic (Daily Mix, a playlist without its own picture) draws from up to eight distinct album covers
+and leaves out any the server has no picture for, or answers with its stock "no cover" image.
 
 **2026-12-09 — A skip while playing tells the system Playing throughout (§12.10, §14.1).** On the
 test iPhone a Next pressed while music played showed Play on the Lock Screen for about 1.5 s before

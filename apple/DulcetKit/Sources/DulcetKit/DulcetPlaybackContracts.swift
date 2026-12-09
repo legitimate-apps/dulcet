@@ -70,6 +70,10 @@ public struct DulcetPlaybackPlan: Sendable, CustomStringConvertible, CustomDebug
     public let expectedContainer: DulcetAudioContainer
     public let resource: any DulcetPlaybackResource
     public let metadata: DulcetNowPlayingMetadata
+    /// The cover the owner already holds for this track, so the system's first Now Playing entry
+    /// for the session shows it rather than a blank cover until a fetch lands. A later
+    /// `setNowPlayingArtwork` for the same session replaces it.
+    public var artworkImageData: Data?
 
     public init(
         playbackSessionID: DulcetPlaybackSessionID,
@@ -77,7 +81,8 @@ public struct DulcetPlaybackPlan: Sendable, CustomStringConvertible, CustomDebug
         deliveryProtocol: DulcetPlaybackDeliveryProtocol,
         expectedContainer: DulcetAudioContainer,
         resource: any DulcetPlaybackResource,
-        metadata: DulcetNowPlayingMetadata
+        metadata: DulcetNowPlayingMetadata,
+        artworkImageData: Data? = nil
     ) {
         self.playbackSessionID = playbackSessionID
         self.attemptID = attemptID
@@ -85,6 +90,7 @@ public struct DulcetPlaybackPlan: Sendable, CustomStringConvertible, CustomDebug
         self.expectedContainer = expectedContainer
         self.resource = resource
         self.metadata = metadata
+        self.artworkImageData = artworkImageData
     }
 
     public var description: String { "DulcetPlaybackPlan(<redacted>)" }

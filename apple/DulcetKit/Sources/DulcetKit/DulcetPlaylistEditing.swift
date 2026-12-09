@@ -339,7 +339,17 @@ public enum DulcetPlaylistPresentation {
 
     /// The covers of the first four albums in queue order. Some servers supply a different
     /// artwork key for each song on an album, and others omit the album ID entirely.
-    static func distinctAlbumCovers(in items: [DulcetReaderItem]) -> [DulcetArtwork] {
+    /// The candidates a collection's mosaic draws from: more than the four it shows, so a song
+    /// whose album turns out to have no picture can give its place to the next one.
+    static let mosaicCandidateLimit = 8
+
+    /// Up to four covers for a mosaic, in order, leaving out every cover known to have no picture.
+    static func mosaicCovers(from candidates: [DulcetArtwork],
+                             withoutPicture: Set<DulcetArtworkReference>) -> [DulcetArtwork] {
+        Array(candidates.filter { $0.remoteReference.map { !withoutPicture.contains($0) } ?? false }.prefix(4))
+    }
+
+    static func distinctAlbumCovers(in items: [DulcetReaderItem], limit: Int = 4) -> [DulcetArtwork] {
         var albums = Set<DulcetProviderItemID>()
         var references = Set<DulcetArtworkReference>()
         var covers: [DulcetArtwork] = []
@@ -349,7 +359,7 @@ public enum DulcetPlaylistPresentation {
             if let album = item.albumID, !albums.insert(album).inserted { continue }
             references.insert(reference)
             covers.append(artwork)
-            if covers.count == 4 { break }
+            if covers.count == limit { break }
         }
         return covers
     }

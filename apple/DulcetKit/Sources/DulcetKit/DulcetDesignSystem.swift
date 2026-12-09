@@ -671,6 +671,9 @@ struct DulcetArtworkView: View {
     var showsBorder = false
     var role: Role = .cover
     var roundsCorners = true
+    /// Told when the server has no picture for this reference: it answered that there is none,
+    /// or sent its stock "no cover" image. Not told for a failure, which may yet load.
+    var onNoPicture: ((DulcetArtworkReference) -> Void)? = nil
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.displayScale) private var displayScale
     @State private var decodedImage: CGImage?
@@ -679,6 +682,7 @@ struct DulcetArtworkView: View {
     @State private var loadGeneration = 0
     @State private var retryTask: Task<Void, Never>?
     @State private var loadFinished = false
+    @State private var answeredNoPicture = false
 
     /// Waits before each retry of a transient failure. A cover fetched while the network was
     /// briefly unusable -- the local-network prompt still up, a Wi-Fi handover -- otherwise stays
@@ -732,6 +736,10 @@ struct DulcetArtworkView: View {
 
     private func recordArtworkOutcome(_ image: Image?) {
         guard image != nil || loadFinished else { return }
+        if image == nil, let reference = artwork.remoteReference, let onNoPicture,
+           decodedReference == reference, decodedImage != nil || answeredNoPicture {
+            onNoPicture(reference)
+        }
         let outcome = artwork.remoteReference?.artworkKey ?? "local"
         DulcetUIProofMarkers.record("artwork-\(image == nil ? "placeholder" : "image"):\(outcome)")
     }
@@ -739,6 +747,7 @@ struct DulcetArtworkView: View {
     private func startLoading() {
         cancelLoading()
         loadFinished = false
+        answeredNoPicture = false
         if decodedReference != artwork.remoteReference { decodedImage = nil }
         decodedReference = artwork.remoteReference
         if let reference = artwork.remoteReference,
@@ -787,7 +796,11 @@ struct DulcetArtworkView: View {
                     guard !Task.isCancelled, generation == loadGeneration else { return }
                     load(attempt: attempt + 1)
                 }
-            case .failed, .unavailable, .cancelled:
+            case .unavailable:
+                decodedReference = reference
+                answeredNoPicture = true
+                loadFinished = true
+            case .failed, .cancelled:
                 loadFinished = true
             }
         }

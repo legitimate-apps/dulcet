@@ -81,6 +81,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     var cachedSystemArtwork: ((DulcetArtworkReference) -> Data?)?
     private var artworkOperations: [String: any DulcetArtworkFetchOperation] = [:]
     private var artworkRequestedSessions: Set<String> = []
+    /// System-size covers of the tracks around the current one, fetched ahead so a skip's first
+    /// Now Playing entry already carries its cover. Bounded; oldest first.
+    private var heldSystemArtwork: [(reference: DulcetArtworkReference, data: Data)] = []
+    private var artworkPrefetches: [DulcetArtworkReference: UInt64] = [:]
+    private var artworkPrefetchOperations: [DulcetArtworkReference: any DulcetArtworkFetchOperation] = [:]
+    private var artworkPrefetchToken: UInt64 = 0
+    /// Sessions waiting on a prefetch already in flight for their cover, rather than fetching it twice.
+    private var artworkPrefetchWaiters: [DulcetArtworkReference: Set<String>] = [:]
+    private static let heldSystemArtworkLimit = 8
     private var preload: DulcetPreloadInFlight?
     /// Set after a preload met `Server.Busy`: no preload is attempted before this instant, so a
     /// busy server's own `Retry-After` is honoured rather than re-attacked (spec §12.2, §12.8).
@@ -1442,13 +1451,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             )
             Self.startLog.notice("start stage plan source=local")
             if staged {
-                prepare(plan)
+                prepare(plan, for: track)
             } else if handOverPlaying {
-                handOver(plan)
+                handOver(plan, for: track)
             } else {
                 execute(.stop(commandID: commandID("replace"))) { [weak self] _ in
                     guard let self, isCurrentStart(directive.attemptId) else { return }
-                    prepare(plan)
+                    prepare(plan, for: track)
                 }
             }
             return
@@ -1568,17 +1577,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 )
                 Self.startLog.notice("start stage plan source=remote")
                 if staged {
-                    self.prepare(plan)
+                    self.prepare(plan, for: track)
                 } else if handOverPlaying, self.pendingStarts[directive.attemptId]?.shouldAutoPlay == true {
                     // Read again here, not when the skip was pressed: a Pause, a call or a lost
                     // output while the plan resolved withdrew the autoplay, and the skip then
                     // opens paused through the stop-then-prepare below.
-                    self.handOver(plan)
+                    self.handOver(plan, for: track)
                 } else {
                     self.execute(.stop(commandID: self.commandID("replace"))) { [weak self] _ in
                         guard let self, !identityRejected, identityAccess?.authorized != false,
                               isCurrentStart(directive.attemptId) else { return }
-                        prepare(plan)
+                        prepare(plan, for: track)
                     }
                 }
             }
@@ -1608,20 +1617,23 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 #endif
     }
 
-    private func prepare(_ plan: DulcetPlaybackPlan) {
+    private func prepare(_ plan: DulcetPlaybackPlan, for track: DulcetTrack) {
         Self.startLog.notice("start stage prepare")
+        let plan = withHeldArtwork(plan, for: track)
         execute(.prepare(commandID: commandID("prepare"), plan: plan)) { [weak self] outcome in
             guard case .accepted = outcome else {
                 self?.pendingStarts[plan.attemptID.rawValue] = nil
                 return
             }
         }
+        startArtwork(for: track, plan: plan)
     }
 
     /// The stop and the prepare of a playing skip as one engine step. Being one step, no later
     /// start can come between them, which a separate stop's completion has to check for.
-    private func handOver(_ plan: DulcetPlaybackPlan) {
+    private func handOver(_ plan: DulcetPlaybackPlan, for track: DulcetTrack) {
         Self.startLog.notice("start stage handover")
+        let plan = withHeldArtwork(plan, for: track)
         pendingStarts[plan.attemptID.rawValue]?.engineAutoplays = true
         execute(.handOver(commandID: commandID("skip"), plan: plan, playing: true)) { [weak self] outcome in
             guard case .accepted = outcome else {
@@ -1629,6 +1641,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 return
             }
         }
+        startArtwork(for: track, plan: plan)
     }
 
     private func execute(
@@ -2270,6 +2283,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private func deliverPreload(_ plan: DulcetPlaybackPlan) {
         let attemptID = plan.attemptID.rawValue
+        var plan = plan
+        if let track = preload?.track, preload?.attemptID == attemptID {
+            plan = withHeldArtwork(plan, for: track)
+        }
+        let carriesArtwork = plan.artworkImageData != nil
         execute(.preloadNext(commandID: commandID("preload"), plan: plan)) { [weak self] outcome in
             guard let self, let current = self.preload, current.attemptID == attemptID else { return }
             guard case .accepted = outcome else {
@@ -2280,6 +2298,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             self.preloadLog.append("in-engine")
             // Only now: the engine drops artwork for a session it does not hold, and a disk-cache
             // hit can complete before an in-flight preloadNext has reached the engine queue.
+            if carriesArtwork { self.artworkRequestedSessions.insert(current.sessionID) }
             self.fetchArtwork(for: current.track, sessionID: current.sessionID)
         }
     }
@@ -2341,6 +2360,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
               let presentationAccount,
               let reference = track.artwork.remoteReference,
               reference.serverID == presentationAccount.providerInstanceID else { return }
+        if artworkRequestedSessions.count > 64 { artworkRequestedSessions = [] }
+        artworkRequestedSessions.insert(sessionID)
+        if let held = heldArtwork(for: reference) {
+            engine.setNowPlayingArtwork(held, for: DulcetPlaybackSessionID(sessionID))
+            return
+        }
+        if artworkPrefetches[reference] != nil {
+            artworkPrefetchWaiters[reference, default: []].insert(sessionID)
+            return
+        }
         let generation = mediaBindingGeneration
         let artworkGeneration = artworkAccessGeneration
         let identityAccess = accountIdentityAccess
@@ -2357,24 +2386,124 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             self.artworkOperations[sessionID] = nil
             switch outcome {
             case let .loaded(data), let .loadedFromOtherSize(data, _):
+                self.holdArtwork(data, for: reference)
+                // Keyed by session: if this session is no longer current or preloaded, the engine
+                // drops the cover rather than showing it on another song.
                 self.engine.setNowPlayingArtwork(data, for: DulcetPlaybackSessionID(sessionID))
             case .unavailable, .failed, .cancelled:
                 break
             }
         }
-        if artworkRequestedSessions.count > 64 { artworkRequestedSessions = [] }
-        artworkRequestedSessions.insert(sessionID)
         artworkOperations[sessionID] = operation
+    }
+
+    /// The plan with the cover already held for its track, if there is one.
+    private func withHeldArtwork(_ plan: DulcetPlaybackPlan, for track: DulcetTrack) -> DulcetPlaybackPlan {
+        guard plan.artworkImageData == nil, let reference = track.artwork.remoteReference,
+              let data = heldArtwork(for: reference) else { return plan }
+        var plan = plan
+        plan.artworkImageData = data
+        return plan
+    }
+
+    /// After a start reaches the engine: a carried cover needs no fetch; otherwise the fetch
+    /// starts now rather than at Ready, and the neighbours' covers are fetched ahead.
+    private func startArtwork(for track: DulcetTrack, plan: DulcetPlaybackPlan) {
+        let sessionID = plan.playbackSessionID.rawValue
+        if plan.artworkImageData != nil {
+            artworkRequestedSessions.insert(sessionID)
+        } else {
+            // The engine command above was enqueued first, so the engine holds this session by
+            // the time the cover arrives.
+            fetchArtwork(for: track, sessionID: sessionID)
+        }
+        prefetchNeighbourArtwork()
+    }
+
+    private func heldArtwork(for reference: DulcetArtworkReference) -> Data? {
+        if let held = heldSystemArtwork.last(where: { $0.reference == reference }) { return held.data }
+        return cachedSystemArtwork?(reference)
+    }
+
+    private func holdArtwork(_ data: Data, for reference: DulcetArtworkReference) {
+        heldSystemArtwork.removeAll { $0.reference == reference }
+        heldSystemArtwork.append((reference, data))
+        if heldSystemArtwork.count > Self.heldSystemArtworkLimit {
+            heldSystemArtwork.removeFirst(heldSystemArtwork.count - Self.heldSystemArtworkLimit)
+        }
+    }
+
+    /// The covers of the entries either side of the current one, so Next and Previous -- from
+    /// the app, the Lock Screen or Control Center -- publish their cover at once.
+    private func prefetchNeighbourArtwork() {
+        guard let snapshot = queueClient.snapshot().snapshot else { return }
+        let index = Int(snapshot.currentIndex)
+        for offset in [index + 1, index - 1, index + 2] where snapshot.entries.indices.contains(offset) {
+            let entry = snapshot.entries[offset]
+            if let track = catalog[DulcetProviderItemID(providerInstanceID: entry.providerInstanceId, rawID: entry.rawId)] {
+                prefetchArtwork(for: track)
+            }
+        }
+    }
+
+    private func prefetchArtwork(for track: DulcetTrack) {
+        guard !identityRejected, wireClient != nil,
+              let artworkFetcher,
+              let presentationAccount,
+              let reference = track.artwork.remoteReference,
+              reference.serverID == presentationAccount.providerInstanceID,
+              artworkPrefetches[reference] == nil,
+              heldArtwork(for: reference) == nil,
+              artworkPrefetches.count < Self.heldSystemArtworkLimit else { return }
+        let generation = mediaBindingGeneration
+        let artworkGeneration = artworkAccessGeneration
+        let identityAccess = accountIdentityAccess
+        artworkPrefetchToken &+= 1
+        let token = artworkPrefetchToken
+        artworkPrefetches[reference] = token
+        let operation = artworkFetcher.fetch(DulcetArtworkFetchRequest(
+            reference: reference,
+            sizeBucket: .pixels512,
+            normalizedServerURL: presentationAccount.normalizedServerURL,
+            username: presentationAccount.username,
+            password: presentationAccount.password,
+            allowLocalHTTP: presentationAccount.allowLocalHTTP
+        )) { [weak self] outcome in
+            guard let self, !identityRejected, identityAccess?.authorized != false, generation == mediaBindingGeneration,
+                  artworkGeneration == artworkAccessGeneration,
+                  self.artworkPrefetches[reference] == token else { return }
+            self.artworkPrefetches[reference] = nil
+            self.artworkPrefetchOperations[reference] = nil
+            let waiters = self.artworkPrefetchWaiters.removeValue(forKey: reference) ?? []
+            switch outcome {
+            case let .loaded(data), let .loadedFromOtherSize(data, _):
+                self.holdArtwork(data, for: reference)
+                for sessionID in waiters {
+                    self.engine.setNowPlayingArtwork(data, for: DulcetPlaybackSessionID(sessionID))
+                }
+            case .unavailable, .failed, .cancelled:
+                // A waiting session may fetch again at its next Ready publish.
+                for sessionID in waiters { self.artworkRequestedSessions.remove(sessionID) }
+            }
+        }
+        // A fetcher answering at once has already completed; only a fetch still in flight is kept.
+        if artworkPrefetches[reference] == token { artworkPrefetchOperations[reference] = operation }
     }
 
     private func cancelArtwork(sessionID: String? = nil) {
         if let sessionID {
             artworkOperations.removeValue(forKey: sessionID)?.cancel()
             artworkRequestedSessions.remove(sessionID)
+            for reference in artworkPrefetchWaiters.keys { artworkPrefetchWaiters[reference]?.remove(sessionID) }
         } else {
             artworkOperations.values.forEach { $0.cancel() }
             artworkOperations = [:]
             artworkRequestedSessions = []
+            artworkPrefetchOperations.values.forEach { $0.cancel() }
+            artworkPrefetchOperations = [:]
+            artworkPrefetches = [:]
+            artworkPrefetchWaiters = [:]
+            heldSystemArtwork = []
         }
     }
 
