@@ -227,6 +227,70 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         fetcher.cacheBudgetPlanner = nil
     }
 
+    func testLateEvictableCoverDoesNotDiscardAPlayingResourcesWrittenPrefix() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let databaseName = "stream-range-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(databaseName: databaseName, downloadRootURL: root,
+                                                      sessionConfiguration: .ephemeral)
+        defer {
+            controller.disconnect()
+            try? FileManager.default.removeItem(at: root)
+            removeAdapterTestDatabase(databaseName)
+        }
+        controller.configure(account: .init(providerInstanceID: providerInstanceID,
+            normalizedServerURL: "http://127.0.0.1:9", username: "fixture", password: "fixture",
+            allowLocalHTTP: true, credentialGeneration: 1))
+        await withCheckedContinuation { ready in
+            controller.whenLocalMediaSettles { ready.resume() }
+        }
+        let bytes = try XCTUnwrap(Data(base64Encoded:
+            "UklGRjQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YRAAAAAAAAAAAAAAAAAAAAAAAAAA"))
+        let total = Int64(bytes.count)
+        controller.setStreamingCacheBudgetBytes(total)
+        try await waitUntil(timeout: .seconds(5), failureMessage: "stream budget was not applied") {
+            controller.offlineLibraryStorage.cacheBudgetBytes == total
+        }
+        let track = DulcetTrack(id: .init(providerInstanceID: providerInstanceID, rawID: "current"),
+            title: "Current", credits: [], albumTitle: nil, duration: .milliseconds(1), sourceContainer: .wav,
+            mediaSourceID: nil, artwork: .init(seed: "cover", palette: .indigoCoral))
+        let source = root.appendingPathComponent("fixture.wav")
+        try bytes.write(to: source)
+        let resource = controller.cachingResource(DulcetLocalFilePlaybackResource(fileURL: source,
+            exactByteLength: total), track: track, expectedContainer: .wav)
+        let split = total / 2
+        _ = await load(resource: resource, range: .init(start: 0, endInclusive: split - 1))
+        try await waitUntil(timeout: .seconds(5), failureMessage: "first range did not reach the cache file") {
+            (try? self.regularFiles(in: root))?.contains {
+                $0.pathExtension == "partial" && (try? Data(contentsOf: $0)) == bytes.prefix(Int(split))
+            } == true
+        }
+
+        // A cover arrives after the writer reserved the whole file. The second range lands
+        // after the budget planner sees the cover but before its disk executor removes it.
+        let cache = DulcetArtworkDiskCache(rootDirectory: root.appendingPathComponent("covers"))
+        let cover = DulcetArtworkCacheKey(serverID: providerInstanceID, artworkKey: "late", sizeBucket: .pixels256)
+        await cache.insert(Data([1]), for: cover)
+        let fetcher = DulcetCoreArtworkFetcher(cache: cache, databaseName: databaseName)
+        fetcher.cacheBudgetPlanner = { [weak controller] serverID, intent in
+            await controller?.artworkCachePlanner(serverID: serverID, intent: intent)
+        }
+        controller.reconcileArtworkCache = { serverID, intent in
+            await fetcher.reconcileSharedCacheBudget(serverID: serverID, intent: intent)
+        }
+        let plan = controller.artworkCachePlan(serverID: providerInstanceID, evictableBytes: 1, pinnedBytes: 0,
+                                              intent: .reconcile(reservationBytes: 0, budgetBytesOverride: nil))
+        XCTAssertEqual(plan?.targetEvictableBytes, 0)
+        _ = await load(resource: resource, range: .init(start: split, endInclusive: total - 1))
+
+        try await waitUntil(timeout: .seconds(5), failureMessage: "the second range did not promote the stream") {
+            controller.offlineLibraryStorage.cacheBytes == total
+        }
+        let offline = try XCTUnwrap(controller.offlinePlaybackAsset(for: track))
+        guard case let .loaded(cached, _) = await load(resource: offline.resource, range: .init(start: 0, endInclusive: total - 1))
+            else { return XCTFail("the completed stream could not be read offline") }
+        XCTAssertEqual(cached, bytes)
+    }
+
     func testQueuedTrimsRefreshStreamOwnershipBeforeRemovingAnyCover() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("stream-trim-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

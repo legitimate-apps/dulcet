@@ -27,6 +27,7 @@ public data class DownloadedTrackAssetTarget(
     val trackArtworkKey: String? = null,
 )
 public data class StreamCacheWrite(val writeId: String)
+public enum class StreamCacheAppendResult { Written, Deferred, Rejected }
 
 /**
  * One playlist's download, as its page shows it. [wanted] is true when the playlist's songs are
@@ -368,12 +369,12 @@ internal class OfflineLibraryPolicy(
         engine.requireMediaBinding(serverId)
         require(evictableBytes >= 0 && pinnedBytes >= 0 && reservationBytes >= 0)
         require(budgetBytesOverride == null || budgetBytesOverride >= 0)
-        artworkUsage[serverId] = ArtworkUsage(evictableBytes, pinnedBytes)
         val budget = budgetBytesOverride ?: settings(serverId).cacheBudgetBytes
         val audioBytes = usedCacheBytes(serverId)
         val remaining = (budget - audioBytes).coerceAtLeast(0)
         val afterPinned = (remaining - pinnedBytes).coerceAtLeast(0)
         val target = (afterPinned - reservationBytes).coerceAtLeast(0)
+        artworkUsage[serverId] = ArtworkUsage(evictableBytes, pinnedBytes, target)
         return ArtworkCacheBudgetPlan(target, readProtectedArtworkKeys(database, serverId, protected),
             readStreamArtworkKeys(database, serverId), audioBytes > budget || pinnedBytes > remaining)
     }
@@ -389,12 +390,12 @@ internal class OfflineLibraryPolicy(
         engine.requireMediaBinding(serverId)
         require(evictableBytes >= 0 && pinnedBytes >= 0 && reservationBytes >= 0)
         require(budgetBytesOverride == null || budgetBytesOverride >= 0)
-        artworkUsage[serverId] = ArtworkUsage(evictableBytes, pinnedBytes)
         val budget = budgetBytesOverride ?: inputs.budgetBytes ?: settings(serverId).cacheBudgetBytes
         val audioBytes = inputs.completedCacheBytes + inFlightCacheBytes(serverId)
         val remaining = (budget - audioBytes).coerceAtLeast(0)
         val afterPinned = (remaining - pinnedBytes).coerceAtLeast(0)
         val target = (afterPinned - reservationBytes).coerceAtLeast(0)
+        artworkUsage[serverId] = ArtworkUsage(evictableBytes, pinnedBytes, target)
         return ArtworkCacheBudgetPlan(target, inputs.protectedArtworkKeys, inputs.streamedArtworkKeys,
             audioBytes > budget || pinnedBytes > remaining)
     }
@@ -528,6 +529,7 @@ internal class OfflineLibraryPolicy(
         if (artworkOwnershipRevision(serverId) != revision) return false
         if (retainsStreamArtwork) accountsRetainingStreamArtwork.add(serverId)
         else accountsRetainingStreamArtwork.remove(serverId)
+        artworkUsage[serverId]?.acknowledged = true
         awaitingArtworkTrim.remove(serverId)
         return true
     }
@@ -581,29 +583,57 @@ internal class OfflineLibraryPolicy(
     }
 
     fun appendCacheWrite(writeId: String, bytes: ByteArray, offset: Long): Boolean {
-        val write = writes[writeId] ?: return false
-        if (!engine.isMediaBindingCurrent()) { abortCacheWrite(writeId); return false }
-        if (bytes.isEmpty()) return offset >= 0 && (write.expected == null || offset <= write.expected)
+        val result = appendCacheRange(writeId, bytes, offset)
+        if (result == StreamCacheAppendResult.Deferred) abortCacheWrite(writeId)
+        return result == StreamCacheAppendResult.Written
+    }
+
+    /** A deferred range has changed neither the file nor its coverage. The caller holds it
+     * until it has asked the disk executor to reconcile, then retries it on the same writer. */
+    fun appendCacheRange(writeId: String, bytes: ByteArray, offset: Long): StreamCacheAppendResult {
+        val write = writes[writeId] ?: return StreamCacheAppendResult.Rejected
+        fun reject(): StreamCacheAppendResult {
+            abortCacheWrite(writeId)
+            return StreamCacheAppendResult.Rejected
+        }
+        if (!engine.isMediaBindingCurrent()) return reject()
+        if (bytes.isEmpty()) return if (offset >= 0 && (write.expected == null || offset <= write.expected))
+            StreamCacheAppendResult.Written else StreamCacheAppendResult.Rejected
         val end = offset + bytes.size
         if (offset < 0 || end < offset || (write.expected != null && end > write.expected) ||
-            (write.expected == null && offset != write.bytes)) {
-            abortCacheWrite(writeId); return false
-        }
-        val coverage = mergeCoverage(write.coverage, ByteRange(offset, end))
-        if (coverage.size > MAX_CACHE_INTERVALS) { abortCacheWrite(writeId); return false }
+            (write.expected == null && offset != write.bytes)) return reject()
+        val range = ByteRange(offset, end)
+        val coverage = mergeCoverage(write.coverage, range)
+        if (coverage.size > MAX_CACHE_INTERVALS) return reject()
         val nextExtent = maxOf(write.bytes, end)
         val growth = if (write.expected != null) 0 else nextExtent - write.bytes
-        evict(write.row.identity.serverId, growth)
-        if (usedCacheBytes(write.row.identity.serverId) + artworkBytes(write.row.identity.serverId) + growth >
-            settings(write.row.identity.serverId).cacheBudgetBytes) {
-            abortCacheWrite(writeId); return false
+        val serverId = write.row.identity.serverId
+        val budget = settings(serverId).cacheBudgetBytes
+        if ((write.expected ?: nextExtent) > budget) return reject()
+        evict(serverId, growth)
+        val used = usedCacheBytes(serverId)
+        val artwork = artworkUsage[serverId]
+        if (used + growth + artworkBytes(serverId) > budget) {
+            val remaining = (budget - used - growth).coerceAtLeast(0)
+            val target = (remaining - (artwork?.pinned ?: 0)).coerceAtLeast(0)
+            val canTrimArtwork = artwork != null && artwork.evictable > target &&
+                (!artwork.acknowledged || artwork.target > target)
+            if (!needsArtworkRefresh(serverId) && !canTrimArtwork) return reject()
+            if (write.deferredRange != range || write.expected == null) {
+                write.deferredRange = range
+                return StreamCacheAppendResult.Deferred
+            }
+            // The replay still sees provisional artwork accounting. An exact response reserved
+            // its full length on admission, so accepting these bytes adds zero to used. A growing
+            // writer above keeps waiting until the disk executor confirms the space is available.
         }
+        write.deferredRange = null
         return try {
             write.file.write(offset, bytes, 0, bytes.size)
             write.bytes = nextExtent
             write.coverage = coverage
-            true
-        } catch (_: Exception) { abortCacheWrite(writeId); false }
+            StreamCacheAppendResult.Written
+        } catch (_: Exception) { reject() }
     }
 
     fun isCacheWriteComplete(writeId: String): Boolean {
@@ -718,9 +748,10 @@ internal class OfflineLibraryPolicy(
     }
 
     private data class ByteRange(val start: Long, val end: Long)
-    private data class ArtworkUsage(val evictable: Long, val pinned: Long)
+    private data class ArtworkUsage(val evictable: Long, val pinned: Long, val target: Long, var acknowledged: Boolean = false)
     private data class CacheWrite(val row: DownloadRecord, val file: FileHandle, val expected: Long?,
-        val acceptedContainers: List<AudioContainer>, var bytes: Long = 0, var coverage: List<ByteRange> = emptyList())
+        val acceptedContainers: List<AudioContainer>, var bytes: Long = 0, var coverage: List<ByteRange> = emptyList(),
+        var deferredRange: ByteRange? = null)
     private companion object { const val MAX_CACHE_INTERVALS = 1024 }
 }
 

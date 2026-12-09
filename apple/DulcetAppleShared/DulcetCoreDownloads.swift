@@ -1283,6 +1283,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard reconciled, protectedPlayback[token] == track.id.rawID,
               track.id.providerInstanceID == account?.providerInstanceID, let client else { return }
         let container = information.container ?? expectedContainer
+        let generation = reconciliationGeneration
+        func reconcileCoverRelease(reservingAdditionalBytes bytes: Int64) async -> Bool {
+            await reconcileArtworkCache?(track.id.providerInstanceID, .reconcile(reservationBytes: bytes, budgetBytesOverride: nil))
+            return self.client === client && self.reconciled && generation == self.reconciliationGeneration &&
+                self.protectedPlayback[token] == track.id.rawID
+        }
         while cacheWrites[token] == nil {
             if let identifier = client.beginStreamingCacheForQuality(
                 rawId: track.id.rawID,
@@ -1300,11 +1306,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             } else {
                 // The core had to release an older recording to admit this response. Present
                 // the same bytes again after the disk executor has freed any orphaned cover.
-                guard client.needsArtworkRefresh, let reconcileArtworkCache else { return }
                 let revision = client.artworkOwnershipRevision
-                await reconcileArtworkCache(track.id.providerInstanceID, .reconcile(
-                    reservationBytes: information.contentLength, budgetBytesOverride: nil))
-                guard self.client === client, protectedPlayback[token] == track.id.rawID,
+                guard client.needsArtworkRefresh, await reconcileCoverRelease(reservingAdditionalBytes: information.contentLength),
                       !client.needsArtworkRefresh || client.artworkOwnershipRevision != revision else { return }
             }
         }
@@ -1316,8 +1319,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
         // AVFoundation reads metadata tails and seeks out of order. The common disk writer
         // merges absolute interval coverage, including overlaps, without issuing refill requests.
-        guard client.appendStreamingCache(writeId: write.identifier, bytes: data, offset: request.range.start) else {
-            cacheWrites[token] = nil
+        while true {
+            let result = client.appendStreamingCacheRange(writeId: write.identifier, bytes: data, offset: request.range.start)
+            if result == .written { break }
+            // This writer already reserved the entire resource, including the range held here.
+            // The per-resource task chain keeps subsequent ranges behind this retry.
+            if result == .deferred, await reconcileCoverRelease(reservingAdditionalBytes: 0),
+               cacheWrites[token]?.identifier == write.identifier { continue }
+            if cacheWrites[token]?.identifier == write.identifier {
+                client.abortStreamingCache(writeId: write.identifier)
+                cacheWrites[token] = nil
+            }
             return
         }
         if client.isStreamingCacheWriteComplete(writeId: write.identifier) {

@@ -1263,6 +1263,11 @@ public class AppleDownloadClient(
         requireNotNull(offline).appendCacheWrite(writeId, bytes.toDownloadByteArray(), offset)
     } catch (_: Throwable) { false }
 
+    public fun appendStreamingCacheRange(writeId: String, bytes: NSData, offset: Long): StreamCacheAppendResult = try {
+        check(!identityRejected)
+        requireNotNull(offline).appendCacheRange(writeId, bytes.toDownloadByteArray(), offset)
+    } catch (_: Throwable) { StreamCacheAppendResult.Rejected }
+
     public fun isStreamingCacheWriteComplete(writeId: String): Boolean = try {
         offline?.isCacheWriteComplete(writeId) == true
     } catch (_: Throwable) { false }
