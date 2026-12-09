@@ -21,11 +21,25 @@ private extension DulcetPresentationStore {
 #if !os(tvOS)
 /// A square cover that also fits two or three albums without repeating any.
 struct DulcetCollectionArtwork: View {
-    let covers: [DulcetArtwork]
+    /// Candidates in order; the mosaic shows the first four that have a picture.
+    let candidates: [DulcetArtwork]
     let fallback: DulcetArtwork
     let size: CGFloat
+    /// Covers the server answered with no picture, or its stock "no cover" image, for.
+    @State private var withoutPicture: Set<DulcetArtworkReference> = []
+
+    init(covers: [DulcetArtwork], fallback: DulcetArtwork, size: CGFloat) {
+        candidates = covers
+        self.fallback = fallback
+        self.size = size
+    }
+
+    private var covers: [DulcetArtwork] {
+        DulcetPlaylistPresentation.mosaicCovers(from: candidates, withoutPicture: withoutPicture)
+    }
 
     var body: some View {
+        let covers = covers
         let half = size / 2
         VStack(spacing: 0) {
             switch covers.count {
@@ -56,7 +70,8 @@ struct DulcetCollectionArtwork: View {
     }
 
     private func tile(_ artwork: DulcetArtwork, width: CGFloat, height: CGFloat) -> some View {
-        DulcetArtworkView(artwork: artwork, size: max(width, height), roundsCorners: false)
+        DulcetArtworkView(artwork: artwork, size: max(width, height), roundsCorners: false,
+                          onNoPicture: artwork == fallback ? nil : { withoutPicture.insert($0) })
             .frame(width: width, height: height)
             .clipped()
     }
@@ -346,7 +361,8 @@ private struct DulcetPlaylistPageContent: View {
 #if os(tvOS)
                 DulcetArtworkView(artwork: item.artwork, size: size)
 #else
-                DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.distinctAlbumCovers(in: window.items),
+                DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.distinctAlbumCovers(
+                    in: window.items, limit: DulcetPlaylistPresentation.mosaicCandidateLimit),
                                         fallback: item.artwork, size: size)
 #endif
             }

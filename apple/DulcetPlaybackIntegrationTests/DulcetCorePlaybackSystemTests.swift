@@ -1986,8 +1986,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(opening.current.id.rawID, "a")
         XCTAssertTrue(opening.isPlaying, "Play was asked for: Pause shows while the entry opens")
         XCTAssertFalse(opening.progressBegan)
-        XCTAssertTrue(fixture.artworkFetcher.requests.isEmpty,
-                      "the system's artwork waits for the engine's item")
+        XCTAssertEqual(fixture.artworkFetcher.requests.first?.reference.artworkKey, "cover-a",
+                       "the cover is fetched as the entry opens, not once it is Ready")
 
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
@@ -2457,10 +2457,14 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.ready(attemptID: retried, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: retried, wallClock: Date(), mediaPosition: 40))
 
-        await fixture.waitFor { fixture.engine.artwork.filter { $0.session == session }.count >= 2 }
-        XCTAssertEqual(fixture.engine.artwork.filter { $0.session == session }.count, 2,
+        // The controller holds the cover it fetched, so the retried item carries it in its plan.
+        let retriedPrepare = try XCTUnwrap(fixture.engine.commands.last {
+            $0.kind == "prepare" && $0.attempt == retried.rawValue
+        })
+        XCTAssertEqual(retriedPrepare.artwork, Data([0xFF, 0xD8, 0xFF, 0x02]),
                        "the retried attempt's engine item must get the artwork again")
-        XCTAssertEqual(fixture.engine.artwork.last?.data, Data([0xFF, 0xD8, 0xFF, 0x02]))
+        XCTAssertEqual(fixture.engine.artwork.filter { $0.session == session }.count, 1,
+                       "a cover the plan carried is not delivered a second time")
     }
 
     /// The only track of a repeating queue has nowhere else to go: Next would start the same
@@ -2754,6 +2758,36 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused)
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.sessionID?.rawValue, session)
         XCTAssertEqual(fixture.engine.count("prepare"), prepares, "Quarantine must not restart the current player")
+    }
+
+    /// A skip -- from the app, the Lock Screen or Control Center -- whose next cover was fetched
+    /// ahead carries it into the engine with the new item, so the system's first entry for the
+    /// new song shows it. Publishing the entry without a cover and setting it at Ready left the
+    /// Lock Screen blank for 1.1-1.4 s on every skip (OBSERVED on an iPhone, 2026-12-09).
+    func testASkipCarriesTheNextCoverFetchedAheadIntoItsFirstEntry() async throws {
+        let cover = Data([0xFF, 0xD8, 0xFF, 0x03])
+        let fixture = makeFixture(tracks: ["a", "b", "c"], artwork: cover)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor {
+            fixture.artworkFetcher.requests.contains { $0.reference.artworkKey == "cover-b" }
+        }
+        XCTAssertTrue(fixture.artworkFetcher.requests.contains { $0.reference.artworkKey == "cover-b" },
+                      "the next entry's cover is fetched while the current one plays")
+        // The fetcher answers on the main actor just after it is asked.
+        try await Task.sleep(for: .milliseconds(100))
+
+        let preparesBefore = fixture.engine.count("prepare")
+        fixture.controller.send(.next)
+        let second = try await fixture.waitForPrepare(rawID: "b", after: preparesBefore)
+        let prepared = try XCTUnwrap(fixture.engine.commands.last {
+            $0.kind == "prepare" && $0.attempt == second.rawValue
+        })
+        XCTAssertEqual(prepared.artwork, cover, "the new item reaches the engine with its cover")
+        XCTAssertEqual(fixture.artworkFetcher.requests.filter { $0.reference.artworkKey == "cover-b" }.count, 1,
+                       "a cover fetched ahead is not fetched again")
     }
 
     func testArtworkReachesTheEngineAsValidatedBytesForItsOwnSession() async throws {
@@ -3767,6 +3801,8 @@ private struct RecordedCommand: Sendable {
     let title: String?
     var position: TimeInterval? = nil
     var container: DulcetAudioContainer? = nil
+    /// The cover the plan carried into the engine, for a prepare or a preload.
+    var artwork: Data? = nil
 }
 
 /// Accepts every command; emits nothing on its own.
@@ -3830,7 +3866,7 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
                 recorded.append(.init(kind: "stop", attempt: nil, session: nil, title: nil))
                 recorded.append(.init(kind: "prepare", attempt: plan.attemptID.rawValue,
                                       session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
-                                      container: plan.expectedContainer))
+                                      container: plan.expectedContainer, artwork: plan.artworkImageData))
                 handOverPlaying.append(playing)
             }
             completion(.accepted(commandID: commandID))
@@ -3842,12 +3878,12 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
         case let .prepare(commandID, plan):
             entry = .init(kind: "prepare", attempt: plan.attemptID.rawValue,
                           session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
-                          container: plan.expectedContainer)
+                          container: plan.expectedContainer, artwork: plan.artworkImageData)
             outcome = .accepted(commandID: commandID)
         case let .preloadNext(commandID, plan):
             entry = .init(kind: "preload", attempt: plan.attemptID.rawValue,
                           session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
-                          container: plan.expectedContainer)
+                          container: plan.expectedContainer, artwork: plan.artworkImageData)
             outcome = .accepted(commandID: commandID)
         case let .discardPreloaded(commandID, attemptID):
             entry = .init(kind: "discard", attempt: attemptID.rawValue, session: nil, title: nil)

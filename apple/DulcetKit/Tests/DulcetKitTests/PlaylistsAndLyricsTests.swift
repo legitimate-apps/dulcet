@@ -246,6 +246,32 @@ func playlistCollageUsesTheFirstFourDistinctAlbumCoversInOrder() {
     #expect(DulcetPlaylistPresentation.distinctAlbumCovers(in: [track("no-cover")]).isEmpty)
 }
 
+/// A mix's mosaic is built from songs that have a picture: a song whose album the server has no
+/// cover for gives its tile to the next candidate, as Apple Music's mixes never show a blank tile.
+@Test
+func mixMosaicSkipsCoversTheServerHasNoPictureFor() {
+    let tracks = [
+        track("one", album: "a", cover: "cover-a"),
+        track("two", album: "b", cover: "cover-b"),
+        track("three", album: "c", cover: "cover-c"),
+        track("four", album: "d", cover: "cover-d"),
+        track("five", album: "e", cover: "cover-e"),
+        track("six", album: "f", cover: "cover-f"),
+    ]
+    let candidates = DulcetPlaylistPresentation.distinctAlbumCovers(
+        in: tracks, limit: DulcetPlaylistPresentation.mosaicCandidateLimit)
+    #expect(candidates.count == 6, "more candidates than tiles, so a coverless one can be replaced")
+    let blank: Set<DulcetArtworkReference> = Set(candidates.compactMap(\.remoteReference)
+        .filter { ["cover-a", "cover-c"].contains($0.artworkKey) })
+    #expect(DulcetPlaylistPresentation.mosaicCovers(from: candidates, withoutPicture: blank)
+        .compactMap { $0.remoteReference?.artworkKey } == ["cover-b", "cover-d", "cover-e", "cover-f"])
+    #expect(DulcetPlaylistPresentation.mosaicCovers(from: candidates, withoutPicture: [])
+        .compactMap { $0.remoteReference?.artworkKey } == ["cover-a", "cover-b", "cover-c", "cover-d"])
+    let allBlank = Set(candidates.compactMap(\.remoteReference))
+    #expect(DulcetPlaylistPresentation.mosaicCovers(from: candidates, withoutPicture: allBlank).isEmpty,
+            "with no picture anywhere the collection's own fallback is drawn")
+}
+
 @Test
 func playlistRuntimeIncludesRepeatedEntriesAndRequiresTheWholePlaylist() {
     let complete = playlistWindow(header: playlistItem(), tracks: ["first", "first", "last"])
