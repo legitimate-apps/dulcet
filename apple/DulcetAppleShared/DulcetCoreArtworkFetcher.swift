@@ -14,7 +14,17 @@ final class DulcetArtworkAccountAccess: @unchecked Sendable {
 
 /// Plans one artwork trim from the disk cache's usage alone (evictable, pinned bytes): what it
 /// reads from the database was read before, off the main thread.
-typealias DulcetArtworkCacheBudgetPlanning = @MainActor (Int64, Int64) -> ArtworkCacheBudgetPlan?
+@MainActor
+struct DulcetArtworkCacheBudgetPlanning {
+    let isCurrent: () -> Bool
+    /// True if a fresh ownership read is needed before this trim can finish.
+    let finish: (ArtworkCacheBudgetPlan) -> Bool
+    let plan: (Int64, Int64) -> ArtworkCacheBudgetPlan?
+
+    func callAsFunction(_ evictable: Int64, _ pinned: Int64) -> ArtworkCacheBudgetPlan? {
+        plan(evictable, pinned)
+    }
+}
 
 @MainActor
 final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemoteAccessControlling {
@@ -59,7 +69,7 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
     /// (`DulcetCoreDownloadController.artworkCachePlanner`).
     var cacheBudgetPlanner: (@MainActor (String, DulcetArtworkCacheIntent) async -> DulcetArtworkCacheBudgetPlanning?)?
 
-    var trimStreamingAudioToBudget: (@MainActor (String) -> Bool)?
+    private var accountTrims: [String: (id: UUID, task: Task<Void, Never>)] = [:]
 
     init(
         client: AppleArtworkFetchClient = AppleArtworkFetchClient(),
@@ -113,30 +123,37 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
     }
 
     func reconcileSharedCacheBudget(serverID: String, intent: DulcetArtworkCacheIntent = .reconcile(reservationBytes: 0, budgetBytesOverride: nil)) async {
-        let durableWrites = durableArtworkWrites[serverID, default: 0]
-        guard let cacheBudgetPlanner, let plan = await cacheBudgetPlanner(serverID, intent) else { return }
-        var usage = await cache.statistics(serverID: serverID)
-        guard let initial = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount)) else { return }
-        // Protecting deletes durable covers the list leaves out. The list was read before this trim's
-        // awaits; a download that completed meanwhile may have saved its cover since, so start over
-        // from a fresh read. Nothing suspends between this check and the protect call, and a cover
-        // is counted before its save reaches the cache, so the save lands after this protect.
-        guard durableArtworkWrites[serverID, default: 0] == durableWrites else {
-            await reconcileSharedCacheBudget(serverID: serverID, intent: intent)
-            return
+        // A clear, a reservation and an arriving cover can all request trims. Each owner set
+        // is read after its predecessor has finished applying its set and trimming the files.
+        let previous = accountTrims[serverID]?.task
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            await self?.trimCache(serverID: serverID, intent: intent)
         }
-        await cache.protectDownloadedArtwork(serverID: serverID, artworkKeys: initial.protectedArtworkKeys,
-            streamedArtworkKeys: initial.streamedArtworkKeys)
-        usage = await cache.statistics(serverID: serverID)
-        guard let trim = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount)) else { return }
-        await cache.trim(serverID: serverID, evictableByteTarget: trim.targetEvictableBytes)
-        usage = await cache.statistics(serverID: serverID)
-        let final = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount))
-        // An already cached recording may acquire its first cover later. Account for it with
-        // the audio, and drop ownership of covers for any streams the normal audio LRU released.
-        if case .reconcile(0, nil) = intent, final?.artworkExceedsRemainingBudget == true,
-           trimStreamingAudioToBudget?(serverID) == true {
-            await reconcileSharedCacheBudget(serverID: serverID)
+        accountTrims[serverID] = (id, task)
+        await task.value
+        if accountTrims[serverID]?.id == id { accountTrims[serverID] = nil }
+    }
+
+    private func trimCache(serverID: String, intent: DulcetArtworkCacheIntent) async {
+        guard let cacheBudgetPlanner else { return }
+        while true {
+            let durableWrites = durableArtworkWrites[serverID, default: 0]
+            guard let plan = await cacheBudgetPlanner(serverID, intent) else { return }
+            var usage = await cache.statistics(serverID: serverID)
+            guard plan.isCurrent(), durableArtworkWrites[serverID, default: 0] == durableWrites else { continue }
+            guard let initial = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount)) else { return }
+            await cache.protectDownloadedArtwork(serverID: serverID, artworkKeys: initial.protectedArtworkKeys,
+                streamedArtworkKeys: initial.streamedArtworkKeys)
+            usage = await cache.statistics(serverID: serverID)
+            guard plan.isCurrent(), durableArtworkWrites[serverID, default: 0] == durableWrites else { continue }
+            guard let trim = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount)) else { return }
+            await cache.trim(serverID: serverID, evictableByteTarget: trim.targetEvictableBytes)
+            usage = await cache.statistics(serverID: serverID)
+            guard plan.isCurrent() else { continue }
+            guard let final = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount)) else { return }
+            if !plan.finish(final) { return }
         }
     }
 

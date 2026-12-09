@@ -491,6 +491,7 @@ targets:
     sources:
       - DulcetPlaybackIntegrationTests/DulcetAppleDownloadIntegrationTest.swift
       - DulcetPlaybackIntegrationTests/DulcetAppleConnectionIntegrationTest.swift
+      - DulcetAppleShared/DulcetCoreArtworkFetcher.swift
       - DulcetAppleShared/DulcetCoreDownloads.swift
       - DulcetAppleShared/DulcetCorePlayback.swift
       - DulcetAppleShared/DulcetCorePlaybackController.swift

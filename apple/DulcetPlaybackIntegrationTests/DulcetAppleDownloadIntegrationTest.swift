@@ -227,6 +227,52 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         fetcher.cacheBudgetPlanner = nil
     }
 
+    func testQueuedTrimsRefreshStreamOwnershipBeforeRemovingAnyCover() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("stream-trim-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = DulcetArtworkDiskCache(rootDirectory: root.appendingPathComponent("cache"),
+                                           protectedDirectory: root.appendingPathComponent("offline"))
+        let server = providerInstanceID
+        let key = DulcetArtworkCacheKey(serverID: server, artworkKey: "album", sizeBucket: .pixels256)
+        let bytes = Data([1, 2, 3])
+        await cache.insert(bytes, for: key)
+        let fetcher = DulcetCoreArtworkFetcher(cache: cache)
+        var revision = 0
+        var reads = 0
+        var suspendFirst: CheckedContinuation<Void, Never>?
+        fetcher.cacheBudgetPlanner = { _, _ in
+            let snapshot = revision
+            reads += 1
+            if reads == 1 {
+                await withCheckedContinuation { suspendFirst = $0 }
+            }
+            return DulcetArtworkCacheBudgetPlanning(isCurrent: { snapshot == revision }, finish: { _ in false }) { _, _ in
+                ArtworkCacheBudgetPlan(targetEvictableBytes: 0, protectedArtworkKeys: [],
+                                       streamedArtworkKeys: snapshot == 0 ? [] : [key.artworkKey], needsMediaTrim: false)
+            }
+        }
+        let clear = Task { await fetcher.reconcileSharedCacheBudget(serverID: server, intent: .clear) }
+        try await waitUntil(timeout: .seconds(5), failureMessage: "first trim never reached its ownership read") {
+            suspendFirst != nil
+        }
+        // Audio finished while Clear was reading. Its completion queues a second reconciliation.
+        revision += 1
+        var secondStarted = false
+        let completion = Task {
+            secondStarted = true
+            await fetcher.reconcileSharedCacheBudget(serverID: server)
+        }
+        try await waitUntil(timeout: .seconds(5), failureMessage: "completion never requested its trim") { secondStarted }
+        XCTAssertEqual(reads, 1, "the completion must wait for Clear to finish its full trim")
+        suspendFirst?.resume()
+        await clear.value
+        await completion.value
+        XCTAssertEqual(reads, 3, "Clear must re-read the ownership change before it can delete artwork")
+        let retained = await cache.saved(for: key)
+        XCTAssertEqual(retained?.data, bytes)
+        fetcher.cacheBudgetPlanner = nil
+    }
+
     /// Writes the rows browsing an album leaves, which tell the downloads which cover to keep.
     private func seedBrowsedTrack(_ databaseName: String, rawID: String, albumRawID: String,
                                   albumArtworkKey: String) throws {

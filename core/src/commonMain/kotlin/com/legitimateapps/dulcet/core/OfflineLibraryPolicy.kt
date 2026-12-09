@@ -50,7 +50,7 @@ public data class ArtworkCacheBudgetPlan(
     val targetEvictableBytes: Long,
     val protectedArtworkKeys: List<String>,
     val streamedArtworkKeys: List<String> = emptyList(),
-    val artworkExceedsRemainingBudget: Boolean = false,
+    val needsMediaTrim: Boolean = false,
 )
 
 /**
@@ -83,6 +83,9 @@ internal class OfflineLibraryPolicy(
     private var protected = emptySet<DownloadIdentity>()
     private val pendingExplicitRemovals = mutableSetOf<DownloadIdentity>()
     private val artworkUsage = mutableMapOf<String, ArtworkUsage>()
+    private val ownershipRevision = mutableMapOf<String, Long>()
+    private val accountsRetainingStreamArtwork = mutableSetOf<String>()
+    private val awaitingArtworkTrim = mutableSetOf<String>()
     private val projection = OfflineLibraryProjection(database)
 
     init {
@@ -367,11 +370,12 @@ internal class OfflineLibraryPolicy(
         require(budgetBytesOverride == null || budgetBytesOverride >= 0)
         artworkUsage[serverId] = ArtworkUsage(evictableBytes, pinnedBytes)
         val budget = budgetBytesOverride ?: settings(serverId).cacheBudgetBytes
-        val remaining = (budget - usedCacheBytes(serverId)).coerceAtLeast(0)
+        val audioBytes = usedCacheBytes(serverId)
+        val remaining = (budget - audioBytes).coerceAtLeast(0)
         val afterPinned = (remaining - pinnedBytes).coerceAtLeast(0)
         val target = (afterPinned - reservationBytes).coerceAtLeast(0)
         return ArtworkCacheBudgetPlan(target, readProtectedArtworkKeys(database, serverId, protected),
-            readStreamArtworkKeys(database, serverId), pinnedBytes > remaining)
+            readStreamArtworkKeys(database, serverId), audioBytes > budget || pinnedBytes > remaining)
     }
 
     /**
@@ -387,11 +391,12 @@ internal class OfflineLibraryPolicy(
         require(budgetBytesOverride == null || budgetBytesOverride >= 0)
         artworkUsage[serverId] = ArtworkUsage(evictableBytes, pinnedBytes)
         val budget = budgetBytesOverride ?: inputs.budgetBytes ?: settings(serverId).cacheBudgetBytes
-        val remaining = (budget - inputs.completedCacheBytes - inFlightCacheBytes(serverId)).coerceAtLeast(0)
+        val audioBytes = inputs.completedCacheBytes + inFlightCacheBytes(serverId)
+        val remaining = (budget - audioBytes).coerceAtLeast(0)
         val afterPinned = (remaining - pinnedBytes).coerceAtLeast(0)
         val target = (afterPinned - reservationBytes).coerceAtLeast(0)
         return ArtworkCacheBudgetPlan(target, inputs.protectedArtworkKeys, inputs.streamedArtworkKeys,
-            pinnedBytes > remaining)
+            audioBytes > budget || pinnedBytes > remaining)
     }
 
     /** Clear all evictable artwork without changing the configured budget. Shells trim and
@@ -451,6 +456,7 @@ internal class OfflineLibraryPolicy(
         identities.forEach { engine.requireMediaBinding(it.serverId) }
         val released = protected - identities
         val releasedServers = released.map { it.serverId }.toSet()
+        (releasedServers + (identities - protected).map { it.serverId }).forEach(::artworkOwnersChanged)
         protected = identities.toSet()
         released.forEach { id ->
             if (pendingExplicitRemovals.remove(id) && isCache(id)) {
@@ -496,6 +502,7 @@ internal class OfflineLibraryPolicy(
             }
             val retained = !isCache(row.identity)
             engine.repairMissingOrInvalidRow(row, wallClockMilliseconds)
+            artworkOwnersChanged(serverId)
             if (retained) sawMissingRetainedFile = true
         }
         return if (sawMissingRetainedFile) {
@@ -512,13 +519,30 @@ internal class OfflineLibraryPolicy(
         return evict(serverId, 0)
     }
 
+    fun artworkOwnershipRevision(serverId: String): Long = ownershipRevision[serverId] ?: 0
+    fun needsArtworkRefresh(serverId: String): Boolean = serverId in awaitingArtworkTrim
+
+    /** The shell has reconciled actual cover files against owners read at [revision]. Only that
+     * report can resume eviction after removing a cached recording. */
+    fun acknowledgeArtworkOwners(serverId: String, revision: Long, retainsStreamArtwork: Boolean): Boolean {
+        if (artworkOwnershipRevision(serverId) != revision) return false
+        if (retainsStreamArtwork) accountsRetainingStreamArtwork.add(serverId)
+        else accountsRetainingStreamArtwork.remove(serverId)
+        awaitingArtworkTrim.remove(serverId)
+        return true
+    }
+
+    private fun artworkOwnersChanged(serverId: String) {
+        ownershipRevision[serverId] = artworkOwnershipRevision(serverId) + 1
+    }
+
     /** Applies the current budget after the platform has finished trimming and acknowledged artwork. */
     fun trimCacheToBudget(serverId: String): Boolean = evict(serverId, 0).isNotEmpty()
 
     fun clearCache(serverId: String): List<DownloadRecord> {
         writes.values.filter { it.row.identity.serverId == serverId }.map { it.row.downloadId.value }.forEach(::abortCacheWrite)
         return engine.records(serverId).filter { isCache(it.identity) && it.identity !in protected }
-            .mapNotNull { engine.remove(it.identity) }
+            .mapNotNull { engine.remove(it.identity) }.also { if (it.isNotEmpty()) artworkOwnersChanged(serverId) }
     }
 
     /**
@@ -606,6 +630,7 @@ internal class OfflineLibraryPolicy(
         val result = engine.promote(write.row.downloadId, DownloadResponseMetadata(metadata.contentType,
             write.expected?.let(PlaybackContentLength::Exact) ?: metadata.contentLength), write.acceptedContainers)
         if (result is DownloadPromotionResult.Promoted || result is DownloadPromotionResult.AlreadyPromoted) {
+            artworkOwnersChanged(write.row.identity.serverId)
             markCacheAccess(write.row.identity, wallClockMilliseconds)
             evict(write.row.identity.serverId, 0)
         } else discardUnfinishedWrite(write)
@@ -642,6 +667,7 @@ internal class OfflineLibraryPolicy(
         }
 
     private fun evict(serverId: String, additional: Long): List<DownloadRecord> {
+        if (needsArtworkRefresh(serverId)) return emptyList()
         val removed = mutableListOf<DownloadRecord>()
         val budget = settings(serverId).cacheBudgetBytes
         var used = usedCacheBytes(serverId)
@@ -661,7 +687,16 @@ internal class OfflineLibraryPolicy(
             if (identity in protected) continue
             val row = engine.record(identity) ?: continue
             if (row.downloadId.value in writes) continue
-            engine.remove(row.identity)?.let { removed += it; used -= it.fileSizeBytes }
+            val victim = engine.remove(row.identity) ?: continue
+            removed += victim
+            used -= victim.fileSizeBytes
+            artworkOwnersChanged(serverId)
+            if (totalArtwork > 0 && serverId in accountsRetainingStreamArtwork) {
+                // The victim may have held the last reference to its cover. Trim the newly
+                // evictable artwork and measure what remains before choosing another recording.
+                awaitingArtworkTrim.add(serverId)
+                break
+            }
         }
         return removed
     }

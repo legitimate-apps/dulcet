@@ -986,13 +986,6 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             notifyDownloadStateChanged()
         }
     }
-    func trimStreamingAudioToBudget(serverID: String) -> Bool {
-        guard reconciled, account?.providerInstanceID == serverID,
-              client?.trimStreamingCacheToBudget() == true else { return false }
-        notifyDownloadStateChanged()
-        return true
-    }
-
     func clearStreamingCache() {
         guard reconciled, let serverID = account?.providerInstanceID else { return }
         let generation = reconciliationGeneration
@@ -1250,7 +1243,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                         await self.reconcileArtworkCache?(track.id.providerInstanceID, .reconcile(reservationBytes: information.contentLength, budgetBytesOverride: nil))
                     }
                     guard generation == reconciliationGeneration else { return }
-                    self.cacheValidatedBytes(token: token, track: track, expectedContainer: expectedContainer,
+                    await self.cacheValidatedBytes(token: token, track: track, expectedContainer: expectedContainer,
                                              qualityWireName: qualityWireName,
                                              request: request, data: data, information: information)
                 }
@@ -1286,24 +1279,34 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func cacheValidatedBytes(token: UUID, track: DulcetTrack, expectedContainer: DulcetAudioContainer,
                                      qualityWireName: String,
                                      request: DulcetPlaybackResourceLoadRequest, data: Data,
-                                     information: DulcetPlaybackContentInformation) {
+                                     information: DulcetPlaybackContentInformation) async {
         guard reconciled, protectedPlayback[token] == track.id.rawID,
               track.id.providerInstanceID == account?.providerInstanceID, let client else { return }
         let container = information.container ?? expectedContainer
-        if cacheWrites[token] == nil {
-            guard let identifier = client.beginStreamingCacheForQuality(
-                      rawId: track.id.rawID,
-                      container: container.coreContainer,
-                      qualityWireName: qualityWireName,
-                      totalLength: information.contentLength,
-                      durationMilliseconds: track.duration?.downloadMilliseconds ?? -1,
-                      rangeStart: request.range.start,
-                      credentialGeneration: credentialGeneration,
-                      wallClockMilliseconds: Date().downloadWallClockMilliseconds
-                  ) else { return }
-            cacheWrites[token] = CacheWrite(identifier: identifier, totalLength: information.contentLength,
-                                          container: container)
-            updatePlaybackProtection()
+        while cacheWrites[token] == nil {
+            if let identifier = client.beginStreamingCacheForQuality(
+                rawId: track.id.rawID,
+                container: container.coreContainer,
+                qualityWireName: qualityWireName,
+                totalLength: information.contentLength,
+                durationMilliseconds: track.duration?.downloadMilliseconds ?? -1,
+                rangeStart: request.range.start,
+                credentialGeneration: credentialGeneration,
+                wallClockMilliseconds: Date().downloadWallClockMilliseconds
+            ) {
+                cacheWrites[token] = CacheWrite(identifier: identifier, totalLength: information.contentLength,
+                                              container: container)
+                updatePlaybackProtection()
+            } else {
+                // The core had to release an older recording to admit this response. Present
+                // the same bytes again after the disk executor has freed any orphaned cover.
+                guard client.needsArtworkRefresh, let reconcileArtworkCache else { return }
+                let revision = client.artworkOwnershipRevision
+                await reconcileArtworkCache(track.id.providerInstanceID, .reconcile(
+                    reservationBytes: information.contentLength, budgetBytesOverride: nil))
+                guard self.client === client, protectedPlayback[token] == track.id.rawID,
+                      !client.needsArtworkRefresh || client.artworkOwnershipRevision != revision else { return }
+            }
         }
         guard let write = cacheWrites[token] else { return }
         guard information.contentLength == write.totalLength, container == write.container else {
@@ -1332,8 +1335,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     /// the main thread no SQLite. Each cover arriving used to plan three times on the main thread,
     /// a third of its time while scrolling covers in. Falls back to `artworkCachePlan` when the
     /// read could not answer (no binding held yet).
-    func artworkCachePlanner(serverID: String, intent: DulcetArtworkCacheIntent) async -> (@MainActor (Int64, Int64) -> ArtworkCacheBudgetPlan?)? {
+    func artworkCachePlanner(serverID: String, intent: DulcetArtworkCacheIntent) async -> DulcetArtworkCacheBudgetPlanning? {
         guard reconciled, serverID == account?.providerInstanceID, let client else { return nil }
+        let revision = client.artworkOwnershipRevision
         artworkInputReadsStarted += 1
         let inputs = await withCheckedContinuation { (continuation: CheckedContinuation<MainThreadArtworkInputs, Never>) in
             // Never cancelled: the completion always runs, closed client or not.
@@ -1341,23 +1345,34 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }.value
         // The inputs belong to the client that read them: a client replaced meanwhile drops the trim.
         guard reconciled, serverID == account?.providerInstanceID, self.client === client else { return nil }
-        guard let inputs else {
-            return { [weak self] evictableBytes, pinnedBytes in
-                self?.artworkCachePlan(serverID: serverID, evictableBytes: evictableBytes, pinnedBytes: pinnedBytes,
-                                       intent: intent)
-            }
-        }
         let (reservationBytes, budgetBytes): (Int64, Int64?) = switch intent {
         case let .reconcile(reservationBytes, budgetBytesOverride): (reservationBytes, budgetBytesOverride)
         case .clear: (0, 0)
         }
-        return { [weak self, weak client] evictableBytes, pinnedBytes in
+        return DulcetArtworkCacheBudgetPlanning(isCurrent: { [weak self, weak client] in
+            guard let self, let client else { return false }
+            return self.client === client && self.reconciled && client.artworkOwnershipRevision == revision
+        }, finish: { [weak self, weak client] final in
+            guard let self, let client, self.client === client else { return false }
+            guard client.acknowledgeArtworkOwners(revision: revision,
+                retainsStreamArtwork: !final.streamedArtworkKeys.isEmpty) else { return true }
+            // A reservation only permits audio eviction once beginStreamingCache accepts the
+            // request. Likewise a prospective budget takes effect once the setting is saved.
+            guard intent == .reconcile(reservationBytes: 0, budgetBytesOverride: nil), final.needsMediaTrim,
+                  client.trimStreamingCacheToBudget() else { return false }
+            self.notifyDownloadStateChanged()
+            return true
+        }, plan: { [weak self, weak client] evictableBytes, pinnedBytes in
             guard let self, let client, self.client === client, self.reconciled,
                   serverID == self.account?.providerInstanceID else { return nil }
+            guard let inputs else {
+                return self.artworkCachePlan(serverID: serverID, evictableBytes: evictableBytes,
+                    pinnedBytes: pinnedBytes, intent: intent)
+            }
             return client.planArtworkCacheWithInputs(inputs: inputs, evictableBytes: evictableBytes,
                 pinnedBytes: pinnedBytes, reservationBytes: reservationBytes, budgetBytes: budgetBytes ?? 0,
                 overridesBudget: budgetBytes != nil)
-        }
+        })
     }
 
     func artworkCachePlan(serverID: String, evictableBytes: Int64, pinnedBytes: Int64,

@@ -347,6 +347,56 @@ class OfflineLibraryPolicyTest {
         assertEquals(listOf("download-cover"), policy.planArtworkCache("a", 0, 0).protectedArtworkKeys)
     }
 
+    @Test fun cachedStreamRetainsADerivedAlbumCoverAndOnlyAnUnambiguousArtistsPhoto() = fixtureDetailed { _, policy, database ->
+        val store = SeenCacheStore(database, SeenCacheWallClock { 1L })
+        val bound = store.bind(CacheBinding("a", "http://127.0.0.1", "fixture"))
+        val other = store.bind(CacheBinding("b", "http://127.0.0.2", "other"))
+        other.writeEntities(CacheWriteStamp(other.issue(), 1, null), CacheEntitySource.Detail,
+            CacheEntities(artists = listOf(CacheArtistRecord("other", "Artist", artworkKey = "another-account"))))
+        bound.writeEntities(CacheWriteStamp(bound.issue(), 1, null), CacheEntitySource.Detail, CacheEntities(
+            artists = listOf(CacheArtistRecord("artist", "Artist", artworkKey = "photo"),
+                CacheArtistRecord("case", "ARTIST", artworkKey = "different-case")),
+            albums = listOf(CacheAlbumRecord("legacy", "Album")),
+            tracks = listOf(CacheTrackRecord("song", "legacy", "Song", credits = listOf(CacheCredit(CreditRole.Artist, "Artist", null))),
+                CacheTrackRecord("sibling", "legacy", "Sibling", artworkKey = "derived"))))
+        cache(policy, "song", 1)
+        assertEquals(setOf("derived", "photo"), policy.planArtworkCache("a", 0, 0).streamedArtworkKeys.toSet())
+        bound.writeEntities(CacheWriteStamp(bound.issue(), 2, null), CacheEntitySource.Detail,
+            CacheEntities(artists = listOf(CacheArtistRecord("namesake", "Artist", artworkKey = "another-photo"))))
+        assertEquals(setOf("derived"), policy.planArtworkCache("a", 0, 0).streamedArtworkKeys.toSet())
+    }
+
+    @Test fun smallerBudgetRechecksSharedCoverOwnersBeforeEvictingTheNextStream() {
+        for (shared in listOf(false, true)) fixtureDetailed { engine, policy, database ->
+            val bound = SeenCacheStore(database, SeenCacheWallClock { 1L }).bind(CacheBinding("a", "http://127.0.0.1", "fixture"))
+            bound.writeEntities(CacheWriteStamp(bound.issue(), 1, null), CacheEntitySource.Detail, CacheEntities(tracks = listOf(
+                CacheTrackRecord("older", null, "Older", sourceContainer = AudioContainer.Mp3, artworkKey = "cover"),
+                CacheTrackRecord("newer", null, "Newer", sourceContainer = AudioContainer.Mp3, artworkKey = if (shared) "cover" else null),
+            )))
+            val size = AUDIO.size.toLong()
+            cache(policy, "older", 1)
+            cache(policy, "newer", 2)
+            val revision = policy.artworkOwnershipRevision("a")
+            policy.planArtworkCache("a", 0, size)
+            assertTrue(policy.acknowledgeArtworkOwners("a", revision, retainsStreamArtwork = true))
+            assertEquals(listOf("older"), policy.setCacheBudgetBytes("a", size).map { it.identity.rawId })
+            assertTrue(policy.needsArtworkRefresh("a"))
+            assertFalse(policy.acknowledgeArtworkOwners("a", revision, retainsStreamArtwork = false), "stale ownership read")
+            assertFalse(policy.trimCacheToBudget("a"), "the next victim must wait for the disk trim")
+
+            val remaining = policy.planArtworkCache("a", 0, size).streamedArtworkKeys
+            assertEquals(shared, "cover" in remaining)
+            val pinnedBytes = if (shared) size else 0
+            val orphanBytes = size - pinnedBytes
+            assertEquals(0, policy.planArtworkCache("a", orphanBytes, pinnedBytes).targetEvictableBytes)
+            val acknowledged = policy.planArtworkCache("a", 0, pinnedBytes)
+            assertTrue(policy.acknowledgeArtworkOwners("a", policy.artworkOwnershipRevision("a"), remaining.isNotEmpty()))
+            assertEquals(shared, acknowledged.needsMediaTrim)
+            assertEquals(shared, policy.trimCacheToBudget("a"))
+            assertEquals(!shared, engine.record(request("newer").identity) != null)
+        }
+    }
+
     @Test fun prospectiveBudgetTrimsArtworkBeforePersistingBudgetOrEvictingStreamedMedia() = fixture { engine, policy ->
         policy.setCacheBudgetBytes("a", 18)
         cache(policy, "higher-priority-stream", 1)
