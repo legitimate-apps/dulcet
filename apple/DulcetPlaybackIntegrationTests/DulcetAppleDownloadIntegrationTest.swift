@@ -3730,7 +3730,7 @@ private func bindingPCMWave(seconds: Int) -> Data {
 }
 
 @MainActor
-private final class BindingSavedCredentials: DulcetProviderInstanceCredentialStoring {
+final class BindingSavedCredentials: DulcetProviderInstanceCredentialStoring {
     private(set) var providerInstanceID: String?
     private var request: DulcetAccountConnectRequest?
     init(provider: String, request: DulcetAccountConnectRequest) { providerInstanceID = provider; self.request = request }
@@ -3744,7 +3744,7 @@ private final class BindingSavedCredentials: DulcetProviderInstanceCredentialSto
 }
 
 @MainActor
-private final class BindingSavedConnector: DulcetAccountConnecting {
+final class BindingSavedConnector: DulcetAccountConnecting {
     var requests: [DulcetAccountConnectRequest] = []
     private var completion: (@MainActor (DulcetAccountConnectOutcome) -> Void)?
     func connect(_ request: DulcetAccountConnectRequest,

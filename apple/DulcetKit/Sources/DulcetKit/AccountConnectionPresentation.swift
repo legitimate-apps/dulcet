@@ -656,6 +656,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private let artworkMemoryCache = DulcetArtworkMemoryCache()
     private var ownerArtworkKeys: [DulcetArtworkOwner: String] = [:]
     private var artworkGeneration = 0
+    private var installingAuthenticatedAccount = false
     private var rejectedArtworkServerIDs: Set<String> = []
     private var handlingIdentityRejection = false
     private let serverSearch: (any DulcetServerSearching)?
@@ -1444,6 +1445,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                     self.libraryAlbums = []
                     if self.credentialStore != nil { self.savedServerName = account.serverName }
                     guard self.acceptServerIdentity(instanceID, account.serverIdentity) else { throw SavedAuthenticationFailure.superseded }
+                    // Playback can synchronously request system artwork here. Its authenticated
+                    // reader and Connected snapshot become available in this same main-actor turn.
+                    self.installingAuthenticatedAccount = true
+                    defer { self.installingAuthenticatedAccount = false }
                     self.configurePlayback(account: account, request: saved)
                     self.openConnectedReader(account: account, request: saved)
                     completion(saved)
@@ -3186,7 +3191,8 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             guard let key = reference.artworkKey else { completion(.unavailable); return nil }
             return loadCover(key, server: reference.serverID, sizeBucket: sizeBucket, localOnly: cachedOnly, completion: completion)
         }
-        return DulcetSongArtworkLoad(reference: reference, sizeBucket: sizeBucket, lookup: { [weak self] owner, answer in
+        let waitForAccount = installingAuthenticatedAccount && !cachedOnly && !currentSnapshot.accountConnected
+        return DulcetSongArtworkLoad(reference: reference, sizeBucket: sizeBucket, startAfterCurrentTurn: waitForAccount, lookup: { [weak self] owner, answer in
             guard let self, self.acceptsArtwork(reference, generation: generation) else { answer(.missing); return nil }
             if let known = self.ownerArtworkKeys[owner] { answer(.key(known)); return nil }
             guard let session = self.librarySession, session.account?.providerInstanceID == reference.serverID,

@@ -325,14 +325,22 @@ final class DulcetSongArtworkLoad: DulcetArtworkFetchOperation {
     private var step = 0
     private var stopStep: (() -> Void)?
 
-    init(reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket, lookup: @escaping Lookup, load: @escaping Load,
+    init(reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket, startAfterCurrentTurn: Bool = false,
+         lookup: @escaping Lookup, load: @escaping Load,
          completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void) {
         self.requestedSize = sizeBucket
         self.lookup = lookup
         self.load = load
         self.completion = completion
         owners = reference.owners[...]
-        tryKey(reference.artworkKey)
+        if startAfterCurrentTurn {
+            Task { @MainActor in
+                guard self.completion != nil else { return } // Cancelled before the account was ready.
+                self.tryKey(reference.artworkKey)
+            }
+        } else {
+            tryKey(reference.artworkKey)
+        }
     }
 
     private func tryKey(_ key: String?) {
