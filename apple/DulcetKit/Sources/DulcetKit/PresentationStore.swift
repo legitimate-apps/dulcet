@@ -230,6 +230,11 @@ public final class DulcetPresentationStore {
         access(keyPath: \.nowPlayingTrackID)
         return storedSnapshot.nowPlaying?.current.id
     }
+    // A page's Play button follows only the collection or song it represents. Moving to
+    // another song on the same album leaves the album's button alone.
+    private var playingSong: DulcetPlayTarget?
+    private var playingCollection: DulcetPlayTarget?
+
     public private(set) var selectedDestination: DulcetSidebarDestination {
         didSet { navigationWrite(oldDestination: oldValue) }
     }
@@ -462,6 +467,8 @@ public final class DulcetPresentationStore {
         self.source = source
         let initialSnapshot = source.currentSnapshot
         storedSnapshot = initialSnapshot
+        playingSong = initialSnapshot.nowPlaying?.playingSong
+        playingCollection = initialSnapshot.nowPlaying?.playingCollection
         selectedDestination = initialSnapshot.selectedDestination
         libraryPath = DulcetLibraryRoute.page(in: initialSnapshot).map { [$0] } ?? []
         searchQuery = initialSnapshot.searchQuery
@@ -759,7 +766,10 @@ public final class DulcetPresentationStore {
     /// page (a source with no id), and nothing matches it.
     func playsTarget(_ target: DulcetPlayTarget?) -> Bool {
         guard let target else { return false }
-        return snapshot.nowPlaying?.isPlayingTarget(target) == true
+        switch target {
+        case .collection: return target == playingCollection
+        case .song: return target == playingSong
+        }
     }
 
     /// A Play button's press: pause when its own music is playing, and otherwise `start` -- which
@@ -1093,6 +1103,8 @@ public final class DulcetPresentationStore {
         isApplyingSourceSnapshot = true
         followLibraryPage(in: snapshot, arrivingFrom: self.snapshot.selectedDestination)
         if !snapshot.playbackFailed { dismissedPlaybackFailure = nil }
+        if playingSong != snapshot.nowPlaying?.playingSong { playingSong = snapshot.nowPlaying?.playingSong }
+        if playingCollection != snapshot.nowPlaying?.playingCollection { playingCollection = snapshot.nowPlaying?.playingCollection }
         let movesCurrentTrack = snapshot.nowPlaying?.current.id != storedSnapshot.nowPlaying?.current.id
         withMutation(keyPath: \.snapshot) {
             withMutation(keyPath: \.playbackElapsed) {
