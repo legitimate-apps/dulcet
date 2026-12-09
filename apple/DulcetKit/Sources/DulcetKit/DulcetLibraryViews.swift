@@ -1140,7 +1140,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .accessibilityElement(children: .ignore)
                 .dulcetForeground(surface.primaryPair)
                 .accessibilityLabel(rowAccessibilityLabel)
-                .accessibilityHint(selection?.accessibilityHint ?? "")
+                .accessibilityHint(selection?.accessibilityHint ?? String())
         } else if onActivate == nil {
             rowContent
                 .dulcetForeground(surface.primaryPair)
