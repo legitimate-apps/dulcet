@@ -1718,9 +1718,6 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         player.pause()
         if crossfadeBoundaryObserver != nil { installCrossfadeTimeObserver() }
         updateSystemTransport(for: context, isPlaying: false)
-        // A handed-over item can be paused before it is Ready, when the transport update above
-        // writes nothing; the entry it published as playing must not stay that way.
-        if !context.readyEmitted { publishNowPlaying(context) }
         if context.progressBegan && !context.pausedAfterProgress {
             context.pausedAfterProgress = true
             emit(
@@ -1947,7 +1944,23 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         isPlaying: Bool,
         rateOverride: Double? = nil
     ) {
-        guard let context = context ?? current, context.readyEmitted else { return }
+        guard let context = context ?? current else { return }
+        guard context.readyEmitted else {
+            // Before Ready there is no transport yet, only the entry published at Preparing. A
+            // handed-over skip published it playing, so when it stops before Ready -- a Pause, a
+            // failure, an expired source, a call, a lost output -- the entry is published again
+            // now, or the system would show Playing with nothing sounding until a Ready that a
+            // failure never brings.
+            guard current === context else { return }
+            publishNowPlaying(
+                plan: context.plan,
+                duration: context.duration ?? context.systemDurationHint,
+                position: currentPosition(for: context),
+                seekability: context.seekability,
+                isPlaying: isPlaying
+            )
+            return
+        }
         let rate = rateOverride ?? (context.buffering && context.progressBegan ? 0 : Double(desiredRate))
         systemMediaControls.updateTransport(
             sessionID: context.plan.playbackSessionID,
