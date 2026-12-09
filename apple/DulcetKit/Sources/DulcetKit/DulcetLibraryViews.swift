@@ -872,6 +872,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var metrics = DulcetSongRowMetrics()
     private var extraMenuActions = AnyView(EmptyView())
     private var allowsTrackDrag = true
+    private var onUnavailable: (() -> Void)?
     private var activationIdentifier: String?
     private var selection: DulcetTrackRowSelection?
     private var moreIdentifier = "dulcet.track.more"
@@ -908,6 +909,13 @@ struct DulcetTrackRow<Trailing: View>: View {
         var copy = self
         copy.libraryQuickTarget = target
         return copy
+    }
+
+    /// The main row can explain an offline song while More remains a separate control.
+    func onUnavailableTap(_ action: @escaping () -> Void) -> Self {
+        var row = self
+        row.onUnavailable = action
+        return row
     }
 
     func showingArtist(_ shows: Bool) -> Self {
@@ -977,7 +985,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     }
 
     private var unavailableOffline: Bool {
-        offline && (searchPresentation != nil || !track.downloadState.isLocallyPlayable)
+        offline && (onUnavailable != nil || searchPresentation != nil || !track.downloadState.isLocallyPlayable)
     }
 
     private var unavailabilityLabel: String {
@@ -1122,11 +1130,17 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var labelledRow: some View {
         if managedByTable {
             rowContent
-        } else if unavailableOffline && searchPresentation == nil {
-            rowContent
+        } else if unavailableOffline, let onUnavailable {
+            Button(action: onUnavailable) { rowContent.contentShape(Rectangle()) }
+                .dulcetRowButtonStyle()
                 .dulcetForeground(surface.primaryPair)
                 .accessibilityLabel(rowAccessibilityLabel)
-                .accessibilityHint(selection?.accessibilityHint ?? unavailabilityLabel)
+        } else if unavailableOffline && searchPresentation == nil {
+            rowContent
+                .accessibilityElement(children: .ignore)
+                .dulcetForeground(surface.primaryPair)
+                .accessibilityLabel(rowAccessibilityLabel)
+                .accessibilityHint(selection?.accessibilityHint ?? "")
         } else if onActivate == nil {
             rowContent
                 .dulcetForeground(surface.primaryPair)

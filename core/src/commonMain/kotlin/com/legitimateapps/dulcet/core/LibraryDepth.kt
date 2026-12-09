@@ -189,17 +189,20 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
                         .map { CachedListRow(0, CacheItemKind.Album, album = it) }
                 } else {
                     // The album artist, as the albums are shelved; a song without one by its artist.
-                    val named = linkedMapOf<String, String>()
-                    tracks.forEach { t ->
-                        val credits = t.record?.albumRawId?.let(cache::album)?.record?.credits.orEmpty() + t.record?.credits.orEmpty()
-                        credits.filter { it.role == CreditRole.AlbumArtist && it.artistRawId != null }.ifEmpty {
-                            credits.filter { it.role == CreditRole.Artist && it.artistRawId != null }
-                        }.firstOrNull()?.let { named.getOrPut(it.artistRawId!!) { it.name } }
-                    }
-                    // An artist whose own row was never read (its list never opened) is still
-                    // listed, by the name its songs credit.
-                    named.map { (rawId, name) ->
-                        cache.artist(rawId) ?: CachedArtist(CacheArtistRecord(rawId, name), CacheRowState(null, null, 0, 0, false))
+                    val byArtist = tracks.mapNotNull { track ->
+                        val record = track.record ?: return@mapNotNull null
+                        val credits = record.albumRawId?.let(cache::album)?.record?.credits.orEmpty() + record.credits
+                        val credit = credits.firstOrNull { it.role == CreditRole.AlbumArtist && it.artistRawId != null }
+                            ?: credits.firstOrNull { it.role == CreditRole.Artist && it.artistRawId != null }
+                            ?: return@mapNotNull null
+                        credit to record.albumRawId
+                    }.groupBy { (credit, _) -> requireNotNull(credit.artistRawId) }
+                    byArtist.map { (rawId, songs) ->
+                        val artist = cache.artist(rawId) ?: CachedArtist(
+                            CacheArtistRecord(rawId, songs.first().first.name), CacheRowState(null, null, 0, 0, false),
+                        )
+                        val releases = songs.mapNotNull { it.second }.distinct()
+                        artist.copy(record = artist.record.copy(albumCount = releases.size.takeIf { it > 0 }))
                     }
                         .sortedWith(compareBy<CachedArtist> { it.record.name.lowercase() }.thenBy { it.record.rawId })
                         .map { CachedListRow(0, CacheItemKind.Artist, artist = it) }

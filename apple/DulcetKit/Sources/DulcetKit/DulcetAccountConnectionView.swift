@@ -484,6 +484,7 @@ struct DulcetAccountConnectionView: View {
                     Form { connectionsControls(manager) }
                         .formStyle(.grouped)
                         .navigationTitle(DulcetStrings.connectionsTitle)
+                        .modifier(DulcetAccountSheetClose(pushed: true))
                         .accessibilityIdentifier("dulcet.connections")
 #endif
                 } label: {

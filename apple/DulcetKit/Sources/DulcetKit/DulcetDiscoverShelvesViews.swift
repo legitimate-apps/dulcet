@@ -32,7 +32,8 @@ struct DulcetDiscoverHomeView: View {
                     let personal = home.shelves.first { $0.id == DulcetDiscoverShelf.similarArtists.rawValue }?
                         .page.map { !$0.items.isEmpty } == true
                     ForEach(DulcetDiscoverShelf.homeOrder(personalHasItems: personal), id: \.rawValue) { shelf in
-                        if let state = home.shelves.first(where: { $0.id == shelf.rawValue }) {
+                        if let state = home.shelves.first(where: { $0.id == shelf.rawValue }),
+                           DulcetDiscoverShelfPresentation(state).phase != .waiting {
                             shelfView(shelf, state, leadsAsPersonal: personal && shelf == .similarArtists)
                                 .id(shelf.rawValue)
                         }
@@ -47,11 +48,15 @@ struct DulcetDiscoverHomeView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .scrollTargetLayout()
         }
+        .modifier(DulcetSystemScrollChrome())
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: status.ageText != nil)
         .scrollPosition(id: $navigation.homeScroll, anchor: .top)
 #if os(iOS)
         // A refresh is pulled, as in every iOS list; the shelves keep what they show meanwhile.
         .refreshable { await refreshHomeAndSettle() }
+        // Bound the scrolling surface above the player, including partially visible shelf links.
+        .padding(.bottom, store.showsNowPlayingBar ? DulcetSpacing.xxs : 0)
+        .clipped()
         .toolbar { ToolbarItem(placement: .primaryAction) { refreshButton } }
 #endif
         .accessibilityIdentifier("discover.home")
@@ -87,25 +92,25 @@ struct DulcetDiscoverHomeView: View {
                 Text(DulcetStrings.discoverForYou).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("discover.forYou")
             }
-            HStack {
-                Text(shelf.title).font(.title3.bold()).accessibilityAddTraits(.isHeader)
-                    .accessibilityValue(shelfAge)
-                Spacer()
-                if presentation.showsAll {
-                    Button(DulcetStrings.discoverSeeAll) { navigation.path.append(shelf == .publicPlaylists ? .playlists : .shelf(shelf.rawValue)) }
-                        .accessibilityLabel(DulcetStrings.discoverSeeAllNamed(shelf.title)).accessibilityIdentifier(prefix + ".all")
+            if presentation.showsAll {
+                DulcetShelfHeader(title: shelf.title, identifier: prefix + ".all") {
+                    navigation.path.append(shelf == .publicPlaylists ? .playlists : .shelf(shelf.rawValue))
                 }
+                .accessibilityValue(shelfAge)
+            } else {
+                Text(shelf.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    .accessibilityValue(shelfAge)
             }
             if shelf == .similarArtists {
                 Text(DulcetStrings.discoverSuggestionsCredit).font(.caption).accessibilityIdentifier("discover.suggestionsCredit")
             }
-            if state.loading && state.page == nil {
+            if presentation.phase == .loading {
                 loadingShelf(shelf, prefix: prefix)
             } else {
-                DulcetDiscoverShelfPlaceholder(loading: false, empty: presentation.isEmpty,
+                DulcetDiscoverShelfPlaceholder(phase: presentation.phase,
                     emptyText: shelf.emptyText, prefix: prefix)
             }
-            if let page = state.page {
+            if presentation.phase == .content, let page = state.page {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: DulcetSpacing.xs) {
                         ForEach(page.items, id: \.id) { item in
@@ -155,43 +160,49 @@ struct DulcetDiscoverHomeView: View {
         Button { navigation.path.append(.playlist(playlist.id)) } label: { DulcetDiscoverPlaylistTile(summary: playlist) }
             .buttonStyle(.plain).accessibilityIdentifier(prefix + playlist.id)
     }
-    private func wishes(_ home: DulcetDiscoverHome) -> some View {
-        VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-            HStack {
-                Text(DulcetStrings.discoverRecentWishes).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button(DulcetStrings.discoverSeeAll) { store.openWishlist() }.accessibilityLabel(DulcetStrings.discoverSeeAllRecentWishes).accessibilityIdentifier("discover.recentWishes.all")
-            }
-            DulcetDiscoverShelfPlaceholder(loading: home.wishesLoading && home.recentWishes.isEmpty,
-                empty: home.wishesSettled && home.recentWishes.isEmpty && home.wishesError == nil,
-                emptyText: DulcetStrings.discoverRecentWishesEmpty, prefix: "discover.recentWishes")
-            ForEach(home.recentWishes, id: \.key) { row in
-                let value = DulcetWishlistRowPresentation(row: row)
-                Button { store.openWishlist(rowKey: row.key) } label: {
-                    VStack(alignment: .leading) {
-                        Text(verbatim: value.snapshot?.title ?? "").font(.headline)
-                        if let artist = value.snapshot?.artist { Text(verbatim: artist) }
-                        Text(value.stateTitle).font(.caption)
-                        if let pending = value.pendingText { Text(pending) }
-                        if let error = value.errorText { Text(error) }
-                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("discover.recentWishes.item." + row.key)
-            }
-        }.accessibilityElement(children: .contain).accessibilityIdentifier("discover.recentWishes")
+    @ViewBuilder private func wishes(_ home: DulcetDiscoverHome) -> some View {
+        let phase = DulcetDiscoverSectionPhase(hasContent: !home.recentWishes.isEmpty, loading: home.wishesLoading,
+                                               settled: home.wishesSettled, failed: home.wishesError != nil)
+        if phase != .waiting {
+            VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+                DulcetShelfHeader(title: DulcetStrings.discoverRecentWishes, identifier: "discover.recentWishes.all") {
+                    store.openWishlist()
+                }
+                DulcetDiscoverShelfPlaceholder(phase: phase,
+                    emptyText: DulcetStrings.discoverRecentWishesEmpty, prefix: "discover.recentWishes")
+                ForEach(home.recentWishes, id: \.key) { row in
+                    let value = DulcetWishlistRowPresentation(row: row)
+                    Button { store.openWishlist(rowKey: row.key) } label: {
+                        VStack(alignment: .leading) {
+                            Text(verbatim: value.snapshot?.title ?? "").font(.headline)
+                            if let artist = value.snapshot?.artist { Text(verbatim: artist) }
+                            Text(value.stateTitle).font(.caption)
+                            if let pending = value.pendingText { Text(pending) }
+                            if let error = value.errorText { Text(error) }
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("discover.recentWishes.item." + row.key)
+                }
+            }.accessibilityElement(children: .contain).accessibilityIdentifier("discover.recentWishes")
+        }
     }
 }
 
 private struct DulcetDiscoverShelfPlaceholder: View {
-    let loading: Bool
-    let empty: Bool
+    let phase: DulcetDiscoverSectionPhase
     let emptyText: String
     let prefix: String
 
     var body: some View {
-        if loading { ProgressView(DulcetStrings.discoverLoading).accessibilityIdentifier(prefix + ".loading") }
-        if empty {
-            Text(emptyText).accessibilityIdentifier(prefix + ".empty")
+        switch phase {
+        case .loading:
+            ProgressView(DulcetStrings.discoverLoading).accessibilityIdentifier(prefix + ".loading")
+        case .empty, .unavailable:
+            Text(phase == .empty ? emptyText : DulcetStrings.discoverSectionUnavailable)
+                .font(.subheadline)
                 .dulcetForeground(.secondaryTextOnWindow)
+                .accessibilityIdentifier(prefix + (phase == .empty ? ".empty" : ".unavailable"))
+        case .content, .waiting:
+            EmptyView()
         }
     }
 }
@@ -303,7 +314,7 @@ struct DulcetDiscoverShelfItem: View {
     @ViewBuilder private var notes: some View {
         if row?.pending == true { Text(DulcetStrings.discoverWaiting).font(.caption) }
         if row?.error != nil || model.mutationError != nil { Text(DulcetStrings.discoverNotSaved).font(.caption) }
-        if item.target == nil {
+        if style == .row && item.target == nil {
             Text(DulcetStrings.discoverRecordingUnavailable).font(.caption).dulcetForeground(.secondaryTextOnWindow)
         }
     }
@@ -373,9 +384,13 @@ struct DulcetDiscoverListView: View {
         case .metadata: ""
         }
     }
-    private var empty: Bool {
-        page.hasPage && !page.loading && page.error == nil && (page.shelf?.items.isEmpty ?? true) &&
-        (page.playlists?.items.isEmpty ?? true) && (page.playlist?.entries.isEmpty ?? true)
+    private var placeholderPhase: DulcetDiscoverSectionPhase {
+        if page.loading && !page.hasPage { return .loading }
+        // The status above the list presents a failed read, including its retry action.
+        guard page.hasPage, !page.loading, page.error == nil else { return .waiting }
+        let hasRows = page.shelf?.items.isEmpty == false || page.playlists?.items.isEmpty == false ||
+            page.playlist?.entries.isEmpty == false
+        return hasRows ? .content : .empty
     }
     var body: some View {
         VStack(alignment: .leading) {
@@ -394,8 +409,8 @@ struct DulcetDiscoverListView: View {
                     if let summary = page.playlist?.summary { DulcetDiscoverPlaylistLabel(summary: summary) }
                     DulcetDiscoverStatusView(status: .init(age: page.age, error: page.error,
                         connection: model.publication?.connection ?? "online"), prefix: prefix) { page.load() }
-                    DulcetDiscoverShelfPlaceholder(loading: page.loading && !page.hasPage,
-                        empty: empty, emptyText: emptyText, prefix: prefix)
+                    DulcetDiscoverShelfPlaceholder(phase: placeholderPhase,
+                        emptyText: emptyText, prefix: prefix)
                     ForEach(page.shelf?.items ?? [], id: \.id) { item in
                         itemView(item, id: prefix + ".item." + item.id).id(item.id)
                     }
