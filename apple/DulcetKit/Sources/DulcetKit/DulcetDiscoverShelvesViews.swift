@@ -55,9 +55,8 @@ struct DulcetDiscoverHomeView: View {
 #if os(iOS)
         // A refresh is pulled, as in every iOS list; the shelves keep what they show meanwhile.
         .refreshable { await refreshHomeAndSettle() }
-        // Bound the scrolling surface above the player, including partially visible shelf links.
-        .padding(.bottom, store.showsNowPlayingBar ? DulcetSpacing.xxs : 0)
-        .clipped()
+        // Give the last shelf room to clear the player while preserving the system's large title.
+        .safeAreaPadding(.bottom, store.showsNowPlayingBar ? DulcetSpacing.sm : 0)
         .toolbar { ToolbarItem(placement: .primaryAction) { refreshButton } }
 #endif
         .accessibilityIdentifier("discover.home")
