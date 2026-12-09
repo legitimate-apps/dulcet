@@ -1558,7 +1558,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 )
                 if staged {
                     self.prepare(plan)
-                } else if handOverPlaying {
+                } else if handOverPlaying, self.pendingStarts[directive.attemptId]?.shouldAutoPlay == true {
+                    // Read again here, not when the skip was pressed: a Pause, a call or a lost
+                    // output while the plan resolved withdrew the autoplay, and the skip then
+                    // opens paused through the stop-then-prepare below.
                     self.handOver(plan)
                 } else {
                     self.execute(.stop(commandID: self.commandID("replace"))) { [weak self] _ in
