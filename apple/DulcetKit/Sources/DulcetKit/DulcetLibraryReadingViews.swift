@@ -2933,7 +2933,7 @@ struct DulcetReaderTrackListPage: View {
         if let showCompleteAlbum {
             Button(DulcetStrings.showCompleteAlbum, action: showCompleteAlbum)
                 .buttonStyle(.borderless)
-                .tint(.accentColor)
+                .dulcetForeground(.accentTextOnWindow)
                 .frame(maxWidth: .infinity, minHeight: DulcetMetrics.minimumTouchTarget)
                 .contentShape(Rectangle())
                 .padding(.top, DulcetSpacing.sm)
