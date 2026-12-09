@@ -9,7 +9,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import okio.FileSystem
-import okio.Path.Companion.toPath
 import platform.Foundation.NSUUID
 import platform.posix.time
 import kotlin.time.TimeSource
@@ -333,7 +332,15 @@ public class ApplePlaybackQueueClient private constructor(
     public fun setNetworkAvailable(available: Boolean) {
         // A reachable/foreground report revalidates the connection even without a prior outage.
         if (available) delivery?.sender?.invalidateCapabilities()
+        // Each report re-reads what is on this phone at the next question, so a queue that goes
+        // offline judges its entries by the files here now.
+        if (availability?.online != available) availability?.onDevice?.invalidate()
         availability?.online = available
+    }
+
+    /** A download finished, was removed or was evicted: the offline queue asks the files again. */
+    public fun localMediaChanged() {
+        availability?.onDevice?.invalidate()
     }
 
     public fun configureDelivery(
@@ -1224,7 +1231,9 @@ private fun openApplePlaybackQueue(
     val database = databaseStore.database
     val resumePositions = PersistentResumePositionStore(database)
     val availability = ApplePlaybackAvailability()
-    val downloadRoot = downloadRootPath?.takeIf(String::isNotBlank)?.toPath(normalize = true)
+    // Offline, the queue plays only what OnDeviceMedia says is playable here, from memory.
+    val onDevice = OnDeviceMediaIndex(database, downloadRootPath, FileSystem.SYSTEM)
+    availability.onDevice = onDevice
     ApplePlaybackQueueCompositionResult(
         composition = ApplePlaybackQueueComposition(
             databaseStore = databaseStore,
@@ -1232,16 +1241,7 @@ private fun openApplePlaybackQueue(
             controller = PlaybackQueueController(
                 queues = PersistentQueueStore(database),
                 canPlayItem = { item ->
-                    availability.online || database.downloadsQueries
-                        .selectPlayableDownloadFilesForItem(item.providerInstanceId, item.rawId)
-                        .executeAsList()
-                        .any { row ->
-                            val root = downloadRoot ?: return@any true
-                            val metadata = FileSystem.SYSTEM.metadataOrNull(root / row.file_relative_path) ?: return@any false
-                            val size = metadata.size ?: return@any false
-                            metadata.isRegularFile && size > 0L &&
-                                (row.expected_byte_length == null || size == row.expected_byte_length)
-                        }
+                    availability.online || onDevice.isPlayableHere(item.providerInstanceId, item.rawId)
                 },
                 resumePositions = resumePositions,
                 identities = PlaybackIdentitySource { prefix ->
@@ -1444,4 +1444,6 @@ private fun PlaybackQueueSnapshot.toAppleDto() = ApplePlaybackQueueSnapshotDto(
     crossfadeIntoNextMilliseconds = crossfadeIntoNext.inWholeMilliseconds,
 )
 
-private class ApplePlaybackAvailability(var online: Boolean = true)
+private class ApplePlaybackAvailability(var online: Boolean = true) {
+    var onDevice: OnDeviceMediaIndex? = null
+}

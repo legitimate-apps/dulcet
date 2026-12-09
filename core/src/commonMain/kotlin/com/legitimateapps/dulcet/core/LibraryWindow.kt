@@ -1632,6 +1632,12 @@ internal class AlbumDetailWindow(
     }
 
     override fun snapshot(): LibraryPublication {
+        val full = albumSnapshot()
+        if (!album.downloadedOnly) return full
+        return full.onlyDownloaded(reader.downloads.downloadedTrackRawIds(cache.serverId))
+    }
+
+    private fun albumSnapshot(): LibraryPublication {
         val cached = cache.album(album.rawId)
         if (cached == null || cached.row.gone) {
             if (cached != null) {
@@ -1706,6 +1712,24 @@ internal class AlbumDetailWindow(
     override fun loadBefore() = Unit
 
     override fun setViewport(firstIndex: Int, lastIndex: Int) = Unit
+}
+
+/**
+ * An album as Downloaded shows it (§14.5.2): only its songs that are downloaded on this
+ * phone ([OnDeviceMedia]'s kept set, never a streamed copy), with the header's song count and
+ * running time those songs' own. The whole album stays one tap away on the page.
+ */
+internal fun LibraryPublication.onlyDownloaded(downloaded: Set<String>): LibraryPublication {
+    val kept = items.filter { it is LibraryItem.Track && it.rawId in downloaded }
+    val durations = kept.map { (it as LibraryItem.Track).durationMilliseconds }
+    val keptHeader = when (val album = header) {
+        is LibraryItem.Album -> album.copy(
+            songCount = kept.size,
+            durationMilliseconds = if (durations.any { it == null }) null else durations.sumOf { it ?: 0L },
+        )
+        else -> header
+    }
+    return copy(header = keptHeader, items = kept, total = if (itemsState == LibraryItemsState.Present) kept.size else total)
 }
 
 /** An artist (its albums) or a playlist (its entries, duplicates kept). One response each. */
