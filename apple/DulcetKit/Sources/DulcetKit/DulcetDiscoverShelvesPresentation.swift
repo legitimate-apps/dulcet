@@ -35,13 +35,28 @@ extension DulcetDiscoverShelf {
     }
 }
 
+/// One body for each section. A refresh can publish both a settled answer and a pending read.
+enum DulcetDiscoverSectionPhase: Equatable {
+    case waiting, loading, content, empty, unavailable
+
+    init(hasContent: Bool, loading: Bool, settled: Bool, failed: Bool) {
+        if hasContent { self = .content }
+        else if loading { self = .loading }
+        else if failed { self = .unavailable }
+        else if settled { self = .empty }
+        else { self = .waiting }
+    }
+}
+
 public struct DulcetDiscoverShelfPresentation {
     public let state: DulcetDiscoverShelfState
     public init(_ state: DulcetDiscoverShelfState) { self.state = state }
-    public var isEmpty: Bool {
-        !state.loading && state.error == nil && state.page?.refreshError == nil &&
-        state.page.map { $0.items.isEmpty && $0.playlists.isEmpty } == true
+    var phase: DulcetDiscoverSectionPhase {
+        .init(hasContent: state.page.map { !$0.items.isEmpty || !$0.playlists.isEmpty } ?? false,
+              loading: state.loading, settled: state.page != nil,
+              failed: state.error != nil || state.page?.refreshError != nil)
     }
+    public var isEmpty: Bool { phase == .empty }
     public var showsAll: Bool { state.page?.nextCursor != nil }
     public var source: DulcetWishSource { .init(type: "shelf", id: state.id) }
 }

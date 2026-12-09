@@ -24,6 +24,11 @@ extension DulcetStrings {
     static let wishlistUpdated = dynamicText("discover.wishlistUpdated", fallback: "Updated")
     static let wishlistNoteUpdated = dynamicText("discover.wishlistNoteUpdated", fallback: "Note updated")
     static let wishlistEmpty = dynamicText("discover.wishlistEmpty", fallback: "No Wishes Yet")
+    static let wishlistEmptyBody = dynamicText("discover.wishlistEmptyBody", fallback: "Add a wish from Discover to follow music you’d like in your library.")
+    static let wishlistFilters = dynamicText("discover.wishlistFilters", fallback: "Filter Wishlist")
+    static let wishlistRefresh = dynamicText("discover.wishlistRefresh", fallback: "Refresh Wishlist")
+    static let wishlistNoMatches = dynamicText("discover.wishlistNoMatches", fallback: "No Matching Wishes")
+    static let wishlistClearFilters = dynamicText("discover.wishlistClearFilters", fallback: "Clear Filters")
     static let wishlistLoading = dynamicText("discover.wishlistLoading", fallback: "Loading Wishlist")
     static let wishlistHistory = dynamicText("discover.wishlistHistory", fallback: "Include older arrivals")
     static let wishlistKind = dynamicText("discover.wishlistKind", fallback: "Kind")
@@ -56,24 +61,19 @@ extension DulcetStrings {
         return dynamicFormatted("discover.discoverEditionTitle", fallback: "%1$@ · %2$@", date, discoverSongCount(count))
     }
     static let discoverTitle = dynamicText("discover.discoverTitle", fallback: "Discover")
-    static let discoverSeeAll = dynamicText("discover.discoverSeeAll", fallback: "See All")
     static let discoverTrending = dynamicText("discover.discoverTrending", fallback: "Trending on ListenBrainz")
     static let discoverForYou = dynamicText("discover.discoverForYou", fallback: "For You")
     static let discoverSuggestionsCredit = dynamicText("discover.discoverSuggestionsCredit", fallback: "Suggestions use ListenBrainz")
     static let discoverRecentWishes = dynamicText("discover.discoverRecentWishes", fallback: "Recent wishes")
-    static let discoverSeeAllRecentWishes = dynamicText("discover.discoverSeeAllRecentWishes", fallback: "See All Recent Wishes")
     static let discoverRecentWishesEmpty = dynamicText("discover.discoverRecentWishesEmpty", fallback: "Your recent wishes will appear here.")
     static let discoverAgeUnavailable = dynamicText("discover.discoverAgeUnavailable", fallback: "Age unavailable")
     static let discoverUnavailable = dynamicText("discover.discoverUnavailable", fallback: "Discovery is temporarily unavailable.")
     static let discoverLoading = dynamicText("discover.discoverLoading", fallback: "Loading")
-    static let discoverRecordingUnavailable = dynamicText("discover.discoverRecordingUnavailable", fallback: "Recording Information Unavailable")
+    static let discoverSectionUnavailable = dynamicText("discover.sectionUnavailable", fallback: "Couldn’t load this section.")
     static let discoverPlaylistSearchPrompt = dynamicText("discover.discoverPlaylistSearchPrompt", fallback: "Search public playlists")
     static let discoverShowingAllPlaylists = dynamicText("discover.discoverShowingAllPlaylists", fallback: "Showing all public playlists")
     static let discoverLoadMore = dynamicText("discover.discoverLoadMore", fallback: "Load More")
     static let discoverDone = dynamicText("discover.discoverDone", fallback: "Done")
-    static func discoverSeeAllNamed(_ title: String) -> String {
-        dynamicFormatted("discover.discoverSeeAllNamed", fallback: "See All %@", title)
-    }
     static func discoverWishedFor(_ title: String) -> String {
         dynamicFormatted("discover.discoverWishedFor", fallback: "Wished for %@", title)
     }

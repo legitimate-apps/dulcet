@@ -3315,7 +3315,7 @@ Downloaded is browsed by album, artist, playlist and song, as Music's Downloaded
 artists are derived from the downloaded songs (an album with none on the device is not listed;
 an artist is the album artist, else the song's artist); playlists are those whose download is wanted
 and that have at least one downloaded song. Shuffle All plays every downloaded song. An album opened from
-Downloaded lists only its downloaded songs, with their own track numbers, a header that counts them,
+Downloaded lists only its downloaded songs, with their own track numbers, a header that counts them against the full album when its song count is known,
 and Show Complete Album, which lists the whole album in place (§28, 2026-12-09). What counts as
 downloaded, and what plays offline, is one core rule, `OnDeviceMedia` (§14.5.1).
 
@@ -8347,6 +8347,12 @@ pictured songs, while the mix's playback order stays in library order. Completed
 audio retains one available size for each associated song, album or artist cover. Those copies
 live in backup-excluded Application Support. They count toward the streaming budget and become
 evictable when their last stream leaves the cache.
+
+**2026-12-09 — Downloaded album and artist counts (§14.5.2).** A Downloaded album window has a
+finite list of kept tracks. Its total counts those tracks and its album header retains the full
+song count when known, including from a cached album summary. The page shows both counts, or
+only the kept count if the album size is unknown. Each Downloaded artist counts the distinct
+releases represented by that artist’s kept tracks on this device.
 
 **2026-12-09 — Play on a new queue starts in one engine step (§12.10, §14.1).** Play on an album, an
 artist's Shuffle or a search result now reaches the engine as `handOver(plan, playing: true)`, as a

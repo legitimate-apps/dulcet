@@ -38,12 +38,13 @@ class OnDeviceMediaTest {
             )
         }
         val full = LibraryPublication(
-            LibraryQuery.Album("crooked", downloadedOnly = true), 0, LibraryFreshness.Loading, null, 12, album, tracks,
+            LibraryQuery.Album("crooked", downloadedOnly = true), 0, LibraryFreshness.Loading, LibraryCoverage.UnverifiedScanning, 12, album, tracks,
             LibraryItemsState.Present, LibraryItemsOrder.Server,
         )
         val shown = full.onlyDownloaded(setOf("gold", "silence", "unity"))
         assertEquals(listOf("silence", "gold", "unity"), shown.items.map { it.rawId })
-        assertEquals(3, (shown.header as LibraryItem.Album).songCount)
+        assertEquals(12, (shown.header as LibraryItem.Album).songCount)
+        assertEquals(LibraryCoverage.Complete, shown.coverage)
         assertEquals(3_000L, (shown.header as LibraryItem.Album).durationMilliseconds)
         assertEquals(3, shown.total)
     }

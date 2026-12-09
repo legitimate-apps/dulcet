@@ -21,6 +21,14 @@ import Testing
         let home = DulcetDiscoverHome(shelves: [empty, stale])
         #expect(home.shelves[0].error == nil && home.shelves[1].page?.items.count == 1)
     }
+    @Test func aSettledEmptySectionHasOnlyOneBodyDuringRefreshAndAfterFailure() {
+        typealias Phase = DulcetDiscoverSectionPhase
+        #expect(Phase(hasContent: false, loading: true, settled: true, failed: false) == .loading)
+        #expect(Phase(hasContent: false, loading: false, settled: true, failed: false) == .empty)
+        #expect(Phase(hasContent: false, loading: false, settled: true, failed: true) == .unavailable)
+        #expect(Phase(hasContent: true, loading: false, settled: true, failed: true) == .content)
+        #expect(Phase(hasContent: false, loading: false, settled: false, failed: false) == .waiting)
+    }
     @Test func nullablePlaylistMetadataAndDuplicatePositionsSurvivePaging() {
         let reader = DiscoverProofReader(), song = item()
         let model = DulcetDiscoverListModel(reader: reader, route: .playlist("opaque/Playlist"))
