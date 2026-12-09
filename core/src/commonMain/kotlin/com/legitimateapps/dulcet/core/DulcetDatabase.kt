@@ -50,8 +50,10 @@ internal class DulcetDatabaseStore private constructor(
     }
 
     internal companion object {
-        fun open(driver: SqlDriver): DulcetDatabaseStore {
+        fun open(opened: SqlDriver): DulcetDatabaseStore {
             check(DulcetDatabase.Schema.version == DULCET_SCHEMA_VERSION)
+            // Every composition's queue writes reach the queue store's read cache this way.
+            val driver = QueueWriteCountingDriver(opened)
             val database = DulcetDatabase(driver)
             database.schemaMetaQueries.initialize(
                 schema_version = DULCET_SCHEMA_VERSION,

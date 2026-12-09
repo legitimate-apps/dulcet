@@ -1006,8 +1006,12 @@ internal class PlaybackQueueController(
         )
     }
 
+    /**
+     * Playback publishes one of these about twice a second; [PersistentQueueStore.loadActive]
+     * reads the database only after a queue write.
+     */
     fun snapshot(): PlaybackQueueSnapshot {
-        val serverId = queues.activeServerId()
+        val state = queues.loadActive()
             ?: return PlaybackQueueSnapshot(
                 entries = emptyList(),
                 currentIndex = null,
@@ -1018,7 +1022,7 @@ internal class PlaybackQueueController(
                 autoplayEnabled = autoplayEnabled,
                 stopPoint = stopPoint,
             )
-        return queues.load(serverId).snapshot()
+        return state.snapshot()
     }
 
     /**

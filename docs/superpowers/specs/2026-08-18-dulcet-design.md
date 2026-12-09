@@ -2990,6 +2990,15 @@ death, single source of truth for every surface. Per-account, single active acco
 `sourceContext` records where the entry came from (album X, playlist Y, search Z) so the UI can say
 "playing from" and so "play next" behaves sensibly.
 
+**Reading it while it plays (2026-12-08).** Playback publishes a queue snapshot about twice a
+second. The queue store keeps the active account's queue as it last read it and reads the database
+again only after a write to `queue_state`, `queue_entry` or `active_queue` anywhere in the process:
+every database opened through `DulcetDatabaseStore.open` counts its committed writes to those
+tables, and the store counts its own. Account removal deletes those tables through another
+composition's database (§14.7), and that counts too. A write that bypassed both (raw SQL on a driver
+not opened through `DulcetDatabaseStore.open`) would leave the snapshot stale, so the queue tables
+are written only through the store and `removeAccountData`. No other process opens the database.
+
 **Editing (revision 106).** Every edit names a `QueueEntryId`, never a track, because a track may
 be queued twice. *Play Next* inserts immediately after the current entry in the order given; *Play
 Later* appends; both start playback only when there is no queue to add to. *Move* places an entry at
@@ -8310,6 +8319,17 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-08 — A playback publication reads the queue only after it changes (§14.1).** The
+round-18 Listen Now trace spent about 0.3 s of main-thread time per 29 s of playing scroll in queue
+snapshots, each a full SQLite read of the active queue. The store now keeps the last read and reads
+again only after a process-wide count of queue-table writes moves. Every write path was audited:
+the store itself, and account removal through the download composition's database (on Android a
+separately opened driver); migrations run before any store exists, and the widget extension does
+not link the core. OBSERVED: `publicationsWithNoQueueChangeReadTheQueueAtMostOnce` (50 idle
+snapshots read the queue 150 times before, 0 after) and the snapshot-matches-a-fresh-load tests for
+edits, AutoPlay, a server switch, a relaunch and a write from another composition (the last fails
+with the driver-level count removed). The frame-time effect on a device is ASSUMED until traced.
 
 **2026-12-08 — A library page costs the main thread no database work unless My Library changes
 (§29.9).** An Instruments trace of the round-17 DEV build on an iPhone put the longest freezes,
