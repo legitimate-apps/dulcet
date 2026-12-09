@@ -172,7 +172,8 @@ enum DulcetAppleProduction {
                 },
                 offlineLibraryChanged: {
                     #if os(macOS) || os(iOS)
-                    (downloads as? DulcetCoreDownloadController)?.reconcileMyLibrary()
+                    // Planned off the main thread; reconciles here only when something changed.
+                    (downloads as? DulcetCoreDownloadController)?.requestMyLibraryReconcile()
                     #endif
                 }
             ),
@@ -200,6 +201,9 @@ enum DulcetAppleProduction {
         }
         #if os(macOS) || os(iOS)
         if let downloads = downloads as? DulcetCoreDownloadController {
+            downloads.automaticDownloadDetailsChanged = { [weak librarySession] in
+                (librarySession?.reader as? DulcetCoreLibraryReader)?.warmAutomaticDownloadDetails()
+            }
             reachability.onDownloadPathChange = { [weak downloads] reachable, restricted, changed in
                 downloads?.networkPathChanged(reachable: reachable, restricted: restricted, topologyChanged: changed)
             }

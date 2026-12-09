@@ -144,8 +144,21 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         didSet {
             cancelDownloadedAssetsSync()
             cancelRemoteValidation()
+            myLibraryPlan?.cancel()
+            myLibraryPlan = nil
+            myLibraryPlanAgain = false
+            automaticDownloadDetails = nil
         }
     }
+    // My Library's reconcile, decided off the main thread (requestMyLibraryReconcile).
+    private var myLibraryPlan: (any AppleDownloadOperation)?
+    private var myLibraryPlanAgain = false
+    private var automaticDownloadDetails: AppleOfflineLibraryHydrationDto?
+    /// Counts for the coalescing seam: plans started, and reconciles run on the main thread.
+    private(set) var myLibraryPlansStarted = 0
+    private(set) var myLibraryReconcilesRun = 0
+    /// Called on the main thread when what the reader's detail warm-up should read has changed.
+    var automaticDownloadDetailsChanged: (@MainActor () -> Void)?
     private var reconciled = false
     /// Starts waiting for this device's media to be read after a launch or an account change.
     private var localMediaWaiters: [@MainActor () -> Void] = []
@@ -1012,14 +1025,60 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         notifyDownloadStateChanged()
     }
 
+    /// What the reader's detail warm-up should read, as the latest plan found it: no database
+    /// read here, since the reader asks on the main thread at every library page. Asking starts a
+    /// plan when none is running; a plan that finds a change calls `automaticDownloadDetailsChanged`.
     func missingAutomaticDownloadDetails() -> AppleOfflineLibraryHydrationDto? {
         guard reconciled, automaticDownloadContactPermitted else { return nil }
-        return client?.missingAutomaticDownloadDetails()
+        if myLibraryPlan == nil { requestMyLibraryReconcile() }
+        return automaticDownloadDetails
+    }
+
+    /// The reader asks for this on every change My Library might follow: a library page, a My
+    /// Library publication, a finished detail read. Whether the reconcile would change anything is
+    /// read off the main thread, on the core's own connection (`planMyLibraryReconcile`); only a
+    /// plan that finds a change runs `reconcileMyLibrary()` here, so a page that brings nothing My
+    /// Library follows costs the main thread no SQLite at all. Requests made while a plan runs
+    /// coalesce into one more plan after it, which reads every change made before it started.
+    func requestMyLibraryReconcile() {
+        guard reconciled, let client else { return }
+        // A setting still waiting to be written goes through the reconcile that writes it.
+        guard pendingAutomaticDownloadsEnabled == nil else { reconcileMyLibrary(); return }
+        guard myLibraryPlan == nil else { myLibraryPlanAgain = true; return }
+        let generation = reconciliationGeneration
+        myLibraryPlansStarted += 1
+        myLibraryPlan = client.planMyLibraryReconcile(allowNewDownloads: automaticDownloadContactPermitted) { [weak self] plan in
+            MainActor.assumeIsolated {
+                guard let self, generation == self.reconciliationGeneration else { return }
+                self.myLibraryPlan = nil
+                if plan.needsReconcile { self.reconcileMyLibrary() }
+                // A plan that could not read (no binding held yet, no settings row) says nothing
+                // about the warm-up; ask the policy directly, as before plans existed.
+                let details = plan.hydration
+                    ?? (self.automaticDownloadContactPermitted ? self.client?.missingAutomaticDownloadDetails() : nil)
+                self.updateAutomaticDownloadDetails(details)
+                if self.myLibraryPlanAgain {
+                    self.myLibraryPlanAgain = false
+                    self.requestMyLibraryReconcile()
+                }
+            }
+        }
+    }
+
+    private func updateAutomaticDownloadDetails(_ details: AppleOfflineLibraryHydrationDto?) {
+        func same(_ a: AppleOfflineLibraryHydrationDto?, _ b: AppleOfflineLibraryHydrationDto?) -> Bool {
+            guard let a, let b else { return a == nil && b == nil }
+            return a.enabled == b.enabled && a.albumIds == b.albumIds && a.trackIds == b.trackIds && a.playlistIds == b.playlistIds
+        }
+        let changed = !same(automaticDownloadDetails, details)
+        automaticDownloadDetails = details
+        if changed, details != nil, automaticDownloadContactPermitted { automaticDownloadDetailsChanged?() }
     }
     func reconcileMyLibrary() {
         guard reconciled, let client,
               flushPendingAutomaticDownloadsSetting(
                 allowNewDownloads: automaticDownloadContactPermitted, scheduleDownloads: false) else { return }
+        myLibraryReconcilesRun += 1
         applyOfflineChange(client.reconcileMyLibrary(allowNewDownloads: automaticDownloadContactPermitted,
             credentialGeneration: credentialGeneration,
             wallClockMilliseconds: Date().downloadWallClockMilliseconds))

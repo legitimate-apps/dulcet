@@ -1,10 +1,6 @@
 package com.legitimateapps.dulcet.core
 
 import com.legitimateapps.dulcet.database.DulcetDatabase
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.intOrNull
 import okio.FileHandle
 
 public data class OfflineLibrarySettings(val automaticDownloadsEnabled: Boolean, val cacheBudgetBytes: Long)
@@ -70,6 +66,7 @@ internal class OfflineLibraryPolicy(
     private var protected = emptySet<DownloadIdentity>()
     private val pendingExplicitRemovals = mutableSetOf<DownloadIdentity>()
     private val artworkUsage = mutableMapOf<String, ArtworkUsage>()
+    private val projection = OfflineLibraryProjection(database)
 
     init {
         engine.cacheReconciliationHandler = {
@@ -212,7 +209,9 @@ internal class OfflineLibraryPolicy(
             val row = previous ?: engine.enqueueRetained(member.request, explicit = false)
             val old = engine.retention(identity)
             // An existing row without a retention row predates this feature and is explicit.
-            queries.upsertRetention(
+            // A row that already says exactly this is not rewritten: an unchanged library writes
+            // nothing, so a reconcile adds no WAL frames and no checkpoint follows it.
+            if (old == null || !retentionMatches(old, member)) queries.upsertRetention(
                 serverId, identity.rawId, identity.transcodeProfile,
                 old?.explicit_download ?: if (previous != null) 1L else 0L,
                 1, member.addedAtWallClock, old?.last_access_wall ?: member.request.wallClockMilliseconds,
@@ -222,6 +221,9 @@ internal class OfflineLibraryPolicy(
         val removed = if (membershipComplete || !enabled) releaseAutomatic(serverId) { it in wanted } else emptyList()
         return OfflineLibraryReconciliation(queued, removed)
     }
+
+    /** The protected identities as playback last set them, for a planner that runs elsewhere. */
+    internal fun protectedIdentities(): Set<DownloadIdentity> = protected
 
     /** Release automatic ownership of every retained identity [keep] does not claim. */
     private fun releaseAutomatic(serverId: String, keep: (DownloadIdentity) -> Boolean): List<DownloadRecord> {
@@ -243,39 +245,14 @@ internal class OfflineLibraryPolicy(
     /**
      * Shared My Library projection, including pending local membership. Unknown album detail never
      * authorizes deletion. Shells request missing album detail through their existing reader.
+     * The projection itself is [OfflineLibraryProjection], which [OfflineLibraryReconcilePlanner]
+     * also reads, off the main thread, to learn whether this would change anything.
      */
     fun reconcileFromSeenCache(serverId: String, credentialGeneration: Long, wallClockMilliseconds: Long,
         allowNewDownloads: Boolean = true): OfflineLibraryReconciliation {
-        val library = database.myLibraryQueries
         val automatic = settings(serverId).automaticDownloadsEnabled
-        // With Automatic Downloads off, only downloaded playlists are projected.
-        val members = if (automatic) memberRanks(serverId) else emptyMap()
-        var complete = !automatic || library.selectState(serverId).executeAsOneOrNull()?.complete == 1L
-        val tracks = mutableMapOf<String, Long>()
-        members.forEach { (key, rank) ->
-            when (key.first) {
-                "track" -> tracks[key.second] = maxOf(tracks[key.second] ?: Long.MIN_VALUE, rank)
-                "album" -> {
-                    val album = database.seenCacheQueries.selectAlbum(serverId, key.second).executeAsOneOrNull()
-                    if (album?.detail_complete != 1L) complete = false
-                    database.seenCacheQueries.selectAlbumTracks(serverId, key.second).executeAsList().forEach {
-                        tracks[it.raw_id] = maxOf(tracks[it.raw_id] ?: Long.MIN_VALUE, rank)
-                    }
-                }
-            }
-        }
-        val intents = playlistDownloadIntents(serverId)
-        val playlistProjection = if (automatic) playlistTracks(serverId) { intents[it] != false }
-            else downloadedPlaylistTracks(serverId)
-        complete = complete && playlistProjection.complete
-        playlistProjection.tracks.forEach { (id, rank) -> tracks[id] = maxOf(tracks[id] ?: Long.MIN_VALUE, rank) }
-        val requests = tracks.mapNotNull { (id, rank) ->
-            val track = database.seenCacheQueries.selectTrack(serverId, id).executeAsOneOrNull()
-            val container = track?.source_container?.let { runCatching { audioContainerFromCacheWireName(it) }.getOrNull() }
-            if (container == null) { complete = false; return@mapNotNull null }
-            AutomaticDownloadMember(DownloadRequest(DownloadIdentity(serverId, id, DownloadIdentity.ORIGINAL_PROFILE),
-                container, null, DownloadServerSnapshot(track.duration_milliseconds, null), credentialGeneration, wallClockMilliseconds), rank)
-        }
+        if (automatic) engine.requireMediaBinding(serverId)
+        val (requests, complete) = projection.members(serverId, automatic, credentialGeneration, wallClockMilliseconds)
         return reconcileCollectionDownloads(serverId, requests, complete, allowNewDownloads, honorSetting = false)
     }
 
@@ -285,101 +262,28 @@ internal class OfflineLibraryPolicy(
         ).executeAsOneOrNull() == null
 
     fun missingAutomaticDownloadAlbumIds(serverId: String): List<String> =
-        if (!settings(serverId).automaticDownloadsEnabled) emptyList() else memberRanks(serverId).entries
-            .filter { it.key.first == "album" && database.seenCacheQueries.selectAlbum(serverId, it.key.second).executeAsOneOrNull()?.detail_complete != 1L }
-            .sortedByDescending { it.value }.map { it.key.second }
+        if (!settings(serverId).automaticDownloadsEnabled) emptyList()
+        else { engine.requireMediaBinding(serverId); projection.missingAlbumIds(serverId) }
 
     fun missingAutomaticDownloadTrackIds(serverId: String): List<String> {
-        val ids = if (!settings(serverId).automaticDownloadsEnabled) downloadedPlaylistTracks(serverId).tracks.keys.toList()
-        else playlistDownloadIntents(serverId).let { intents ->
-            memberRanks(serverId).filterKeys { it.first == "track" }.keys.map { it.second } +
-                playlistTracks(serverId) { intents[it] != false }.tracks.keys
-        }
-        return ids.distinct().filter { database.seenCacheQueries.selectTrack(serverId, it).executeAsOneOrNull()?.source_container == null }
+        val automatic = settings(serverId).automaticDownloadsEnabled
+        if (automatic) engine.requireMediaBinding(serverId)
+        return projection.missingTrackIds(serverId, automatic)
     }
 
     fun missingAutomaticDownloadPlaylistIds(serverId: String): List<String> =
-        if (!settings(serverId).automaticDownloadsEnabled) downloadedPlaylistTracks(serverId).missingDetails
-        else playlistDownloadIntents(serverId).let { intents -> playlistTracks(serverId) { intents[it] != false }.missingDetails }
+        projection.missingPlaylistIds(serverId, settings(serverId).automaticDownloadsEnabled)
 
     /** Whether any detail read can serve a download: Automatic Downloads, or a downloaded playlist. */
     fun hydratesDownloadDetails(serverId: String): Boolean =
         settings(serverId).automaticDownloadsEnabled || playlistDownloadIntents(serverId).containsValue(true)
 
     /** Per-playlist download intent: true downloaded, false kept off this device. Absent follows the setting. */
-    fun playlistDownloadIntents(serverId: String): Map<String, Boolean> =
-        database.libraryDepthQueries.selectEntries(serverId).executeAsList()
-            .filter { it.category == PLAYLIST_DOWNLOAD_CATEGORY }
-            .associate { it.raw_id to (it.value_ == "1") }
+    fun playlistDownloadIntents(serverId: String): Map<String, Boolean> = projection.playlistDownloadIntents(serverId)
 
-    /** The songs of the playlists the person downloaded themselves, whatever the setting. */
-    private fun downloadedPlaylistTracks(serverId: String): PlaylistTracks {
-        val wanted = playlistDownloadIntents(serverId).filterValues { it }.keys
-        if (wanted.isEmpty()) return PlaylistTracks(emptyMap(), true, emptyList())
-        return playlistTracks(serverId) { it in wanted }
-    }
-
-    private fun memberRanks(serverId: String): Map<Pair<String, String>, Long> {
-        engine.requireMediaBinding(serverId)
-        val members = database.myLibraryQueries.selectMembers(serverId).executeAsList()
-            .associate { (it.item_kind to it.raw_id) to it.added_rank }.toMutableMap()
-        database.protectedReservedDataQueries.selectPendingMutations(serverId).executeAsList().forEach { row ->
-            if (row.field_.endsWith(".inLibrary")) {
-                val kind = row.field_.substringBefore('.')
-                val value = runCatching { Json.parseToJsonElement(row.value_).jsonObject["value"]?.jsonPrimitive?.intOrNull }.getOrNull()
-                if (value == 1) members[kind to row.target_id] = Long.MAX_VALUE
-                if (value == 0) members.remove(kind to row.target_id)
-            }
-        }
-        return members
-    }
-
-    private data class PlaylistTracks(val tracks: Map<String, Long>, val complete: Boolean, val missingDetails: List<String>)
-
-    /** The account's playlists: its cached index with this device's pending creates and deletes. */
-    private fun playlistIds(serverId: String): Set<String> {
-        val indexKey = canonicalListKey("getPlaylists", emptyMap())
-        val ids = database.seenCacheQueries.selectListMembers(serverId, indexKey).executeAsList()
-            .filter { it.item_kind == "playlist" }.map { it.raw_id }.toMutableSet()
-        val pending = database.protectedReservedDataQueries.selectPendingMutations(serverId).executeAsList()
-            .mapNotNull { decodePendingPlaylistRow(it.target_id, it.field_, it.value_, it.local_sequence, it.wall_clock) }
-        pending.filterIsInstance<PendingPlaylistRow.Create>().filter { !it.cancelled }.forEach { ids += it.playlistId }
-        pending.filterIsInstance<PendingPlaylistRow.Delete>().forEach { ids -= it.playlistId }
-        pending.filterIsInstance<PendingPlaylistRow.Create>().filter { it.cancelled }.forEach { ids -= it.playlistId }
-        return ids
-    }
-
-    /**
-     * Account playlist index plus the same pending-edit decoder used by PlaylistEditor, limited
-     * to the playlists [included] names. A downloaded playlist ranks by when it was downloaded.
-     */
-    private fun playlistTracks(serverId: String, included: (String) -> Boolean): PlaylistTracks {
-        val indexKey = canonicalListKey("getPlaylists", emptyMap())
-        val index = database.seenCacheQueries.selectList(serverId, indexKey).executeAsOneOrNull()
-        var complete = index != null && index.coverage != "open" && index.first_loaded_offset == 0L
-        val pending = database.protectedReservedDataQueries.selectPendingMutations(serverId).executeAsList()
-            .mapNotNull { decodePendingPlaylistRow(it.target_id, it.field_, it.value_, it.local_sequence, it.wall_clock) }
-        val ids = playlistIds(serverId).toMutableSet()
-        ids.retainAll(included)
-        val downloadedAt = database.libraryDepthQueries.selectEntries(serverId).executeAsList()
-            .filter { it.category == PLAYLIST_DOWNLOAD_CATEGORY && it.value_ == "1" }.associate { it.raw_id to it.issue_seq }
-        val tracks = mutableMapOf<String, Long>()
-        val missing = mutableListOf<String>()
-        ids.forEach { id ->
-            val create = pending.filterIsInstance<PendingPlaylistRow.Create>().firstOrNull { it.playlistId == id }
-            val edit = pending.filterIsInstance<PendingPlaylistRow.Entries>().firstOrNull { it.playlistId == id }
-            val header = database.seenCacheQueries.selectPlaylist(serverId, id).executeAsOneOrNull()
-            val detail = database.seenCacheQueries.selectList(serverId, playlistDetailListKey(id)).executeAsOneOrNull()
-            val known = create != null || edit?.target != null || (header?.detail_complete == 1L && detail != null)
-            if (!known) { complete = false; missing += id }
-            val cached = database.seenCacheQueries.selectListMembers(serverId, playlistDetailListKey(id)).executeAsList()
-                .filter { it.item_kind == "track" }.map { it.raw_id }
-            val songs = create?.songs ?: edit?.target ?: (cached + edit?.suffix.orEmpty().drop(edit?.appended ?: 0))
-            val rank = maxOf(create?.wallClock ?: edit?.wallClock ?: header?.fetched_at_wall ?: 0, downloadedAt[id] ?: 0)
-            songs.forEach { tracks[it] = maxOf(tracks[it] ?: Long.MIN_VALUE, rank) }
-        }
-        return PlaylistTracks(tracks, complete, missing)
-    }
+    private fun downloadedPlaylistTracks(serverId: String) = projection.downloadedPlaylistTracks(serverId)
+    private fun playlistIds(serverId: String): Set<String> = projection.playlistIds(serverId)
+    private fun playlistTracks(serverId: String, included: (String) -> Boolean) = projection.playlistTracks(serverId, included)
 
     fun stats(serverId: String, allowAutomaticDownloads: Boolean = true): OfflineLibraryStats =
         stats(serverId) { engine.isWaitingForUnmeteredNetwork(it, allowAutomaticDownloads) }

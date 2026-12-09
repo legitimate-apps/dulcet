@@ -156,6 +156,58 @@ class OfflineLibraryPolicyTest {
         assertNull(engine.record(DownloadIdentity("a", "playlist-song", "original")))
     }
 
+    @Test fun unchangedLibraryReconcileWritesNothingAndThePlannerSaysSoOffItsOwnReads() = fixtureDetailed { engine, policy, database ->
+        val cache = SeenCacheStore(database, SeenCacheWallClock { 1L }).bind(CacheBinding("a", "http://127.0.0.1", "fixture"))
+        fun stamp() = CacheWriteStamp(cache.issue(), 1, null)
+        cache.writeAlbumDetail(stamp(), CacheAlbumRecord("album", "Album"),
+            listOf(CacheTrackRecord("one", "album", "One", sourceContainer = AudioContainer.Mp3),
+                CacheTrackRecord("two", "album", "Two", sourceContainer = AudioContainer.Mp3)))
+        val library = database.database.myLibraryQueries
+        library.ensureState("a")
+        library.upsertItem("a", "album", "album", 1, 1, cache.issue())
+        library.updateRead(null, 1, cache.issue(), 1, "a")
+        // An empty, complete playlist index: membership is complete, so a removal can release.
+        val index = stamp()
+        cache.writeWholeList(index, CacheEntitySource.ListPage, CachedListState(canonicalListKey("getPlaylists", emptyMap()),
+            null, null, 0, 0, 0, CacheCoverage.Complete, 1, 1, index.issueSeq), emptyList(), CacheEntities())
+        // Counts every row written to the retention table, whichever connection writes it.
+        database.driver.execute(null, "CREATE TABLE retention_writes (n INTEGER NOT NULL)", 0)
+        database.driver.execute(null, "CREATE TRIGGER count_retention_writes AFTER INSERT ON offline_media_retention " +
+            "BEGIN INSERT INTO retention_writes VALUES (1); END", 0)
+        fun writes() = database.driver.executeQuery(null, "SELECT count(*) FROM retention_writes",
+            { cursor -> cursor.next(); app.cash.sqldelight.db.QueryResult.Value(cursor.getLong(0)!!) }, 0).value
+        val planner = OfflineLibraryReconcilePlanner(database.database)
+        fun plan() = planner.plan("a", assertNotNull(engine.heldMediaBinding("a")).epoch, policy.protectedIdentities(), true)
+
+        policy.settings("a")
+        assertTrue(plan().needsReconcile)
+        policy.reconcileFromSeenCache("a", 1, 1)
+        assertEquals(setOf("one", "two"), engine.records("a").map { it.identity.rawId }.toSet())
+        val queued = writes()
+        assertTrue(queued > 0)
+        // Nothing changed: the planner says so, and a reconcile run anyway writes no row.
+        assertFalse(plan().needsReconcile)
+        assertEquals(OfflineLibraryHydration(true, emptyList(), emptyList(), emptyList()), plan().hydration)
+        policy.reconcileFromSeenCache("a", 1, 2)
+        assertEquals(queued, writes())
+
+        // A new song on a member album is a change, and so is the album leaving My Library.
+        cache.writeAlbumDetail(stamp(), CacheAlbumRecord("album", "Album"),
+            listOf(CacheTrackRecord("one", "album", "One", sourceContainer = AudioContainer.Mp3),
+                CacheTrackRecord("two", "album", "Two", sourceContainer = AudioContainer.Mp3),
+                CacheTrackRecord("three", "album", "Three", sourceContainer = AudioContainer.Mp3)))
+        assertTrue(plan().needsReconcile)
+        policy.reconcileFromSeenCache("a", 1, 3)
+        assertTrue(writes() > queued)
+        assertEquals(setOf("one", "two", "three"), engine.records("a").map { it.identity.rawId }.toSet())
+        assertFalse(plan().needsReconcile)
+        library.upsertItem("a", "album", "album", 0, 1, cache.issue())
+        assertTrue(plan().needsReconcile)
+        policy.reconcileFromSeenCache("a", 1, 4)
+        assertTrue(engine.records("a").isEmpty())
+        assertFalse(plan().needsReconcile)
+    }
+
     @Test fun liveSourceSizeChangeStalesCachedRepresentationWithoutComparingItsTranscodedLength() = fixtureDetailed { engine, policy, database ->
         val cache = SeenCacheStore(database, SeenCacheWallClock { 1L }).bind(CacheBinding("a", "http://127.0.0.1", "fixture"))
         fun write(size: Long) = cache.writeEntities(CacheWriteStamp(cache.issue(), 1, null), CacheEntitySource.Detail,
