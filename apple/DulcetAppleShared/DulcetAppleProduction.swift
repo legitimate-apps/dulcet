@@ -1591,11 +1591,14 @@ private final class DulcetCoreConnectionObservation: DulcetAccountConnectOperati
 
 extension DulcetCoreLibraryReader: DulcetArtworkMetadataReading {
     func artworkKey(for owner: DulcetArtworkOwner, cachedOnly: Bool,
-                    completion: @escaping @MainActor (String?) -> Void) -> any DulcetLibraryReaderCancellable {
+                    completion: @escaping @MainActor (DulcetArtworkOwnerLookup) -> Void) -> any DulcetLibraryReaderCancellable {
         let kind: String = switch owner { case .album: "album"; case .artist: "artist" }
         let operation = client.artworkOwnerKey(providerInstanceId: owner.id.providerInstanceID, kind: kind,
-            rawId: owner.id.rawID, cachedOnly: cachedOnly) { key in
-            MainActor.assumeIsolated { completion(key) }
+            rawId: owner.id.rawID, cachedOnly: cachedOnly) { result in
+            MainActor.assumeIsolated {
+                if let key = result.key { completion(.key(key)) }
+                else { completion(result.retryable ? .failed : .missing) }
+            }
         }
         return DulcetDiscoverCancellation { operation.cancel() }
     }

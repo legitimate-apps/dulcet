@@ -387,8 +387,8 @@ func songArtworkUsesTheArtistsPictureAfterBothCoversReturnTheSameStockImage() {
     _ = DulcetSongArtworkLoad(reference: reference, lookup: { owner, answer in
         metadata.append(owner)
         switch owner {
-        case .album: answer("stock-cover")
-        case .artist: answer("portrait-version")
+        case .album: answer(.key("stock-cover"))
+        case .artist: answer(.key("portrait-version"))
         }
         return nil
     }, load: { key, answer in
@@ -411,7 +411,7 @@ func missingSongCoverUsesTheAlbumsCachedSizeAndDoesNotOpenTheArtist() {
     var keys: [String] = []
     _ = DulcetSongArtworkLoad(reference: reference, lookup: { owner, answer in
         #expect(owner == .album(.init(providerInstanceID: "library", rawID: "release")))
-        answer("album-version")
+        answer(.key("album-version"))
         return nil
     }, load: { key, answer in
         keys.append(key)

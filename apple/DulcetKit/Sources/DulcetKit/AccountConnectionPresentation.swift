@@ -3145,13 +3145,13 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         for id in keys {
             let key = DulcetArtworkCacheKey(serverID: reference.serverID, artworkKey: id, sizeBucket: bucket)
             guard let image = artworkMemoryCache.image(for: key, allowingOtherSizes: otherSizes) else { continue }
-            if owners.isEmpty || Self.isSongPicture(image) { return key }
+            if !reference.isSong || Self.isSongPicture(image) { return key }
         }
         return nil
     }
 
     private func rememberArtworkKey(_ key: String?, for owner: DulcetArtworkOwner) {
-        guard owner.id.providerInstanceID == providerInstanceID else { return }
+        guard let key, owner.id.providerInstanceID == providerInstanceID else { return }
         if ownerArtworkKeys.count >= 512 && ownerArtworkKeys[owner] == nil {
             ownerArtworkKeys.removeAll(keepingCapacity: true)
         }
@@ -3182,20 +3182,21 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
     ) -> (any DulcetArtworkFetchOperation)? {
         let generation = artworkGeneration
         guard acceptsArtwork(reference, generation: generation) else { completion(.unavailable); return nil }
-        guard !reference.owners.isEmpty else {
+        guard reference.isSong else {
             guard let key = reference.artworkKey else { completion(.unavailable); return nil }
             return loadCover(key, server: reference.serverID, sizeBucket: sizeBucket, localOnly: cachedOnly, completion: completion)
         }
         return DulcetSongArtworkLoad(reference: reference, lookup: { [weak self] owner, answer in
-            guard let self, self.acceptsArtwork(reference, generation: generation) else { answer(nil); return nil }
+            guard let self, self.acceptsArtwork(reference, generation: generation) else { answer(.missing); return nil }
+            if let known = self.ownerArtworkKeys[owner] { answer(.key(known)); return nil }
             guard let session = self.librarySession, session.account?.providerInstanceID == reference.serverID,
-                  let reader = session.reader as? any DulcetArtworkMetadataReading else { answer(nil); return nil }
+                  let reader = session.reader as? any DulcetArtworkMetadataReading else { answer(.missing); return nil }
             let readerGeneration = session.readerGeneration
-            return reader.artworkKey(for: owner, cachedOnly: cachedOnly || !session.isOnline || !self.reconnectReachable) { [weak self, weak session] key in
+            return reader.artworkKey(for: owner, cachedOnly: cachedOnly || !session.isOnline || !self.reconnectReachable) { [weak self, weak session] result in
                 guard let self, session?.readerGeneration == readerGeneration,
-                      self.acceptsArtwork(reference, generation: generation) else { answer(nil); return }
-                self.rememberArtworkKey(key, for: owner)
-                answer(key)
+                      self.acceptsArtwork(reference, generation: generation) else { answer(.missing); return }
+                if case let .key(key) = result { self.rememberArtworkKey(key, for: owner) }
+                answer(result)
             }
         }, load: { [weak self] key, answer in
             guard let self, self.acceptsArtwork(reference, generation: generation) else { answer(.cancelled, false); return nil }

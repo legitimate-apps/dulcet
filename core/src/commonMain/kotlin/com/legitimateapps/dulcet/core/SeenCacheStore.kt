@@ -1104,6 +1104,13 @@ internal class BoundSeenCache internal constructor(
     fun album(rawId: String): CachedAlbum? =
         queries.selectAlbum(serverId, rawId).executeAsOneOrNull()?.toCached(credits("album", rawId))
 
+    /** The same cover a library album row can show, even before the album's detail was read. */
+    internal fun albumArtworkKey(rawId: String): String? {
+        val album = queries.selectAlbum(serverId, rawId).executeAsOneOrNull()
+        if (album?.gone == 1L) return null
+        return album?.artwork_key ?: queries.selectAlbumSiblingArtwork(serverId, rawId).executeAsOneOrNull()
+    }
+
     fun track(rawId: String): CachedTrack? =
         queries.selectTrack(serverId, rawId).executeAsOneOrNull()?.toCached(credits("track", rawId))
 

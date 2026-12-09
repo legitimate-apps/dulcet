@@ -293,9 +293,13 @@ public struct DulcetArtworkReference: Sendable, Hashable {
     public let albumID: String?
     public let artistID: String?
 
-    public init(serverID: String, artworkKey: String?, albumID: String? = nil, artistID: String? = nil) {
+    /// Song pictures also reject stock images when their metadata names no other owner.
+    public let isSong: Bool
+
+    public init(serverID: String, artworkKey: String?, albumID: String? = nil, artistID: String? = nil, isSong: Bool = false) {
         self.serverID = serverID
         self.artworkKey = artworkKey
+        self.isSong = isSong || albumID != nil || artistID != nil
         self.albumID = albumID
         self.artistID = artistID
     }

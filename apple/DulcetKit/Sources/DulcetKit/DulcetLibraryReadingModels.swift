@@ -807,9 +807,9 @@ public extension DulcetArtwork {
         guard remoteReference == nil || remoteReference?.serverID == server else { return self }
         let albumID = album?.providerInstanceID == server ? album?.rawID : nil
         let artistID = artist?.providerInstanceID == server ? artist?.rawID : nil
-        guard albumID != nil || artistID != nil else { return self }
+        guard remoteReference?.artworkKey != nil || albumID != nil || artistID != nil else { return self }
         return .init(seed: seed, palette: palette, remoteReference: .init(serverID: server,
-            artworkKey: remoteReference?.artworkKey, albumID: albumID, artistID: artistID))
+            artworkKey: remoteReference?.artworkKey, albumID: albumID, artistID: artistID, isSong: true))
     }
 
     /// Artwork for an item: the server's image when it has a key, over a palette chosen from the

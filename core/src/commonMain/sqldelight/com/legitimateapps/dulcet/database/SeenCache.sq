@@ -518,6 +518,13 @@ JOIN cache_album AS a ON a.server_id = m.server_id AND a.raw_id = m.raw_id
 WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'album' AND a.gone = 0
 ORDER BY m.position;
 
+-- Same sibling the album list uses, for one song opening its album art from the device.
+selectAlbumSiblingArtwork:
+SELECT artwork_key FROM cache_track
+WHERE server_id = ? AND album_raw_id = ? AND gone = 0 AND artwork_key IS NOT NULL
+ORDER BY album_ordinal IS NULL, album_ordinal, issue_seq DESC, raw_id
+LIMIT 1;
+
 selectListAlbumArtworkFallbacks:
 SELECT m.raw_id AS album_raw_id, (
   SELECT t.artwork_key FROM cache_track AS t

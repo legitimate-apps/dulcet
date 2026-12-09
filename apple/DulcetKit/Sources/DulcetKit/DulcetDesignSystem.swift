@@ -760,7 +760,7 @@ struct DulcetArtworkView: View {
         loadFinished = false
         if decodedReference != artwork.remoteReference { decodedImage = nil }
         decodedReference = artwork.remoteReference
-        if let reference = artwork.remoteReference, reference.owners.isEmpty,
+        if let reference = artwork.remoteReference, !reference.isSong,
            let cached = store.cachedArtwork(reference, sizeBucket: sizeBucket, allowingOtherSizes: false) {
             decodedImage = cached
             loadFinished = true
@@ -806,7 +806,7 @@ struct DulcetArtworkView: View {
                     guard !Task.isCancelled, generation == loadGeneration else { return }
                     load(attempt: attempt + 1)
                 }
-            case .unavailable:
+            case .unavailable, .failed:
                 loadFinished = true
                 if let onNoPicture {
                     Task { @MainActor in
@@ -814,7 +814,7 @@ struct DulcetArtworkView: View {
                         onNoPicture(reference)
                     }
                 }
-            case .failed, .cancelled:
+            case .cancelled:
                 loadFinished = true
             }
         }

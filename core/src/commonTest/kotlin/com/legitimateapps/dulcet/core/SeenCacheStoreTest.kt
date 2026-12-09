@@ -381,6 +381,7 @@ class SeenCacheStoreTest {
         assertEquals("album-cover", rows["album:explicit"])
         assertNull(rows["album:gone"])
         assertNull(rows["album:foreign"])
+        for ((id, artwork) in rows) assertEquals(artwork, cache.albumArtworkKey(id))
     }
 
     // ---- Fixtures -----------------------------------------------------------------------------------

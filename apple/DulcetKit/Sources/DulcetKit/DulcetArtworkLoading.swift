@@ -283,17 +283,23 @@ extension DulcetArtworkReference {
     }
 }
 
+public enum DulcetArtworkOwnerLookup: Sendable {
+    case key(String)
+    case missing
+    case failed
+}
+
 @MainActor
 public protocol DulcetArtworkMetadataReading: AnyObject {
     func artworkKey(for owner: DulcetArtworkOwner, cachedOnly: Bool,
-                    completion: @escaping @MainActor (String?) -> Void) -> any DulcetLibraryReaderCancellable
+                    completion: @escaping @MainActor (DulcetArtworkOwnerLookup) -> Void) -> any DulcetLibraryReaderCancellable
 }
 
 /// Walks one song's references in order. Metadata is opened only after the previous picture
 /// missed. A synchronous memory hit can finish or advance the walk before a handle returns.
 @MainActor
 final class DulcetSongArtworkLoad: DulcetArtworkFetchOperation {
-    typealias Lookup = (DulcetArtworkOwner, @escaping @MainActor (String?) -> Void) -> (any DulcetLibraryReaderCancellable)?
+    typealias Lookup = (DulcetArtworkOwner, @escaping @MainActor (DulcetArtworkOwnerLookup) -> Void) -> (any DulcetLibraryReaderCancellable)?
     typealias Load = (String, @escaping @MainActor (DulcetArtworkFetchOutcome, Bool) -> Void) -> (any DulcetArtworkFetchOperation)?
     private let lookup: Lookup
     private let load: Load
@@ -331,9 +337,15 @@ final class DulcetSongArtworkLoad: DulcetArtworkFetchOperation {
         guard let owner = owners.popFirst() else { return finish(failed ? .failed : .unavailable) }
         step += 1
         let current = step
-        let operation = lookup(owner) { [self] key in
+        let operation = lookup(owner) { [self] result in
             guard completion != nil, step == current else { return }
-            tryKey(key)
+            switch result {
+            case let .key(key): tryKey(key)
+            case .missing: nextOwner()
+            case .failed:
+                failed = true
+                nextOwner()
+            }
         }
         if current == step { stopStep = { operation?.cancel() } }
     }
