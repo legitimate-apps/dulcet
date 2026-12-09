@@ -352,7 +352,7 @@ private final class ControlledEventEngine: DulcetCorePlaybackEngine, @unchecked 
     func updateRemoteCommandCapabilities(
         _ capabilities: DulcetRemoteCommandCapabilities,
         for sessionID: DulcetPlaybackSessionID
-    ) -> Bool { true }
+    ) {}
 }
 
 /// Mirrors DulcetAVPlayerEngine.stop(reason:): a stop emits `.skipped` for the active attempt,
@@ -399,5 +399,5 @@ private final class StoppingEngine: DulcetCorePlaybackEngine, @unchecked Sendabl
     func updateRemoteCommandCapabilities(
         _ capabilities: DulcetRemoteCommandCapabilities,
         for sessionID: DulcetPlaybackSessionID
-    ) -> Bool { true }
+    ) {}
 }

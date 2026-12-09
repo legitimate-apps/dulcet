@@ -2756,7 +2756,12 @@ struct AVPlayerEngineTests {
                 "artwork for a session that is neither current nor preloaded is dropped")
 
         engine.setNowPlayingArtwork(image, for: current.playbackSessionID)
-        #expect(mediaControls.publications.count == published + 1)
+        // The write is enqueued rather than performed on the caller, so it lands when the engine
+        // queue reaches it. Nothing between here and there touches the queue, so the wait observes
+        // the publication this call caused, not one from other engine work.
+        try await waitUntil("the artwork write never published", engine: engine, timeout: 5) {
+            mediaControls.publications.count == published + 1
+        }
         #expect(mediaControls.publications.last?.artworkImageData == image)
         #expect(mediaControls.publications.last?.metadata.title == current.metadata.title)
         _ = await execute(engine, .release(commandID: .init("release")))
@@ -4000,6 +4005,142 @@ struct AVPlayerEngineTests {
         #expect(!DulcetMacAudioRouteClassifier.becomingNoisy(old: .hdmi, new: .builtIn))
     }
     #endif
+
+    /// The core calls these three from the main actor while publishing and starting a track, so
+    /// each must hand its work to the engine queue and return, never wait for that queue. The
+    /// device evidence for the wait: Play on a downloaded album spent 2.1 s in main-thread hangs
+    /// before sound, and every Pause hung too, with the engine queue busy in item teardown,
+    /// audio-session activation and Now Playing calls at those moments.
+    ///
+    /// Holding the engine queue with an operation that cannot finish is what proves the point:
+    /// each call returns while the queue is still held, and the effects land in call order once
+    /// the queue drains.
+    @Test
+    func nowPlayingUpdatesReachTheEngineQueueWithoutWaitingForIt() async throws {
+        // A serial queue held by one blocked operation wears the shape of a busy engine queue
+        // while AVPlayer tears an item down, and is the reason these calls must not wait for it.
+        let queue = DispatchQueue(label: "com.legitimateapps.dulcet.tests.occupied-engine")
+        let mediaControls = RecordingSystemMediaControls()
+        let engine = DulcetAVPlayerEngine(
+            clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: false,
+            systemMediaControls: mediaControls,
+            queue: queue
+        )
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let playbackPlan = plan(
+            session: "async-updates",
+            attempt: "async-updates-attempt",
+            title: "Async updates"
+        )
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: playbackPlan))
+        engine.reportCurrentItemReadyForTesting(duration: 120, seekability: .seekable)
+        let published = mediaControls.publications.count
+
+        // Occupy the engine queue: an operation that cannot finish until this test lets it go.
+        let hold = EngineQueueHold()
+        let occupied = await hold.occupy(queue)
+        #expect(occupied, "the negative control did not start: the engine queue was never held")
+
+        let firstCapabilities = DulcetRemoteCommandCapabilities(allowsNext: true, allowsPrevious: true)
+        let secondCapabilities = DulcetRemoteCommandCapabilities(allowsNext: false, allowsPrevious: false)
+        let artwork = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+        // Each call signals before the next one starts, so their queue order is this order. A
+        // call that waits for the queue is recorded as a failure rather than hanging the suite.
+        let returned = DispatchSemaphore(value: 0)
+        let clockNow = ContinuousClock()
+        let started = clockNow.now
+        let calls = Task.detached { () -> Void in
+            engine.updateRemoteCommandCapabilities(firstCapabilities, for: playbackPlan.playbackSessionID)
+            returned.signal()
+            engine.setNowPlayingArtwork(artwork, for: playbackPlan.playbackSessionID)
+            returned.signal()
+        }
+        let bothReturned = waitForSignal(returned) && waitForSignal(returned)
+        let elapsed = durationSeconds(started.duration(to: clockNow.now))
+        #expect(bothReturned, "the calls waited \(formatSeconds(elapsed)) s on the occupied engine queue")
+        #expect(mediaControls.publications.count == published,
+                "nothing may publish until the occupied queue drains")
+
+        hold.release()
+        _ = await calls.value
+        try await waitUntil(
+            "the queued updates never published",
+            engine: engine,
+            timeout: 5
+        ) {
+            mediaControls.publications.count >= published + 2
+        }
+        let landed = Array(mediaControls.publications.dropFirst(published))
+        #expect(landed.first?.remoteCapabilities == firstCapabilities,
+                "the capability write lands first")
+        #expect(landed.first?.artworkImageData == nil,
+                "and it lands before the artwork that followed it")
+        #expect(landed.last?.artworkImageData == artwork, "the artwork lands after it")
+        #expect(landed.last?.remoteCapabilities == firstCapabilities)
+        #expect(engine.holdsArtworkForTesting(playbackPlan.playbackSessionID))
+
+        // The same holds once the queue is free: a later write still lands, and a withdrawal
+        // issued from outside the queue is still honoured.
+        engine.updateRemoteCommandCapabilities(secondCapabilities, for: playbackPlan.playbackSessionID)
+        try await waitUntil("the post-drain capability write never published", engine: engine, timeout: 5) {
+            mediaControls.publications.last?.remoteCapabilities == secondCapabilities
+        }
+
+        // The third call the core makes from there, a paused-selection withdrawal.
+        let next = plan(session: "async-next", attempt: "async-next-attempt", title: "Next")
+        let selection = DulcetSystemNowPlayingState(
+            sessionID: next.playbackSessionID,
+            metadata: next.metadata,
+            duration: 90,
+            position: 0,
+            rate: 0,
+            isPlaying: false,
+            seekability: .unknown,
+            remoteCapabilities: .init(allowsNext: true),
+            artworkImageData: Data([7])
+        )
+        #expect(engine.presentPausedSelection(selection, attemptID: next.attemptID))
+        #expect(engine.holdsArtworkForTesting(next.playbackSessionID))
+        let occupiedAgain = await hold.occupy(queue)
+        #expect(occupiedAgain, "the negative control did not hold the engine queue again")
+        let withdrew = DispatchSemaphore(value: 0)
+        let withdrawal = Task.detached { () -> Void in
+            engine.withdrawPausedSelection(for: next.attemptID)
+            withdrew.signal()
+        }
+        let withdrawalReturned = waitForSignal(withdrew)
+        #expect(withdrawalReturned, "the withdrawal waited on the occupied engine queue")
+        hold.release()
+        _ = await withdrawal.value
+        try await waitUntil("the queued withdrawal never landed", engine: engine, timeout: 5) {
+            !engine.holdsArtworkForTesting(next.playbackSessionID)
+        }
+    }
+}
+
+/// A serial queue held by one operation that cannot finish until the test lets it go: the shape
+/// of a busy engine queue while AVPlayer tears an item down or the audio session activates.
+private final class EngineQueueHold: @unchecked Sendable {
+    private let held = DispatchSemaphore(value: 0)
+
+    /// Return true only when the hold really started, which a queue that never took the
+    /// operation would otherwise hide.
+    func occupy(_ queue: DispatchQueue) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let started = DispatchSemaphore(value: 0)
+            queue.async {
+                started.signal()
+                self.held.wait()
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: started.wait(timeout: .now() + 5) == .success)
+            }
+        }
+    }
+
+    func release() { held.signal() }
 }
 
 extension SharedSystemCenterTests {
@@ -4111,6 +4252,14 @@ private final class ReentrantRemoteCommandRouter: DulcetRemotePlaybackCommandRou
         queue.async { serviced.signal() }
         return serviced.wait(timeout: .now() + 1) == .success
     }
+}
+
+/// True when the signal arrived within 2 s. A call that waits for the occupied engine queue waits
+/// until the test releases it, which comes only after this, so the budget can be generous enough
+/// for a loaded test host to schedule the calling task and still tell the two apart.
+/// Synchronous on purpose: no async context may block on a semaphore.
+private func waitForSignal(_ semaphore: DispatchSemaphore) -> Bool {
+    semaphore.wait(timeout: .now() + 2) == .success
 }
 
 private func execute(

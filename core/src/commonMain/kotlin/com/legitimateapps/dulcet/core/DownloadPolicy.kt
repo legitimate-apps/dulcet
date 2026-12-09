@@ -218,6 +218,8 @@ public data class DownloadRetryDecision(
     val exhausted: Boolean = false,
 )
 
+internal class HeldMediaBinding(val epoch: String?)
+
 internal class DownloadPolicyEngine(
     private val database: DulcetDatabase,
     internal val files: DownloadFileStore,
@@ -310,6 +312,13 @@ internal class DownloadPolicyEngine(
                 matchesMediaBinding(encoded, DownloadMediaBinding(second.providerInstanceId, second.normalizedBaseUrl, second.username))
         }
     } catch (_: Exception) { false }
+
+    /**
+     * The binding this engine holds for [serverId], without reading the database; null when it
+     * holds none yet. For a planner that compares it with the stored binding elsewhere.
+     */
+    internal fun heldMediaBinding(serverId: String): HeldMediaBinding? =
+        if (serverId in mediaBindingEpochs) HeldMediaBinding(mediaBindingEpochs[serverId]) else null
 
     internal fun ownsMediaServer(serverId: String): Boolean = !explicitlyBound || serverId in mediaBindingEpochs
 

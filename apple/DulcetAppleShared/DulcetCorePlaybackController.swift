@@ -8,11 +8,10 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool
     func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?)
     func setRemoteCommandRouter(_ router: (any DulcetRemotePlaybackCommandRouting)?)
-    @discardableResult
     func updateRemoteCommandCapabilities(
         _ capabilities: DulcetRemoteCommandCapabilities,
         for sessionID: DulcetPlaybackSessionID
-    ) -> Bool
+    )
     func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID)
     func wakeTransportRetries(topologyChanged: Bool)
 }
@@ -1929,7 +1928,28 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         )
         // An answer to a request the queue has moved past (AutoPlay switched off and on, the
         // queue replaced) is ignored by the core; this republishes either way.
-        applyEdit(queueClient.appendAutoplay(key: key, items: tracks.map(Self.queueItem)))
+        // The queue keeps the metadata of the rows it takes, so a relaunch names every one of
+        // them from this device, online or offline.
+        applyEdit(queueClient.appendAutoplay(key: key, items: tracks.map(Self.queueItem), account: account,
+                                             tracks: tracks.map(Self.autoplayTrack)))
+    }
+
+    private static func autoplayTrack(_ track: DulcetTrack) -> ApplePlaybackAutoplayTrackDto {
+        ApplePlaybackAutoplayTrackDto(
+            rawId: track.id.rawID,
+            title: track.title,
+            credits: track.credits.map { credit in
+                ApplePlaybackQueueCreditDto(role: credit.role == .albumArtist ? "AlbumArtist" : "Artist",
+                                            name: credit.name, artistRawId: credit.id?.rawID)
+            },
+            albumTitle: track.albumTitle,
+            albumRawId: track.albumID?.rawID,
+            discNumber: Int32(clamping: track.discNumber ?? -1),
+            trackNumber: Int32(clamping: track.trackNumber ?? -1),
+            durationMilliseconds: track.duration?.playbackMilliseconds ?? -1,
+            sourceContainer: track.sourceContainer?.coreContainer.name,
+            artworkKey: track.artwork.remoteReference?.artworkKey
+        )
     }
 
     private var sleepTimerState: DulcetSleepTimerState? {
@@ -2670,20 +2690,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         isPlaying: Bool,
         progressBegan: Bool
     ) -> DulcetNowPlaying {
-        let queue = snapshot.entries.compactMap { entry in
-            catalog[DulcetProviderItemID(
-                providerInstanceID: entry.providerInstanceId,
-                rawID: entry.rawId
-            )]
-        }
         let (queueEntries, currentEntryIndex) = presentedEntries(snapshot)
         let repeatMode = DulcetRepeatMode(rawValue: snapshot.repeatMode) ?? .off
         let index = Int(snapshot.currentIndex)
         return DulcetNowPlaying(
             sessionID: DulcetPlaybackSessionID(session.playbackSessionId),
             current: current,
-            queue: queue,
-            currentIndex: index,
+            // The rows and the current row's place among them, as every other publication gives
+            // them: an entry the catalog cannot name yet is left out, so the snapshot's index would
+            // mark a later row whenever one before the current entry is unnamed.
+            queue: queueEntries.map(\.track),
+            currentIndex: currentEntryIndex ?? index,
             sourceDisplayName: snapshot.entries.indices.contains(index)
                 ? snapshot.entries[index].sourceDisplayName
                 : nil,
@@ -3387,8 +3404,9 @@ private extension DulcetPlaybackObservationStatus {
 }
 
 private extension DulcetNowPlaying {
+    /// `queue` becomes the rows' tracks, so the current track's index in it is its row index.
     func withQueueRows(_ rows: [DulcetQueueEntry], currentEntryIndex: Int) -> Self {
-        .init(sessionID: sessionID, current: current, queue: rows.map(\.track), currentIndex: currentIndex,
+        .init(sessionID: sessionID, current: current, queue: rows.map(\.track), currentIndex: currentEntryIndex,
               sourceDisplayName: sourceDisplayName, source: source, elapsed: elapsed, isPlaying: isPlaying,
               outputName: outputName, volume: volume, audioFormat: audioFormat, phase: phase,
               seekability: seekability, progressBegan: progressBegan, repeatMode: repeatMode,

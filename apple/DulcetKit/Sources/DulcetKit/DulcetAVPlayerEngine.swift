@@ -44,6 +44,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private let queue: DispatchQueue
     private let queueKey = DispatchSpecificKey<UInt8>()
     private let mediaSamplingQueue: DispatchQueue
+    /// The queue AVFoundation hands every resource-loader callback to, separate from the engine
+    /// queue so a range request is never held behind item teardown, audio-session activation or a
+    /// Now Playing call, and none of those waits behind one. The delegate guards its own state.
+    private let resourceLoaderQueue: DispatchQueue
     private var player: AVQueuePlayer
     private let clock: any DulcetAVPlayerEngineClock
     private let usesAVFoundationMediaStack: Bool
@@ -236,6 +240,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         queue: DispatchQueue = DispatchQueue(label: "com.legitimateapps.dulcet.playback-engine"),
         mediaSamplingQueue: DispatchQueue = DispatchQueue(
             label: "com.legitimateapps.dulcet.playback-engine.media-sampling"
+        ),
+        resourceLoaderQueue: DispatchQueue = DispatchQueue(
+            label: "com.legitimateapps.dulcet.playback-engine.resource-loader"
         )
     ) {
         self.player = player
@@ -250,6 +257,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         self.remoteCommandCapabilities = remoteCommandCapabilities
         self.queue = queue
         self.mediaSamplingQueue = mediaSamplingQueue
+        self.resourceLoaderQueue = resourceLoaderQueue
         superInitQueue()
     }
 
@@ -443,11 +451,20 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         return presented
     }
 
+    /// Enqueues the withdrawal and returns; its order against the engine's other work is the
+    /// serial queue's. The core calls this on the main actor while starting and pausing, and
+    /// waiting there for a queue busy with an item teardown or a session activation is what held
+    /// the main thread for 0.4-0.6 s on every Pause (OBSERVED 2026-12-07).
     public func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?) {
-        performOnQueueSynchronously { [self] in
-            guard let pendingPausedSelection, attemptID == nil || pendingPausedSelection.attemptID == attemptID else { return }
-            stop(reason: .user, withdrawsSystemEntry: attemptID == nil ? .afterHandover : .immediately)
+        enqueue { [attemptID] engine in
+            engine.withdrawPausedSelectionOnQueue(for: attemptID)
         }
+    }
+
+    private func withdrawPausedSelectionOnQueue(for attemptID: DulcetPlaybackAttemptID?) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let pendingPausedSelection, attemptID == nil || pendingPausedSelection.attemptID == attemptID else { return }
+        stop(reason: .user, withdrawsSystemEntry: attemptID == nil ? .afterHandover : .immediately)
     }
 
     private func publishPendingPausedSelection() {
@@ -465,37 +482,52 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         ))
     }
 
-    /// Applies queue/role capability changes to the named current session, including after failure.
-    @discardableResult
+    /// Applies queue/role capability changes to the named current session, including after
+    /// failure. It enqueues the work and returns: the core calls it on every publication, and a
+    /// synchronous wait there parked the main actor behind the engine queue. The `Bool` used to
+    /// report whether the session was the engine's, read before this returned; nothing acts on it,
+    /// and answering it would mean waiting for the queue again.
     public func updateRemoteCommandCapabilities(
         _ capabilities: DulcetRemoteCommandCapabilities,
         for sessionID: DulcetPlaybackSessionID
-    ) -> Bool {
-        var applied = false
-        performOnQueueSynchronously { [self] in
-            guard current?.plan.playbackSessionID == sessionID || pendingPausedSelection?.state.sessionID == sessionID else { return }
-            applied = true
-            guard remoteCommandCapabilities != capabilities else { return }
-            remoteCommandCapabilities = capabilities
-            if let current { publishNowPlaying(current) }
-            else { publishPendingPausedSelection() }
+    ) {
+        enqueue { [capabilities, sessionID] engine in
+            engine.applyRemoteCommandCapabilitiesOnQueue(capabilities, for: sessionID)
         }
-        return applied
+    }
+
+    private func applyRemoteCommandCapabilitiesOnQueue(
+        _ capabilities: DulcetRemoteCommandCapabilities,
+        for sessionID: DulcetPlaybackSessionID
+    ) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard current?.plan.playbackSessionID == sessionID || pendingPausedSelection?.state.sessionID == sessionID else { return }
+        guard remoteCommandCapabilities != capabilities else { return }
+        remoteCommandCapabilities = capabilities
+        if let current { publishNowPlaying(current) }
+        else { publishPendingPausedSelection() }
     }
 
     /// Supplies artwork for a session's system Now Playing entry. It may arrive before the session
     /// is current (a preloaded next item), in which case it is shown when the session takes over.
+    /// Like the capability write, it enqueues: artwork resolution finishes on an engine callback
+    /// while a start is still tearing down the previous item.
     public func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID) {
-        performOnQueueSynchronously { [self] in
-            guard current?.plan.playbackSessionID == sessionID ||
-                preloaded?.plan.playbackSessionID == sessionID ||
-                pendingPausedSelection?.state.sessionID == sessionID else { return }
-            artworkBySession[sessionID] = imageData
-            if let current, current.plan.playbackSessionID == sessionID {
-                publishNowPlaying(current)
-            } else if pendingPausedSelection?.state.sessionID == sessionID {
-                publishPendingPausedSelection()
-            }
+        enqueue { [imageData, sessionID] engine in
+            engine.applyNowPlayingArtworkOnQueue(imageData, for: sessionID)
+        }
+    }
+
+    private func applyNowPlayingArtworkOnQueue(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard current?.plan.playbackSessionID == sessionID ||
+            preloaded?.plan.playbackSessionID == sessionID ||
+            pendingPausedSelection?.state.sessionID == sessionID else { return }
+        artworkBySession[sessionID] = imageData
+        if let current, current.plan.playbackSessionID == sessionID {
+            publishNowPlaying(current)
+        } else if pendingPausedSelection?.state.sessionID == sessionID {
+            publishPendingPausedSelection()
         }
     }
 
@@ -660,13 +692,13 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             return
         }
         guard plan.deliveryProtocol == .httpProgressive else {
-            withdrawPausedSelection(for: plan.attemptID)
+            withdrawPausedSelectionOnQueue(for: plan.attemptID)
             emit(.failedBeforeStart(attemptID: plan.attemptID, error: .unsupportedPlan))
             completion(.rejected(commandID: commandID, reason: .unsupported))
             return
         }
         guard let resource = plan.resource as? any DulcetPlaybackResourceLoading else {
-            withdrawPausedSelection(for: plan.attemptID)
+            withdrawPausedSelectionOnQueue(for: plan.attemptID)
             emit(.failedBeforeStart(attemptID: plan.attemptID, error: .unsupportedPlan))
             completion(.rejected(commandID: commandID, reason: .unsupported))
             return
@@ -947,7 +979,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             string: "\(DulcetAVAssetResourceLoaderDelegate.scheme)://playback/\(UUID().uuidString)"
         )!
         let asset = AVURLAsset(url: opaqueURL)
-        asset.resourceLoader.setDelegate(loader, queue: queue)
+        asset.resourceLoader.setDelegate(loader, queue: resourceLoaderQueue)
         let item = AVPlayerItem(asset: asset)
         let context = PlayerItemContext(
             plan: plan,
@@ -1725,7 +1757,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             cancelAudioSessionGrace = nil
             return true
         } catch {
-            withdrawPausedSelection(for: plan.attemptID)
+            withdrawPausedSelectionOnQueue(for: plan.attemptID)
             emit(.failedBeforeStart(attemptID: plan.attemptID, error: .engine))
             completion(.rejected(commandID: commandID, reason: .failed(.engine)))
             return false

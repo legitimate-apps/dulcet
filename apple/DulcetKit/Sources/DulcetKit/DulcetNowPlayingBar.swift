@@ -92,7 +92,7 @@ struct DulcetNowPlayingBar: View {
             if style == .expanded {
                 Spacer(minLength: DulcetSpacing.sm)
                 if let player = store.snapshot.nowPlaying {
-                    DulcetNowPlayingBarProgress(player: player, onSeek: { store.sendPlaybackControl(.seek($0)) })
+                    DulcetNowPlayingBarProgress(store: store, player: player, onSeek: { store.sendPlaybackControl(.seek($0)) })
                         .frame(maxWidth: 420)
                 }
                 Spacer(minLength: DulcetSpacing.sm)
@@ -229,7 +229,9 @@ struct DulcetNowPlayingBar: View {
             // Under the words it measures. Along the capsule's bottom edge a straight line
             // stopped short of the rounded ends and read as detached.
             if wideCompact, style == .compact, !inline, let player = store.snapshot.nowPlaying {
-                ProgressView(value: player.progressFraction ?? 0)
+                DulcetLivePlaybackTime(store: store) { elapsed in
+                    ProgressView(value: player.progressFraction(at: elapsed) ?? 0)
+                }
                     .tint(.primary.opacity(0.45))
                     .scaleEffect(y: 0.6)
                     .frame(maxWidth: .infinity)
@@ -534,14 +536,18 @@ private struct DulcetMiniPlayerAccessoryLayout<Content: View>: View {
 #endif
 
 /// The expanded bar's elapsed/remaining line. Read-only: seeking lives in the full player.
+/// It reads the live position itself, so each playback tick redraws only this.
 private struct DulcetNowPlayingBarProgress: View {
+    let store: DulcetPresentationStore
     let player: DulcetNowPlaying
     let onSeek: (Duration) -> Void
     @State private var position: Double?
 
     var body: some View {
+        let elapsed = store.playbackElapsed
+        let remaining = player.duration.map { max(.zero, $0 - elapsed) }
         VStack(spacing: 2) {
-            Slider(value: Binding(get: { position ?? (player.duration == nil ? 0 : player.elapsed.dulcetSeconds) }, set: { position = $0 }), in: 0...(player.duration?.dulcetSeconds ?? 1)) { editing in
+            Slider(value: Binding(get: { position ?? (player.duration == nil ? 0 : elapsed.dulcetSeconds) }, set: { position = $0 }), in: 0...(player.duration?.dulcetSeconds ?? 1)) { editing in
                 guard !editing, let position else { return }
                 onSeek(.milliseconds(Int64((position * 1_000).rounded())))
                 self.position = nil
@@ -550,16 +556,16 @@ private struct DulcetNowPlayingBarProgress: View {
             .controlSize(.small)
             .accessibilityLabel(DulcetStrings.nowPlaying)
             HStack {
-                Text(player.elapsed.dulcetDuration)
+                Text(elapsed.dulcetDuration)
                 Spacer()
-                Text(player.remaining.map { DulcetStrings.remaining($0.dulcetDuration) } ?? DulcetStrings.readerTrackDurationUnknown)
+                Text(remaining.map { DulcetStrings.remaining($0.dulcetDuration) } ?? DulcetStrings.readerTrackDurationUnknown)
             }
             .font(.caption2.monospacedDigit())
             .dulcetForeground(.secondaryTextOnRegularMaterial)
         }
         .accessibilityElement(children: .contain)
         .accessibilityValue(DulcetStrings.playbackProgress(
-            elapsed: player.elapsed.dulcetDuration,
+            elapsed: elapsed.dulcetDuration,
             duration: player.duration.dulcetDuration
         ))
     }

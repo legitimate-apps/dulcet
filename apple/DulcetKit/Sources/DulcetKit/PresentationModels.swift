@@ -715,11 +715,13 @@ public struct DulcetNowPlaying: Sendable, Hashable {
     public let sourceDisplayName: String?
     /// Where the current entry was played from, kind and id, when the player knows.
     public let source: DulcetPlaybackSource?
-    public let elapsed: Duration
+    public internal(set) var elapsed: Duration
     /// The current decoder's duration, falling back to positive server metadata until Ready.
     public let duration: Duration?
     public var remaining: Duration? { duration.map { max(.zero, $0 - elapsed) } }
-    public var progressFraction: Double? {
+    public var progressFraction: Double? { progressFraction(at: elapsed) }
+    /// The fraction at a live position (``DulcetPresentationStore/playbackElapsed``).
+    public func progressFraction(at elapsed: Duration) -> Double? {
         guard let duration, duration > .zero else { return nil }
         return min(1, max(0, elapsed.dulcetSeconds / duration.dulcetSeconds))
     }
@@ -875,7 +877,7 @@ public struct DulcetSnapshot: Sendable, Hashable,
     public let recentlyAddedTracks: [DulcetTrack]
     public let selectedAlbum: DulcetAlbum?
     public let selectedArtist: DulcetArtist?
-    public let nowPlaying: DulcetNowPlaying?
+    public internal(set) var nowPlaying: DulcetNowPlaying?
     /// The playback surface's status, carried on every snapshot whatever the destination, so a
     /// persistent now-playing bar can say "preparing" or "failed" rather than vanishing.
     public let playbackStatus: DulcetPlaybackSurfaceStatus

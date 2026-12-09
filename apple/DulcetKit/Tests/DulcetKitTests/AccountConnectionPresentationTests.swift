@@ -1460,7 +1460,7 @@ func failedCredentialDeletionKeepsConnectedLibraryIntactAndCanBeRetried() async 
 }
 
 @Test @MainActor
-func connectedAccountLoadsOnlyServerSuppliedArtworkKeysWithCurrentCredentials() {
+func connectedAccountLoadsOnlyServerSuppliedArtworkKeysWithCurrentCredentials() async {
     let connector = ControlledAccountConnector()
     let artworkFetcher = ControlledArtworkFetcher()
     let source = DulcetAccountDataSource(
@@ -1495,6 +1495,7 @@ func connectedAccountLoadsOnlyServerSuppliedArtworkKeysWithCurrentCredentials() 
     #expect(artworkFetcher.requests[0].username == "listener")
     #expect(artworkFetcher.requests[0].password == "fixture-password")
     artworkFetcher.complete(.loaded(Data([1, 2, 3])))
+    await artworkSettles { outcome != nil }
     guard case let .loaded(data)? = outcome else {
         Issue.record("Artwork completion did not preserve the loaded bytes")
         return
@@ -4692,7 +4693,7 @@ func anArtworkViewDrawnBeforeTheAccountConnectedLoadsOnceItConnects() async {
 #endif
 
 @Test @MainActor
-func savedAccountLoadsDeviceArtworkBeforeNegotiation() throws {
+func savedAccountLoadsDeviceArtworkBeforeNegotiation() async throws {
     let request = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid",
         username: "listener", password: "fixture-password", allowLocalHTTP: false)
     let connector = ControlledAccountConnector()
@@ -4709,6 +4710,7 @@ func savedAccountLoadsDeviceArtworkBeforeNegotiation() throws {
     #expect(connector.requests.count == 1)
     #expect(fetcher.requests.count == 1)
     fetcher.complete(.loaded(png))
+    await artworkSettles { loaded != nil }
     #expect(loaded == png)
     #expect(fetcher.requests.first?.cachedOnly == true)
     var second: Data?
@@ -4724,7 +4726,7 @@ func savedAccountLoadsDeviceArtworkBeforeNegotiation() throws {
 }
 
 @Test @MainActor
-func aSeenCoverIsServedSynchronouslyWithoutAnotherArtworkRead() throws {
+func aSeenCoverIsServedSynchronouslyWithoutAnotherArtworkRead() async throws {
     let connector = ControlledAccountConnector()
     let fetcher = ControlledArtworkFetcher()
     let source = DulcetAccountDataSource(connector: connector, artworkFetcher: fetcher,
@@ -4738,8 +4740,10 @@ func aSeenCoverIsServedSynchronouslyWithoutAnotherArtworkRead() throws {
         normalizedServerURL: "https://music.example.invalid")))
     let reference = DulcetArtworkReference(serverID: "art-provider", artworkKey: "cover:versioned")
     let png = try artworkMemoryFixturePNG()
-    _ = store.loadArtwork(reference, sizeBucket: .pixels256) { _ in }
+    var first = false
+    _ = store.loadArtwork(reference, sizeBucket: .pixels256) { _ in first = true }
     fetcher.complete(.loaded(png))
+    await artworkSettles { first }
     var loaded: Data?
     let second = store.loadArtwork(reference, sizeBucket: .pixels256) {
         if case let .loaded(data) = $0 { loaded = data }
@@ -4747,6 +4751,15 @@ func aSeenCoverIsServedSynchronouslyWithoutAnotherArtworkRead() throws {
     #expect(second == nil)
     #expect(loaded == png)
     #expect(fetcher.requests.count == 1)
+}
+
+/// Fetched covers are decoded off the main actor before the cache admits them and the caller
+/// hears, so a test waits for that hop.
+@MainActor
+func artworkSettles(_ condition: () -> Bool) async {
+    for _ in 0..<200 where !condition() {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
 }
 
 func artworkMemoryFixturePNG() throws -> Data {
@@ -4785,6 +4798,7 @@ func signOutClearsDecodedArtworkAndRejectsLateArtworkCompletion() async throws {
     let png = try artworkMemoryFixturePNG()
     _ = store.loadArtwork(seen, sizeBucket: .pixels256) { _ in }
     fetcher.complete(.loaded(png))
+    await artworkSettles { store.cachedArtwork(seen, sizeBucket: .pixels256) != nil }
     #expect(store.cachedArtwork(seen, sizeBucket: .pixels256) != nil)
     var lateWasDelivered = false
     _ = store.loadArtwork(pending, sizeBucket: .pixels256) { _ in lateWasDelivered = true }
@@ -4793,6 +4807,7 @@ func signOutClearsDecodedArtworkAndRejectsLateArtworkCompletion() async throws {
     #expect(try credentials.load() == nil)
     #expect(fetcher.removedServerIDs == ["art-provider"])
     fetcher.complete(.loaded(png))
+    for _ in 0..<20 { try await Task.sleep(for: .milliseconds(10)) }
     #expect(!lateWasDelivered)
     // Reusing the fixture provider id makes this detect retained pixels, rather than merely
     // passing because the source rejects a reference after its account id is cleared.

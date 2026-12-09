@@ -216,6 +216,13 @@ public final class DulcetLibrarySession {
     private var heldUnreachable: (timer: any DulcetLibraryReaderCancellable, since: ContinuousClock.Instant)?
     private var recoveryGrace: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var connectionAttempt = 0
+    /// The reader generation of a reconnect this session started and has not seen answered, and
+    /// whether another request arrived while it ran (§16.14, round 18): many requests during one
+    /// reconnect make one follow-up, not one each, and a request answered straight away never
+    /// starts a follow-up. Keyed on the generation because a replaced reader's reconnect is never
+    /// answered to this session: a plain flag would stay set and swallow every later reconnect.
+    @ObservationIgnored private var reconnectInFlightGeneration: Int?
+    @ObservationIgnored private var reconnectFollowUp = false
     @ObservationIgnored private var requestedInitialMyLibraryRefresh = false
     @ObservationIgnored private var serverAnswerRevision = 0
     @ObservationIgnored private var surfaceFailureRevision = 0
@@ -593,6 +600,12 @@ public final class DulcetLibrarySession {
     /// setup failed has nothing to reconnect: it is replaced by a new one, which connects.
     public func reconnect() {
         failedWindowReconnectRearms = 0
+        if reconnectInFlightGeneration == readerGeneration {
+            // A reconnect is running: whatever is asked for now is answered by one follow-up
+            // when it answers, however many arrive (§16.14, round 18).
+            reconnectFollowUp = true
+            return
+        }
         performReconnect()
     }
 
@@ -606,7 +619,19 @@ public final class DulcetLibrarySession {
             retrySetup()
             return
         }
-        observeConnection(start: reader.reconnect)
+        let generation = readerGeneration
+        reconnectInFlightGeneration = generation
+        reconnectFollowUp = false
+        observeConnection(start: reader.reconnect) { [weak self] _ in
+            // Only the reconnect this state belongs to clears it: an answer for a reader that was
+            // replaced meanwhile is not this one's, and the new reader is not waiting on it.
+            guard let self, self.reconnectInFlightGeneration == generation,
+                  self.readerGeneration == generation, self.reader === reader else { return }
+            self.reconnectInFlightGeneration = nil
+            guard self.reconnectFollowUp else { return }
+            self.reconnectFollowUp = false
+            self.performReconnect()
+        }
     }
 
     private func observeConnection(
@@ -669,6 +694,11 @@ public final class DulcetLibrarySession {
             } else {
                 if recovers, !serverIdentityRejected {
                     beginRecoveryGrace()
+                    // A new path retires a reconnect still running on the old one, which then
+                    // answers "unreachable" about a route the phone has left. The attempt moves on so
+                    // that answer is dropped, as a fresh reconnect's start would have dropped it; the
+                    // reconnect asked for below runs as its follow-up once it has answered.
+                    if reconnectInFlightGeneration == readerGeneration { connectionAttempt += 1 }
                     reader.networkPathRestored()
                     reconnect()
                 } else {
@@ -1362,6 +1392,12 @@ public final class DulcetReaderSearchModel {
     @ObservationIgnored private var subscription: (any DulcetLibrarySearchSubscribing)?
     @ObservationIgnored private var subscribedGeneration: Int?
     @ObservationIgnored private var subscriptionRevision = 0
+    /// The session and reader generation the held publication was answered by: rows are kept across
+    /// a reopen only for the reader that answered them, never another account's or server's.
+    @ObservationIgnored private var publicationSource: (session: ObjectIdentifier, generation: Int)?
+    /// Whether the open subscription has answered yet. Rows kept across a reopen were the last
+    /// subscription's, so the reopened one's first server answer is still a fresh one.
+    @ObservationIgnored private var subscriptionAnswered = false
 
     public init() {}
 
@@ -1371,17 +1407,31 @@ public final class DulcetReaderSearchModel {
         if subscription == nil || subscribedGeneration != session.readerGeneration {
             close()
             let revision = subscriptionRevision
-            publication = nil
+            // Coming back to Search with the same text keeps the answer held for it: the reader is
+            // asked again, but the screen does not flash "Searching the server..." and wait for an
+            // answer it already has (§16.15, round 18). Another text's answer is not kept, nor one
+            // a replaced reader gave (another account or server): that reader answered nothing for
+            // this one.
+            let source = (session: ObjectIdentifier(session), generation: session.readerGeneration)
+            if publication?.query != query || publicationSource?.session != source.session
+                || publicationSource?.generation != source.generation {
+                publication = nil
+                publicationSource = nil
+            }
             subscribedGeneration = session.readerGeneration
+            subscriptionAnswered = false
             subscription = session.subscribeSearch { [weak self, weak session] publication in
                 guard let self, let session, self.subscriptionRevision == revision,
                       publication.query == self.query else { return }
                 if publication.scope.isConnectionFailure {
                     session.noteSurfaceTransportFailure()
-                } else if publication.scope == .serverAndDevice, self.current?.scope != .serverAndDevice {
+                } else if publication.scope == .serverAndDevice,
+                          self.current?.scope != .serverAndDevice || !self.subscriptionAnswered {
                     session.noteFreshServerAnswer()
                 }
                 self.publication = publication
+                self.publicationSource = source
+                self.subscriptionAnswered = true
             }
         }
         subscription?.updateQuery(query)

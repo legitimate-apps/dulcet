@@ -290,6 +290,73 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                        "the restored start still resumes from the saved position")
     }
 
+    /// AutoPlay answers with eight tracks no library read has seen, then the app is killed. The
+    /// relaunch has no network: a queued-track lookup is never answered. Every AutoPlay row is
+    /// still named at once, in order, from what the device kept when the queue took the rows.
+    func testAutoPlayRowsRestoreFromTheDeviceAfterARelaunchWithNoNetwork() async throws {
+        let seed = makeFixture(tracks: ["only"])
+        let autoplayIDs = (1...8).map { "unseen-\($0)" }
+        let answer = autoplayIDs.map { rawID in
+            DulcetTrack(
+                id: DulcetProviderItemID(providerInstanceID: provider, rawID: rawID),
+                title: "AutoPlay \(rawID)",
+                credits: [DulcetCredit(role: .artist, name: "Artist \(rawID)",
+                                       id: DulcetProviderItemID(providerInstanceID: provider, rawID: "artist-\(rawID)"))],
+                albumTitle: "Album \(rawID)",
+                duration: .seconds(200),
+                sourceContainer: .flac,
+                mediaSourceID: nil,
+                artwork: DulcetArtwork(seed: rawID, palette: .indigoCoral,
+                                       remoteReference: DulcetArtworkReference(serverID: provider, artworkKey: "cover-\(rawID)")),
+                albumID: DulcetProviderItemID(providerInstanceID: provider, rawID: "album-\(rawID)")
+            )
+        }
+        seed.controller.startAutoplayCandidates = { _, _, _, _, completion in
+            completion(.init(tracks: answer, errorKind: nil, retryAfterMilliseconds: nil))
+            return HeldAutoplayOperation()
+        }
+        enableAutoplay(seed)
+        seed.controller.replaceQueueAndPlay(seed.intent(startIndex: 0))
+        let playing = try await seed.waitForPrepare(rawID: "only")
+        seed.emit(.ready(attemptID: playing, duration: 120, seekability: .seekable))
+        seed.emit(.playbackProgressBegan(attemptID: playing, wallClock: Date(), mediaPosition: 1))
+        await seed.waitFor { seed.queue.snapshot().snapshot?.entries.count == 1 + autoplayIDs.count }
+        XCTAssertEqual(seed.queue.snapshot().snapshot?.entries.map(\.rawId), ["only"] + autoplayIDs,
+                       "the queue took every AutoPlay row")
+        seed.emit(.paused(attemptID: playing, position: 30))
+        await seed.waitFor { seed.queue.snapshot().snapshot?.currentSession?.phase == "Paused" }
+
+        // The relaunch's reader knows only the track that was playing. A queued-track lookup is
+        // never answered, as with no network; the server is marked available so that any row
+        // still unnamed would be asked for, and be seen asking.
+        let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
+        let engine = RecordingCommandEngine()
+        let cached = seed.tracks.filter { $0.id.rawID == "only" }
+        let controller = DulcetCorePlaybackController(queueClient: queue, engine: engine, catalog: cached)
+        defer { controller.disconnect(); queue.close() }
+        controller.configure(account: account(provider))
+        var asked: [String] = []
+        controller.lookupQueuedTrack = { id, _ in
+            asked.append(id.rawID)
+            return HeldQueueTrackLookup()
+        }
+        controller.restorePersistedQueue(with: cached, catalogCoverage: .wholeLibrary)
+        controller.setServerAvailable(true)
+
+        let restored = try XCTUnwrap(controller.currentPresentation.nowPlaying)
+        XCTAssertEqual(restored.queueEntries.map(\.track.id.rawID), ["only"] + autoplayIDs,
+                       "every AutoPlay row is named at launch, in order, before any network read")
+        let last = try XCTUnwrap(restored.queueEntries.last?.track)
+        XCTAssertEqual(last.title, "AutoPlay unseen-8")
+        XCTAssertEqual(last.credits.map(\.name), ["Artist unseen-8"])
+        XCTAssertEqual(last.albumTitle, "Album unseen-8")
+        XCTAssertEqual(last.albumID?.rawID, "album-unseen-8")
+        XCTAssertEqual(last.artwork.remoteReference?.artworkKey, "cover-unseen-8")
+        XCTAssertEqual(last.duration, .seconds(200))
+        XCTAssertEqual(asked, [], "no row waited on a lookup")
+        XCTAssertEqual(engine.count("play"), 0, "a cold restore never starts playing")
+    }
+
     /// The server drops while the fill's reads are out and comes back before they answer. The
     /// late answers belong to the old connection and change nothing; the new connection reads
     /// the rows again and shows them.
@@ -3721,9 +3788,8 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
     func updateRemoteCommandCapabilities(
         _ capabilities: DulcetRemoteCommandCapabilities,
         for sessionID: DulcetPlaybackSessionID
-    ) -> Bool {
+    ) {
         lock.withLock { capabilityStorage.append((sessionID, capabilities)) }
-        return true
     }
 
     func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID) {

@@ -6,11 +6,15 @@ import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import app.cash.sqldelight.db.SqlDriver
+import com.legitimateapps.dulcet.database.DulcetDatabase
 import platform.Foundation.timeIntervalSince1970
 import platform.Foundation.NSData
 import platform.Foundation.NSMutableData
@@ -140,6 +144,17 @@ public class AppleOfflineLibraryHydrationDto internal constructor(
     public val albumIds: List<String>,
     public val trackIds: List<String>,
     public val playlistIds: List<String>,
+)
+
+/**
+ * Whether My Library's reconcile would change anything now, decided off the main thread
+ * ([AppleDownloadClient.planMyLibraryReconcile]). [needsReconcile] is true whenever the plan could
+ * not tell, so the caller falls back to [AppleDownloadClient.reconcileMyLibrary]. [hydration] is
+ * what [AppleDownloadClient.missingAutomaticDownloadDetails] would answer, or null when unknown.
+ */
+public class AppleMyLibraryReconcilePlanDto internal constructor(
+    public val needsReconcile: Boolean,
+    public val hydration: AppleOfflineLibraryHydrationDto?,
 )
 
 public class AppleOfflineLibraryStorageDto internal constructor(
@@ -298,6 +313,13 @@ public class AppleDownloadClient(
     private var closed = false
     private var initializationFailed = false
     private var bindingPurgedDownloadIds = emptySet<DownloadId>()
+    // My Library's planner: reads only, on its own connection, on its own serial lane, so a
+    // library page arriving never reads or writes SQLite on the main thread. Touched only on
+    // [plannerLane].
+    private val plannerLane = Dispatchers.Default.limitedParallelism(1)
+    private var plannerDriver: SqlDriver? = null
+    private var planner: OfflineLibraryReconcilePlanner? = null
+    private var plannerClosed = false
     private val identityAuthorization = AppleLibraryReaderIdentityAuthorization.capture(databaseName, account.providerInstanceId)
     private var identityRejected: Boolean
         get() = identityAuthorization.currentToken() == null
@@ -1081,6 +1103,48 @@ public class AppleDownloadClient(
         AppleOfflineLibraryChangeDto(reconciled.removed.map { it.downloadId.value }, true, null)
     } catch (_: Throwable) { AppleOfflineLibraryChangeDto(emptyList(), false, "persistence") }
 
+    /**
+     * Decides off the main thread whether [reconcileMyLibrary] would change anything, and reads
+     * what [missingAutomaticDownloadDetails] would answer. Call on the main thread; nothing here
+     * reads the database on it. [completion] runs once, on the main thread, unless the operation is
+     * cancelled. Closing the client does not cancel it: a plan that finishes after close answers
+     * `needsReconcile` true, and the caller drops answers from a closed client. The answer can be
+     * stale by the time it arrives: run it
+     * again after every change, and treat `needsReconcile` false as "nothing to do for the state
+     * this plan read", never as a verdict on a later one.
+     */
+    public fun planMyLibraryReconcile(
+        allowNewDownloads: Boolean,
+        completion: (AppleMyLibraryReconcilePlanDto) -> Unit,
+    ): AppleDownloadOperation {
+        // Captured on the caller's thread from memory: the policy's binding and protected set.
+        val held = if (reconciled && !closed && !initializationFailed) engine?.heldMediaBinding(account.providerInstanceId) else null
+        val protected = offline?.protectedIdentities().orEmpty()
+        val serverId = account.providerInstanceId
+        return AppleDownloadOperationImpl(scope) {
+            val plan = if (held == null) null else try {
+                withContext(plannerLane) { openPlanner()?.plan(serverId, held.epoch, protected, allowNewDownloads) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) { null }
+            val dto = AppleMyLibraryReconcilePlanDto(
+                plan?.needsReconcile ?: true,
+                plan?.hydration?.let { AppleOfflineLibraryHydrationDto(it.enabled, it.albumIds, it.trackIds, it.playlistIds) },
+            )
+            try { completion(dto) } catch (_: Throwable) { }
+        }
+    }
+
+    /** Planner lane only. */
+    private fun openPlanner(): OfflineLibraryReconcilePlanner? {
+        if (plannerClosed) return null
+        planner?.let { return it }
+        // Its own pool: a plan never waits for, or holds, the connection the main thread reads on.
+        val driver = DulcetDriverFactory(databaseName = databaseName).createIndependentDriver()
+        plannerDriver = driver
+        return OfflineLibraryReconcilePlanner(DulcetDatabase(driver)).also { planner = it }
+    }
+
     public fun reconcileMyLibrary(allowNewDownloads: Boolean, credentialGeneration: Long, wallClockMilliseconds: Long): AppleOfflineLibraryChangeDto = try {
         requireReconciled()
         val changed = requireNotNull(offline).reconcileFromSeenCache(account.providerInstanceId, credentialGeneration, wallClockMilliseconds,
@@ -1230,6 +1294,13 @@ public class AppleDownloadClient(
 
     public fun close() {
         closed = true
+        // Behind any plan already running on the lane, which is serial.
+        CoroutineScope(plannerLane).launch {
+            plannerClosed = true
+            planner = null
+            try { plannerDriver?.close() } catch (_: Throwable) { }
+            plannerDriver = null
+        }
         try { offline?.close() } catch (_: Throwable) { }
         try {
             requestClient?.close()

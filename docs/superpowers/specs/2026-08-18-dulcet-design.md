@@ -396,6 +396,12 @@ horizontal size class**, never by the device:
   sidebar row -- returns it to its root, as every tab bar does. The stack is held by the
   presentation store, not derived from the source's snapshot: a snapshot describes one destination
   at a time, and deriving the stack from it reset Library to its grid on every return.
+- **A playing track's clock redraws only the clock.** The position the player publishes twice a
+  second reaches only the views that draw time (the bar's progress line, Now Playing's slider and
+  times, lyrics) through the store's live `playbackElapsed`; a publication that changes nothing
+  but that position does not re-evaluate the screens that read the snapshot, so Listen Now scrolls
+  while a song plays without redrawing every card. A read of the snapshot at the moment of an
+  action (seek back, seek forward) still gets the live position (§28, 2026-12-08).
 - **A window crossing the size-class boundary loses nothing.** The shell swaps between tab bar and
   sidebar keeping the selected destination and every stack. The player keeps its hosting controller
   while its layout follows the window; there is no dismissal and re-presentation between styles.
@@ -3433,8 +3439,12 @@ the switch.
   the current entry as always. Switching AutoPlay off, or turning Shuffle or Repeat on, removes the
   AutoPlay entries that have not played; the current one plays on.
 - **A relaunch shows every persisted AutoPlay row.** The queue keeps each row's identity and policy
-  when the process exits; what it does not keep is the display metadata of a row nobody had read
-  yet, which lived only in that process's memory. On the next launch the shell reads the missing
+  when the process exits. On Apple, when the queue takes AutoPlay's answer, the device also keeps
+  each taken track's display metadata in the account's seen-cache — only for tracks it holds no row
+  for, at the lowest issue sequence so any later read replaces it, as a song lookup so it never marks
+  a gone track present, and without library membership — so the next launch names those rows from
+  the device, with or without a network. What it cannot name (a row the cache lost, or another
+  platform's queue) is read as follows. On the next launch the shell reads the missing
   metadata for the AutoPlay rows after the current entry — at most 25 of them, at most 2 reads in
   flight, so playback's own start and preload reads never wait behind them — merges each answer
   into its track catalog and refreshes Up Next's rows, so Up Next shows every row the queue kept, in
@@ -4773,6 +4783,23 @@ OBSERVED by `aReachabilityBlipShorterThanTheGraceNeverTakesTheReaderOffline`,
 `LibraryReachabilityGraceTest` (Android phone app, production session, Robolectric's connectivity
 shadow and virtual main-looper clock); each fails when the report is told at once.
 
+**A new path is a new route, and one reconnect runs at a time** (§28, 2026-12-08). Apple compares
+the route a path report describes — its status, the kinds and names of the interfaces the path
+uses, whether it is constrained or expensive, and its gateways — not the whole `NWPath`, so an
+interface the path does not use (a cellular interface that cannot carry data, blinking beside
+working Wi-Fi) changes nothing. Wi-Fi to cellular, or to another Wi-Fi network on another gateway
+or interface, is still a new path; two networks that share a gateway address on one interface read
+as one route, and a move between them is ASSUMED to pass through an unsatisfied path, which is a
+change. While a reconnect runs, further requests for one join it as a single follow-up that runs
+when it answers, and a reconnect of a reader since replaced holds nothing back. A new path still
+retires the running reconnect (§28, 2026-11-27); that reconnect's "unreachable" answer is about a
+route the device has left, so it is dropped as the start of a new reconnect would drop it, and the
+follow-up reconnects on the new path. OBSERVED by `aRouteKeyIgnoresInterfacesThePathDoesNotUse`,
+`reconnectsAskedForWhileOneRunsCoalesceIntoAtMostOneFollowUp`,
+`aReconnectLeftRunningByAReplacedReaderDoesNotHoldBackTheNewReadersReconnects` and
+`aReconnectRetiredByANewPathIsNotTakenAsTheServerGone` (DulcetKit); the last fails when the answer
+is acted on.
+
 A reconnect whose epoch reading fails stops there — the flush of step 1 may already have sent
 changes, but a reader that was offline stays offline and nothing is revalidated — and says which
 failure. What tries again is below.
@@ -4974,7 +5001,11 @@ closed says nothing more) or `ReaderFailed` (Android, the racing-close rule of �
 it. Every failure the facade states
 names the query last typed, and keeps the rows already shown only when they answer that query
 (`SearchFacadeMemory`), so a shell that matches a publication to the text in the field shows the
-failure instead of waiting for an answer that will not come. Try Again does something real for a
+failure instead of waiting for an answer that will not come. Leaving Search and coming back
+to the same text keeps the rows the same reader gave while it is asked again, so the screen does not
+wait for an answer it already holds; rows a replaced reader gave (another account or server) are not
+kept, and the reopened subscription's first server answer still counts as a fresh one (§28,
+2026-12-08). Try Again does something real for a
 reader failure: on Android, `refresh` with no session retries setup — the search then opens with the
 query last typed, or says again that the reader failed — and phone and TV draw `ReaderFailed` with
 no rows as "Search could not be completed — Nothing on this device matches, and something went
@@ -5412,7 +5443,11 @@ A saved or connecting account reads cached artwork from the device without waiti
 negotiation and without sending an artwork request. Only a connected account may fetch a cache
 miss. Connecting does not refetch a cached cover. A bounded decoded-image memory cache supplies
 an already seen cover on the first paint, including another size bucket while the requested size
-loads. A saved larger size can satisfy a smaller request. If the requested size is unavailable
+loads. Covers are decoded off the main thread, and the check for a server's stock picture runs
+there too, so a cover that arrives while a row scrolls costs that frame nothing. The memory cache
+holds a home screen's covers (160 MB and 400 entries, about 140 covers at the 512 px bucket), gives
+all of it back when the system reports memory pressure, and trims to the most recently used 32 MB
+when the app goes to the background. A saved larger size can satisfy a smaller request. If the requested size is unavailable
 from the server, the same account and artwork key can use another size from disk. The alternative
 is recorded under its own size in memory. Disk cache accounting is incremental after one inventory;
 eviction may remove a small
@@ -8275,6 +8310,78 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-08 — A library page costs the main thread no database work unless My Library changes
+(§29.9).** An Instruments trace of the round-17 DEV build on an iPhone put the longest freezes,
+0.43–0.50 s, on library pages arriving: each page asked Apple's download controller to reconcile My
+Library on the main thread, the reconcile rewrote every member's retention row even when nothing
+had changed, and the checkpoint of the grown write-ahead log blocked the main thread on the disk.
+The reconcile now skips a retention row that already matches. Whether a reconcile would change
+anything is decided off the main thread, by a read-only planner on the core's own connection, and
+the main thread runs the reconcile only when it would; requests made while a plan runs coalesce
+into one more plan. A plan with nothing to change still asks the scheduler for the next download,
+as every reconcile does. OBSERVED: `unchangedLibraryReconcileWritesNothingAndThePlannerSaysSoOffItsOwnReads`
+(core; fails with the skip removed) and
+`testLibraryPageBurstPlansOffMainAndReconcilesNothingWhenNothingChanged` (Apple; with the old
+wiring, 20 requests ran 21 reconciles on the main thread). Track changes and granting download
+permission still reconcile on the main thread, now without writes. The frame-time effect on a
+device is ASSUMED until it is traced again.
+
+**2026-12-08 — Listen Now stays smooth while music plays (§3.1, §18.2).** A screen recording of
+the round-17 DEV build on an iPhone froze for 0.17–0.63 s at a time while rows of covers were
+swiped with a song playing. Two main-thread costs were found in the Swift presentation layer:
+every arriving cover was decoded on the main thread into a memory cache that held about 30 of
+Listen Now's covers, and the player's twice-a-second position republished the whole snapshot,
+re-evaluating every view that reads it, each cover included. Covers now decode off the main
+thread into a cache sized for a home screen that gives memory back under pressure and in the
+background, and a publication that moves only the position reaches only the views that draw
+time. OBSERVED: `aPlaybackTickReachesOnlyTheLiveTimeNotTheSnapshot` (fails with the tick path turned off),
+`trimmingTheMemoryCacheKeepsTheMostRecentlyUsedCovers` and the artwork tests that wait for the
+decode (DulcetKit). The frame-time effect on a device is measured separately and is ASSUMED here.
+
+**2026-12-08 — One reconnect at a time, a new route only when the route changes, and Search keeps
+its rows on return (§16.14–15).** A device log from one use session on the test iPhone counted 195
+reconnects while Wi-Fi never dropped and no request failed: an idle cellular interface blinked
+beside working Wi-Fi, whole-path comparison made each blink a handoff, and each handoff a reconnect
+and a snapshot rebuild. Apple now compares the route, coalesces
+reconnects asked for while one runs into one follow-up, drops the answer of a reconnect a new path
+retired, and keeps Search's rows on return only for the reader that gave them. The reader's own
+`downloadsChanged()` tells My Library its local set changed, so the shell no longer publishes it a
+second time. OBSERVED by the DulcetKit tests named in §16.14 and
+`reopeningAsSearchOnTheSameQueryKeepsItsRows`,
+`reopeningSearchAfterTheAccountChangesDropsThePreviousAccountsRows` and
+`aReopenedSearchsFirstServerAnswerRetiresATransportFailure`; the last two fail without the change.
+
+**2026-12-08 — Starting a track keeps the main thread off the engine queue.** Now Playing
+updates, remote-command capabilities and artwork are queued to the engine instead of waiting for
+it, in the order they were made; the resource loader answers on its own queue, so a range request
+is never held behind item teardown or audio-session activation and none of those waits behind one
+(the delegate guards its own state; that nothing relied on the old serialisation is ASSUMED); and
+the three widget timelines reload once per burst off the main thread. OBSERVED by
+`nowPlayingUpdatesReachTheEngineQueueWithoutWaitingForIt` (DulcetKit), whose held engine queue
+makes a waiting call fail.
+
+**2026-12-08 — AutoPlay rows restore from the cache after a relaunch (§14.8).** The relaunch fill
+needed the network: offline, a paused queue's AutoPlay rows stayed hidden after the app was relaunched,
+because their metadata lived only in the old process's memory. When the Apple queue takes AutoPlay's
+answer, `ApplePlaybackQueueClient.appendAutoplay(key:items:account:tracks:)` now passes the taken
+tracks to `BoundSeenCache.rememberUnseenTracks`, which inserts a cache row only where the account's
+namespace has none, at issue sequence 1 (any library read outranks it), as a song lookup (it never
+clears `gone`) and with library membership left unknown (it never reaches `membershipSink`). It goes
+through the same identity and exact-binding gate as `cachedQueueTracks` and never purges or rebinds a
+namespace. The launch's existing `cachedQueueTracks` read then names the rows. The fill read stays for
+what the cache cannot name. Every Apple now-playing publication (`withQueueRows`, the paused restore
+and the playing builder) now sets `currentIndex` to the current row's place among the rows it
+publishes, which leave out entries the catalog cannot name yet; `withQueueRows` and the playing
+builder had used the queue's own index, so with an unnamed entry before the current one the
+highlight marked a later row or moved between two. OBSERVED: `SeenCacheStoreTest.autoplayTracksFillOnlyRowsTheCacheLacksAndNeverClaimPresenceOrMembership`
+(a new row is written; an existing row, a gone row and membership are untouched; a later lookup
+rewrites the row), and
+`DulcetCorePlaybackSystemTests/testAutoPlayRowsRestoreFromTheDeviceAfterARelaunchWithNoNetwork` (eight
+AutoPlay tracks no read had seen; the relaunch names all eight, in order, with their title, artist,
+album, artwork and duration, while no queued-track lookup ever answers and none is asked), which fails
+without the change. ASSUMED: Android keeps AutoPlay metadata only in memory as Apple did before this
+change, so Android's relaunch still depends on reads; it is not changed here.
 
 **2026-12-08 — A quick flick anywhere on an Up Next row removes it (§14.1).**
 On iOS, a passive row-sized marker lets the list's existing recognizer track title, artwork and empty-row touches without

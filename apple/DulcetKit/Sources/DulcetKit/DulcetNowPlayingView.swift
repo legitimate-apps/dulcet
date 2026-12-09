@@ -537,15 +537,17 @@ struct DulcetNowPlayingView: View {
     static let lyricsHeaderArtworkSize: CGFloat = 56
 
     private var lyricsPanel: some View {
-        DulcetLyricsPanel(
-            track: player.current,
-            elapsed: player.elapsed,
-            isPlaying: player.isPlaying,
-            canSeek: player.seekability == .seekable,
-            presentationState: lyricsPresentation,
-            onSeek: { onControl(.seek($0)) },
-            onAvailabilityChanged: { lyricsAreKnownAbsent = $0 }
-        )
+        DulcetLivePlaybackTime(store: store) { elapsed in
+            DulcetLyricsPanel(
+                track: player.current,
+                elapsed: elapsed,
+                isPlaying: player.isPlaying,
+                canSeek: player.seekability == .seekable,
+                presentationState: lyricsPresentation,
+                onSeek: { onControl(.seek($0)) },
+                onAvailabilityChanged: { lyricsAreKnownAbsent = $0 }
+            )
+        }
 #if os(iOS)
             .dulcetPlayerGestureRegion()
 #endif
@@ -1144,40 +1146,12 @@ struct DulcetNowPlayingView: View {
             }
 #endif
             if Self.showsProgressIndicator(progressBegan: player.progressBegan, phase: player.phase) {
-                VStack(spacing: 0) {
-                    playbackProgressIndicator
-                        .accessibilityLabel(DulcetStrings.nowPlaying)
-                        .accessibilityValue(DulcetStrings.playbackProgress(
-                            elapsed: displayedElapsed.dulcetDuration,
-                            duration: player.duration.dulcetDuration
-                        ))
-                    HStack {
-                        Text(displayedElapsed.dulcetDuration)
-                            .accessibilityLabel(DulcetStrings.elapsedTime)
-                            .accessibilityValue(displayedElapsed.dulcetDuration)
-                        Spacer()
-                        Text(displayedRemaining.map { DulcetStrings.remaining($0.dulcetDuration) } ?? DulcetStrings.readerTrackDurationUnknown)
-                            .accessibilityLabel(DulcetStrings.remainingTime)
-                            .accessibilityValue(displayedRemaining.dulcetDuration)
-                    }
-                    .font(.caption.monospacedDigit())
-                    .dulcetForeground(.primaryTextOnWindow)
-                    // They grow with the text into the accessibility sizes, as the title does, and
-                    // stop at the second: capped at xxxLarge they stayed about default size while
-                    // the title doubled (round 11 XXXL frames), and uncapped they outgrew the
-                    // queue's own capped titles.
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-#if !os(tvOS)
-                    .overlay {
-                        if player.phase == .buffering, bufferingCueShown {
-                            HStack(spacing: DulcetSpacing.xs) {
-                                ProgressView().controlSize(.mini)
-                                Text(DulcetStrings.buffering).font(.caption)
-                            }
-                            .accessibilityIdentifier("dulcet.now-playing.buffering")
-                        }
-                    }
-#endif
+                // The state is read here, so a scrub redraws the player; the position is read
+                // inside, so a playback tick redraws only the progress and the times.
+                let preview = scrubPreview?.selection == ScrubSelection(player) ? scrubPreview?.seconds : nil
+                let cueShown = bufferingCueShown
+                DulcetLivePlaybackTime(store: store) { elapsed in
+                    progressRows(seconds: displayedSeconds(elapsed: elapsed, preview: preview), cueShown: cueShown)
                 }
             } else if player.phase != .buffering {
                 Text(playbackPhaseLabel)
@@ -1190,21 +1164,61 @@ struct DulcetNowPlayingView: View {
         .dulcetBufferingCue(for: player, shown: $bufferingCueShown)
     }
 
+    /// The progress line and the times at `seconds`, the live or scrubbed position.
     @ViewBuilder
-    private var playbackProgressIndicator: some View {
+    private func progressRows(seconds: Double, cueShown: Bool) -> some View {
+        VStack(spacing: 0) {
+            playbackProgressIndicator(seconds: seconds)
+                .accessibilityLabel(DulcetStrings.nowPlaying)
+                .accessibilityValue(DulcetStrings.playbackProgress(
+                    elapsed: displayedElapsed(seconds).dulcetDuration,
+                    duration: player.duration.dulcetDuration
+                ))
+            HStack {
+                Text(displayedElapsed(seconds).dulcetDuration)
+                    .accessibilityLabel(DulcetStrings.elapsedTime)
+                    .accessibilityValue(displayedElapsed(seconds).dulcetDuration)
+                Spacer()
+                Text(displayedRemaining(seconds).map { DulcetStrings.remaining($0.dulcetDuration) } ?? DulcetStrings.readerTrackDurationUnknown)
+                    .accessibilityLabel(DulcetStrings.remainingTime)
+                    .accessibilityValue(displayedRemaining(seconds).dulcetDuration)
+            }
+            .font(.caption.monospacedDigit())
+            .dulcetForeground(.primaryTextOnWindow)
+            // They grow with the text into the accessibility sizes, as the title does, and
+            // stop at the second: capped at xxxLarge they stayed about default size while
+            // the title doubled (round 11 XXXL frames), and uncapped they outgrew the
+            // queue's own capped titles.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+#if !os(tvOS)
+            .overlay {
+                if player.phase == .buffering, cueShown {
+                    HStack(spacing: DulcetSpacing.xs) {
+                        ProgressView().controlSize(.mini)
+                        Text(DulcetStrings.buffering).font(.caption)
+                    }
+                    .accessibilityIdentifier("dulcet.now-playing.buffering")
+                }
+            }
+#endif
+        }
+    }
+
+    @ViewBuilder
+    private func playbackProgressIndicator(seconds: Double) -> some View {
 #if os(tvOS)
-        ProgressView(value: player.duration == nil ? 0 : displayedSeconds, total: durationSeconds)
+        ProgressView(value: player.duration == nil ? 0 : seconds, total: durationSeconds)
             // The system's unplayed track is close to the window's colour.
             .tint(Color.white)
             .background(Color.white.opacity(0.28), in: Capsule())
 #else
         if player.seekability == .seekable, player.duration != nil {
 #if os(macOS)
-            Slider(value: scrubValue, in: 0...durationSeconds, onEditingChanged: scrubEditingChanged)
+            Slider(value: scrubValue(seconds), in: 0...durationSeconds, onEditingChanged: scrubEditingChanged)
             .accessibilityLabel(DulcetStrings.nowPlaying)
 #else
             DulcetScrubber(
-                value: scrubValue,
+                value: scrubValue(seconds),
                 in: 0...durationSeconds,
                 onEditingChanged: scrubEditingChanged
             )
@@ -1215,7 +1229,7 @@ struct DulcetNowPlayingView: View {
 #endif
 #endif
         } else {
-            ProgressView(value: player.duration == nil ? 0 : displayedSeconds, total: durationSeconds)
+            ProgressView(value: player.duration == nil ? 0 : seconds, total: durationSeconds)
 #if os(iOS)
                 .frame(height: DulcetScrubber.rowHeight)
 #endif
@@ -1233,8 +1247,8 @@ struct DulcetNowPlayingView: View {
         }
     }
 
-    private var scrubValue: Binding<Double> {
-        Binding(get: { displayedSeconds }, set: { scrubPreview = (ScrubSelection(player), $0) })
+    private func scrubValue(_ seconds: Double) -> Binding<Double> {
+        Binding(get: { seconds }, set: { scrubPreview = (ScrubSelection(player), $0) })
     }
 
     private func scrubEditingChanged(_ editing: Bool) {
@@ -1244,17 +1258,16 @@ struct DulcetNowPlayingView: View {
         onControl(.seek(.milliseconds(Int64((preview.seconds * 1_000).rounded()))))
     }
 
-    private var displayedSeconds: Double {
-        let preview = scrubPreview?.selection == ScrubSelection(player) ? scrubPreview?.seconds : nil
-        return min(max(0, preview ?? player.elapsed.dulcetSeconds), player.duration?.dulcetSeconds ?? .infinity)
+    private func displayedSeconds(elapsed: Duration, preview: Double?) -> Double {
+        min(max(0, preview ?? elapsed.dulcetSeconds), player.duration?.dulcetSeconds ?? .infinity)
     }
 
-    private var displayedElapsed: Duration {
-        .milliseconds(Int64((displayedSeconds * 1_000).rounded()))
+    private func displayedElapsed(_ seconds: Double) -> Duration {
+        .milliseconds(Int64((seconds * 1_000).rounded()))
     }
 
-    private var displayedRemaining: Duration? {
-        player.duration.map { max(.zero, $0 - displayedElapsed) }
+    private func displayedRemaining(_ seconds: Double) -> Duration? {
+        player.duration.map { max(.zero, $0 - displayedElapsed(seconds)) }
     }
 
     private var durationSeconds: Double {

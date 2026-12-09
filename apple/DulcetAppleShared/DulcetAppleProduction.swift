@@ -172,7 +172,8 @@ enum DulcetAppleProduction {
                 },
                 offlineLibraryChanged: {
                     #if os(macOS) || os(iOS)
-                    (downloads as? DulcetCoreDownloadController)?.reconcileMyLibrary()
+                    // Planned off the main thread; reconciles here only when something changed.
+                    (downloads as? DulcetCoreDownloadController)?.requestMyLibraryReconcile()
                     #endif
                 }
             ),
@@ -200,6 +201,9 @@ enum DulcetAppleProduction {
         }
         #if os(macOS) || os(iOS)
         if let downloads = downloads as? DulcetCoreDownloadController {
+            downloads.automaticDownloadDetailsChanged = { [weak librarySession] in
+                (librarySession?.reader as? DulcetCoreLibraryReader)?.warmAutomaticDownloadDetails()
+            }
             reachability.onDownloadPathChange = { [weak downloads] reachable, restricted, changed in
                 downloads?.networkPathChanged(reachable: reachable, restricted: restricted, topologyChanged: changed)
             }
@@ -1447,8 +1451,10 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
     }
 
     func downloadsChanged() {
+        // The reader's own `downloadsChanged()` already tells My Library its local set changed
+        // (§16.14, round 18): a second publish here made every download event rebuild the
+        // snapshot twice.
         client.downloadsChanged()
-        myLibraryClient?.refreshLocal()
     }
 
     func rejectServerIdentity() {
@@ -1686,7 +1692,9 @@ private final class DulcetCoreReaderCancellable: DulcetLibraryReaderCancellable 
 @MainActor
 final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
     private var monitor: NWPathMonitor?
-    private var previousPath: NWPath?
+    /// The route last reported, not the whole path: an interface the path does not use blinking
+    /// beside the one it does is not a change (§16.14, round 18).
+    private var previousRoute: DulcetRouteKey?
     private var deliverPath: (@Sendable (NWPath) -> Void)?
     var onDownloadPathChange: (@MainActor (Bool, Bool, Bool) -> Void)?
     var onPlaybackPathChange: (@MainActor (Bool, Bool) -> Void)?
@@ -1700,13 +1708,14 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
             let cellularOnly = path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi) &&
                 !path.usesInterfaceType(.wiredEthernet)
             let downloadRestricted = path.isConstrained || path.isExpensive || cellularOnly
+            let route = Self.route(of: path)
             let report = Self.describe(path)
             MainActor.assumeIsolated {
                 guard let self, let monitor, self.monitor === monitor else { return }
-                let changed = self.previousPath != path
-                let handoff = changed && self.previousPath?.status == .satisfied && reachable
+                let changed = self.previousRoute != route
+                let handoff = changed && self.previousRoute?.status == .satisfied && reachable
                 if changed {
-                    self.previousPath = path
+                    self.previousRoute = route
                     ConnectionNetworkEvents.shared.topologyChanged()
                 }
                 DulcetReachabilityLog.write("path \(report)")
@@ -1761,6 +1770,38 @@ final class DulcetNetworkReachability: DulcetReachabilityMonitoring {
         words.append("interfaces=\(used.isEmpty ? "none" : used.joined(separator: ","))")
         words.append("constrained=\(path.isConstrained) expensive=\(path.isExpensive)")
         return words.joined(separator: " ")
+    }
+
+    /// The route of a path as a comparable key (§16.14). Only what the path uses, plus its
+    /// gateways: the cellular interface that blinks beside working Wi-Fi is not part of it.
+    private nonisolated static func route(of path: NWPath) -> DulcetRouteKey {
+        let kinds: [(NWInterface.InterfaceType, DulcetRouteKey.Interface.Kind)] = [
+            (.wifi, .wifi), (.wiredEthernet, .wiredEthernet), (.cellular, .cellular),
+            (.loopback, .loopback), (.other, .other),
+        ]
+        func kind(of type: NWInterface.InterfaceType) -> DulcetRouteKey.Interface.Kind {
+            kinds.first { $0.0 == type }?.1 ?? .other
+        }
+        let status: DulcetRouteKey.Status
+        switch path.status {
+        case .satisfied: status = .satisfied
+        case .unsatisfied: status = .unsatisfied
+        case .requiresConnection: status = .requiresConnection
+        @unknown default: status = .unknown
+        }
+        return DulcetRouteKey(
+            status: status,
+            availableInterfaces: path.availableInterfaces.map {
+                DulcetRouteKey.Interface(kind: kind(of: $0.type), name: $0.name)
+            },
+            usesInterfaceKind: { wanted in
+                guard let type = kinds.first(where: { $0.1 == wanted })?.0 else { return false }
+                return path.usesInterfaceType(type)
+            },
+            isConstrained: path.isConstrained,
+            isExpensive: path.isExpensive,
+            gateways: path.gateways.map { "\($0)" }
+        )
     }
 }
 

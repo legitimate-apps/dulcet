@@ -27,7 +27,11 @@ TOOL = pathlib.Path(__file__).resolve().parent / "run-gradle-exclusive"
 FAKE_GRADLEW = """#!/usr/bin/env python3
 # Like gradlew's final exec of Java, the workload stays in this PID.
 import os
+import sys
 import time
+if os.environ.get("ARGV_LOG"):
+    with open(os.environ["ARGV_LOG"], "w") as log:
+        log.write("\\n".join([os.getcwd(), *sys.argv[1:]]))
 with open(os.environ["INTERVALS"], "a") as log:
     log.write(f"start {os.getpid()} {time.monotonic()}\\n")
 time.sleep(float(os.environ.get("HOLD_SECONDS", "1")))
@@ -279,7 +283,84 @@ def case_refuses_bad_invocation() -> None:
         check("repository root" in missing.stderr, "the refusal says why")
 
 
+def case_read_only_checkout_builds_from_a_mirror() -> None:
+    print("=== a read-only checkout builds from a writable mirror; a writable one builds in place ===")
+    with tempfile.TemporaryDirectory() as raw:
+        directory = pathlib.Path(raw).resolve()
+        intervals = directory / "intervals"
+        intervals.touch()
+        checkout = directory / "checkout"
+        environment = make_repo(checkout, intervals, directory / "home")
+        environment["HOLD_SECONDS"] = "0"
+        argv_log = directory / "argv"
+        environment["ARGV_LOG"] = str(argv_log)
+        environment.pop("DULCET_GRADLE_MIRROR", None)
+        environment.pop("OBJROOT", None)
+        (checkout / "settings.gradle.kts").write_text('include(":core")\ninclude(":android:tv")\n')
+        for project in ("core", "android/tv"):
+            (checkout / project / "src").mkdir(parents=True)
+            (checkout / project / "build.gradle.kts").write_text("")
+        (checkout / "android" / "README").write_text("")
+        (checkout / "docs").mkdir()
+        (checkout / "old.txt").write_text("")
+        command = [sys.executable, str(TOOL), ":core:embedAndSignAppleFrameworkForXcode"]
+
+        in_place = subprocess.run(command, env=environment, cwd=checkout, capture_output=True)
+        check(in_place.returncode == 0, "a writable checkout runs")
+        check(argv_log.read_text().splitlines() == [str(checkout), ":core:embedAndSignAppleFrameworkForXcode"],
+              f"a writable checkout runs Gradle in place, arguments untouched (observed {argv_log.read_text()!r})")
+
+        objroot = directory / "DerivedData" / "Build" / "Intermediates.noindex"
+        environment["OBJROOT"] = str(objroot)
+        mirror = objroot / "dulcet-gradle"
+        (checkout / ".gradle" / "dulcet-embed-framework.lock").unlink()
+        (checkout / ".gradle").rmdir()
+
+        def run_read_only() -> subprocess.CompletedProcess[str]:
+            writable = [checkout, checkout / "core", checkout / "android", checkout / "android" / "tv"]
+            for path in writable:
+                path.chmod(0o555)
+            try:
+                return subprocess.run(command, env=environment, cwd=checkout,
+                                      capture_output=True, text=True)
+            finally:
+                for path in writable:
+                    path.chmod(0o755)
+
+        first = run_read_only()
+        check(first.returncode == 0, f"a read-only checkout runs (stderr {first.stderr[-300:]!r})")
+        check(argv_log.read_text().splitlines() == [str(mirror), ":core:embedAndSignAppleFrameworkForXcode"],
+              f"Gradle runs in the mirror under $OBJROOT, arguments untouched (observed {argv_log.read_text()!r})")
+        real = [mirror, mirror / "core", mirror / "android", mirror / "android" / "tv"]
+        check(all(path.is_dir() and not path.is_symlink() and os.access(path, os.W_OK) for path in real),
+              "the root and every included project directory, parents too, are real writable directories")
+        linked = {
+            mirror / "gradlew": checkout / "gradlew",
+            mirror / "settings.gradle.kts": checkout / "settings.gradle.kts",
+            mirror / "docs": checkout / "docs",
+            mirror / "core" / "src": checkout / "core" / "src",
+            mirror / "android" / "README": checkout / "android" / "README",
+            mirror / "android" / "tv" / "build.gradle.kts": checkout / "android" / "tv" / "build.gradle.kts",
+        }
+        check(all(link.is_symlink() and pathlib.Path(os.readlink(link)) == origin
+                  for link, origin in linked.items()),
+              "every other entry links back into the checkout")
+        check((mirror / ".gradle" / "dulcet-embed-framework.lock").exists(),
+              "the checkout lock sits in the mirror's .gradle beside the configuration cache")
+        check(not (checkout / ".gradle").exists(), "nothing is written into the read-only checkout")
+
+        (mirror / "core" / "build").mkdir()
+        (checkout / "old.txt").unlink()
+        (checkout / "new.txt").write_text("")
+        second = run_read_only()
+        check(second.returncode == 0, "a second read-only run reuses the mirror")
+        check(not (mirror / "old.txt").is_symlink() and (mirror / "new.txt").is_symlink(),
+              "the refresh drops links to removed entries and adds new ones")
+        check((mirror / "core" / "build").is_dir(), "the refresh keeps what Gradle built in the mirror")
+
+
 def main() -> int:
+    case_read_only_checkout_builds_from_a_mirror()
     case_serialises()
     case_one_checkout_two_user_homes()
     case_two_checkouts_one_user_home()

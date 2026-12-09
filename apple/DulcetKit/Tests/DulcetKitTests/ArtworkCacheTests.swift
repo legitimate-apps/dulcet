@@ -195,13 +195,17 @@ func decodedArtworkMemoryCacheReusesPixelsAcrossSizesAndStaysBounded() throws {
     let first = DulcetArtworkCacheKey(serverID: "art-A", artworkKey: "cover-A", sizeBucket: .pixels256)
     let second = DulcetArtworkCacheKey(serverID: "art-A", artworkKey: "cover-B", sizeBucket: .pixels96)
     let third = DulcetArtworkCacheKey(serverID: "art-B", artworkKey: "cover-C", sizeBucket: .pixels96)
-    cache.insert(png, for: first)
-    cache.insert(png, for: second)
+    func insert(_ cache: DulcetArtworkMemoryCache, _ key: DulcetArtworkCacheKey) throws {
+        let image = try #require(DulcetArtworkMemoryCache.decode(png, maximumPixelSize: key.sizeBucket.rawValue))
+        cache.insert(png, image: image, for: key)
+    }
+    try insert(cache, first)
+    try insert(cache, second)
     let image = try #require(cache.image(for: first))
     let fallback = try #require(cache.image(for: .init(serverID: first.serverID,
         artworkKey: first.artworkKey, sizeBucket: .pixels512)))
     #expect(image === fallback, "Another size reuses the decoded pixels for the first paint")
-    cache.insert(png, for: third)
+    try insert(cache, third)
     #expect(cache.data(for: second) == nil)
     #expect(cache.data(for: first) == png)
     #expect(cache.entryCount == 2)
@@ -212,8 +216,30 @@ func decodedArtworkMemoryCacheReusesPixelsAcrossSizesAndStaysBounded() throws {
     #expect(cache.data(for: third) == png)
     let tooSmall = DulcetArtworkMemoryCache(maximumByteCount: png.count, maximumEntryCount: 2)
     #expect(DulcetArtworkMemoryCache.decode(png, maximumByteCount: png.count) == nil)
-    tooSmall.insert(png, for: first)
+    try insert(tooSmall, first)
     #expect(tooSmall.entryCount == 0, "Encoded bytes plus decoded pixels must fit the byte bound")
+}
+
+/// Giving memory back keeps what was drawn last: the background trim keeps the queue's and the
+/// player's covers for the moment the app returns, and a trim to zero empties the cache.
+@Test @MainActor
+func trimmingTheMemoryCacheKeepsTheMostRecentlyUsedCovers() throws {
+    let cache = DulcetArtworkMemoryCache(maximumByteCount: 1_000_000, maximumEntryCount: 10)
+    let png = try artworkMemoryFixturePNG()
+    let keys = (0..<3).map {
+        DulcetArtworkCacheKey(serverID: "art-A", artworkKey: "cover-\($0)", sizeBucket: .pixels96)
+    }
+    for key in keys {
+        let image = try #require(DulcetArtworkMemoryCache.decode(png, maximumPixelSize: key.sizeBucket.rawValue))
+        cache.insert(png, image: image, for: key)
+    }
+    let one = cache.byteCount / 3
+    _ = cache.image(for: keys[0], allowingOtherSizes: false)
+    cache.trim(toByteCount: one)
+    #expect(cache.entryCount == 1)
+    #expect(cache.data(for: keys[0]) == png, "the cover used last is the one kept")
+    cache.trim(toByteCount: 0)
+    #expect(cache.entryCount == 0 && cache.byteCount == 0)
 }
 
 @Test

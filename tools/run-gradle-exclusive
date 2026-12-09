@@ -29,14 +29,30 @@ writes its pid into the lock file after acquiring, so a waiter names it, and a w
 heartbeat every `RUN_GRADLE_EXCLUSIVE_HEARTBEAT_SECONDS` (default 30). The wait itself is unbounded;
 the CI step cap is the backstop. A lock file left on disk, pid or not, is not a stale lock. This does not terminate an independently running Gradle daemon,
 and it cannot serialise a build that bypasses it with a bare `./gradlew`.
+
+A checkout this process cannot write (a build machine that mounts the source read-only over the
+network) builds from a mirror instead. Gradle cannot build in place there: besides its own writes
+(`.gradle/`, `.kotlin/`, every `build/`), Gradle 9 refuses to configure a project whose directory it
+cannot write to ("Configuring project ':android:tv' without an existing directory is not allowed
+... does not exist, can't be written to or is not a directory"). The mirror makes the root and every
+project directory named in `settings.gradle.kts` a real, writable directory, and every other entry a
+symbolic link back into the checkout, so sources are read where they are and Gradle writes only into
+the mirror. It is refreshed under the lock on every run, which costs a few dozen links. It lives at
+`$OBJROOT/dulcet-gradle` inside an Xcode build phase, so the nine phases of one build share it and
+the next build of that DerivedData reuses its caches, else in a folder under `$TMPDIR` named for the
+checkout; `DULCET_GRADLE_MIRROR=<dir>` forces it for a writable checkout too. A writable checkout
+with no override builds in place exactly as before.
 """
 
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import os
 import pathlib
+import re
 import sys
+import tempfile
 import time
 from typing import IO
 
@@ -50,9 +66,74 @@ def gradle_user_home() -> pathlib.Path:
     return pathlib.Path(os.path.expanduser("~")) / ".gradle"
 
 
-def lock_paths(checkout: pathlib.Path) -> list[pathlib.Path]:
-    """User home first, then checkout: the fixed order is what makes two runners deadlock-free."""
-    return [gradle_user_home() / LOCK_BASENAME, checkout / ".gradle" / LOCK_BASENAME]
+def lock_paths(build_root: pathlib.Path) -> list[pathlib.Path]:
+    """User home first, then the build root's `.gradle/`: the fixed order is what makes two runners
+    deadlock-free. The build root is the checkout, or its mirror when the checkout is read-only."""
+    return [gradle_user_home() / LOCK_BASENAME, build_root / ".gradle" / LOCK_BASENAME]
+
+
+def mirror_root(checkout: pathlib.Path) -> pathlib.Path | None:
+    """Where to build when Gradle must not write into the checkout, or None to build in place."""
+    forced = os.environ.get("DULCET_GRADLE_MIRROR")
+    if forced:
+        return pathlib.Path(forced)
+    # access(2) reports EROFS for a read-only mount, so this is false on a read-only network share.
+    if os.access(checkout, os.W_OK):
+        return None
+    objroot = os.environ.get("OBJROOT")
+    if objroot:
+        return pathlib.Path(objroot) / "dulcet-gradle"
+    digest = hashlib.sha256(str(checkout).encode()).hexdigest()[:12]
+    return pathlib.Path(tempfile.gettempdir()) / f"dulcet-gradle-{checkout.name}-{digest}"
+
+
+# Gradle's own output in a project directory; the mirror keeps its own rather than linking these.
+GRADLE_OUTPUTS = frozenset({".gradle", ".kotlin", "build"})
+
+
+def project_directories(checkout: pathlib.Path) -> set[pathlib.PurePosixPath]:
+    """The root and every directory `settings.gradle.kts` includes, with its parents, relative to
+    the checkout. `include(":android:tv")` makes `android` a project as well as `android/tv`."""
+    directories = {pathlib.PurePosixPath(".")}
+    settings = checkout / "settings.gradle.kts"
+    if not settings.exists():
+        return directories
+    for call in re.finditer(r"\binclude\(([^)]*)\)", settings.read_text()):
+        for path in re.findall(r'"(:[^"]+)"', call.group(1)):
+            parts = [part for part in path.split(":") if part]
+            for depth in range(1, len(parts) + 1):
+                directories.add(pathlib.PurePosixPath(*parts[:depth]))
+    return directories
+
+
+def refresh_mirror(checkout: pathlib.Path, mirror: pathlib.Path) -> None:
+    """Make each project directory real in the mirror and link everything else back.
+
+    A link whose source entry is gone is removed and a changed link is replaced; real entries the
+    build made in the mirror (its `build/`, `.gradle/`, `.kotlin/`) are left alone.
+    """
+    directories = project_directories(checkout)
+    for relative in sorted(directories, key=lambda path: len(path.parts)):
+        source = checkout / relative
+        if not source.is_dir():
+            raise SystemExit(
+                f"run-gradle-exclusive: settings.gradle.kts includes {relative}, "
+                f"which is not a directory in {checkout}"
+            )
+        target = mirror / relative
+        target.mkdir(parents=True, exist_ok=True)
+        wanted = {
+            entry.name: source / entry.name
+            for entry in os.scandir(source)
+            if entry.name not in GRADLE_OUTPUTS and relative / entry.name not in directories
+        }
+        for entry in os.scandir(target):
+            if entry.is_symlink() and os.readlink(entry.path) != str(wanted.get(entry.name)):
+                os.unlink(entry.path)
+        for name, origin in wanted.items():
+            link = target / name
+            if not link.is_symlink() and not link.exists():
+                link.symlink_to(origin)
 
 
 def heartbeat_seconds() -> float:
@@ -128,8 +209,14 @@ def main(argv: list[str]) -> int:
         )
         return 2
 
+    build_root = mirror_root(checkout) or checkout
     # The handles are deliberately never closed: they ride into the exec below.
-    held = [acquire(path) for path in lock_paths(checkout)]
+    held = [acquire(path) for path in lock_paths(build_root)]
+    if build_root != checkout:
+        # Under the lock, so two phases sharing a mirror never refresh it at once.
+        refresh_mirror(checkout, build_root)
+        os.chdir(build_root)
+        print(f"run-gradle-exclusive: building from the mirror at {build_root}", file=sys.stderr)
     print(
         f"run-gradle-exclusive: holding {len(held)} lock(s); running {' '.join(argv)}",
         file=sys.stderr,

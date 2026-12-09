@@ -69,6 +69,45 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         }
     }
 
+    /// A library page asks for My Library's reconcile. Pages that change nothing My Library follows
+    /// must not reconcile on the main thread, and a burst of pages coalesces into one more plan.
+    func testLibraryPageBurstPlansOffMainAndReconcilesNothingWhenNothingChanged() async throws {
+        let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let server = try ProductionPathLoopbackServer(audio: try Data(contentsOf: audioURL), answersIdentity: true,
+                                                      mediaEnding: .complete)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-library-plan-\(UUID())")
+        let databaseName = "dulcet-library-plan-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(databaseName: databaseName, downloadRootURL: root,
+                                                      sessionConfiguration: .ephemeral)
+        let context = DownloadIntegrationContext(controller: controller, downloadRoot: root,
+            baseURL: server.baseURL.absoluteString, databaseName: databaseName)
+        defer { context.tearDown(); server.stop(); removeAdapterTestDatabase(databaseName) }
+        controller.configure(account: DulcetPlaybackAccount(providerInstanceID: providerInstanceID,
+            normalizedServerURL: server.baseURL.absoluteString, username: fixtureUsername, password: fixturePassword,
+            allowLocalHTTP: true, credentialGeneration: 1))
+        controller.setAutomaticDownloadContactPermitted(true)
+        controller.setAutomaticDownloadsEnabled(true)
+        // Reconciled, with the setting written: from here nothing My Library follows changes.
+        try await waitUntil(timeout: .seconds(10), failureMessage: "automatic downloads setting never persisted") {
+            controller.offlineLibraryStorage.automaticDownloadsEnabled
+        }
+        for _ in 0..<50 { await Task.yield() }
+        let reconciles = controller.myLibraryReconcilesRun
+        let plans = controller.myLibraryPlansStarted
+        for _ in 0..<20 { controller.requestMyLibraryReconcile() }
+        XCTAssertEqual(controller.myLibraryReconcilesRun, reconciles, "a page reconciled on the main thread")
+        XCTAssertEqual(controller.myLibraryPlansStarted, plans + 1, "a burst of pages must share one plan")
+        try await waitUntil(timeout: .seconds(5), failureMessage: "the coalesced follow-up plan never ran") {
+            controller.myLibraryPlansStarted == plans + 2
+        }
+        for _ in 0..<50 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(controller.myLibraryPlansStarted, plans + 2, "requests during a plan coalesce into one more")
+        XCTAssertEqual(controller.myLibraryReconcilesRun, reconciles, "a plan that found no change reconciled anyway")
+        // The warm-up answer comes from the plan, read off the main thread.
+        XCTAssertEqual(controller.missingAutomaticDownloadDetails()?.enabled, true)
+    }
+
     func testDownloadBackupExclusionMissingFileDetectionRemoveAndQualityKeyedStreamCache() async throws {
         let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
         let audio = try Data(contentsOf: audioURL)
@@ -3528,7 +3567,7 @@ private final class RejectionPlaybackEngine: DulcetCorePlaybackEngine, @unchecke
     }
     func setRemoteCommandRouter(_ router: (any DulcetRemotePlaybackCommandRouting)?) {}
     func updateRemoteCommandCapabilities(_ capabilities: DulcetRemoteCommandCapabilities,
-        for sessionID: DulcetPlaybackSessionID) -> Bool { true }
+        for sessionID: DulcetPlaybackSessionID) {}
 }
 
 final class ProductionPathLoopbackServer: @unchecked Sendable {
