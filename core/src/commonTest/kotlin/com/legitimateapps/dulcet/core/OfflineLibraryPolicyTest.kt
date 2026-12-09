@@ -391,6 +391,42 @@ class OfflineLibraryPolicyTest {
         assertEquals(0, policy.stats("a").clearableCacheBytes, "after Clear there is nothing left it could free")
     }
 
+    // A cover arriving plans its trim from inputs read off the main thread. Those plans must be the
+    // policy's own: the same target and the same artwork kept, for every intent.
+    @Test fun artworkInputsReadByThePlannerPlanExactlyAsThePolicyDoes() = fixtureDetailed { engine, policy, database ->
+        val bound = SeenCacheStore(database, SeenCacheWallClock { 1L }).bind(CacheBinding("a", "http://127.0.0.1", "fixture"))
+        bound.writeEntities(CacheWriteStamp(bound.issue(), 1, null), CacheEntitySource.Detail,
+            CacheEntities(
+                albums = listOf(CacheAlbumRecord("kept-album", "Kept", artworkKey = "album-cover")),
+                tracks = listOf(
+                    CacheTrackRecord("kept-download", "kept-album", "Downloaded", sourceContainer = AudioContainer.Mp3, artworkKey = "track-cover"),
+                    CacheTrackRecord("playing", null, "Current", sourceContainer = AudioContainer.Mp3, artworkKey = "playing-cover"),
+                    CacheTrackRecord("evictable", null, "Other", sourceContainer = AudioContainer.Mp3, artworkKey = "evictable-cover"))))
+        val download = engine.enqueue(request("kept-download", AUDIO.size.toLong()))
+        engine.writeCompletedTemporaryFile(download.downloadId, AUDIO)
+        assertIs<DownloadPromotionResult.Promoted>(engine.promote(download.downloadId, metadata()))
+        cache(policy, "playing", 1)
+        cache(policy, "evictable", 2)
+        val protected = setOf(request("playing").identity)
+        policy.setProtectedIdentities(protected)
+        policy.setCacheBudgetBytes("a", AUDIO.size.toLong() * 3 + 200)
+        assertNotNull(policy.beginCacheWrite(request("in-flight", 40), 200), "an in-flight write counts against the budget")
+        val epoch = assertNotNull(engine.heldMediaBinding("a")).epoch
+        val planner = OfflineLibraryReconcilePlanner(database.database)
+        val inputs = assertNotNull(planner.artworkCacheInputs("a", epoch, protected))
+        assertNull(planner.artworkCacheInputs("a", "another-binding", protected), "another binding leaves the policy to plan")
+
+        for ((reservation, override) in listOf(0L to null, 7L to null, 0L to 30L, 0L to 0L)) {
+            val direct = policy.planArtworkCache("a", 25, 5, reservation, override)
+            val fromInputs = policy.planArtworkCache("a", 25, 5, reservation, override, inputs)
+            assertEquals(direct.targetEvictableBytes, fromInputs.targetEvictableBytes, "reservation $reservation override $override")
+            assertEquals(direct.protectedArtworkKeys.toSet(), fromInputs.protectedArtworkKeys.toSet())
+        }
+        // A kept download keeps its own cover and its album's; playback keeps the playing one.
+        assertEquals(setOf("track-cover", "album-cover", "playing-cover"), inputs.protectedArtworkKeys.toSet())
+        assertTrue(policy.planArtworkCache("a", 25, 5).targetEvictableBytes > 0, "the comparison ran on a real target")
+    }
+
     @Test fun releasingExplicitOwnershipKeepsAutomaticFileUntilLibraryMembershipIsRemoved() = fixture { engine, policy ->
         val requested = request("both", AUDIO.size.toLong())
         val row = engine.enqueue(requested)

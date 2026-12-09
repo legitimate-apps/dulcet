@@ -122,9 +122,8 @@ enum DulcetAppleProduction {
     ) -> DulcetPresentationStore {
         #if os(macOS) || os(iOS)
         if let downloads = downloads as? DulcetCoreDownloadController {
-            artworkFetcher.cacheBudgetPlan = { [weak downloads] serverID, evictableBytes, pinnedBytes, intent in
-                downloads?.artworkCachePlan(serverID: serverID, evictableBytes: evictableBytes,
-                                           pinnedBytes: pinnedBytes, intent: intent)
+            artworkFetcher.cacheBudgetPlanner = { [weak downloads] serverID, intent in
+                await downloads?.artworkCachePlanner(serverID: serverID, intent: intent)
             }
             downloads.reconcileArtworkCache = { [weak artworkFetcher] serverID, intent in
                 await artworkFetcher?.reconcileSharedCacheBudget(serverID: serverID, intent: intent)
@@ -844,6 +843,10 @@ private final class DulcetArtworkAccountAccess: @unchecked Sendable {
     var authorized: Bool { access.authorized }
 }
 
+/// Plans one artwork trim from the disk cache's usage alone (evictable, pinned bytes): what it
+/// reads from the database was read before, off the main thread.
+typealias DulcetArtworkCacheBudgetPlanning = @MainActor (Int64, Int64) -> ArtworkCacheBudgetPlan?
+
 @MainActor
 final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemoteAccessControlling {
     private let client: AppleArtworkFetchClient
@@ -855,8 +858,8 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
     private var attemptedLyricsByServer: [String: Set<String>] = [:]
     private var rejectedServers: Set<String> = []
     private var authorityGenerations: [String: UInt64] = [:]
-    private var reconcilingServers: Set<String> = []
-    private var pendingReconcileServers: Set<String> = []
+    /// Trims after covers arrive, one per server at a time: a burst of covers shares one.
+    let budgetReconciles = DulcetCoalescedRuns<String>(settle: .milliseconds(250))
 
     func hasAttemptedLyricsSync(serverID: String, rawID: String) -> Bool {
         attemptedLyricsByServer[serverID]?.contains(rawID) == true
@@ -879,7 +882,9 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
     func acceptServerIdentity(serverID: String) {
         rejectedServers.remove(serverID)
     }
-    var cacheBudgetPlan: (@MainActor (String, Int64, Int64, DulcetArtworkCacheIntent) -> ArtworkCacheBudgetPlan?)?
+    /// A planner for one trim, its database reads made off the main thread
+    /// (`DulcetCoreDownloadController.artworkCachePlanner`).
+    var cacheBudgetPlanner: (@MainActor (String, DulcetArtworkCacheIntent) async -> DulcetArtworkCacheBudgetPlanning?)?
 
     init(
         client: AppleArtworkFetchClient = AppleArtworkFetchClient(),
@@ -908,7 +913,7 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
             cache: cache,
             request: request,
             reconcileCacheBudget: { [weak self] in
-                await self?.scheduleBudgetReconcile(serverID: request.reference.serverID)
+                self?.scheduleBudgetReconcile(serverID: request.reference.serverID)
             },
             completion: completion
         )
@@ -918,33 +923,25 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
         return operation
     }
 
-    /// Coalesces post-insert budget trims across concurrent artwork loads on the same screen.
-    private func scheduleBudgetReconcile(serverID: String) async {
-        guard cacheBudgetPlan != nil else { return }
-        if reconcilingServers.contains(serverID) {
-            pendingReconcileServers.insert(serverID)
-            return
+    /// Coalesces post-insert budget trims across concurrent artwork loads on the same screen. The
+    /// cover is shown without waiting for the trim.
+    private func scheduleBudgetReconcile(serverID: String) {
+        guard cacheBudgetPlanner != nil else { return }
+        budgetReconciles.request(serverID) { [weak self] serverID in
+            await self?.reconcileSharedCacheBudget(serverID: serverID)
         }
-        reconcilingServers.insert(serverID)
-        defer { reconcilingServers.remove(serverID) }
-        repeat {
-            pendingReconcileServers.remove(serverID)
-            await reconcileSharedCacheBudget(serverID: serverID)
-        } while pendingReconcileServers.contains(serverID)
     }
 
     func reconcileSharedCacheBudget(serverID: String, intent: DulcetArtworkCacheIntent = .reconcile(reservationBytes: 0, budgetBytesOverride: nil)) async {
-        guard let cacheBudgetPlan else { return }
+        guard let cacheBudgetPlanner, let plan = await cacheBudgetPlanner(serverID, intent) else { return }
         var usage = await cache.statistics(serverID: serverID)
-        guard let initial = cacheBudgetPlan(serverID, Int64(usage.evictableByteCount),
-                                           Int64(usage.protectedByteCount), intent) else { return }
+        guard let initial = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount)) else { return }
         await cache.protectDownloadedArtwork(serverID: serverID, artworkKeys: initial.protectedArtworkKeys)
         usage = await cache.statistics(serverID: serverID)
-        guard let plan = cacheBudgetPlan(serverID, Int64(usage.evictableByteCount),
-                                        Int64(usage.protectedByteCount), intent) else { return }
-        await cache.trim(serverID: serverID, evictableByteTarget: plan.targetEvictableBytes)
+        guard let trim = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount)) else { return }
+        await cache.trim(serverID: serverID, evictableByteTarget: trim.targetEvictableBytes)
         usage = await cache.statistics(serverID: serverID)
-        _ = cacheBudgetPlan(serverID, Int64(usage.evictableByteCount), Int64(usage.protectedByteCount), intent)
+        _ = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount))
     }
 
     /// Ensures a downloaded album's full-size cover (1024 px) is stored in the durable,
@@ -1036,7 +1033,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
     private let request: DulcetArtworkFetchRequest
     private let authorizeCacheWrite: @Sendable () -> Bool
     private let mayFetchRemote: @MainActor () -> Bool
-    private let reconcileCacheBudget: @MainActor () async -> Void
+    private let reconcileCacheBudget: @MainActor () -> Void
     private var completion: (@MainActor (DulcetArtworkFetchOutcome) -> Void)?
     private var task: Task<Void, Never>?
     private var coreOperation: (any AppleArtworkFetchOperation)?
@@ -1051,7 +1048,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
         client: AppleArtworkFetchClient,
         cache: DulcetArtworkDiskCache,
         request: DulcetArtworkFetchRequest,
-        reconcileCacheBudget: @escaping @MainActor () async -> Void,
+        reconcileCacheBudget: @escaping @MainActor () -> Void,
         completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
     ) {
         self.authorizeCacheWrite = authorizeCacheWrite
@@ -1130,7 +1127,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
                 task = Task { [weak self] in
                     guard let self, !Task.isCancelled, !cancelled, mayFetchRemote() else { return }
                     await cache.insert(data, for: key, freshFor: freshFor, authorize: authorizeCacheWrite)
-                    await reconcileCacheBudget()
+                    reconcileCacheBudget()
                     guard !Task.isCancelled, !cancelled, mayFetchRemote() else { return }
                     deliver(.loaded(data))
                 }

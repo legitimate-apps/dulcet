@@ -55,3 +55,63 @@ func aPlaybackTickReachesOnlyTheLiveTimeNotTheSnapshot() throws {
     source.publish { $0.nowPlaying?.elapsed = later + .seconds(1); $0.accountForm = DulcetAccountConnectRequest(serverURL: "https://other.example.invalid", username: "someone-else", password: "", allowLocalHTTP: false) }
     #expect(structuralReader.raised)
 }
+
+private extension DulcetNowPlaying {
+    /// The same queue position with the fields a playing track's publications move besides the
+    /// time: the decoded duration, seekability and phase.
+    func republished(
+        current: DulcetTrack? = nil,
+        duration: Duration? = nil,
+        seekability: DulcetPlaybackSeekability? = nil,
+        phase: DulcetPlaybackPresentationPhase? = nil
+    ) -> DulcetNowPlaying {
+        DulcetNowPlaying(
+            sessionID: sessionID, current: current ?? self.current, queue: queue, currentIndex: currentIndex,
+            sourceDisplayName: sourceDisplayName, source: source, elapsed: elapsed,
+            decodedDuration: duration ?? self.duration, isPlaying: isPlaying, outputName: outputName,
+            volume: volume, audioFormat: audioFormat, phase: phase ?? self.phase,
+            seekability: seekability ?? self.seekability, progressBegan: progressBegan,
+            repeatMode: repeatMode, shuffleEnabled: shuffleEnabled, canGoNext: canGoNext,
+            canGoPrevious: canGoPrevious, queueEntries: queueEntries, currentEntryIndex: currentEntryIndex,
+            autoplayActive: autoplayActive, sleepTimer: sleepTimer
+        )
+    }
+}
+
+// A listing's row asks the store only whether its track is the current one. Playback publishes
+// more than ticks while a song plays -- a new duration estimate, a seekability or phase change, a
+// republish -- and none of those may draw every row again; moving to another track must.
+@Test @MainActor
+func aTrackRowHearsOnlyAChangeOfCurrentTrack() throws {
+    let source = TickingSource()
+    let store = DulcetPresentationStore(source: source)
+    let playing = try #require(store.snapshot.nowPlaying)
+    let other = try #require(playing.queue.first { $0.id != playing.current.id })
+    let duration = (playing.duration ?? .seconds(200)) + .milliseconds(1_250)
+
+    let publications: [(String, (inout DulcetSnapshot) -> Void)] = [
+        ("tick", { $0.nowPlaying?.elapsed += .milliseconds(500) }),
+        ("duration", { $0.nowPlaying = $0.nowPlaying?.republished(duration: duration) }),
+        ("seekability", { $0.nowPlaying = $0.nowPlaying?.republished(seekability: .unknown) }),
+        ("phase", { $0.nowPlaying = $0.nowPlaying?.republished(phase: .buffering) }),
+        ("identical", { _ in }),
+    ]
+    for (name, change) in publications {
+        let currentRow = observing { store.isNowPlaying(playing.current) }
+        let otherRow = observing { store.isNowPlaying(other) }
+        let snapshotReader = observing { store.snapshot }
+        source.publish(change)
+        #expect(!currentRow.raised && !otherRow.raised, "a \(name) publication must not draw the rows again")
+        if name != "tick" {
+            #expect(snapshotReader.raised, "a \(name) publication still reaches the snapshot's readers")
+        }
+    }
+    #expect(store.isNowPlaying(playing.current))
+
+    let currentRow = observing { store.isNowPlaying(playing.current) }
+    let otherRow = observing { store.isNowPlaying(other) }
+    source.publish { $0.nowPlaying = $0.nowPlaying?.republished(current: other) }
+    #expect(currentRow.raised && otherRow.raised, "a new current track redraws the rows that mark it")
+    #expect(store.isNowPlaying(other))
+    #expect(!store.isNowPlaying(playing.current))
+}
