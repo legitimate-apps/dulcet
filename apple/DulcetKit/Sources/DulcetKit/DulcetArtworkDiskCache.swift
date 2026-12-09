@@ -50,6 +50,8 @@ public actor DulcetArtworkDiskCache {
     private var protectedPathsByServer: [String: Set<String>] = [:]
     private var streamOwners: [String: Set<String>] = [:]
     private var streamEntries: [String: [String: Entry]] = [:]
+    private var streamInventoryDates: [String: Date] = [:]
+    private var streamOwnershipNeedsRetry: Set<String> = []
     private(set) var directoryEnumerationCount = 0
 
     public init(
@@ -114,9 +116,18 @@ public actor DulcetArtworkDiskCache {
         loadIndexIfNeeded()
         let url = fileURL(for: key)
         loadStreamIndex(for: key.serverID)
-        if let entry = streamEntries[key.serverID]?[url.lastPathComponent],
-           let data = try? Data(contentsOf: entry.url), !data.isEmpty {
-            return Saved(data: data, isStale: Self.freshUntil(entry.url).map { now() >= $0 } ?? false)
+        if let entry = streamEntries[key.serverID]?[url.lastPathComponent] {
+            do {
+                let data = try Data(contentsOf: entry.url)
+                if !data.isEmpty {
+                    return Saved(data: data, isStale: Self.freshUntil(entry.url).map { now() >= $0 } ?? false)
+                }
+            } catch where Self.isMissingFile(error) {
+                streamEntries[key.serverID]?[url.lastPathComponent] = nil
+                streamOwnershipNeedsRetry.insert(key.serverID)
+            } catch {
+                // A temporarily unreadable file still occupies its bytes.
+            }
         }
         guard let data = try? Data(contentsOf: url) else {
             forget(url)
@@ -230,6 +241,8 @@ public actor DulcetArtworkDiskCache {
         protectedPathsByServer[serverID] = nil
         streamOwners[serverID] = nil
         streamEntries[serverID] = nil
+        streamInventoryDates[serverID] = nil
+        streamOwnershipNeedsRetry.remove(serverID)
         try? fileManager.removeItem(at: streamDirectory(for: serverID))
         try? fileManager.removeItem(at: directory)
         try? fileManager.removeItem(at: protectedServerDirectory(for: serverID))
@@ -284,10 +297,11 @@ public actor DulcetArtworkDiskCache {
     /// stream using a key goes away, return its cover to the ordinary bounded LRU.
     private func retainStreamArtwork(serverID: String, artworkKeys: [String]) {
         let wanted = Set(artworkKeys)
-        guard streamOwners[serverID] != wanted else { return }
+        loadStreamIndex(for: serverID, checkForChanges: true)
+        let needsRetry = streamOwnershipNeedsRetry.remove(serverID) != nil
+        guard streamOwners[serverID] != wanted || needsRetry else { return }
         streamOwners[serverID] = wanted
         loadIndexIfNeeded()
-        loadStreamIndex(for: serverID)
         var keep = Set<String>()
         for key in wanted {
             if let file = retainStreamCopy(serverID: serverID, artworkKey: key) { keep.insert(file) }
@@ -338,7 +352,9 @@ public actor DulcetArtworkDiskCache {
                 }
                 streamEntries[serverID, default: [:]][file] = Entry(url: destination, byteCount: bytes, lastAccess: now())
                 chosen = file
-            } catch { continue }
+            } catch {
+                if !Self.isMissingFile(error) { streamOwnershipNeedsRetry.insert(serverID) }
+            }
         }
         return chosen
     }
@@ -356,7 +372,11 @@ public actor DulcetArtworkDiskCache {
                 remember(Entry(url: regular, byteCount: entry.byteCount, lastAccess: entry.lastAccess))
             }
             streamEntries[serverID]?[file] = nil
-        } catch { return }
+        } catch {
+            // The move can fail on either path. Keep charging the source until the next
+            // inventory can confirm its absence, and retry even with the same owner set.
+            streamOwnershipNeedsRetry.insert(serverID)
+        }
     }
 
     private func streamDirectory(for serverID: String) -> URL {
@@ -364,17 +384,54 @@ public actor DulcetArtworkDiskCache {
             .appendingPathComponent(Self.digest(serverID), isDirectory: true)
     }
 
-    private func loadStreamIndex(for serverID: String) {
-        guard streamEntries[serverID] == nil else { return }
-        let files = (try? fileManager.contentsOfDirectory(at: streamDirectory(for: serverID),
-            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey])) ?? []
-        var index: [String: Entry] = [:]
-        for file in files {
-            guard let info = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
-                  info.isRegularFile == true, let size = info.fileSize else { continue }
-            index[file.lastPathComponent] = Entry(url: file, byteCount: size, lastAccess: info.contentModificationDate ?? .distantPast)
+    private static func isMissingFile(_ error: Error) -> Bool {
+        let error = error as NSError
+        return (error.domain == NSCocoaErrorDomain && [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(error.code))
+            || (error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT))
+    }
+
+    private func loadStreamIndex(for serverID: String, checkForChanges: Bool = false) {
+        let previous = streamEntries[serverID]
+        guard previous == nil || checkForChanges else { return }
+        let directory = streamDirectory(for: serverID)
+        let properties: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
+        let files: [URL]
+        let modified: Date?
+        do {
+            // Budget planning measures several times per trim. Inventory again only after
+            // a directory change, including removal of a cover outside this cache instance.
+            modified = try directory.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            if let modified, modified == streamInventoryDates[serverID] { return }
+            files = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(properties))
+        } catch {
+            if Self.isMissingFile(error) {
+                if previous?.isEmpty == false { streamOwnershipNeedsRetry.insert(serverID) }
+                streamEntries[serverID] = [:]
+            }
+            streamInventoryDates[serverID] = nil
+            return
         }
+        var index: [String: Entry] = [:]
+        var complete = true
+        for file in files {
+            let name = file.lastPathComponent
+            do {
+                let info = try file.resourceValues(forKeys: properties)
+                if info.isRegularFile == true, let size = info.fileSize {
+                    index[name] = Entry(url: file, byteCount: size, lastAccess: info.contentModificationDate ?? .distantPast)
+                }
+            } catch {
+                // Directory enumeration can race a removal. On other errors preserve the
+                // last known size and retry the inventory on the next accounting pass.
+                if !Self.isMissingFile(error) {
+                    index[name] = previous?[name]
+                    complete = false
+                }
+            }
+        }
+        if (previous ?? [:]).keys != index.keys { streamOwnershipNeedsRetry.insert(serverID) }
         streamEntries[serverID] = index
+        streamInventoryDates[serverID] = complete ? modified : nil
     }
 
     public func statistics(serverID: String) -> AccountStatistics {
@@ -382,7 +439,7 @@ public actor DulcetArtworkDiskCache {
         let directory = serverDirectory(for: serverID).path
         let protected = protectedPathsByServer[serverID] ?? []
         var evictableBytes = 0
-        loadStreamIndex(for: serverID)
+        loadStreamIndex(for: serverID, checkForChanges: true)
         var protectedBytes = streamEntries[serverID]?.values.reduce(0) { $0 + $1.byteCount } ?? 0
         for entry in (indexedEntries ?? [:]).values where entry.url.deletingLastPathComponent().path == directory {
             if protected.contains(entry.url.path) { protectedBytes += entry.byteCount }

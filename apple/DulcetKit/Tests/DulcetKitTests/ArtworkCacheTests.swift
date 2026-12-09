@@ -456,3 +456,47 @@ func streamedArtworkSurvivesCachePurgeAndIsReleasedWithItsLastStream() async thr
     await cold.trim(serverID: "s", evictableByteTarget: 0)
     #expect(await cold.alternate(for: request) == nil)
 }
+
+@Test(arguments: [true, false])
+func missingStreamArtworkStopsCountingWhileTheCacheIsOpen(readBeforeReconcile: Bool) async throws {
+    let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let durable = parent.appendingPathComponent("OfflineArtwork")
+    let cache = DulcetArtworkDiskCache(rootDirectory: parent.appendingPathComponent("Caches"), protectedDirectory: durable)
+    let key = DulcetArtworkCacheKey(serverID: "s", artworkKey: "cover", sizeBucket: .pixels512)
+    await cache.insert(Data([1, 2, 3]), for: key)
+    await cache.protectDownloadedArtwork(serverID: "s", artworkKeys: [], streamedArtworkKeys: ["cover"])
+    #expect(await cache.statistics(serverID: "s").protectedByteCount == 3)
+    let streams = durable.appendingPathComponent(".streams")
+    let server = try #require(FileManager.default.contentsOfDirectory(at: streams, includingPropertiesForKeys: nil).first)
+    let file = try #require(FileManager.default.contentsOfDirectory(at: server, includingPropertiesForKeys: nil).first)
+    try FileManager.default.removeItem(at: file)
+
+    if readBeforeReconcile { #expect(await cache.data(for: key) == nil) }
+    #expect(await cache.statistics(serverID: "s").protectedByteCount == 0)
+    await cache.protectDownloadedArtwork(serverID: "s", artworkKeys: [], streamedArtworkKeys: [])
+    #expect(await cache.statistics(serverID: "s") == .init(evictableByteCount: 0, protectedByteCount: 0))
+}
+
+@Test
+func streamArtworkReleaseRetriesAfterTheCacheDirectoryIsWritableAgain() async throws {
+    let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let disposable = parent.appendingPathComponent("Caches")
+    let cache = DulcetArtworkDiskCache(rootDirectory: disposable, protectedDirectory: parent.appendingPathComponent("OfflineArtwork"))
+    let key = DulcetArtworkCacheKey(serverID: "s", artworkKey: "cover", sizeBucket: .pixels512)
+    let bytes = Data([1, 2, 3])
+    await cache.insert(bytes, for: key)
+    await cache.protectDownloadedArtwork(serverID: "s", artworkKeys: [], streamedArtworkKeys: ["cover"])
+    try FileManager.default.removeItem(at: disposable)
+    try Data([0]).write(to: disposable)
+
+    await cache.protectDownloadedArtwork(serverID: "s", artworkKeys: [], streamedArtworkKeys: [])
+    #expect(await cache.statistics(serverID: "s") == .init(evictableByteCount: 0, protectedByteCount: bytes.count))
+    #expect(await cache.data(for: key) == bytes)
+
+    try FileManager.default.removeItem(at: disposable)
+    await cache.protectDownloadedArtwork(serverID: "s", artworkKeys: [], streamedArtworkKeys: [])
+    #expect(await cache.statistics(serverID: "s") == .init(evictableByteCount: bytes.count, protectedByteCount: 0))
+    #expect(await cache.data(for: key) == bytes)
+}
