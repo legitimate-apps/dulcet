@@ -15,6 +15,8 @@ public struct DulcetArtworkFetchRequest: Sendable,
     public let allowLocalHTTP: Bool
     /// Read only the device cache until account negotiation has succeeded.
     public let cachedOnly: Bool
+    /// Buckets already examined for this key that contained a stand-in.
+    public let excludedSizeBuckets: Set<DulcetArtworkSizeBucket>
 
     public init(
         reference: DulcetArtworkReference,
@@ -23,7 +25,8 @@ public struct DulcetArtworkFetchRequest: Sendable,
         username: String,
         password: String,
         allowLocalHTTP: Bool,
-        cachedOnly: Bool = false
+        cachedOnly: Bool = false,
+        excludedSizeBuckets: Set<DulcetArtworkSizeBucket> = []
     ) {
         self.reference = reference
         self.sizeBucket = sizeBucket
@@ -31,7 +34,8 @@ public struct DulcetArtworkFetchRequest: Sendable,
         self.username = username
         self.password = password
         self.allowLocalHTTP = allowLocalHTTP
-        self.cachedOnly = cachedOnly
+        self.cachedOnly = cachedOnly || !excludedSizeBuckets.isEmpty
+        self.excludedSizeBuckets = excludedSizeBuckets
     }
 
     public var description: String { "DulcetArtworkFetchRequest(<redacted>)" }
@@ -232,13 +236,23 @@ final class DulcetArtworkMemoryCache {
         return .loadedFromOtherSize(entry.data, match.sizeBucket)
     }
 
-    private func matchingKey(_ key: DulcetArtworkCacheKey, allowingOtherSizes: Bool) -> DulcetArtworkCacheKey? {
-        if entries[key] != nil { return key }
+    func cachedBuckets(for key: DulcetArtworkCacheKey) -> [DulcetArtworkSizeBucket] {
+        DulcetArtworkSizeBucket.allCases.filter { bucket in
+            entries[.init(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: bucket)] != nil
+        }
+    }
+
+    func matchingKey(_ key: DulcetArtworkCacheKey, allowingOtherSizes: Bool,
+                     accepting: (CGImage) -> Bool = { _ in true }) -> DulcetArtworkCacheKey? {
+        if let entry = entries[key], accepting(entry.image) { return key }
         guard allowingOtherSizes else { return nil }
         let larger = DulcetArtworkSizeBucket.allCases.filter { $0.rawValue > key.sizeBucket.rawValue }
         let smaller = DulcetArtworkSizeBucket.allCases.reversed().filter { $0.rawValue < key.sizeBucket.rawValue }
         return (larger + smaller).lazy.map { DulcetArtworkCacheKey(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: $0) }
-            .first { self.entries[$0] != nil }
+            .first { candidate in
+                guard let entry = self.entries[candidate] else { return false }
+                return accepting(entry.image)
+            }
     }
 
     func remove(serverID: String) {
@@ -300,7 +314,8 @@ public protocol DulcetArtworkMetadataReading: AnyObject {
 @MainActor
 final class DulcetSongArtworkLoad: DulcetArtworkFetchOperation {
     typealias Lookup = (DulcetArtworkOwner, @escaping @MainActor (DulcetArtworkOwnerLookup) -> Void) -> (any DulcetLibraryReaderCancellable)?
-    typealias Load = (String, @escaping @MainActor (DulcetArtworkFetchOutcome, Bool) -> Void) -> (any DulcetArtworkFetchOperation)?
+    typealias Load = (String, Set<DulcetArtworkSizeBucket>, @escaping @MainActor (DulcetArtworkFetchOutcome, Bool) -> Void) -> (any DulcetArtworkFetchOperation)?
+    private let requestedSize: DulcetArtworkSizeBucket
     private let lookup: Lookup
     private let load: Load
     private var owners: ArraySlice<DulcetArtworkOwner>
@@ -310,8 +325,9 @@ final class DulcetSongArtworkLoad: DulcetArtworkFetchOperation {
     private var step = 0
     private var stopStep: (() -> Void)?
 
-    init(reference: DulcetArtworkReference, lookup: @escaping Lookup, load: @escaping Load,
+    init(reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket, lookup: @escaping Lookup, load: @escaping Load,
          completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void) {
+        self.requestedSize = sizeBucket
         self.lookup = lookup
         self.load = load
         self.completion = completion
@@ -321,13 +337,25 @@ final class DulcetSongArtworkLoad: DulcetArtworkFetchOperation {
 
     private func tryKey(_ key: String?) {
         guard let key, tried.insert(key).inserted else { return nextOwner() }
+        loadKey(key, excluding: [])
+    }
+
+    private func loadKey(_ key: String, excluding rejected: Set<DulcetArtworkSizeBucket>) {
         step += 1
         let current = step
-        let operation = load(key) { [self] outcome, hasPicture in
+        let operation = load(key, rejected) { [self] outcome, hasPicture in
             guard completion != nil, step == current else { return }
             if hasPicture { finish(outcome); return }
             if case .cancelled = outcome { finish(.cancelled); return }
             if case .failed = outcome { failed = true }
+            if outcome.imageData != nil {
+                let actual = if case let .loadedFromOtherSize(_, bucket) = outcome { bucket } else { requestedSize }
+                var rejected = rejected
+                if rejected.insert(actual).inserted, rejected.count < DulcetArtworkSizeBucket.allCases.count {
+                    loadKey(key, excluding: rejected)
+                    return
+                }
+            }
             nextOwner()
         }
         if current == step { stopStep = { operation?.cancel() } }

@@ -56,7 +56,7 @@ func recognizesTheStockPictureAtEverySizeItIsDecodedTo() {
     }
 }
 
-private func serverStockAlbumLike(_ pixels: Int) -> CGImage {
+func serverStockAlbumLike(_ pixels: Int) -> CGImage {
     let context = CGContext(
         data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
         space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue

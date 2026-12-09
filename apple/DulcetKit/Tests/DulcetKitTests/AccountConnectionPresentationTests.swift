@@ -4768,13 +4768,72 @@ func artworkMemoryFixturePNG() throws -> Data {
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
     context.setFillColor(CGColor(red: 0.9, green: 0.1, blue: 0.2, alpha: 1))
     context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+    return try encodedArtworkFixture(#require(context.makeImage()))
+}
+
+private func encodedArtworkFixture(_ image: CGImage) throws -> Data {
     let png = NSMutableData()
     let destination = try #require(CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil))
-    CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+    CGImageDestinationAddImage(destination, image, nil)
     #expect(CGImageDestinationFinalize(destination))
     return png as Data
 }
 
+
+@Test @MainActor
+func stockAtTheExactSizeUsesTheSameCoversRealCachedSizeForLoadingAndFirstPaint() async throws {
+    let connector = ControlledAccountConnector()
+    let fetcher = ControlledArtworkFetcher()
+    let account = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid",
+        username: "listener", password: "fixture-password", allowLocalHTTP: false)
+    let source = DulcetAccountDataSource(connector: connector,
+        credentialStore: InstanceCredentialStore(persisted: account, providerInstanceID: "library"),
+        artworkFetcher: fetcher)
+    connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: account.serverURL)))
+    let song = DulcetArtworkReference(serverID: "library", artworkKey: "track", albumID: "album")
+    let key = DulcetArtworkCacheKey(serverID: "library", artworkKey: "track", sizeBucket: .pixels512)
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let cacheRoot = root.appendingPathComponent("cache")
+    let durableRoot = root.appendingPathComponent("durable")
+    let writer = DulcetArtworkDiskCache(rootDirectory: cacheRoot, protectedDirectory: durableRoot)
+    let stock = try encodedArtworkFixture(serverStockAlbumLike(96))
+    let photo = try artworkMemoryFixturePNG()
+    await writer.insert(stock, for: key)
+    await writer.insert(stock, for: .init(serverID: "library", artworkKey: "track", sizeBucket: .pixels1024))
+    await writer.insert(photo, for: .init(serverID: "library", artworkKey: "track", sizeBucket: .pixels256))
+
+    let cache = DulcetArtworkDiskCache(rootDirectory: cacheRoot, protectedDirectory: durableRoot)
+    var result: DulcetArtworkFetchOutcome?
+    _ = source.loadArtwork(song, sizeBucket: .pixels512) { result = $0 }
+    fetcher.complete(.loaded(try #require(await cache.data(for: key))))
+    for rejected: Set<DulcetArtworkSizeBucket> in [[.pixels512], [.pixels512, .pixels1024]] {
+        await artworkSettles { fetcher.requests.count == 1 + rejected.count }
+        let request = try #require(fetcher.requests.last)
+        #expect(request.reference.artworkKey == "track")
+        #expect(request.cachedOnly)
+        #expect(request.excludedSizeBuckets == rejected)
+        let sibling = try #require(await cache.alternate(for: key, excluding: request.excludedSizeBuckets))
+        fetcher.complete(.loadedFromOtherSize(sibling.saved.data, sibling.bucket))
+    }
+    await artworkSettles { result != nil }
+    guard case let .loadedFromOtherSize(data, .pixels256) = result else {
+        Issue.record("Expected the song's 256-pixel image from disk")
+        return
+    }
+    #expect(data == photo)
+    #expect(source.cachedArtwork(song, sizeBucket: .pixels512, allowingOtherSizes: false) == nil)
+    #expect(source.cachedArtwork(song, sizeBucket: .pixels512, allowingOtherSizes: true)?.width == 2)
+    #expect(source.cachedSystemArtwork(song) == photo)
+    var warm: DulcetArtworkFetchOutcome?
+    _ = source.loadArtwork(song, sizeBucket: .pixels512) { warm = $0 }
+    guard case let .loadedFromOtherSize(data, .pixels256) = warm else {
+        Issue.record("Expected the cached photo to complete synchronously")
+        return
+    }
+    #expect(data == photo)
+    #expect(fetcher.requests.count == 3)
+}
 
 @Test @MainActor
 func signOutClearsDecodedArtworkAndRejectsLateArtworkCompletion() async throws {

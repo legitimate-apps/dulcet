@@ -168,11 +168,11 @@ public actor DulcetArtworkDiskCache {
 
     /// Try the closest larger representation first, then the largest smaller one. Only the
     /// selected file is touched in the LRU, and reads never create aliases or duplicate bytes.
-    public func alternate(for key: DulcetArtworkCacheKey) -> (bucket: DulcetArtworkSizeBucket, saved: Saved)? {
+    public func alternate(for key: DulcetArtworkCacheKey, excluding rejected: Set<DulcetArtworkSizeBucket> = []) -> (bucket: DulcetArtworkSizeBucket, saved: Saved)? {
         let buckets = DulcetArtworkSizeBucket.allCases
         let candidates = buckets.filter { $0.rawValue > key.sizeBucket.rawValue }
             + buckets.reversed().filter { $0.rawValue < key.sizeBucket.rawValue }
-        for bucket in candidates {
+        for bucket in candidates where !rejected.contains(bucket) {
             let alternate = DulcetArtworkCacheKey(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: bucket)
             if let saved = saved(for: alternate) { return (bucket, saved) }
         }

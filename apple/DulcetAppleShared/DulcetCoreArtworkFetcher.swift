@@ -289,7 +289,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
             guard let self else { return }
             guard !Task.isCancelled, !cancelled else { return }
             var fallback: DulcetArtworkFetchOutcome?
-            if let cached = await cache.saved(for: key) {
+            if !request.excludedSizeBuckets.contains(key.sizeBucket), let cached = await cache.saved(for: key) {
                 guard !Task.isCancelled, !cancelled else { return }
                 if Self.isDecodableImage(cached.data) {
                     // A stand-in past the server's short lifetime is asked for again; until an answer
@@ -303,7 +303,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
                     await cache.remove(key)
                 }
             }
-            if fallback == nil, let alternate = await cache.alternate(for: key),
+            if fallback == nil, let alternate = await cache.alternate(for: key, excluding: request.excludedSizeBuckets),
                Self.isDecodableImage(alternate.saved.data) {
                 fallback = .loadedFromOtherSize(alternate.saved.data, alternate.bucket)
                 if alternate.bucket.rawValue > key.sizeBucket.rawValue, !alternate.saved.isStale {

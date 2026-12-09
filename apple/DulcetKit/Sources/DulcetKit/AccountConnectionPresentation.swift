@@ -3135,7 +3135,7 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
     ) -> CGImage? {
         guard reference.serverID == providerInstanceID, accountRemovalID == nil else { return nil }
         guard let key = pictureKey(for: reference, bucket: sizeBucket, otherSizes: allowingOtherSizes) else { return nil }
-        return artworkMemoryCache.image(for: key, allowingOtherSizes: allowingOtherSizes)
+        return artworkMemoryCache.image(for: key, allowingOtherSizes: false)
     }
 
     private func pictureKey(for reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket,
@@ -3144,8 +3144,8 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         let keys = [reference.artworkKey].compactMap { $0 } + owners.compactMap { ownerArtworkKeys[$0] }
         for id in keys {
             let key = DulcetArtworkCacheKey(serverID: reference.serverID, artworkKey: id, sizeBucket: bucket)
-            guard let image = artworkMemoryCache.image(for: key, allowingOtherSizes: otherSizes) else { continue }
-            if !reference.isSong || Self.isSongPicture(image) { return key }
+            if let match = artworkMemoryCache.matchingKey(key, allowingOtherSizes: otherSizes,
+                    accepting: { !reference.isSong || Self.isSongPicture($0) }) { return match }
         }
         return nil
     }
@@ -3165,7 +3165,7 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
     public func cachedSystemArtwork(_ reference: DulcetArtworkReference) -> Data? {
         guard reference.serverID == providerInstanceID, accountRemovalID == nil,
               let key = pictureKey(for: reference, bucket: .pixels512, otherSizes: true) else { return nil }
-        return artworkMemoryCache.data(for: key, allowingOtherSizes: true)
+        return artworkMemoryCache.data(for: key)
     }
 
     public func loadArtwork(
@@ -3186,7 +3186,7 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             guard let key = reference.artworkKey else { completion(.unavailable); return nil }
             return loadCover(key, server: reference.serverID, sizeBucket: sizeBucket, localOnly: cachedOnly, completion: completion)
         }
-        return DulcetSongArtworkLoad(reference: reference, lookup: { [weak self] owner, answer in
+        return DulcetSongArtworkLoad(reference: reference, sizeBucket: sizeBucket, lookup: { [weak self] owner, answer in
             guard let self, self.acceptsArtwork(reference, generation: generation) else { answer(.missing); return nil }
             if let known = self.ownerArtworkKeys[owner] { answer(.key(known)); return nil }
             guard let session = self.librarySession, session.account?.providerInstanceID == reference.serverID,
@@ -3198,9 +3198,22 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
                 if case let .key(key) = result { self.rememberArtworkKey(key, for: owner) }
                 answer(result)
             }
-        }, load: { [weak self] key, answer in
+        }, load: { [weak self] key, rejected, answer in
             guard let self, self.acceptsArtwork(reference, generation: generation) else { answer(.cancelled, false); return nil }
-            return self.loadCover(key, server: reference.serverID, sizeBucket: sizeBucket, localOnly: cachedOnly) { outcome in
+            let requested = DulcetArtworkCacheKey(serverID: reference.serverID, artworkKey: key, sizeBucket: sizeBucket)
+            var excluded = rejected
+            if !rejected.isEmpty {
+                if let match = self.artworkMemoryCache.matchingKey(requested, allowingOtherSizes: true, accepting: Self.isSongPicture),
+                   let data = self.artworkMemoryCache.data(for: match) {
+                    answer(match == requested ? .loaded(data) : .loadedFromOtherSize(data, match.sizeBucket), true)
+                    return nil
+                }
+                // Every decoded bucket for this key is a stand-in. Skip those files on disk, too.
+                excluded.formUnion(self.artworkMemoryCache.cachedBuckets(for: requested))
+                if excluded.count == DulcetArtworkSizeBucket.allCases.count { answer(.unavailable, false); return nil }
+            }
+            return self.loadCover(key, server: reference.serverID, sizeBucket: sizeBucket, localOnly: cachedOnly,
+                                  excluding: excluded) { outcome in
                 let actual = if case let .loadedFromOtherSize(_, bucket) = outcome { bucket } else { sizeBucket }
                 let entry = DulcetArtworkCacheKey(serverID: reference.serverID, artworkKey: key, sizeBucket: actual)
                 let picture = outcome.imageData != nil && self.artworkMemoryCache.image(for: entry, allowingOtherSizes: false)
@@ -3211,15 +3224,16 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
     }
 
     private func loadCover(_ id: String, server: String, sizeBucket: DulcetArtworkSizeBucket, localOnly: Bool,
+                           excluding rejected: Set<DulcetArtworkSizeBucket> = [],
                            completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void) -> (any DulcetArtworkFetchOperation)? {
         let reference = DulcetArtworkReference(serverID: server, artworkKey: id)
         let key = DulcetArtworkCacheKey(serverID: server, artworkKey: id, sizeBucket: sizeBucket)
-        if let data = artworkMemoryCache.data(for: key) {
+        if rejected.isEmpty, let data = artworkMemoryCache.data(for: key) {
             completion(.loaded(data))
             return nil
         }
         guard let artworkFetcher else {
-            completion(artworkMemoryCache.alternate(for: key) ?? .unavailable)
+            completion(rejected.isEmpty ? artworkMemoryCache.alternate(for: key) ?? .unavailable : .unavailable)
             return nil
         }
         let form = currentSnapshot.accountForm
@@ -3240,7 +3254,8 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             username: form.username,
             password: form.password,
             allowLocalHTTP: form.allowLocalHTTP,
-            cachedOnly: cachedOnly
+            cachedOnly: cachedOnly,
+            excludedSizeBuckets: rejected
         )) { [weak self] outcome in
             guard let self, self.acceptsArtwork(reference, generation: requestGeneration) else { return }
             let accepted: DulcetArtworkCacheKey
@@ -3250,7 +3265,7 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             case let .loadedFromOtherSize(_, bucket):
                 accepted = DulcetArtworkCacheKey(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: bucket)
             case .unavailable, .failed:
-                completion(self.artworkMemoryCache.alternate(for: key) ?? outcome)
+                completion(rejected.isEmpty ? self.artworkMemoryCache.alternate(for: key) ?? outcome : outcome)
                 return
             case .cancelled:
                 completion(.cancelled)

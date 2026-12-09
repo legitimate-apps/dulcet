@@ -384,14 +384,15 @@ func songArtworkUsesTheArtistsPictureAfterBothCoversReturnTheSameStockImage() {
     var metadata: [DulcetArtworkOwner] = []
     var keys: [String] = []
     var delivered: Data?
-    _ = DulcetSongArtworkLoad(reference: reference, lookup: { owner, answer in
+    _ = DulcetSongArtworkLoad(reference: reference, sizeBucket: .pixels512, lookup: { owner, answer in
         metadata.append(owner)
         switch owner {
         case .album: answer(.key("stock-cover"))
         case .artist: answer(.key("portrait-version"))
         }
         return nil
-    }, load: { key, answer in
+    }, load: { key, rejected, answer in
+        if !rejected.isEmpty { answer(.unavailable, false); return nil }
         keys.append(key)
         let portrait = key == "portrait-version"
         answer(.loaded(Data([portrait ? 2 : 1])), portrait)
@@ -409,11 +410,12 @@ func missingSongCoverUsesTheAlbumsCachedSizeAndDoesNotOpenTheArtist() {
         albumID: "release", artistID: "performer")
     var delivered: DulcetArtworkFetchOutcome?
     var keys: [String] = []
-    _ = DulcetSongArtworkLoad(reference: reference, lookup: { owner, answer in
+    _ = DulcetSongArtworkLoad(reference: reference, sizeBucket: .pixels512, lookup: { owner, answer in
         #expect(owner == .album(.init(providerInstanceID: "library", rawID: "release")))
         answer(.key("album-version"))
         return nil
-    }, load: { key, answer in
+    }, load: { key, rejected, answer in
+        #expect(rejected.isEmpty)
         keys.append(key)
         if key == "track-version" { answer(.unavailable, false) }
         else { answer(.loadedFromOtherSize(Data([1]), .pixels256), true) }
