@@ -184,6 +184,7 @@ struct Snapshot {
     var accountRemovalStatus: Removal = .idle
     var generation = 0
     var artworkGeneration = 0
+    var ownerArtworkKeys: [String: String] = [:]
     let artworkMemoryCache = ArtworkMemory()
     var activeOperation: Operation?
     var providerInstanceID: String? = "kept"

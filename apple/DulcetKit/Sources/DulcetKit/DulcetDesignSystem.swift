@@ -671,9 +671,8 @@ struct DulcetArtworkView: View {
     var showsBorder = false
     var role: Role = .cover
     var roundsCorners = true
-    /// Told when the server's picture for this reference is its stock "no cover" image, which
-    /// servers send for an item without art. Not told for a failure or a cache-only miss, which
-    /// may yet load.
+    /// A collection can promote another tile after this account runs out of candidate pictures.
+    /// An offline miss is reconsidered when connectivity returns.
     var onNoPicture: ((DulcetArtworkReference) -> Void)? = nil
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.displayScale) private var displayScale
@@ -691,7 +690,6 @@ struct DulcetArtworkView: View {
 
     var body: some View {
         let image = shownImage
-        let outcome = artwork.remoteReference?.artworkKey ?? "local"
         DulcetArtworkSurface(artwork: artwork, size: size, image: image, role: role)
         .onAppear { recordArtworkOutcome(image) }
         .onChange(of: image != nil) { _, _ in recordArtworkOutcome(image) }
@@ -722,7 +720,7 @@ struct DulcetArtworkView: View {
             // Connection arrival retries a placeholder through this identity, using the same
             // loading path as reference/size changes and avoiding a second connection observer.
             DulcetArtworkLoadIdentity(reference: $0, sizeBucket: sizeBucket,
-                connected: store.snapshot.accountConnected && store.librarySession?.isDeviceOffline != true)
+                connected: store.snapshot.accountConnected && store.librarySession?.isOnline != false)
         }
     }
 
@@ -762,7 +760,7 @@ struct DulcetArtworkView: View {
         loadFinished = false
         if decodedReference != artwork.remoteReference { decodedImage = nil }
         decodedReference = artwork.remoteReference
-        if let reference = artwork.remoteReference,
+        if let reference = artwork.remoteReference, !reference.isSong,
            let cached = store.cachedArtwork(reference, sizeBucket: sizeBucket, allowingOtherSizes: false) {
             decodedImage = cached
             loadFinished = true
@@ -808,7 +806,15 @@ struct DulcetArtworkView: View {
                     guard !Task.isCancelled, generation == loadGeneration else { return }
                     load(attempt: attempt + 1)
                 }
-            case .failed, .unavailable, .cancelled:
+            case .unavailable, .failed:
+                loadFinished = true
+                if let onNoPicture {
+                    Task { @MainActor in
+                        guard generation == loadGeneration else { return }
+                        onNoPicture(reference)
+                    }
+                }
+            case .cancelled:
                 loadFinished = true
             }
         }

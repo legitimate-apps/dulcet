@@ -634,22 +634,18 @@
 "account.connections.privacy" = "Connections use HTTPS. A remote connection may terminate encryption at your server administrator's proxy, which can read authentication and content.";
 /* Discover shelves and destinations. */
 "discover.discoverTitle" = "Discover";
-"discover.discoverSeeAll" = "See All";
 "discover.discoverTrending" = "Trending on ListenBrainz";
 "discover.discoverForYou" = "For You";
 "discover.discoverSuggestionsCredit" = "Suggestions use ListenBrainz";
 "discover.discoverRecentWishes" = "Recent wishes";
-"discover.discoverSeeAllRecentWishes" = "See All Recent Wishes";
 "discover.discoverRecentWishesEmpty" = "Your recent wishes will appear here.";
 "discover.discoverAgeUnavailable" = "Age unavailable";
 "discover.discoverUnavailable" = "Discovery is temporarily unavailable.";
 "discover.discoverLoading" = "Loading";
-"discover.discoverRecordingUnavailable" = "Recording Information Unavailable";
 "discover.discoverPlaylistSearchPrompt" = "Search public playlists";
 "discover.discoverShowingAllPlaylists" = "Showing all public playlists";
 "discover.discoverLoadMore" = "Load More";
 "discover.discoverDone" = "Done";
-"discover.discoverSeeAllNamed" = "See All %@";
 "discover.discoverWishedFor" = "Wished for %@";
 "discover.discoverListens" = "%@ listens";
 "discover.discoverWishFor" = "Wish for %@";
@@ -672,3 +668,12 @@
 "reader.page.offline" = "You’re offline";
 "reader.page.serverUnreachable" = "Can’t reach your server";
 "reader.page.refreshFailed" = "Couldn’t refresh · %@";
+
+"discover.sectionUnavailable" = "Couldn’t load this section.";
+"discover.wishlistEmptyBody" = "Add a wish from Discover to follow music you’d like in your library.";
+"discover.wishlistFilters" = "Filter Wishlist";
+"discover.wishlistRefresh" = "Refresh Wishlist";
+"discover.wishlistNoMatches" = "No Matching Wishes";
+"discover.wishlistClearFilters" = "Clear Filters";
+"album.downloadedCountOfTotal" = "%1$@ of %2$@ downloaded";
+"album.downloadedCount" = "%@ downloaded";

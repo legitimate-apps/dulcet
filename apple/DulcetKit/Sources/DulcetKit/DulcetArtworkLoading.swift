@@ -15,6 +15,8 @@ public struct DulcetArtworkFetchRequest: Sendable,
     public let allowLocalHTTP: Bool
     /// Read only the device cache until account negotiation has succeeded.
     public let cachedOnly: Bool
+    /// Buckets already examined for this key that contained a stand-in.
+    public let excludedSizeBuckets: Set<DulcetArtworkSizeBucket>
 
     public init(
         reference: DulcetArtworkReference,
@@ -23,7 +25,8 @@ public struct DulcetArtworkFetchRequest: Sendable,
         username: String,
         password: String,
         allowLocalHTTP: Bool,
-        cachedOnly: Bool = false
+        cachedOnly: Bool = false,
+        excludedSizeBuckets: Set<DulcetArtworkSizeBucket> = []
     ) {
         self.reference = reference
         self.sizeBucket = sizeBucket
@@ -31,7 +34,8 @@ public struct DulcetArtworkFetchRequest: Sendable,
         self.username = username
         self.password = password
         self.allowLocalHTTP = allowLocalHTTP
-        self.cachedOnly = cachedOnly
+        self.cachedOnly = cachedOnly || !excludedSizeBuckets.isEmpty
+        self.excludedSizeBuckets = excludedSizeBuckets
     }
 
     public var description: String { "DulcetArtworkFetchRequest(<redacted>)" }
@@ -223,15 +227,32 @@ final class DulcetArtworkMemoryCache {
     }
 
     private func entry(for key: DulcetArtworkCacheKey, allowingOtherSizes: Bool) -> Entry? {
-        if let exact = touch(key) { return exact }
-        guard allowingOtherSizes,
-              let fallback = entries.keys.filter({
-                  $0.serverID == key.serverID && $0.artworkKey == key.artworkKey
-              }).min(by: {
-                  abs($0.sizeBucket.rawValue - key.sizeBucket.rawValue)
-                    < abs($1.sizeBucket.rawValue - key.sizeBucket.rawValue)
-              }) else { return nil }
-        return touch(fallback)
+        guard let match = matchingKey(key, allowingOtherSizes: allowingOtherSizes) else { return nil }
+        return touch(match)
+    }
+
+    func alternate(for key: DulcetArtworkCacheKey) -> DulcetArtworkFetchOutcome? {
+        guard let match = matchingKey(key, allowingOtherSizes: true), match != key, let entry = touch(match) else { return nil }
+        return .loadedFromOtherSize(entry.data, match.sizeBucket)
+    }
+
+    func cachedBuckets(for key: DulcetArtworkCacheKey) -> [DulcetArtworkSizeBucket] {
+        DulcetArtworkSizeBucket.allCases.filter { bucket in
+            entries[.init(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: bucket)] != nil
+        }
+    }
+
+    func matchingKey(_ key: DulcetArtworkCacheKey, allowingOtherSizes: Bool,
+                     accepting: (CGImage) -> Bool = { _ in true }) -> DulcetArtworkCacheKey? {
+        if let entry = entries[key], accepting(entry.image) { return key }
+        guard allowingOtherSizes else { return nil }
+        let larger = DulcetArtworkSizeBucket.allCases.filter { $0.rawValue > key.sizeBucket.rawValue }
+        let smaller = DulcetArtworkSizeBucket.allCases.reversed().filter { $0.rawValue < key.sizeBucket.rawValue }
+        return (larger + smaller).lazy.map { DulcetArtworkCacheKey(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: $0) }
+            .first { candidate in
+                guard let entry = self.entries[candidate] else { return false }
+                return accepting(entry.image)
+            }
     }
 
     func remove(serverID: String) {
@@ -256,4 +277,127 @@ final class DulcetArtworkMemoryCache {
 public protocol DulcetArtworkRemoteAccessControlling: AnyObject {
     func rejectServerIdentity(serverID: String)
     func acceptServerIdentity(serverID: String)
+}
+
+/// An album or artist whose metadata names a cover. Its ID is never a getCoverArt key.
+public enum DulcetArtworkOwner: Hashable, Sendable {
+    case album(DulcetProviderItemID)
+    case artist(DulcetProviderItemID)
+
+    public var id: DulcetProviderItemID {
+        switch self { case let .album(id), let .artist(id): return id }
+    }
+}
+
+extension DulcetArtworkReference {
+    var owners: [DulcetArtworkOwner] {
+        let album = albumID.map { DulcetArtworkOwner.album(.init(providerInstanceID: serverID, rawID: $0)) }
+        let artist = artistID.map { DulcetArtworkOwner.artist(.init(providerInstanceID: serverID, rawID: $0)) }
+        return [album, artist].compactMap { $0 }
+    }
+}
+
+public enum DulcetArtworkOwnerLookup: Sendable {
+    case key(String)
+    case missing
+    case failed
+}
+
+@MainActor
+public protocol DulcetArtworkMetadataReading: AnyObject {
+    func artworkKey(for owner: DulcetArtworkOwner, cachedOnly: Bool,
+                    completion: @escaping @MainActor (DulcetArtworkOwnerLookup) -> Void) -> any DulcetLibraryReaderCancellable
+}
+
+/// Walks one song's references in order. Metadata is opened only after the previous picture
+/// missed. A synchronous memory hit can finish or advance the walk before a handle returns.
+@MainActor
+final class DulcetSongArtworkLoad: DulcetArtworkFetchOperation {
+    typealias Lookup = (DulcetArtworkOwner, @escaping @MainActor (DulcetArtworkOwnerLookup) -> Void) -> (any DulcetLibraryReaderCancellable)?
+    typealias Load = (String, Set<DulcetArtworkSizeBucket>, @escaping @MainActor (DulcetArtworkFetchOutcome, Bool) -> Void) -> (any DulcetArtworkFetchOperation)?
+    private let requestedSize: DulcetArtworkSizeBucket
+    private let lookup: Lookup
+    private let load: Load
+    private var owners: ArraySlice<DulcetArtworkOwner>
+    private var tried: Set<String> = []
+    private var completion: (@MainActor (DulcetArtworkFetchOutcome) -> Void)?
+    private var failed = false
+    private var step = 0
+    private var stopStep: (() -> Void)?
+
+    init(reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket, startAfterCurrentTurn: Bool = false,
+         lookup: @escaping Lookup, load: @escaping Load,
+         completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void) {
+        self.requestedSize = sizeBucket
+        self.lookup = lookup
+        self.load = load
+        self.completion = completion
+        owners = reference.owners[...]
+        if startAfterCurrentTurn {
+            Task { @MainActor in
+                guard self.completion != nil else { return } // Cancelled before the account was ready.
+                self.tryKey(reference.artworkKey)
+            }
+        } else {
+            tryKey(reference.artworkKey)
+        }
+    }
+
+    private func tryKey(_ key: String?) {
+        guard let key, tried.insert(key).inserted else { return nextOwner() }
+        loadKey(key, excluding: [])
+    }
+
+    private func loadKey(_ key: String, excluding rejected: Set<DulcetArtworkSizeBucket>) {
+        step += 1
+        let current = step
+        let operation = load(key, rejected) { [self] outcome, hasPicture in
+            guard completion != nil, step == current else { return }
+            if hasPicture { finish(outcome); return }
+            if case .cancelled = outcome { finish(.cancelled); return }
+            if case .failed = outcome { failed = true }
+            if outcome.imageData != nil {
+                let actual = if case let .loadedFromOtherSize(_, bucket) = outcome { bucket } else { requestedSize }
+                var rejected = rejected
+                if rejected.insert(actual).inserted, rejected.count < DulcetArtworkSizeBucket.allCases.count {
+                    loadKey(key, excluding: rejected)
+                    return
+                }
+            }
+            nextOwner()
+        }
+        if current == step { stopStep = { operation?.cancel() } }
+    }
+
+    private func nextOwner() {
+        guard let owner = owners.popFirst() else { return finish(failed ? .failed : .unavailable) }
+        step += 1
+        let current = step
+        let operation = lookup(owner) { [self] result in
+            guard completion != nil, step == current else { return }
+            switch result {
+            case let .key(key): tryKey(key)
+            case .missing: nextOwner()
+            case .failed:
+                failed = true
+                nextOwner()
+            }
+        }
+        if current == step { stopStep = { operation?.cancel() } }
+    }
+
+    private func finish(_ outcome: DulcetArtworkFetchOutcome) {
+        let deliver = completion
+        completion = nil
+        step += 1
+        stopStep = nil
+        deliver?(outcome)
+    }
+
+    func cancel() {
+        step += 1
+        completion = nil
+        stopStep?()
+        stopStep = nil
+    }
 }

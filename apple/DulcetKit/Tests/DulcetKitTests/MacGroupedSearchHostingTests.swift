@@ -112,7 +112,7 @@ private final class GroupedSearchHostingSource: DulcetDataSource, DulcetLibraryS
         _ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket,
         completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
     ) -> (any DulcetArtworkFetchOperation)? {
-        artworkRequests.insert(reference.artworkKey)
+        if let key = reference.artworkKey { artworkRequests.insert(key) }
         completion(.unavailable)
         return nil
     }

@@ -66,18 +66,21 @@ public enum DulcetPlayTarget: Sendable, Hashable {
 }
 
 extension DulcetNowPlaying {
+    var playingSong: DulcetPlayTarget? { isPlaying ? .song(current.id) : nil }
+
+    var playingCollection: DulcetPlayTarget? {
+        guard isPlaying, let source, let id = source.id else { return nil }
+        return .collection(source.kind, id)
+    }
+
     /// Whether this target's music is what is sounding now: the current entry was played from that
     /// collection, or is that song, and playback is running (or asked for). It decides a Play
     /// button's face -- Pause and a pause on press, or Play and a restart from the top -- and it
     /// never looks at Shuffle: a collection played shuffled is still that collection.
     public func isPlayingTarget(_ target: DulcetPlayTarget) -> Bool {
-        guard isPlaying else { return false }
         switch target {
-        case let .collection(kind, id):
-            // A source with no id (the whole library, a search) names no page, so nothing matches it.
-            return source?.kind == kind && source?.id == id
-        case let .song(id):
-            return current.id == id
+        case .collection: target == playingCollection
+        case .song: target == playingSong
         }
     }
 }

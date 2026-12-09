@@ -133,22 +133,32 @@ class LibraryDepthTest {
             albums = listOf(
                 CacheAlbumRecord("album", "Zebra", credits = listOf(CacheCredit(CreditRole.AlbumArtist, "Artist One", "artist-1"))),
                 CacheAlbumRecord("other-album", "Apple", credits = listOf(CacheCredit(CreditRole.AlbumArtist, "Artist Two", "artist-2"))),
+                CacheAlbumRecord("b-side", "B-Side", credits = listOf(CacheCredit(CreditRole.AlbumArtist, "Artist Two", "artist-2"))),
+                CacheAlbumRecord("third-album", "Streamed Only", credits = listOf(CacheCredit(CreditRole.AlbumArtist, "Artist Two", "artist-2"))),
             ),
             // Artist One's own row was never read: Downloaded still lists it by its credit.
-            artists = listOf(CacheArtistRecord("artist-2", "Artist Two")),
-            tracks = listOf(track("kept"), CacheTrackRecord("streamed", "other-album", "Streamed")),
+            artists = listOf(CacheArtistRecord("artist-2", "Artist Two", albumCount = 79)),
+            tracks = listOf(
+                track("kept"),
+                CacheTrackRecord("also-kept", "other-album", "Second Artist"),
+                CacheTrackRecord("also-kept-two", "other-album", "Same Release"),
+                CacheTrackRecord("another-release", "b-side", "Other Release"),
+                CacheTrackRecord("streamed", "third-album", "Streamed"),
+            ),
             playlists = listOf(CachePlaylistRecord("mix", "Mix"), CachePlaylistRecord("unwanted", "Unwanted")),
         ))
         val reader = env.reader(downloads = object : DownloadedTrackSource {
-            override fun downloadedTrackRawIds(serverId: String) = setOf("kept")
+            override fun downloadedTrackRawIds(serverId: String) = setOf("kept", "also-kept", "also-kept-two", "another-release")
             override fun downloadedPlaylistRawIds(serverId: String) = listOf("mix")
         })
         reader.setOnline(false)
         fun open(query: LibraryQuery) = Publications(env.server).also { reader.open(query, it) }
-        assertEquals(listOf("album"), open(LibraryQuery.DownloadedAlbums).ids(), "an album with no downloaded song is not listed")
+        assertEquals(listOf("other-album", "b-side", "album"), open(LibraryQuery.DownloadedAlbums).ids(), "an album with no downloaded song is not listed")
         val artists = open(LibraryQuery.DownloadedArtists)
-        assertEquals(listOf("artist-1"), artists.ids())
-        assertEquals("Artist One", (artists.last.items.single() as LibraryItem.Artist).name)
+        assertEquals(listOf("artist-1", "artist-2"), artists.ids())
+        val rows = artists.last.items.filterIsInstance<LibraryItem.Artist>()
+        assertEquals("Artist One", rows.first().name)
+        assertEquals(listOf(1, 2), rows.map { it.albumCount })
         assertEquals(listOf("mix"), open(LibraryQuery.DownloadedPlaylists).ids())
         assertTrue(env.server.log.isEmpty())
     }

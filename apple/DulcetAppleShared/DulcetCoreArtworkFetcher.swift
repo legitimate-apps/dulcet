@@ -14,7 +14,17 @@ final class DulcetArtworkAccountAccess: @unchecked Sendable {
 
 /// Plans one artwork trim from the disk cache's usage alone (evictable, pinned bytes): what it
 /// reads from the database was read before, off the main thread.
-typealias DulcetArtworkCacheBudgetPlanning = @MainActor (Int64, Int64) -> ArtworkCacheBudgetPlan?
+@MainActor
+struct DulcetArtworkCacheBudgetPlanning {
+    let isCurrent: () -> Bool
+    /// True if a fresh ownership read is needed before this trim can finish.
+    let finish: (ArtworkCacheBudgetPlan) -> Bool
+    let plan: (Int64, Int64) -> ArtworkCacheBudgetPlan?
+
+    func callAsFunction(_ evictable: Int64, _ pinned: Int64) -> ArtworkCacheBudgetPlan? {
+        plan(evictable, pinned)
+    }
+}
 
 @MainActor
 final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemoteAccessControlling {
@@ -59,6 +69,8 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
     /// (`DulcetCoreDownloadController.artworkCachePlanner`).
     var cacheBudgetPlanner: (@MainActor (String, DulcetArtworkCacheIntent) async -> DulcetArtworkCacheBudgetPlanning?)?
 
+    private var accountTrims: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+
     init(
         client: AppleArtworkFetchClient = AppleArtworkFetchClient(),
         cache: DulcetArtworkDiskCache = DulcetArtworkDiskCache(),
@@ -74,9 +86,14 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
         completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
     ) -> any DulcetArtworkFetchOperation {
         let serverID = request.reference.serverID
+        guard let artworkKey = request.reference.artworkKey else {
+            completion(.unavailable)
+            return DulcetFinishedArtworkFetch()
+        }
         let generation = authorityGenerations[serverID, default: 0]
         let accountAccess = DulcetArtworkAccountAccess(databaseName: databaseName, serverID: serverID)
         let operation = DulcetCoreArtworkFetchOperation(
+            artworkKey: artworkKey,
             authorizeCacheWrite: { accountAccess.authorized },
             mayFetchRemote: { [weak self] in
                 guard let self else { return false }
@@ -106,24 +123,38 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
     }
 
     func reconcileSharedCacheBudget(serverID: String, intent: DulcetArtworkCacheIntent = .reconcile(reservationBytes: 0, budgetBytesOverride: nil)) async {
-        let durableWrites = durableArtworkWrites[serverID, default: 0]
-        guard let cacheBudgetPlanner, let plan = await cacheBudgetPlanner(serverID, intent) else { return }
-        var usage = await cache.statistics(serverID: serverID)
-        guard let initial = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount)) else { return }
-        // Protecting deletes durable covers the list leaves out. The list was read before this trim's
-        // awaits; a download that completed meanwhile may have saved its cover since, so start over
-        // from a fresh read. Nothing suspends between this check and the protect call, and a cover
-        // is counted before its save reaches the cache, so the save lands after this protect.
-        guard durableArtworkWrites[serverID, default: 0] == durableWrites else {
-            await reconcileSharedCacheBudget(serverID: serverID, intent: intent)
-            return
+        // A clear, a reservation and an arriving cover can all request trims. Each owner set
+        // is read after its predecessor has finished applying its set and trimming the files.
+        let previous = accountTrims[serverID]?.task
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            await self?.trimCache(serverID: serverID, intent: intent)
         }
-        await cache.protectDownloadedArtwork(serverID: serverID, artworkKeys: initial.protectedArtworkKeys)
-        usage = await cache.statistics(serverID: serverID)
-        guard let trim = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount)) else { return }
-        await cache.trim(serverID: serverID, evictableByteTarget: trim.targetEvictableBytes)
-        usage = await cache.statistics(serverID: serverID)
-        _ = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount))
+        accountTrims[serverID] = (id, task)
+        await task.value
+        if accountTrims[serverID]?.id == id { accountTrims[serverID] = nil }
+    }
+
+    private func trimCache(serverID: String, intent: DulcetArtworkCacheIntent) async {
+        guard let cacheBudgetPlanner else { return }
+        while true {
+            let durableWrites = durableArtworkWrites[serverID, default: 0]
+            guard let plan = await cacheBudgetPlanner(serverID, intent) else { return }
+            var usage = await cache.statistics(serverID: serverID)
+            guard plan.isCurrent(), durableArtworkWrites[serverID, default: 0] == durableWrites else { continue }
+            guard let initial = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount)) else { return }
+            await cache.protectDownloadedArtwork(serverID: serverID, artworkKeys: initial.protectedArtworkKeys,
+                streamedArtworkKeys: initial.streamedArtworkKeys)
+            usage = await cache.statistics(serverID: serverID)
+            guard plan.isCurrent(), durableArtworkWrites[serverID, default: 0] == durableWrites else { continue }
+            guard let trim = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount)) else { return }
+            await cache.trim(serverID: serverID, evictableByteTarget: trim.targetEvictableBytes)
+            usage = await cache.statistics(serverID: serverID)
+            guard plan.isCurrent() else { continue }
+            guard let final = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount)) else { return }
+            if !plan.finish(final) { return }
+        }
     }
 
     /// Ensures a downloaded album's full-size cover (1024 px) is stored in the durable,
@@ -211,7 +242,13 @@ extension DulcetCoreArtworkFetcher: DulcetArtworkCacheRemoving {
 }
 
 @MainActor
+private final class DulcetFinishedArtworkFetch: DulcetArtworkFetchOperation {
+    func cancel() {}
+}
+
+@MainActor
 private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation {
+    private let artworkKey: String
     private let client: AppleArtworkFetchClient
     private let cache: DulcetArtworkDiskCache
     private let request: DulcetArtworkFetchRequest
@@ -227,6 +264,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
     var isRemote: Bool { !request.cachedOnly }
 
     init(
+        artworkKey: String,
         authorizeCacheWrite: @escaping @Sendable () -> Bool,
         mayFetchRemote: @escaping @MainActor () -> Bool,
         client: AppleArtworkFetchClient,
@@ -239,6 +277,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
         self.mayFetchRemote = mayFetchRemote
         self.client = client
         self.cache = cache
+        self.artworkKey = artworkKey
         self.request = request
         self.reconcileCacheBudget = reconcileCacheBudget
         self.completion = completion
@@ -250,7 +289,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
             guard let self else { return }
             guard !Task.isCancelled, !cancelled else { return }
             var fallback: DulcetArtworkFetchOutcome?
-            if let cached = await cache.saved(for: key) {
+            if !request.excludedSizeBuckets.contains(key.sizeBucket), let cached = await cache.saved(for: key) {
                 guard !Task.isCancelled, !cancelled else { return }
                 if Self.isDecodableImage(cached.data) {
                     // A stand-in past the server's short lifetime is asked for again; until an answer
@@ -264,7 +303,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
                     await cache.remove(key)
                 }
             }
-            if fallback == nil, let alternate = await cache.alternate(for: key),
+            if fallback == nil, let alternate = await cache.alternate(for: key, excluding: request.excludedSizeBuckets),
                Self.isDecodableImage(alternate.saved.data) {
                 fallback = .loadedFromOtherSize(alternate.saved.data, alternate.bucket)
                 if alternate.bucket.rawValue > key.sizeBucket.rawValue, !alternate.saved.isStale {
@@ -291,7 +330,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
     private func startNetworkRequest(key: DulcetArtworkCacheKey, fallback: DulcetArtworkFetchOutcome?) {
         let coreRequest = AppleArtworkFetchRequest(
             providerInstanceId: request.reference.serverID,
-            artworkKey: request.reference.artworkKey,
+            artworkKey: artworkKey,
             sizeBucketPixels: Int32(request.sizeBucket.rawValue),
             normalizedBaseUrl: request.normalizedServerURL,
             username: request.username,
@@ -310,10 +349,10 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
                 let freshFor = outcome.freshForSeconds >= 0 ? TimeInterval(outcome.freshForSeconds) : nil
                 task = Task { [weak self] in
                     guard let self, !Task.isCancelled, !cancelled, mayFetchRemote() else { return }
-                    await cache.insert(data, for: key, freshFor: freshFor, authorize: authorizeCacheWrite)
+                    let picture = await cache.insert(data, for: key, freshFor: freshFor, authorize: authorizeCacheWrite)
                     reconcileCacheBudget()
                     guard !Task.isCancelled, !cancelled, mayFetchRemote() else { return }
-                    deliver(.loaded(data))
+                    deliver(.loaded(picture))
                 }
                 return
             }
@@ -332,7 +371,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
     private var cacheKey: DulcetArtworkCacheKey {
         DulcetArtworkCacheKey(
             serverID: request.reference.serverID,
-            artworkKey: request.reference.artworkKey,
+            artworkKey: artworkKey,
             sizeBucket: request.sizeBucket
         )
     }

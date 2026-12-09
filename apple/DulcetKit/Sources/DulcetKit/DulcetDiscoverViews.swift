@@ -193,7 +193,7 @@ struct DulcetDiscoverDetailView: View {
                 DulcetDiscoverStatusView(status: .init(age: detail.artist?.albums.age ?? detail.album?.tracks.age,
                     error: detail.error, connection: model.publication?.connection ?? "online")) { detail.load(destination) }
                 if let item {
-                    DulcetDiscoverArtworkView(reader: model.reader, artworkId: item.artworkId, size: 160)
+                    DulcetDiscoverArtworkView(reader: model.reader, artworkId: item.artworkId, size: 160, title: item.title)
                     Text(verbatim: item.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier(item.kind == "artist" ? "discover.artist.title" : "discover.album.title")
                     if let artist = item.artist { Text(verbatim: artist).font(.title3).dulcetForeground(.secondaryTextOnWindow) }
@@ -454,10 +454,8 @@ struct DulcetDiscoverArtworkView: View {
                     .dulcetForeground(.secondaryTextOnControl)
             }
         } else {
-            Color.dulcetControl.overlay {
-                Image(systemName: shape == .circle ? "person.fill" : "music.note").font(.system(size: size * 0.32))
-                    .dulcetForeground(.secondaryTextOnControl)
-            }
+            DulcetArtworkSurface(artwork: .derived(seed: artworkId ?? title, serverID: "", artworkKey: nil),
+                                 size: size, image: nil, role: shape == .circle ? .artist : .cover)
         }
     }
 }

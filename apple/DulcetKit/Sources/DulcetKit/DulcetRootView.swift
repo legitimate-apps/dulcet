@@ -22,6 +22,10 @@ public struct DulcetRootView: View {
         self.variant = variant
     }
 
+#if os(iOS)
+    @StateObject private var playerTransition = DulcetPlayerTransition()
+#endif
+
     @State private var accountPresented = false
     @State private var accountReturnDestination: DulcetSidebarDestination = .listenNow
 
@@ -75,7 +79,7 @@ public struct DulcetRootView: View {
             if variant == .deliberatelyBadControl {
                 DulcetDeliberatelyBadControlView(snapshot: store.snapshot)
             } else {
-                DulcetIOSShell(store: store)
+                DulcetIOSShell(store: store, playerTransition: playerTransition)
             }
         }
         .environment(\.dulcetOpenAccount, { accountPresented = true })
@@ -95,7 +99,7 @@ public struct DulcetRootView: View {
                 accountPresented = true
             }
         }
-        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase))
+        .modifier(DulcetLibrarySessionChrome(store: store, scenePhase: scenePhase, showsLibraryPresentations: !playerTransition.isPresented))
         .preferredColorScheme(proofColorScheme)
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)
@@ -131,12 +135,13 @@ public struct DulcetRootView: View {
 private struct DulcetLibrarySessionChrome: ViewModifier {
     @Bindable var store: DulcetPresentationStore
     let scenePhase: ScenePhase
+    var showsLibraryPresentations = true
 
     func body(content: Content) -> some View {
         content
-            .dulcetLibraryNotices(store: store)
+            .dulcetLibraryNotices(store: store, isActive: showsLibraryPresentations)
             .dulcetSignOutOffer(store: store)
-            .dulcetPlaylistSheets(store: store)
+            .dulcetPlaylistSheets(store: store, isActive: showsLibraryPresentations)
             .alert(DulcetStrings.serverReplacementTitle, isPresented: Binding(
                 get: { store.pendingDownloadRemovalCount != nil },
                 set: { if !$0 { store.cancelServerReplacement() } }
@@ -506,8 +511,7 @@ private struct DulcetTVTabFocusObserver: UIViewRepresentable {
 private struct DulcetIOSShell: View {
     @Bindable var store: DulcetPresentationStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var playerPresented = false
-    @State private var playerTransition = DulcetPlayerTransition()
+    @ObservedObject var playerTransition: DulcetPlayerTransition
     /// The last place the person was, so a Now Playing destination arriving from elsewhere (the
     /// Show Now Playing command, a restored selection) opens the player over that place.
     @State private var lastPlace: DulcetSidebarDestination = .listenNow
@@ -571,14 +575,14 @@ private struct DulcetIOSShell: View {
         .background {
             DulcetPlayerPresenter(
                 transition: playerTransition,
-                presented: playerPresented,
                 content: {
                     AnyView(DulcetNowPlayingSheet(store: store, presentation: compact ? .sheet : .fullScreen, onClose: closePlayer)
+                        .dulcetLibraryNotices(store: store)
+                        .dulcetPlaylistSheets(store: store)
                         .environment(store)
                         .tint(.dulcetAccent)
                         .environment(\.dulcetPlayerTransition, playerTransition))
                 },
-                onPresentedChanged: { if playerPresented != $0 { playerPresented = $0 } },
                 artworkImage: {
                     // The best size already decoded; the bar warms the player's size ahead.
                     store.snapshot.nowPlaying?.current.artwork.remoteReference.flatMap {
@@ -588,7 +592,7 @@ private struct DulcetIOSShell: View {
             )
         }
         // The player carries its own while it is up; this one speaks for the shell under it.
-        .dulcetPlaybackFeedback(store: store, isActive: !playerPresented)
+        .dulcetPlaybackFeedback(store: store, isActive: !playerTransition.isPresented)
         .onAppear { DulcetPlayerFrameProbe.startIfRequested(); absorbNowPlayingDestination() }
         // A search result opens inside Search when Search is a tab with its own stack.
         .onChange(of: usesTabStacks, initial: true) { _, tabs in store.searchKeepsPages = tabs }
@@ -602,8 +606,8 @@ private struct DulcetIOSShell: View {
         DulcetUIProofMarkers.record("SHELL|width=\(size.width)|height=\(size.height)|compact=\(compact)")
     }
 
-    private func openPlayer() { playerPresented = true }
-    private func closePlayer() { playerPresented = false }
+    private func openPlayer() { playerTransition.open() }
+    private func closePlayer() { playerTransition.close() }
 
     private func absorbNowPlayingDestination() {
         let destination = store.selectedDestination
@@ -614,7 +618,7 @@ private struct DulcetIOSShell: View {
             // Back to the place the person was, as they left it: an album that was open stays
             // open under the player.
             store.navigate(to: lastPlace)
-            playerPresented = true
+            openPlayer()
         }
     }
 }

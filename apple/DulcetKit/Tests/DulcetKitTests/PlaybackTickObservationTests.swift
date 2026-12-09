@@ -61,14 +61,16 @@ private extension DulcetNowPlaying {
     /// time: the decoded duration, seekability and phase.
     func republished(
         current: DulcetTrack? = nil,
+        source newSource: DulcetPlaybackSource? = nil,
+        isPlaying newIsPlaying: Bool? = nil,
         duration: Duration? = nil,
         seekability: DulcetPlaybackSeekability? = nil,
         phase: DulcetPlaybackPresentationPhase? = nil
     ) -> DulcetNowPlaying {
         DulcetNowPlaying(
             sessionID: sessionID, current: current ?? self.current, queue: queue, currentIndex: currentIndex,
-            sourceDisplayName: sourceDisplayName, source: source, elapsed: elapsed,
-            decodedDuration: duration ?? self.duration, isPlaying: isPlaying, outputName: outputName,
+            sourceDisplayName: sourceDisplayName, source: newSource ?? source, elapsed: elapsed,
+            decodedDuration: duration ?? self.duration, isPlaying: newIsPlaying ?? isPlaying, outputName: outputName,
             volume: volume, audioFormat: audioFormat, phase: phase ?? self.phase,
             seekability: seekability ?? self.seekability, progressBegan: progressBegan,
             repeatMode: repeatMode, shuffleEnabled: shuffleEnabled, canGoNext: canGoNext,
@@ -99,9 +101,12 @@ func aTrackRowHearsOnlyAChangeOfCurrentTrack() throws {
     for (name, change) in publications {
         let currentRow = observing { store.isNowPlaying(playing.current) }
         let otherRow = observing { store.isNowPlaying(other) }
+        let songButton = observing { store.playsTarget(.song(playing.current.id)) }
+        let albumButton = observing { store.playsTarget(.collection(.album, other.id)) }
         let snapshotReader = observing { store.snapshot }
         source.publish(change)
         #expect(!currentRow.raised && !otherRow.raised, "a \(name) publication must not draw the rows again")
+        #expect(!songButton.raised && !albumButton.raised, "a \(name) publication must not redraw Play buttons")
         if name != "tick" {
             #expect(snapshotReader.raised, "a \(name) publication still reaches the snapshot's readers")
         }
@@ -114,4 +119,26 @@ func aTrackRowHearsOnlyAChangeOfCurrentTrack() throws {
     #expect(currentRow.raised && otherRow.raised, "a new current track redraws the rows that mark it")
     #expect(store.isNowPlaying(other))
     #expect(!store.isNowPlaying(playing.current))
+}
+
+@Test @MainActor
+func albumPlayFollowsThePlayingCollectionAcrossTracksAndPause() throws {
+    let source = TickingSource()
+    let store = DulcetPresentationStore(source: source)
+    let playing = try #require(store.snapshot.nowPlaying)
+    let other = try #require(playing.queue.first { $0.id != playing.current.id })
+    let albumID = DulcetProviderItemID(providerInstanceID: playing.current.id.providerInstanceID, rawID: "album")
+    let album = DulcetPlayTarget.collection(.album, albumID)
+    source.publish { $0.nowPlaying = playing.republished(source: .init(kind: .album, id: albumID), isPlaying: true) }
+    #expect(store.playsTarget(album))
+
+    let albumButton = observing { store.playsTarget(album) }
+    let songButton = observing { store.playsTarget(.song(playing.current.id)) }
+    source.publish { $0.nowPlaying = $0.nowPlaying?.republished(current: other) }
+    #expect(songButton.raised && !albumButton.raised)
+    #expect(store.playsTarget(album) && store.playsTarget(.song(other.id)))
+
+    source.publish { $0.nowPlaying = $0.nowPlaying?.republished(isPlaying: false) }
+    #expect(albumButton.raised)
+    #expect(!store.playsTarget(album) && !store.playsTarget(.song(other.id)))
 }

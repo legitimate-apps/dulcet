@@ -12,55 +12,75 @@ public struct DulcetWishlistView: View {
     }
     public var body: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-            ViewThatFits(in: .horizontal) {
-                HStack { filters }
-                VStack(alignment: .leading) { filters }
-            }.padding(.horizontal, DulcetSpacing.md)
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    historyToggle
-                    Spacer()
-                    refreshButton
-                }.fixedSize(horizontal: true, vertical: true)
-                VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-                    historyToggle
-                    refreshButton
-                }
-            }.padding(.horizontal, DulcetSpacing.md)
             if let publication = model.publication {
                 DulcetDiscoverStatusView(status: .init(age: nil, error: publication.access.error ?? publication.wishlistError, connection: publication.connection), retry: refresh)
                     .padding(.horizontal, DulcetSpacing.md)
                 if let error = model.mutationError, error.code != "cancelled" { Text(DulcetStrings.discoverNotSaved).accessibilityIdentifier("wishlist.save-error") }
-                if publication.wishlistLoading { ProgressView().accessibilityLabel(DulcetStrings.wishlistLoading).accessibilityIdentifier("wishlist.loading").padding(.horizontal, DulcetSpacing.md) }
-                if publication.wishlistSettled && publication.wishlistError == nil && publication.wishes.isEmpty {
-                    Text(DulcetStrings.wishlistEmpty).padding(DulcetSpacing.md)
+                if publication.wishlistLoading {
+                    ProgressView().accessibilityLabel(DulcetStrings.wishlistLoading)
+                        .accessibilityIdentifier("wishlist.loading")
+                        .frame(maxWidth: .infinity)
                 }
-                ScrollViewReader { proxy in
-                List {
-                    ForEach(publication.wishes, id: \.key) { row in
-                        wishRow(row)
-                            .accessibilityElement(children: .contain)
-                            .accessibilityIdentifier("wishlist.row.\(row.key)").id(row.key)
-                            .contextMenu { remove(row) }
-#if os(iOS)
-                            .swipeActions { remove(row) }
-#endif
+                if publication.wishes.isEmpty && publication.wishlistSettled && !publication.wishlistLoading &&
+                    publication.wishlistError == nil && publication.access.error == nil {
+                    if filter.kind != nil || filter.state != nil {
+                        DulcetStateMessage(symbol: "line.3.horizontal.decrease.circle", title: DulcetStrings.wishlistNoMatches,
+                            action: .init(DulcetStrings.wishlistClearFilters) { filter = .init() })
+                    } else {
+                        DulcetStateMessage(symbol: "bookmark", title: DulcetStrings.wishlistEmpty,
+                                           message: publication.access.canAddWish && publication.access.discoverAvailable
+                                               ? DulcetStrings.wishlistEmptyBody : nil)
                     }
-                }.listStyle(.plain)
-                .onChange(of: publication.wishes, initial: true) { _, rows in
-                    if let key = store?.wishlistScrollKey, rows.contains(where: { $0.key == key }) {
-                        proxy.scrollTo(key, anchor: .center); store?.wishlistScrollKey = nil
-                    }
+                } else {
+                    wishList(publication)
                 }
-                }
-            } else { ProgressView().accessibilityLabel(DulcetStrings.wishlistLoading).accessibilityIdentifier("wishlist.loading").padding(.horizontal, DulcetSpacing.md) }
+            } else {
+                ProgressView().accessibilityLabel(DulcetStrings.wishlistLoading)
+                    .accessibilityIdentifier("wishlist.loading").frame(maxWidth: .infinity)
+                Spacer()
+            }
         }
         .buttonStyle(.borderless)
         .dulcetForeground(.primaryTextOnWindow)
         .navigationTitle(DulcetStrings.wishlist)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Menu {
+                    filters.pickerStyle(.menu)
+                    Divider()
+                    historyToggle
+                } label: {
+                    Label(DulcetStrings.wishlistFilters, systemImage: filter == .init()
+                          ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                }
+                .accessibilityIdentifier("wishlist.filters")
+                refreshButton
+            }
+        }
         .onAppear { model.open(); refresh() }
         .onDisappear { model.close() }
         .onChange(of: filter) { _, _ in refresh() }
+    }
+
+    private func wishList(_ publication: DulcetDiscoverPublication) -> some View {
+        ScrollViewReader { proxy in
+            List {
+                ForEach(publication.wishes, id: \.key) { row in
+                    wishRow(row)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("wishlist.row.\(row.key)").id(row.key)
+                        .contextMenu { remove(row) }
+#if os(iOS)
+                        .swipeActions { remove(row) }
+#endif
+                }
+            }.listStyle(.plain)
+            .onChange(of: publication.wishes, initial: true) { _, rows in
+                if let key = store?.wishlistScrollKey, rows.contains(where: { $0.key == key }) {
+                    proxy.scrollTo(key, anchor: .center); store?.wishlistScrollKey = nil
+                }
+            }
+        }
     }
     private var filters: some View {
         Group {
@@ -84,7 +104,7 @@ public struct DulcetWishlistView: View {
         let presentation = DulcetWishlistRowPresentation(row: row)
         return VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
             HStack(alignment: .top, spacing: DulcetSpacing.sm) {
-                DulcetDiscoverArtworkView(reader: model.reader, artworkId: presentation.snapshot?.artworkId)
+                DulcetDiscoverArtworkView(reader: model.reader, artworkId: presentation.snapshot?.artworkId, title: presentation.snapshot?.title ?? row.key)
                 VStack(alignment: .leading) {
                     if let destination = presentation.destination, model.publication?.access.discoverAvailable == true {
                         Button { openMetadata(destination) } label: {
@@ -125,7 +145,7 @@ public struct DulcetWishlistView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
     private var refreshButton: some View {
-        Button(DulcetStrings.myLibraryRefresh, systemImage: "arrow.clockwise", action: refresh)
+        Button(DulcetStrings.wishlistRefresh, systemImage: "arrow.clockwise", action: refresh)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("wishlist.refresh")
     }

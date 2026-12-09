@@ -315,6 +315,82 @@ class OfflineLibraryPolicyTest {
         assertNotNull(policy.beginCacheWrite(request("second", 1), 200))
     }
 
+    @Test fun rangeArrivingDuringCoverReleaseRetriesOnTheSameWriterAndPreservesItsPrefix() = fixture { engine, policy ->
+        val size = AUDIO.size.toLong()
+        policy.setCacheBudgetBytes("a", 2 * size)
+        cache(policy, "older", 1)
+        val writer = assertNotNull(policy.beginCacheWrite(request("current", size), 206))
+        val split = AUDIO.size / 2
+        assertTrue(policy.appendCacheWrite(writer.writeId, AUDIO.copyOfRange(0, split), 0))
+
+        // The older stream acquires its cover after the current writer reserved all its bytes.
+        policy.planArtworkCache("a", 0, size + 1)
+        assertTrue(policy.acknowledgeArtworkOwners("a", policy.artworkOwnershipRevision("a"), true))
+        assertTrue(policy.trimCacheToBudget("a"))
+        assertNull(engine.record(request("older").identity))
+        assertTrue(policy.needsArtworkRefresh("a"))
+        val range = AUDIO.copyOfRange(split, AUDIO.size)
+        assertEquals(StreamCacheAppendResult.Deferred, policy.appendCacheRange(writer.writeId, range, split.toLong()))
+        assertFalse(policy.isCacheWriteComplete(writer.writeId))
+
+        // Disk released the old cover. Replaying this range is sufficient; the prefix is gone
+        // from the playback transport and cannot be sent to a replacement writer.
+        policy.planArtworkCache("a", 0, 0)
+        assertTrue(policy.acknowledgeArtworkOwners("a", policy.artworkOwnershipRevision("a"), false))
+        assertEquals(StreamCacheAppendResult.Written, policy.appendCacheRange(writer.writeId, range, split.toLong()),
+            "a recoverable trim discarded the writer")
+        assertTrue(policy.isCacheWriteComplete(writer.writeId))
+        assertIs<DownloadPromotionResult.Promoted>(policy.finishCacheWrite(writer.writeId, metadata(), 2))
+        val plan = assertIs<OfflinePlaybackPlanResult.Available>(policy.offlinePlaybackPlan("a", "current", 3)).plan
+        kotlin.test.assertContentEquals(AUDIO, assertIs<OfflinePlaybackLoadResult.Audio>(engine.loadOffline(plan)).bytes)
+    }
+
+    @Test fun lateEvictableCoverWaitsForActualDiskUsageBeforeRejectingAReservedRange() {
+        // null models a planner that could not report back, 0 an effective trim, and 1 an
+        // evictable file the executor could not remove. An exact writer reserved the full size.
+        for (reported in listOf(null, 0L, 1L)) fixture { engine, policy ->
+            val size = AUDIO.size.toLong()
+            policy.setCacheBudgetBytes("a", size)
+            val writer = assertNotNull(policy.beginCacheWrite(request("current", size), 206))
+            assertTrue(policy.appendCacheWrite(writer.writeId, AUDIO.copyOfRange(0, 3), 0))
+            val range = AUDIO.copyOfRange(3, AUDIO.size)
+            policy.planArtworkCache("a", 1, 0)
+            assertFalse(policy.needsArtworkRefresh("a"), "there has been no audio victim")
+            assertEquals(StreamCacheAppendResult.Deferred, policy.appendCacheRange(writer.writeId, range, 3))
+            if (reported != null) {
+                policy.planArtworkCache("a", reported, 0)
+                assertTrue(policy.acknowledgeArtworkOwners("a", policy.artworkOwnershipRevision("a"), false))
+            }
+            val retry = policy.appendCacheRange(writer.writeId, range, 3)
+            if (reported == 1L) {
+                assertEquals(StreamCacheAppendResult.Rejected, retry)
+                assertNull(engine.record(request("current").identity))
+            } else {
+                assertEquals(StreamCacheAppendResult.Written, retry)
+                assertTrue(policy.isCacheWriteComplete(writer.writeId))
+                policy.planArtworkCache("a", 0, 0)
+                assertIs<DownloadPromotionResult.Promoted>(policy.finishCacheWrite(writer.writeId, metadata(), 2))
+                val plan = assertIs<OfflinePlaybackPlanResult.Available>(policy.offlinePlaybackPlan("a", "current", 3)).plan
+                kotlin.test.assertContentEquals(AUDIO, assertIs<OfflinePlaybackLoadResult.Audio>(engine.loadOffline(plan)).bytes)
+            }
+        }
+    }
+
+    @Test fun growingRangeCannotSpendUnconfirmedSpaceOrDisplacePinnedArtwork() = fixture { engine, policy ->
+        policy.setCacheBudgetBytes("a", AUDIO.size.toLong())
+        val writer = assertNotNull(policy.beginCacheWrite(request("growing"), 200))
+        assertTrue(policy.appendCacheWrite(writer.writeId, AUDIO.copyOfRange(0, 3), 0))
+        val tail = AUDIO.copyOfRange(3, AUDIO.size)
+        policy.planArtworkCache("a", 1, 0)
+        repeat(2) {
+            assertEquals(StreamCacheAppendResult.Deferred, policy.appendCacheRange(writer.writeId, tail, 3))
+        }
+        policy.planArtworkCache("a", 0, 1)
+        assertTrue(policy.acknowledgeArtworkOwners("a", policy.artworkOwnershipRevision("a"), false))
+        assertEquals(StreamCacheAppendResult.Rejected, policy.appendCacheRange(writer.writeId, tail, 3))
+        assertNull(engine.record(request("growing").identity))
+    }
+
     @Test fun artworkIsTrimmedBeforeMediaAndSharesTheSameCacheBudget() = fixture { engine, policy ->
         policy.setCacheBudgetBytes("a", AUDIO.size.toLong() * 2)
         cache(policy, "kept-stream", 1)
@@ -329,17 +405,99 @@ class OfflineLibraryPolicyTest {
         assertEquals(0, policy.planArtworkCache("a", 0, 0).targetEvictableBytes)
     }
 
-    @Test fun downloadedArtworkIsPinnedButStreamingArtworkRemainsEvictable() = fixtureDetailed { engine, policy, database ->
+    @Test fun streamArtworkFollowsTheLifetimeOfTheCachedAudio() = fixtureDetailed { engine, policy, database ->
         val bound = SeenCacheStore(database, SeenCacheWallClock { 1L }).bind(CacheBinding("a", "http://127.0.0.1", "fixture"))
         bound.writeEntities(CacheWriteStamp(bound.issue(), 1, null), CacheEntitySource.Detail,
-            CacheEntities(tracks = listOf(CacheTrackRecord("art-download", null, "Downloaded", sourceContainer = AudioContainer.Mp3, artworkKey = "download-cover"),
-                CacheTrackRecord("art-stream", null, "Streamed", sourceContainer = AudioContainer.Mp3, artworkKey = "stream-cover"))))
+            CacheEntities(albums = listOf(CacheAlbumRecord("stream-album", "Album", artworkKey = "album-cover")),
+                tracks = listOf(CacheTrackRecord("art-download", null, "Downloaded", sourceContainer = AudioContainer.Mp3, artworkKey = "download-cover"),
+                CacheTrackRecord("art-stream", "stream-album", "Streamed", sourceContainer = AudioContainer.Mp3, artworkKey = "stream-cover"))))
         val row = engine.enqueue(request("art-download", AUDIO.size.toLong()))
         engine.writeCompletedTemporaryFile(row.downloadId, AUDIO)
         assertIs<DownloadPromotionResult.Promoted>(engine.promote(row.downloadId, metadata()))
         cache(policy, "art-stream", 1)
         val plan = policy.planArtworkCache("a", 10, 10)
         assertEquals(listOf("download-cover"), plan.protectedArtworkKeys)
+        assertEquals(setOf("album-cover", "stream-cover"), plan.streamedArtworkKeys.toSet())
+        policy.clearCache("a")
+        assertTrue(policy.planArtworkCache("a", 0, 0).streamedArtworkKeys.isEmpty())
+        assertEquals(listOf("download-cover"), policy.planArtworkCache("a", 0, 0).protectedArtworkKeys)
+    }
+
+    @Test fun cachedStreamRetainsADerivedAlbumCoverAndOnlyAnUnambiguousArtistsPhoto() = fixtureDetailed { _, policy, database ->
+        val store = SeenCacheStore(database, SeenCacheWallClock { 1L })
+        val bound = store.bind(CacheBinding("a", "http://127.0.0.1", "fixture"))
+        val other = store.bind(CacheBinding("b", "http://127.0.0.2", "other"))
+        other.writeEntities(CacheWriteStamp(other.issue(), 1, null), CacheEntitySource.Detail,
+            CacheEntities(artists = listOf(CacheArtistRecord("other", "Artist", artworkKey = "another-account"))))
+        bound.writeEntities(CacheWriteStamp(bound.issue(), 1, null), CacheEntitySource.Detail, CacheEntities(
+            artists = listOf(CacheArtistRecord("artist", "Artist", artworkKey = "photo"),
+                CacheArtistRecord("case", "ARTIST", artworkKey = "different-case")),
+            albums = listOf(CacheAlbumRecord("legacy", "Album")),
+            tracks = listOf(CacheTrackRecord("song", "legacy", "Song", credits = listOf(CacheCredit(CreditRole.Artist, "Artist", null))),
+                CacheTrackRecord("sibling", "legacy", "Sibling", artworkKey = "derived"))))
+        cache(policy, "song", 1)
+        assertEquals(setOf("derived", "photo"), policy.planArtworkCache("a", 0, 0).streamedArtworkKeys.toSet())
+        bound.writeEntities(CacheWriteStamp(bound.issue(), 2, null), CacheEntitySource.Detail,
+            CacheEntities(artists = listOf(CacheArtistRecord("namesake", "Artist", artworkKey = "another-photo"))))
+        assertEquals(setOf("derived"), policy.planArtworkCache("a", 0, 0).streamedArtworkKeys.toSet())
+    }
+
+    @Test fun metadataPressureKeepsStreamArtworkSourcesAndNameAmbiguityUntilAudioIsRemoved() = fixtureDetailed { _, policy, database ->
+        val bound = SeenCacheStore(database, SeenCacheWallClock { 1L }, SeenCacheCeilings(1, 1, 1, 1))
+            .bind(CacheBinding("a", "http://127.0.0.1", "fixture"))
+        fun song(id: String, artist: String) = CacheTrackRecord(id, "legacy", id,
+            credits = listOf(CacheCredit(CreditRole.Artist, artist, null)))
+        bound.writeEntities(CacheWriteStamp(bound.issue(), 1, null), CacheEntitySource.Detail, CacheEntities(
+            artists = listOf(CacheArtistRecord("artist", "Unique", artworkKey = "photo"),
+                CacheArtistRecord("same-1", "Ambiguous", artworkKey = "wrong-1"),
+                CacheArtistRecord("same-2", "Ambiguous", artworkKey = "wrong-2"),
+                CacheArtistRecord("unrelated", "Other", artworkKey = "other")),
+            albums = listOf(CacheAlbumRecord("legacy", "Album")),
+            tracks = listOf(song("unique-credit", "Unique"), song("name-only", "Ambiguous"),
+                CacheTrackRecord("sibling", "legacy", "Sibling", artworkKey = "derived"),
+                CacheTrackRecord("unrelated", null, "Other", artworkKey = "other"))))
+        cache(policy, "unique-credit", 1)
+        cache(policy, "name-only", 2)
+        val first = bound.evictIfNeeded()
+        assertEquals(listOf("unrelated"), first.tracks)
+        assertEquals(listOf("unrelated"), first.artists)
+        assertEquals(setOf("derived", "photo"), policy.planArtworkCache("a", 0, 0).streamedArtworkKeys.toSet())
+
+        policy.clearCache("a")
+        val released = bound.evictIfNeeded()
+        assertEquals(setOf("sibling", "unique-credit", "name-only"), released.tracks.toSet())
+        assertEquals(setOf("artist", "same-1", "same-2"), released.artists.toSet())
+    }
+
+    @Test fun smallerBudgetRechecksSharedCoverOwnersBeforeEvictingTheNextStream() {
+        for (shared in listOf(false, true)) fixtureDetailed { engine, policy, database ->
+            val bound = SeenCacheStore(database, SeenCacheWallClock { 1L }).bind(CacheBinding("a", "http://127.0.0.1", "fixture"))
+            bound.writeEntities(CacheWriteStamp(bound.issue(), 1, null), CacheEntitySource.Detail, CacheEntities(tracks = listOf(
+                CacheTrackRecord("older", null, "Older", sourceContainer = AudioContainer.Mp3, artworkKey = "cover"),
+                CacheTrackRecord("newer", null, "Newer", sourceContainer = AudioContainer.Mp3, artworkKey = if (shared) "cover" else null),
+            )))
+            val size = AUDIO.size.toLong()
+            cache(policy, "older", 1)
+            cache(policy, "newer", 2)
+            val revision = policy.artworkOwnershipRevision("a")
+            policy.planArtworkCache("a", 0, size)
+            assertTrue(policy.acknowledgeArtworkOwners("a", revision, retainsStreamArtwork = true))
+            assertEquals(listOf("older"), policy.setCacheBudgetBytes("a", size).map { it.identity.rawId })
+            assertTrue(policy.needsArtworkRefresh("a"))
+            assertFalse(policy.acknowledgeArtworkOwners("a", revision, retainsStreamArtwork = false), "stale ownership read")
+            assertFalse(policy.trimCacheToBudget("a"), "the next victim must wait for the disk trim")
+
+            val remaining = policy.planArtworkCache("a", 0, size).streamedArtworkKeys
+            assertEquals(shared, "cover" in remaining)
+            val pinnedBytes = if (shared) size else 0
+            val orphanBytes = size - pinnedBytes
+            assertEquals(0, policy.planArtworkCache("a", orphanBytes, pinnedBytes).targetEvictableBytes)
+            val acknowledged = policy.planArtworkCache("a", 0, pinnedBytes)
+            assertTrue(policy.acknowledgeArtworkOwners("a", policy.artworkOwnershipRevision("a"), remaining.isNotEmpty()))
+            assertEquals(shared, acknowledged.needsMediaTrim)
+            assertEquals(shared, policy.trimCacheToBudget("a"))
+            assertEquals(!shared, engine.record(request("newer").identity) != null)
+        }
     }
 
     @Test fun prospectiveBudgetTrimsArtworkBeforePersistingBudgetOrEvictingStreamedMedia() = fixture { engine, policy ->
@@ -421,6 +579,8 @@ class OfflineLibraryPolicyTest {
             val fromInputs = policy.planArtworkCache("a", 25, 5, reservation, override, inputs)
             assertEquals(direct.targetEvictableBytes, fromInputs.targetEvictableBytes, "reservation $reservation override $override")
             assertEquals(direct.protectedArtworkKeys.toSet(), fromInputs.protectedArtworkKeys.toSet())
+            assertEquals(setOf("playing-cover", "evictable-cover"), fromInputs.streamedArtworkKeys.toSet())
+            assertEquals(direct.streamedArtworkKeys.toSet(), fromInputs.streamedArtworkKeys.toSet())
         }
         // A kept download keeps its own cover and its album's; playback keeps the playing one.
         assertEquals(setOf("track-cover", "album-cover", "playing-cover"), inputs.protectedArtworkKeys.toSet())

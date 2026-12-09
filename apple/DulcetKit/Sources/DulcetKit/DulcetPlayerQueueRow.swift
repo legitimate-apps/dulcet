@@ -179,85 +179,8 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
 struct DulcetPlayerQueueArtwork: View {
     let artwork: DulcetArtwork
     let size: CGFloat
-    @Environment(DulcetPresentationStore.self) private var store
-    @Environment(\.displayScale) private var displayScale
-    @State private var decodedImage: CGImage?
-    @State private var decodedReference: DulcetArtworkReference?
-    @State private var operation: (any DulcetArtworkFetchOperation)?
-    @State private var generation = 0
-    @State private var retryTask: Task<Void, Never>?
-
-    private var bucket: DulcetArtworkSizeBucket { .containing(pixelSize: size * displayScale) }
-    private var image: CGImage? {
-        guard let reference = artwork.remoteReference else { return nil }
-        guard let image = (decodedReference == reference ? decodedImage : nil)
-            ?? store.cachedArtwork(reference, sizeBucket: bucket) else { return nil }
-        return DulcetStockAlbumImage.isStock(image) ? nil : image
-    }
 
     var body: some View {
-        DulcetArtworkSurface(
-            artwork: artwork,
-            size: size,
-            image: image.map { Image(decorative: $0, scale: displayScale, orientation: .up) }
-        )
-        .clipShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous))
-        .accessibilityHidden(true)
-        .onAppear(perform: start)
-        .onChange(of: artwork.remoteReference) { _, _ in start() }
-        .onChange(of: bucket) { _, _ in start() }
-        .onChange(of: store.snapshot.accountConnected) { _, _ in start() }
-        .onDisappear(perform: cancel)
-    }
-
-    private func start() {
-        cancel()
-        decodedImage = nil
-        decodedReference = artwork.remoteReference
-        guard let reference = artwork.remoteReference else { return }
-        if let cached = store.cachedArtwork(reference, sizeBucket: bucket, allowingOtherSizes: false) {
-            decodedImage = cached
-        } else {
-            load(reference, attempt: 0)
-        }
-    }
-
-    private func load(_ reference: DulcetArtworkReference, attempt: Int) {
-        generation += 1
-        let requestGeneration = generation
-        operation = store.loadArtwork(reference, sizeBucket: bucket) { outcome in
-            guard requestGeneration == generation else { return }
-            operation = nil
-            switch outcome {
-            case .loaded, .loadedFromOtherSize:
-                decodedReference = reference
-                if let cached = store.cachedArtwork(reference, loadedAs: outcome, requested: bucket) {
-                    decodedImage = cached
-                } else if let data = outcome.imageData {
-                    let pixels = bucket.rawValue
-                    retryTask = Task { @MainActor in
-                        let image = await DulcetArtworkMemoryCache.decodeOffMain(data, maximumPixelSize: pixels)
-                        guard !Task.isCancelled, requestGeneration == generation else { return }
-                        decodedImage = image
-                    }
-                }
-            case .failed where attempt < DulcetArtworkView.transientRetryDelays.count:
-                retryTask = Task { @MainActor in
-                    try? await Task.sleep(for: DulcetArtworkView.transientRetryDelays[attempt])
-                    guard !Task.isCancelled else { return }
-                    load(reference, attempt: attempt + 1)
-                }
-            case .failed, .unavailable, .cancelled:
-                break
-            }
-        }
-    }
-
-    private func cancel() {
-        generation += 1
-        retryTask?.cancel()
-        retryTask = nil
-        operation?.cancel()
-        operation = nil
+        DulcetArtworkView(artwork: artwork, size: size)
     }
 }

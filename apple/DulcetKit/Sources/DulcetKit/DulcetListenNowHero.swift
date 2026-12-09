@@ -130,6 +130,7 @@ private struct DulcetListenNowPickCard: View {
             .frame(width: width, height: height)
             .dulcetZoomSource(pick.route, in: zoom)
         }
+        .onChange(of: store.librarySession?.isOnline) { _, _ in withoutPicture = [] }
     }
 
     private var card: some View {
@@ -164,8 +165,7 @@ private struct DulcetListenNowPickCard: View {
     @ViewBuilder private var cover: some View {
         let mosaic = DulcetPlaylistPresentation.mosaicCovers(from: pick.mosaicCandidates, withoutPicture: withoutPicture)
         // Too few covers with a picture left for four tiles: the first that has one, alone.
-        let artworks = pick.artworks.count < 4 ? pick.artworks
-            : mosaic.count == 4 ? mosaic : Array((mosaic.isEmpty ? pick.artworks : mosaic).prefix(1))
+        let artworks = mosaic.count == 4 ? mosaic : Array((mosaic.isEmpty ? pick.artworks : mosaic).prefix(1))
         if artworks.count == 4 {
             // A mix shows four of the albums it plays, each one that has a picture.
             let half = width / 2
@@ -180,7 +180,7 @@ private struct DulcetListenNowPickCard: View {
                 }
             }
         } else if let artwork = artworks.first {
-            DulcetArtworkView(artwork: artwork, size: width)
+            mosaicTile(artwork, size: width)
         }
     }
 

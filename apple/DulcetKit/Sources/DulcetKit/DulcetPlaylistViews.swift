@@ -22,6 +22,7 @@ private extension DulcetPresentationStore {
 /// A square cover that also fits two or three albums without repeating any.
 struct DulcetCollectionArtwork: View {
     /// Candidates in order; the mosaic shows the first four that have a picture.
+    @Environment(DulcetPresentationStore.self) private var store
     let candidates: [DulcetArtwork]
     let fallback: DulcetArtwork
     let size: CGFloat
@@ -67,6 +68,7 @@ struct DulcetCollectionArtwork: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous))
         .accessibilityHidden(true)
+        .onChange(of: store.librarySession?.isOnline) { _, _ in withoutPicture = [] }
     }
 
     private func tile(_ artwork: DulcetArtwork, width: CGFloat, height: CGFloat) -> some View {
@@ -364,8 +366,7 @@ private struct DulcetPlaylistPageContent: View {
 #if os(tvOS)
                 DulcetArtworkView(artwork: item.artwork, size: size)
 #else
-                DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.distinctAlbumCovers(
-                    in: window.items, limit: DulcetPlaylistPresentation.mosaicCandidateLimit),
+                DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.mosaicCandidates(in: window.items),
                                         fallback: item.artwork, size: size)
 #endif
             }
@@ -833,8 +834,8 @@ struct DulcetAddTrackToPlaylistMenuItem: View {
 
 extension View {
     /// The Add to Playlist chooser and a create-in-doubt's question, wherever they are asked from.
-    func dulcetPlaylistSheets(store: DulcetPresentationStore) -> some View {
-        modifier(DulcetPlaylistSheets(store: store))
+    func dulcetPlaylistSheets(store: DulcetPresentationStore, isActive: Bool = true) -> some View {
+        modifier(DulcetPlaylistSheets(store: store, editor: isActive ? store.librarySession?.playlists : nil))
     }
 
     /// The one confirmation every playlist deletion goes through: its page's and its context menu's.
@@ -890,32 +891,33 @@ private struct DulcetPlaylistNamePrompt: ViewModifier {
 }
 
 private struct DulcetPlaylistSheets: ViewModifier {
-    @Bindable var store: DulcetPresentationStore
+    let store: DulcetPresentationStore
+    let editor: DulcetPlaylistEditor?
 
     func body(content: Content) -> some View {
         content
             .dulcetPlaylistAdditionPresentation(item: Binding(
-                get: { store.librarySession?.playlists?.addition },
-                set: { store.librarySession?.playlists?.addition = $0 }
+                get: { editor?.addition },
+                set: { editor?.addition = $0 }
             )) { addition in
                 DulcetAddToPlaylistSheet(addition: addition)
                     .environment(store)
             }
-            .dulcetPlaylistDeleteConfirmation(name: store.librarySession?.playlists?.deletionNameToConfirm, isPresented: Binding(
-                get: { store.librarySession?.playlists?.deletionToConfirm != nil },
-                set: { if !$0 { store.librarySession?.playlists?.cancelDeletion() } }
+            .dulcetPlaylistDeleteConfirmation(name: editor?.deletionNameToConfirm, isPresented: Binding(
+                get: { editor?.deletionToConfirm != nil },
+                set: { if !$0 { editor?.cancelDeletion() } }
             )) {
-                store.librarySession?.playlists?.confirmDeletion()
+                editor?.confirmDeletion()
             }
             .alert(
                 questionTitle,
                 isPresented: Binding(
-                    get: { store.librarySession?.playlists?.question != nil },
+                    get: { editor?.question != nil },
                     // Every button answers or dismisses its own question; dismissing here too
                     // would drop the next queued one, which is already current by then.
                     set: { _ in }
                 ),
-                presenting: store.librarySession?.playlists?.question
+                presenting: editor?.question
             ) { question in
                 ForEach(DulcetPlaylistPresentation.choices(for: question), id: \.self) { choice in
                     button(for: choice, of: question)
@@ -927,7 +929,6 @@ private struct DulcetPlaylistSheets: ViewModifier {
 
     @ViewBuilder
     private func button(for choice: DulcetPlaylistQuestionChoice, of question: DulcetPlaylistQuestion) -> some View {
-        let editor = store.librarySession?.playlists
         switch choice {
         case let .adopt(candidate):
             Button(DulcetStrings.playlistItIsMine) { editor?.answer(question, choosing: candidate) }
@@ -943,7 +944,7 @@ private struct DulcetPlaylistSheets: ViewModifier {
     }
 
     private var questionTitle: String {
-        switch store.librarySession?.playlists?.question?.kind {
+        switch editor?.question?.kind {
         case .deleteMaybeCreated: DulcetStrings.playlistMaybeCreatedTitle
         default: DulcetStrings.playlistWhichIsYoursTitle
         }
@@ -968,7 +969,6 @@ private extension View {
 /// The playlists the person can add to, and New Playlist, for one addition.
 private struct DulcetAddToPlaylistSheet: View {
     @Environment(DulcetPresentationStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
     @State private var naming = false
     let addition: DulcetPlaylistAddition
 
@@ -1063,7 +1063,6 @@ private struct DulcetAddToPlaylistSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(DulcetStrings.playlistCancel) {
                         store.playlistEditor?.addition = nil
-                        dismiss()
                     }
                 }
             }

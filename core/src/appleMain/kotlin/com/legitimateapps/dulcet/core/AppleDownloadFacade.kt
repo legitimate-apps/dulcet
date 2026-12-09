@@ -1183,6 +1183,20 @@ public class AppleDownloadClient(
         true
     } catch (_: Throwable) { false }
 
+    public val artworkOwnershipRevision: Long
+        get() = offline?.artworkOwnershipRevision(account.providerInstanceId) ?: -1
+
+    public val needsArtworkRefresh: Boolean
+        get() = offline?.needsArtworkRefresh(account.providerInstanceId) == true
+
+    public fun acknowledgeArtworkOwners(revision: Long, retainsStreamArtwork: Boolean): Boolean =
+        offline?.acknowledgeArtworkOwners(account.providerInstanceId, revision, retainsStreamArtwork) == true
+
+    public fun trimStreamingCacheToBudget(): Boolean = try {
+        requireReconciled()
+        requireNotNull(offline).trimCacheToBudget(account.providerInstanceId)
+    } catch (_: Throwable) { false }
+
     public fun clearStreamingCache(): Boolean = try {
         requireReconciled()
         requireNotNull(offline).clearCache(account.providerInstanceId)
@@ -1248,6 +1262,11 @@ public class AppleDownloadClient(
         check(!identityRejected)
         requireNotNull(offline).appendCacheWrite(writeId, bytes.toDownloadByteArray(), offset)
     } catch (_: Throwable) { false }
+
+    public fun appendStreamingCacheRange(writeId: String, bytes: NSData, offset: Long): StreamCacheAppendResult = try {
+        check(!identityRejected)
+        requireNotNull(offline).appendCacheRange(writeId, bytes.toDownloadByteArray(), offset)
+    } catch (_: Throwable) { StreamCacheAppendResult.Rejected }
 
     public fun isStreamingCacheWriteComplete(writeId: String): Boolean = try {
         offline?.isCacheWriteComplete(writeId) == true

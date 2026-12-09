@@ -374,6 +374,8 @@ internal data class CachedTrack(
     val rawId: String,
     val row: CacheRowState,
     val metadataMissing: Boolean,
+    /** Navigation can resolve a name-only primary credit without changing server metadata. */
+    val artistLinkRawId: String? = record?.credits?.firstOrNull()?.artistRawId,
     /** Per-user state, carried even for an identity-only row, whose record is null (§16.20 rule 4). */
     val userState: CacheUserState = record?.userState ?: CacheUserState(),
 )
@@ -1102,6 +1104,13 @@ internal class BoundSeenCache internal constructor(
     fun album(rawId: String): CachedAlbum? =
         queries.selectAlbum(serverId, rawId).executeAsOneOrNull()?.toCached(credits("album", rawId))
 
+    /** The same cover a library album row can show, even before the album's detail was read. */
+    internal fun albumArtworkKey(rawId: String): String? {
+        val album = queries.selectAlbum(serverId, rawId).executeAsOneOrNull()
+        if (album?.gone == 1L) return null
+        return album?.artwork_key ?: queries.selectAlbumSiblingArtwork(serverId, rawId).executeAsOneOrNull()
+    }
+
     fun track(rawId: String): CachedTrack? =
         queries.selectTrack(serverId, rawId).executeAsOneOrNull()?.toCached(credits("track", rawId))
 
@@ -1266,6 +1275,20 @@ internal class BoundSeenCache internal constructor(
         val tracks = mutableListOf<String>()
         val artists = mutableListOf<String>()
 
+        // Only read these when track or artist metadata actually crosses its ceiling. Preserve
+        // the rows that identify a stream's fallback cover, including two distinct namesakes
+        // when their shared credit is ambiguous. The artwork budget accounts for the image files.
+        val streamSources by lazy { database.offlineLibraryQueries.selectStreamArtwork(serverId).executeAsList() }
+        val streamSiblings by lazy { streamSources.mapNotNullTo(mutableSetOf()) { it.sibling_id } }
+        val streamArtists by lazy {
+            buildSet {
+                for (source in streamSources) {
+                    source.artist_id?.let(::add)
+                    source.namesake_id?.let(::add)
+                }
+            }
+        }
+
         fun target(ceiling: Long): Long = ceiling - maxOf(1L, ceiling / 100)
 
         fun releaseOneList(): Boolean {
@@ -1316,7 +1339,10 @@ internal class BoundSeenCache internal constructor(
         reduce(
             count = { known.tracks },
             ceiling = ceilings.tracks,
-            candidates = { queries.selectEvictableTracks(serverId, it).executeAsList() },
+            candidates = { limit ->
+                queries.selectEvictableTracks(serverId, limit + streamSiblings.size).executeAsList()
+                    .asSequence().filterNot(streamSiblings::contains).take(limit.toInt()).toList()
+            },
             delete = { rawId ->
                 queries.deleteCredits(serverId, "track", rawId)
                 // A track's lyrics go with it: "seen" is defined per item (§16.13), and lyrics
@@ -1331,7 +1357,10 @@ internal class BoundSeenCache internal constructor(
         reduce(
             count = { known.artists },
             ceiling = ceilings.artists,
-            candidates = { queries.selectEvictableArtists(serverId, it).executeAsList() },
+            candidates = { limit ->
+                queries.selectEvictableArtists(serverId, limit + streamArtists.size).executeAsList()
+                    .asSequence().filterNot(streamArtists::contains).take(limit.toInt()).toList()
+            },
             delete = { rawId ->
                 queries.deleteArtist(serverId, rawId)
                 known.artists -= 1
@@ -1514,6 +1543,16 @@ internal class BoundSeenCache internal constructor(
         detailFetchedEpoch = detail_fetched_epoch,
     )
 
+    // A legacy or incomplete track can name its artist without supplying an id. Resolve the
+    // name against this binding at read time so a later, second artist with the same name
+    // withdraws the link. The artist-name index narrows the lookup; the displayed spelling
+    // must also agree. No derived identity is written to the credit table.
+    internal fun artistLinkFor(credit: CacheCredit?): String? {
+        if (credit == null || credit.name.isBlank()) return null
+        return credit.artistRawId ?: queries.selectArtistsWithExactCreditName(serverId, normalizeSearchText(credit.name), credit.name)
+            .executeAsList().singleOrNull()
+    }
+
     private fun Cache_track.toCached(credits: List<CacheCredit>) = CachedTrack(
         record = title?.let {
             CacheTrackRecord(
@@ -1532,6 +1571,7 @@ internal class BoundSeenCache internal constructor(
         },
         rawId = raw_id,
         row = CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
+        artistLinkRawId = artistLinkFor(credits.firstOrNull()),
         metadataMissing = metadata_missing == 1L,
         userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt(), play_count, played),
     )

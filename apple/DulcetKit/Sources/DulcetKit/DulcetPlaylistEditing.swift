@@ -241,6 +241,7 @@ public enum DulcetPlaylistPresentation {
         }
         switch result.record {
         case .pending, .compactedAway, .unchanged, .none:
+            if case let .create(name, _) = edit, result.record == .pending { return DulcetStrings.playlistCreated(name) }
             if case .append = edit, result.record == .pending { return DulcetStrings.playlistAdded }
             if case .appendAlbum = edit, result.record == .pending { return DulcetStrings.playlistAdded }
             return nil
@@ -337,29 +338,35 @@ public enum DulcetPlaylistPresentation {
         }
     }
 
-    /// The covers of the first four albums in queue order. Some servers supply a different
-    /// artwork key for each song on an album, and others omit the album ID entirely.
-    /// The candidates a collection's mosaic draws from: more than the four it shows, so a song
-    /// whose album turns out to have no picture can give its place to the next one.
-    static let mosaicCandidateLimit = 8
-
-    /// Up to four covers for a mosaic, in order, leaving out every cover known to have no picture.
-    static func mosaicCovers(from candidates: [DulcetArtwork],
-                             withoutPicture: Set<DulcetArtworkReference>) -> [DulcetArtwork] {
-        Array(candidates.filter { $0.remoteReference.map { !withoutPicture.contains($0) } ?? false }.prefix(4))
-    }
-
-    static func distinctAlbumCovers(in items: [DulcetReaderItem], limit: Int = 4) -> [DulcetArtwork] {
-        var albums = Set<DulcetProviderItemID>()
+    /// Keep the other songs on an album eligible until one of its pictures actually draws.
+    /// A named cover gets the first try, followed by songs with only an album or artist ID.
+    static func mosaicCandidates(in items: [DulcetReaderItem]) -> [DulcetArtwork] {
         var references = Set<DulcetArtworkReference>()
-        var covers: [DulcetArtwork] = []
+        var withKey: [DulcetArtwork] = []
+        var withoutKey: [DulcetArtwork] = []
         for item in items where item.kind == .track {
             let artwork = item.artwork
-            guard let reference = artwork.remoteReference, !references.contains(reference) else { continue }
-            if let album = item.albumID, !albums.insert(album).inserted { continue }
-            references.insert(reference)
+            guard let reference = artwork.remoteReference, references.insert(reference).inserted else { continue }
+            if reference.artworkKey != nil { withKey.append(artwork) }
+            else { withoutKey.append(artwork) }
+        }
+        return withKey + withoutKey
+    }
+
+    /// The first four distinct pictures still eligible, showing an album at most once.
+    static func mosaicCovers(from candidates: [DulcetArtwork],
+                             withoutPicture: Set<DulcetArtworkReference>) -> [DulcetArtwork] {
+        var albums = Set<String>()
+        var keys = Set<String>()
+        var covers: [DulcetArtwork] = []
+        for artwork in candidates {
+            guard let reference = artwork.remoteReference, !withoutPicture.contains(reference),
+                  reference.albumID.map({ !albums.contains($0) }) ?? true,
+                  reference.artworkKey.map({ !keys.contains($0) }) ?? true else { continue }
+            if let album = reference.albumID { albums.insert(album) }
+            if let key = reference.artworkKey { keys.insert(key) }
             covers.append(artwork)
-            if covers.count == limit { break }
+            if covers.count == 4 { break }
         }
         return covers
     }
@@ -695,6 +702,9 @@ extension DulcetStrings {
     static let playlistWithdraw = dynamicText("playlist.withdraw", fallback: "Don\u{2019}t Send")
     static let playlistDismiss = dynamicText("playlist.dismiss", fallback: "OK")
     static let playlistNoneEditable = dynamicText("playlist.noneEditable", fallback: "You have no playlists you can add to yet.")
+    static func playlistCreated(_ name: String) -> String {
+        String(format: dynamicText("playlist.created", fallback: "Created “%@”."), name)
+    }
     static let playlistAdded = dynamicText("playlist.added", fallback: "Added to the playlist.")
     static let playlistNameRequired = dynamicText("playlist.nameRequired", fallback: "A playlist needs a name.")
     static let playlistEditInvalid = dynamicText("playlist.invalid", fallback: "That change can\u{2019}t be made to this playlist.")

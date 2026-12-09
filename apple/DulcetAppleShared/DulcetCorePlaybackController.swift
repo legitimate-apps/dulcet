@@ -78,8 +78,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private let configureOfflineDelivery: () -> ApplePlaybackDeliveryConfigurationOutcomeDto
     private let downloadController: (any DulcetDownloadControlling)?
     private let artworkFetcher: (any DulcetArtworkFetching)?
+    var loadSystemArtwork: ((DulcetArtworkFetchRequest, @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void) -> (any DulcetArtworkFetchOperation)?)?
     var cachedSystemArtwork: ((DulcetArtworkReference) -> Data?)?
     private var artworkOperations: [String: any DulcetArtworkFetchOperation] = [:]
+    private var requestedDeviceOnlyArtwork = false
     private var artworkRequestedSessions: Set<String> = []
     /// System-size covers of the tracks around the current one, fetched ahead so a skip's first
     /// Now Playing entry already carries its cover. Bounded; oldest first.
@@ -396,8 +398,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         _ = queueClient.setStopPoint(stopPoint: nil)
         cancelSleepTimer()
         refreshQueueAvailability()
-        currentPresentation = .unavailable
-        emitPresentation()
+        emitPresentation(.unavailable)
         installEngineListener()
     }
 
@@ -605,6 +606,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             engine.wakeTransportRetries(topologyChanged: returned)
         }
         if returned {
+            retryDeviceOnlyArtworkIfConnected()
             retryRouteRecoveryNow()
             fillQueueMetadata(afresh: true)
         }
@@ -646,6 +648,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         serviceAutoplay()
         if returned && networkAvailable {
+            retryDeviceOnlyArtworkIfConnected()
             // Wi-Fi and cellular can both be satisfied while only Wi-Fi reaches this server.
             engine.wakeTransportRetries(topologyChanged: false)
             retryRouteRecoveryNow()
@@ -665,7 +668,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     func rejectServerIdentity() {
         guard !identityRejected else { return }
         identityRejected = true
-        artworkAccessGeneration &+= 1
         cancelArtwork()
         if let presentationAccount {
             (artworkFetcher as? any DulcetArtworkRemoteAccessControlling)?.rejectServerIdentity(serverID: presentationAccount.providerInstanceID)
@@ -1297,9 +1299,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let (queueEntries, currentEntryIndex) = presentedEntries(snapshot)
         guard let current = currentEntryIndex,
               queueEntries[current].id == nowPlaying.queueEntries[shown].id else { return }
-        currentPresentation = .init(status: currentPresentation.status,
-            nowPlaying: nowPlaying.withQueueRows(queueEntries, currentEntryIndex: current))
-        emitPresentation()
+        emitPresentation(.init(status: currentPresentation.status,
+            nowPlaying: nowPlaying.withQueueRows(queueEntries, currentEntryIndex: current)))
     }
 
     private func isCurrentStart(_ attemptID: String) -> Bool {
@@ -1815,9 +1816,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             publish(transition)
         } else if let snapshot = transition.snapshot, let session = snapshot.currentSession {
             // Keep the gapless presentation while withdrawing actions on the ended attempt.
-            currentPresentation = .init(status: currentPresentation.status,
-                nowPlaying: currentPresentation.nowPlaying?.withPreviousAvailability(previousAction(for: session) != "none"))
-            emitPresentation()
+            emitPresentation(.init(status: currentPresentation.status,
+                nowPlaying: currentPresentation.nowPlaying?.withPreviousAvailability(previousAction(for: session) != "none")))
             updateRemoteCapabilities(snapshot)
         }
         if case let .ready(attemptID, _, seekability) = event {
@@ -2362,12 +2362,32 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     // MARK: Now Playing artwork
 
+    private func requestSystemArtwork(_ request: DulcetArtworkFetchRequest,
+        completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void) -> (any DulcetArtworkFetchOperation)? {
+        if request.cachedOnly { requestedDeviceOnlyArtwork = true }
+        if let loadSystemArtwork { return loadSystemArtwork(request, completion) }
+        guard let artworkFetcher else { completion(.unavailable); return nil }
+        return artworkFetcher.fetch(request, completion: completion)
+    }
+
+    /// A local-only request may have found no picture, an album in place of its song, or a
+    /// thumbnail. Keep the engine's visible picture until the reconnected lookup delivers.
+    private func retryDeviceOnlyArtworkIfConnected() {
+        guard requestedDeviceOnlyArtwork, networkAvailable, serverAvailable, wireClient != nil,
+              let snapshot = queueClient.snapshot().snapshot else { return }
+        cancelArtwork()
+        if let session = snapshot.currentSession,
+           let track = catalog[DulcetProviderItemID(providerInstanceID: session.providerInstanceId, rawID: session.rawId)] {
+            fetchArtwork(for: track, sessionID: session.playbackSessionId, carriedFirstPaint: true)
+        }
+        prefetchNeighbourArtwork(snapshot)
+    }
+
     /// Loads artwork through the core's validated artwork path and hands the engine bytes, never
     /// a URL. Keyed by session so a late image for an earlier track cannot land on a later one.
     private func fetchArtwork(for track: DulcetTrack, sessionID: String, carriedFirstPaint: Bool = false) {
-        guard !identityRejected, wireClient != nil,
+        guard !identityRejected, loadSystemArtwork != nil || artworkFetcher != nil,
               !artworkRequestedSessions.contains(sessionID),
-              let artworkFetcher,
               let presentationAccount,
               let reference = track.artwork.remoteReference,
               reference.serverID == presentationAccount.providerInstanceID else { return }
@@ -2387,13 +2407,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let generation = mediaBindingGeneration
         let artworkGeneration = artworkAccessGeneration
         let identityAccess = accountIdentityAccess
-        let operation = artworkFetcher.fetch(DulcetArtworkFetchRequest(
+        let operation = requestSystemArtwork(DulcetArtworkFetchRequest(
             reference: reference,
             sizeBucket: .pixels512,
             normalizedServerURL: presentationAccount.normalizedServerURL,
             username: presentationAccount.username,
             password: presentationAccount.password,
-            allowLocalHTTP: presentationAccount.allowLocalHTTP
+            allowLocalHTTP: presentationAccount.allowLocalHTTP,
+            cachedOnly: !networkAvailable || !serverAvailable || wireClient == nil
         )) { [weak self] outcome in
             guard let self, !identityRejected, identityAccess?.authorized != false, generation == mediaBindingGeneration,
                   artworkGeneration == artworkAccessGeneration else { return }
@@ -2483,8 +2504,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func prefetchArtwork(for track: DulcetTrack) {
-        guard !identityRejected, wireClient != nil,
-              let artworkFetcher,
+        guard !identityRejected, loadSystemArtwork != nil || artworkFetcher != nil,
               let presentationAccount,
               let reference = track.artwork.remoteReference,
               reference.serverID == presentationAccount.providerInstanceID,
@@ -2498,13 +2518,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         artworkPrefetchToken &+= 1
         let token = artworkPrefetchToken
         artworkPrefetches[reference] = token
-        let operation = artworkFetcher.fetch(DulcetArtworkFetchRequest(
+        let operation = requestSystemArtwork(DulcetArtworkFetchRequest(
             reference: reference,
             sizeBucket: .pixels512,
             normalizedServerURL: presentationAccount.normalizedServerURL,
             username: presentationAccount.username,
             password: presentationAccount.password,
-            allowLocalHTTP: presentationAccount.allowLocalHTTP
+            allowLocalHTTP: presentationAccount.allowLocalHTTP,
+            cachedOnly: !networkAvailable || !serverAvailable || wireClient == nil
         )) { [weak self] outcome in
             guard let self, !identityRejected, identityAccess?.authorized != false, generation == mediaBindingGeneration,
                   artworkGeneration == artworkAccessGeneration,
@@ -2540,6 +2561,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             artworkRequestedSessions.remove(sessionID)
             for reference in artworkPrefetchWaiters.keys { artworkPrefetchWaiters[reference]?.remove(sessionID) }
         } else {
+            artworkAccessGeneration &+= 1
+            requestedDeviceOnlyArtwork = false
             artworkOperations.values.forEach { $0.cancel() }
             artworkOperations = [:]
             artworkRequestedSessions = []
@@ -2872,7 +2895,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 : heldRouteFailureAttempt != nil && routePlaybackWanted ? .buffering : .ready
         }
         let didProgress = progressingSessions.contains(session.playbackSessionId)
-        currentPresentation = DulcetPlaybackPresentation(
+        emitPresentation(.init(
             status: .ready,
             nowPlaying: nowPlaying(
                 current: current,
@@ -2885,8 +2908,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 isPlaying: (didProgress || routePlaybackWanted) && phase != .paused,
                 progressBegan: didProgress
             )
-        )
-        emitPresentation()
+        ))
     }
 
     /// Where an entry was played from, as the core recorded it. The source lives on the account
@@ -3031,7 +3053,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         let repeatMode = DulcetRepeatMode(rawValue: snapshot.repeatMode) ?? .off
         let (queueEntries, currentEntryIndex) = presentedEntries(snapshot)
-        currentPresentation = DulcetPlaybackPresentation(
+        emitPresentation(.init(
             status: .ready,
             nowPlaying: DulcetNowPlaying(
                 sessionID: nil,
@@ -3061,13 +3083,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 autoplayActive: snapshot.autoplayActive,
                 sleepTimer: sleepTimerState
             )
-        )
-        emitPresentation()
+        ))
     }
 
-    private func emitPresentation() {
-        currentPresentation = currentPresentation.carrying(skipNotice: skipNotice)
-        presentationHandler?(currentPresentation)
+    private func emitPresentation(_ next: DulcetPlaybackPresentation) {
+        let presentation = next.carrying(skipNotice: skipNotice)
+        // A coalesced position sample returns the last core position. An identical account
+        // snapshot is a general refresh, so stop that playback echo before it reaches the source.
+        guard presentation != currentPresentation else { return }
+        currentPresentation = presentation
+        presentationHandler?(presentation)
     }
 
     /// The core moved past a track whose failure was its own (spec §12.12): say which, once.
@@ -3304,8 +3329,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func publishUnavailable() {
-        currentPresentation = .unavailable
-        emitPresentation()
+        emitPresentation(.unavailable)
     }
 
     private func publishPreparing() {
@@ -3326,7 +3350,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                providerInstanceID: session.providerInstanceId,
                rawID: session.rawId
            )] {
-            currentPresentation = DulcetPlaybackPresentation(
+            emitPresentation(.init(
                 status: .ready,
                 nowPlaying: nowPlaying(
                     current: current,
@@ -3336,21 +3360,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     isPlaying: routePlaybackWanted,
                     progressBegan: false
                 )
-            )
-            emitPresentation()
+            ))
             return
         }
-        currentPresentation = DulcetPlaybackPresentation(status: .preparing, nowPlaying: nil)
-        emitPresentation()
+        emitPresentation(.init(status: .preparing, nowPlaying: nil))
     }
 
     private func publishFailure() {
-        currentPresentation = DulcetPlaybackPresentation(
+        emitPresentation(.init(
             status: .failed,
             nowPlaying: nil,
             failure: failedEntry()
-        )
-        emitPresentation()
+        ))
     }
 
     /// The entry a failure belongs to: the queue's current session, when that session is the

@@ -61,6 +61,26 @@ class SeenCacheStoreTest {
         assertTrue(store.bind(BINDING.copy(username = "x")).purgedOnBind)
     }
 
+    @Test
+    fun aNameOnlyTrackCreditOpensOnlyAnUnambiguousArtistOnThisDevice() = withSeenCache { store, _ ->
+        val cache = store.bind(BINDING)
+        val name = "The Acorns"
+        fun artist(id: String) = CacheArtistRecord(rawId = id, name = name)
+        val named = track("song", null).copy(credits = listOf(CacheCredit(CreditRole.Artist, name, null)))
+        val identified = named.copy(rawId = "other-song", credits = listOf(CacheCredit(CreditRole.Artist, name, "original")))
+        store.bind(OTHER_BINDING).writeEntities(stamp(1), CacheEntitySource.Detail,
+            CacheEntities(artists = listOf(artist("different-account"))))
+        cache.writeEntities(stamp(cache.issue()), CacheEntitySource.Detail, CacheEntities(tracks = listOf(named, identified)))
+        fun link(song: String) = cache.track(song)?.toItem(null, LibraryPlayability.Downloaded)?.artistRawId
+        assertNull(link("song"))
+        cache.writeEntities(stamp(cache.issue()), CacheEntitySource.Detail, CacheEntities(artists = listOf(artist("first"))))
+        assertEquals("first", link("song"))
+        assertNull(cache.track("song")?.record?.credits?.single()?.artistRawId, "a local link is not a server-supplied credit")
+        cache.writeEntities(stamp(cache.issue()), CacheEntitySource.Detail, CacheEntities(artists = listOf(artist("second"))))
+        assertNull(link("song"), "a second artist with the same name makes the name-only credit ambiguous")
+        assertEquals("original", link("other-song"), "a server-supplied credit keeps its own identity")
+    }
+
     // ---- Issue order --------------------------------------------------------------------------------
 
     @Test
@@ -361,6 +381,7 @@ class SeenCacheStoreTest {
         assertEquals("album-cover", rows["album:explicit"])
         assertNull(rows["album:gone"])
         assertNull(rows["album:foreign"])
+        for ((id, artwork) in rows) assertEquals(artwork, cache.albumArtworkKey(id))
     }
 
     // ---- Fixtures -----------------------------------------------------------------------------------

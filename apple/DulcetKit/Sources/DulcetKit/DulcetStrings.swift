@@ -548,13 +548,25 @@ enum DulcetStrings {
     }
 
     static func albumMetadata(
-        genre: String? = nil, year: Int?, originalReleaseDate: String? = nil, trackCount: Int?
+        genre: String? = nil, year: Int?, originalReleaseDate: String? = nil, trackCount: Int?,
+        downloadedCount: Int? = nil
     ) -> String? {
         let displayYear = DulcetReleaseDatePresentation.year(year, originalReleaseDate: originalReleaseDate)
+        let songs: String?
+        if let downloadedCount {
+            if let trackCount, trackCount > downloadedCount {
+                songs = formatted("album.downloadedCountOfTotal", "%1$@ of %2$@ downloaded",
+                                  downloadedCount.formatted(), readerCount(.tracks, trackCount))
+            } else {
+                songs = formatted("album.downloadedCount", "%@ downloaded", readerCount(.tracks, downloadedCount))
+            }
+        } else {
+            songs = trackCount.map { readerCount(.tracks, $0) }
+        }
         let parts = [
             genre?.trimmingCharacters(in: .whitespacesAndNewlines),
             displayYear.map { identifierNumber($0) },
-            trackCount.map { readerCount(.tracks, $0) },
+            songs,
         ].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

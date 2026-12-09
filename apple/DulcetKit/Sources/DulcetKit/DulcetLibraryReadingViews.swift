@@ -1236,16 +1236,12 @@ struct DulcetReaderTrackRow: View {
     var body: some View {
         if let track = item.playableTrack {
             if item.isUnavailableOffline {
-                Button {
+                row(track).onUnavailableTap {
                     let message = store.downloadState(for: track) == .missingFile
                         ? DulcetStrings.downloadMissingOfflineHint
                         : DulcetStrings.readerPlaysOnReconnect
                     store.librarySession?.post(message)
-                } label: {
-                    row(track)
                 }
-                .dulcetRowButtonStyle()
-                .accessibilityIdentifier("dulcet.reader.track.unavailable")
 #if os(tvOS)
                 .dulcetTrackContextMenu(track: withDownloadState(track), queueAddition: queueAddition,
                     offersAlbum: showsAlbum, publishedRating: item.rating)
@@ -1255,12 +1251,6 @@ struct DulcetReaderTrackRow: View {
                     if let target = item.favouriteTarget {
                         DulcetMyLibraryButton(target: target, albumRawID: item.albumID?.rawID, menu: true)
                     }
-                }
-#endif
-#if os(iOS)
-                .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                    DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
-                        .tint(.accentColor)
                 }
 #endif
             } else {
@@ -1357,7 +1347,7 @@ struct DulcetReaderTrackRow: View {
         return artists
     }
 
-    private func row(_ track: DulcetTrack) -> some View {
+    private func row(_ track: DulcetTrack) -> DulcetTrackRow<EmptyView> {
         DulcetTrackRow(
             track: withDownloadState(track),
             showAlbum: showsAlbum,
@@ -1374,7 +1364,7 @@ struct DulcetReaderTrackRow: View {
             onDownload: downloadAction(track),
             publishedRating: item.rating,
             // Identify the play control, not the parent shared with its More menu.
-            activationIdentifier: "dulcet.reader.track"
+            activationIdentifier: item.isUnavailableOffline ? "dulcet.reader.track.unavailable" : "dulcet.reader.track"
         )
         .showingArtist(showsArtist)
         .showingDuration(showsDuration)
@@ -2583,6 +2573,7 @@ struct DulcetDownloadedAlbumPage: View {
             query: showsComplete ? .album(rawID: id.rawID) : .downloadedAlbum(rawID: id.rawID),
             kind: .album,
             id: id,
+            openedFromDownloaded: true,
             showCompleteAlbum: showsComplete ? nil : { showsComplete = true }
         )
         .id(showsComplete)
@@ -2597,6 +2588,7 @@ struct DulcetReaderTrackListPage: View {
     let kind: DulcetReaderItemKind
     let id: DulcetProviderItemID?
     var genreName: String?
+    var openedFromDownloaded = false
     /// Set on Downloaded's view of an album: the row under its songs that lists the whole album.
     var showCompleteAlbum: (() -> Void)? = nil
 
@@ -2794,7 +2786,7 @@ struct DulcetReaderTrackListPage: View {
                 DulcetArtistLink(credits: item.credits, font: .title3)
             }
         } accessory: {
-            if kind == .album, store.downloadsEnabled {
+            if kind == .album, showCompleteAlbum == nil, store.downloadsEnabled {
                 DulcetAlbumDownloadStatus(tracks: window.items.compactMap(\.playableTrack))
             }
         } actions: {
@@ -2820,7 +2812,7 @@ struct DulcetReaderTrackListPage: View {
     private func pageToolbar(_ window: DulcetLibraryWindow?) -> some ToolbarContent {
         if let item = window?.header {
 #if os(iOS)
-            if kind == .album, store.myLibraryAvailable, let target = item.favouriteTarget {
+            if kind == .album, !openedFromDownloaded, store.myLibraryAvailable, let target = item.favouriteTarget {
                 ToolbarItem(placement: .primaryAction) {
                     DulcetMyLibraryButton(target: target, quickAction: true, itemTitle: item.displayTitle)
                 }
@@ -2873,7 +2865,8 @@ struct DulcetReaderTrackListPage: View {
                 genre: item?.genre,
                 year: item?.year,
                 originalReleaseDate: item?.originalReleaseDate,
-                trackCount: item?.songCount ?? window.total
+                trackCount: showCompleteAlbum == nil ? (item?.songCount ?? window.total) : item?.songCount,
+                downloadedCount: showCompleteAlbum == nil ? nil : window.total
             )
         }
         var parts: [String] = []
@@ -3372,17 +3365,18 @@ struct DulcetReaderSearchScreen: View {
 extension View {
     /// Shows the library session's latest notice briefly: a change that was not saved or is
     /// kept unsent, or why a row did not play.
-    func dulcetLibraryNotices(store: DulcetPresentationStore) -> some View {
-        modifier(DulcetLibraryNoticeOverlay(store: store))
+    func dulcetLibraryNotices(store: DulcetPresentationStore, isActive: Bool = true) -> some View {
+        modifier(DulcetLibraryNoticeOverlay(isActive: isActive, store: store))
     }
 }
 
 private struct DulcetLibraryNoticeOverlay: ViewModifier {
+    let isActive: Bool
     @Bindable var store: DulcetPresentationStore
 
     func body(content: Content) -> some View {
         content.overlay(alignment: .top) {
-            if let notice = store.librarySession?.notice {
+            if isActive, let notice = store.librarySession?.notice {
                 Text(notice.message)
                     .font(.callout.weight(.medium))
                     .dulcetForeground(.primaryTextOnRegularMaterial)
@@ -3406,7 +3400,7 @@ private struct DulcetLibraryNoticeOverlay: ViewModifier {
 #if !os(tvOS)
                         AccessibilityNotification.Announcement(notice.message).post()
 #endif
-                        try? await Task.sleep(for: .seconds(4))
+                        do { try await Task.sleep(for: .seconds(4)) } catch { return }
                         store.librarySession?.dismissNotice(notice.id)
                     }
             }

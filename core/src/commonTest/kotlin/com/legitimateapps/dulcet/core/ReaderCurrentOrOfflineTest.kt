@@ -1090,7 +1090,7 @@ class ReaderCurrentOrOfflineTest {
         assertEquals(LibraryItemsState.Present, offline.itemsState)
         assertEquals(listOf("silence", "unity"), offline.items.map { it.rawId }, "the downloaded songs, in album order")
         val header = offline.header as LibraryItem.Album
-        assertEquals(2, header.songCount)
+        assertEquals(12, header.songCount)
         assertEquals(309_000L, header.durationMilliseconds)
         assertEquals(2, offline.total)
         handle.close()
@@ -1109,7 +1109,7 @@ class ReaderCurrentOrOfflineTest {
         val onlineHandle = session.reader.open(LibraryQuery.Album("crooked", downloadedOnly = true), online)
         assertTrue(online.all.isNotEmpty(), "fixture: the open published")
         assertEquals(listOf("silence", "unity"), online.all.first().value.items.map { it.rawId }, "the first paint before the read")
-        assertEquals(2, (online.all.first().value.header as LibraryItem.Album).songCount)
+        assertEquals(12, (online.all.first().value.header as LibraryItem.Album).songCount)
         onlineHandle.close()
     }
 

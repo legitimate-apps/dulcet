@@ -27,6 +27,7 @@ public data class DownloadedTrackAssetTarget(
     val trackArtworkKey: String? = null,
 )
 public data class StreamCacheWrite(val writeId: String)
+public enum class StreamCacheAppendResult { Written, Deferred, Rejected }
 
 /**
  * One playlist's download, as its page shows it. [wanted] is true when the playlist's songs are
@@ -46,7 +47,12 @@ public data class PlaylistDownloadSummary(
     /** Pending songs currently held because automatic downloads are waiting for Wi-Fi. */
     val waitingForWiFiCount: Int = 0,
 )
-public data class ArtworkCacheBudgetPlan(val targetEvictableBytes: Long, val protectedArtworkKeys: List<String>)
+public data class ArtworkCacheBudgetPlan(
+    val targetEvictableBytes: Long,
+    val protectedArtworkKeys: List<String>,
+    val streamedArtworkKeys: List<String> = emptyList(),
+    val needsMediaTrim: Boolean = false,
+)
 
 /**
  * What an artwork trim plan reads from the database, read once off the main thread
@@ -57,6 +63,7 @@ public class ArtworkCacheInputs internal constructor(
     internal val budgetBytes: Long?,
     internal val completedCacheBytes: Long,
     internal val protectedArtworkKeys: List<String>,
+    internal val streamedArtworkKeys: List<String>,
 )
 public data class ExplicitDownloadRemovalResult(
     val removed: List<DownloadRecord>,
@@ -77,6 +84,9 @@ internal class OfflineLibraryPolicy(
     private var protected = emptySet<DownloadIdentity>()
     private val pendingExplicitRemovals = mutableSetOf<DownloadIdentity>()
     private val artworkUsage = mutableMapOf<String, ArtworkUsage>()
+    private val ownershipRevision = mutableMapOf<String, Long>()
+    private val accountsRetainingStreamArtwork = mutableSetOf<String>()
+    private val awaitingArtworkTrim = mutableSetOf<String>()
     private val projection = OfflineLibraryProjection(database)
 
     init {
@@ -351,20 +361,22 @@ internal class OfflineLibraryPolicy(
         return targets
     }
 
-    /** Report actual artwork use before and after the shell trims. Only 256 px pinned keys are
-     * protected by the executor; all target arithmetic and retained-item selection lives here. */
+    /** Report actual artwork use before and after trimming, including the copy retained with
+     * cached audio. Download-owned covers have an independent lifetime. */
     fun planArtworkCache(serverId: String, evictableBytes: Long, pinnedBytes: Long,
         reservationBytes: Long = 0, budgetBytesOverride: Long? = null): ArtworkCacheBudgetPlan {
         require(serverId.isNotBlank())
         engine.requireMediaBinding(serverId)
         require(evictableBytes >= 0 && pinnedBytes >= 0 && reservationBytes >= 0)
         require(budgetBytesOverride == null || budgetBytesOverride >= 0)
-        artworkUsage[serverId] = ArtworkUsage(evictableBytes, pinnedBytes)
         val budget = budgetBytesOverride ?: settings(serverId).cacheBudgetBytes
-        val remaining = (budget - usedCacheBytes(serverId)).coerceAtLeast(0)
+        val audioBytes = usedCacheBytes(serverId)
+        val remaining = (budget - audioBytes).coerceAtLeast(0)
         val afterPinned = (remaining - pinnedBytes).coerceAtLeast(0)
         val target = (afterPinned - reservationBytes).coerceAtLeast(0)
-        return ArtworkCacheBudgetPlan(target, readProtectedArtworkKeys(database, serverId, protected))
+        artworkUsage[serverId] = ArtworkUsage(evictableBytes, pinnedBytes, target)
+        return ArtworkCacheBudgetPlan(target, readProtectedArtworkKeys(database, serverId, protected),
+            readStreamArtworkKeys(database, serverId), audioBytes > budget || pinnedBytes > remaining)
     }
 
     /**
@@ -378,12 +390,14 @@ internal class OfflineLibraryPolicy(
         engine.requireMediaBinding(serverId)
         require(evictableBytes >= 0 && pinnedBytes >= 0 && reservationBytes >= 0)
         require(budgetBytesOverride == null || budgetBytesOverride >= 0)
-        artworkUsage[serverId] = ArtworkUsage(evictableBytes, pinnedBytes)
         val budget = budgetBytesOverride ?: inputs.budgetBytes ?: settings(serverId).cacheBudgetBytes
-        val remaining = (budget - inputs.completedCacheBytes - inFlightCacheBytes(serverId)).coerceAtLeast(0)
+        val audioBytes = inputs.completedCacheBytes + inFlightCacheBytes(serverId)
+        val remaining = (budget - audioBytes).coerceAtLeast(0)
         val afterPinned = (remaining - pinnedBytes).coerceAtLeast(0)
         val target = (afterPinned - reservationBytes).coerceAtLeast(0)
-        return ArtworkCacheBudgetPlan(target, inputs.protectedArtworkKeys)
+        artworkUsage[serverId] = ArtworkUsage(evictableBytes, pinnedBytes, target)
+        return ArtworkCacheBudgetPlan(target, inputs.protectedArtworkKeys, inputs.streamedArtworkKeys,
+            audioBytes > budget || pinnedBytes > remaining)
     }
 
     /** Clear all evictable artwork without changing the configured budget. Shells trim and
@@ -443,6 +457,7 @@ internal class OfflineLibraryPolicy(
         identities.forEach { engine.requireMediaBinding(it.serverId) }
         val released = protected - identities
         val releasedServers = released.map { it.serverId }.toSet()
+        (releasedServers + (identities - protected).map { it.serverId }).forEach(::artworkOwnersChanged)
         protected = identities.toSet()
         released.forEach { id ->
             if (pendingExplicitRemovals.remove(id) && isCache(id)) {
@@ -488,6 +503,7 @@ internal class OfflineLibraryPolicy(
             }
             val retained = !isCache(row.identity)
             engine.repairMissingOrInvalidRow(row, wallClockMilliseconds)
+            artworkOwnersChanged(serverId)
             if (retained) sawMissingRetainedFile = true
         }
         return if (sawMissingRetainedFile) {
@@ -504,10 +520,31 @@ internal class OfflineLibraryPolicy(
         return evict(serverId, 0)
     }
 
+    fun artworkOwnershipRevision(serverId: String): Long = ownershipRevision[serverId] ?: 0
+    fun needsArtworkRefresh(serverId: String): Boolean = serverId in awaitingArtworkTrim
+
+    /** The shell has reconciled actual cover files against owners read at [revision]. Only that
+     * report can resume eviction after removing a cached recording. */
+    fun acknowledgeArtworkOwners(serverId: String, revision: Long, retainsStreamArtwork: Boolean): Boolean {
+        if (artworkOwnershipRevision(serverId) != revision) return false
+        if (retainsStreamArtwork) accountsRetainingStreamArtwork.add(serverId)
+        else accountsRetainingStreamArtwork.remove(serverId)
+        artworkUsage[serverId]?.acknowledged = true
+        awaitingArtworkTrim.remove(serverId)
+        return true
+    }
+
+    private fun artworkOwnersChanged(serverId: String) {
+        ownershipRevision[serverId] = artworkOwnershipRevision(serverId) + 1
+    }
+
+    /** Applies the current budget after the platform has finished trimming and acknowledged artwork. */
+    fun trimCacheToBudget(serverId: String): Boolean = evict(serverId, 0).isNotEmpty()
+
     fun clearCache(serverId: String): List<DownloadRecord> {
         writes.values.filter { it.row.identity.serverId == serverId }.map { it.row.downloadId.value }.forEach(::abortCacheWrite)
         return engine.records(serverId).filter { isCache(it.identity) && it.identity !in protected }
-            .mapNotNull { engine.remove(it.identity) }
+            .mapNotNull { engine.remove(it.identity) }.also { if (it.isNotEmpty()) artworkOwnersChanged(serverId) }
     }
 
     /**
@@ -546,29 +583,57 @@ internal class OfflineLibraryPolicy(
     }
 
     fun appendCacheWrite(writeId: String, bytes: ByteArray, offset: Long): Boolean {
-        val write = writes[writeId] ?: return false
-        if (!engine.isMediaBindingCurrent()) { abortCacheWrite(writeId); return false }
-        if (bytes.isEmpty()) return offset >= 0 && (write.expected == null || offset <= write.expected)
+        val result = appendCacheRange(writeId, bytes, offset)
+        if (result == StreamCacheAppendResult.Deferred) abortCacheWrite(writeId)
+        return result == StreamCacheAppendResult.Written
+    }
+
+    /** A deferred range has changed neither the file nor its coverage. The caller holds it
+     * until it has asked the disk executor to reconcile, then retries it on the same writer. */
+    fun appendCacheRange(writeId: String, bytes: ByteArray, offset: Long): StreamCacheAppendResult {
+        val write = writes[writeId] ?: return StreamCacheAppendResult.Rejected
+        fun reject(): StreamCacheAppendResult {
+            abortCacheWrite(writeId)
+            return StreamCacheAppendResult.Rejected
+        }
+        if (!engine.isMediaBindingCurrent()) return reject()
+        if (bytes.isEmpty()) return if (offset >= 0 && (write.expected == null || offset <= write.expected))
+            StreamCacheAppendResult.Written else StreamCacheAppendResult.Rejected
         val end = offset + bytes.size
         if (offset < 0 || end < offset || (write.expected != null && end > write.expected) ||
-            (write.expected == null && offset != write.bytes)) {
-            abortCacheWrite(writeId); return false
-        }
-        val coverage = mergeCoverage(write.coverage, ByteRange(offset, end))
-        if (coverage.size > MAX_CACHE_INTERVALS) { abortCacheWrite(writeId); return false }
+            (write.expected == null && offset != write.bytes)) return reject()
+        val range = ByteRange(offset, end)
+        val coverage = mergeCoverage(write.coverage, range)
+        if (coverage.size > MAX_CACHE_INTERVALS) return reject()
         val nextExtent = maxOf(write.bytes, end)
         val growth = if (write.expected != null) 0 else nextExtent - write.bytes
-        evict(write.row.identity.serverId, growth)
-        if (usedCacheBytes(write.row.identity.serverId) + artworkBytes(write.row.identity.serverId) + growth >
-            settings(write.row.identity.serverId).cacheBudgetBytes) {
-            abortCacheWrite(writeId); return false
+        val serverId = write.row.identity.serverId
+        val budget = settings(serverId).cacheBudgetBytes
+        if ((write.expected ?: nextExtent) > budget) return reject()
+        evict(serverId, growth)
+        val used = usedCacheBytes(serverId)
+        val artwork = artworkUsage[serverId]
+        if (used + growth + artworkBytes(serverId) > budget) {
+            val remaining = (budget - used - growth).coerceAtLeast(0)
+            val target = (remaining - (artwork?.pinned ?: 0)).coerceAtLeast(0)
+            val canTrimArtwork = artwork != null && artwork.evictable > target &&
+                (!artwork.acknowledged || artwork.target > target)
+            if (!needsArtworkRefresh(serverId) && !canTrimArtwork) return reject()
+            if (write.deferredRange != range || write.expected == null) {
+                write.deferredRange = range
+                return StreamCacheAppendResult.Deferred
+            }
+            // The replay still sees provisional artwork accounting. An exact response reserved
+            // its full length on admission, so accepting these bytes adds zero to used. A growing
+            // writer above keeps waiting until the disk executor confirms the space is available.
         }
+        write.deferredRange = null
         return try {
             write.file.write(offset, bytes, 0, bytes.size)
             write.bytes = nextExtent
             write.coverage = coverage
-            true
-        } catch (_: Exception) { abortCacheWrite(writeId); false }
+            StreamCacheAppendResult.Written
+        } catch (_: Exception) { reject() }
     }
 
     fun isCacheWriteComplete(writeId: String): Boolean {
@@ -595,6 +660,7 @@ internal class OfflineLibraryPolicy(
         val result = engine.promote(write.row.downloadId, DownloadResponseMetadata(metadata.contentType,
             write.expected?.let(PlaybackContentLength::Exact) ?: metadata.contentLength), write.acceptedContainers)
         if (result is DownloadPromotionResult.Promoted || result is DownloadPromotionResult.AlreadyPromoted) {
+            artworkOwnersChanged(write.row.identity.serverId)
             markCacheAccess(write.row.identity, wallClockMilliseconds)
             evict(write.row.identity.serverId, 0)
         } else discardUnfinishedWrite(write)
@@ -631,6 +697,7 @@ internal class OfflineLibraryPolicy(
         }
 
     private fun evict(serverId: String, additional: Long): List<DownloadRecord> {
+        if (needsArtworkRefresh(serverId)) return emptyList()
         val removed = mutableListOf<DownloadRecord>()
         val budget = settings(serverId).cacheBudgetBytes
         var used = usedCacheBytes(serverId)
@@ -650,7 +717,16 @@ internal class OfflineLibraryPolicy(
             if (identity in protected) continue
             val row = engine.record(identity) ?: continue
             if (row.downloadId.value in writes) continue
-            engine.remove(row.identity)?.let { removed += it; used -= it.fileSizeBytes }
+            val victim = engine.remove(row.identity) ?: continue
+            removed += victim
+            used -= victim.fileSizeBytes
+            artworkOwnersChanged(serverId)
+            if (totalArtwork > 0 && serverId in accountsRetainingStreamArtwork) {
+                // The victim may have held the last reference to its cover. Trim the newly
+                // evictable artwork and measure what remains before choosing another recording.
+                awaitingArtworkTrim.add(serverId)
+                break
+            }
         }
         return removed
     }
@@ -672,9 +748,10 @@ internal class OfflineLibraryPolicy(
     }
 
     private data class ByteRange(val start: Long, val end: Long)
-    private data class ArtworkUsage(val evictable: Long, val pinned: Long)
+    private data class ArtworkUsage(val evictable: Long, val pinned: Long, val target: Long, var acknowledged: Boolean = false)
     private data class CacheWrite(val row: DownloadRecord, val file: FileHandle, val expected: Long?,
-        val acceptedContainers: List<AudioContainer>, var bytes: Long = 0, var coverage: List<ByteRange> = emptyList())
+        val acceptedContainers: List<AudioContainer>, var bytes: Long = 0, var coverage: List<ByteRange> = emptyList(),
+        var deferredRange: ByteRange? = null)
     private companion object { const val MAX_CACHE_INTERVALS = 1024 }
 }
 
@@ -743,3 +820,12 @@ internal fun readProtectedArtworkKeys(
     }
     return keys.toList()
 }
+
+/** Keys supplied by this account for audio that has actually finished caching. */
+internal fun readStreamArtworkKeys(database: DulcetDatabase, serverId: String): List<String> = buildSet {
+    database.offlineLibraryQueries.selectStreamArtwork(serverId).executeAsList().forEach { row ->
+        row.track_key?.let(::add)
+        row.album_key?.let(::add)
+        row.artist_key?.let(::add)
+    }
+}.toList()

@@ -1,5 +1,6 @@
 import DulcetCore
 @testable import DulcetKit
+import Observation
 import MediaPlayer
 import AVFoundation
 import XCTest
@@ -13,6 +14,33 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     /// Unique per test: `":memory:"` does not isolate queue databases between the tests in this
     /// process, so a fixed provider would let one test's queue decide what another test sees.
     private let provider = "system-provider-\(UUID().uuidString)"
+
+    func testCoalescedPositionSamplesDoNotInvalidateTheSearchSnapshot() async throws {
+        let fixture = makeFixture(tracks: ["a"])
+        let store = try XCTUnwrap(fixture.store)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let attempt = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: attempt, wallClock: Date(), mediaPosition: 10))
+        fixture.emit(.positionChanged(attemptID: attempt, mediaPosition: 10,
+            monotonicTime: .init(uptimeNanoseconds: 10_000_000_000)))
+        await fixture.waitFor { store.playbackElapsed == .seconds(10) }
+        store.selectDestination(.search)
+
+        var snapshotChanged = false
+        withObservationTracking { _ = store.snapshot } onChange: {
+            MainActor.assumeIsolated { snapshotChanged = true }
+        }
+        // One sample inside the core's cadence returns the previous position. The next
+        // accepted sample proves the listener processed both, including the coalesced one.
+        fixture.emit(.positionChanged(attemptID: attempt, mediaPosition: 10.499,
+            monotonicTime: .init(uptimeNanoseconds: 10_499_000_000)))
+        fixture.emit(.positionChanged(attemptID: attempt, mediaPosition: 11,
+            monotonicTime: .init(uptimeNanoseconds: 11_000_000_000)))
+        await fixture.waitFor { store.playbackElapsed == .seconds(11) }
+        XCTAssertEqual(store.playbackElapsed, .seconds(11))
+        XCTAssertFalse(snapshotChanged)
+    }
 
     func testOriginalRoutePlanPreservesNativeSeekabilityAtZeroServerOffset() async throws {
         let fixture = makeFixture(tracks: ["a"])
@@ -2769,6 +2797,93 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertTrue(fixture.controller.edit(.remove(DulcetQueueEntryID(upcoming))))
     }
 
+    func testStreamCachedPlaybackReadsSystemArtworkOnADeviceOnlyAccount() async throws {
+        let downloads = try CacheBackedLocalDownloads(account: account(provider))
+        let cover = Data([0xff, 0xd8, 0xff, 0x03])
+        let fixture = makeFixture(tracks: ["local"], artwork: cover, downloadController: downloads)
+        defer { fixture.controller.disconnect(); fixture.queue.close(); downloads.close() }
+        try downloads.cache("local")
+        fixture.controller.configureOffline(account: account(provider))
+        fixture.controller.setNetworkAvailable(false)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        _ = try await fixture.waitForPrepare(rawID: "local")
+        await fixture.waitFor { fixture.engine.artwork.last?.data == cover }
+        XCTAssertEqual(fixture.engine.artwork.last?.data, cover)
+        XCTAssertEqual(fixture.artworkFetcher.requests.first?.cachedOnly, true)
+    }
+
+    func testSavedAccountReconnectLoadsThePausedSessionsRemoteOnlyCover() async throws {
+        let saved = account(provider)
+        let downloads = try CacheBackedLocalDownloads(account: saved)
+        defer { downloads.close() }
+        try downloads.cache("local")
+        let cover = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGMwTZgNRAwQCgAftgTBdUWg4wAAAABJRU5ErkJggg=="))
+        let fixture = makeFixture(tracks: ["local"], artwork: cover, downloadController: downloads, configuresAccount: false)
+        fixture.artworkFetcher.hasCachedImage = false
+        let connector = BindingSavedConnector()
+        let credentials = BindingSavedCredentials(provider: provider, request: .init(
+            serverURL: saved.normalizedServerURL, username: saved.username, password: saved.password,
+            allowLocalHTTP: saved.allowLocalHTTP))
+        let reader = DulcetLibrarySession(factory: nil)
+        defer { reader.close() }
+        let source = DulcetAccountDataSource(connector: connector, credentialStore: credentials,
+            artworkFetcher: fixture.artworkFetcher, playbackController: fixture.controller, librarySession: reader)
+        var playbackAskedDuringInstallation = false
+        fixture.controller.loadSystemArtwork = { [weak source] request, completion in
+            guard let source else { return nil }
+            if !request.cachedOnly && !source.currentSnapshot.accountConnected {
+                playbackAskedDuringInstallation = true
+                // An adjacent row disappearing during the same handoff must cancel before any disk or remote read.
+                let row = DulcetArtworkReference(serverID: request.reference.serverID, artworkKey: "cancelled-row", isSong: true)
+                source.loadArtwork(row, sizeBucket: .pixels96) { _ in XCTFail("Cancelled row delivered artwork") }?.cancel()
+            }
+            return source.loadArtwork(request.reference, sizeBucket: request.sizeBucket,
+                cachedOnly: request.cachedOnly, completion: completion)
+        }
+        XCTAssertEqual(connector.requests.count, 1)
+        XCTAssertEqual(source.currentSnapshot.accountConnection, .connecting)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let attempt = try await fixture.waitForPrepare(rawID: "local")
+        let session = try XCTUnwrap(fixture.session(ofPrepare: attempt))
+        fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+        fixture.emit(.paused(attemptID: attempt, position: 20))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .paused }
+        XCTAssertEqual(fixture.artworkFetcher.requests.map(\.cachedOnly), [true])
+        XCTAssertNil(fixture.engine.artwork.last?.data)
+
+        // The network path stays up throughout. Only the saved account negotiates access.
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.normalizedServerURL)))
+        reader.onServerConnectionChanged?(true) // The successful reader callback, after account negotiation.
+        await fixture.waitFor { fixture.engine.artwork.last?.data == cover }
+        XCTAssertTrue(playbackAskedDuringInstallation)
+        XCTAssertTrue(source.currentSnapshot.accountConnected)
+        XCTAssertFalse(fixture.artworkFetcher.requests.contains { $0.reference.artworkKey == "cancelled-row" })
+        XCTAssertEqual(fixture.artworkFetcher.requests.filter { !$0.cachedOnly }.count, 1,
+                       "A connected account must try the same session's missing cover remotely")
+        XCTAssertEqual(fixture.engine.artwork.last?.session, session)
+        XCTAssertEqual(fixture.engine.artwork.last?.data, cover)
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused)
+        XCTAssertEqual(fixture.engine.count("prepare"), 1)
+    }
+
+    func testPausedStreamCachedSongCanRefreshItsSystemCoverWhenTheNetworkReturns() async throws {
+        let downloads = try CacheBackedLocalDownloads(account: account(provider))
+        let fixture = makeFixture(tracks: ["local"], artwork: Data([1, 2, 3]), downloadController: downloads)
+        defer { fixture.controller.disconnect(); fixture.queue.close(); downloads.close() }
+        try downloads.cache("local")
+        fixture.controller.setNetworkAvailable(false)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let attempt = try await fixture.waitForPrepare(rawID: "local")
+        fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+        fixture.emit(.paused(attemptID: attempt, position: 20))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .paused }
+        XCTAssertEqual(fixture.artworkFetcher.requests.map(\.cachedOnly), [true])
+        fixture.controller.setNetworkAvailable(true)
+        XCTAssertEqual(fixture.artworkFetcher.requests.map(\.cachedOnly), [true, false])
+        XCTAssertEqual(fixture.engine.count("prepare"), 1)
+    }
+
     func testRejectedArtworkCompletionCannotReplacePausedPlayersExistingImage() async throws {
         let fixture = makeFixture(tracks: ["a"], artwork: Data([0xFF, 0xD8, 0xFF, 0x02]))
         defer { fixture.controller.disconnect(); fixture.queue.close() }
@@ -3608,7 +3723,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         downloadController: (any DulcetDownloadControlling)? = nil,
         duration: Duration? = .seconds(120),
         databaseName: String = ":memory:",
-        unreadRawID: String? = nil
+        unreadRawID: String? = nil,
+        configuresAccount: Bool = true
     ) -> Fixture {
         let tracks = rawIDs.map { rawID in
             DulcetTrack(
@@ -3637,7 +3753,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             artworkFetcher: artwork == nil ? nil : fetcher,
             identityDatabaseName: databaseName
         )
-        controller.configure(account: account(provider))
+        if configuresAccount { controller.configure(account: account(provider)) }
         // The store's data source installs the controller's single presentation handler. Tests
         // that read the published status SEQUENCE install a recorder instead and do without the
         // store; the two are never mixed, so neither observes a handler the other replaced.
@@ -4025,6 +4141,7 @@ private final class RecordingArtworkFetcher: DulcetArtworkFetching {
     private let data: Data?
     private(set) var requests: [DulcetArtworkFetchRequest] = []
     var holdReplies = false
+    var hasCachedImage = true
     private var replies: [@MainActor () -> Void] = []
     func releaseReplies() { let pending = replies; replies = []; pending.forEach { $0() } }
 
@@ -4035,7 +4152,7 @@ private final class RecordingArtworkFetcher: DulcetArtworkFetching {
         completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
     ) -> any DulcetArtworkFetchOperation {
         requests.append(request)
-        let outcome: DulcetArtworkFetchOutcome = data.map { .loaded($0) } ?? .unavailable
+        let outcome: DulcetArtworkFetchOutcome = request.cachedOnly && !hasCachedImage ? .unavailable : data.map { .loaded($0) } ?? .unavailable
         if holdReplies { replies.append { completion(outcome) } }
         else { Task { @MainActor in completion(outcome) } }
         return NoopArtworkOperation()

@@ -8,6 +8,23 @@ enum DulcetStockAlbumImage {
     private static let background = (red: 43.0, green: 45.0, blue: 51.0)
     private static let foreground = (red: 108.0, green: 112.0, blue: 122.0)
 
+    // The single note the server draws, sampled on the same 20 x 20 grid as the image.
+    // Integer drawing coordinates at smaller native sizes shift its thin stem by up to a cell.
+    private static let note: [(column: Int, row: Int)] = {
+        var cells: [(Int, Int)] = []
+        for row in 0..<side {
+            for column in 0..<side {
+                let x = (Double(column) + 0.5 - 9) / 3
+                let y = (Double(row) + 0.5 - 14) / 2
+                let head = x * x + y * y <= 1
+                let stem = column == 11 && (4..<14).contains(row)
+                let flag = row == 4 && (11..<15).contains(column)
+                if head || stem || flag { cells.append((column, row)) }
+            }
+        }
+        return cells
+    }()
+
     nonisolated(unsafe) private static let verdicts: NSCache<AnyObject, NSNumber> = {
         let cache = NSCache<AnyObject, NSNumber>()
         cache.countLimit = 512
@@ -48,23 +65,29 @@ enum DulcetStockAlbumImage {
             return min(1, max(0, amount))
         }
 
-        var backgroundCells = 0
-        var foregroundCells = 0
+        var ink = [Double]()
+        ink.reserveCapacity(side * side)
+        var total = 0.0
         for row in 0..<side {
             for column in 0..<side {
                 guard let amount = mix(column, row) else { return false }
-                if amount < 0.15 { backgroundCells += 1 }
-                if amount > 0.85 { foregroundCells += 1 }
+                ink.append(amount)
+                total += amount
             }
         }
-        guard backgroundCells > side * side / 2, foregroundCells > side * side / 20 else { return false }
-        for (column, row) in [(11, 6), (9, 14), (13, 4)] {
-            guard let amount = mix(column, row), amount > 0.55 else { return false }
+        // Compare the whole silhouette, including ink outside the expected note. Antialiased
+        // stem pixels from the smaller images contribute their coverage instead of needing a
+        // nearly solid foreground pixel at a fixed coordinate.
+        for verticalOffset in -1...1 {
+            for horizontalOffset in -1...1 {
+                let overlap = note.reduce(0.0) { sum, cell in
+                    sum + ink[(cell.row + verticalOffset) * side + cell.column + horizontalOffset]
+                }
+                let similarity = 2 * overlap / (Double(note.count) + total)
+                if similarity >= 0.75 { return true }
+            }
         }
-        for (column, row) in [(1, 1), (18, 18), (2, 10), (18, 10), (10, 2)] {
-            guard let amount = mix(column, row), amount < 0.25 else { return false }
-        }
-        return true
+        return false
     }
 }
 #endif
