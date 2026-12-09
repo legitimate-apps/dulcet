@@ -8329,13 +8329,20 @@ argue against the recorded rationale — not as filling in a blank.
 ## 28. Revision record
 
 **2026-12-09 — One rule says what is on the phone; Downloaded opens an album to its downloaded songs
-(§14.5.1, §14.5.2).** The core's `OnDeviceMedia` is the only place that decides it. *Playable here* is a
+(§14.5.1, §14.5.2).** The core's `OnDeviceMedia` states the rule. *Playable here* is a
 `download` row that is `complete` or `stale` whose file is a regular, non-empty file of the recorded
 length; a streamed copy the cache kept counts, because it plays without the server for as long as it is
 on the device. *Downloaded* is playable here and owned by an explicit or automatic download (or by no
 retention row, a download from before ownership existed); a streamed copy's retention row owns neither,
 so it is never listed or counted in Downloaded and can be evicted. Offline greying and the queue's
-offline skip use *playable here*; Downloaded's lists, counts and its album view use *Downloaded*. The
+offline skip use *playable here*; Downloaded's lists, counts and its album view use *Downloaded*. It is
+read today by the reader's download source (Downloaded's lists and counts, its album view, and every
+song's offline playability) and by the Apple queue's offline eligibility. Four places still keep their
+own copy of the rule and move to it next: `AppleDownloadFacade.status` (a row's badge, which reports a
+stale streamed copy as stale rather than cached), `downloadCount`, `playlistDownloadSummary`, and
+Android playback's `localPlans.isLocallyPlayable`. An album Downloaded lists whose detail was never
+read (its songs were downloaded from a playlist, a search or an automatic download) lists those songs
+from the cached tracks, offline and before an online read answers. The
 queue holds the playable set in memory and re-reads it when the connection or the downloads change,
 instead of a query and a file check for every entry a skip walks past. An album opened from
 Downloaded lists only its downloaded songs, each with its own number, and its header counts them and
