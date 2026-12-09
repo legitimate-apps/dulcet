@@ -223,12 +223,14 @@ class Client:
                     continue
                 raise AscError(f"App Store Connect GET {urllib.parse.urlsplit(url).path} "
                                f"returned HTTP {error.code}: {body}") from None
-            except urllib.error.URLError as error:
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+                # A timeout or reset while the body is read arrives bare, not as a URLError.
                 attempt += 1
                 if attempt < 3:
                     time.sleep(5 * attempt)
                     continue
-                raise AscError(f"App Store Connect unreachable: {error.reason}") from None
+                reason = getattr(error, "reason", None) or error
+                raise AscError(f"App Store Connect unreachable: {reason}") from None
 
     def all_pages(self, path: str, params: dict[str, str | int]) -> list[dict]:
         url: str | None = f"{API_ROOT}{path}?{urllib.parse.urlencode(params)}"

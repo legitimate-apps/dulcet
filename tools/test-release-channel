@@ -321,6 +321,28 @@ with tempfile.TemporaryDirectory() as scratch:
                "the retry after a 401 carries a new token")
         asc.urllib.request.urlopen = fake_urlopen([401, 401])
         refused(lambda: client.get("/v1/apps"), "HTTP 401", "a persistent 401", asc.AscError)
+
+        # A body read that times out (a DEV cut failed this way) is retried like an unreachable host.
+        class SlowResponse(Response):
+            def read(self, *args):
+                raise TimeoutError("The read operation timed out")
+
+        def flaky_urlopen(timeouts):
+            calls = []
+            def urlopen(request, timeout=None):
+                calls.append(1)
+                return SlowResponse(b"") if len(calls) <= timeouts else Response(b'{"data": []}')
+            return urlopen
+
+        real_sleep = asc.time.sleep
+        asc.time.sleep = lambda seconds: None
+        try:
+            asc.urllib.request.urlopen = flaky_urlopen(1)
+            expect(client.get("/v1/apps") == {"data": []}, "a timed-out body read is retried")
+            asc.urllib.request.urlopen = flaky_urlopen(3)
+            refused(lambda: client.get("/v1/apps"), "unreachable", "three timed-out reads", asc.AscError)
+        finally:
+            asc.time.sleep = real_sleep
     finally:
         asc.urllib.request.urlopen = real_urlopen
     for name in ("DULCET_ASC_KEY_ID", "DULCET_ASC_ISSUER_ID", "DULCET_ASC_KEY_P8_BASE64", "RUNNER_TEMP"):
