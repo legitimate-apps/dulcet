@@ -117,26 +117,40 @@ WHERE d.server_id = :serverId AND d.state IN ('complete', 'stale')
 -- Returning each cover separately lets the shell retain the size it already has, including a
 -- shared album cover or artist photo when the song's own key has no picture.
 selectStreamArtwork:
-SELECT DISTINCT t.artwork_key AS track_key,
-  coalesce(a.artwork_key, (
-    SELECT sibling.artwork_key FROM cache_track AS sibling
-    WHERE sibling.server_id = t.server_id AND sibling.album_raw_id = t.album_raw_id
-      AND sibling.gone = 0 AND sibling.artwork_key IS NOT NULL
-    ORDER BY sibling.album_ordinal IS NULL, sibling.album_ordinal, sibling.issue_seq DESC, sibling.raw_id
-    LIMIT 1
-  )) AS album_key,
-  CASE WHEN t.artist_raw_id IS NOT NULL THEN ar.artwork_key ELSE (
-    SELECT max(named.artwork_key) FROM cache_artist AS named
-    WHERE named.server_id = t.server_id AND named.normalized_name = c.normalized_name
-      AND named.name = t.artist_name AND named.gone = 0
-    HAVING count(*) = 1
-  ) END AS artist_key
-FROM offline_media_retention AS r
-JOIN download AS d USING (server_id, raw_id, transcode_profile)
-JOIN cache_track AS t ON t.server_id = d.server_id AND t.raw_id = d.raw_id
-LEFT JOIN cache_album AS a ON a.server_id = t.server_id AND a.raw_id = t.album_raw_id
-LEFT JOIN cache_artist AS ar ON ar.server_id = t.server_id AND ar.raw_id = t.artist_raw_id AND ar.gone = 0
-LEFT JOIN cache_credit AS c ON t.artist_raw_id IS NULL AND c.server_id = t.server_id
-  AND c.owner_kind = 'track' AND c.owner_raw_id = t.raw_id AND c.ordinal = 0 AND c.name = t.artist_name
-WHERE r.server_id = ? AND r.explicit_download = 0 AND r.automatic_download = 0
-  AND d.state IN ('complete', 'stale');
+WITH owners AS (
+  SELECT t.server_id, t.artwork_key AS track_key, a.artwork_key AS native_album_key,
+    CASE WHEN a.artwork_key IS NULL THEN (
+      SELECT sibling.raw_id FROM cache_track AS sibling
+      WHERE sibling.server_id = t.server_id AND sibling.album_raw_id = t.album_raw_id
+        AND sibling.gone = 0 AND sibling.artwork_key IS NOT NULL
+      ORDER BY sibling.album_ordinal IS NULL, sibling.album_ordinal, sibling.issue_seq DESC, sibling.raw_id
+      LIMIT 1
+    ) END AS sibling_id,
+    coalesce(t.artist_raw_id, (
+      SELECT named.raw_id FROM cache_artist AS named INDEXED BY cache_artist_normalized_name
+      WHERE named.server_id = t.server_id AND named.normalized_name = c.normalized_name
+        AND named.name = t.artist_name AND named.gone = 0
+      ORDER BY named.raw_id LIMIT 1
+    )) AS artist_id,
+    CASE WHEN c.normalized_name IS NOT NULL THEN (
+      SELECT named.raw_id FROM cache_artist AS named INDEXED BY cache_artist_normalized_name
+      WHERE named.server_id = t.server_id AND named.normalized_name = c.normalized_name
+        AND named.name = t.artist_name AND named.gone = 0
+      ORDER BY named.raw_id LIMIT 1 OFFSET 1
+    ) END AS namesake_id
+  FROM offline_media_retention AS r
+  JOIN download AS d USING (server_id, raw_id, transcode_profile)
+  JOIN cache_track AS t ON t.server_id = d.server_id AND t.raw_id = d.raw_id
+  LEFT JOIN cache_album AS a ON a.server_id = t.server_id AND a.raw_id = t.album_raw_id
+  LEFT JOIN cache_credit AS c ON t.artist_raw_id IS NULL AND c.server_id = t.server_id
+    AND c.owner_kind = 'track' AND c.owner_raw_id = t.raw_id AND c.ordinal = 0 AND c.name = t.artist_name
+  WHERE r.server_id = ? AND r.explicit_download = 0 AND r.automatic_download = 0
+    AND d.state IN ('complete', 'stale')
+)
+SELECT DISTINCT o.track_key, coalesce(o.native_album_key, s.artwork_key) AS album_key,
+  CASE WHEN namesake.raw_id IS NULL THEN ar.artwork_key END AS artist_key,
+  s.raw_id AS sibling_id, ar.raw_id AS artist_id, namesake.raw_id AS namesake_id
+FROM owners AS o
+LEFT JOIN cache_track AS s ON s.server_id = o.server_id AND s.raw_id = o.sibling_id
+LEFT JOIN cache_artist AS ar ON ar.server_id = o.server_id AND ar.raw_id = o.artist_id AND ar.gone = 0
+LEFT JOIN cache_artist AS namesake ON namesake.server_id = o.server_id AND namesake.raw_id = o.namesake_id;

@@ -366,6 +366,33 @@ class OfflineLibraryPolicyTest {
         assertEquals(setOf("derived"), policy.planArtworkCache("a", 0, 0).streamedArtworkKeys.toSet())
     }
 
+    @Test fun metadataPressureKeepsStreamArtworkSourcesAndNameAmbiguityUntilAudioIsRemoved() = fixtureDetailed { _, policy, database ->
+        val bound = SeenCacheStore(database, SeenCacheWallClock { 1L }, SeenCacheCeilings(1, 1, 1, 1))
+            .bind(CacheBinding("a", "http://127.0.0.1", "fixture"))
+        fun song(id: String, artist: String) = CacheTrackRecord(id, "legacy", id,
+            credits = listOf(CacheCredit(CreditRole.Artist, artist, null)))
+        bound.writeEntities(CacheWriteStamp(bound.issue(), 1, null), CacheEntitySource.Detail, CacheEntities(
+            artists = listOf(CacheArtistRecord("artist", "Unique", artworkKey = "photo"),
+                CacheArtistRecord("same-1", "Ambiguous", artworkKey = "wrong-1"),
+                CacheArtistRecord("same-2", "Ambiguous", artworkKey = "wrong-2"),
+                CacheArtistRecord("unrelated", "Other", artworkKey = "other")),
+            albums = listOf(CacheAlbumRecord("legacy", "Album")),
+            tracks = listOf(song("unique-credit", "Unique"), song("name-only", "Ambiguous"),
+                CacheTrackRecord("sibling", "legacy", "Sibling", artworkKey = "derived"),
+                CacheTrackRecord("unrelated", null, "Other", artworkKey = "other"))))
+        cache(policy, "unique-credit", 1)
+        cache(policy, "name-only", 2)
+        val first = bound.evictIfNeeded()
+        assertEquals(listOf("unrelated"), first.tracks)
+        assertEquals(listOf("unrelated"), first.artists)
+        assertEquals(setOf("derived", "photo"), policy.planArtworkCache("a", 0, 0).streamedArtworkKeys.toSet())
+
+        policy.clearCache("a")
+        val released = bound.evictIfNeeded()
+        assertEquals(setOf("sibling", "unique-credit", "name-only"), released.tracks.toSet())
+        assertEquals(setOf("artist", "same-1", "same-2"), released.artists.toSet())
+    }
+
     @Test fun smallerBudgetRechecksSharedCoverOwnersBeforeEvictingTheNextStream() {
         for (shared in listOf(false, true)) fixtureDetailed { engine, policy, database ->
             val bound = SeenCacheStore(database, SeenCacheWallClock { 1L }).bind(CacheBinding("a", "http://127.0.0.1", "fixture"))

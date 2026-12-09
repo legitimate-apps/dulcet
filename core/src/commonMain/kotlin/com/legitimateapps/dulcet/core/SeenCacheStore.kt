@@ -1275,6 +1275,20 @@ internal class BoundSeenCache internal constructor(
         val tracks = mutableListOf<String>()
         val artists = mutableListOf<String>()
 
+        // Only read these when track or artist metadata actually crosses its ceiling. Preserve
+        // the rows that identify a stream's fallback cover, including two distinct namesakes
+        // when their shared credit is ambiguous. The artwork budget accounts for the image files.
+        val streamSources by lazy { database.offlineLibraryQueries.selectStreamArtwork(serverId).executeAsList() }
+        val streamSiblings by lazy { streamSources.mapNotNullTo(mutableSetOf()) { it.sibling_id } }
+        val streamArtists by lazy {
+            buildSet {
+                for (source in streamSources) {
+                    source.artist_id?.let(::add)
+                    source.namesake_id?.let(::add)
+                }
+            }
+        }
+
         fun target(ceiling: Long): Long = ceiling - maxOf(1L, ceiling / 100)
 
         fun releaseOneList(): Boolean {
@@ -1325,7 +1339,10 @@ internal class BoundSeenCache internal constructor(
         reduce(
             count = { known.tracks },
             ceiling = ceilings.tracks,
-            candidates = { queries.selectEvictableTracks(serverId, it).executeAsList() },
+            candidates = { limit ->
+                queries.selectEvictableTracks(serverId, limit + streamSiblings.size).executeAsList()
+                    .asSequence().filterNot(streamSiblings::contains).take(limit.toInt()).toList()
+            },
             delete = { rawId ->
                 queries.deleteCredits(serverId, "track", rawId)
                 // A track's lyrics go with it: "seen" is defined per item (§16.13), and lyrics
@@ -1340,7 +1357,10 @@ internal class BoundSeenCache internal constructor(
         reduce(
             count = { known.artists },
             ceiling = ceilings.artists,
-            candidates = { queries.selectEvictableArtists(serverId, it).executeAsList() },
+            candidates = { limit ->
+                queries.selectEvictableArtists(serverId, limit + streamArtists.size).executeAsList()
+                    .asSequence().filterNot(streamArtists::contains).take(limit.toInt()).toList()
+            },
             delete = { rawId ->
                 queries.deleteArtist(serverId, rawId)
                 known.artists -= 1
