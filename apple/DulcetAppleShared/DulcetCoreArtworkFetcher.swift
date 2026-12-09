@@ -349,10 +349,10 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
                 let freshFor = outcome.freshForSeconds >= 0 ? TimeInterval(outcome.freshForSeconds) : nil
                 task = Task { [weak self] in
                     guard let self, !Task.isCancelled, !cancelled, mayFetchRemote() else { return }
-                    await cache.insert(data, for: key, freshFor: freshFor, authorize: authorizeCacheWrite)
+                    let picture = await cache.insert(data, for: key, freshFor: freshFor, authorize: authorizeCacheWrite)
                     reconcileCacheBudget()
                     guard !Task.isCancelled, !cancelled, mayFetchRemote() else { return }
-                    deliver(.loaded(data))
+                    deliver(.loaded(picture))
                 }
                 return
             }

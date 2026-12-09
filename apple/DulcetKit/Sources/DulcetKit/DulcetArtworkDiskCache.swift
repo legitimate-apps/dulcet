@@ -182,17 +182,24 @@ public actor DulcetArtworkDiskCache {
     /// `freshFor` is the server's short lifetime for the image in seconds (see `AppleArtworkFetchOutcome`),
     /// or nil for an image kept as long as its id. The file stays in the cache either way, so a stale image
     /// still shows offline; only its freshness is recorded beside it.
-    public func insert(
+    /// Returns the bytes to display when this response completes.
+    @discardableResult public func insert(
         _ data: Data, for key: DulcetArtworkCacheKey, freshFor: TimeInterval? = nil,
         authorize: @Sendable () -> Bool = { true }
-    ) {
-        guard !Task.isCancelled, authorize(), !data.isEmpty, data.count <= maximumByteCount else { return }
+    ) -> Data {
+        guard !Task.isCancelled, authorize(), !data.isEmpty, data.count <= maximumByteCount else { return data }
         loadIndexIfNeeded()
         let normal = fileURL(for: key)
         loadStreamIndex(for: key.serverID)
         let retained = streamEntries[key.serverID]?[normal.lastPathComponent]
         // A later server stand-in must not overwrite the stream's surviving picture.
-        if retained != nil, Self.isStockImage(data) { return }
+        if let retained, Self.isStockImage(data) {
+            guard let picture = try? Data(contentsOf: retained.url, options: .mappedIfSafe), !picture.isEmpty else { return data }
+            if let freshFor, Self.freshUntil(retained.url) != nil {
+                Self.setFreshUntil(now().addingTimeInterval(max(0, freshFor)), retained.url)
+            }
+            return picture
+        }
         let url = retained?.url ?? normal
         do {
             try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -214,6 +221,7 @@ public actor DulcetArtworkDiskCache {
         } catch {
             // An atomic replacement that failed leaves the previous cover available.
         }
+        return data
     }
 
     public func remove(serverID: String) {

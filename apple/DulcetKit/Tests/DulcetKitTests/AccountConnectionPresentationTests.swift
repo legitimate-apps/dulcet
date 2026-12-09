@@ -4792,15 +4792,18 @@ func streamedCoverKeepsTheRealSizeWhenStockImagesArriveBeforeAndAfterRetention()
     let stock = try encodedArtworkFixture(serverStockAlbumLike(96))
     let photo = try artworkMemoryFixturePNG()
     await writer.insert(stock, for: large)
-    await writer.insert(photo, for: small)
+    await writer.insert(photo, for: small, freshFor: 0)
     await writer.protectDownloadedArtwork(serverID: "s", artworkKeys: [], streamedArtworkKeys: ["album"])
+    #expect(await writer.saved(for: small)?.isStale == true)
     // A later answer at exactly the retained size may also be the server's stock note.
-    await writer.insert(stock, for: small)
+    let refresh = await writer.insert(stock, for: small, freshFor: 60)
+    #expect(refresh == photo)
     try FileManager.default.removeItem(at: disposable)
 
     let cold = DulcetArtworkDiskCache(rootDirectory: disposable, protectedDirectory: durable)
     let retained = await cold.saved(for: small)
     #expect(retained?.data == photo)
+    #expect(retained?.isStale == false)
     #expect(await cold.statistics(serverID: "s").protectedByteCount == photo.count)
 }
 
