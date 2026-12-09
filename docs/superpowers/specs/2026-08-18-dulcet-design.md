@@ -8359,10 +8359,15 @@ An artwork trim's database reads -- budget, cached-stream total and the artwork 
 now one query -- run once per trim on the planner lane and connection My Library's plans use;
 the trim's three plans are memory only (the binding checks every plan makes stay). Covers that
 arrive together share one trim, started a quarter-second after the first, and a cover is shown
-without waiting for its trim. OBSERVED: `aTrackRowHearsOnlyAChangeOfCurrentTrack` (fails with
+without waiting for its trim. Protecting downloaded artwork also deletes durable offline covers
+the list leaves out, and the list is now read before the trim's awaits, so a trim during which a
+download saved its full-size cover starts again from a fresh read; inputs read through a client
+replaced meanwhile are dropped. OBSERVED: `aTrackRowHearsOnlyAChangeOfCurrentTrack` (fails with
 the old snapshot read), `aBurstOfRequestsSharesOneRunAndRequestsDuringItOneMore` (DulcetKit),
-`artworkInputsReadByThePlannerPlanExactlyAsThePolicyDoes` (core) and
-`testArtworkTrimReadsItsInputsOffMainAndPlansAsThePolicyDoes` (Apple). Which playback field
+`artworkInputsReadByThePlannerPlanExactlyAsThePolicyDoes` (core),
+`testArtworkTrimReadsItsInputsOffMainAndPlansAsThePolicyDoes` (Apple; targets only, no downloads)
+and `testATrimReadBeforeADownloadCompletesKeepsThatAlbumsDurableCover` (Apple; fails without the
+fresh read). Which playback field
 changes between ticks on a device is not identified; the fix does not depend on it. The
 frame-time effect on a device is ASSUMED until it is traced again.
 

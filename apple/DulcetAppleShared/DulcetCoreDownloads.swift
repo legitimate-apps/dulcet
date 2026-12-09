@@ -1330,7 +1330,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             // Never cancelled: the completion always runs, closed client or not.
             _ = client.readArtworkCacheInputs { inputs in continuation.resume(returning: MainThreadArtworkInputs(value: inputs)) }
         }.value
-        guard reconciled, serverID == account?.providerInstanceID, let client = self.client else { return nil }
+        // The inputs belong to the client that read them: a client replaced meanwhile drops the trim.
+        guard reconciled, serverID == account?.providerInstanceID, self.client === client else { return nil }
         guard let inputs else {
             return { [weak self] evictableBytes, pinnedBytes in
                 self?.artworkCachePlan(serverID: serverID, evictableBytes: evictableBytes, pinnedBytes: pinnedBytes,
