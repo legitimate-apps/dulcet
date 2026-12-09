@@ -394,8 +394,8 @@ internal class PlaybackQueueController(
      * repeated until the queue changes at its end.
      */
     fun takeAutoplayRequest(): PlaybackAutoplayRequest? {
-        val serverId = queues.activeServerId() ?: return null
-        val state = queues.load(serverId)
+        // Asked on every publication: read the queue only when it was written since the last read.
+        val state = queues.loadActive() ?: return null
         val key = state.autoplayKey() ?: return null
         if (key == takenAutoplayKey && key != retryableAutoplayKey) return null
         takenAutoplayKey = key
@@ -417,7 +417,7 @@ internal class PlaybackQueueController(
         if (takenAutoplayKey != key || answeredAutoplayKey == key) return
         val awaiting = finishedAwaitingAutoplayKey == key
         autoplayGeneration++
-        val replacement = queues.activeServerId()?.let { queues.load(it).autoplayKey() }
+        val replacement = queues.loadActive()?.autoplayKey()
         takenAutoplayKey = replacement
         retryableAutoplayKey = replacement
         finishedAwaitingAutoplayKey = replacement.takeIf { awaiting }

@@ -1326,6 +1326,38 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             "The skip keeps playing: the intent stays wanted")
     }
 
+    /// Play on a new queue reaches the engine as one playing handover, as a skip does: no stop to
+    /// wait for first, and no Ready round trip through the main actor before the engine plays.
+    /// On the test iPhone this took a downloaded album from 0.68-0.78 s to 0.28-0.44 s to sound.
+    func testPlayOnANewQueueHandsOverPlayingInOneEngineStep() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        XCTAssertEqual(fixture.engine.handOvers, [true], "Play on a new queue must hand over playing")
+        XCTAssertEqual(fixture.engine.count("stop"), 1, "The handover is the only stop the start sends")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
+    }
+
+    /// A Pause pressed while a new queue's first track opens reaches the engine, which is already
+    /// starting it, and Ready must not then play it.
+    func testPauseWhileANewQueueOpensPausesTheEngineAndReadyDoesNotPlay() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        XCTAssertEqual(fixture.engine.handOvers, [true], "Play on a new queue must hand over playing")
+        let plays = fixture.engine.count("play")
+        fixture.controller.send(.pause)
+        await fixture.waitFor { fixture.engine.count("pause") > 0 }
+        XCTAssertEqual(fixture.engine.count("pause"), 1, "The opening start must be paused in the engine")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.engine.count("play"), plays, "Ready after a Pause must not play the start")
+        XCTAssertNotEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
+    }
+
     /// The other side of a handed-over skip: the engine is already starting the new track, so a
     /// Pause pressed while it opens must reach the engine, and Ready must not then play it.
     func testPauseWhileAHandedOverSkipOpensPausesTheEngineAndReadyDoesNotPlay() async throws {
@@ -1335,9 +1367,11 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
         await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        let startHandOvers = fixture.engine.handOvers.count
         fixture.controller.send(.next)
         let next = try await fixture.waitForPrepare(rawID: "b", after: 1)
-        XCTAssertEqual(fixture.engine.handOvers, [true], "A playing skip is one handover that keeps playing")
+        XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(startHandOvers)), [true],
+            "A playing skip is one handover that keeps playing")
         let plays = fixture.engine.count("play")
         fixture.controller.send(.pause)
         await fixture.waitFor { fixture.engine.count("pause") > 0 }
@@ -1367,6 +1401,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
         await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        let startHandOvers = fixture.engine.handOvers.count
         fixture.controller.send(.next)
         await fixture.waitFor { releaseSecond != nil }
         let release = try XCTUnwrap(releaseSecond, "The skip's resolution must be held")
@@ -1375,7 +1410,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         release()
         let next = try await fixture.waitForPrepare(rawID: "b", after: 1)
 
-        XCTAssertEqual(fixture.engine.handOvers, [], "A skip paused while it resolved must not be handed over playing")
+        XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(startHandOvers)), [],
+            "A skip paused while it resolved must not be handed over playing")
         let plays = fixture.engine.count("play")
         fixture.emit(.ready(attemptID: next, duration: 120, seekability: .seekable))
         try await Task.sleep(for: .milliseconds(100))
@@ -3477,11 +3513,19 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             let downloads = try CacheBackedLocalDownloads(account: account(provider))
             defer { downloads.close() }
             try downloads.cache("a")
-            let fixture = makeFixture(tracks: ["a"], sourceContainer: .wav, downloadController: downloads)
-            fixture.engine.holdStopCompletions = true
+            try downloads.cache("b")
+            let fixture = makeFixture(tracks: ["a", "b"], sourceContainer: .wav, downloadController: downloads)
+            // Play on a new queue hands over in one engine step; a jump still stops, then prepares.
             fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
-            await fixture.waitFor { fixture.engine.count("stop") > 0 }
-            XCTAssertEqual(fixture.engine.count("prepare"), 0)
+            _ = try await fixture.waitForPrepare(rawID: "a")
+            let entries = try XCTUnwrap(fixture.queue.snapshot().snapshot?.entries)
+            let second = try XCTUnwrap(entries.last?.queueEntryId)
+            fixture.engine.holdStopCompletions = true
+            let stops = fixture.engine.count("stop")
+            let prepares = fixture.engine.count("prepare")
+            XCTAssertTrue(fixture.controller.edit(.jump(DulcetQueueEntryID(second))))
+            await fixture.waitFor { fixture.engine.count("stop") > stops }
+            XCTAssertEqual(fixture.engine.count("prepare"), prepares)
             if disconnect {
                 fixture.controller.disconnect()
             } else {
@@ -3492,7 +3536,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             }
             fixture.engine.completeHeldStops()
             try await Task.sleep(for: .milliseconds(50))
-            XCTAssertEqual(fixture.engine.count("prepare"), 0,
+            XCTAssertEqual(fixture.engine.count("prepare"), prepares,
                 "A delayed old stop completion must not prepare after account retirement")
         }
     }

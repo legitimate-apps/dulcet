@@ -2093,8 +2093,9 @@ artwork must not gate the entry's existence.
 Late duration and seekability update both the system entry and the core observation. Release
 withdraws the entry at once; a stop first marks it paused and withdraws it only if no `prepare`
 follows within the 2 s handover (§12.9), so the next start replaces the entry instead of leaving
-"Not Playing". A skip while playing is one engine command, `handOver`, that stops and prepares in a
-single step and never marks the outgoing entry paused. Transport samples restore an evicted system dictionary from retained
+"Not Playing". A skip while playing, and Play on a new queue from its start (2026-12-09), is one
+engine command, `handOver`, that stops and prepares in a single step, asks the new item to play at
+once and never marks the outgoing entry paused. Transport samples restore an evicted system dictionary from retained
 metadata. Commands arriving for a stale session are rejected, not applied to the current one.
 
 **Revision 106.** Rating and like are **not registered** with the system command centre until a
@@ -8324,6 +8325,21 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-09 — Play on a new queue starts in one engine step (§12.10, §14.1).** Play on an album, an
+artist's Shuffle or a search result now reaches the engine as `handOver(plan, playing: true)`, as a
+playing skip does, instead of a stop, a prepare that waits for Ready on the main actor, and then a
+play. On the test iPhone, timed from the touch lifting to the audio output starting (both in the
+device log; Release builds, three presses each), a downloaded album went from 0.68-0.78 s to
+0.28-0.44 s, a cached album from 0.96-1.51 s to 0.23-0.32 s, an artist Shuffle from 0.97-2.16 s to
+0.26-0.49 s and a search result from 0.79-0.94 s to 0.23-0.35 s (OBSERVED). The two waits removed
+were the separate stop and its return to the main actor (0.12-0.25 s) and the item's Ready, which
+the engine no longer waits for before playing (0.4-1.4 s). The rules of the skip hand-over carry
+over: only a start asked to play from position zero is handed over, the decision is taken when the
+plan arrives, and a Pause before Ready is sent to the engine and Ready does not then play it.
+Restoring a saved queue, a resume at a saved position, a jump within the queue and Play with no
+current session keep stop-then-prepare. OBSERVED: `testPlayOnANewQueueHandsOverPlayingInOneEngineStep`
+and `testPauseWhileANewQueueOpensPausesTheEngineAndReadyDoesNotPlay` (both failed before the change).
 
 **2026-12-09 — A skip while playing tells the system Playing throughout (§12.10, §14.1).** On the
 test iPhone a Next pressed while music played showed Play on the Lock Screen for about 1.5 s before
