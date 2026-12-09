@@ -496,7 +496,7 @@ public actor DulcetArtworkDiskCache {
     // Only retention needs this disk verdict. It follows the file on move or hard link, survives
     // a cold launch, and is cleared naturally when an atomic write replaces the image.
     private static func isStockImage(at url: URL) -> Bool {
-        let attribute = "com.legitimateapps.dulcet.stock-image-v1"
+        let attribute = "com.legitimateapps.dulcet.stock-image-v2"
         return url.withUnsafeFileSystemRepresentation { path in
             guard let path else { return false }
             var verdict: UInt8 = 0
