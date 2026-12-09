@@ -258,6 +258,7 @@ public class AppleMyLibrarySong internal constructor(
     public val albumRawId: String?,
     public val albumTitle: String?,
     public val artistName: String?,
+    public val artistRawId: String?,
     /** -1 when unknown. */
     public val durationMilliseconds: Long,
     public val artworkKey: String?,
@@ -327,9 +328,10 @@ internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = n
         AppleMyLibraryArtist(it.record.rawId, it.record.name, it.record.artworkKey, albumCountFor(it) ?: -1, it.explicitlyAdded, it.pending, it.deviceOnly)
     },
     songs = if (availability == MyLibraryAvailability.Unavailable) emptyList() else songs.map { song ->
+        val credit = song.record.credits.firstOrNull()
         AppleMyLibrarySong(
             song.record.rawId, song.record.title, song.record.albumRawId, song.record.albumTitle,
-            song.record.credits.firstOrNull()?.name, song.record.durationMilliseconds ?: -1L, song.record.artworkKey, song.pending, song.record.sourceContainer?.appleKind(),
+            credit?.name, credit?.artistRawId, song.record.durationMilliseconds ?: -1L, song.record.artworkKey, song.pending, song.record.sourceContainer?.appleKind(),
             reader?.trackPlayability(song.record.rawId, downloaded)?.appleKind(), song.deviceOnly,
         )
     },

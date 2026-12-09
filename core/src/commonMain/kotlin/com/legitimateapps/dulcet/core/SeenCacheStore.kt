@@ -1514,6 +1514,20 @@ internal class BoundSeenCache internal constructor(
         detailFetchedEpoch = detail_fetched_epoch,
     )
 
+    // A legacy or incomplete track can name its artist without supplying an id. Resolve the
+    // name against this binding at read time so a later, second artist with the same name
+    // withdraws the link. The artist-name index narrows the lookup; the displayed spelling
+    // must also agree. No derived identity is written to the credit table.
+    private fun resolveTrackCredits(credits: List<CacheCredit>): List<CacheCredit> {
+        if (credits.none { it.artistRawId == null }) return credits
+        return credits.map { credit ->
+            if (credit.artistRawId != null || credit.name.isBlank()) return@map credit
+            val matches = queries.selectArtistsWithExactCreditName(serverId, normalizeSearchText(credit.name), credit.name)
+                .executeAsList()
+            matches.singleOrNull()?.let { credit.copy(artistRawId = it) } ?: credit
+        }
+    }
+
     private fun Cache_track.toCached(credits: List<CacheCredit>) = CachedTrack(
         record = title?.let {
             CacheTrackRecord(
@@ -1521,7 +1535,7 @@ internal class BoundSeenCache internal constructor(
                 albumRawId = album_raw_id,
                 title = it,
                 albumTitle = album_title,
-                credits = credits,
+                credits = resolveTrackCredits(credits),
                 discNumber = disc_number?.toInt(),
                 trackNumber = track_number?.toInt(),
                 durationMilliseconds = duration_milliseconds,

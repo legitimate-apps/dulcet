@@ -100,7 +100,7 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
                      albumCount: $0.albumCount >= 0 ? Int($0.albumCount) : nil)
             },
             songs: publication.songs.map {
-                item(kind: "track", id: $0.rawId, title: $0.title, artist: $0.artistName,
+                item(kind: "track", id: $0.rawId, title: $0.title, artist: $0.artistName, artistID: $0.artistRawId,
                      album: $0.albumTitle, albumID: $0.albumRawId, artwork: $0.artworkKey,
                      duration: $0.durationMilliseconds >= 0 ? $0.durationMilliseconds : nil,
                      sourceContainer: $0.sourceContainer, playability: $0.playability)

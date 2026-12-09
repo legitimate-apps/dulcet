@@ -250,6 +250,11 @@ WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
 selectArtist:
 SELECT * FROM cache_artist WHERE server_id = ? AND raw_id = ?;
 
+selectArtistsWithExactCreditName:
+SELECT raw_id FROM cache_artist
+WHERE server_id = ? AND normalized_name = ? AND name = ? AND gone = 0
+LIMIT 2;
+
 -- Albums ------------------------------------------------------------------------------------------
 
 selectAlbumSequences:
