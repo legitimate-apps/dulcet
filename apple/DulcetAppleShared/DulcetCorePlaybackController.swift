@@ -83,7 +83,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var artworkRequestedSessions: Set<String> = []
     /// System-size covers of the tracks around the current one, fetched ahead so a skip's first
     /// Now Playing entry already carries its cover. Bounded; oldest first.
-    private var heldSystemArtwork: [(reference: DulcetArtworkReference, data: Data)] = []
+    /// Covers fetched for the system's Now Playing; `systemSize` is false for a smaller copy
+    /// the fetcher fell back to, which may paint first but never stops the system-size fetch.
+    private var heldSystemArtwork: [(reference: DulcetArtworkReference, data: Data, systemSize: Bool)] = []
+    /// Neighbour covers that found no system-size picture: not fetched again until the next start.
+    private var artworkPrefetchMisses: Set<DulcetArtworkReference> = []
     private var artworkPrefetches: [DulcetArtworkReference: UInt64] = [:]
     private var artworkPrefetchOperations: [DulcetArtworkReference: any DulcetArtworkFetchOperation] = [:]
     private var artworkPrefetchToken: UInt64 = 0
@@ -1861,6 +1865,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func afterPublishing(_ snapshot: ApplePlaybackQueueSnapshotDto) {
         sendCrossfadeIfChanged(snapshot)
         serviceAutoplay()
+        // An advance into the preload, a queue edit or a cleared cache moves the neighbours.
+        prefetchNeighbourArtwork(snapshot)
     }
 
     /// Tells the engine how long the current item's end overlaps the next one. Zero -- the same
@@ -2291,7 +2297,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if let track = preload?.track, preload?.attemptID == attemptID {
             plan = withHeldArtwork(plan, for: track)
         }
-        let carriesArtwork = plan.artworkImageData != nil
+        let carriesArtwork = preload.map { carriesSystemSizeArtwork(plan, for: $0.track) } ?? false
+        let carriesFirstPaint = plan.artworkImageData != nil
         execute(.preloadNext(commandID: commandID("preload"), plan: plan)) { [weak self] outcome in
             guard let self, let current = self.preload, current.attemptID == attemptID else { return }
             guard case .accepted = outcome else {
@@ -2302,8 +2309,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             self.preloadLog.append("in-engine")
             // Only now: the engine drops artwork for a session it does not hold, and a disk-cache
             // hit can complete before an in-flight preloadNext has reached the engine queue.
-            if carriesArtwork { self.artworkRequestedSessions.insert(current.sessionID) }
-            self.fetchArtwork(for: current.track, sessionID: current.sessionID)
+            if carriesArtwork { self.markArtworkRequested(current.sessionID) }
+            self.fetchArtwork(for: current.track, sessionID: current.sessionID, carriedFirstPaint: carriesFirstPaint)
         }
     }
 
@@ -2357,18 +2364,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     /// Loads artwork through the core's validated artwork path and hands the engine bytes, never
     /// a URL. Keyed by session so a late image for an earlier track cannot land on a later one.
-    private func fetchArtwork(for track: DulcetTrack, sessionID: String) {
+    private func fetchArtwork(for track: DulcetTrack, sessionID: String, carriedFirstPaint: Bool = false) {
         guard !identityRejected, wireClient != nil,
               !artworkRequestedSessions.contains(sessionID),
               let artworkFetcher,
               let presentationAccount,
               let reference = track.artwork.remoteReference,
               reference.serverID == presentationAccount.providerInstanceID else { return }
-        if artworkRequestedSessions.count > 64 { artworkRequestedSessions = [] }
-        artworkRequestedSessions.insert(sessionID)
-        if let held = heldArtwork(for: reference) {
+        markArtworkRequested(sessionID)
+        if let held = systemSizeArtwork(for: reference) {
             engine.setNowPlayingArtwork(held, for: DulcetPlaybackSessionID(sessionID))
             return
+        }
+        if !carriedFirstPaint, let firstPaint = firstPaintArtwork(for: reference) {
+            // A smaller copy paints now; the system-size cover below replaces it.
+            engine.setNowPlayingArtwork(firstPaint, for: DulcetPlaybackSessionID(sessionID))
         }
         if artworkPrefetches[reference] != nil {
             artworkPrefetchWaiters[reference, default: []].insert(sessionID)
@@ -2390,7 +2400,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             self.artworkOperations[sessionID] = nil
             switch outcome {
             case let .loaded(data), let .loadedFromOtherSize(data, _):
-                self.holdArtwork(data, for: reference)
+                self.holdArtwork(data, for: reference, systemSize: outcome.isSystemSize)
                 // Keyed by session: if this session is no longer current or preloaded, the engine
                 // drops the cover rather than showing it on another song.
                 self.engine.setNowPlayingArtwork(data, for: DulcetPlaybackSessionID(sessionID))
@@ -2404,7 +2414,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The plan with the cover already held for its track, if there is one.
     private func withHeldArtwork(_ plan: DulcetPlaybackPlan, for track: DulcetTrack) -> DulcetPlaybackPlan {
         guard plan.artworkImageData == nil, let reference = track.artwork.remoteReference,
-              let data = heldArtwork(for: reference) else { return plan }
+              let data = firstPaintArtwork(for: reference) else { return plan }
         var plan = plan
         plan.artworkImageData = data
         return plan
@@ -2414,24 +2424,46 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// starts now rather than at Ready, and the neighbours' covers are fetched ahead.
     private func startArtwork(for track: DulcetTrack, plan: DulcetPlaybackPlan) {
         let sessionID = plan.playbackSessionID.rawValue
-        if plan.artworkImageData != nil {
-            artworkRequestedSessions.insert(sessionID)
+        if carriesSystemSizeArtwork(plan, for: track) {
+            markArtworkRequested(sessionID)
         } else {
             // The engine command above was enqueued first, so the engine holds this session by
-            // the time the cover arrives.
-            fetchArtwork(for: track, sessionID: sessionID)
+            // the time the cover arrives. A smaller carried copy is replaced when it does.
+            fetchArtwork(for: track, sessionID: sessionID, carriedFirstPaint: plan.artworkImageData != nil)
         }
+        artworkPrefetchMisses = []
         prefetchNeighbourArtwork()
     }
 
-    private func heldArtwork(for reference: DulcetArtworkReference) -> Data? {
-        if let held = heldSystemArtwork.last(where: { $0.reference == reference }) { return held.data }
+    /// Whether the plan's cover is the system-size one, so no fetch is owed for its session.
+    private func carriesSystemSizeArtwork(_ plan: DulcetPlaybackPlan, for track: DulcetTrack) -> Bool {
+        guard let carried = plan.artworkImageData, let reference = track.artwork.remoteReference else { return false }
+        return systemSizeArtwork(for: reference) == carried
+    }
+
+    private func markArtworkRequested(_ sessionID: String) {
+        if artworkRequestedSessions.count > 64 { artworkRequestedSessions = [] }
+        artworkRequestedSessions.insert(sessionID)
+    }
+
+    /// The system-size cover fetched for this reference, if one is held.
+    private func systemSizeArtwork(for reference: DulcetArtworkReference) -> Data? {
+        heldSystemArtwork.last(where: { $0.reference == reference && $0.systemSize })?.data
+    }
+
+    /// Any copy that can paint at once: the system-size one, else a smaller one held or still in
+    /// the app's memory cache (a list thumbnail), which a system-size fetch then replaces.
+    private func firstPaintArtwork(for reference: DulcetArtworkReference) -> Data? {
+        if let held = heldSystemArtwork.last(where: { $0.reference == reference }) {
+            return systemSizeArtwork(for: reference) ?? held.data
+        }
         return cachedSystemArtwork?(reference)
     }
 
-    private func holdArtwork(_ data: Data, for reference: DulcetArtworkReference) {
+    private func holdArtwork(_ data: Data, for reference: DulcetArtworkReference, systemSize: Bool) {
+        if !systemSize, systemSizeArtwork(for: reference) != nil { return }
         heldSystemArtwork.removeAll { $0.reference == reference }
-        heldSystemArtwork.append((reference, data))
+        heldSystemArtwork.append((reference, data, systemSize))
         if heldSystemArtwork.count > Self.heldSystemArtworkLimit {
             heldSystemArtwork.removeFirst(heldSystemArtwork.count - Self.heldSystemArtworkLimit)
         }
@@ -2439,8 +2471,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     /// The covers of the entries either side of the current one, so Next and Previous -- from
     /// the app, the Lock Screen or Control Center -- publish their cover at once.
-    private func prefetchNeighbourArtwork() {
-        guard let snapshot = queueClient.snapshot().snapshot else { return }
+    private func prefetchNeighbourArtwork(_ published: ApplePlaybackQueueSnapshotDto? = nil) {
+        guard let snapshot = published ?? queueClient.snapshot().snapshot else { return }
         let index = Int(snapshot.currentIndex)
         for offset in [index + 1, index - 1, index + 2] where snapshot.entries.indices.contains(offset) {
             let entry = snapshot.entries[offset]
@@ -2457,7 +2489,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
               let reference = track.artwork.remoteReference,
               reference.serverID == presentationAccount.providerInstanceID,
               artworkPrefetches[reference] == nil,
-              heldArtwork(for: reference) == nil,
+              systemSizeArtwork(for: reference) == nil,
+              !artworkPrefetchMisses.contains(reference),
               artworkPrefetches.count < Self.heldSystemArtworkLimit else { return }
         let generation = mediaBindingGeneration
         let artworkGeneration = artworkAccessGeneration
@@ -2481,17 +2514,24 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             let waiters = self.artworkPrefetchWaiters.removeValue(forKey: reference) ?? []
             switch outcome {
             case let .loaded(data), let .loadedFromOtherSize(data, _):
-                self.holdArtwork(data, for: reference)
+                self.holdArtwork(data, for: reference, systemSize: outcome.isSystemSize)
+                if !outcome.isSystemSize { self.noteArtworkPrefetchMiss(reference) }
                 for sessionID in waiters {
                     self.engine.setNowPlayingArtwork(data, for: DulcetPlaybackSessionID(sessionID))
                 }
             case .unavailable, .failed, .cancelled:
+                self.noteArtworkPrefetchMiss(reference)
                 // A waiting session may fetch again at its next Ready publish.
                 for sessionID in waiters { self.artworkRequestedSessions.remove(sessionID) }
             }
         }
         // A fetcher answering at once has already completed; only a fetch still in flight is kept.
         if artworkPrefetches[reference] == token { artworkPrefetchOperations[reference] = operation }
+    }
+
+    private func noteArtworkPrefetchMiss(_ reference: DulcetArtworkReference) {
+        if artworkPrefetchMisses.count > 64 { artworkPrefetchMisses = [] }
+        artworkPrefetchMisses.insert(reference)
     }
 
     private func cancelArtwork(sessionID: String? = nil) {
@@ -2508,6 +2548,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             artworkPrefetches = [:]
             artworkPrefetchWaiters = [:]
             heldSystemArtwork = []
+            artworkPrefetchMisses = []
         }
     }
 
@@ -3650,4 +3691,15 @@ extension DulcetReaderItem {
         )
     }
 
+}
+
+private extension DulcetArtworkFetchOutcome {
+    /// The fetch answered at the system size it was asked for, or larger; not a smaller copy.
+    var isSystemSize: Bool {
+        switch self {
+        case .loaded: true
+        case let .loadedFromOtherSize(_, bucket): bucket.rawValue >= DulcetArtworkSizeBucket.pixels512.rawValue
+        case .unavailable, .failed, .cancelled: false
+        }
+    }
 }

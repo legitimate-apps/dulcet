@@ -71,7 +71,10 @@ struct DulcetCollectionArtwork: View {
 
     private func tile(_ artwork: DulcetArtwork, width: CGFloat, height: CGFloat) -> some View {
         DulcetArtworkView(artwork: artwork, size: max(width, height), roundsCorners: false,
-                          onNoPicture: artwork == fallback ? nil : { withoutPicture.insert($0) })
+                          onNoPicture: { withoutPicture.insert($0) })
+            // A slot reused for the next candidate is a new view, so its outcome is reported
+            // even when that cover answers at once with the same stock picture.
+            .id(artwork)
             .frame(width: width, height: height)
             .clipped()
     }
