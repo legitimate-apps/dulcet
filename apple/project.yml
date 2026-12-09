@@ -224,6 +224,7 @@ targets:
     platform: macOS
     sources:
       - DulcetPlaybackIntegrationTests
+      - DulcetAppleShared/DulcetCoreArtworkFetcher.swift
       - DulcetAppleShared/DulcetCoreDownloads.swift
       - DulcetAppleShared/DulcetCorePlayback.swift
       - DulcetAppleShared/DulcetCorePlaybackController.swift
