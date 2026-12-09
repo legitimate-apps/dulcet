@@ -396,8 +396,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         _ = queueClient.setStopPoint(stopPoint: nil)
         cancelSleepTimer()
         refreshQueueAvailability()
-        currentPresentation = .unavailable
-        emitPresentation()
+        emitPresentation(.unavailable)
         installEngineListener()
     }
 
@@ -1297,9 +1296,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let (queueEntries, currentEntryIndex) = presentedEntries(snapshot)
         guard let current = currentEntryIndex,
               queueEntries[current].id == nowPlaying.queueEntries[shown].id else { return }
-        currentPresentation = .init(status: currentPresentation.status,
-            nowPlaying: nowPlaying.withQueueRows(queueEntries, currentEntryIndex: current))
-        emitPresentation()
+        emitPresentation(.init(status: currentPresentation.status,
+            nowPlaying: nowPlaying.withQueueRows(queueEntries, currentEntryIndex: current)))
     }
 
     private func isCurrentStart(_ attemptID: String) -> Bool {
@@ -1815,9 +1813,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             publish(transition)
         } else if let snapshot = transition.snapshot, let session = snapshot.currentSession {
             // Keep the gapless presentation while withdrawing actions on the ended attempt.
-            currentPresentation = .init(status: currentPresentation.status,
-                nowPlaying: currentPresentation.nowPlaying?.withPreviousAvailability(previousAction(for: session) != "none"))
-            emitPresentation()
+            emitPresentation(.init(status: currentPresentation.status,
+                nowPlaying: currentPresentation.nowPlaying?.withPreviousAvailability(previousAction(for: session) != "none")))
             updateRemoteCapabilities(snapshot)
         }
         if case let .ready(attemptID, _, seekability) = event {
@@ -2872,7 +2869,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 : heldRouteFailureAttempt != nil && routePlaybackWanted ? .buffering : .ready
         }
         let didProgress = progressingSessions.contains(session.playbackSessionId)
-        currentPresentation = DulcetPlaybackPresentation(
+        emitPresentation(.init(
             status: .ready,
             nowPlaying: nowPlaying(
                 current: current,
@@ -2885,8 +2882,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 isPlaying: (didProgress || routePlaybackWanted) && phase != .paused,
                 progressBegan: didProgress
             )
-        )
-        emitPresentation()
+        ))
     }
 
     /// Where an entry was played from, as the core recorded it. The source lives on the account
@@ -3031,7 +3027,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         let repeatMode = DulcetRepeatMode(rawValue: snapshot.repeatMode) ?? .off
         let (queueEntries, currentEntryIndex) = presentedEntries(snapshot)
-        currentPresentation = DulcetPlaybackPresentation(
+        emitPresentation(.init(
             status: .ready,
             nowPlaying: DulcetNowPlaying(
                 sessionID: nil,
@@ -3061,13 +3057,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 autoplayActive: snapshot.autoplayActive,
                 sleepTimer: sleepTimerState
             )
-        )
-        emitPresentation()
+        ))
     }
 
-    private func emitPresentation() {
-        currentPresentation = currentPresentation.carrying(skipNotice: skipNotice)
-        presentationHandler?(currentPresentation)
+    private func emitPresentation(_ next: DulcetPlaybackPresentation) {
+        let presentation = next.carrying(skipNotice: skipNotice)
+        // A coalesced position sample returns the last core position. An identical account
+        // snapshot is a general refresh, so stop that playback echo before it reaches the source.
+        guard presentation != currentPresentation else { return }
+        currentPresentation = presentation
+        presentationHandler?(presentation)
     }
 
     /// The core moved past a track whose failure was its own (spec §12.12): say which, once.
@@ -3304,8 +3303,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func publishUnavailable() {
-        currentPresentation = .unavailable
-        emitPresentation()
+        emitPresentation(.unavailable)
     }
 
     private func publishPreparing() {
@@ -3326,7 +3324,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                providerInstanceID: session.providerInstanceId,
                rawID: session.rawId
            )] {
-            currentPresentation = DulcetPlaybackPresentation(
+            emitPresentation(.init(
                 status: .ready,
                 nowPlaying: nowPlaying(
                     current: current,
@@ -3336,21 +3334,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     isPlaying: routePlaybackWanted,
                     progressBegan: false
                 )
-            )
-            emitPresentation()
+            ))
             return
         }
-        currentPresentation = DulcetPlaybackPresentation(status: .preparing, nowPlaying: nil)
-        emitPresentation()
+        emitPresentation(.init(status: .preparing, nowPlaying: nil))
     }
 
     private func publishFailure() {
-        currentPresentation = DulcetPlaybackPresentation(
+        emitPresentation(.init(
             status: .failed,
             nowPlaying: nil,
             failure: failedEntry()
-        )
-        emitPresentation()
+        ))
     }
 
     /// The entry a failure belongs to: the queue's current session, when that session is the

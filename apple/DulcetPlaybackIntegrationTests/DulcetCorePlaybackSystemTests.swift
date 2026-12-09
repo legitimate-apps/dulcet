@@ -1,5 +1,6 @@
 import DulcetCore
 @testable import DulcetKit
+import Observation
 import MediaPlayer
 import AVFoundation
 import XCTest
@@ -13,6 +14,33 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     /// Unique per test: `":memory:"` does not isolate queue databases between the tests in this
     /// process, so a fixed provider would let one test's queue decide what another test sees.
     private let provider = "system-provider-\(UUID().uuidString)"
+
+    func testCoalescedPositionSamplesDoNotInvalidateTheSearchSnapshot() async throws {
+        let fixture = makeFixture(tracks: ["a"])
+        let store = try XCTUnwrap(fixture.store)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let attempt = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: attempt, wallClock: Date(), mediaPosition: 10))
+        fixture.emit(.positionChanged(attemptID: attempt, mediaPosition: 10,
+            monotonicTime: .init(uptimeNanoseconds: 10_000_000_000)))
+        await fixture.waitFor { store.playbackElapsed == .seconds(10) }
+        store.selectDestination(.search)
+
+        var snapshotChanged = false
+        withObservationTracking { _ = store.snapshot } onChange: {
+            MainActor.assumeIsolated { snapshotChanged = true }
+        }
+        // One sample inside the core's cadence returns the previous position. The next
+        // accepted sample proves the listener processed both, including the coalesced one.
+        fixture.emit(.positionChanged(attemptID: attempt, mediaPosition: 10.499,
+            monotonicTime: .init(uptimeNanoseconds: 10_499_000_000)))
+        fixture.emit(.positionChanged(attemptID: attempt, mediaPosition: 11,
+            monotonicTime: .init(uptimeNanoseconds: 11_000_000_000)))
+        await fixture.waitFor { store.playbackElapsed == .seconds(11) }
+        XCTAssertEqual(store.playbackElapsed, .seconds(11))
+        XCTAssertFalse(snapshotChanged)
+    }
 
     func testOriginalRoutePlanPreservesNativeSeekabilityAtZeroServerOffset() async throws {
         let fixture = makeFixture(tracks: ["a"])
