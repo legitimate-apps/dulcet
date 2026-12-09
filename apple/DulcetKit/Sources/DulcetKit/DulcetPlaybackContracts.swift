@@ -103,6 +103,12 @@ public enum DulcetPlaybackCommand: Sendable {
     case setVolume(commandID: DulcetPlaybackCommandID, volume: Double)
     case setRate(commandID: DulcetPlaybackCommandID, rate: Double)
     case replaceCurrent(commandID: DulcetPlaybackCommandID, plan: DulcetPlaybackPlan)
+    /// A skip: stops the current attempt (it reports `skipped(.user)`, as after `stop`) and
+    /// prepares `plan` in the same step, keeping the audio session. With `playing`, the system's
+    /// Now Playing entry goes straight from the old track to the new one as playing, never
+    /// through a paused entry, and the new item starts as soon as it can play rather than after
+    /// a later `play`. A `play` after Ready is still accepted; it re-asserts the same playback.
+    case handOver(commandID: DulcetPlaybackCommandID, plan: DulcetPlaybackPlan, playing: Bool)
     case preloadNext(commandID: DulcetPlaybackCommandID, plan: DulcetPlaybackPlan)
     /// Removes the named preloaded item, so the engine cannot advance into an entry the queue no
     /// longer plays next. Rejected when no preload with that attempt is held.
@@ -126,6 +132,7 @@ public enum DulcetPlaybackCommand: Sendable {
         case let .prepare(commandID, _), let .play(commandID), let .pause(commandID),
              let .stop(commandID), let .seek(commandID, _), let .setVolume(commandID, _),
              let .setRate(commandID, _), let .replaceCurrent(commandID, _),
+             let .handOver(commandID, _, _),
              let .preloadNext(commandID, _), let .discardPreloaded(commandID, _),
              let .setCrossfade(commandID, _, _), let .release(commandID):
             commandID

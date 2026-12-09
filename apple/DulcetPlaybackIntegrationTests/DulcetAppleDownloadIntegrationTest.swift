@@ -3561,6 +3561,7 @@ private final class RejectionPlaybackEngine: DulcetCorePlaybackEngine, @unchecke
     func execute(_ command: DulcetPlaybackCommand, completion: @escaping DulcetPlaybackCommandCompletion) {
         lock.withLock {
             if case let .prepare(_, plan) = command { storedPlans.append(plan) }
+            if case let .handOver(_, plan, _) = command { storedPlans.append(plan) }
             if case let .preloadNext(_, plan) = command { storedPreloads.append(plan) }
         }
         completion(.accepted(commandID: command.commandID))
