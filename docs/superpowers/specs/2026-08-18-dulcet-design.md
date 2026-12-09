@@ -8316,7 +8316,7 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
-**2026-12-08 — A skip while playing tells the system Playing throughout (§12.10, §14.1).** On the
+**2026-12-09 — A skip while playing tells the system Playing throughout (§12.10, §14.1).** On the
 test iPhone a Next pressed while music played showed Play on the Lock Screen for about 1.5 s before
 the new track sounded, about 1.9 s after the press (OBSERVED in the device log: the app published
 rate 0 at the press, the system logged Playing to Paused 0.35 s later and Paused to Playing 1.47 s
