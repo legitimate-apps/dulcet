@@ -1348,6 +1348,41 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertNotEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
     }
 
+    /// A Pause pressed while a playing skip's plan is still resolving -- before anything reaches
+    /// the engine -- wins: the next track opens paused and Ready does not play it. Handed over
+    /// playing, it sounded while the app showed it paused.
+    func testPauseWhileAPlayingSkipResolvesOpensTheNextTrackPaused() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        var releaseSecond: (() -> Void)?
+        fixture.controller.resolvePlayback = { client, request, completion in
+            if request.itemId.rawId == "b" {
+                return client.startResolve(request: request) { outcome in
+                    Task { @MainActor in releaseSecond = { completion(outcome) } }
+                }
+            }
+            return client.startResolve(request: request, completion: completion)
+        }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        fixture.controller.send(.next)
+        await fixture.waitFor { releaseSecond != nil }
+        let release = try XCTUnwrap(releaseSecond, "The skip's resolution must be held")
+
+        fixture.controller.send(.pause)
+        release()
+        let next = try await fixture.waitForPrepare(rawID: "b", after: 1)
+
+        XCTAssertEqual(fixture.engine.handOvers, [], "A skip paused while it resolved must not be handed over playing")
+        let plays = fixture.engine.count("play")
+        fixture.emit(.ready(attemptID: next, duration: 120, seekability: .seekable))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.engine.count("play"), plays, "Ready after the Pause must not play the skip")
+        XCTAssertNotEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
+    }
+
 #if !os(tvOS)
     func testPausedNextPublishesItsCachedArtworkAndCannotOverwriteAnUnreadSuccessor() async throws {
         let fixture = makeFixture(tracks: ["a", "b", "c"])

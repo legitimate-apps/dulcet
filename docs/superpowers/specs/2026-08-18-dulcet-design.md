@@ -8334,14 +8334,24 @@ Now Playing rate. Three writes put a zero there: the stop before every start mar
 entry paused; the new entry was published before its start was asked to play; and buffering before
 the first progress published rate 0. A skip that keeps playing (§14.1) is now one engine command,
 `handOver(plan, playing: true)`: it stops the current attempt and prepares the next in one step,
-never marks the outgoing entry paused, asks the new item to play before publishing it, and keeps the
-rate while the new item buffers before its first progress. A Pause while the skip opens is sent to
-the engine, and Ready does not then play it. A start that was not asked to play, a resume at a saved
-position, and a stall after progress began are unchanged. No skip uses the preloaded item: every
+never marks the outgoing entry paused, and asks the new item to play before publishing it.
+Buffering before the first progress keeps the rate for every start asked to play, not only a skip;
+a stall after progress began still writes rate 0. Whether a skip is handed over playing is decided
+when its plan arrives, not when Next is pressed: a Pause, a call or a lost output while the plan
+resolves withdraws the autoplay, and the skip opens paused through stop-then-prepare. Once handed
+over, a Pause before Ready is sent to the engine and Ready does not then play it. Before Ready there
+is no transport to write, so a hand-over that stops before Ready (a Pause, a failure, an expired
+source, a call, a lost output) publishes its entry again at once as not playing; a failure never
+brings the Ready that would otherwise correct it. A hand-over interrupted before Ready resumes by
+itself when the interruption ends with the system's resume hint, as a playing track does. A start
+not asked to play and a resume at a saved position keep stop-then-prepare. No skip uses the preloaded item: every
 start, including Next, discards the preload and opens the next track afresh, so the wait to sound is
 still the new item's open and Ready; promoting the preload on Next is open work. OBSERVED:
 `testNextWhilePlayingNeverPublishesPausedBeforeTheNewTrackSounds` (production engine and controller;
-with the old sequence it recorded a paused transport and two paused publications of the new track).
+with the old sequence it recorded a paused transport and two paused publications of the new track);
+`testPauseWhileAPlayingSkipResolvesOpensTheNextTrackPaused`,
+`aPlayingHandOverPublishesTheNewTrackPlayingAndAPauseBeforeReadyShowsPaused` and
+`aHandOverThatStopsBeforeReadyStopsShowingPlaying` (failure, interruption, lost output).
 OBSERVED on the test iPhone with this change, two in-app Next presses on a streamed album: the
 system logged no change from Playing and no zero rate, and each new track sounded about 0.9 s after
 the press, against about 1.9 s before. A press on the Lock Screen itself was not driven.
