@@ -54,13 +54,23 @@ struct DulcetListenNowPick: Identifiable, Hashable, Sendable {
     /// Up to four distinct covers: a mix shows the albums it draws from, a collection its own.
     var artworks: [DulcetArtwork] {
         switch content {
+        case .collection: return mosaicCandidates
+        case let .mix(_, tracks):
+            let artworks = mosaicCandidates.prefix(4)
+            if artworks.isEmpty, let first = tracks.first { return [first.artwork] }
+            return artworks.count == 4 ? Array(artworks) : Array(artworks.prefix(1))
+        }
+    }
+
+    /// The distinct album covers a mix's mosaic draws from, more than the four it shows, so a
+    /// cover the server has no picture for can give its tile to the next one.
+    var mosaicCandidates: [DulcetArtwork] {
+        switch content {
         case let .collection(item): return [item.artwork]
         case let .mix(_, tracks):
             var seen = Set<String>()
             let covered = tracks.filter { $0.artworkKey != nil && seen.insert($0.albumID?.rawID ?? $0.artworkKey ?? "").inserted }
-            let artworks = covered.prefix(4).map(\.artwork)
-            if artworks.isEmpty, let first = tracks.first { return [first.artwork] }
-            return artworks.count == 4 ? artworks : Array(artworks.prefix(1))
+            return covered.prefix(DulcetPlaylistPresentation.mosaicCandidateLimit).map(\.artwork)
         }
     }
 

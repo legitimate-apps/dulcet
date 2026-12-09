@@ -2790,6 +2790,31 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                        "a cover fetched ahead is not fetched again")
     }
 
+    func testAListThumbnailInMemoryDoesNotStandInForTheSystemSizeCover() async throws {
+        let cover = Data([0xFF, 0xD8, 0xFF, 0x05])
+        let thumbnail = Data([0xFF, 0xD8, 0xFF, 0x06])
+        let fixture = makeFixture(tracks: ["a", "b", "c"], artwork: cover)
+        // A 256 px list thumbnail of b's cover is already in the app's memory cache.
+        fixture.controller.cachedSystemArtwork = { $0.artworkKey == "cover-b" ? thumbnail : nil }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        await fixture.waitFor {
+            fixture.artworkFetcher.requests.contains { $0.reference.artworkKey == "cover-b" }
+        }
+        XCTAssertEqual(fixture.artworkFetcher.requests.filter { $0.reference.artworkKey == "cover-b" }.map(\.sizeBucket),
+                       [.pixels512], "the thumbnail does not stop the system-size cover being fetched ahead")
+        try await Task.sleep(for: .milliseconds(100))
+
+        let preparesBefore = fixture.engine.count("prepare")
+        fixture.controller.send(.next)
+        let second = try await fixture.waitForPrepare(rawID: "b", after: preparesBefore)
+        let prepared = try XCTUnwrap(fixture.engine.commands.last {
+            $0.kind == "prepare" && $0.attempt == second.rawValue
+        })
+        XCTAssertEqual(prepared.artwork, cover, "the skip carries the system-size cover, not the thumbnail")
+    }
+
     func testArtworkReachesTheEngineAsValidatedBytesForItsOwnSession() async throws {
         let fixture = makeFixture(tracks: ["a", "b"], artwork: Data([0xFF, 0xD8, 0xFF, 0x01]))
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))

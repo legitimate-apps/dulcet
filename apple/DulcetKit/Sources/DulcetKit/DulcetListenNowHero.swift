@@ -103,6 +103,8 @@ private struct DulcetListenNowPickCard: View {
     let pick: DulcetListenNowPick
     let index: Int
     let width: CGFloat
+    /// Mix covers the server answered with no picture, or its stock image, for.
+    @State private var withoutPicture: Set<DulcetArtworkReference> = []
 
     private var height: CGFloat { width * DulcetListenNowHeroMetrics.heightPerWidth }
 
@@ -160,23 +162,31 @@ private struct DulcetListenNowPickCard: View {
     }
 
     @ViewBuilder private var cover: some View {
-        let artworks = pick.artworks
+        let mosaic = DulcetPlaylistPresentation.mosaicCovers(from: pick.mosaicCandidates, withoutPicture: withoutPicture)
+        // Too few covers with a picture left for four tiles: the first that has one, alone.
+        let artworks = pick.artworks.count < 4 ? pick.artworks
+            : mosaic.count == 4 ? mosaic : Array((mosaic.isEmpty ? pick.artworks : mosaic).prefix(1))
         if artworks.count == 4 {
-            // A mix shows four of the albums it plays.
+            // A mix shows four of the albums it plays, each one that has a picture.
             let half = width / 2
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    DulcetArtworkView(artwork: artworks[0], size: half)
-                    DulcetArtworkView(artwork: artworks[1], size: half)
+                    mosaicTile(artworks[0], size: half)
+                    mosaicTile(artworks[1], size: half)
                 }
                 HStack(spacing: 0) {
-                    DulcetArtworkView(artwork: artworks[2], size: half)
-                    DulcetArtworkView(artwork: artworks[3], size: half)
+                    mosaicTile(artworks[2], size: half)
+                    mosaicTile(artworks[3], size: half)
                 }
             }
         } else if let artwork = artworks.first {
             DulcetArtworkView(artwork: artwork, size: width)
         }
+    }
+
+    private func mosaicTile(_ artwork: DulcetArtwork, size: CGFloat) -> some View {
+        DulcetArtworkView(artwork: artwork, size: size, onNoPicture: { withoutPicture.insert($0) })
+            .id(artwork) // a reused slot reports its new cover's outcome
     }
 
     private var playButton: some View {

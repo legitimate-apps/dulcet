@@ -8334,10 +8334,12 @@ clears the engine's artwork, and the cover was only fetched at Ready. The playba
 the cover bytes the shell already holds for its track (`DulcetPlaybackPlan.artworkImageData`), and
 the engine holds them for that session before its first publication; a later cover for the same
 session replaces them, and one for any other session is still dropped. The shell fetches the covers
-of the entries either side of the current one ahead of time (system size, at most eight held), and
-a start whose cover is not held fetches it as the entry opens rather than at Ready. A collection
-mosaic (Daily Mix, a playlist without its own picture) draws from up to eight distinct album covers
-and leaves out any the server has no picture for, or answers with its stock "no cover" image.
+of the entries either side of the current one ahead of time (system size, at most eight held), again
+after every queue publication, and a start whose system-size cover is not held fetches it as the
+entry opens rather than at Ready. A smaller copy already in memory, such as a list thumbnail, may
+paint first, but it never stands in for the system-size cover, which is still fetched and replaces
+it. A collection mosaic (Daily Mix, a playlist without its own picture) draws from up to eight
+distinct album covers and leaves out any the server answers with its stock "no cover" image.
 
 **2026-12-09 — A skip while playing tells the system Playing throughout (§12.10, §14.1).** On the
 test iPhone a Next pressed while music played showed Play on the Lock Screen for about 1.5 s before
