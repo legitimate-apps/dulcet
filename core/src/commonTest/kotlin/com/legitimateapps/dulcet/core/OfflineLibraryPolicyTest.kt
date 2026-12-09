@@ -170,7 +170,7 @@ class OfflineLibraryPolicyTest {
         val index = stamp()
         cache.writeWholeList(index, CacheEntitySource.ListPage, CachedListState(canonicalListKey("getPlaylists", emptyMap()),
             null, null, 0, 0, 0, CacheCoverage.Complete, 1, 1, index.issueSeq), emptyList(), CacheEntities())
-        // Counts every row written to the retention table, whichever connection writes it.
+        // The trigger counts every row the reconcile writes to the retention table.
         database.driver.execute(null, "CREATE TABLE retention_writes (n INTEGER NOT NULL)", 0)
         database.driver.execute(null, "CREATE TRIGGER count_retention_writes AFTER INSERT ON offline_media_retention " +
             "BEGIN INSERT INTO retention_writes VALUES (1); END", 0)

@@ -1051,7 +1051,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             MainActor.assumeIsolated {
                 guard let self, generation == self.reconciliationGeneration else { return }
                 self.myLibraryPlan = nil
-                if plan.needsReconcile { self.reconcileMyLibrary() }
+                // Every reconcile ends by asking the scheduler for the next download, and page
+                // arrivals used to be what retried a stalled preparation; a plan with nothing to
+                // change keeps that nudge. Preparing runs off the main thread.
+                if plan.needsReconcile { self.reconcileMyLibrary() } else { self.scheduleNextDownload() }
                 // A plan that could not read (no binding held yet, no settings row) says nothing
                 // about the warm-up; ask the policy directly, as before plans existed.
                 let details = plan.hydration

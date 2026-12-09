@@ -1107,7 +1107,9 @@ public class AppleDownloadClient(
      * Decides off the main thread whether [reconcileMyLibrary] would change anything, and reads
      * what [missingAutomaticDownloadDetails] would answer. Call on the main thread; nothing here
      * reads the database on it. [completion] runs once, on the main thread, unless the operation is
-     * cancelled or the client closes first. The answer can be stale by the time it arrives: run it
+     * cancelled. Closing the client does not cancel it: a plan that finishes after close answers
+     * `needsReconcile` true, and the caller drops answers from a closed client. The answer can be
+     * stale by the time it arrives: run it
      * again after every change, and treat `needsReconcile` false as "nothing to do for the state
      * this plan read", never as a verdict on a later one.
      */

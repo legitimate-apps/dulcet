@@ -8311,6 +8311,22 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-08 — A library page costs the main thread no database work unless My Library changes
+(§29.9).** An Instruments trace of the round-17 DEV build on an iPhone put the longest freezes,
+0.43–0.50 s, on library pages arriving: each page asked Apple's download controller to reconcile My
+Library on the main thread, the reconcile rewrote every member's retention row even when nothing
+had changed, and the checkpoint of the grown write-ahead log blocked the main thread on the disk.
+The reconcile now skips a retention row that already matches. Whether a reconcile would change
+anything is decided off the main thread, by a read-only planner on the core's own connection, and
+the main thread runs the reconcile only when it would; requests made while a plan runs coalesce
+into one more plan. A plan with nothing to change still asks the scheduler for the next download,
+as every reconcile does. OBSERVED: `unchangedLibraryReconcileWritesNothingAndThePlannerSaysSoOffItsOwnReads`
+(core; fails with the skip removed) and
+`testLibraryPageBurstPlansOffMainAndReconcilesNothingWhenNothingChanged` (Apple; with the old
+wiring, 20 requests ran 21 reconciles on the main thread). Track changes and granting download
+permission still reconcile on the main thread, now without writes. The frame-time effect on a
+device is ASSUMED until it is traced again.
+
 **2026-12-08 — Listen Now stays smooth while music plays (§3.1, §18.2).** A screen recording of
 the round-17 DEV build on an iPhone froze for 0.17–0.63 s at a time while rows of covers were
 swiped with a song playing. Two main-thread costs were found in the Swift presentation layer:
