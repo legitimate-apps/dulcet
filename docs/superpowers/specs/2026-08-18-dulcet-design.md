@@ -8333,7 +8333,9 @@ start, including Next, discards the preload and opens the next track afresh, so 
 still the new item's open and Ready; promoting the preload on Next is open work. OBSERVED:
 `testNextWhilePlayingNeverPublishesPausedBeforeTheNewTrackSounds` (production engine and controller;
 with the old sequence it recorded a paused transport and two paused publications of the new track).
-The effect on the Lock Screen is ASSUMED until a device run logs it.
+OBSERVED on the test iPhone with this change, two in-app Next presses on a streamed album: the
+system logged no change from Playing and no zero rate, and each new track sounded about 0.9 s after
+the press, against about 1.9 s before. A press on the Lock Screen itself was not driven.
 
 **2026-12-08 — A library page costs the main thread no database work unless My Library changes
 (§29.9).** An Instruments trace of the round-17 DEV build on an iPhone put the longest freezes,
