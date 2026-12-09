@@ -374,6 +374,8 @@ internal data class CachedTrack(
     val rawId: String,
     val row: CacheRowState,
     val metadataMissing: Boolean,
+    /** Navigation can resolve a name-only primary credit without changing server metadata. */
+    val artistLinkRawId: String? = record?.credits?.firstOrNull()?.artistRawId,
     /** Per-user state, carried even for an identity-only row, whose record is null (§16.20 rule 4). */
     val userState: CacheUserState = record?.userState ?: CacheUserState(),
 )
@@ -1518,14 +1520,10 @@ internal class BoundSeenCache internal constructor(
     // name against this binding at read time so a later, second artist with the same name
     // withdraws the link. The artist-name index narrows the lookup; the displayed spelling
     // must also agree. No derived identity is written to the credit table.
-    private fun resolveTrackCredits(credits: List<CacheCredit>): List<CacheCredit> {
-        if (credits.none { it.artistRawId == null }) return credits
-        return credits.map { credit ->
-            if (credit.artistRawId != null || credit.name.isBlank()) return@map credit
-            val matches = queries.selectArtistsWithExactCreditName(serverId, normalizeSearchText(credit.name), credit.name)
-                .executeAsList()
-            matches.singleOrNull()?.let { credit.copy(artistRawId = it) } ?: credit
-        }
+    internal fun artistLinkFor(credit: CacheCredit?): String? {
+        if (credit == null || credit.name.isBlank()) return null
+        return credit.artistRawId ?: queries.selectArtistsWithExactCreditName(serverId, normalizeSearchText(credit.name), credit.name)
+            .executeAsList().singleOrNull()
     }
 
     private fun Cache_track.toCached(credits: List<CacheCredit>) = CachedTrack(
@@ -1535,7 +1533,7 @@ internal class BoundSeenCache internal constructor(
                 albumRawId = album_raw_id,
                 title = it,
                 albumTitle = album_title,
-                credits = resolveTrackCredits(credits),
+                credits = credits,
                 discNumber = disc_number?.toInt(),
                 trackNumber = track_number?.toInt(),
                 durationMilliseconds = duration_milliseconds,
@@ -1546,6 +1544,7 @@ internal class BoundSeenCache internal constructor(
         },
         rawId = raw_id,
         row = CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
+        artistLinkRawId = artistLinkFor(credits.firstOrNull()),
         metadataMissing = metadata_missing == 1L,
         userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt(), play_count, played),
     )

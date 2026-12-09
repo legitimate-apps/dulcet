@@ -75,6 +75,7 @@ class SeenCacheStoreTest {
         assertNull(link("song"))
         cache.writeEntities(stamp(cache.issue()), CacheEntitySource.Detail, CacheEntities(artists = listOf(artist("first"))))
         assertEquals("first", link("song"))
+        assertNull(cache.track("song")?.record?.credits?.single()?.artistRawId, "a local link is not a server-supplied credit")
         cache.writeEntities(stamp(cache.issue()), CacheEntitySource.Detail, CacheEntities(artists = listOf(artist("second"))))
         assertNull(link("song"), "a second artist with the same name makes the name-only credit ambiguous")
         assertEquals("original", link("other-song"), "a server-supplied credit keeps its own identity")

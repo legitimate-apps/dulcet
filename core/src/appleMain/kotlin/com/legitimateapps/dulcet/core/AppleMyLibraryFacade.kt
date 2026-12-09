@@ -331,7 +331,7 @@ internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = n
         val credit = song.record.credits.firstOrNull()
         AppleMyLibrarySong(
             song.record.rawId, song.record.title, song.record.albumRawId, song.record.albumTitle,
-            credit?.name, credit?.artistRawId, song.record.durationMilliseconds ?: -1L, song.record.artworkKey, song.pending, song.record.sourceContainer?.appleKind(),
+            credit?.name, credit?.artistRawId ?: reader?.cache?.artistLinkFor(credit), song.record.durationMilliseconds ?: -1L, song.record.artworkKey, song.pending, song.record.sourceContainer?.appleKind(),
             reader?.trackPlayability(song.record.rawId, downloaded)?.appleKind(), song.deviceOnly,
         )
     },

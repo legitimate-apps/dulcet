@@ -2022,7 +2022,7 @@ internal fun CachedTrack.toItem(pending: PendingUserState?, playability: Library
         albumRawId = record?.albumRawId,
         albumTitle = record?.albumTitle,
         artistName = artist?.name,
-        artistRawId = artist?.artistRawId,
+        artistRawId = artistLinkRawId,
         discNumber = record?.discNumber,
         trackNumber = record?.trackNumber,
         durationMilliseconds = record?.durationMilliseconds,
