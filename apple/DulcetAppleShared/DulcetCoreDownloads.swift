@@ -982,9 +982,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             guard generation == reconciliationGeneration, revision == cacheBudgetRevision,
                   serverID == account?.providerInstanceID,
                   client?.setCacheBudgetBytes(bytes: bytes) == true else { return }
+            await reconcileArtworkCache?(serverID, .reconcile(reservationBytes: 0, budgetBytesOverride: nil))
             notifyDownloadStateChanged()
         }
     }
+    func trimStreamingAudioToBudget(serverID: String) -> Bool {
+        guard reconciled, account?.providerInstanceID == serverID,
+              client?.trimStreamingCacheToBudget() == true else { return false }
+        notifyDownloadStateChanged()
+        return true
+    }
+
     func clearStreamingCache() {
         guard reconciled, let serverID = account?.providerInstanceID else { return }
         let generation = reconciliationGeneration
@@ -993,6 +1001,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             await reconcileArtworkCache?(serverID, .clear)
             guard generation == reconciliationGeneration, serverID == account?.providerInstanceID,
                   client?.clearStreamingCache() == true else { return }
+            await reconcileArtworkCache?(serverID, .clear)
             notifyDownloadStateChanged()
         }
     }

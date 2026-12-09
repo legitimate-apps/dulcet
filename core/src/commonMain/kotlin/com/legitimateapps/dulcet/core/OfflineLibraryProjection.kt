@@ -217,6 +217,7 @@ internal class OfflineLibraryReconcilePlanner(private val database: DulcetDataba
             database.offlineLibraryQueries.selectSettings(serverId).executeAsOneOrNull()?.cache_budget_bytes,
             database.offlineLibraryQueries.selectCompletedCacheBytes(serverId).executeAsOne(),
             readProtectedArtworkKeys(database, serverId, protected),
+            readStreamArtworkKeys(database, serverId),
         )
     }
 

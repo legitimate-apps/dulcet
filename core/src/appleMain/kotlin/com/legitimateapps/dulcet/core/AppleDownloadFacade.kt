@@ -1183,6 +1183,11 @@ public class AppleDownloadClient(
         true
     } catch (_: Throwable) { false }
 
+    public fun trimStreamingCacheToBudget(): Boolean = try {
+        requireReconciled()
+        requireNotNull(offline).trimCacheToBudget(account.providerInstanceId)
+    } catch (_: Throwable) { false }
+
     public fun clearStreamingCache(): Boolean = try {
         requireReconciled()
         requireNotNull(offline).clearCache(account.providerInstanceId)

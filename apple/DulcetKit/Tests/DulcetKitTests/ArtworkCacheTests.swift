@@ -425,3 +425,32 @@ func missingSongCoverUsesTheAlbumsCachedSizeAndDoesNotOpenTheArtist() {
         return
     }
 }
+
+@Test
+func streamedArtworkSurvivesCachePurgeAndIsReleasedWithItsLastStream() async throws {
+    let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let disposable = parent.appendingPathComponent("Caches")
+    let durable = parent.appendingPathComponent("OfflineArtwork")
+    let cache = DulcetArtworkDiskCache(rootDirectory: disposable, protectedDirectory: durable)
+    let small = DulcetArtworkCacheKey(serverID: "s", artworkKey: "cover", sizeBucket: .pixels96)
+    let player = DulcetArtworkCacheKey(serverID: "s", artworkKey: "cover", sizeBucket: .pixels512)
+    let request = DulcetArtworkCacheKey(serverID: "s", artworkKey: "cover", sizeBucket: .pixels1024)
+    await cache.insert(Data([1]), for: small)
+    await cache.protectDownloadedArtwork(serverID: "s", artworkKeys: [], streamedArtworkKeys: ["cover"])
+    #expect(await cache.statistics(serverID: "s") == .init(evictableByteCount: 0, protectedByteCount: 1))
+
+    // A better size may arrive after the audio promotes. Only one size remains protected.
+    await cache.insert(Data([2, 3]), for: player)
+    #expect(await cache.statistics(serverID: "s") == .init(evictableByteCount: 1, protectedByteCount: 2))
+    try FileManager.default.removeItem(at: disposable)
+    let cold = DulcetArtworkDiskCache(rootDirectory: disposable, protectedDirectory: durable)
+    #expect(await cold.alternate(for: request)?.saved.data == Data([2, 3]))
+    #expect(await cold.data(for: small) == nil)
+    #expect(await cold.hasProtectedArtwork(serverID: "s", artworkKey: "cover") == false)
+
+    await cold.protectDownloadedArtwork(serverID: "s", artworkKeys: [], streamedArtworkKeys: [])
+    #expect(await cold.statistics(serverID: "s") == .init(evictableByteCount: 2, protectedByteCount: 0))
+    await cold.trim(serverID: "s", evictableByteTarget: 0)
+    #expect(await cold.alternate(for: request) == nil)
+}

@@ -48,6 +48,8 @@ public actor DulcetArtworkDiskCache {
     private var indexedEntries: [String: Entry]?
     private var indexedByteCount = 0
     private var protectedPathsByServer: [String: Set<String>] = [:]
+    private var streamOwners: [String: Set<String>] = [:]
+    private var streamEntries: [String: [String: Entry]] = [:]
     private(set) var directoryEnumerationCount = 0
 
     public init(
@@ -111,6 +113,11 @@ public actor DulcetArtworkDiskCache {
         }
         loadIndexIfNeeded()
         let url = fileURL(for: key)
+        loadStreamIndex(for: key.serverID)
+        if let entry = streamEntries[key.serverID]?[url.lastPathComponent],
+           let data = try? Data(contentsOf: entry.url), !data.isEmpty {
+            return Saved(data: data, isStale: Self.freshUntil(entry.url).map { now() >= $0 } ?? false)
+        }
         guard let data = try? Data(contentsOf: url) else {
             forget(url)
             return nil
@@ -138,6 +145,9 @@ public actor DulcetArtworkDiskCache {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? url.setResourceValues(values)
+            if streamOwners[key.serverID]?.contains(key.artworkKey) == true {
+                retainStreamCopy(serverID: key.serverID, artworkKey: key.artworkKey)
+            }
         } catch {
             try? fileManager.removeItem(at: url)
         }
@@ -178,7 +188,10 @@ public actor DulcetArtworkDiskCache {
     ) {
         guard !Task.isCancelled, authorize(), !data.isEmpty, data.count <= maximumByteCount else { return }
         loadIndexIfNeeded()
-        let url = fileURL(for: key)
+        let normal = fileURL(for: key)
+        loadStreamIndex(for: key.serverID)
+        let retained = streamEntries[key.serverID]?[normal.lastPathComponent]
+        let url = retained?.url ?? normal
         do {
             try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             // An atomic write replaces the file, so a lifetime recorded for an earlier image goes with it.
@@ -186,11 +199,18 @@ public actor DulcetArtworkDiskCache {
             let access = now()
             if let freshFor { Self.setFreshUntil(access.addingTimeInterval(max(0, freshFor)), url) }
             try fileManager.setAttributes([.modificationDate: access], ofItemAtPath: url.path)
-            remember(Entry(url: url, byteCount: data.count, lastAccess: access))
-            evictIfNeeded()
+            let entry = Entry(url: url, byteCount: data.count, lastAccess: access)
+            if retained != nil {
+                streamEntries[key.serverID]?[url.lastPathComponent] = entry
+            } else {
+                remember(entry)
+                if streamOwners[key.serverID]?.contains(key.artworkKey) == true {
+                    retainStreamCopy(serverID: key.serverID, artworkKey: key.artworkKey)
+                }
+                evictIfNeeded()
+            }
         } catch {
-            try? fileManager.removeItem(at: url)
-            forget(url)
+            // An atomic replacement that failed leaves the previous cover available.
         }
     }
 
@@ -198,6 +218,9 @@ public actor DulcetArtworkDiskCache {
         loadIndexIfNeeded()
         let directory = serverDirectory(for: serverID)
         protectedPathsByServer[serverID] = nil
+        streamOwners[serverID] = nil
+        streamEntries[serverID] = nil
+        try? fileManager.removeItem(at: streamDirectory(for: serverID))
         try? fileManager.removeItem(at: directory)
         try? fileManager.removeItem(at: protectedServerDirectory(for: serverID))
         for entry in (indexedEntries ?? [:]).values.filter({ $0.url.deletingLastPathComponent().path == directory.path }) {
@@ -210,6 +233,10 @@ public actor DulcetArtworkDiskCache {
         let url = fileURL(for: key)
         try? fileManager.removeItem(at: url)
         try? fileManager.removeItem(at: protectedFileURL(for: key))
+        loadStreamIndex(for: key.serverID)
+        if let retained = streamEntries[key.serverID]?.removeValue(forKey: url.lastPathComponent) {
+            try? fileManager.removeItem(at: retained.url)
+        }
         forget(url)
     }
 
@@ -220,10 +247,11 @@ public actor DulcetArtworkDiskCache {
 
     /// The shared core supplies downloaded album cover identities. Pins cached 256 px entries
     /// and removes durable full-size offline covers whose downloads were removed.
-    public func protectDownloadedArtwork(serverID: String, artworkKeys: [String]) {
+    public func protectDownloadedArtwork(serverID: String, artworkKeys: [String], streamedArtworkKeys: [String] = []) {
         protectedPathsByServer[serverID] = Set(artworkKeys.map {
             fileURL(for: .init(serverID: serverID, artworkKey: $0, sizeBucket: .pixels256)).path
         })
+        retainStreamArtwork(serverID: serverID, artworkKeys: streamedArtworkKeys)
         let keepProtectedFiles = Set(artworkKeys.flatMap { key in
             DulcetArtworkSizeBucket.allCases.map {
                 protectedFileURL(for: .init(serverID: serverID, artworkKey: key, sizeBucket: $0)).lastPathComponent
@@ -241,12 +269,106 @@ public actor DulcetArtworkDiskCache {
         loadIndexIfNeeded()
     }
 
+    /// Keep one existing representation per artwork key used by completed stream-cache audio.
+    /// Move it out of purgeable Caches so it has the same lifetime as the audio. When the last
+    /// stream using a key goes away, return its cover to the ordinary bounded LRU.
+    private func retainStreamArtwork(serverID: String, artworkKeys: [String]) {
+        let wanted = Set(artworkKeys)
+        guard streamOwners[serverID] != wanted else { return }
+        streamOwners[serverID] = wanted
+        loadIndexIfNeeded()
+        loadStreamIndex(for: serverID)
+        var keep = Set<String>()
+        for key in wanted {
+            if let file = retainStreamCopy(serverID: serverID, artworkKey: key) { keep.insert(file) }
+        }
+        let previouslyHeld = streamEntries[serverID] ?? [:]
+        for file in previouslyHeld.keys where !keep.contains(file) {
+            releaseStreamCopy(serverID: serverID, file: file)
+        }
+        evictIfNeeded()
+    }
+
+    /// Prefer the player's size, then its nearest larger representation, then the thumbnails.
+    @discardableResult
+    private func retainStreamCopy(serverID: String, artworkKey: String) -> String? {
+        let buckets: [DulcetArtworkSizeBucket] = [.pixels512, .pixels1024, .pixels256, .pixels96]
+        var chosen: String?
+        for bucket in buckets {
+            let key = DulcetArtworkCacheKey(serverID: serverID, artworkKey: artworkKey, sizeBucket: bucket)
+            let regular = fileURL(for: key)
+            let file = regular.lastPathComponent
+            if streamEntries[serverID]?[file] != nil {
+                if chosen == nil { chosen = file } else { releaseStreamCopy(serverID: serverID, file: file) }
+                continue
+            }
+            guard chosen == nil else { continue }
+            let directory = streamDirectory(for: serverID)
+            let destination = directory.appendingPathComponent(file)
+            do {
+                let bytes: Int
+                if let cached = indexedEntries?[regular.path] {
+                    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try fileManager.moveItem(at: regular, to: destination)
+                    forget(regular)
+                    bytes = cached.byteCount
+                } else {
+                    // An explicit download may already hold the only copy. A link survives the
+                    // removal of either owner without copying the image or modifying its bytes.
+                    let downloaded = protectedFileURL(for: key)
+                    guard let size = try? downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize else { continue }
+                    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try fileManager.linkItem(at: downloaded, to: destination)
+                    bytes = size
+                }
+                streamEntries[serverID, default: [:]][file] = Entry(url: destination, byteCount: bytes, lastAccess: now())
+                chosen = file
+            } catch { continue }
+        }
+        return chosen
+    }
+
+    private func releaseStreamCopy(serverID: String, file: String) {
+        guard let entry = streamEntries[serverID]?[file] else { return }
+        let directory = serverDirectory(for: serverID)
+        let regular = directory.appendingPathComponent(file)
+        do {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            if fileManager.fileExists(atPath: regular.path) {
+                try fileManager.removeItem(at: entry.url)
+            } else {
+                try fileManager.moveItem(at: entry.url, to: regular)
+                remember(Entry(url: regular, byteCount: entry.byteCount, lastAccess: entry.lastAccess))
+            }
+            streamEntries[serverID]?[file] = nil
+        } catch { return }
+    }
+
+    private func streamDirectory(for serverID: String) -> URL {
+        protectedDirectory.appendingPathComponent(".streams", isDirectory: true)
+            .appendingPathComponent(Self.digest(serverID), isDirectory: true)
+    }
+
+    private func loadStreamIndex(for serverID: String) {
+        guard streamEntries[serverID] == nil else { return }
+        let files = (try? fileManager.contentsOfDirectory(at: streamDirectory(for: serverID),
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey])) ?? []
+        var index: [String: Entry] = [:]
+        for file in files {
+            guard let info = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
+                  info.isRegularFile == true, let size = info.fileSize else { continue }
+            index[file.lastPathComponent] = Entry(url: file, byteCount: size, lastAccess: info.contentModificationDate ?? .distantPast)
+        }
+        streamEntries[serverID] = index
+    }
+
     public func statistics(serverID: String) -> AccountStatistics {
         loadIndexIfNeeded()
         let directory = serverDirectory(for: serverID).path
         let protected = protectedPathsByServer[serverID] ?? []
         var evictableBytes = 0
-        var protectedBytes = 0
+        loadStreamIndex(for: serverID)
+        var protectedBytes = streamEntries[serverID]?.values.reduce(0) { $0 + $1.byteCount } ?? 0
         for entry in (indexedEntries ?? [:]).values where entry.url.deletingLastPathComponent().path == directory {
             if protected.contains(entry.url.path) { protectedBytes += entry.byteCount }
             else { evictableBytes += entry.byteCount }

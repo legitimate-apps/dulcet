@@ -59,6 +59,8 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
     /// (`DulcetCoreDownloadController.artworkCachePlanner`).
     var cacheBudgetPlanner: (@MainActor (String, DulcetArtworkCacheIntent) async -> DulcetArtworkCacheBudgetPlanning?)?
 
+    var trimStreamingAudioToBudget: (@MainActor (String) -> Bool)?
+
     init(
         client: AppleArtworkFetchClient = AppleArtworkFetchClient(),
         cache: DulcetArtworkDiskCache = DulcetArtworkDiskCache(),
@@ -123,12 +125,19 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
             await reconcileSharedCacheBudget(serverID: serverID, intent: intent)
             return
         }
-        await cache.protectDownloadedArtwork(serverID: serverID, artworkKeys: initial.protectedArtworkKeys)
+        await cache.protectDownloadedArtwork(serverID: serverID, artworkKeys: initial.protectedArtworkKeys,
+            streamedArtworkKeys: initial.streamedArtworkKeys)
         usage = await cache.statistics(serverID: serverID)
         guard let trim = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount)) else { return }
         await cache.trim(serverID: serverID, evictableByteTarget: trim.targetEvictableBytes)
         usage = await cache.statistics(serverID: serverID)
-        _ = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount))
+        let final = plan(Int64(usage.evictableByteCount), Int64(usage.protectedByteCount))
+        // An already cached recording may acquire its first cover later. Account for it with
+        // the audio, and drop ownership of covers for any streams the normal audio LRU released.
+        if case .reconcile(0, nil) = intent, final?.artworkExceedsRemainingBudget == true,
+           trimStreamingAudioToBudget?(serverID) == true {
+            await reconcileSharedCacheBudget(serverID: serverID)
+        }
     }
 
     /// Ensures a downloaded album's full-size cover (1024 px) is stored in the durable,

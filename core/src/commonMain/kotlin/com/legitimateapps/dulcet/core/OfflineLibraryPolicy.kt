@@ -46,7 +46,12 @@ public data class PlaylistDownloadSummary(
     /** Pending songs currently held because automatic downloads are waiting for Wi-Fi. */
     val waitingForWiFiCount: Int = 0,
 )
-public data class ArtworkCacheBudgetPlan(val targetEvictableBytes: Long, val protectedArtworkKeys: List<String>)
+public data class ArtworkCacheBudgetPlan(
+    val targetEvictableBytes: Long,
+    val protectedArtworkKeys: List<String>,
+    val streamedArtworkKeys: List<String> = emptyList(),
+    val artworkExceedsRemainingBudget: Boolean = false,
+)
 
 /**
  * What an artwork trim plan reads from the database, read once off the main thread
@@ -57,6 +62,7 @@ public class ArtworkCacheInputs internal constructor(
     internal val budgetBytes: Long?,
     internal val completedCacheBytes: Long,
     internal val protectedArtworkKeys: List<String>,
+    internal val streamedArtworkKeys: List<String>,
 )
 public data class ExplicitDownloadRemovalResult(
     val removed: List<DownloadRecord>,
@@ -351,8 +357,8 @@ internal class OfflineLibraryPolicy(
         return targets
     }
 
-    /** Report actual artwork use before and after the shell trims. Only 256 px pinned keys are
-     * protected by the executor; all target arithmetic and retained-item selection lives here. */
+    /** Report actual artwork use before and after trimming, including the copy retained with
+     * cached audio. Download-owned covers have an independent lifetime. */
     fun planArtworkCache(serverId: String, evictableBytes: Long, pinnedBytes: Long,
         reservationBytes: Long = 0, budgetBytesOverride: Long? = null): ArtworkCacheBudgetPlan {
         require(serverId.isNotBlank())
@@ -364,7 +370,8 @@ internal class OfflineLibraryPolicy(
         val remaining = (budget - usedCacheBytes(serverId)).coerceAtLeast(0)
         val afterPinned = (remaining - pinnedBytes).coerceAtLeast(0)
         val target = (afterPinned - reservationBytes).coerceAtLeast(0)
-        return ArtworkCacheBudgetPlan(target, readProtectedArtworkKeys(database, serverId, protected))
+        return ArtworkCacheBudgetPlan(target, readProtectedArtworkKeys(database, serverId, protected),
+            readStreamArtworkKeys(database, serverId), pinnedBytes > remaining)
     }
 
     /**
@@ -383,7 +390,8 @@ internal class OfflineLibraryPolicy(
         val remaining = (budget - inputs.completedCacheBytes - inFlightCacheBytes(serverId)).coerceAtLeast(0)
         val afterPinned = (remaining - pinnedBytes).coerceAtLeast(0)
         val target = (afterPinned - reservationBytes).coerceAtLeast(0)
-        return ArtworkCacheBudgetPlan(target, inputs.protectedArtworkKeys)
+        return ArtworkCacheBudgetPlan(target, inputs.protectedArtworkKeys, inputs.streamedArtworkKeys,
+            pinnedBytes > remaining)
     }
 
     /** Clear all evictable artwork without changing the configured budget. Shells trim and
@@ -503,6 +511,9 @@ internal class OfflineLibraryPolicy(
         queries.setCacheBudget(bytes, serverId)
         return evict(serverId, 0)
     }
+
+    /** Applies the current budget after the platform has finished trimming and acknowledged artwork. */
+    fun trimCacheToBudget(serverId: String): Boolean = evict(serverId, 0).isNotEmpty()
 
     fun clearCache(serverId: String): List<DownloadRecord> {
         writes.values.filter { it.row.identity.serverId == serverId }.map { it.row.downloadId.value }.forEach(::abortCacheWrite)
@@ -743,3 +754,12 @@ internal fun readProtectedArtworkKeys(
     }
     return keys.toList()
 }
+
+/** Keys supplied by this account for audio that has actually finished caching. */
+internal fun readStreamArtworkKeys(database: DulcetDatabase, serverId: String): List<String> = buildSet {
+    database.offlineLibraryQueries.selectStreamArtwork(serverId).executeAsList().forEach { row ->
+        row.track_key?.let(::add)
+        row.album_key?.let(::add)
+        row.artist_key?.let(::add)
+    }
+}.toList()

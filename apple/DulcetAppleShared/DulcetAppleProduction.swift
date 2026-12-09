@@ -125,6 +125,9 @@ enum DulcetAppleProduction {
             artworkFetcher.cacheBudgetPlanner = { [weak downloads] serverID, intent in
                 await downloads?.artworkCachePlanner(serverID: serverID, intent: intent)
             }
+            artworkFetcher.trimStreamingAudioToBudget = { [weak downloads] serverID in
+                downloads?.trimStreamingAudioToBudget(serverID: serverID) == true
+            }
             downloads.reconcileArtworkCache = { [weak artworkFetcher] serverID, intent in
                 await artworkFetcher?.reconcileSharedCacheBudget(serverID: serverID, intent: intent)
             }
