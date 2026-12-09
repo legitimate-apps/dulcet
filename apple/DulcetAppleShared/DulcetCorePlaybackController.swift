@@ -68,6 +68,8 @@ private struct DulcetPreloadInFlight {
 final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueueEditing,
     DulcetSleepTimerControlling {
     private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "PlaybackRecovery")
+    /// One line per stage of a start, so a start can be timed stage by stage from the device log.
+    private static let startLog = Logger(subsystem: "com.legitimateapps.dulcet", category: "PlaybackStart")
     private let identityDatabaseName: String
     private var accountIdentityAccess: AppleServerIdentityAccess?
     private var hasIdentityAuthority: Bool { !identityRejected && accountIdentityAccess?.authorized != false }
@@ -704,6 +706,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             publishFailure()
             return
         }
+        Self.startLog.notice("start stage request tracks=\(intent.tracks.count, privacy: .public) shuffle=\(intent.shuffle, privacy: .public)")
         automaticRecoveryEpisodesByEntry = [:]
         recoveryConfirmBaselineByEntry = [:]
         automaticPreloadFailuresByItem = [:]
@@ -726,6 +729,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             publishFailure()
             return
         }
+        Self.startLog.notice("start stage directive")
         publishPreparing()
         start(transition.startDirective)
     }
@@ -1432,6 +1436,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     albumTitle: track.albumTitle
                 )
             )
+            Self.startLog.notice("start stage plan source=local")
             if staged {
                 prepare(plan)
             } else if handOverPlaying {
@@ -1513,6 +1518,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
             return resolvePlayback(wireClient, request, completion)
         }
+        Self.startLog.notice("start stage resolve")
         resolveOperation = resolve(request) { [weak self] outcome in
             Task { @MainActor [weak self] in
                 guard let self,
@@ -1556,6 +1562,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                         cacheRemoteResponses: corePlan.mediaTimeOffsetMilliseconds == 0
                     )
                 )
+                Self.startLog.notice("start stage plan source=remote")
                 if staged {
                     self.prepare(plan)
                 } else if handOverPlaying, self.pendingStarts[directive.attemptId]?.shouldAutoPlay == true {
@@ -1598,6 +1605,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func prepare(_ plan: DulcetPlaybackPlan) {
+        Self.startLog.notice("start stage prepare")
         execute(.prepare(commandID: commandID("prepare"), plan: plan)) { [weak self] outcome in
             guard case .accepted = outcome else {
                 self?.pendingStarts[plan.attemptID.rawValue] = nil
@@ -1609,6 +1617,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The stop and the prepare of a playing skip as one engine step. Being one step, no later
     /// start can come between them, which a separate stop's completion has to check for.
     private func handOver(_ plan: DulcetPlaybackPlan) {
+        Self.startLog.notice("start stage handover")
         pendingStarts[plan.attemptID.rawValue]?.engineAutoplays = true
         execute(.handOver(commandID: commandID("skip"), plan: plan, playing: true)) { [weak self] outcome in
             guard case .accepted = outcome else {
@@ -2449,8 +2458,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         seekability: DulcetPlaybackSeekability
     ) {
         guard let pending = pendingStarts.removeValue(forKey: attemptID.rawValue) else { return }
+        Self.startLog.notice("start stage ready autoplay=\(pending.shouldAutoPlay, privacy: .public) engineAutoplays=\(pending.engineAutoplays, privacy: .public)")
         let finish: @MainActor () -> Void = { [weak self] in
             guard pending.shouldAutoPlay, let self else { return }
+            Self.startLog.notice("start stage play")
             self.execute(.play(commandID: self.commandID("autoplay"))) { [weak self] outcome in
                 self?.withdrawRefusedPlay(outcome)
             }

@@ -583,6 +583,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 return
             }
             let wasRequested = current.playRequested
+            Self.log.notice("start stage engine play ready=\(current.readyEmitted, privacy: .public)")
             requestStartupPlayback(current)
             prerollPreparedIncomingIfReady()
             player.playImmediately(atRate: desiredRate)
@@ -717,7 +718,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             completion(.rejected(commandID: commandID, reason: .invalidState))
             return
         }
+        Self.log.notice("start stage engine prepare playing=\(playing ?? false, privacy: .public)")
         guard activateAudioSessionIfNeeded(for: plan, commandID: commandID, completion: completion) else { return }
+        Self.log.notice("start stage engine session active")
         endOverlap()
         returnPreparedIncomingToNativeQueue()
         removeCrossfadeTimeObserver()
@@ -1123,6 +1126,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         seekability: DulcetPlaybackSeekability
     ) {
         guard isActive(context), !context.readyEmitted else { return }
+        Self.log.notice("start stage engine ready")
         context.readyEmitted = true
         context.duration = duration
         context.seekability = seekability
