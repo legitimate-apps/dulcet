@@ -595,6 +595,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
     }
 
+    func localMediaChanged() {
+        queueClient.localMediaChanged()
+    }
+
     /// The OS reported a different usable network path (for example, cellular to Wi-Fi): wake
     /// any byte-range read or held route recovery immediately so it moves to the new path.
     func notifyNetworkTopologyChanged() {
