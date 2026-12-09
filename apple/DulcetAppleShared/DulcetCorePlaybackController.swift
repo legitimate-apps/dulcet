@@ -731,7 +731,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         Self.startLog.notice("start stage directive")
         publishPreparing()
-        start(transition.startDirective)
+        // A new queue opens playing in one engine step, as a skip does (`handOver`): no separate
+        // stop to wait for first, and the engine plays as soon as the item can, rather than
+        // after Ready reaches the main actor and an autoplay goes back to the engine.
+        start(transition.startDirective, handsOverPlayback: true)
     }
 
     /// Restores the saved queue from the tracks the library can currently speak for.
@@ -1391,8 +1394,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func startKnownTrack(_ track: DulcetTrack, directive: ApplePlaybackStartDirectiveDto,
         shouldAutoPlay: Bool, allowsUnavailableServerProbe: Bool, presentsPausedSelection: Bool,
         handsOverPlayback: Bool = false) {
-        // A skip while playing (spec §14.1): the engine replaces its item in one step and keeps
-        // playing, so the system never sees the old entry paused or the new one opening paused.
+        // A skip while playing (spec §14.1), or a new queue started with Play: the engine replaces
+        // its item in one step and plays it as soon as it can, so the system never sees the old
+        // entry paused or the new one opening paused, and no main-actor hop sits before the sound.
         // Only from the top: a resumed start must not sound its first moments before the seek.
         let handOverPlaying = handsOverPlayback && shouldAutoPlay && directive.resumePositionMilliseconds <= 0
         routePlaybackWanted = shouldAutoPlay
