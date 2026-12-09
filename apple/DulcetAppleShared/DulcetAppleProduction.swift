@@ -323,6 +323,11 @@ enum DulcetAppleProduction {
                     downloadRootPath: root.path, providerInstanceId: id)
             }
         )
+        playbackController.loadSystemArtwork = { [weak accountSource] request, completion in
+            guard let accountSource else { completion(.unavailable); return nil }
+            return accountSource.loadArtwork(request.reference, sizeBucket: request.sizeBucket,
+                cachedOnly: request.cachedOnly, completion: completion)
+        }
         playbackController.cachedSystemArtwork = { [weak accountSource] reference in
             accountSource?.cachedSystemArtwork(reference)
         }
@@ -1578,4 +1583,20 @@ private final class DulcetCoreConnectionObservation: DulcetAccountConnectOperati
         self.operation = operation; self.onCancel = onCancel
     }
     func cancel() { operation.cancel(); let callback = onCancel; onCancel = nil; callback?() }
+}
+
+
+extension DulcetCoreLibraryReader: DulcetArtworkMetadataReading {
+    func artworkKey(for owner: DulcetArtworkOwner, cachedOnly: Bool,
+                    completion: @escaping @MainActor (DulcetArtworkOwnerLookup) -> Void) -> any DulcetLibraryReaderCancellable {
+        let kind: String = switch owner { case .album: "album"; case .artist: "artist" }
+        let operation = client.artworkOwnerKey(providerInstanceId: owner.id.providerInstanceID, kind: kind,
+            rawId: owner.id.rawID, cachedOnly: cachedOnly) { result in
+            MainActor.assumeIsolated {
+                if let key = result.key { completion(.key(key)) }
+                else { completion(result.retryable ? .failed : .missing) }
+            }
+        }
+        return DulcetDiscoverCancellation { operation.cancel() }
+    }
 }

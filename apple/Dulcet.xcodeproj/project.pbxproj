@@ -221,6 +221,7 @@
 		A84DDAE0B6A958411548B520 /* DulcetAppIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06F409F3617DB898D5297DBC /* DulcetAppIntents.swift */; };
 		AA0BEE15D63FE140C16122C5 /* DulcetCoreLibraryDepth.swift in Sources */ = {isa = PBXBuildFile; fileRef = E555EED2E085F90FA509C68A /* DulcetCoreLibraryDepth.swift */; };
 		AC041EA256FBC1EE6A014429 /* DulcetCorePlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = B945218F2D648F14255F44AE /* DulcetCorePlayback.swift */; };
+		ACB9C13CF0F515BD608408DB /* DulcetCoreArtworkFetcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FA6BD7468DE7644679D42D8 /* DulcetCoreArtworkFetcher.swift */; };
 		AD0D3F24B2AD185155A6807F /* DulcetCorePlaybackController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D79D53B0A0E6E79AB1E14875 /* DulcetCorePlaybackController.swift */; };
 		AEA2D330DF3C46633F171C6F /* DulcetSurfacePublisher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FE5AD272B5AFEB98D094DA4 /* DulcetSurfacePublisher.swift */; };
 		B057DF6E1C3E7CD52D3C56E7 /* DulcetDebugDownloadHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = F293AB51FA468A5BF9C4C74F /* DulcetDebugDownloadHandoff.swift */; };
@@ -2232,6 +2233,7 @@
 			files = (
 				51220A240A8C92D1B9EDA44B /* DulcetAppleConnectionIntegrationTest.swift in Sources */,
 				3F581E72A8A39CADBB4C62EA /* DulcetAppleDownloadIntegrationTest.swift in Sources */,
+				ACB9C13CF0F515BD608408DB /* DulcetCoreArtworkFetcher.swift in Sources */,
 				81F031DB835C0760BDBA709A /* DulcetCoreDownloads.swift in Sources */,
 				D7479788E5F20D22A17A65C4 /* DulcetCorePlayback.swift in Sources */,
 				46CC7E0DF556A72759B05BF1 /* DulcetCorePlaybackController.swift in Sources */,

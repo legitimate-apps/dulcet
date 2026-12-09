@@ -56,7 +56,7 @@ func recognizesTheStockPictureAtEverySizeItIsDecodedTo() {
     }
 }
 
-private func serverStockAlbumLike(_ pixels: Int) -> CGImage {
+func serverStockAlbumLike(_ pixels: Int, integerLayout: Bool = false) -> CGImage {
     let context = CGContext(
         data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
         space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
@@ -64,7 +64,8 @@ private func serverStockAlbumLike(_ pixels: Int) -> CGImage {
     context.setFillColor(red: 0x2B / 255, green: 0x2D / 255, blue: 0x33 / 255, alpha: 1)
     context.fill(CGRect(x: 0, y: 0, width: pixels, height: pixels))
     context.setFillColor(red: 0x6C / 255, green: 0x70 / 255, blue: 0x7A / 255, alpha: 1)
-    let unit = CGFloat(pixels) / 10
+    let unit = integerLayout ? CGFloat(pixels / 10) : CGFloat(pixels) / 10
+    context.translateBy(x: 0, y: CGFloat(pixels) - 10 * unit)
     // Core Graphics starts at the bottom left; the server's note starts at the top.
     context.fillEllipse(in: CGRect(x: 3 * unit, y: 2 * unit, width: 3 * unit, height: 2 * unit))
     context.fill(CGRect(x: 5.5 * unit, y: 3 * unit, width: 0.5 * unit, height: 5 * unit))
@@ -74,6 +75,9 @@ private func serverStockAlbumLike(_ pixels: Int) -> CGImage {
 
 @Test
 func recognizesTheServerStockAlbumAtEveryArtworkSize() {
+    for pixels in [96, 256, 512, 1024] {
+        #expect(DulcetStockAlbumImage.measure(serverStockAlbumLike(pixels, integerLayout: true)), "native \(pixels)-pixel rendering")
+    }
     for pixels in [64, 128, 256, 300, 512, 600] {
         #expect(DulcetStockAlbumImage.measure(serverStockAlbumLike(pixels)), "at \(pixels)")
     }

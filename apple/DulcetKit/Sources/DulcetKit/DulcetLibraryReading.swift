@@ -300,6 +300,7 @@ public final class DulcetLibrarySession {
     @ObservationIgnored public var wantsPlaybackConnectionRecovery: (@MainActor () -> Bool)?
     @ObservationIgnored public var onConnectionEnvironmentChanged: (@MainActor (Bool, Bool) -> Void)?
     /// Receives the playable tracks of every screen publication, for queue restoration.
+    @ObservationIgnored var onArtworkOwnerSeen: (@MainActor (DulcetArtworkOwner, String?) -> Void)?
     @ObservationIgnored public var onTracksSeen: (@MainActor ([DulcetTrack]) -> Void)?
 
     public init(
@@ -892,6 +893,8 @@ public final class DulcetLibrarySession {
         var tracks: [DulcetTrack] = []
         for item in items where item.kind == .track || item.kind == .album || item.kind == .artist {
             if item.kind == .track, let track = item.playableTrack { tracks.append(track) }
+            if item.kind == .album { onArtworkOwnerSeen?(.album(item.id), item.artworkKey) }
+            if item.kind == .artist { onArtworkOwnerSeen?(.artist(item.id), item.artworkKey) }
             recordPublishedRating(item.rating, for: item.id)
             guard let favourite = item.isFavourite, knownFavourites[item.id] != favourite else { continue }
             knownFavourites[item.id] = favourite

@@ -22,6 +22,7 @@ private extension DulcetPresentationStore {
 /// A square cover that also fits two or three albums without repeating any.
 struct DulcetCollectionArtwork: View {
     /// Candidates in order; the mosaic shows the first four that have a picture.
+    @Environment(DulcetPresentationStore.self) private var store
     let candidates: [DulcetArtwork]
     let fallback: DulcetArtwork
     let size: CGFloat
@@ -67,6 +68,7 @@ struct DulcetCollectionArtwork: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous))
         .accessibilityHidden(true)
+        .onChange(of: store.librarySession?.isOnline) { _, _ in withoutPicture = [] }
     }
 
     private func tile(_ artwork: DulcetArtwork, width: CGFloat, height: CGFloat) -> some View {
@@ -364,8 +366,7 @@ private struct DulcetPlaylistPageContent: View {
 #if os(tvOS)
                 DulcetArtworkView(artwork: item.artwork, size: size)
 #else
-                DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.distinctAlbumCovers(
-                    in: window.items, limit: DulcetPlaylistPresentation.mosaicCandidateLimit),
+                DulcetCollectionArtwork(covers: DulcetPlaylistPresentation.mosaicCandidates(in: window.items),
                                         fallback: item.artwork, size: size)
 #endif
             }

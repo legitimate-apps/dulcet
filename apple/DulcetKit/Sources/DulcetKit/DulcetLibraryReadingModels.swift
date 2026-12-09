@@ -310,7 +310,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
     }
 
     public var artwork: DulcetArtwork {
-        DulcetArtwork.derived(seed: id.rawID, serverID: id.providerInstanceID, artworkKey: artworkKey)
+        let art = DulcetArtwork.derived(seed: id.rawID, serverID: id.providerInstanceID, artworkKey: artworkKey)
+        return kind == .track ? art.forTrack(id, album: albumID, artist: artistID) : art
     }
 
     /// Whether a favourite can be set on this kind (§16.20): artists, albums and tracks.
@@ -801,6 +802,16 @@ public extension DulcetAudioContainer {
 }
 
 public extension DulcetArtwork {
+    internal func forTrack(_ track: DulcetProviderItemID, album: DulcetProviderItemID?, artist: DulcetProviderItemID?) -> Self {
+        let server = track.providerInstanceID
+        guard remoteReference == nil || remoteReference?.serverID == server else { return self }
+        let albumID = album?.providerInstanceID == server ? album?.rawID : nil
+        let artistID = artist?.providerInstanceID == server ? artist?.rawID : nil
+        guard remoteReference?.artworkKey != nil || albumID != nil || artistID != nil else { return self }
+        return .init(seed: seed, palette: palette, remoteReference: .init(serverID: server,
+            artworkKey: remoteReference?.artworkKey, albumID: albumID, artistID: artistID, isSong: true))
+    }
+
     /// Artwork for an item: the server's image when it has a key, over a palette chosen from the
     /// item's id so the placeholder is stable across launches.
     static func derived(seed: String, serverID: String, artworkKey: String?) -> DulcetArtwork {

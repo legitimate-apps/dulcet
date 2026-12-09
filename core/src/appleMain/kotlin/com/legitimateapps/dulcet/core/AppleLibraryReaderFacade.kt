@@ -197,6 +197,46 @@ public class AppleLibraryReaderClient internal constructor(
         completion: (AppleLibrarySongLookup) -> Unit): AppleLibraryReaderOperation =
         lookupScopedLibrarySong(this, reference, completion)
 
+    /** The opaque cover key for a song's album or artist. Reading an older device cache
+     * works offline too. An absent key can be learned through the normal scoped reader. */
+    public fun artworkOwnerKey(providerInstanceId: String, kind: String, rawId: String, cachedOnly: Boolean,
+        completion: (AppleArtworkOwnerLookup) -> Unit): AppleLibraryReaderOperation =
+        operation(completion, failed = { AppleArtworkOwnerLookup(null, retryable = it == "internalFailure") }) { session ->
+            val library = session.reader
+            val missing = AppleArtworkOwnerLookup(null)
+            if (providerInstanceId != library.cache.serverId || rawId.isBlank()) return@operation missing
+            val authorized = library.captureRequestAuthorization()
+            val cache = library.cache
+            fun saved(): String? = when (kind) {
+                "album" -> cache.albumArtworkKey(rawId)
+                "artist" -> cache.artist(rawId)?.takeUnless { it.row.gone }?.record?.artworkKey
+                else -> null
+            }
+            saved()?.let { return@operation AppleArtworkOwnerLookup(it) }
+            if (cachedOnly || !library.online || !authorized()) return@operation missing
+            when (kind) {
+                "album" -> {
+                    if (library.readAlbumDetail(rawId) is DetailReadResult.Failed)
+                        return@operation AppleArtworkOwnerLookup(null, retryable = true)
+                }
+                "artist" -> {
+                    val sent = try {
+                        library.sendChecked("getArtist", mapOf("id" to rawId))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        return@operation AppleArtworkOwnerLookup(null, retryable = !failure.asReaderError().isNotFound())
+                    }
+                    val artist = parseReaderArtist(sent.response.body, rawId).first
+                    if (!authorized()) return@operation missing
+                    cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), library.sessionEpoch?.key),
+                        CacheEntitySource.Detail, CacheEntities(artists = listOf(artist)))
+                }
+                else -> return@operation missing
+            }
+            if (authorized()) AppleArtworkOwnerLookup(saved()) else missing
+        }
+
     // ---- Library windows --------------------------------------------------------------------------------
 
     /**
@@ -1308,3 +1348,6 @@ private fun AppleLibraryWindowPublication.indexNearest(key: String?, near: Int):
     }
     return best.takeIf { it >= 0 }
 }
+
+/** A transient metadata failure leaves a visible cover eligible for retry. */
+public data class AppleArtworkOwnerLookup(val key: String?, val retryable: Boolean = false)
