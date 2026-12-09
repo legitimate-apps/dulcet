@@ -55,8 +55,16 @@ struct DulcetDiscoverHomeView: View {
 #if os(iOS)
         // A refresh is pulled, as in every iOS list; the shelves keep what they show meanwhile.
         .refreshable { await refreshHomeAndSettle() }
-        // Give the last shelf room to clear the player while preserving the system's large title.
-        .safeAreaPadding(.bottom, store.showsNowPlayingBar ? DulcetSpacing.sm : 0)
+        // The player floats above the tab bar. Continue the window underneath it so shelf
+        // links scroll out of view before they run behind its buttons.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if store.showsNowPlayingBar {
+                Color.dulcetWindow.frame(height: DulcetSpacing.sm)
+                    .background(Color.dulcetWindow, ignoresSafeAreaEdges: .bottom)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .toolbar { ToolbarItem(placement: .primaryAction) { refreshButton } }
 #endif
         .accessibilityIdentifier("discover.home")
