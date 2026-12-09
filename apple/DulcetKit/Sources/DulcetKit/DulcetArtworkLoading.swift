@@ -223,15 +223,22 @@ final class DulcetArtworkMemoryCache {
     }
 
     private func entry(for key: DulcetArtworkCacheKey, allowingOtherSizes: Bool) -> Entry? {
-        if let exact = touch(key) { return exact }
-        guard allowingOtherSizes,
-              let fallback = entries.keys.filter({
-                  $0.serverID == key.serverID && $0.artworkKey == key.artworkKey
-              }).min(by: {
-                  abs($0.sizeBucket.rawValue - key.sizeBucket.rawValue)
-                    < abs($1.sizeBucket.rawValue - key.sizeBucket.rawValue)
-              }) else { return nil }
-        return touch(fallback)
+        guard let match = matchingKey(key, allowingOtherSizes: allowingOtherSizes) else { return nil }
+        return touch(match)
+    }
+
+    func alternate(for key: DulcetArtworkCacheKey) -> DulcetArtworkFetchOutcome? {
+        guard let match = matchingKey(key, allowingOtherSizes: true), match != key, let entry = touch(match) else { return nil }
+        return .loadedFromOtherSize(entry.data, match.sizeBucket)
+    }
+
+    private func matchingKey(_ key: DulcetArtworkCacheKey, allowingOtherSizes: Bool) -> DulcetArtworkCacheKey? {
+        if entries[key] != nil { return key }
+        guard allowingOtherSizes else { return nil }
+        let larger = DulcetArtworkSizeBucket.allCases.filter { $0.rawValue > key.sizeBucket.rawValue }
+        let smaller = DulcetArtworkSizeBucket.allCases.reversed().filter { $0.rawValue < key.sizeBucket.rawValue }
+        return (larger + smaller).lazy.map { DulcetArtworkCacheKey(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: $0) }
+            .first { self.entries[$0] != nil }
     }
 
     func remove(serverID: String) {
@@ -256,4 +263,93 @@ final class DulcetArtworkMemoryCache {
 public protocol DulcetArtworkRemoteAccessControlling: AnyObject {
     func rejectServerIdentity(serverID: String)
     func acceptServerIdentity(serverID: String)
+}
+
+/// An album or artist whose metadata names a cover. Its ID is never a getCoverArt key.
+public enum DulcetArtworkOwner: Hashable, Sendable {
+    case album(DulcetProviderItemID)
+    case artist(DulcetProviderItemID)
+
+    public var id: DulcetProviderItemID {
+        switch self { case let .album(id), let .artist(id): return id }
+    }
+}
+
+extension DulcetArtworkReference {
+    var owners: [DulcetArtworkOwner] {
+        let album = albumID.map { DulcetArtworkOwner.album(.init(providerInstanceID: serverID, rawID: $0)) }
+        let artist = artistID.map { DulcetArtworkOwner.artist(.init(providerInstanceID: serverID, rawID: $0)) }
+        return [album, artist].compactMap { $0 }
+    }
+}
+
+@MainActor
+public protocol DulcetArtworkMetadataReading: AnyObject {
+    func artworkKey(for owner: DulcetArtworkOwner, cachedOnly: Bool,
+                    completion: @escaping @MainActor (String?) -> Void) -> any DulcetLibraryReaderCancellable
+}
+
+/// Walks one song's references in order. Metadata is opened only after the previous picture
+/// missed. A synchronous memory hit can finish or advance the walk before a handle returns.
+@MainActor
+final class DulcetSongArtworkLoad: DulcetArtworkFetchOperation {
+    typealias Lookup = (DulcetArtworkOwner, @escaping @MainActor (String?) -> Void) -> (any DulcetLibraryReaderCancellable)?
+    typealias Load = (String, @escaping @MainActor (DulcetArtworkFetchOutcome, Bool) -> Void) -> (any DulcetArtworkFetchOperation)?
+    private let lookup: Lookup
+    private let load: Load
+    private var owners: ArraySlice<DulcetArtworkOwner>
+    private var tried: Set<String> = []
+    private var completion: (@MainActor (DulcetArtworkFetchOutcome) -> Void)?
+    private var failed = false
+    private var step = 0
+    private var stopStep: (() -> Void)?
+
+    init(reference: DulcetArtworkReference, lookup: @escaping Lookup, load: @escaping Load,
+         completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void) {
+        self.lookup = lookup
+        self.load = load
+        self.completion = completion
+        owners = reference.owners[...]
+        tryKey(reference.artworkKey)
+    }
+
+    private func tryKey(_ key: String?) {
+        guard let key, tried.insert(key).inserted else { return nextOwner() }
+        step += 1
+        let current = step
+        let operation = load(key) { [self] outcome, hasPicture in
+            guard completion != nil, step == current else { return }
+            if hasPicture { finish(outcome); return }
+            if case .cancelled = outcome { finish(.cancelled); return }
+            if case .failed = outcome { failed = true }
+            nextOwner()
+        }
+        if current == step { stopStep = { operation?.cancel() } }
+    }
+
+    private func nextOwner() {
+        guard let owner = owners.popFirst() else { return finish(failed ? .failed : .unavailable) }
+        step += 1
+        let current = step
+        let operation = lookup(owner) { [self] key in
+            guard completion != nil, step == current else { return }
+            tryKey(key)
+        }
+        if current == step { stopStep = { operation?.cancel() } }
+    }
+
+    private func finish(_ outcome: DulcetArtworkFetchOutcome) {
+        let deliver = completion
+        completion = nil
+        step += 1
+        stopStep = nil
+        deliver?(outcome)
+    }
+
+    func cancel() {
+        step += 1
+        completion = nil
+        stopStep?()
+        stopStep = nil
+    }
 }

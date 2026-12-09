@@ -288,11 +288,16 @@ public struct DulcetArtwork: Sendable, Hashable {
 
 public struct DulcetArtworkReference: Sendable, Hashable {
     public let serverID: String
-    public let artworkKey: String
+    /// Only a key the server supplied to getCoverArt. Album and artist IDs are metadata lookups.
+    public let artworkKey: String?
+    public let albumID: String?
+    public let artistID: String?
 
-    public init(serverID: String, artworkKey: String) {
+    public init(serverID: String, artworkKey: String?, albumID: String? = nil, artistID: String? = nil) {
         self.serverID = serverID
         self.artworkKey = artworkKey
+        self.albumID = albumID
+        self.artistID = artistID
     }
 }
 
@@ -404,7 +409,7 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
         self.duration = duration.flatMap { $0 > .zero ? $0 : nil }
         self.sourceContainer = sourceContainer
         self.mediaSourceID = mediaSourceID
-        self.artwork = artwork
+        self.artwork = artwork.forTrack(id, album: albumID, artist: credits.first { $0.role == .artist }?.id)
         self.availability = availability
         self.isFavorite = isFavorite
         self.downloadState = downloadState
@@ -645,7 +650,9 @@ public struct DulcetSearchResult: Identifiable, Sendable, Hashable {
         self.trackNumber = trackNumber
         self.sourceContainer = sourceContainer
         self.mediaSourceID = mediaSourceID
-        self.artwork = artwork
+        self.artwork = kind == .track
+            ? artwork.forTrack(id, album: albumID, artist: credits.first { $0.role == .artist }?.id)
+            : artwork
     }
 
     public var displayTitle: String {

@@ -191,6 +191,7 @@ private struct DulcetListenNowShelfView: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.dulcetListenNowZoom) private var zoom
+    @State private var missingMixPictures: Set<DulcetArtworkReference> = []
     let shelf: DulcetListenNowShelf
     let width: CGFloat
     let recentItems: [DulcetProviderItemID]
@@ -212,14 +213,15 @@ private struct DulcetListenNowShelfView: View {
                         }
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
-                                ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
+                                ForEach(Array(shelfItems(window.items).enumerated()), id: \.element.id) { index, item in
                                     if item.kind == .track, let track = item.playableTrack {
                                         Button {
                                             store.playReaderTracks(window.playableTracks, startingAt: track,
                                                 sourceKind: .library, sourceID: nil, sourceName: shelf.title)
                                         } label: {
                                             VStack(alignment: .leading) {
-                                                DulcetArtworkView(artwork: item.artwork, size: tileWidth)
+                                                DulcetArtworkView(artwork: item.artwork, size: tileWidth,
+                                                    onNoPicture: shelf == .dailyMix ? { missingMixPictures.insert($0) } : nil)
                                                 Text(item.displayTitle).lineLimit(textSize.isAccessibilitySize ? nil : 2)
                                                 Text(verbatim: item.artistName ?? "").font(.caption)
                                             }.frame(width: tileWidth, alignment: .leading)
@@ -262,6 +264,7 @@ private struct DulcetListenNowShelfView: View {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 100)
             }
             }
+            .onChange(of: store.librarySession?.isOnline) { _, _ in missingMixPictures = [] }
             .preference(key: DulcetRecentlyPlayedItems.self,
                 value: shelf == .recent ? model.window?.items.map(\.id) ?? [] : [])
             .preference(key: DulcetReaderServerFailure.self, value: model.window?.freshness.isConnectionFailure == true)
@@ -272,6 +275,14 @@ private struct DulcetListenNowShelfView: View {
                 value: model.window.flatMap { $0.hasContent ? [shelf: $0.items] : nil } ?? [:])
         }
     }
+    private func shelfItems(_ items: [DulcetReaderItem]) -> [DulcetReaderItem] {
+        guard shelf == .dailyMix else { return items }
+        func hasCandidate(_ item: DulcetReaderItem) -> Bool {
+            item.artwork.remoteReference.map { !missingMixPictures.contains($0) } ?? false
+        }
+        return items.filter(hasCandidate) + items.filter { !hasCandidate($0) }
+    }
+
     private func shows(_ window: DulcetLibraryWindow) -> Bool {
         let offline = store.librarySession?.ownsConnectionMessage == true
         if offline && [.newest, .random, .rediscover].contains(shelf) { return false }

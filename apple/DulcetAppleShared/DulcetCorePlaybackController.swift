@@ -78,6 +78,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private let configureOfflineDelivery: () -> ApplePlaybackDeliveryConfigurationOutcomeDto
     private let downloadController: (any DulcetDownloadControlling)?
     private let artworkFetcher: (any DulcetArtworkFetching)?
+    var loadSystemArtwork: ((DulcetArtworkFetchRequest, @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void) -> (any DulcetArtworkFetchOperation)?)?
     var cachedSystemArtwork: ((DulcetArtworkReference) -> Data?)?
     private var artworkOperations: [String: any DulcetArtworkFetchOperation] = [:]
     private var artworkRequestedSessions: Set<String> = []
@@ -2362,12 +2363,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     // MARK: Now Playing artwork
 
+    private func requestSystemArtwork(_ request: DulcetArtworkFetchRequest,
+        completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void) -> (any DulcetArtworkFetchOperation)? {
+        if let loadSystemArtwork { return loadSystemArtwork(request, completion) }
+        guard let artworkFetcher else { completion(.unavailable); return nil }
+        return artworkFetcher.fetch(request, completion: completion)
+    }
+
     /// Loads artwork through the core's validated artwork path and hands the engine bytes, never
     /// a URL. Keyed by session so a late image for an earlier track cannot land on a later one.
     private func fetchArtwork(for track: DulcetTrack, sessionID: String, carriedFirstPaint: Bool = false) {
-        guard !identityRejected, wireClient != nil,
+        guard !identityRejected, loadSystemArtwork != nil || artworkFetcher != nil,
               !artworkRequestedSessions.contains(sessionID),
-              let artworkFetcher,
               let presentationAccount,
               let reference = track.artwork.remoteReference,
               reference.serverID == presentationAccount.providerInstanceID else { return }
@@ -2387,13 +2394,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let generation = mediaBindingGeneration
         let artworkGeneration = artworkAccessGeneration
         let identityAccess = accountIdentityAccess
-        let operation = artworkFetcher.fetch(DulcetArtworkFetchRequest(
+        let operation = requestSystemArtwork(DulcetArtworkFetchRequest(
             reference: reference,
             sizeBucket: .pixels512,
             normalizedServerURL: presentationAccount.normalizedServerURL,
             username: presentationAccount.username,
             password: presentationAccount.password,
-            allowLocalHTTP: presentationAccount.allowLocalHTTP
+            allowLocalHTTP: presentationAccount.allowLocalHTTP,
+            cachedOnly: !networkAvailable || !serverAvailable || wireClient == nil
         )) { [weak self] outcome in
             guard let self, !identityRejected, identityAccess?.authorized != false, generation == mediaBindingGeneration,
                   artworkGeneration == artworkAccessGeneration else { return }
@@ -2483,8 +2491,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func prefetchArtwork(for track: DulcetTrack) {
-        guard !identityRejected, wireClient != nil,
-              let artworkFetcher,
+        guard !identityRejected, loadSystemArtwork != nil || artworkFetcher != nil,
               let presentationAccount,
               let reference = track.artwork.remoteReference,
               reference.serverID == presentationAccount.providerInstanceID,
@@ -2498,13 +2505,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         artworkPrefetchToken &+= 1
         let token = artworkPrefetchToken
         artworkPrefetches[reference] = token
-        let operation = artworkFetcher.fetch(DulcetArtworkFetchRequest(
+        let operation = requestSystemArtwork(DulcetArtworkFetchRequest(
             reference: reference,
             sizeBucket: .pixels512,
             normalizedServerURL: presentationAccount.normalizedServerURL,
             username: presentationAccount.username,
             password: presentationAccount.password,
-            allowLocalHTTP: presentationAccount.allowLocalHTTP
+            allowLocalHTTP: presentationAccount.allowLocalHTTP,
+            cachedOnly: !networkAvailable || !serverAvailable || wireClient == nil
         )) { [weak self] outcome in
             guard let self, !identityRejected, identityAccess?.authorized != false, generation == mediaBindingGeneration,
                   artworkGeneration == artworkAccessGeneration,

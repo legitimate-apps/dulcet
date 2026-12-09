@@ -341,7 +341,7 @@ public enum DulcetPlaylistPresentation {
     /// artwork key for each song on an album, and others omit the album ID entirely.
     /// The candidates a collection's mosaic draws from: more than the four it shows, so a song
     /// whose album turns out to have no picture can give its place to the next one.
-    static let mosaicCandidateLimit = 8
+    static let mosaicCandidateLimit = Int.max
 
     /// Up to four covers for a mosaic, in order, leaving out every cover known to have no picture.
     static func mosaicCovers(from candidates: [DulcetArtwork],
@@ -351,13 +351,19 @@ public enum DulcetPlaylistPresentation {
 
     static func distinctAlbumCovers(in items: [DulcetReaderItem], limit: Int = 4) -> [DulcetArtwork] {
         var albums = Set<DulcetProviderItemID>()
+        var keys = Set<String>()
         var references = Set<DulcetArtworkReference>()
         var covers: [DulcetArtwork] = []
-        for item in items where item.kind == .track {
+        // Prefer identified covers. If another song on the same album does have a key, let
+        // that song supply the tile before trying the album and artist of a keyless row.
+        for item in items.filter({ $0.artworkKey != nil }) + items.filter({ $0.artworkKey == nil }) where item.kind == .track {
             let artwork = item.artwork
-            guard let reference = artwork.remoteReference, !references.contains(reference) else { continue }
-            if let album = item.albumID, !albums.insert(album).inserted { continue }
+            guard let reference = artwork.remoteReference, !references.contains(reference),
+                  reference.artworkKey.map({ !keys.contains($0) }) ?? true,
+                  item.albumID.map({ !albums.contains($0) }) ?? true else { continue }
             references.insert(reference)
+            if let album = item.albumID { albums.insert(album) }
+            if let key = reference.artworkKey { keys.insert(key) }
             covers.append(artwork)
             if covers.count == limit { break }
         }

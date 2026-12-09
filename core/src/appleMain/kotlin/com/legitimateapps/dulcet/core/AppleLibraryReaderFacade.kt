@@ -197,6 +197,36 @@ public class AppleLibraryReaderClient internal constructor(
         completion: (AppleLibrarySongLookup) -> Unit): AppleLibraryReaderOperation =
         lookupScopedLibrarySong(this, reference, completion)
 
+    /** The opaque cover key for a song's album or artist. Reading an older device cache
+     * works offline too. An absent key can be learned through the normal scoped reader. */
+    public fun artworkOwnerKey(providerInstanceId: String, kind: String, rawId: String, cachedOnly: Boolean,
+        completion: (String?) -> Unit): AppleLibraryReaderOperation =
+        operation(completion, failed = { null }) { session ->
+            val library = session.reader
+            if (providerInstanceId != library.cache.serverId || rawId.isBlank()) return@operation null
+            val authorized = library.captureRequestAuthorization()
+            val cache = library.cache
+            fun saved(): String? = when (kind) {
+                "album" -> cache.album(rawId)?.takeUnless { it.row.gone }?.record?.artworkKey
+                "artist" -> cache.artist(rawId)?.takeUnless { it.row.gone }?.record?.artworkKey
+                else -> null
+            }
+            saved()?.let { return@operation it }
+            if (cachedOnly || !library.online || !authorized()) return@operation null
+            when (kind) {
+                "album" -> library.readAlbumDetail(rawId)
+                "artist" -> {
+                    val sent = library.sendChecked("getArtist", mapOf("id" to rawId))
+                    val artist = parseReaderArtist(sent.response.body, rawId).first
+                    if (!authorized()) return@operation null
+                    cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), library.sessionEpoch?.key),
+                        CacheEntitySource.Detail, CacheEntities(artists = listOf(artist)))
+                }
+                else -> return@operation null
+            }
+            if (authorized()) saved() else null
+        }
+
     // ---- Library windows --------------------------------------------------------------------------------
 
     /**

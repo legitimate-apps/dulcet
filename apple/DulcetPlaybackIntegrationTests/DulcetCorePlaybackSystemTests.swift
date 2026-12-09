@@ -2769,6 +2769,21 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertTrue(fixture.controller.edit(.remove(DulcetQueueEntryID(upcoming))))
     }
 
+    func testStreamCachedPlaybackReadsSystemArtworkOnADeviceOnlyAccount() async throws {
+        let downloads = try CacheBackedLocalDownloads(account: account(provider))
+        let cover = Data([0xff, 0xd8, 0xff, 0x03])
+        let fixture = makeFixture(tracks: ["local"], artwork: cover, downloadController: downloads)
+        defer { fixture.controller.disconnect(); fixture.queue.close(); downloads.close() }
+        try downloads.cache("local")
+        fixture.controller.configureOffline(account: account(provider))
+        fixture.controller.setNetworkAvailable(false)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        _ = try await fixture.waitForPrepare(rawID: "local")
+        await fixture.waitFor { fixture.engine.artwork.last?.data == cover }
+        XCTAssertEqual(fixture.engine.artwork.last?.data, cover)
+        XCTAssertEqual(fixture.artworkFetcher.requests.first?.cachedOnly, true)
+    }
+
     func testRejectedArtworkCompletionCannotReplacePausedPlayersExistingImage() async throws {
         let fixture = makeFixture(tracks: ["a"], artwork: Data([0xFF, 0xD8, 0xFF, 0x02]))
         defer { fixture.controller.disconnect(); fixture.queue.close() }

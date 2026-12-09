@@ -5456,7 +5456,11 @@ under a new key and the cache never has to revalidate an image — which it coul
 `/rest` offers no conditional requests (§16.11). `size_bucket` is a small fixed set (96/256/512/1024 px) so the cache does not fragment across
 every layout's exact pixel size. Artwork keys are opaque and may be album- or song-scoped — never
 derived from an item id. An album with no image anywhere uses the app's own designed fallback instead of the
-server's stock note; a real album image is never suppressed.
+server's stock note; a real album image is never suppressed. On Apple, song rows and players use
+the song's own cover, then its album's cover, then its credited artist's image. Each key comes from
+metadata in the same account. Offline, every step reads local metadata and images, including
+alternate pixel sizes and durable download covers. Mixes promote another pictured song when a
+candidate has no image.
 
 A saved or connecting account reads cached artwork from the device without waiting for account
 negotiation and without sending an artwork request. Only a connected account may fetch a cache
@@ -8329,6 +8333,12 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-09 — Song artwork follows its album and artist offline (§18.2).** The Apple queue,
+library rows, mini-player, full player and system media entry share a cover lookup. A saved
+account can load system artwork before a server connection exists. A stock note advances the
+lookup to the album, then the artist. Mix shelves keep songs with no available picture after
+pictured songs, while the mix's playback order stays in library order.
 
 **2026-12-09 — Play on a new queue starts in one engine step (§12.10, §14.1).** Play on an album, an
 artist's Shuffle or a search result now reaches the engine as `handOver(plan, playing: true)`, as a

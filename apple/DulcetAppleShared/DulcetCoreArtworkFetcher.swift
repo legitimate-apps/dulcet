@@ -74,9 +74,14 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
         completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
     ) -> any DulcetArtworkFetchOperation {
         let serverID = request.reference.serverID
+        guard let artworkKey = request.reference.artworkKey else {
+            completion(.unavailable)
+            return DulcetFinishedArtworkFetch()
+        }
         let generation = authorityGenerations[serverID, default: 0]
         let accountAccess = DulcetArtworkAccountAccess(databaseName: databaseName, serverID: serverID)
         let operation = DulcetCoreArtworkFetchOperation(
+            artworkKey: artworkKey,
             authorizeCacheWrite: { accountAccess.authorized },
             mayFetchRemote: { [weak self] in
                 guard let self else { return false }
@@ -211,7 +216,13 @@ extension DulcetCoreArtworkFetcher: DulcetArtworkCacheRemoving {
 }
 
 @MainActor
+private final class DulcetFinishedArtworkFetch: DulcetArtworkFetchOperation {
+    func cancel() {}
+}
+
+@MainActor
 private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation {
+    private let artworkKey: String
     private let client: AppleArtworkFetchClient
     private let cache: DulcetArtworkDiskCache
     private let request: DulcetArtworkFetchRequest
@@ -227,6 +238,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
     var isRemote: Bool { !request.cachedOnly }
 
     init(
+        artworkKey: String,
         authorizeCacheWrite: @escaping @Sendable () -> Bool,
         mayFetchRemote: @escaping @MainActor () -> Bool,
         client: AppleArtworkFetchClient,
@@ -239,6 +251,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
         self.mayFetchRemote = mayFetchRemote
         self.client = client
         self.cache = cache
+        self.artworkKey = artworkKey
         self.request = request
         self.reconcileCacheBudget = reconcileCacheBudget
         self.completion = completion
@@ -291,7 +304,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
     private func startNetworkRequest(key: DulcetArtworkCacheKey, fallback: DulcetArtworkFetchOutcome?) {
         let coreRequest = AppleArtworkFetchRequest(
             providerInstanceId: request.reference.serverID,
-            artworkKey: request.reference.artworkKey,
+            artworkKey: artworkKey,
             sizeBucketPixels: Int32(request.sizeBucket.rawValue),
             normalizedBaseUrl: request.normalizedServerURL,
             username: request.username,
@@ -332,7 +345,7 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
     private var cacheKey: DulcetArtworkCacheKey {
         DulcetArtworkCacheKey(
             serverID: request.reference.serverID,
-            artworkKey: request.reference.artworkKey,
+            artworkKey: artworkKey,
             sizeBucket: request.sizeBucket
         )
     }

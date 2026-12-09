@@ -376,3 +376,52 @@ func downloadedAlbumFullSizeCoverLivesOutsideCachesExcludedFromBackupAndRemovedW
     #expect(await cache.hasProtectedArtwork(serverID: "provider-A", artworkKey: "downloaded-album-cover", sizeBucket: .pixels1024) == false)
     #expect(await cache.data(for: fullKey) == nil)
 }
+
+@Test @MainActor
+func songArtworkUsesTheArtistsPictureAfterBothCoversReturnTheSameStockImage() {
+    let reference = DulcetArtworkReference(serverID: "library", artworkKey: "stock-cover",
+        albumID: "release", artistID: "performer")
+    var metadata: [DulcetArtworkOwner] = []
+    var keys: [String] = []
+    var delivered: Data?
+    _ = DulcetSongArtworkLoad(reference: reference, lookup: { owner, answer in
+        metadata.append(owner)
+        switch owner {
+        case .album: answer("stock-cover")
+        case .artist: answer("portrait-version")
+        }
+        return nil
+    }, load: { key, answer in
+        keys.append(key)
+        let portrait = key == "portrait-version"
+        answer(.loaded(Data([portrait ? 2 : 1])), portrait)
+        return nil
+    }, completion: { delivered = $0.imageData })
+    #expect(metadata == [.album(.init(providerInstanceID: "library", rawID: "release")),
+                         .artist(.init(providerInstanceID: "library", rawID: "performer"))])
+    #expect(keys == ["stock-cover", "portrait-version"])
+    #expect(delivered == Data([2]))
+}
+
+@Test @MainActor
+func missingSongCoverUsesTheAlbumsCachedSizeAndDoesNotOpenTheArtist() {
+    let reference = DulcetArtworkReference(serverID: "library", artworkKey: "track-version",
+        albumID: "release", artistID: "performer")
+    var delivered: DulcetArtworkFetchOutcome?
+    var keys: [String] = []
+    _ = DulcetSongArtworkLoad(reference: reference, lookup: { owner, answer in
+        #expect(owner == .album(.init(providerInstanceID: "library", rawID: "release")))
+        answer("album-version")
+        return nil
+    }, load: { key, answer in
+        keys.append(key)
+        if key == "track-version" { answer(.unavailable, false) }
+        else { answer(.loadedFromOtherSize(Data([1]), .pixels256), true) }
+        return nil
+    }, completion: { delivered = $0 })
+    #expect(keys == ["track-version", "album-version"])
+    guard case .loadedFromOtherSize(_, .pixels256) = delivered else {
+        Issue.record("The album must retain its actual cache bucket")
+        return
+    }
+}

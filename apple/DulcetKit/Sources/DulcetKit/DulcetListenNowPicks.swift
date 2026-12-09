@@ -68,9 +68,7 @@ struct DulcetListenNowPick: Identifiable, Hashable, Sendable {
         switch content {
         case let .collection(item): return [item.artwork]
         case let .mix(_, tracks):
-            var seen = Set<String>()
-            let covered = tracks.filter { $0.artworkKey != nil && seen.insert($0.albumID?.rawID ?? $0.artworkKey ?? "").inserted }
-            return covered.prefix(DulcetPlaylistPresentation.mosaicCandidateLimit).map(\.artwork)
+            return DulcetPlaylistPresentation.distinctAlbumCovers(in: tracks, limit: DulcetPlaylistPresentation.mosaicCandidateLimit)
         }
     }
 
