@@ -42,7 +42,8 @@ struct DulcetDiscoverHomeView: View {
                 } else {
                     shelfView(.trendingArtists, .init(id: DulcetDiscoverShelf.trendingArtists.rawValue, loading: true))
                 }
-                Text(DulcetStrings.discoverCredit).font(.caption).accessibilityIdentifier("discover.credit")
+                Text(DulcetStrings.discoverCredit).font(.caption).dulcetForeground(.secondaryTextOnWindow)
+                    .accessibilityIdentifier("discover.credit")
             }
             .padding(DulcetSpacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -87,9 +88,9 @@ struct DulcetDiscoverHomeView: View {
         let shelfAge = DulcetDiscoverStatus(age: state.page?.age, error: nil, connection: "online").accessibleAge ?? String()
         return VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
             if shelf == .trendingArtists {
-                Text(DulcetStrings.discoverTrending).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text(DulcetStrings.discoverTrending).font(.title.bold()).accessibilityAddTraits(.isHeader)
             } else if leadsAsPersonal {
-                Text(DulcetStrings.discoverForYou).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text(DulcetStrings.discoverForYou).font(.title.bold()).accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("discover.forYou")
             }
             if presentation.showsAll {
@@ -102,7 +103,8 @@ struct DulcetDiscoverHomeView: View {
                     .accessibilityValue(shelfAge)
             }
             if shelf == .similarArtists {
-                Text(DulcetStrings.discoverSuggestionsCredit).font(.caption).accessibilityIdentifier("discover.suggestionsCredit")
+                Text(DulcetStrings.discoverSuggestionsCredit).font(.caption).dulcetForeground(.secondaryTextOnWindow)
+                    .accessibilityIdentifier("discover.suggestionsCredit")
             }
             if presentation.phase == .loading {
                 loadingShelf(shelf, prefix: prefix)
