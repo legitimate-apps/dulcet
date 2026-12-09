@@ -8338,7 +8338,10 @@ argue against the recorded rationale — not as filling in a blank.
 library rows, mini-player, full player and system media entry share a cover lookup. A saved
 account can load system artwork before a server connection exists. A stock note advances the
 lookup to the album, then the artist. Mix shelves keep songs with no available picture after
-pictured songs, while the mix's playback order stays in library order.
+pictured songs, while the mix's playback order stays in library order. Completed streaming-cache
+audio retains one available size for each associated song, album or artist cover. Those copies
+live in backup-excluded Application Support. They count toward the streaming budget and become
+evictable when their last stream leaves the cache.
 
 **2026-12-09 — Play on a new queue starts in one engine step (§12.10, §14.1).** Play on an album, an
 artist's Shuffle or a search result now reaches the engine as `handOver(plan, playing: true)`, as a

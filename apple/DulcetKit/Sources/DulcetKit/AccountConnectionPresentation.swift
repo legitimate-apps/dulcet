@@ -924,6 +924,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         librarySession?.onServerConnectionChanged = { [weak self] available in
             self?.playbackController?.setServerAvailable(available)
         }
+        librarySession?.onArtworkOwnerSeen = { [weak self] owner, key in
+            self?.rememberArtworkKey(key, for: owner)
+        }
         librarySession?.onTracksSeen = { [weak self] tracks in
             self?.restoreQueue(from: tracks)
             self?.downloadController?.refreshWaitingAlbums()
@@ -3147,6 +3150,14 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         return nil
     }
 
+    private func rememberArtworkKey(_ key: String?, for owner: DulcetArtworkOwner) {
+        guard owner.id.providerInstanceID == providerInstanceID else { return }
+        if ownerArtworkKeys.count >= 512 && ownerArtworkKeys[owner] == nil {
+            ownerArtworkKeys.removeAll(keepingCapacity: true)
+        }
+        ownerArtworkKeys[owner] = key
+    }
+
     private static func isSongPicture(_ image: CGImage) -> Bool {
         !DulcetStockAlbumImage.isStock(image) && !DulcetStockArtistImage.isStock(image)
     }
@@ -3179,12 +3190,11 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             guard let self, self.acceptsArtwork(reference, generation: generation) else { answer(nil); return nil }
             guard let session = self.librarySession, session.account?.providerInstanceID == reference.serverID,
                   let reader = session.reader as? any DulcetArtworkMetadataReading else { answer(nil); return nil }
-            return reader.artworkKey(for: owner, cachedOnly: cachedOnly || !session.isOnline || !self.reconnectReachable) { [weak self] key in
-                guard let self, self.acceptsArtwork(reference, generation: generation) else { answer(nil); return }
-                if let key {
-                    if self.ownerArtworkKeys.count >= 512 { self.ownerArtworkKeys.removeAll(keepingCapacity: true) }
-                    self.ownerArtworkKeys[owner] = key
-                }
+            let readerGeneration = session.readerGeneration
+            return reader.artworkKey(for: owner, cachedOnly: cachedOnly || !session.isOnline || !self.reconnectReachable) { [weak self, weak session] key in
+                guard let self, session?.readerGeneration == readerGeneration,
+                      self.acceptsArtwork(reference, generation: generation) else { answer(nil); return }
+                self.rememberArtworkKey(key, for: owner)
                 answer(key)
             }
         }, load: { [weak self] key, answer in
@@ -3207,7 +3217,10 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             completion(.loaded(data))
             return nil
         }
-        guard let artworkFetcher else { completion(.unavailable); return nil }
+        guard let artworkFetcher else {
+            completion(artworkMemoryCache.alternate(for: key) ?? .unavailable)
+            return nil
+        }
         let form = currentSnapshot.accountForm
         let normalizedURL: String
         let cachedOnly: Bool
@@ -3217,10 +3230,6 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         } else {
             normalizedURL = form.serverURL
             cachedOnly = true
-        }
-        if cachedOnly, let alternate = artworkMemoryCache.alternate(for: key) {
-            completion(alternate)
-            return nil
         }
         let requestGeneration = artworkGeneration
         return artworkFetcher.fetch(DulcetArtworkFetchRequest(
