@@ -169,11 +169,13 @@ iphone)
     xcodebuild test-without-building "${ios[@]}" \
         -destination "$iphone" -derivedDataPath "$RUNNER_TEMP/DulcetiOSDerivedData" \
         -resultBundlePath "$RUNNER_TEMP/dulcet-ios-playlist-edits.xcresult" \
+        -only-testing:DulcetiOSUITests/DulcetiOSUITests/testCreatingPlaylistFromUpNextReturnsToPlayerAndBarReopensIt \
         -only-testing:DulcetiOSUITests/DulcetiOSUITests/testEveryPlaylistEditReachesTheServerOnIPhone 2>&1 |
         tee "$RUNNER_TEMP/dulcet-ios-playlist-edits.log"
     python3 tools/verify-xcode-test-execution \
         "$RUNNER_TEMP/dulcet-ios-playlist-edits.xcresult" \
         DulcetiOSUITests.DulcetiOSUITests \
+        testCreatingPlaylistFromUpNextReturnsToPlayerAndBarReopensIt \
         testEveryPlaylistEditReachesTheServerOnIPhone
     python3 tools/swift-testing-junit \
         "$RUNNER_TEMP/dulcet-ios-playlist-edits.xcresult" \

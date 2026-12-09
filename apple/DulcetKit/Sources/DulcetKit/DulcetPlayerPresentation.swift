@@ -15,27 +15,28 @@ import UIKit.UIGestureRecognizerSubclass
 /// (``DulcetPlayerMorph``). Every piece is a UIKit animation in the transition's container, so
 /// UIKit's percent-driven controller scrubs all of it with the finger.
 @MainActor
-final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDelegate, UIGestureRecognizerDelegate {
+final class DulcetPlayerTransition: NSObject, ObservableObject, UIViewControllerTransitioningDelegate, UIGestureRecognizerDelegate {
     weak var presenter: UIViewController?
     /// What the player's SwiftUI content reads to stand aside while the cover is in flight.
     let morph = DulcetPlayerMorph()
     /// The playing track's cover at the best size already decoded, for the travelling copy.
     var artworkImage: () -> CGImage? = { nil }
-    private var player: UIHostingController<AnyView>?
+    @Published private var player: UIHostingController<AnyView>?
+    var isPresented: Bool { player != nil }
     private var regions = NSHashTable<DulcetPlayerGestureRegion>.weakObjects()
     private weak var sourceWindow: UIWindow?
     private var sourcePan: DulcetPlayerPan?
     private var transition: DulcetPlayerAnimator?
     private var interaction: UIPercentDrivenInteractiveTransition?
-    private var requestedPresented = false
+    private var openWhenAttached = false
+    private var closeAfterOpening = false
     private var interactionTravel: CGFloat = 1
     /// The distance commit decisions are measured against; a dismissal keeps the whole window
     /// height so a shrink that tracks a shorter travel does not make a slow drag commit sooner.
     private var commitTravel: CGFloat = 1
     private weak var dismissalScrollView: UIScrollView?
     private var scrollWasEnabled = true
-    var content: () -> AnyView = { AnyView(EmptyView()) }
-    var onPresentedChanged: (Bool) -> Void = { _ in }
+    private var content: () -> AnyView = { AnyView(EmptyView()) }
 
     func invalidate() {
         if let sourcePan { sourceWindow?.removeGestureRecognizer(sourcePan) }
@@ -43,13 +44,14 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
         sourceWindow = nil
         dismissalScrollView?.isScrollEnabled = scrollWasEnabled
         dismissalScrollView = nil
-        player?.dismiss(animated: false)
+        player?.presentingViewController?.dismiss(animated: false)
         player = nil
+        openWhenAttached = false
+        closeAfterOpening = false
         presenter = nil
         transition = nil
         interaction = nil
         content = { AnyView(EmptyView()) }
-        onPresentedChanged = { _ in }
         artworkImage = { nil }
         morph.setContentHidden(false, fade: nil)
     }
@@ -66,25 +68,34 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
         sourceWindow = window
     }
 
-    func setPresented(_ presented: Bool) {
-        requestedPresented = presented
-        if presented, let player { player.rootView = content() }
-        if presented, player == nil { open(interactive: false) }
-        if !presented, let player, !player.isBeingDismissed, transition == nil {
-            beginTransition(presenting: false, interactive: false)
-            player.dismiss(animated: true)
-        }
+    func updateContent(_ content: @escaping () -> AnyView) {
+        self.content = content
+        player?.rootView = content()
     }
 
-    private func open(interactive: Bool) {
+    func close() {
+        openWhenAttached = false
+        guard let player, !player.isBeingDismissed else { return }
+        if let transition {
+            closeAfterOpening = transition.presenting
+            return
+        }
+        beginTransition(presenting: false, interactive: false)
+        player.presentingViewController?.dismiss(animated: true)
+    }
+
+    func open(interactive: Bool = false) {
         guard player == nil else {
             DulcetUIProofMarkers.record("player-open:already-open")
             return
         }
         guard let presenter, presenter.view.window != nil else {
+            // A restored Now Playing destination can arrive before the shell is in its window.
+            openWhenAttached = !interactive
             DulcetUIProofMarkers.record("player-open:presenter-unavailable")
             return
         }
+        openWhenAttached = false
         var owner = presenter
         while let parent = owner.parent { owner = parent }
         guard owner.presentedViewController == nil else {
@@ -102,9 +113,11 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
         host.view.addGestureRecognizer(pan)
         player = host
         beginTransition(presenting: true, interactive: interactive)
-        requestedPresented = true
-        onPresentedChanged(true)
         owner.present(host, animated: true)
+    }
+
+    func presenterDidAppear() {
+        if openWhenAttached { open() }
     }
 
     private func beginTransition(presenting: Bool, interactive: Bool) {
@@ -125,22 +138,25 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
         let animator = DulcetPlayerAnimator(presenting: presenting, interactive: interactive, travel: interactionTravel)
         animator.morph = morph
         animator.geometry = { [weak self] playerView in self?.morphGeometry(playerView: playerView) }
-        animator.onEnd = { [weak self] finished in
-            // Complete UIKit's lifecycle before publishing the SwiftUI presentation state.
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.transition = nil
-                self.interaction = nil
-                self.dismissalScrollView?.isScrollEnabled = self.scrollWasEnabled
-                self.dismissalScrollView = nil
-                if presenting != finished { self.didClose() }
-                else if !presenting {
-                    self.requestedPresented = true
-                    self.onPresentedChanged(true)
-                } else if !self.requestedPresented { self.setPresented(false) }
-            }
-        }
         transition = animator
+    }
+
+    /// UIKit reports these completions even when a dismissal was initiated outside our animator.
+    /// A sheet covering the player has its own presentation controller and cannot clear this host.
+    private func transitionEnded(for host: UIViewController, presenting: Bool, completed: Bool) {
+        guard player === host else { return }
+        transition = nil
+        interaction = nil
+        dismissalScrollView?.isScrollEnabled = scrollWasEnabled
+        dismissalScrollView = nil
+        let shouldClose = closeAfterOpening
+        closeAfterOpening = false
+        let playerRemains = presenting ? completed : !completed
+        if !playerRemains {
+            player = nil
+        } else if presenting && shouldClose {
+            close()
+        }
     }
 
     private func placed(_ role: DulcetPlayerGestureRegion.Role, in window: UIWindow?) -> [DulcetPlayerGestureRegion] {
@@ -175,16 +191,6 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
         )
     }
 
-    private func didClose() {
-        dismissalScrollView?.isScrollEnabled = scrollWasEnabled
-        dismissalScrollView = nil
-        player = nil
-        transition = nil
-        interaction = nil
-        requestedPresented = false
-        onPresentedChanged(false)
-    }
-
     @objc private func openPan(_ pan: DulcetPlayerPan) {
         if pan.state == .began { open(interactive: true) }
         drive(pan, presenting: true)
@@ -197,7 +203,7 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
                 scroll.isScrollEnabled = false
             }
             beginTransition(presenting: false, interactive: true)
-            player.dismiss(animated: true)
+            player.presentingViewController?.dismiss(animated: true)
         }
         drive(pan, presenting: false)
     }
@@ -275,7 +281,12 @@ final class DulcetPlayerTransition: NSObject, UIViewControllerTransitioningDeleg
 
     func presentationController(forPresented presented: UIViewController, presenting: UIViewController?, source: UIViewController)
         -> UIPresentationController? {
-        DulcetPlayerWindowPresentation(presentedViewController: presented, presenting: presenting)
+        let controller = DulcetPlayerWindowPresentation(presentedViewController: presented, presenting: presenting)
+        controller.onEnd = { [weak self, weak presented] opening, completed in
+            guard let presented else { return }
+            self?.transitionEnded(for: presented, presenting: opening, completed: completed)
+        }
+        return controller
     }
 
     func animationController(forPresented presented: UIViewController, presenting: UIViewController,
@@ -349,6 +360,18 @@ private final class DulcetPlayerPan: UIPanGestureRecognizer {
 
 @MainActor
 private final class DulcetPlayerWindowPresentation: UIPresentationController {
+    var onEnd: ((Bool, Bool) -> Void)?
+
+    override func presentationTransitionDidEnd(_ completed: Bool) {
+        super.presentationTransitionDidEnd(completed)
+        onEnd?(true, completed)
+    }
+
+    override func dismissalTransitionDidEnd(_ completed: Bool) {
+        super.dismissalTransitionDidEnd(completed)
+        onEnd?(false, completed)
+    }
+
     override var frameOfPresentedViewInContainerView: CGRect { containerView?.bounds ?? .zero }
     override func containerViewWillLayoutSubviews() {
         super.containerViewWillLayoutSubviews()
@@ -394,7 +417,6 @@ private final class DulcetPlayerAnimator: NSObject, UIViewControllerAnimatedTran
     let interactive: Bool
     private var movingView: UIView?
     private var travel: CGFloat = 1
-    var onEnd: (Bool) -> Void = { _ in }
     var morph: DulcetPlayerMorph?
     var geometry: (UIView) -> DulcetPlayerMorphGeometry? = { _ in nil }
     private let reduceMotion = UIAccessibility.isReduceMotionEnabled
@@ -509,7 +531,6 @@ private final class DulcetPlayerAnimator: NSObject, UIViewControllerAnimatedTran
                 flyer?.removeFromSuperview()
                 self.morph?.setContentHidden(false, fade: nil)
             }
-            self.onEnd(finished)
         }
         if interactive {
             UIView.animate(withDuration: duration, delay: 0, options: [.curveLinear, .allowUserInteraction],
@@ -554,7 +575,6 @@ private final class DulcetPlayerAnimator: NSObject, UIViewControllerAnimatedTran
                 view.frame = context.containerView.bounds
                 view.setNeedsLayout()
             }
-            self.onEnd(finished)
         }
         if interactive {
             UIView.animate(withDuration: transitionDuration(using: context), delay: 0,
@@ -681,26 +701,32 @@ private struct DulcetPlayerRegionModifier: ViewModifier {
 }
 struct DulcetPlayerPresenter: UIViewControllerRepresentable {
     let transition: DulcetPlayerTransition
-    let presented: Bool
     let content: () -> AnyView
-    let onPresentedChanged: (Bool) -> Void
     var artworkImage: () -> CGImage? = { nil }
     func makeCoordinator() -> DulcetPlayerTransition { transition }
     static func dismantleUIViewController(_ controller: UIViewController, coordinator: DulcetPlayerTransition) {
         coordinator.invalidate()
     }
     func makeUIViewController(context: Context) -> UIViewController {
-        let controller = UIViewController()
+        let controller = Anchor()
+        controller.transition = transition
         controller.view.isUserInteractionEnabled = false
         transition.presenter = controller
         return controller
     }
+    private final class Anchor: UIViewController {
+        weak var transition: DulcetPlayerTransition?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            transition?.presenterDidAppear()
+        }
+    }
+
     func updateUIViewController(_ controller: UIViewController, context: Context) {
         transition.presenter = controller
-        transition.content = content
-        transition.onPresentedChanged = onPresentedChanged
+        transition.updateContent(content)
         transition.artworkImage = artworkImage
-        transition.setPresented(presented)
     }
 }
 #endif

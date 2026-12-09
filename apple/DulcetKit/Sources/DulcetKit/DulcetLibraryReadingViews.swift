@@ -3372,17 +3372,18 @@ struct DulcetReaderSearchScreen: View {
 extension View {
     /// Shows the library session's latest notice briefly: a change that was not saved or is
     /// kept unsent, or why a row did not play.
-    func dulcetLibraryNotices(store: DulcetPresentationStore) -> some View {
-        modifier(DulcetLibraryNoticeOverlay(store: store))
+    func dulcetLibraryNotices(store: DulcetPresentationStore, isActive: Bool = true) -> some View {
+        modifier(DulcetLibraryNoticeOverlay(isActive: isActive, store: store))
     }
 }
 
 private struct DulcetLibraryNoticeOverlay: ViewModifier {
+    let isActive: Bool
     @Bindable var store: DulcetPresentationStore
 
     func body(content: Content) -> some View {
         content.overlay(alignment: .top) {
-            if let notice = store.librarySession?.notice {
+            if isActive, let notice = store.librarySession?.notice {
                 Text(notice.message)
                     .font(.callout.weight(.medium))
                     .dulcetForeground(.primaryTextOnRegularMaterial)
@@ -3406,7 +3407,7 @@ private struct DulcetLibraryNoticeOverlay: ViewModifier {
 #if !os(tvOS)
                         AccessibilityNotification.Announcement(notice.message).post()
 #endif
-                        try? await Task.sleep(for: .seconds(4))
+                        do { try await Task.sleep(for: .seconds(4)) } catch { return }
                         store.librarySession?.dismissNotice(notice.id)
                     }
             }

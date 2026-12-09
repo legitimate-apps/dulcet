@@ -2950,6 +2950,51 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
               + " menu-left-open-after=\(result.menuLeftOpen)")
     }
 
+    @MainActor
+    func testCreatingPlaylistFromUpNextReturnsToPlayerAndBarReopensIt() {
+        guard requireSimulator(.phone, "Creating a playlist from iPhone Up Next"),
+              let configuration = livePlaybackConfiguration(),
+              let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true),
+              openLibraryAlbum("Threshold Boundary", in: app, compact: true),
+              playAlbumTrack("Twenty Nine Seconds", in: app),
+              waitForMiniPlayer(track: "Twenty Nine Seconds", playing: true, in: app, timeout: 20) else {
+            return XCTFail("The fixture album must be playing before opening its queue")
+        }
+        let pause = app.buttons["dulcet.mini-player.play-pause"].firstMatch
+        pause.tap()
+        XCTAssertTrue(waitForLabel("Play", of: pause, timeout: 5))
+        let bar = app.buttons["dulcet.mini-player.open"].firstMatch
+        let close = app.buttons["dulcet.now-playing.close"].firstMatch
+        bar.tap()
+        let queue = app.buttons["dulcet.now-playing.up-next"].firstMatch
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        queue.tap()
+        let more = app.buttons["dulcet.upNext.more.0"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let add = app.buttons["Add to Playlist…"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        let newPlaylist = app.buttons["dulcet.addToPlaylist.new"].firstMatch
+        XCTAssertTrue(newPlaylist.waitForExistence(timeout: 5))
+        newPlaylist.tap()
+        let name = "Queue " + UUID().uuidString.prefix(8)
+        defer {
+            if let id = serverPlaylists(configuration: configuration)?.first(where: { $0.name == name })?.id {
+                _ = restCall("deletePlaylist", [URLQueryItem(name: "id", value: id)], configuration: configuration)
+            }
+        }
+        guard submitNamePrompt(name, confirm: "Create", in: app) else { return }
+        XCTAssertTrue(newPlaylist.waitForNonExistence(timeout: 5))
+        let returnedToQueue = more.waitForExistence(timeout: 5)
+        XCTAssertTrue(returnedToQueue, "Creating a playlist must leave the same Up Next panel visible")
+        if returnedToQueue { close.tap() }
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5), "One tap must reopen Now Playing without a relaunch")
+        XCTAssertNotNil(awaitServerPlaylist(named: name, configuration: configuration))
+    }
+
     /// A skip names the next track the instant it is asked for, as the queue already knows it,
     /// and the bar never says "Loading…" between the two (OBSERVED on an iPhone before this fix: a
     /// spinner, a blank cover and "Loading…", then "Buffering…", for at least three screenshot

@@ -149,13 +149,14 @@ func aRecordOutsideTheVocabularyIsTheDevicesFailureNeverASuccess() {
 }
 
 @Test
-func everyRefusedEditSaysWhyAndAPendingOneSaysNothingButAnAdd() {
+func refusedPlaylistEditsExplainWhyAndRecordedCreatesAndAddsConfirm() {
     func notice(_ record: String, _ edit: DulcetPlaylistEdit = .delete(playlistID: "p1")) -> String? {
         DulcetPlaylistPresentation.notice(for: DulcetPlaylistEditResult(record: record, localID: nil, errorKind: nil), edit: edit)
     }
     #expect(notice("pending") == nil)
     #expect(notice("compactedAway") == nil)
     #expect(notice("unchanged") == nil)
+    #expect(notice("pending", .create(name: "Road Mix", songs: ["t"])) == "Created “Road Mix”.")
     #expect(notice("pending", .append(playlistID: "p1", songs: ["t"])) == DulcetStrings.playlistAdded)
     #expect(notice("pending", .appendAlbum(playlistID: "p1", albumID: "a")) == DulcetStrings.playlistAdded)
     #expect(notice("invalid", .create(name: " ", songs: [])) == DulcetStrings.playlistNameRequired)

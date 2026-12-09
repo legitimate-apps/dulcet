@@ -8330,6 +8330,11 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-09 — Adding to a playlist from Now Playing preserves the open player on iPhone and iPad
+(§18.6).** The chooser closes back to the panel that opened it, including Up Next. Once the device
+records a new playlist, a brief confirmation names it. Closing the player returns to the underlying
+page, where one tap on the mini-player opens it again.
+
 **2026-12-09 — Play on a new queue starts in one engine step (§12.10, §14.1).** Play on an album, an
 artist's Shuffle or a search result now reaches the engine as `handOver(plan, playing: true)`, as a
 playing skip does, instead of a stop, a prepare that waits for Ready on the main actor, and then a
