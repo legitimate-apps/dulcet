@@ -2086,12 +2086,15 @@ seekable**), and rating/favourite where the user's role permits it. Not supporte
 from system UI, playback-rate control, and chapter navigation. Metadata updates are ordered — Now
 Playing is updated after `Ready` and after each `AttemptReplaced`. A remote next or previous keeps
 the play state exactly as the in-app skip does (§14.1). Apple also publishes the known
-track metadata at `Preparing`, after audio-session activation, with elapsed time zero and playback
-rate zero until playback starts; stream readiness and artwork must not gate the entry's existence.
+track metadata at `Preparing`, after audio-session activation, with elapsed time zero; the entry is
+paused, rate zero, only when the start was not asked to play. A start asked to play — a skip while
+playing — is published playing, at its rate, from the first write (2026-12-08); stream readiness and
+artwork must not gate the entry's existence.
 Late duration and seekability update both the system entry and the core observation. Release
 withdraws the entry at once; a stop first marks it paused and withdraws it only if no `prepare`
 follows within the 2 s handover (§12.9), so the next start replaces the entry instead of leaving
-"Not Playing". Transport samples restore an evicted system dictionary from retained
+"Not Playing". A skip while playing is one engine command, `handOver`, that stops and prepares in a
+single step and never marks the outgoing entry paused. Transport samples restore an evicted system dictionary from retained
 metadata. Commands arriving for a stale session are rejected, not applied to the current one.
 
 **Revision 106.** Rating and like are **not registered** with the system command centre until a
@@ -2103,8 +2106,10 @@ URL, because every artwork URL this client can build carries credentials. Every 
 engine, and the stop clears its artwork, so an attempt that keeps its session -- Try Again (§12.1) --
 has the artwork delivered again rather than treated as already there. Elapsed time is written
 when the transport changes (play, pause, seek, rate, buffering) or when the system's own
-extrapolation has drifted by more than 0.75 s, not on every position sample; while **buffering** the
-entry stays "playing" with rate 0, so the lock-screen scrubber does not run ahead of the audio.
+extrapolation has drifted by more than 0.75 s, not on every position sample; while **buffering**
+after playback has begun the entry stays "playing" with rate 0, so the lock-screen scrubber does not
+run ahead of the audio. Before the first progress a wanted start keeps its rate: iOS derives the
+system's Playing or Paused from the rate alone, so a rate of zero shows Play (2026-12-08).
 
 ### 12.11 External system surfaces
 
@@ -2989,6 +2994,15 @@ death, single source of truth for every surface. Per-account, single active acco
 
 `sourceContext` records where the entry came from (album X, playlist Y, search Z) so the UI can say
 "playing from" and so "play next" behaves sensibly.
+
+**Reading it while it plays (2026-12-08).** Playback publishes a queue snapshot about twice a
+second. The queue store keeps the active account's queue as it last read it and reads the database
+again only after a write to `queue_state`, `queue_entry` or `active_queue` anywhere in the process:
+every database opened through `DulcetDatabaseStore.open` counts its committed writes to those
+tables, and the store counts its own. Account removal deletes those tables through another
+composition's database (§14.7), and that counts too. A write that bypassed both (raw SQL on a driver
+not opened through `DulcetDatabaseStore.open`) would leave the snapshot stale, so the queue tables
+are written only through the store and `removeAccountData`. No other process opens the database.
 
 **Editing (revision 106).** Every edit names a `QueueEntryId`, never a track, because a track may
 be queued twice. *Play Next* inserts immediately after the current entry in the order given; *Play
@@ -8310,6 +8324,73 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-09 — A skip while playing tells the system Playing throughout (§12.10, §14.1).** On the
+test iPhone a Next pressed while music played showed Play on the Lock Screen for about 1.5 s before
+the new track sounded, about 1.9 s after the press (OBSERVED in the device log: the app published
+rate 0 at the press, the system logged Playing to Paused 0.35 s later and Paused to Playing 1.47 s
+after that). iOS ignores a third-party app's playback state and derives Playing or Paused from the
+Now Playing rate. Three writes put a zero there: the stop before every start marked the outgoing
+entry paused; the new entry was published before its start was asked to play; and buffering before
+the first progress published rate 0. A skip that keeps playing (§14.1) is now one engine command,
+`handOver(plan, playing: true)`: it stops the current attempt and prepares the next in one step,
+never marks the outgoing entry paused, and asks the new item to play before publishing it.
+Buffering before the first progress keeps the rate for every start asked to play, not only a skip;
+a stall after progress began still writes rate 0. Whether a skip is handed over playing is decided
+when its plan arrives, not when Next is pressed: a Pause, a call or a lost output while the plan
+resolves withdraws the autoplay, and the skip opens paused through stop-then-prepare. Once handed
+over, a Pause before Ready is sent to the engine and Ready does not then play it. Before Ready there
+is no transport to write, so a hand-over that stops before Ready (a Pause, a failure, an expired
+source, a call, a lost output) publishes its entry again at once as not playing; a failure never
+brings the Ready that would otherwise correct it. A hand-over interrupted before Ready resumes by
+itself when the interruption ends with the system's resume hint, as a playing track does. A start
+not asked to play and a resume at a saved position keep stop-then-prepare. No skip uses the preloaded item: every
+start, including Next, discards the preload and opens the next track afresh, so the wait to sound is
+still the new item's open and Ready; promoting the preload on Next is open work. OBSERVED:
+`testNextWhilePlayingNeverPublishesPausedBeforeTheNewTrackSounds` (production engine and controller;
+with the old sequence it recorded a paused transport and two paused publications of the new track);
+`testPauseWhileAPlayingSkipResolvesOpensTheNextTrackPaused`,
+`aPlayingHandOverPublishesTheNewTrackPlayingAndAPauseBeforeReadyShowsPaused` and
+`aHandOverThatStopsBeforeReadyStopsShowingPlaying` (failure, interruption, lost output).
+OBSERVED on the test iPhone with this change, two in-app Next presses on a streamed album: the
+system logged no change from Playing and no zero rate, and each new track sounded about 0.9 s after
+the press, against about 1.9 s before. A press on the Lock Screen itself was not driven.
+
+**2026-12-09 — Track rows and arriving covers stay off the main thread while music plays (§3.1,
+§18.2).** An Instruments trace of the round-18 DEV build on an iPhone, scrolling Listen Now with a
+song playing, put two costs on the main thread. About a third of its time went to artwork: every
+cover that arrived planned the shared cache budget three times on the main thread, each plan
+reading the settings row and the cached-stream total and looking up every downloaded track and
+its album one query at a time. And every track row alive in any tab re-evaluated, in bursts of
+40–160 ms every one to two seconds, each just after a playback publication that was not a pure
+position tick: rows asked the store whether their track was the current one by reading the whole
+snapshot. Rows now read only the current track's identity, which only a change of track notifies.
+An artwork trim's database reads -- budget, cached-stream total and the artwork downloads keep,
+now one query -- run once per trim on the planner lane and connection My Library's plans use;
+the trim's three plans are memory only (the binding checks every plan makes stay). Covers that
+arrive together share one trim, started a quarter-second after the first, and a cover is shown
+without waiting for its trim. Protecting downloaded artwork also deletes durable offline covers
+the list leaves out, and the list is now read before the trim's awaits, so a trim during which a
+download saved its full-size cover starts again from a fresh read; inputs read through a client
+replaced meanwhile are dropped. OBSERVED: `aTrackRowHearsOnlyAChangeOfCurrentTrack` (fails with
+the old snapshot read), `aBurstOfRequestsSharesOneRunAndRequestsDuringItOneMore` (DulcetKit),
+`artworkInputsReadByThePlannerPlanExactlyAsThePolicyDoes` (core),
+`testArtworkTrimReadsItsInputsOffMainAndPlansAsThePolicyDoes` (Apple; targets only, no downloads)
+and `testATrimReadBeforeADownloadCompletesKeepsThatAlbumsDurableCover` (Apple; fails without the
+fresh read). Which playback field
+changes between ticks on a device is not identified; the fix does not depend on it. The
+frame-time effect on a device is ASSUMED until it is traced again.
+
+**2026-12-08 — A playback publication reads the queue only after it changes (§14.1).** The
+round-18 Listen Now trace spent about 0.3 s of main-thread time per 29 s of playing scroll in queue
+snapshots, each a full SQLite read of the active queue. The store now keeps the last read and reads
+again only after a process-wide count of queue-table writes moves. Every write path was audited:
+the store itself, and account removal through the download composition's database (on Android a
+separately opened driver); migrations run before any store exists, and the widget extension does
+not link the core. OBSERVED: `publicationsWithNoQueueChangeReadTheQueueAtMostOnce` (50 idle
+snapshots read the queue 150 times before, 0 after) and the snapshot-matches-a-fresh-load tests for
+edits, AutoPlay, a server switch, a relaunch and a write from another composition (the last fails
+with the driver-level count removed). The frame-time effect on a device is ASSUMED until traced.
 
 **2026-12-08 — A library page costs the main thread no database work unless My Library changes
 (§29.9).** An Instruments trace of the round-17 DEV build on an iPhone put the longest freezes,

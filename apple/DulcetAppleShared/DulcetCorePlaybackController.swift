@@ -1129,7 +1129,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             abandonPreload(reason: "queue-finished")
             execute(.stop(commandID: commandID("queue-finished")))
         }
-        start(transition.startDirective, presentsPausedSelection: transition.startDirective?.shouldAutoPlay == false)
+        start(transition.startDirective, presentsPausedSelection: transition.startDirective?.shouldAutoPlay == false,
+            handsOverPlayback: transition.startDirective?.shouldAutoPlay == true)
     }
 
     // MARK: Queue editing (spec §14.1, §14.2)
@@ -1284,7 +1285,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private func start(_ directive: ApplePlaybackStartDirectiveDto?, allowsUnavailableServerProbe: Bool = false,
         preservingRouteRecovery: Bool = false, presentsPausedSelection: Bool = false,
-        continuingAtBoundary: Bool = false) {
+        continuingAtBoundary: Bool = false, handsOverPlayback: Bool = false) {
         attemptAwaitingLocalMedia = nil
         guard let directive else {
             publish(queueClient.snapshot())
@@ -1357,7 +1358,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 Self.log.notice("queue metadata recovered for start")
                 startKnownTrack(track, directive: directive, shouldAutoPlay: pending.shouldAutoPlay,
                     allowsUnavailableServerProbe: allowsUnavailableServerProbe,
-                    presentsPausedSelection: presentsPausedSelection)
+                    presentsPausedSelection: presentsPausedSelection, handsOverPlayback: handsOverPlayback)
             }
             guard let operation = lookupQueuedTrack?(trackID, complete) else {
                 complete(nil)
@@ -1379,11 +1380,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         startKnownTrack(track, directive: directive, shouldAutoPlay: shouldAutoPlay,
-            allowsUnavailableServerProbe: allowsUnavailableServerProbe, presentsPausedSelection: presentsPausedSelection)
+            allowsUnavailableServerProbe: allowsUnavailableServerProbe, presentsPausedSelection: presentsPausedSelection,
+            handsOverPlayback: handsOverPlayback)
     }
 
     private func startKnownTrack(_ track: DulcetTrack, directive: ApplePlaybackStartDirectiveDto,
-        shouldAutoPlay: Bool, allowsUnavailableServerProbe: Bool, presentsPausedSelection: Bool) {
+        shouldAutoPlay: Bool, allowsUnavailableServerProbe: Bool, presentsPausedSelection: Bool,
+        handsOverPlayback: Bool = false) {
+        // A skip while playing (spec §14.1): the engine replaces its item in one step and keeps
+        // playing, so the system never sees the old entry paused or the new one opening paused.
+        // Only from the top: a resumed start must not sound its first moments before the seek.
+        let handOverPlaying = handsOverPlayback && shouldAutoPlay && directive.resumePositionMilliseconds <= 0
         routePlaybackWanted = shouldAutoPlay
         let staged = presentsPausedSelection && !shouldAutoPlay && presentPausedSelection(track, directive: directive)
         if staged {
@@ -1427,6 +1434,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             )
             if staged {
                 prepare(plan)
+            } else if handOverPlaying {
+                handOver(plan)
             } else {
                 execute(.stop(commandID: commandID("replace"))) { [weak self] _ in
                     guard let self, isCurrentStart(directive.attemptId) else { return }
@@ -1453,7 +1462,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 self.start(directive, allowsUnavailableServerProbe: allowsUnavailableServerProbe,
                            preservingRouteRecovery: self.routeRecoveryBegan != nil,
                            presentsPausedSelection: presentsPausedSelection,
-                           continuingAtBoundary: self.boundaryTransportRecoveryAttempt == directive.attemptId)
+                           continuingAtBoundary: self.boundaryTransportRecoveryAttempt == directive.attemptId,
+                           handsOverPlayback: handsOverPlayback)
             }
             downloads.whenLocalMediaSettles(resume)
             let limit = localMediaSettleLimit
@@ -1548,6 +1558,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 )
                 if staged {
                     self.prepare(plan)
+                } else if handOverPlaying, self.pendingStarts[directive.attemptId]?.shouldAutoPlay == true {
+                    // Read again here, not when the skip was pressed: a Pause, a call or a lost
+                    // output while the plan resolved withdrew the autoplay, and the skip then
+                    // opens paused through the stop-then-prepare below.
+                    self.handOver(plan)
                 } else {
                     self.execute(.stop(commandID: self.commandID("replace"))) { [weak self] _ in
                         guard let self, !identityRejected, identityAccess?.authorized != false,
@@ -1584,6 +1599,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private func prepare(_ plan: DulcetPlaybackPlan) {
         execute(.prepare(commandID: commandID("prepare"), plan: plan)) { [weak self] outcome in
+            guard case .accepted = outcome else {
+                self?.pendingStarts[plan.attemptID.rawValue] = nil
+                return
+            }
+        }
+    }
+
+    /// The stop and the prepare of a playing skip as one engine step. Being one step, no later
+    /// start can come between them, which a separate stop's completion has to check for.
+    private func handOver(_ plan: DulcetPlaybackPlan) {
+        pendingStarts[plan.attemptID.rawValue]?.engineAutoplays = true
+        execute(.handOver(commandID: commandID("skip"), plan: plan, playing: true)) { [weak self] outcome in
             guard case .accepted = outcome else {
                 self?.pendingStarts[plan.attemptID.rawValue] = nil
                 return
@@ -2345,6 +2372,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard pendingStarts[session.attemptId] != nil,
               session.phase != Self.failedPhase, session.phase != Self.stoppedPhase else { return false }
         pendingStarts[session.attemptId]?.shouldAutoPlay = false
+        if pendingStarts[session.attemptId]?.engineAutoplays == true {
+            // A handed-over skip is already starting in the engine: it stops there too, and the
+            // Play that resumes the hold plays it on Ready as any held start.
+            pendingStarts[session.attemptId]?.engineAutoplays = false
+            execute(.pause(commandID: commandID("pause")))
+        }
         _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: session.attemptId)
         routePlaybackWanted = false
         routeRecoveryTask?.cancel(); routeRecoveryTask = nil
@@ -3261,6 +3294,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 private struct PendingStart {
     var shouldAutoPlay: Bool
     let resumePositionMilliseconds: Int64
+    /// The engine was handed this start playing (`handOver`), so it sounds without waiting for
+    /// the autoplay after Ready, and a Pause while it opens must reach the engine.
+    var engineAutoplays = false
 }
 
 private final class DulcetCoreRemoteCommandBridge: DulcetRemotePlaybackCommandRouting,

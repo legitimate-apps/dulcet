@@ -200,6 +200,26 @@ internal class OfflineLibraryReconcilePlanner(private val database: DulcetDataba
         return OfflineLibraryPlan(reconcileWouldChange(serverId, members, complete, protected, allowNewDownloads), hydration)
     }
 
+    /**
+     * What an artwork trim's plans read from the database ([OfflineLibraryPolicy.planArtworkCache]),
+     * so a cover arriving costs the main thread no SQLite. Null when the stored binding is not
+     * [mediaBindingEpoch]: the caller then lets the policy plan by itself.
+     */
+    fun artworkCacheInputs(
+        serverId: String,
+        mediaBindingEpoch: String?,
+        protected: Set<DownloadIdentity>,
+    ): ArtworkCacheInputs? {
+        val stored = database.libraryDepthQueries.selectEntry(serverId, MEDIA_BINDING_CATEGORY, MEDIA_BINDING_KEY)
+            .executeAsOneOrNull()
+        if (!sameMediaBindingEpoch(mediaBindingEpoch, stored)) return null
+        return ArtworkCacheInputs(
+            database.offlineLibraryQueries.selectSettings(serverId).executeAsOneOrNull()?.cache_budget_bytes,
+            database.offlineLibraryQueries.selectCompletedCacheBytes(serverId).executeAsOne(),
+            readProtectedArtworkKeys(database, serverId, protected),
+        )
+    }
+
     /** Mirrors the policy's collection reconcile (honorSetting false), answering whether it would write. */
     private fun reconcileWouldChange(
         serverId: String,

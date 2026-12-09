@@ -2772,8 +2772,9 @@ struct AVPlayerEngineTests {
     @Test
     func aStallKeepsTheSystemEntryPlayingAtRateZeroUntilPlaybackResumes() async throws {
         let mediaControls = RecordingSystemMediaControls()
+        let clock = ManualAVPlayerEngineClock()
         let engine = DulcetAVPlayerEngine(
-            clock: ManualAVPlayerEngineClock(),
+            clock: clock,
             usesAVFoundationMediaStack: false,
             audioSession: RecordingAudioSession(),
             systemMediaControls: mediaControls
@@ -2782,6 +2783,8 @@ struct AVPlayerEngineTests {
         _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: current))
         engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
         _ = await execute(engine, .play(commandID: .init("play")))
+        // A stall mid-track: the audio has been heard.
+        clock.tick(isPlaying: true, mediaPosition: 1, monotonicUptimeNanoseconds: 1_000_000_000)
         let before = mediaControls.transports.count
 
         engine.reportCurrentItemStalledForTesting()
@@ -2790,6 +2793,128 @@ struct AVPlayerEngineTests {
         #expect(stalled.0 == current.playbackSessionID)
         #expect(stalled.3, "still playing to the listener")
         #expect(stalled.2 == 0, "but the system must not extrapolate while stalled")
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    /// Before the first progress, a start that wants to play keeps its rate while it buffers:
+    /// iOS derives Playing or Paused from the Now Playing rate alone, so a zero here shows Play on
+    /// the Lock Screen through every skip's opening.
+    @Test
+    func bufferingBeforeTheFirstProgressKeepsAWantedStartPlayingAtItsRate() async throws {
+        let mediaControls = RecordingSystemMediaControls()
+        let engine = DulcetAVPlayerEngine(
+            clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: false,
+            audioSession: RecordingAudioSession(),
+            systemMediaControls: mediaControls
+        )
+        let current = plan(session: "opening-session", attempt: "opening-attempt")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: current))
+        engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
+        _ = await execute(engine, .play(commandID: .init("play")))
+        let before = mediaControls.transports.count
+
+        engine.reportCurrentItemStalledForTesting()
+
+        let opening = try #require(mediaControls.transports.dropFirst(before).last)
+        #expect(opening.3, "the start is wanted")
+        #expect(opening.2 > 0, "a zero rate reads as Paused on iOS")
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    /// `.handOver` itself, as a playing Next sends it: the outgoing attempt is skipped by the
+    /// person, its entry is never written paused, and the new entry is published playing. A Pause
+    /// before the new item is Ready must reach the system at once, and Ready must not undo it.
+    @Test
+    func aPlayingHandOverPublishesTheNewTrackPlayingAndAPauseBeforeReadyShowsPaused() async throws {
+        let mediaControls = RecordingSystemMediaControls()
+        let clock = ManualAVPlayerEngineClock()
+        let engine = DulcetAVPlayerEngine(
+            clock: clock,
+            usesAVFoundationMediaStack: false,
+            audioSession: RecordingAudioSession(),
+            systemMediaControls: mediaControls
+        )
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        let outgoing = plan(session: "outgoing-session", attempt: "outgoing-attempt", title: "Outgoing")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: outgoing))
+        engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
+        _ = await execute(engine, .play(commandID: .init("play")))
+        clock.tick(isPlaying: true, mediaPosition: 1, monotonicUptimeNanoseconds: 1_000_000_000)
+        let transportsBefore = mediaControls.transports.count
+        let publicationsBefore = mediaControls.publications.count
+        let incoming = plan(session: "incoming-session", attempt: "incoming-attempt", title: "Incoming")
+
+        let outcome = await execute(engine, .handOver(commandID: .init("skip"), plan: incoming, playing: true))
+
+        #expect(outcome == .accepted(commandID: .init("skip")))
+        #expect(events.snapshot.contains {
+            if case let .skipped(attemptID, _, reason) = $0 { attemptID == outgoing.attemptID && reason == .user }
+            else { false }
+        }, "The outgoing attempt is skipped by the person, as after a stop")
+        let pausedTransports = mediaControls.transports.dropFirst(transportsBefore).filter { !$0.3 || $0.2 <= 0 }
+        #expect(pausedTransports.isEmpty, "The outgoing entry must never be written paused")
+        let opened = Array(mediaControls.publications.dropFirst(publicationsBefore))
+        #expect(opened.map(\.metadata.title) == ["Incoming"])
+        #expect(opened.allSatisfy { $0.isPlaying && $0.rate > 0 }, "The new entry is published playing")
+
+        _ = await execute(engine, .pause(commandID: .init("pause")))
+        let paused = try #require(mediaControls.publications.last)
+        #expect(paused.metadata.title == "Incoming")
+        #expect(!paused.isPlaying, "A Pause before Ready must show Paused at once")
+
+        engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
+        let ready = try #require(mediaControls.publications.last)
+        #expect(!ready.isPlaying, "Ready must not show the paused skip as playing")
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    /// A handed-over track that stops before Ready -- it fails, a call takes the audio, the
+    /// output is lost -- must stop showing Playing at once: a failure brings no Ready, and the
+    /// entry published playing would otherwise stay Playing at rate 1 with nothing sounding.
+    @Test(arguments: ["failure", "interruption", "lostOutput"])
+    func aHandOverThatStopsBeforeReadyStopsShowingPlaying(_ cause: String) async throws {
+        let mediaControls = RecordingSystemMediaControls()
+        let clock = ManualAVPlayerEngineClock()
+        let audioSession = RecordingAudioSession()
+        let engine = DulcetAVPlayerEngine(
+            clock: clock,
+            usesAVFoundationMediaStack: false,
+            audioSession: audioSession,
+            systemMediaControls: mediaControls
+        )
+        let outgoing = plan(session: "outgoing-session", attempt: "outgoing-attempt", title: "Outgoing")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: outgoing))
+        engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
+        _ = await execute(engine, .play(commandID: .init("play")))
+        clock.tick(isPlaying: true, mediaPosition: 1, monotonicUptimeNanoseconds: 1_000_000_000)
+        let incoming = plan(session: "incoming-session", attempt: "incoming-attempt", title: "Incoming")
+        _ = await execute(engine, .handOver(commandID: .init("skip"), plan: incoming, playing: true))
+        try #require(mediaControls.publications.last?.isPlaying == true)
+
+        switch cause {
+        case "failure":
+            engine.reportCurrentItemFailedForTesting(.transport)
+        case "interruption":
+            audioSession.publish(.interruptionBegan)
+            _ = await engine.probeQueueLivenessForTesting()
+        default:
+            audioSession.publish(.routeChanged(old: .bluetooth, new: .builtIn, becomingNoisy: true))
+            _ = await engine.probeQueueLivenessForTesting()
+        }
+
+        let stopped = try #require(mediaControls.publications.last)
+        #expect(stopped.metadata.title == "Incoming")
+        #expect(!stopped.isPlaying, "\(cause) before Ready left the system showing Playing")
+
+        if cause == "interruption" {
+            // The skip was playing when the call came, so it resumes by itself when the system
+            // allows it, before or after Ready, and says so.
+            audioSession.publish(.interruptionEnded(systemAllowsResume: true))
+            _ = await engine.probeQueueLivenessForTesting()
+            #expect(mediaControls.publications.last?.isPlaying == true, "The resumed skip shows Playing")
+        }
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 

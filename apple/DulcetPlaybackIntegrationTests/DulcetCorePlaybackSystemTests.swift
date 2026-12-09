@@ -1281,6 +1281,108 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
+    /// A Next while music plays, on the path with no preloaded item (the successor resolved
+    /// after the press), through the production engine and its system controls. The lock screen,
+    /// Control Center, headphones and the car read this entry: on iOS a zero rate in it reads as
+    /// paused, and the lock screen showed Play for 1.5 s while the skip opened (OBSERVED on the
+    /// test iPhone, 2026-12-08). From the press to the new track's Ready, every write must say
+    /// playing, at a rate, and nothing may withdraw the entry.
+    func testNextWhilePlayingNeverPublishesPausedBeforeTheNewTrackSounds() async throws {
+        let fixture = makeFixture(tracks: ["a", "b", "c"])
+        let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
+        let controls = SkipRecordingSystemControls()
+        let engine = DulcetAVPlayerEngine(clock: CapabilityTestClock(), usesAVFoundationMediaStack: false,
+            systemMediaControls: controls)
+        let controller = DulcetCorePlaybackController(queueClient: queue, engine: engine, catalog: fixture.tracks)
+        controller.configure(account: account(provider))
+        defer { controller.disconnect(); queue.close() }
+
+        controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        await fixture.waitFor { controls.writes.contains { $0.title == "Track a" } }
+        engine.reportCurrentItemReadyForTesting(duration: 120, seekability: .seekable)
+        await fixture.waitFor { controller.currentPresentation.nowPlaying?.isPlaying == true }
+        XCTAssertEqual(controller.currentPresentation.nowPlaying?.isPlaying, true, "Track a must be playing")
+        let playing = try XCTUnwrap(queue.snapshot().snapshot?.currentSession)
+        let pressed = controls.writes.count
+        let clearsBefore = controls.clears
+
+        XCTAssertTrue(controls.send(.next(sessionID: .init(playing.playbackSessionId))),
+            "The system's Next must reach the queue")
+        await fixture.waitFor { controls.writes.contains { $0.title == "Track b" } }
+        let next = try XCTUnwrap(queue.snapshot().snapshot?.currentSession)
+        XCTAssertNotEqual(next.playbackSessionId, playing.playbackSessionId)
+        engine.reportCurrentItemReadyForTesting(duration: 120, seekability: .seekable)
+        await fixture.waitFor { controller.currentPresentation.nowPlaying?.phase == .ready
+            || controller.currentPresentation.nowPlaying?.isPlaying == true }
+        try await Task.sleep(for: .milliseconds(100))
+
+        let afterPress = Array(controls.writes.dropFirst(pressed))
+        XCTAssertTrue(afterPress.contains { $0.title == "Track b" }, "The skip must publish the new track")
+        let paused = afterPress.filter { !$0.isPlaying || $0.rate <= 0 }
+        XCTAssertEqual(paused.map(\.description), [],
+            "A skip while playing wrote a paused or zero-rate entry the system shows as Play")
+        XCTAssertEqual(controls.clears, clearsBefore, "A skip must not withdraw the Now Playing entry")
+        XCTAssertEqual(controller.currentPresentation.nowPlaying?.isPlaying, true,
+            "The skip keeps playing: the intent stays wanted")
+    }
+
+    /// The other side of a handed-over skip: the engine is already starting the new track, so a
+    /// Pause pressed while it opens must reach the engine, and Ready must not then play it.
+    func testPauseWhileAHandedOverSkipOpensPausesTheEngineAndReadyDoesNotPlay() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        fixture.controller.send(.next)
+        let next = try await fixture.waitForPrepare(rawID: "b", after: 1)
+        XCTAssertEqual(fixture.engine.handOvers, [true], "A playing skip is one handover that keeps playing")
+        let plays = fixture.engine.count("play")
+        fixture.controller.send(.pause)
+        await fixture.waitFor { fixture.engine.count("pause") > 0 }
+        XCTAssertEqual(fixture.engine.count("pause"), 1, "The opening skip must be paused in the engine")
+        fixture.emit(.ready(attemptID: next, duration: 120, seekability: .seekable))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.engine.count("play"), plays, "Ready after a Pause must not play the skip")
+        XCTAssertNotEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
+    }
+
+    /// A Pause pressed while a playing skip's plan is still resolving -- before anything reaches
+    /// the engine -- wins: the next track opens paused and Ready does not play it. Handed over
+    /// playing, it sounded while the app showed it paused.
+    func testPauseWhileAPlayingSkipResolvesOpensTheNextTrackPaused() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        var releaseSecond: (() -> Void)?
+        fixture.controller.resolvePlayback = { client, request, completion in
+            if request.itemId.rawId == "b" {
+                return client.startResolve(request: request) { outcome in
+                    Task { @MainActor in releaseSecond = { completion(outcome) } }
+                }
+            }
+            return client.startResolve(request: request, completion: completion)
+        }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        fixture.controller.send(.next)
+        await fixture.waitFor { releaseSecond != nil }
+        let release = try XCTUnwrap(releaseSecond, "The skip's resolution must be held")
+
+        fixture.controller.send(.pause)
+        release()
+        let next = try await fixture.waitForPrepare(rawID: "b", after: 1)
+
+        XCTAssertEqual(fixture.engine.handOvers, [], "A skip paused while it resolved must not be handed over playing")
+        let plays = fixture.engine.count("play")
+        fixture.emit(.ready(attemptID: next, duration: 120, seekability: .seekable))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.engine.count("play"), plays, "Ready after the Pause must not play the skip")
+        XCTAssertNotEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
+    }
+
 #if !os(tvOS)
     func testPausedNextPublishesItsCachedArtworkAndCannotOverwriteAnUnreadSuccessor() async throws {
         let fixture = makeFixture(tracks: ["a", "b", "c"])
@@ -3680,6 +3782,9 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
     var rejectNextSeek = false
     var holdPreloadCompletions = false
     var holdStopCompletions = false
+    private var handOverPlaying: [Bool] = []
+    /// One value per `handOver`, its `playing`.
+    var handOvers: [Bool] { lock.withLock { handOverPlaying } }
     private var heldStops: [(DulcetPlaybackCommandOutcome, DulcetPlaybackCommandCompletion)] = []
 
     func completeHeldStops() {
@@ -3718,6 +3823,19 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
         _ command: DulcetPlaybackCommand,
         completion: @escaping DulcetPlaybackCommandCompletion
     ) {
+        if case let .handOver(commandID, plan, playing) = command {
+            // A stop and a prepare in one step, as the engine does it; tests that count either
+            // see both, and `handOvers` names the skips that kept playing.
+            lock.withLock {
+                recorded.append(.init(kind: "stop", attempt: nil, session: nil, title: nil))
+                recorded.append(.init(kind: "prepare", attempt: plan.attemptID.rawValue,
+                                      session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
+                                      container: plan.expectedContainer))
+                handOverPlaying.append(playing)
+            }
+            completion(.accepted(commandID: commandID))
+            return
+        }
         let entry: RecordedCommand
         let outcome: DulcetPlaybackCommandOutcome
         switch command {
@@ -3840,6 +3958,58 @@ private final class HeldAutoplayOperation: NSObject, AppleLibraryBrowseOperation
 }
 
 /// Readiness and failure are injected explicitly; no media or timer samples race the capability check.
+/// Every write the engine makes to the system's Now Playing entry, publication or transport, in
+/// order, with what the system would read from it.
+private final class SkipRecordingSystemControls: DulcetSystemMediaControlling, @unchecked Sendable {
+    struct Write: CustomStringConvertible {
+        let title: String?
+        let isPlaying: Bool
+        let rate: Double
+        var description: String { "\(title ?? "transport") playing=\(isPlaying) rate=\(rate)" }
+    }
+
+    private let lock = NSLock()
+    private var handler: (@Sendable (DulcetRemotePlaybackCommand) -> Bool)?
+    private var shown: (session: DulcetPlaybackSessionID, title: String)?
+    private var writeStorage: [Write] = []
+    private var clearStorage = 0
+
+    var writes: [Write] { lock.withLock { writeStorage } }
+    var clears: Int { lock.withLock { clearStorage } }
+
+    func setCommandHandler(_ handler: (@Sendable (DulcetRemotePlaybackCommand) -> Bool)?) {
+        lock.withLock { self.handler = handler }
+    }
+
+    func publish(_ state: DulcetSystemNowPlayingState) {
+        lock.withLock {
+            shown = (state.sessionID, state.metadata.title)
+            writeStorage.append(.init(title: state.metadata.title, isPlaying: state.isPlaying,
+                                      rate: state.isPlaying ? state.rate : 0))
+        }
+    }
+
+    func updateTransport(sessionID: DulcetPlaybackSessionID, position: TimeInterval, rate: Double, isPlaying: Bool) {
+        lock.withLock {
+            // As the platform controls: a transport for an entry no longer shown writes nothing.
+            guard shown?.session == sessionID else { return }
+            writeStorage.append(.init(title: nil, isPlaying: isPlaying, rate: isPlaying ? rate : 0))
+        }
+    }
+
+    func clear() {
+        lock.withLock {
+            clearStorage += 1
+            shown = nil
+        }
+    }
+
+    func send(_ command: DulcetRemotePlaybackCommand) -> Bool {
+        let handler = lock.withLock { self.handler }
+        return handler?(command) ?? false
+    }
+}
+
 private struct CapabilityTestClock: DulcetAVPlayerEngineClock {
     var wallClockNow: Date { Date() }
     func sample(player: AVQueuePlayer) -> DulcetAVPlayerEngineClockSample {

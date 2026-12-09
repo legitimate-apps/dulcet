@@ -108,6 +108,146 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertEqual(controller.missingAutomaticDownloadDetails()?.enabled, true)
     }
 
+    /// A cover arriving trims the artwork cache. The trim's database reads happen once, off the
+    /// main thread; the plans it then makes match the policy's own and read nothing on main.
+    func testArtworkTrimReadsItsInputsOffMainAndPlansAsThePolicyDoes() async throws {
+        let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let server = try ProductionPathLoopbackServer(audio: try Data(contentsOf: audioURL), answersIdentity: true,
+                                                      mediaEnding: .complete)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-artwork-plan-\(UUID())")
+        let databaseName = "dulcet-artwork-plan-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(databaseName: databaseName, downloadRootURL: root,
+                                                      sessionConfiguration: .ephemeral)
+        let context = DownloadIntegrationContext(controller: controller, downloadRoot: root,
+            baseURL: server.baseURL.absoluteString, databaseName: databaseName)
+        defer { context.tearDown(); server.stop(); removeAdapterTestDatabase(databaseName) }
+        controller.configure(account: DulcetPlaybackAccount(providerInstanceID: providerInstanceID,
+            normalizedServerURL: server.baseURL.absoluteString, username: fixtureUsername, password: fixturePassword,
+            allowLocalHTTP: true, credentialGeneration: 1))
+        controller.setAutomaticDownloadsEnabled(false)
+        try await waitUntil(timeout: .seconds(5), failureMessage: "cache policy did not reconcile") {
+            controller.offlineLibraryStorage.cacheBudgetBytes > 0
+        }
+        // Let the start-up reconcile and its follow-ups finish: a trim that meets one skips itself.
+        for _ in 0..<50 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(300))
+        let budget = controller.offlineLibraryStorage.cacheBudgetBytes
+        let intents: [DulcetArtworkCacheIntent] = [
+            .reconcile(reservationBytes: 0, budgetBytesOverride: nil),
+            .reconcile(reservationBytes: 1_000, budgetBytesOverride: nil),
+            .reconcile(reservationBytes: 0, budgetBytesOverride: budget / 2),
+            .clear,
+        ]
+        for intent in intents {
+            let reads = controller.artworkInputReadsStarted
+            let answer = await controller.artworkCachePlanner(serverID: providerInstanceID, intent: intent)
+            let planner = try XCTUnwrap(answer, "no planner for \(intent)")
+            XCTAssertEqual(controller.artworkInputReadsStarted, reads + 1)
+            let mainThreadPlans = controller.artworkMainThreadPlansRun
+            // A trim plans three times: before protecting, before trimming, and to report.
+            let planned = (0..<3).compactMap { _ in planner(4_096, 512) }
+            XCTAssertEqual(controller.artworkMainThreadPlansRun, mainThreadPlans, "a trim planned on the main thread")
+            XCTAssertEqual(planned.count, 3)
+            let direct = try XCTUnwrap(controller.artworkCachePlan(serverID: providerInstanceID, evictableBytes: 4_096,
+                                                                   pinnedBytes: 512, intent: intent))
+            XCTAssertEqual(planned.first?.targetEvictableBytes, direct.targetEvictableBytes, "\(intent)")
+            XCTAssertEqual(Set(planned.first?.protectedArtworkKeys ?? []), Set(direct.protectedArtworkKeys))
+        }
+        let otherAccount = await controller.artworkCachePlanner(serverID: "another-account", intent: .clear)
+        XCTAssertNil(otherAccount)
+    }
+
+    /// A trim reads the covers downloads keep before it protects them, and protecting deletes the
+    /// durable covers left off that list. An album download completing between the read and the
+    /// protect saves its full-size cover in that gap; the trim must not delete it.
+    func testATrimReadBeforeADownloadCompletesKeepsThatAlbumsDurableCover() async throws {
+        let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let server = try ProductionPathLoopbackServer(audio: try Data(contentsOf: audioURL), answersIdentity: true,
+                                                      mediaEnding: .complete)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-artwork-race-\(UUID())")
+        let databaseName = "dulcet-artwork-race-\(UUID()).db"
+        let controller = DulcetCoreDownloadController(databaseName: databaseName, downloadRootURL: root,
+                                                      sessionConfiguration: .ephemeral)
+        let context = DownloadIntegrationContext(controller: controller, downloadRoot: root,
+            baseURL: server.baseURL.absoluteString, databaseName: databaseName)
+        let artworkRoot = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-artwork-race-art-\(UUID())")
+        defer {
+            context.tearDown(); server.stop(); removeAdapterTestDatabase(databaseName)
+            try? FileManager.default.removeItem(at: artworkRoot)
+        }
+        let account = DulcetPlaybackAccount(providerInstanceID: providerInstanceID,
+            normalizedServerURL: server.baseURL.absoluteString, username: fixtureUsername, password: fixturePassword,
+            allowLocalHTTP: true, credentialGeneration: 1)
+        controller.configure(account: account)
+        controller.setAutomaticDownloadsEnabled(false)
+        try await waitUntil(timeout: .seconds(5), failureMessage: "cache policy did not reconcile") {
+            controller.offlineLibraryStorage.cacheBudgetBytes > 0
+        }
+        for _ in 0..<50 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(300))
+        // The album was browsed, so its rows and its full-size cover are on the device already.
+        let albumCover = "race-album-cover"
+        try seedBrowsedTrack(databaseName, rawID: "race-track", albumRawID: "race-album", albumArtworkKey: albumCover)
+        let cache = DulcetArtworkDiskCache(rootDirectory: artworkRoot.appendingPathComponent("cache"),
+                                           protectedDirectory: artworkRoot.appendingPathComponent("offline"))
+        let cover = try XCTUnwrap(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGMwTZgNRAwQCgAftgTBdUWg4wAAAABJRU5ErkJggg=="))
+        await cache.insert(cover, for: .init(serverID: providerInstanceID, artworkKey: albumCover, sizeBucket: .pixels1024))
+        let fetcher = DulcetCoreArtworkFetcher(cache: cache, databaseName: databaseName)
+        let track = DulcetTrack(id: .init(providerInstanceID: providerInstanceID, rawID: "race-track"),
+            title: "Race", credits: [], albumTitle: "Race Album", duration: .seconds(31), sourceContainer: .mp3,
+            mediaSourceID: nil, artwork: .init(seed: "race", palette: .indigoCoral))
+        final class Gap { var downloaded = false; var savedCover = false }
+        let gap = Gap()
+        fetcher.cacheBudgetPlanner = { [weak controller, weak fetcher] serverID, intent in
+            guard let controller else { return nil }
+            let planner = await controller.artworkCachePlanner(serverID: serverID, intent: intent)
+            guard !gap.downloaded else { return planner }
+            // Read; now the album download completes and saves its cover, as the asset sync does.
+            controller.requestDownload(track)
+            let deadline = ContinuousClock.now + .seconds(15)
+            while controller.status(for: track.id) != .downloaded, ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            gap.downloaded = controller.status(for: track.id) == .downloaded
+            await fetcher?.ensureProtectedArtwork(serverID: serverID, artworkKey: albumCover, account: account)
+            gap.savedCover = await cache.hasProtectedArtwork(serverID: serverID, artworkKey: albumCover, sizeBucket: .pixels1024)
+            return planner
+        }
+        await fetcher.reconcileSharedCacheBudget(serverID: providerInstanceID)
+        XCTAssertTrue(gap.downloaded, "the album never downloaded")
+        XCTAssertTrue(gap.savedCover, "the download never saved its durable cover")
+        let kept = await cache.hasProtectedArtwork(serverID: providerInstanceID, artworkKey: albumCover, sizeBucket: .pixels1024)
+        XCTAssertTrue(kept, "a trim planned before the download completed deleted its durable cover")
+        // A fresh trim protects it too, so the download really is on the list.
+        await fetcher.reconcileSharedCacheBudget(serverID: providerInstanceID)
+        let keptAfterFreshTrim = await cache.hasProtectedArtwork(serverID: providerInstanceID, artworkKey: albumCover,
+                                                                 sizeBucket: .pixels1024)
+        XCTAssertTrue(keptAfterFreshTrim)
+        fetcher.cacheBudgetPlanner = nil
+    }
+
+    /// Writes the rows browsing an album leaves, which tell the downloads which cover to keep.
+    private func seedBrowsedTrack(_ databaseName: String, rawID: String, albumRawID: String,
+                                  albumArtworkKey: String) throws {
+        let path = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support/databases/\(databaseName)").path
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path, &database), SQLITE_OK)
+        defer { sqlite3_close(database) }
+        let sql = """
+            INSERT INTO cache_album (server_id, raw_id, title, artwork_key, issue_seq, last_access_wall)
+            VALUES ('\(providerInstanceID)', '\(albumRawID)', 'Race Album', '\(albumArtworkKey)', 1, 1);
+            INSERT INTO cache_track (server_id, raw_id, album_raw_id, title, issue_seq, last_access_wall)
+            VALUES ('\(providerInstanceID)', '\(rawID)', '\(albumRawID)', 'Race', 1, 1);
+            """
+        var error: UnsafeMutablePointer<CChar>?
+        let result = sqlite3_exec(database, sql, nil, nil, &error)
+        let message = error.map { String(cString: $0) }
+        sqlite3_free(error)
+        XCTAssertEqual(result, SQLITE_OK, message ?? "")
+    }
+
     func testDownloadBackupExclusionMissingFileDetectionRemoveAndQualityKeyedStreamCache() async throws {
         let audioURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
         let audio = try Data(contentsOf: audioURL)
@@ -3561,6 +3701,7 @@ private final class RejectionPlaybackEngine: DulcetCorePlaybackEngine, @unchecke
     func execute(_ command: DulcetPlaybackCommand, completion: @escaping DulcetPlaybackCommandCompletion) {
         lock.withLock {
             if case let .prepare(_, plan) = command { storedPlans.append(plan) }
+            if case let .handOver(_, plan, _) = command { storedPlans.append(plan) }
             if case let .preloadNext(_, plan) = command { storedPreloads.append(plan) }
         }
         completion(.accepted(commandID: command.commandID))

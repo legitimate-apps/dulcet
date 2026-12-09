@@ -564,6 +564,15 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         switch command {
         case let .prepare(commandID, plan):
             prepare(plan, replacing: false, commandID: commandID, completion: completion)
+        case let .handOver(commandID, plan, playing):
+            if let pendingPausedSelection, pendingPausedSelection.attemptID != plan.attemptID {
+                // As `prepare` after a stop: a paused selection waiting for another attempt is
+                // not this skip's to replace.
+                completion(.rejected(commandID: commandID, reason: .invalidState))
+                return
+            }
+            stop(reason: .user, withdrawsSystemEntry: .handOver)
+            prepare(plan, replacing: false, playing: playing, commandID: commandID, completion: completion)
         case let .play(commandID):
             guard let current else {
                 completion(.rejected(commandID: commandID, reason: .invalidState))
@@ -684,6 +693,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func prepare(
         _ plan: DulcetPlaybackPlan,
         replacing: Bool,
+        playing: Bool? = nil,
         commandID: DulcetPlaybackCommandID,
         completion: @escaping DulcetPlaybackCommandCompletion
     ) {
@@ -712,7 +722,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         returnPreparedIncomingToNativeQueue()
         removeCrossfadeTimeObserver()
         crossfadeDuration = 0
-        let wasPlaying = current?.playRequested == true
+        let wasPlaying = playing ?? (current?.playRequested == true)
         if !replacing { interruptionWasPlaying = false }
         let context = makeContext(plan: plan, resource: resource, isPreloaded: false)
         current?.invalidate()
@@ -728,14 +738,16 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         if usesAVFoundationMediaStack { installCrossfadeTimeObserver() }
         emit(.preparing(attemptID: plan.attemptID))
-        // Publish after activation, without waiting for stream readiness or artwork. Cold
-        // transcodes and restored queues can spend time preparing an otherwise valid track.
-        publishNowPlaying(context)
         if wasPlaying {
             requestStartupPlayback(context)
             player.playImmediately(atRate: desiredRate)
             updateStartupRecovery(context)
         }
+        // Publish after activation, without waiting for stream readiness or artwork. Cold
+        // transcodes and restored queues can spend time preparing an otherwise valid track.
+        // After the play request: a replacement that keeps playing must never reach the system
+        // as a paused entry, which the lock screen shows as Play for as long as the item opens.
+        publishNowPlaying(context)
         completion(.accepted(commandID: commandID))
     }
 
@@ -848,6 +860,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         case afterHandover
         /// A paused skip publishes the replacement entry synchronously.
         case keepAudioSession
+        /// A playing skip (`handOver`): as `afterHandover`, except the outgoing entry is never
+        /// written paused. The prepare that follows in the same step publishes the new entry as
+        /// playing; should it be refused, the grace still withdraws the old one.
+        case handOver
     }
 
     private func stop(reason: DulcetPlaybackSkipReason, withdrawsSystemEntry withdrawal: SystemEntryWithdrawal) {
@@ -885,7 +901,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         case .immediately:
             deactivateAudioSessionImmediately()
             systemMediaControls.clear()
-        case .afterHandover:
+        case .afterHandover, .handOver:
             if activeAudioSessionID == nil {
                 systemMediaControls.clear()
             } else {
@@ -1685,8 +1701,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             )
         )
         // Still "playing" to the listener (the pause button stays), but the system must stop
-        // extrapolating elapsed time, or the lock-screen scrubber runs ahead of the audio.
-        updateSystemTransport(for: context, isPlaying: context.playRequested, rateOverride: 0)
+        // extrapolating elapsed time, or the lock-screen scrubber runs ahead of the audio. Not
+        // before the first progress: iOS reads a zero rate as paused (it ignores
+        // `playbackState`), so a starting track -- a skip above all -- would show Play while it
+        // opens, and there is no elapsed time yet to run ahead.
+        updateSystemTransport(for: context, isPlaying: context.playRequested,
+            rateOverride: context.progressBegan ? 0 : nil)
     }
 
     private func pause(context: PlayerItemContext) {
@@ -1911,7 +1931,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             duration: duration,
             position: position,
             rate: current?.plan.playbackSessionID == plan.playbackSessionID && current?.buffering == true
-                ? 0 : Double(desiredRate),
+                && current?.progressBegan == true ? 0 : Double(desiredRate),
             isPlaying: isPlaying,
             seekability: seekability,
             remoteCapabilities: remoteCommandCapabilities,
@@ -1924,8 +1944,24 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         isPlaying: Bool,
         rateOverride: Double? = nil
     ) {
-        guard let context = context ?? current, context.readyEmitted else { return }
-        let rate = rateOverride ?? (context.buffering ? 0 : Double(desiredRate))
+        guard let context = context ?? current else { return }
+        guard context.readyEmitted else {
+            // Before Ready there is no transport yet, only the entry published at Preparing. A
+            // handed-over skip published it playing, so when it stops before Ready -- a Pause, a
+            // failure, an expired source, a call, a lost output -- the entry is published again
+            // now, or the system would show Playing with nothing sounding until a Ready that a
+            // failure never brings.
+            guard current === context else { return }
+            publishNowPlaying(
+                plan: context.plan,
+                duration: context.duration ?? context.systemDurationHint,
+                position: currentPosition(for: context),
+                seekability: context.seekability,
+                isPlaying: isPlaying
+            )
+            return
+        }
+        let rate = rateOverride ?? (context.buffering && context.progressBegan ? 0 : Double(desiredRate))
         systemMediaControls.updateTransport(
             sessionID: context.plan.playbackSessionID,
             position: currentPosition(for: context),

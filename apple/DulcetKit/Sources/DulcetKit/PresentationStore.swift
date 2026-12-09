@@ -218,6 +218,16 @@ public final class DulcetPresentationStore {
         access(keyPath: \.playbackElapsed)
         return storedSnapshot.nowPlaying?.elapsed ?? .zero
     }
+
+    /// The queue's current track, the one thing a listing's row needs from playback. Only a
+    /// publication that moves the queue to another track notifies its readers. A row that read
+    /// the snapshot for it was drawn again by every other playback publication -- a duration or
+    /// seekability update, a phase change, a republish -- and each one re-evaluated every track
+    /// row alive in every tab while music played, Listen Now's scrolling hitching with them.
+    var nowPlayingTrackID: DulcetProviderItemID? {
+        access(keyPath: \.nowPlayingTrackID)
+        return storedSnapshot.nowPlaying?.current.id
+    }
     public private(set) var selectedDestination: DulcetSidebarDestination {
         didSet { navigationWrite(oldDestination: oldValue) }
     }
@@ -762,7 +772,7 @@ public final class DulcetPresentationStore {
 
     /// Whether this is the queue's current track, playing or paused. A listing marks its row by it.
     func isNowPlaying(_ track: DulcetTrack) -> Bool {
-        snapshot.nowPlaying?.current.id == track.id
+        nowPlayingTrackID == track.id
     }
 
     /// Puts the failed track's bar away. Nothing plays until the person starts something.
@@ -1081,8 +1091,15 @@ public final class DulcetPresentationStore {
         isApplyingSourceSnapshot = true
         followLibraryPage(in: snapshot, arrivingFrom: self.snapshot.selectedDestination)
         if !snapshot.playbackFailed { dismissedPlaybackFailure = nil }
+        let movesCurrentTrack = snapshot.nowPlaying?.current.id != storedSnapshot.nowPlaying?.current.id
         withMutation(keyPath: \.snapshot) {
-            withMutation(keyPath: \.playbackElapsed) { storedSnapshot = snapshot }
+            withMutation(keyPath: \.playbackElapsed) {
+                if movesCurrentTrack {
+                    withMutation(keyPath: \.nowPlayingTrackID) { storedSnapshot = snapshot }
+                } else {
+                    storedSnapshot = snapshot
+                }
+            }
         }
         let destination = requestedBrowse && snapshot.selectedDestination == .library
             ? .browse : snapshot.selectedDestination

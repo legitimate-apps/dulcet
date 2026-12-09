@@ -1270,6 +1270,41 @@ public class AppleDownloadClient(
         requireNotNull(offline).planClearCache(account.providerInstanceId, evictableBytes, pinnedBytes)
     } catch (_: Throwable) { null }
 
+    /**
+     * Reads what an artwork trim's plans need from the database off the main thread, on My
+     * Library's planner lane and connection, so a cover arriving costs the main thread no SQLite.
+     * Call on the main thread; [completion] runs once, on the main thread, unless the operation is
+     * cancelled, with null when the client is not reconciled, is closed, or holds another binding
+     * than the one stored: plan with [planArtworkCache] then. The answer can be stale by the time
+     * it arrives; read it again for each trim.
+     */
+    public fun readArtworkCacheInputs(completion: (ArtworkCacheInputs?) -> Unit): AppleDownloadOperation {
+        // Captured on the caller's thread from memory: the policy's binding and protected set.
+        val held = if (reconciled && !closed && !initializationFailed) engine?.heldMediaBinding(account.providerInstanceId) else null
+        val protected = offline?.protectedIdentities().orEmpty()
+        val serverId = account.providerInstanceId
+        return AppleDownloadOperationImpl(scope) {
+            val inputs = if (held == null) null else try {
+                withContext(plannerLane) { openPlanner()?.artworkCacheInputs(serverId, held.epoch, protected) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) { null }
+            try { completion(inputs) } catch (_: Throwable) { }
+        }
+    }
+
+    /**
+     * [planArtworkCache], [planArtworkCacheForBudget] or [planClearArtworkCache] from [inputs]
+     * ([readArtworkCacheInputs]), in memory: [budgetBytes] applies when [overridesBudget], and a
+     * clear is a budget of zero.
+     */
+    public fun planArtworkCacheWithInputs(inputs: ArtworkCacheInputs, evictableBytes: Long, pinnedBytes: Long,
+        reservationBytes: Long, budgetBytes: Long, overridesBudget: Boolean): ArtworkCacheBudgetPlan? = try {
+        requireReconciled()
+        requireNotNull(offline).planArtworkCache(account.providerInstanceId, evictableBytes, pinnedBytes,
+            reservationBytes, if (overridesBudget) budgetBytes else null, inputs)
+    } catch (_: Throwable) { null }
+
     public fun finishStreamingCache(writeId: String, totalLength: Long, wallClockMilliseconds: Long): Boolean = try {
         check(!identityRejected)
         val result = requireNotNull(offline).finishCacheWrite(writeId,
