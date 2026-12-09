@@ -487,15 +487,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             + " shown-again=\(failureShownAgain) retried=\(retried)")
     }
 
-    /// The player survives the window crossing the compact/regular boundary while it is open --
-    /// a large iPhone turned sideways here, iPad Split View and Stage Manager in use. The two
-    /// presentation styles flip in one update; the shell hands the player from one to the other.
-    ///
-    /// This is a behaviour check, not a regression proof for that handover: on iOS 26.5 it also
-    /// passes with the handover removed, so it cannot tell whether the handover is needed. What
-    /// it asserts is the outcome: the player is on screen after each crossing, and the bar opens
-    /// it again once it is closed.
-    ///
+    /// The presented player survives rotation across size classes and reopens from the same bar.
     /// Requires an iPhone whose landscape width is regular (a Pro Max or Plus model); a device
     /// that stays compact when turned never crosses the boundary, and the test says so rather than
     /// passing.
@@ -558,12 +550,10 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         guard presentedAfterTurn else { return }
         close.tap()
         XCTAssertTrue(nowPlayingTitle.waitForNonExistence(timeout: 10), "Close must dismiss the player")
-        // Checks the experiment: the turn must actually have produced the regular shell.
-        let regularShell = !app.tabBars.firstMatch.exists
-            && app.descendants(matching: .any)["dulcet.sidebar.library"].firstMatch.waitForExistence(timeout: 5)
-        XCTAssertTrue(regularShell,
-                      "Landscape must be a regular-width window (sidebar, no tab bar); a device that"
-                        + " stays compact never crosses the boundary. width=\(landscapeWidth)")
+        // The adaptive tab shell can keep its tab bar in landscape. Read the size class that
+        // drives the player layout directly from the window.
+        let regularShell = window.horizontalSizeClass == .regular
+        XCTAssertTrue(regularShell, "Landscape must cross into regular width; width=\(landscapeWidth)")
         attachScreenshot(named: "regular-shell-landscape", app: app)
 
         // The defect's own symptom: after the flip, the bar must still open the player.
@@ -2948,6 +2938,59 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         }
         print("DULCET PLAYLIST ROW DRAG before=\(before) after=\(result.after) drags=\(result.drags)"
               + " menu-left-open-after=\(result.menuLeftOpen)")
+    }
+
+    @MainActor
+    func testCreatingPlaylistFromUpNextReturnsToPlayerAndBarReopensIt() {
+        guard requireSimulator(.phone, "Creating a playlist from iPhone Up Next"),
+              let configuration = livePlaybackConfiguration(),
+              let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true),
+              openLibraryAlbum("Threshold Boundary", in: app, compact: true),
+              playAlbumTrack("Twenty Nine Seconds", in: app),
+              waitForMiniPlayer(track: "Twenty Nine Seconds", playing: true, in: app, timeout: 20) else {
+            return XCTFail("The fixture album must be playing before opening its queue")
+        }
+        let bar = app.buttons["dulcet.mini-player.open"].firstMatch
+        let close = app.buttons["dulcet.now-playing.close"].firstMatch
+        guard openNowPlayingFromBar(in: app, expectingTitle: "Twenty Nine Seconds"),
+              bringPausedNowPlaying(to: "Twenty Nine Seconds", in: app) else { return }
+        let queue = app.buttons["dulcet.now-playing.up-next"].firstMatch
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        queue.tap()
+        let more = app.buttons["dulcet.upNext.more.0"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let add = app.buttons["Add to Playlist…"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        let newPlaylist = app.buttons["dulcet.addToPlaylist.new"].firstMatch
+        XCTAssertTrue(newPlaylist.waitForExistence(timeout: 5))
+        newPlaylist.tap()
+        let name = "Queue " + UUID().uuidString.prefix(8)
+        defer {
+            if let id = serverPlaylists(configuration: configuration)?.first(where: { $0.name == name })?.id {
+                _ = restCall("deletePlaylist", [URLQueryItem(name: "id", value: id)], configuration: configuration)
+            }
+        }
+        guard submitNamePrompt(name, confirm: "Create", in: app) else { return }
+        let confirmation = app.descendants(matching: .any).matching(identifier: "dulcet.reader.notice")
+            .matching(NSPredicate(format: "label == %@", "Created “\(name)”.")).firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5), "The player must confirm the recorded playlist by name")
+        XCTAssertTrue(newPlaylist.waitForNonExistence(timeout: 5))
+        let returnedToQueue = more.waitForExistence(timeout: 5)
+        XCTAssertTrue(returnedToQueue, "Creating a playlist must leave the same Up Next panel visible")
+        if returnedToQueue {
+            attachScreenshot(named: "up-next-after-create", app: app)
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        }
+        guard bar.waitForExistence(timeout: 5), playerElementIsHittable(bar) else {
+            return XCTFail("The mini-player must offer a visible tap target after leaving the player")
+        }
+        bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 5),
+                      "One tap must reopen Now Playing without a relaunch: " + app.debugDescription)
+        XCTAssertNotNil(awaitServerPlaylist(named: name, configuration: configuration))
     }
 
     /// A skip names the next track the instant it is asked for, as the queue already knows it,

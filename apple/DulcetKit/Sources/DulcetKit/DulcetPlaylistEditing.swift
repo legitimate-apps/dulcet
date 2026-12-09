@@ -241,6 +241,7 @@ public enum DulcetPlaylistPresentation {
         }
         switch result.record {
         case .pending, .compactedAway, .unchanged, .none:
+            if case let .create(name, _) = edit, result.record == .pending { return DulcetStrings.playlistCreated(name) }
             if case .append = edit, result.record == .pending { return DulcetStrings.playlistAdded }
             if case .appendAlbum = edit, result.record == .pending { return DulcetStrings.playlistAdded }
             return nil
@@ -695,6 +696,9 @@ extension DulcetStrings {
     static let playlistWithdraw = dynamicText("playlist.withdraw", fallback: "Don\u{2019}t Send")
     static let playlistDismiss = dynamicText("playlist.dismiss", fallback: "OK")
     static let playlistNoneEditable = dynamicText("playlist.noneEditable", fallback: "You have no playlists you can add to yet.")
+    static func playlistCreated(_ name: String) -> String {
+        String(format: dynamicText("playlist.created", fallback: "Created “%@”."), name)
+    }
     static let playlistAdded = dynamicText("playlist.added", fallback: "Added to the playlist.")
     static let playlistNameRequired = dynamicText("playlist.nameRequired", fallback: "A playlist needs a name.")
     static let playlistEditInvalid = dynamicText("playlist.invalid", fallback: "That change can\u{2019}t be made to this playlist.")
