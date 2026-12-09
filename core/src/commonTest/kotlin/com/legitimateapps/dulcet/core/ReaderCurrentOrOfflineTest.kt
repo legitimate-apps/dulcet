@@ -1055,6 +1055,64 @@ class ReaderCurrentOrOfflineTest {
         detailHandle.close()
     }
 
+    /**
+     * Downloaded lists an album whose page was never opened: its summary came from a list, its
+     * songs were downloaded from a playlist or a search, so the cache holds no album detail. Its
+     * Downloaded view still lists those songs, in album order, and counts them — offline and
+     * online, before the detail is read — and the whole album offline says it needs the server.
+     */
+    @Test
+    fun aDownloadedAlbumWhoseDetailWasNeverReadListsItsDownloadedSongs() = sessionTest { env ->
+        val cache = env.cache()
+        val stamp = CacheWriteStamp(cache.issue(), 1_000, "e1")
+        cache.writeEntities(stamp, CacheEntitySource.ListPage, CacheEntities(
+            albums = listOf(CacheAlbumRecord(rawId = "crooked", title = "Crooked Rain", songCount = 12, durationMilliseconds = 2_500_000)),
+        ))
+        cache.writeEntities(stamp, CacheEntitySource.Search, CacheEntities(tracks = listOf(
+            CacheTrackRecord(rawId = "unity", albumRawId = "crooked", title = "5 - 4 = Unity", trackNumber = 8, durationMilliseconds = 129_000),
+            CacheTrackRecord(rawId = "silence", albumRawId = "crooked", title = "Silence Kid", trackNumber = 1, durationMilliseconds = 180_000),
+            CacheTrackRecord(rawId = "hair", albumRawId = "crooked", title = "Cut Your Hair", trackNumber = 4, durationMilliseconds = 186_000),
+        )))
+        assertFalse(cache.album("crooked")!!.detailComplete, "fixture: the album's detail was never read")
+        val session = LibraryReaderSession(
+            env.database.database, cache, env.server, env.scope, LibraryReaderConfig(lookAheadMaxPerViewport = 0),
+            downloads = DownloadedTrackSource { setOf("unity", "silence") },
+            formPost = false,
+            foreground = false,
+        )
+        session.setOnline(false)
+        advanceUntilIdle()
+
+        val downloaded = Recorder<LibraryPublication>(env.server)
+        val handle = session.reader.open(LibraryQuery.Album("crooked", downloadedOnly = true), downloaded)
+        advanceUntilIdle()
+        val offline = downloaded.last
+        assertEquals(LibraryItemsState.Present, offline.itemsState)
+        assertEquals(listOf("silence", "unity"), offline.items.map { it.rawId }, "the downloaded songs, in album order")
+        val header = offline.header as LibraryItem.Album
+        assertEquals(2, header.songCount)
+        assertEquals(309_000L, header.durationMilliseconds)
+        assertEquals(2, offline.total)
+        handle.close()
+
+        val whole = Recorder<LibraryPublication>(env.server)
+        val wholeHandle = session.reader.open(LibraryQuery.Album("crooked"), whole)
+        advanceUntilIdle()
+        assertEquals(LibraryItemsState.Unavailable, whole.last.itemsState, "the whole album offline needs the server")
+        assertEquals(12, (whole.last.header as LibraryItem.Album).songCount)
+        wholeHandle.close()
+
+        // Online, before the detail arrives, every publication already lists the downloaded songs.
+        session.setOnline(true)
+        advanceUntilIdle()
+        val online = Recorder<LibraryPublication>(env.server)
+        val onlineHandle = session.reader.open(LibraryQuery.Album("crooked", downloadedOnly = true), online)
+        assertTrue(online.all.isNotEmpty(), "fixture: the open published")
+        assertEquals(listOf("silence", "unity"), online.all.first().value.items.map { it.rawId }, "the first paint before the read")
+        assertEquals(2, (online.all.first().value.header as LibraryItem.Album).songCount)
+        onlineHandle.close()
+    }
+
     @Test
     fun goneAlbumWithDownloadedTracksStillShowsDownloadedTracks() = sessionTest { env ->
         val session = LibraryReaderSession(
