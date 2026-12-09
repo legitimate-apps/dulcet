@@ -4780,6 +4780,30 @@ private func encodedArtworkFixture(_ image: CGImage) throws -> Data {
 }
 
 
+@Test
+func streamedCoverKeepsTheRealSizeWhenStockImagesArriveBeforeAndAfterRetention() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let disposable = root.appendingPathComponent("cache")
+    let durable = root.appendingPathComponent("retained")
+    let writer = DulcetArtworkDiskCache(rootDirectory: disposable, protectedDirectory: durable)
+    let large = DulcetArtworkCacheKey(serverID: "s", artworkKey: "album", sizeBucket: .pixels512)
+    let small = DulcetArtworkCacheKey(serverID: "s", artworkKey: "album", sizeBucket: .pixels256)
+    let stock = try encodedArtworkFixture(serverStockAlbumLike(96))
+    let photo = try artworkMemoryFixturePNG()
+    await writer.insert(stock, for: large)
+    await writer.insert(photo, for: small)
+    await writer.protectDownloadedArtwork(serverID: "s", artworkKeys: [], streamedArtworkKeys: ["album"])
+    // A later answer at exactly the retained size may also be the server's stock note.
+    await writer.insert(stock, for: small)
+    try FileManager.default.removeItem(at: disposable)
+
+    let cold = DulcetArtworkDiskCache(rootDirectory: disposable, protectedDirectory: durable)
+    let retained = await cold.saved(for: small)
+    #expect(retained?.data == photo)
+    #expect(await cold.statistics(serverID: "s").protectedByteCount == photo.count)
+}
+
 @Test @MainActor
 func stockAtTheExactSizeUsesTheSameCoversRealCachedSizeForLoadingAndFirstPaint() async throws {
     let connector = ControlledAccountConnector()

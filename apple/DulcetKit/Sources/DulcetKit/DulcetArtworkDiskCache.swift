@@ -191,6 +191,8 @@ public actor DulcetArtworkDiskCache {
         let normal = fileURL(for: key)
         loadStreamIndex(for: key.serverID)
         let retained = streamEntries[key.serverID]?[normal.lastPathComponent]
+        // A later server stand-in must not overwrite the stream's surviving picture.
+        if retained != nil, Self.isStockImage(data) { return }
         let url = retained?.url ?? normal
         do {
             try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -298,16 +300,20 @@ public actor DulcetArtworkDiskCache {
             let key = DulcetArtworkCacheKey(serverID: serverID, artworkKey: artworkKey, sizeBucket: bucket)
             let regular = fileURL(for: key)
             let file = regular.lastPathComponent
-            if streamEntries[serverID]?[file] != nil {
-                if chosen == nil { chosen = file } else { releaseStreamCopy(serverID: serverID, file: file) }
-                continue
+            if let retained = streamEntries[serverID]?[file] {
+                if chosen == nil, !Self.isStockImage(at: retained.url) {
+                    chosen = file
+                    continue
+                }
+                // Older releases could pin a stock note even if a real thumbnail was cached.
+                releaseStreamCopy(serverID: serverID, file: file)
             }
             guard chosen == nil else { continue }
             let directory = streamDirectory(for: serverID)
             let destination = directory.appendingPathComponent(file)
             do {
                 let bytes: Int
-                if let cached = indexedEntries?[regular.path] {
+                if let cached = indexedEntries?[regular.path], !Self.isStockImage(at: regular) {
                     try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
                     try fileManager.moveItem(at: regular, to: destination)
                     forget(regular)
@@ -316,7 +322,8 @@ public actor DulcetArtworkDiskCache {
                     // An explicit download may already hold the only copy. A link survives the
                     // removal of either owner without copying the image or modifying its bytes.
                     let downloaded = protectedFileURL(for: key)
-                    guard let size = try? downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize else { continue }
+                    guard let size = try? downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                          !Self.isStockImage(at: downloaded) else { continue }
                     try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
                     try fileManager.linkItem(at: downloaded, to: destination)
                     bytes = size
@@ -470,6 +477,26 @@ public actor DulcetArtworkDiskCache {
                 return lhs.url.path < rhs.url.path
             }
             return lhs.lastAccess < rhs.lastAccess
+        }
+    }
+
+    private static func isStockImage(_ data: Data) -> Bool {
+        guard let image = DulcetArtworkMemoryCache.decode(data, maximumPixelSize: 96) else { return false }
+        return DulcetStockAlbumImage.measure(image) || DulcetStockArtistImage.measure(image)
+    }
+
+    // Only retention needs this disk verdict. It follows the file on move or hard link, survives
+    // a cold launch, and is cleared naturally when an atomic write replaces the image.
+    private static func isStockImage(at url: URL) -> Bool {
+        let attribute = "com.legitimateapps.dulcet.stock-image-v1"
+        return url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return false }
+            var verdict: UInt8 = 0
+            if getxattr(path, attribute, &verdict, 1, 0, 0) == 1 { return verdict != 0 }
+            guard let bytes = try? Data(contentsOf: url, options: .mappedIfSafe) else { return false }
+            verdict = isStockImage(bytes) ? 1 : 0
+            _ = setxattr(path, attribute, &verdict, 1, 0, 0)
+            return verdict != 0
         }
     }
 
