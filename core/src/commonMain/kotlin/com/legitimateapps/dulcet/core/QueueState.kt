@@ -1,6 +1,10 @@
 package com.legitimateapps.dulcet.core
 
+import app.cash.sqldelight.db.SqlDriver
 import com.legitimateapps.dulcet.database.DulcetDatabase
+import kotlin.concurrent.Volatile
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -102,9 +106,67 @@ internal interface ActiveQueuePersistence {
     fun load(serverId: ServerId): QueueState
 }
 
+/**
+ * How many times, in this process, a write to the persisted queue tables has been committed or
+ * attempted. Every database [DulcetDatabaseStore.open] hands out counts its own committed writes
+ * here ([QueueWriteCountingDriver]), whichever composition or connection made them: account
+ * removal deletes these tables through the download composition's database, not through
+ * [PersistentQueueStore]. The store also counts its own writes directly, so a driver opened any
+ * other way cannot hide them. A count that has not moved means the queue is as last read.
+ */
+@OptIn(ExperimentalAtomicApi::class)
+internal object QueueTableWrites {
+    internal val tables: Set<String> = setOf("queue_state", "queue_entry", "active_queue")
+    private val count = AtomicLong(0)
+
+    fun current(): Long = count.load()
+
+    fun record() {
+        count.fetchAndAdd(1)
+    }
+}
+
+/**
+ * Counts committed queue-table writes made through [delegate]. SQLDelight notifies a driver's
+ * listeners with the tables a statement wrote, after the outermost transaction commits, or at once
+ * outside a transaction; a rolled-back transaction notifies nothing and changed nothing.
+ */
+internal class QueueWriteCountingDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
+    override fun notifyListeners(vararg queryKeys: String) {
+        if (queryKeys.any { it in QueueTableWrites.tables }) QueueTableWrites.record()
+        delegate.notifyListeners(*queryKeys)
+    }
+}
+
 internal class PersistentQueueStore(
     private val database: DulcetDatabase,
 ) : ActiveQueuePersistence {
+    private class ActiveRead(val writes: Long, val state: QueueState?)
+
+    @Volatile
+    private var activeRead: ActiveRead? = null
+
+    /**
+     * The active account's queue, or null with no active account, read from the database only when
+     * a queue write has happened since the last read ([QueueTableWrites]). Playback publishes a
+     * snapshot about twice a second; a publication that changed nothing reads nothing. The count
+     * is taken before the read, so a write landing during the read leaves the next call reading
+     * again.
+     */
+    fun loadActive(): QueueState? {
+        val writes = QueueTableWrites.current()
+        activeRead?.takeIf { it.writes == writes }?.let { return it.state }
+        val state = activeServerId()?.let(::load)
+        activeRead = ActiveRead(writes, state)
+        return state
+    }
+
+    private inline fun <T> write(block: () -> T): T = try {
+        block()
+    } finally {
+        QueueTableWrites.record()
+    }
+
     fun replaceQueue(state: QueueState) {
         require(state.shuffleState == QueueShuffleState.Disabled)
         val stored = state.entries.mapIndexed { index, entry ->
@@ -307,18 +369,22 @@ internal class PersistentQueueStore(
 
     fun setCurrentIndex(serverId: ServerId, currentIndex: Int?): QueueState {
         val updated = load(serverId).copy(currentIndex = currentIndex)
-        database.transaction {
-            database.queueQueries.insertQueueStateIfMissing(serverId.value)
-            updateState(updated)
+        write {
+            database.transaction {
+                database.queueQueries.insertQueueStateIfMissing(serverId.value)
+                updateState(updated)
+            }
         }
         return load(serverId)
     }
 
     fun setRepeatMode(serverId: ServerId, repeatMode: QueueRepeatMode): QueueState {
         val updated = load(serverId).copy(repeatMode = repeatMode)
-        database.transaction {
-            database.queueQueries.insertQueueStateIfMissing(serverId.value)
-            updateState(updated)
+        write {
+            database.transaction {
+                database.queueQueries.insertQueueStateIfMissing(serverId.value)
+                updateState(updated)
+            }
         }
         return load(serverId)
     }
@@ -350,7 +416,7 @@ internal class PersistentQueueStore(
     override fun activeServerId(): ServerId? =
         database.queueQueries.selectActiveServerId().executeAsOneOrNull()?.let(::ServerId)
 
-    override fun activate(serverId: ServerId) {
+    override fun activate(serverId: ServerId) = write {
         database.transaction {
             database.queueQueries.insertQueueStateIfMissing(serverId.value)
             database.queueQueries.activateQueue(serverId.value)
@@ -382,26 +448,28 @@ internal class PersistentQueueStore(
             active.indexOfFirst { it.entry.queueEntryId == id }
                 .takeIf { it >= 0 }
         }
-        database.transaction {
-            database.queueQueries.insertQueueStateIfMissing(serverId.value)
-            database.queueQueries.deleteQueueEntries(serverId.value)
-            stored.sortedBy(StoredQueueEntry::originalPosition).forEach { row ->
-                insertEntry(
-                    serverId,
-                    row.entry,
-                    row.originalPosition,
-                    row.playbackPosition,
+        write {
+            database.transaction {
+                database.queueQueries.insertQueueStateIfMissing(serverId.value)
+                database.queueQueries.deleteQueueEntries(serverId.value)
+                stored.sortedBy(StoredQueueEntry::originalPosition).forEach { row ->
+                    insertEntry(
+                        serverId,
+                        row.entry,
+                        row.originalPosition,
+                        row.playbackPosition,
+                    )
+                }
+                updateState(
+                    QueueState(
+                        serverId = serverId,
+                        entries = active.map(StoredQueueEntry::entry),
+                        currentIndex = currentIndex,
+                        repeatMode = repeatMode,
+                        shuffleState = shuffleState,
+                    ),
                 )
             }
-            updateState(
-                QueueState(
-                    serverId = serverId,
-                    entries = active.map(StoredQueueEntry::entry),
-                    currentIndex = currentIndex,
-                    repeatMode = repeatMode,
-                    shuffleState = shuffleState,
-                ),
-            )
         }
     }
 
