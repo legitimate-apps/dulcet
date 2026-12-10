@@ -5457,7 +5457,7 @@ under a new key and the cache never has to revalidate an image — which it coul
 every layout's exact pixel size. Artwork keys are opaque and may be album- or song-scoped — never
 derived from an item id. An album with no image anywhere uses the app's own designed fallback instead of the
 server's stock note; a real album image is never suppressed. On Apple that fallback is a made cover, one per
-album: the album's title set like a sleeve over its artist's photo printed in two inks, or over a printed shape
+album: the album's title set like a sleeve above its artist's photo printed in two inks, or above a printed shape
 when there is no photo. Album tiles, song rows, players and the system media entry use the item's own cover,
 then its album's, then the album's made cover. A song with no album uses its credited artist's image. The
 words and the photo come from the album's own row, never from the song that asked. A picture the server sends
