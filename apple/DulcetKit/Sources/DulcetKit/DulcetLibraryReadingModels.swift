@@ -311,7 +311,11 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
 
     public var artwork: DulcetArtwork {
         let art = DulcetArtwork.derived(seed: id.rawID, serverID: id.providerInstanceID, artworkKey: artworkKey)
-        return kind == .track ? art.forTrack(id, album: albumID, artist: artistID) : art
+        return switch kind {
+        case .track: art.forTrack(id, album: albumID, artist: artistID)
+        case .album: art.forAlbum(id)
+        case .artist, .playlist, .genre: art
+        }
     }
 
     /// Whether a favourite can be set on this kind (§16.20): artists, albums and tracks.
@@ -810,6 +814,15 @@ public extension DulcetArtwork {
         guard remoteReference?.artworkKey != nil || albumID != nil || artistID != nil else { return self }
         return .init(seed: seed, palette: palette, remoteReference: .init(serverID: server,
             artworkKey: remoteReference?.artworkKey, albumID: albumID, artistID: artistID, isSong: true))
+    }
+
+    /// An album's picture names its album, as its songs' pictures do, so that all of them end at the
+    /// same cover when the server has none.
+    internal func forAlbum(_ album: DulcetProviderItemID) -> Self {
+        let server = album.providerInstanceID
+        guard !album.rawID.isEmpty, remoteReference == nil || remoteReference?.serverID == server else { return self }
+        return .init(seed: seed, palette: palette, remoteReference: .init(serverID: server,
+            artworkKey: remoteReference?.artworkKey, albumID: album.rawID))
     }
 
     /// Artwork for an item: the server's image when it has a key, over a palette chosen from the

@@ -972,7 +972,6 @@ struct DulcetReaderTile: View {
             // arrangement; the real source remains the system preview and drag source.
             HStack(alignment: .top, spacing: DulcetSpacing.sm) {
                 DulcetArtworkView(artwork: item.artwork, size: 88, role: .cover)
-                    .clipShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: 88), style: .continuous))
                 tileIdentity
                     // The system can propose a short height while lifting a drag
                     // preview. Keep the complete accessibility caption in the row's
@@ -1000,12 +999,14 @@ struct DulcetReaderTile: View {
     }
 
     private var standardTileContent: some View {
-        VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-            DulcetArtworkView(artwork: item.artwork, size: width, role: item.kind == .artist ? .artist : .cover)
-                .clipShape(item.kind == .artist
-                    ? AnyShape(Circle())
-                    : AnyShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: width), style: .continuous)))
-                .dulcetTVArtworkFocusEffect(circular: item.kind == .artist)
+        let artist = item.kind == .artist
+        let artwork = DulcetArtworkView(artwork: item.artwork, size: width, role: artist ? .artist : .cover)
+        return VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
+            Group {
+                // Album and playlist art already has its final corners in DulcetArtworkView.
+                if artist { artwork.clipShape(Circle()) } else { artwork }
+            }
+            .dulcetTVArtworkFocusEffect(circular: artist)
             tileIdentity
             .dulcetTVClearsLiftedArtwork(width: width)
         }

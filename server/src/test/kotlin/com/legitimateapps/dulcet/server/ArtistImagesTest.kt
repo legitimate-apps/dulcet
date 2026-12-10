@@ -317,6 +317,18 @@ class ArtistImagesTest {
         }
     }
 
+    @Test fun anAlbumCoverStandingInForAnArtistIsMarkedWithoutConnectionsToo() {
+        val root = Files.createTempDirectory("artist-images-none")
+        val ctx = scannedContext(root, IntegrationSettings())
+        try {
+            fun lifetime(id: String) = assertNotNull(ctx.artwork.image(id, null)).cacheSeconds
+            val artist = "ar-${ctx.artistId("Artist")}"
+            assertEquals(com.legitimateapps.dulcet.server.media.Artwork.STAND_IN_CACHE_SECONDS, lifetime(artist))
+            Files.write(ctx.config.musicFolder.resolve("Artist/artist.png"), png)
+            assertNull(lifetime(artist), "the artist's own picture keeps its long lifetime")
+        } finally { ctx.close(); ctx.db.close() }
+    }
+
     @Test fun anAlbumsOwnPicturesNeverBecomeTheArtistPhotoInAMultiDiscLayout() {
         FixtureDiscoverUpstream().use { l ->
             l.json("/api/v1/artist", libraryArtist(7)); l.respond("/MediaCover/7/poster.jpg", body = png)

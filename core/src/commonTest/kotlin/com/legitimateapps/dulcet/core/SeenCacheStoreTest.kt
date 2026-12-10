@@ -384,6 +384,24 @@ class SeenCacheStoreTest {
         for ((id, artwork) in rows) assertEquals(artwork, cache.albumArtworkKey(id))
     }
 
+    /** Every song of an album has to print the same words, so a guest on one song never reaches them. */
+    @Test
+    fun aMadeCoverTakesItsWordsFromTheAlbumAndFromASongOnlyWithoutOne() = withSeenCache { store, _ ->
+        val cache = store.bind(BINDING)
+        val guest = CacheCredit(CreditRole.Artist, "Guest", "artist:guest")
+        cache.writeEntities(stamp(cache.issue()), CacheEntitySource.ListPage, CacheEntities(
+            albums = listOf(album("album:1", "One")),
+            tracks = listOf(
+                track("track:1", "album:1").copy(albumTitle = "One (as the song spells it)", credits = listOf(guest)),
+                track("track:2", "album:2").copy(albumTitle = "Two", credits = listOf(guest)),
+                track("track:3", "album:3"),
+            ),
+        ))
+        assertEquals(AlbumSleeveWords("One", "Artist", "artist:1", fromAlbum = true), cache.albumSleeveWords("album:1"))
+        assertEquals(AlbumSleeveWords("Two", null, null, fromAlbum = false), cache.albumSleeveWords("album:2"))
+        assertNull(cache.albumSleeveWords("album:3"))
+    }
+
     // ---- Fixtures -----------------------------------------------------------------------------------
 
     private fun fillNamespace(cache: BoundSeenCache) {

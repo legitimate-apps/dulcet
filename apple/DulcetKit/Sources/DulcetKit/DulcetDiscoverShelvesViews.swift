@@ -91,8 +91,8 @@ struct DulcetDiscoverHomeView: View {
                            leadsAsPersonal: Bool = false) -> some View {
         let presentation = DulcetDiscoverShelfPresentation(state)
         let prefix = "discover.shelf.\(shelf.rawValue)"
-        // The shelf's age is read with its heading rather than printed under it.
-        let shelfAge = DulcetDiscoverStatus(age: state.page?.age, error: nil, connection: "online").accessibleAge ?? String()
+        // An overdue shelf's age is read with its heading rather than printed under it.
+        let shelfAge = DulcetDiscoverStatus(age: state.page?.age, error: state.page?.refreshError, connection: "online").accessibleAge ?? String()
         return VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
             if shelf == .trendingArtists {
                 Text(DulcetStrings.discoverTrending).font(.title.bold()).accessibilityAddTraits(.isHeader)

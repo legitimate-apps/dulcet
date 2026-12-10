@@ -720,7 +720,8 @@ struct DulcetArtworkView: View {
             // Connection arrival retries a placeholder through this identity, using the same
             // loading path as reference/size changes and avoiding a second connection observer.
             DulcetArtworkLoadIdentity(reference: $0, sizeBucket: sizeBucket,
-                connected: store.snapshot.accountConnected && store.librarySession?.isOnline != false)
+                connected: store.snapshot.accountConnected && store.librarySession?.isOnline != false,
+                revision: store.artworkRevision)
         }
     }
 
@@ -783,6 +784,13 @@ struct DulcetArtworkView: View {
             switch outcome {
             case .loaded, .loadedFromOtherSize:
                 decodedReference = reference
+                // A made cover is a picture to show, but a collage looks for a real one first.
+                if let onNoPicture, store.isMadeCover(reference) {
+                    Task { @MainActor in
+                        guard generation == loadGeneration else { return }
+                        onNoPicture(reference)
+                    }
+                }
                 if let cached = store.cachedArtwork(reference, loadedAs: outcome, requested: sizeBucket) {
                     decodedImage = cached
                     loadFinished = true
@@ -899,6 +907,7 @@ private struct DulcetArtworkLoadIdentity: Hashable {
     let reference: DulcetArtworkReference
     let sizeBucket: DulcetArtworkSizeBucket
     let connected: Bool
+    let revision: Int
 }
 
 struct DulcetStatusDot: View {

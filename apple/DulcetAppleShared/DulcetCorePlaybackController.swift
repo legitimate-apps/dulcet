@@ -2383,6 +2383,32 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         prefetchNeighbourArtwork(snapshot)
     }
 
+    /// A picture already handed out has a better one. The playing song, the one held ready behind
+    /// it and covers fetched ahead are asked for again if it is theirs; the rest stay. What the
+    /// Lock Screen shows stays until the new one is delivered.
+    func systemArtworkWasReplaced(_ change: DulcetArtworkChange) {
+        guard let snapshot = queueClient.snapshot().snapshot else { return }
+        heldSystemArtwork.removeAll { change.concerns($0.reference) }
+        artworkPrefetchMisses = artworkPrefetchMisses.filter { !change.concerns($0) }
+        for reference in artworkPrefetches.keys.filter({ change.concerns($0) }) {
+            artworkPrefetches[reference] = nil
+            artworkPrefetchWaiters[reference] = nil
+            artworkPrefetchOperations.removeValue(forKey: reference)?.cancel()
+        }
+        var affected: [(track: DulcetTrack, sessionID: String)] = []
+        if let session = snapshot.currentSession,
+           let track = catalog[DulcetProviderItemID(providerInstanceID: session.providerInstanceId, rawID: session.rawId)] {
+            affected.append((track, session.playbackSessionId))
+        }
+        // One the engine does not hold yet takes the new cover with its plan, or just after it.
+        if let preload, preload.inEngine { affected.append((preload.track, preload.sessionID)) }
+        for (track, sessionID) in affected where track.artwork.remoteReference.map(change.concerns) == true {
+            cancelArtwork(sessionID: sessionID)
+            fetchArtwork(for: track, sessionID: sessionID, carriedFirstPaint: true)
+        }
+        prefetchNeighbourArtwork(snapshot)
+    }
+
     /// Loads artwork through the core's validated artwork path and hands the engine bytes, never
     /// a URL. Keyed by session so a late image for an earlier track cannot land on a later one.
     private func fetchArtwork(for track: DulcetTrack, sessionID: String, carriedFirstPaint: Bool = false) {

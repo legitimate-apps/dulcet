@@ -2941,6 +2941,46 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                        "a cover fetched ahead is not fetched again")
     }
 
+    /// A real cover that replaces a made one reaches the playing song's system entry, and the song
+    /// held ready behind it; covers the change is not about are left alone.
+    func testAReplacedCoverRefreshesOnlyTheSongsItIsAbout() async throws {
+        let fixture = makeFixture(tracks: ["a", "b", "c"], artwork: Data([0xFF, 0xD8, 0xFF, 0x03]))
+        defer { fixture.controller.disconnect(); fixture.queue.close() }
+        let made = Data([0xFF, 0xD8, 0xFF, 0x07]), real = Data([0xFF, 0xD8, 0xFF, 0x08])
+        var served = made
+        var asked: [String] = []
+        fixture.controller.loadSystemArtwork = { request, completion in
+            asked.append(request.reference.artworkKey ?? "")
+            completion(.loaded(served))
+            return nil
+        }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        let current = try XCTUnwrap(fixture.session(ofPrepare: first))
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        let preloaded = try await fixture.waitForPreload(rawID: "b").session
+        await fixture.waitFor { fixture.controller.preloadLog.contains("in-engine") && asked.contains("cover-c") }
+        XCTAssertEqual(fixture.engine.artwork.last { $0.session == current }?.data, made, "control: the made cover is shown")
+
+        served = real
+        asked = []
+        replaceCover("cover-a", in: fixture.controller)
+        XCTAssertEqual(asked, ["cover-a"])
+        XCTAssertEqual(fixture.engine.artwork.last { $0.session == current }?.data, real)
+        asked = []
+        replaceCover("cover-b", in: fixture.controller)
+        XCTAssertEqual(asked, ["cover-b"])
+        XCTAssertEqual(fixture.engine.artwork.last { $0.session == preloaded }?.data, real)
+        asked = []
+        replaceCover("cover-elsewhere", in: fixture.controller)
+        XCTAssertEqual(asked, [])
+    }
+
+    private func replaceCover(_ key: String, in controller: DulcetCorePlaybackController) {
+        controller.systemArtworkWasReplaced(.init(serverID: provider, artworkKey: key, albumID: nil))
+    }
+
     func testAListThumbnailInMemoryDoesNotStandInForTheSystemSizeCover() async throws {
         let cover = Data([0xFF, 0xD8, 0xFF, 0x05])
         let thumbnail = Data([0xFF, 0xD8, 0xFF, 0x06])

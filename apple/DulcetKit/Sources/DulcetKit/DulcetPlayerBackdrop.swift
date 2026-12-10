@@ -51,6 +51,7 @@ struct DulcetPlayerBackdrop: View {
         .accessibilityHidden(true)
         .onAppear(perform: load)
         .onChange(of: artwork) { _, _ in load() }
+        .onChange(of: store.artworkRevision) { _, _ in load() }
         .onDisappear {
             generation += 1
             operation?.cancel()

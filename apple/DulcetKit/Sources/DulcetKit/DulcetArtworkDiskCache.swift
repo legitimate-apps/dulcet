@@ -6,12 +6,17 @@ public struct DulcetArtworkCacheKey: Sendable, Hashable {
     public let serverID: String
     public let artworkKey: String
     public let sizeBucket: DulcetArtworkSizeBucket
+    /// A cover the app drew. Server keys are opaque, so only a separate space keeps one of them from
+    /// ever naming a made cover.
+    public let isMade: Bool
 
     public init(
         serverID: String,
         artworkKey: String,
-        sizeBucket: DulcetArtworkSizeBucket
+        sizeBucket: DulcetArtworkSizeBucket,
+        isMade: Bool = false
     ) {
+        self.isMade = isMade
         self.serverID = serverID
         self.artworkKey = artworkKey
         self.sizeBucket = sizeBucket
@@ -103,15 +108,23 @@ public actor DulcetArtworkDiskCache {
         /// The server said this image stays current only briefly (an artist's stand-in while a photo may
         /// still come) and that time has passed: ask again, and keep showing this only if asking fails.
         public let isStale: Bool
+        /// Whether an artist's picture is a photo rather than another picture standing in for one;
+        /// nil when it was saved before that was recorded.
+        public var isPhoto: Bool? = true
     }
+
+    /// A server gives a picture that only stands in for an artist's photo minutes to live, and a
+    /// photo a day or no limit.
+    public static func isStandIn(freshFor seconds: TimeInterval) -> Bool { seconds <= 3600 }
 
     public func data(for key: DulcetArtworkCacheKey) -> Data? {
         saved(for: key)?.data
     }
 
     public func saved(for key: DulcetArtworkCacheKey) -> Saved? {
-        if let protectedData = try? Data(contentsOf: protectedFileURL(for: key)), !protectedData.isEmpty {
-            return Saved(data: protectedData, isStale: false)
+        let protected = protectedFileURL(for: key)
+        if let protectedData = try? Data(contentsOf: protected), !protectedData.isEmpty {
+            return Saved(data: protectedData, isStale: false, isPhoto: Self.photoMark(protected))
         }
         loadIndexIfNeeded()
         let url = fileURL(for: key)
@@ -120,7 +133,8 @@ public actor DulcetArtworkDiskCache {
             do {
                 let data = try Data(contentsOf: entry.url)
                 if !data.isEmpty {
-                    return Saved(data: data, isStale: Self.freshUntil(entry.url).map { now() >= $0 } ?? false)
+                    return Saved(data: data, isStale: Self.freshUntil(entry.url).map { now() >= $0 } ?? false,
+                                 isPhoto: Self.isPhoto(entry.url))
                 }
             } catch where Self.isMissingFile(error) {
                 streamEntries[key.serverID]?[url.lastPathComponent] = nil
@@ -137,7 +151,7 @@ public actor DulcetArtworkDiskCache {
         let isStale = Self.freshUntil(url).map { access >= $0 } ?? false
         try? fileManager.setAttributes([.modificationDate: access], ofItemAtPath: url.path)
         remember(Entry(url: url, byteCount: data.count, lastAccess: access))
-        return Saved(data: data, isStale: isStale)
+        return Saved(data: data, isStale: isStale, isPhoto: Self.isPhoto(url))
     }
 
     /// Persists a full-size cover for a downloaded album outside purgeable `Caches/`, excluded
@@ -145,6 +159,7 @@ public actor DulcetArtworkDiskCache {
     public func insertProtected(
         _ data: Data,
         for key: DulcetArtworkCacheKey,
+        isPhoto: Bool? = nil,
         authorize: @Sendable () -> Bool = { true }
     ) {
         guard !Task.isCancelled, authorize(), !data.isEmpty else { return }
@@ -153,6 +168,7 @@ public actor DulcetArtworkDiskCache {
         do {
             try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
+            if let isPhoto { Self.setIsPhoto(isPhoto, url) }
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? url.setResourceValues(values)
@@ -184,7 +200,8 @@ public actor DulcetArtworkDiskCache {
         let candidates = buckets.filter { $0.rawValue > key.sizeBucket.rawValue }
             + buckets.reversed().filter { $0.rawValue < key.sizeBucket.rawValue }
         for bucket in candidates where !rejected.contains(bucket) {
-            let alternate = DulcetArtworkCacheKey(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: bucket)
+            let alternate = DulcetArtworkCacheKey(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: bucket,
+                                                  isMade: key.isMade)
             if let saved = saved(for: alternate) { return (bucket, saved) }
         }
         return nil
@@ -217,17 +234,31 @@ public actor DulcetArtworkDiskCache {
             // An atomic write replaces the file, so a lifetime recorded for an earlier image goes with it.
             try data.write(to: url, options: .atomic)
             let access = now()
-            if let freshFor { Self.setFreshUntil(access.addingTimeInterval(max(0, freshFor)), url) }
+            if let freshFor {
+                Self.setFreshUntil(access.addingTimeInterval(max(0, freshFor)), url)
+            }
+            let isPhoto = freshFor.map { !Self.isStandIn(freshFor: $0) } ?? true
+            Self.setIsPhoto(isPhoto, url)
             try fileManager.setAttributes([.modificationDate: access], ofItemAtPath: url.path)
             let entry = Entry(url: url, byteCount: data.count, lastAccess: access)
             if retained != nil {
                 streamEntries[key.serverID]?[url.lastPathComponent] = entry
             } else {
                 remember(entry)
-                if streamOwners[key.serverID]?.contains(key.artworkKey) == true {
+                if !key.isMade, streamOwners[key.serverID]?.contains(key.artworkKey) == true {
                     retainStreamCopy(serverID: key.serverID, artworkKey: key.artworkKey)
                 }
                 evictIfNeeded()
+            }
+            // A protected copy may be the stock image or stand-in from before there was a real picture.
+            let protected = protectedFileURL(for: key)
+            if fileManager.fileExists(atPath: protected.path) {
+                let mark = Self.photoMark(protected)
+                if Self.isStockImage(at: protected) || isPhoto && mark != true, !Self.isStockImage(data) {
+                    insertProtected(data, for: key, isPhoto: isPhoto, authorize: authorize)
+                } else if mark == nil {
+                    Self.setIsPhoto(isPhoto, protected)
+                }
             }
         } catch {
             // An atomic replacement that failed leaves the previous cover available.
@@ -565,6 +596,29 @@ public actor DulcetArtworkDiskCache {
         }
     }
 
+    private static let photoAttribute = "com.legitimateapps.dulcet.is-photo"
+
+    private static func setIsPhoto(_ value: Bool, _ url: URL) {
+        var verdict: UInt8 = value ? 1 : 0
+        _ = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return Int32(-1) }
+            return setxattr(path, photoAttribute, &verdict, 1, 0, 0)
+        }
+    }
+
+    private static func photoMark(_ url: URL) -> Bool? {
+        var verdict: UInt8 = 0
+        let read = url.withUnsafeFileSystemRepresentation { path -> Int in
+            guard let path else { return -1 }
+            return getxattr(path, photoAttribute, &verdict, 1, 0, 0)
+        }
+        return read == 1 ? verdict != 0 : nil
+    }
+
+    private static func isPhoto(_ url: URL) -> Bool? {
+        photoMark(url) ?? (freshUntil(url) == nil ? true : nil)
+    }
+
     private static let freshUntilAttribute = "com.legitimateapps.dulcet.fresh-until"
 
     /// The lifetime rides in an extended attribute, so the cache's inventory of image files is unchanged.
@@ -587,9 +641,13 @@ public actor DulcetArtworkDiskCache {
 
     private func fileURL(for key: DulcetArtworkCacheKey) -> URL {
         serverDirectory(for: key.serverID).appendingPathComponent(
-            "\(Self.digest(key.artworkKey + "\0" + String(key.sizeBucket.rawValue))).image",
+            Self.fileName(for: key),
             isDirectory: false
         )
+    }
+
+    private static func fileName(for key: DulcetArtworkCacheKey) -> String {
+        "\(key.isMade ? "made-" : "")\(digest(key.artworkKey + "\0" + String(key.sizeBucket.rawValue))).image"
     }
 
     private func serverDirectory(for serverID: String) -> URL {
@@ -598,7 +656,7 @@ public actor DulcetArtworkDiskCache {
 
     private func protectedFileURL(for key: DulcetArtworkCacheKey) -> URL {
         protectedServerDirectory(for: key.serverID).appendingPathComponent(
-            "\(Self.digest(key.artworkKey + "\0" + String(key.sizeBucket.rawValue))).image",
+            Self.fileName(for: key),
             isDirectory: false
         )
     }

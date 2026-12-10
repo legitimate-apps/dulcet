@@ -473,6 +473,61 @@ class AppleLibraryReaderFacadeTest {
         assertEquals(listOf("downloaded", "streamable"), album.last.items.map { it.playability })
     }
 
+    /**
+     * A song can lend its album a cover key. When that key answered with a stand-in, the album's own
+     * detail is read; before that the lent key is the answer, with no request.
+     */
+    @Test
+    fun aRejectedKeyLentByASongIsFollowedByAReadOfTheAlbum() = facadeTest { h ->
+        val c = h.client()
+        val album = WindowRecorder()
+        c.client.subscribeLibraryWindow(request("album", rawId = albumId(0)), album)
+        pumpUntil("the album") { album.any { it.freshness.kind == "live" } }
+        c.onReader {
+            val cache = h.sessions.single().reader.cache
+            val song = cache.track("${albumId(0)}-track-0")!!.record
+            val row = cache.album(albumId(0))!!.record
+            cache.writeEntities(CacheWriteStamp(cache.issue(), cache.now(), null), CacheEntitySource.Detail, CacheEntities(
+                albums = listOf(row.copy(artworkKey = null)), tracks = listOf(song!!.copy(artworkKey = "lent"))))
+        }
+        fun lookup(rejected: List<String>): Pair<String?, Int> {
+            val before = c.onReader { h.server.log.count { it.endpoint == "getAlbum" } }
+            var answer: AppleArtworkOwnerLookup? = null
+            c.client.artworkOwnerKey(BINDING.serverId, "album", albumId(0), rejected, false) { answer = it }
+            pumpUntil("the key") { answer != null }
+            return answer!!.key to c.onReader { h.server.log.count { it.endpoint == "getAlbum" } } - before
+        }
+        assertEquals("lent" to 0, lookup(emptyList()))
+        assertEquals(1, lookup(listOf("lent")).second)
+        // Off line the album was not asked about, so nothing was learned about its cover.
+        c.client.setOnline(false)
+        var unasked: AppleArtworkOwnerLookup? = null
+        c.client.artworkOwnerKey(BINDING.serverId, "album", "never-read", emptyList(), false) { unasked = it }
+        pumpUntil("the unasked lookup") { unasked != null }
+        assertEquals(null to true, unasked!!.key to unasked!!.retryable)
+    }
+
+    /** A lookup that waited for its turn while the reader went offline was never sent, so it can be asked again. */
+    @Test
+    fun anArtworkLookupRefusedWhileItWaitedIsRetryable() = facadeTest { h ->
+        val c = h.client()
+        c.onReader { h.server.base.holdMatching = { it.endpoint == "getAlbum" } }
+        val slots = LibraryReaderConfig().serverConcurrency
+        repeat(slots) { c.client.artworkOwnerKey(BINDING.serverId, "album", albumId(it + 1), emptyList(), false) {} }
+        waitOnReader(c, "every request slot to be held") { c.onReader { h.server.base.heldCount } == slots }
+        var answer: AppleArtworkOwnerLookup? = null
+        c.client.artworkOwnerKey(BINDING.serverId, "album", albumId(slots + 1), emptyList(), false) { answer = it }
+        repeat(5) { c.onReader { } }
+        c.client.setOnline(false)
+        c.onReader {
+            h.server.base.holdMatching = null
+            h.server.base.release()
+        }
+        pumpUntil("the refused lookup") { answer != null }
+        assertEquals(null to true, answer!!.key to answer!!.retryable)
+        assertEquals(slots, c.onReader { h.server.log.count { it.endpoint == "getAlbum" } }, "the waiting lookup was sent")
+    }
+
     /** `leadingOffset` crosses: a rebased window says where it starts, and `loadBefore` reaches the top. */
     @Test
     fun aRebasedWindowCarriesItsLeadingOffset() = facadeTest { h ->

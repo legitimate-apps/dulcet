@@ -5456,8 +5456,17 @@ under a new key and the cache never has to revalidate an image — which it coul
 `/rest` offers no conditional requests (§16.11). `size_bucket` is a small fixed set (96/256/512/1024 px) so the cache does not fragment across
 every layout's exact pixel size. Artwork keys are opaque and may be album- or song-scoped — never
 derived from an item id. An album with no image anywhere uses the app's own designed fallback instead of the
-server's stock note; a real album image is never suppressed. On Apple, song rows and players use
-the song's own cover, then its album's cover, then its credited artist's image. Each key comes from
+server's stock note; a real album image is never suppressed. On Apple that fallback is a made cover, one per
+album: the album's title set like a sleeve above its artist's photo printed in two inks, or above a printed shape
+when there is no photo. Album tiles, song rows, players and the system media entry use the item's own cover,
+then its album's, then the album's made cover. A song with no album uses its credited artist's image. The
+words and the photo come from the album's own row, never from the song that asked. A picture the server sends
+with a lifetime of an hour or less stands in for an artist's photo and is not printed. A made cover
+does not poll: when a surface next loads that picture, a saved stock image is asked about again, at most once an
+hour per key and size in a running app (a minute after a check that failed), and an album lookup that got no
+definite answer is repeated. Once a real cover has loaded, it replaces the made one without a relaunch: at once on
+surfaces the app still associates with that album (it remembers the latest 512 artwork keys), otherwise when the
+surface next loads its picture. Each key comes from
 metadata in the same account. Offline, every step reads local metadata and images, including
 alternate pixel sizes and durable download covers. Mixes promote another pictured song when a
 candidate has no image.
@@ -8333,6 +8342,18 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-10 — An album without a cover has one made for it on Apple (§18.2).** It replaces the tinted
+note on album surfaces, and the artist's image for songs on a known album, so one album shows one picture
+everywhere, offline included. Made covers are drawn on the device once and kept in a key space of their own,
+so no server key can read one back and none of their names goes to a server. Those printed with a photo are kept in the evictable
+artwork cache, and those without are drawn again from the same words. A mix's collage still prefers real
+covers, stops looking after twelve misses and fills what is left with made ones. On `/rest`, Dulcet Server
+gives an album cover standing in for an artist its short lifetime whether or not Connections are configured.
+
+**2026-12-10 — Discover states a shelf's age only when it is overdue.** Servers keep some answers, such as
+similar artists, for a week by design. The age is drawn and read by assistive technology when the
+last refresh failed or the server marks the answer stale.
 
 **2026-12-09 — Adding to a playlist from Now Playing preserves the open player on iPhone and iPad
 (§18.6).** The chooser closes back to the panel that opened it, including Up Next. Once the device

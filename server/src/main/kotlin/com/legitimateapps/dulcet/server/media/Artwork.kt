@@ -94,8 +94,8 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     }
 
     /** The artist's source and how long a client may keep it: a library file indefinitely, a Connections photo a
-     * day (the tool may replace it), and a stand-in (album cover or placeholder) briefly while Connections are
-     * configured, so a photo that arrives later is not hidden behind a cached stand-in. */
+     * day (the tool may replace it), and a stand-in (album cover or placeholder) briefly, so a photo that arrives
+     * later is not hidden behind it and a client can tell it is not the artist's own picture. */
     private fun artistSource(artistId: String, user: com.legitimateapps.dulcet.server.auth.User? = null): Pair<Source?, Long?> {
         val albums = db.read { query("SELECT album_id FROM album_artist WHERE artist_id = ?", artistId) { it.string("album_id") } }.filter { user == null || access.canReadCatalog(user.id,"album",it) }
         val artistImage = db.read {
@@ -103,7 +103,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         }?.takeIf(String::isNotEmpty)?.let { dir -> artistFolderImage(musicFolder.resolve(dir).parent) }
         if (artistImage != null) return Source.FolderFile(artistImage) to null
         remoteArtistImage(artistId)?.let { return it to REMOTE_CACHE_SECONDS }
-        return albums.firstNotNullOfOrNull { albumSource(it,user) } to (if (artistImages != null) STAND_IN_CACHE_SECONDS else null)
+        return albums.firstNotNullOfOrNull { albumSource(it,user) } to STAND_IN_CACHE_SECONDS
     }
 
     private fun artistFolderImage(folder: Path?): Path? = artistFolderImage(musicFolder, folder)
