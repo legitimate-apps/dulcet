@@ -117,8 +117,9 @@ public actor DulcetArtworkDiskCache {
     }
 
     public func saved(for key: DulcetArtworkCacheKey) -> Saved? {
-        if let protectedData = try? Data(contentsOf: protectedFileURL(for: key)), !protectedData.isEmpty {
-            return Saved(data: protectedData, isStale: false)
+        let protected = protectedFileURL(for: key)
+        if let protectedData = try? Data(contentsOf: protected), !protectedData.isEmpty {
+            return Saved(data: protectedData, isStale: false, isPhoto: Self.photoMark(protected))
         }
         loadIndexIfNeeded()
         let url = fileURL(for: key)
@@ -127,7 +128,8 @@ public actor DulcetArtworkDiskCache {
             do {
                 let data = try Data(contentsOf: entry.url)
                 if !data.isEmpty {
-                    return Saved(data: data, isStale: Self.freshUntil(entry.url).map { now() >= $0 } ?? false)
+                    return Saved(data: data, isStale: Self.freshUntil(entry.url).map { now() >= $0 } ?? false,
+                                 isPhoto: Self.isPhoto(entry.url))
                 }
             } catch where Self.isMissingFile(error) {
                 streamEntries[key.serverID]?[url.lastPathComponent] = nil
@@ -152,6 +154,7 @@ public actor DulcetArtworkDiskCache {
     public func insertProtected(
         _ data: Data,
         for key: DulcetArtworkCacheKey,
+        isPhoto: Bool? = nil,
         authorize: @Sendable () -> Bool = { true }
     ) {
         guard !Task.isCancelled, authorize(), !data.isEmpty else { return }
@@ -160,6 +163,7 @@ public actor DulcetArtworkDiskCache {
         do {
             try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
+            if let isPhoto { Self.setIsPhoto(isPhoto, url) }
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? url.setResourceValues(values)
@@ -226,8 +230,9 @@ public actor DulcetArtworkDiskCache {
             let access = now()
             if let freshFor {
                 Self.setFreshUntil(access.addingTimeInterval(max(0, freshFor)), url)
-                Self.setIsPhoto(!Self.isStandIn(freshFor: freshFor), url)
             }
+            let isPhoto = freshFor.map { !Self.isStandIn(freshFor: $0) } ?? true
+            Self.setIsPhoto(isPhoto, url)
             try fileManager.setAttributes([.modificationDate: access], ofItemAtPath: url.path)
             let entry = Entry(url: url, byteCount: data.count, lastAccess: access)
             if retained != nil {
@@ -239,10 +244,15 @@ public actor DulcetArtworkDiskCache {
                 }
                 evictIfNeeded()
             }
-            // A downloaded album's protected copy may be the stock image from before it had a cover.
+            // A protected copy may be the stock image or stand-in from before there was a real picture.
             let protected = protectedFileURL(for: key)
-            if fileManager.fileExists(atPath: protected.path), Self.isStockImage(at: protected), !Self.isStockImage(data) {
-                insertProtected(data, for: key, authorize: authorize)
+            if fileManager.fileExists(atPath: protected.path) {
+                let mark = Self.photoMark(protected)
+                if Self.isStockImage(at: protected) || isPhoto && mark != true, !Self.isStockImage(data) {
+                    insertProtected(data, for: key, isPhoto: isPhoto, authorize: authorize)
+                } else if mark == nil {
+                    Self.setIsPhoto(isPhoto, protected)
+                }
             }
         } catch {
             // An atomic replacement that failed leaves the previous cover available.
@@ -590,14 +600,17 @@ public actor DulcetArtworkDiskCache {
         }
     }
 
-    private static func isPhoto(_ url: URL) -> Bool? {
+    private static func photoMark(_ url: URL) -> Bool? {
         var verdict: UInt8 = 0
         let read = url.withUnsafeFileSystemRepresentation { path -> Int in
             guard let path else { return -1 }
             return getxattr(path, photoAttribute, &verdict, 1, 0, 0)
         }
-        if read == 1 { return verdict != 0 }
-        return freshUntil(url) == nil ? true : nil
+        return read == 1 ? verdict != 0 : nil
+    }
+
+    private static func isPhoto(_ url: URL) -> Bool? {
+        photoMark(url) ?? (freshUntil(url) == nil ? true : nil)
     }
 
     private static let freshUntilAttribute = "com.legitimateapps.dulcet.fresh-until"

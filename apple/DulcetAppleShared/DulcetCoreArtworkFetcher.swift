@@ -181,7 +181,7 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
         if let existing = await cache.saved(for: key), !existing.isStale,
            DulcetCoreArtworkFetchOperation.isDecodableImage(existing.data) {
             durableArtworkWrites[serverID, default: 0] &+= 1
-            await cache.insertProtected(existing.data, for: key, authorize: { accountAccess.authorized })
+            await cache.insertProtected(existing.data, for: key, isPhoto: existing.isPhoto, authorize: { accountAccess.authorized })
             return
         }
         guard !Task.isCancelled, accountAccess.authorized,
@@ -197,13 +197,15 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
             allowLocalHttp: account.allowLocalHTTP
         )
         let token = UUID()
-        let result: (data: Data?, cancelled: Bool) = await withTaskCancellationHandler {
+        let result: (data: Data?, isPhoto: Bool, cancelled: Bool) = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let operation = client.startFetch(request: coreRequest) { [weak self] outcome in
                     Task { @MainActor [weak self] in
                         self?.protectedFetchOperations[serverID]?.removeValue(forKey: token)
                         continuation.resume(returning: (
                             outcome.data.map { $0 as Data },
+                            outcome.freshForSeconds < 0
+                                || !DulcetArtworkDiskCache.isStandIn(freshFor: TimeInterval(outcome.freshForSeconds)),
                             outcome.error?.kind == "cancelled"
                         ))
                     }
@@ -226,7 +228,7 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
             return
         }
         durableArtworkWrites[serverID, default: 0] &+= 1
-        await cache.insertProtected(fetchedData, for: key, authorize: { accountAccess.authorized })
+        await cache.insertProtected(fetchedData, for: key, isPhoto: result.isPhoto, authorize: { accountAccess.authorized })
     }
 }
 

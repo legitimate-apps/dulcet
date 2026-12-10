@@ -18,7 +18,7 @@ import AppKit
 /// out the same on every device and after a relaunch.
 struct DulcetAlbumSleeve: Sendable, Equatable {
     /// Bump when the drawing changes, so saved sleeves are made again.
-    static let version = 1
+    static let version = 3
     static let side = 1024
 
     let title: String
@@ -129,17 +129,23 @@ struct DulcetAlbumSleeve: Sendable, Equatable {
         let full = CGRect(x: 0, y: 0, width: side, height: side)
         let column = side - margin * 2
         if let photo {
+            // The words are at the top on every sleeve: cards and players print their own caption over
+            // the foot of a cover.
             switch photoLayout {
             case .bleed:
-                guard let toned = Self.duotone(photo, width: Self.side, height: Self.side, inks: inks) else { return nil }
-                context.draw(toned, in: full)
-                let words = layOut(width: column, height: side * 0.44, title: inks.light, name: inks.accent)
-                // Solid behind the words, gone a little above them.
-                let end = min(side, margin + words.height + side * 0.26)
-                let shade = CGGradient(colorsSpace: space, colors: [inks.dark.alpha(0.95), inks.dark.alpha(0.8), inks.dark.alpha(0)] as CFArray,
-                                       locations: [0, (margin + words.height) / end * 0.94, 1])!
-                context.drawLinearGradient(shade, start: .zero, end: CGPoint(x: 0, y: end), options: [])
-                draw(words, x: margin, top: margin + words.height, width: column, context: context)
+                let words = layOut(width: column, height: side * 0.38, title: inks.light, name: inks.accent)
+                let foot = side - margin - words.height
+                let height = min(side, foot + side * 0.06).rounded()
+                guard let toned = Self.duotone(photo, width: Self.side, height: Int(height), inks: inks) else { return nil }
+                context.setFillColor(inks.dark.color)
+                context.fill(full)
+                context.draw(toned, in: CGRect(x: 0, y: 0, width: side, height: height))
+                // The photo comes up out of the ink below the words.
+                let shade = CGGradient(colorsSpace: space, colors: [inks.dark.alpha(1), inks.dark.alpha(0.55), inks.dark.alpha(0)] as CFArray,
+                                       locations: [0, 0.4, 1])!
+                context.drawLinearGradient(shade, start: CGPoint(x: 0, y: height), end: CGPoint(x: 0, y: height - side * 0.24),
+                                           options: .drawsBeforeStartLocation)
+                draw(words, x: margin, top: side - margin + 14, width: column, context: context)
             case .band:
                 let words = layOut(width: column, height: side * 0.36 - 44, title: inks.dark, name: inks.dark)
                 let band = max(side * 0.3, words.height + margin + 30)
@@ -154,8 +160,8 @@ struct DulcetAlbumSleeve: Sendable, Equatable {
                 guard let toned = Self.duotone(photo, width: Int(side - margin), height: Int(height), inks: inks) else { return nil }
                 context.setFillColor(inks.dark.color)
                 context.fill(full)
-                context.draw(toned, in: CGRect(x: margin, y: side - height, width: side - margin, height: height))
-                draw(words, x: margin, top: (side - height + words.height) / 2, width: column, context: context)
+                context.draw(toned, in: CGRect(x: margin, y: 0, width: side - margin, height: height))
+                draw(words, x: margin, top: side - (side - height - words.height) / 2, width: column, context: context)
             }
         } else {
             let onLight = pick(52, 2) == 0
@@ -165,26 +171,26 @@ struct DulcetAlbumSleeve: Sendable, Equatable {
             context.fill(full)
             drawMotif(shape, accent: inks.accent, context: context)
             let words = layOut(width: column, height: side * 0.42 - margin, title: shape, name: shape)
-            draw(words, x: margin, top: margin - 12 + words.height, width: column, context: context)
+            draw(words, x: margin, top: side - margin + 14, width: column, context: context)
         }
         return context.makeImage()
     }
 
-    /// The printed shape of a sleeve with no photo. It fills the upper part of the square and is
+    /// The printed shape of a sleeve with no photo. It fills the lower part of the square and is
     /// what tells one such album from another at row size.
     private func drawMotif(_ ink: Ink, accent: Ink, context: CGContext) {
         let side = CGFloat(Self.side)
-        let floor = (side * 0.47).rounded()
+        let floor: CGFloat = motif == .quarters || motif == .halves ? 72 : 0 // design-token: allow drawn on the 1024-pixel sleeve
         context.saveGState()
         defer { context.restoreGState() }
-        context.clip(to: CGRect(x: 0, y: floor, width: side, height: side - floor))
+        context.clip(to: CGRect(x: 0, y: floor, width: side, height: side * 0.53))
         context.setFillColor(ink.color)
         switch motif {
         case .disc:
             let radius = side * 0.36
-            context.fillEllipse(in: CGRect(x: side * 0.60 - radius, y: side * 0.83 - radius, width: radius * 2, height: radius * 2))
+            context.fillEllipse(in: CGRect(x: side * 0.60 - radius, y: side * 0.15 - radius, width: radius * 2, height: radius * 2))
             context.setFillColor(accent.color)
-            context.fillEllipse(in: CGRect(x: side * 0.60 - 62, y: side * 0.83 - 62, width: 124, height: 124))
+            context.fillEllipse(in: CGRect(x: side * 0.60 - 62, y: side * 0.15 - 62, width: 124, height: 124))
         case .arcs:
             context.setLineWidth(46)
             for ring in 0..<5 {

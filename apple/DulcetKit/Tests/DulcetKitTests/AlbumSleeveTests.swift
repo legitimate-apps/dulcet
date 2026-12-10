@@ -308,6 +308,29 @@ func aRealCoverReplacesADownloadsProtectedStockImage() async throws {
     #expect(await cache.saved(for: key)?.data == real)
 }
 
+/// Online the server's short lifetime gives a stand-in away. Offline only the saved copy can, wherever it is kept.
+@Test
+func aStandInIsStillAStandInWhenItIsKeptForAStreamOrADownload() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let cache = DulcetArtworkDiskCache(rootDirectory: root.appendingPathComponent("cache"),
+                                       protectedDirectory: root.appendingPathComponent("kept"))
+    func key(_ name: String) -> DulcetArtworkCacheKey { .init(serverID: server, artworkKey: name, sizeBucket: .pixels1024) }
+    await cache.insert(try plain(0.1, 0.2), for: key("standin"), freshFor: 300)
+    await cache.insert(try plain(0.3, 0.4), for: key("photo"))
+    await cache.protectDownloadedArtwork(serverID: server, artworkKeys: [], streamedArtworkKeys: ["standin", "photo"])
+    #expect(await cache.saved(for: key("standin"))?.isPhoto == false)
+    #expect(await cache.saved(for: key("photo"))?.isPhoto == true)
+
+    let downloaded = key("downloaded")
+    await cache.insertProtected(try plain(0.5, 0.6), for: downloaded)
+    #expect(await cache.saved(for: downloaded)?.isPhoto != true)
+    await cache.insert(try plain(0.5, 0.6), for: downloaded, freshFor: 300)
+    #expect(await cache.saved(for: downloaded)?.isPhoto == false)
+    await cache.insert(try plain(0.5, 0.6), for: downloaded)
+    #expect(await cache.saved(for: downloaded)?.isPhoto == true)
+}
+
 @Test
 func theDiskRemembersWhichArtistPicturesAreStandIns() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
