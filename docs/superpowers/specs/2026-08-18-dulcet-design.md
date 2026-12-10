@@ -5463,8 +5463,10 @@ then its album's, then the album's made cover. A song with no album uses its cre
 words and the photo come from the album's own row, never from the song that asked. A picture the server sends
 with a lifetime of an hour or less stands in for an artist's photo and is not printed. A made cover
 does not poll: when a surface next loads that picture, a saved stock image is asked about again, at most once an
-hour per key and size in a running app, and an album lookup that got no definite answer is repeated. Once a real
-cover has loaded, it replaces the made one on every surface without a relaunch. Each key comes from
+hour per key and size in a running app (a minute after a check that failed), and an album lookup that got no
+definite answer is repeated. Once a real cover has loaded, it replaces the made one without a relaunch: at once on
+surfaces the app still associates with that album (it remembers the latest 512 artwork keys), otherwise when the
+surface next loads its picture. Each key comes from
 metadata in the same account. Offline, every step reads local metadata and images, including
 alternate pixel sizes and durable download covers. Mixes promote another pictured song when a
 candidate has no image.

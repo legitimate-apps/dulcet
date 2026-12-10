@@ -507,6 +507,27 @@ class AppleLibraryReaderFacadeTest {
         assertEquals(null to true, unasked!!.key to unasked!!.retryable)
     }
 
+    /** A lookup that waited for its turn while the reader went offline was never sent, so it can be asked again. */
+    @Test
+    fun anArtworkLookupRefusedWhileItWaitedIsRetryable() = facadeTest { h ->
+        val c = h.client()
+        c.onReader { h.server.base.holdMatching = { it.endpoint == "getAlbum" } }
+        val slots = LibraryReaderConfig().serverConcurrency
+        repeat(slots) { c.client.artworkOwnerKey(BINDING.serverId, "album", albumId(it + 1), emptyList(), false) {} }
+        waitOnReader(c, "every request slot to be held") { c.onReader { h.server.base.heldCount } == slots }
+        var answer: AppleArtworkOwnerLookup? = null
+        c.client.artworkOwnerKey(BINDING.serverId, "album", albumId(slots + 1), emptyList(), false) { answer = it }
+        repeat(5) { c.onReader { } }
+        c.client.setOnline(false)
+        c.onReader {
+            h.server.base.holdMatching = null
+            h.server.base.release()
+        }
+        pumpUntil("the refused lookup") { answer != null }
+        assertEquals(null to true, answer!!.key to answer!!.retryable)
+        assertEquals(slots, c.onReader { h.server.log.count { it.endpoint == "getAlbum" } }, "the waiting lookup was sent")
+    }
+
     /** `leadingOffset` crosses: a rebased window says where it starts, and `loadBefore` reaches the top. */
     @Test
     fun aRebasedWindowCarriesItsLeadingOffset() = facadeTest { h ->

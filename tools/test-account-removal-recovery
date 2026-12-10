@@ -185,6 +185,7 @@ struct Snapshot {
     var generation = 0
     var artworkGeneration = 0
     var ownerArtworkKeys: [String: String] = [:]
+    func forgetArtworkOwners() { ownerArtworkKeys = [:] }
     let artworkMemoryCache = ArtworkMemory()
     var activeOperation: Operation?
     var providerInstanceID: String? = "kept"

@@ -218,13 +218,16 @@ public class AppleLibraryReaderClient internal constructor(
             fun lent(key: String) = kind == "album" && key in rejectedKeys && cache.album(rawId)?.record?.artworkKey == null
             saved()?.takeUnless(::lent)?.let { return@operation AppleArtworkOwnerLookup(it) }
             if (cachedOnly) return@operation missing
-            // The server was not asked, so this is no answer about its cover.
+            // The server was not asked or did not answer, so nothing was learned about its cover.
             val unasked = AppleArtworkOwnerLookup(null, retryable = true)
             if (!library.online || !authorized()) return@operation unasked
             when (kind) {
                 "album" -> {
-                    if (library.readAlbumDetail(rawId) is DetailReadResult.Failed)
-                        return@operation AppleArtworkOwnerLookup(null, retryable = true)
+                    when (library.readAlbumDetail(rawId)) {
+                        DetailReadResult.Read, DetailReadResult.Gone -> Unit
+                        // Refused: the reader went offline while this read waited for its turn.
+                        is DetailReadResult.Failed, DetailReadResult.Refused -> return@operation unasked
+                    }
                 }
                 "artist" -> {
                     val sent = try {
