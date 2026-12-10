@@ -110,9 +110,11 @@ public struct DulcetDiscoverStatus: Sendable {
         let since = ageSeconds.flatMap { $0 >= 60 ? Self.relative($0, now: now) : nil }
         return since.map(DulcetStrings.discoverShowingOlderResults) ?? DulcetStrings.discoverShowingEarlierResults
     }
-    /// The answer's age for accessibility, whether or not a line is drawn.
+    /// The answer's age, read with its heading when it is older than it should be. The server keeps
+    /// some answers for hours and others, such as similar artists, for a week by design; those ages
+    /// say nothing about this screen, so a current answer has none.
     public var accessibleAge: String? {
-        guard age != nil else { return nil }
+        guard age != nil, refreshFailed else { return nil }
         guard let seconds = ageSeconds else { return DulcetStrings.discoverAgeUnavailable }
         return DulcetStrings.discoverUpdated(seconds < 60 ? DulcetStrings.readerJustNow : Self.relative(seconds, now: now))
     }

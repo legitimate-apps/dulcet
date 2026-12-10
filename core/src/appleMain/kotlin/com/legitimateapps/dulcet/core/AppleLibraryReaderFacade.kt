@@ -198,8 +198,11 @@ public class AppleLibraryReaderClient internal constructor(
         lookupScopedLibrarySong(this, reference, completion)
 
     /** The opaque cover key for a song's album or artist. Reading an older device cache
-     * works offline too. An absent key can be learned through the normal scoped reader. */
-    public fun artworkOwnerKey(providerInstanceId: String, kind: String, rawId: String, cachedOnly: Boolean,
+     * works offline too. An absent key can be learned through the normal scoped reader.
+     * [rejectedKeys] already answered with a stand-in. When the album's own row names no cover and
+     * a song on it only lent one of those, the album's detail is read for a cover of its own. */
+    public fun artworkOwnerKey(providerInstanceId: String, kind: String, rawId: String, rejectedKeys: List<String>,
+        cachedOnly: Boolean,
         completion: (AppleArtworkOwnerLookup) -> Unit): AppleLibraryReaderOperation =
         operation(completion, failed = { AppleArtworkOwnerLookup(null, retryable = it == "internalFailure") }) { session ->
             val library = session.reader
@@ -212,7 +215,8 @@ public class AppleLibraryReaderClient internal constructor(
                 "artist" -> cache.artist(rawId)?.takeUnless { it.row.gone }?.record?.artworkKey
                 else -> null
             }
-            saved()?.let { return@operation AppleArtworkOwnerLookup(it) }
+            fun lent(key: String) = kind == "album" && key in rejectedKeys && cache.album(rawId)?.record?.artworkKey == null
+            saved()?.takeUnless(::lent)?.let { return@operation AppleArtworkOwnerLookup(it) }
             if (cachedOnly || !library.online || !authorized()) return@operation missing
             when (kind) {
                 "album" -> {
@@ -235,6 +239,20 @@ public class AppleLibraryReaderClient internal constructor(
                 else -> return@operation missing
             }
             if (authorized()) AppleArtworkOwnerLookup(saved()) else missing
+        }
+
+    /** The words printed on the cover the app makes for an album that has none. The album's own
+     * row decides them; a song seen without its album stands in only when that row can't be read. */
+    public fun albumSleeveWords(providerInstanceId: String, rawId: String, cachedOnly: Boolean,
+        completion: (AppleAlbumSleeveWords?) -> Unit): AppleLibraryReaderOperation =
+        operation(completion, failed = { null }) { session ->
+            val library = session.reader
+            if (providerInstanceId != library.cache.serverId || rawId.isBlank()) return@operation null
+            val authorized = library.captureRequestAuthorization()
+            fun saved() = library.cache.album(rawId)?.takeUnless { it.row.gone }?.record
+            if (saved() == null && !cachedOnly && library.online && authorized()) library.readAlbumDetail(rawId)
+            if (!authorized()) return@operation null
+            library.cache.albumSleeveWords(rawId)?.let { AppleAlbumSleeveWords(it.title, it.artist, it.artistRawId, it.fromAlbum) }
         }
 
     // ---- Library windows --------------------------------------------------------------------------------
@@ -1351,3 +1369,6 @@ private fun AppleLibraryWindowPublication.indexNearest(key: String?, near: Int):
 
 /** A transient metadata failure leaves a visible cover eligible for retry. */
 public data class AppleArtworkOwnerLookup(val key: String?, val retryable: Boolean = false)
+
+/** [fromAlbum] is false when a song on the album supplied the words. */
+public data class AppleAlbumSleeveWords(val title: String, val artist: String?, val artistRawId: String?, val fromAlbum: Boolean)

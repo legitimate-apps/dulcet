@@ -221,7 +221,7 @@ private struct DulcetListenNowShelfView: View {
                                         } label: {
                                             VStack(alignment: .leading) {
                                                 DulcetArtworkView(artwork: item.artwork, size: tileWidth,
-                                                    onNoPicture: shelf == .dailyMix ? { missingMixPictures.insert($0) } : nil)
+                                                    onNoPicture: shelf == .dailyMix ? { if !store.isMadeCover($0) { missingMixPictures.insert($0) } } : nil)
                                                 Text(item.displayTitle).lineLimit(textSize.isAccessibilitySize ? nil : 2)
                                                 Text(verbatim: item.artistName ?? "").font(.caption)
                                             }.frame(width: tileWidth, alignment: .leading)

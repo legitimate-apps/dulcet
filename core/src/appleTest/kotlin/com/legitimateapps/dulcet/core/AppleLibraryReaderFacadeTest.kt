@@ -473,6 +473,34 @@ class AppleLibraryReaderFacadeTest {
         assertEquals(listOf("downloaded", "streamable"), album.last.items.map { it.playability })
     }
 
+    /**
+     * A song can lend its album a cover key. When that key answered with a stand-in, the album's own
+     * detail is read; before that the lent key is the answer, with no request.
+     */
+    @Test
+    fun aRejectedKeyLentByASongIsFollowedByAReadOfTheAlbum() = facadeTest { h ->
+        val c = h.client()
+        val album = WindowRecorder()
+        c.client.subscribeLibraryWindow(request("album", rawId = albumId(0)), album)
+        pumpUntil("the album") { album.any { it.freshness.kind == "live" } }
+        c.onReader {
+            val cache = h.sessions.single().reader.cache
+            val song = cache.track("${albumId(0)}-track-0")!!.record
+            val row = cache.album(albumId(0))!!.record
+            cache.writeEntities(CacheWriteStamp(cache.issue(), cache.now(), null), CacheEntitySource.Detail, CacheEntities(
+                albums = listOf(row.copy(artworkKey = null)), tracks = listOf(song!!.copy(artworkKey = "lent"))))
+        }
+        fun lookup(rejected: List<String>): Pair<String?, Int> {
+            val before = c.onReader { h.server.log.count { it.endpoint == "getAlbum" } }
+            var answer: AppleArtworkOwnerLookup? = null
+            c.client.artworkOwnerKey(BINDING.serverId, "album", albumId(0), rejected, false) { answer = it }
+            pumpUntil("the key") { answer != null }
+            return answer!!.key to c.onReader { h.server.log.count { it.endpoint == "getAlbum" } } - before
+        }
+        assertEquals("lent" to 0, lookup(emptyList()))
+        assertEquals(1, lookup(listOf("lent")).second)
+    }
+
     /** `leadingOffset` crosses: a rebased window says where it starts, and `loadBefore` reaches the top. */
     @Test
     fun aRebasedWindowCarriesItsLeadingOffset() = facadeTest { h ->

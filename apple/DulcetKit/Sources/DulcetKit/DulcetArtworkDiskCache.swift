@@ -103,7 +103,14 @@ public actor DulcetArtworkDiskCache {
         /// The server said this image stays current only briefly (an artist's stand-in while a photo may
         /// still come) and that time has passed: ask again, and keep showing this only if asking fails.
         public let isStale: Bool
+        /// Whether an artist's picture is a photo rather than another picture standing in for one;
+        /// nil when it was saved before that was recorded.
+        public var isPhoto: Bool? = true
     }
+
+    /// A server gives a picture that only stands in for an artist's photo minutes to live, and a
+    /// photo a day or no limit.
+    public static func isStandIn(freshFor seconds: TimeInterval) -> Bool { seconds <= 3600 }
 
     public func data(for key: DulcetArtworkCacheKey) -> Data? {
         saved(for: key)?.data
@@ -137,7 +144,7 @@ public actor DulcetArtworkDiskCache {
         let isStale = Self.freshUntil(url).map { access >= $0 } ?? false
         try? fileManager.setAttributes([.modificationDate: access], ofItemAtPath: url.path)
         remember(Entry(url: url, byteCount: data.count, lastAccess: access))
-        return Saved(data: data, isStale: isStale)
+        return Saved(data: data, isStale: isStale, isPhoto: Self.isPhoto(url))
     }
 
     /// Persists a full-size cover for a downloaded album outside purgeable `Caches/`, excluded
@@ -217,7 +224,10 @@ public actor DulcetArtworkDiskCache {
             // An atomic write replaces the file, so a lifetime recorded for an earlier image goes with it.
             try data.write(to: url, options: .atomic)
             let access = now()
-            if let freshFor { Self.setFreshUntil(access.addingTimeInterval(max(0, freshFor)), url) }
+            if let freshFor {
+                Self.setFreshUntil(access.addingTimeInterval(max(0, freshFor)), url)
+                Self.setIsPhoto(!Self.isStandIn(freshFor: freshFor), url)
+            }
             try fileManager.setAttributes([.modificationDate: access], ofItemAtPath: url.path)
             let entry = Entry(url: url, byteCount: data.count, lastAccess: access)
             if retained != nil {
@@ -228,6 +238,11 @@ public actor DulcetArtworkDiskCache {
                     retainStreamCopy(serverID: key.serverID, artworkKey: key.artworkKey)
                 }
                 evictIfNeeded()
+            }
+            // A downloaded album's protected copy may be the stock image from before it had a cover.
+            let protected = protectedFileURL(for: key)
+            if fileManager.fileExists(atPath: protected.path), Self.isStockImage(at: protected), !Self.isStockImage(data) {
+                insertProtected(data, for: key, authorize: authorize)
             }
         } catch {
             // An atomic replacement that failed leaves the previous cover available.
@@ -563,6 +578,26 @@ public actor DulcetArtworkDiskCache {
             _ = setxattr(path, attribute, &verdict, 1, 0, 0)
             return verdict != 0
         }
+    }
+
+    private static let photoAttribute = "com.legitimateapps.dulcet.is-photo"
+
+    private static func setIsPhoto(_ value: Bool, _ url: URL) {
+        var verdict: UInt8 = value ? 1 : 0
+        _ = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return Int32(-1) }
+            return setxattr(path, photoAttribute, &verdict, 1, 0, 0)
+        }
+    }
+
+    private static func isPhoto(_ url: URL) -> Bool? {
+        var verdict: UInt8 = 0
+        let read = url.withUnsafeFileSystemRepresentation { path -> Int in
+            guard let path else { return -1 }
+            return getxattr(path, photoAttribute, &verdict, 1, 0, 0)
+        }
+        if read == 1 { return verdict != 0 }
+        return freshUntil(url) == nil ? true : nil
     }
 
     private static let freshUntilAttribute = "com.legitimateapps.dulcet.fresh-until"

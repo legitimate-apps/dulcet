@@ -331,6 +331,7 @@ enum DulcetAppleProduction {
         playbackController.cachedSystemArtwork = { [weak accountSource] reference in
             accountSource?.cachedSystemArtwork(reference)
         }
+        accountSource.onArtworkReplaced = { [weak playbackController] in playbackController?.systemArtworkWasReplaced() }
         let store = DulcetPresentationStore(source: accountSource)
         DulcetSystemActions.shared.store = store
         DulcetSurfacePublisher.shared.attach(store)
@@ -1587,11 +1588,21 @@ private final class DulcetCoreConnectionObservation: DulcetAccountConnectOperati
 
 
 extension DulcetCoreLibraryReader: DulcetArtworkMetadataReading {
-    func artworkKey(for owner: DulcetArtworkOwner, cachedOnly: Bool,
+    func sleeveWords(forAlbum id: DulcetProviderItemID, cachedOnly: Bool,
+                     completion: @escaping @MainActor (DulcetAlbumSleeveWords?) -> Void) {
+        _ = client.albumSleeveWords(providerInstanceId: id.providerInstanceID, rawId: id.rawID, cachedOnly: cachedOnly) { words in
+            MainActor.assumeIsolated {
+                completion(words.map { DulcetAlbumSleeveWords(title: $0.title, artist: $0.artist,
+                                                              artistID: $0.artistRawId, fromAlbum: $0.fromAlbum) })
+            }
+        }
+    }
+
+    func artworkKey(for owner: DulcetArtworkOwner, rejecting: Set<String>, cachedOnly: Bool,
                     completion: @escaping @MainActor (DulcetArtworkOwnerLookup) -> Void) -> any DulcetLibraryReaderCancellable {
         let kind: String = switch owner { case .album: "album"; case .artist: "artist" }
         let operation = client.artworkOwnerKey(providerInstanceId: owner.id.providerInstanceID, kind: kind,
-            rawId: owner.id.rawID, cachedOnly: cachedOnly) { result in
+            rawId: owner.id.rawID, rejectedKeys: Array(rejecting), cachedOnly: cachedOnly) { result in
             MainActor.assumeIsolated {
                 if let key = result.key { completion(.key(key)) }
                 else { completion(result.retryable ? .failed : .missing) }

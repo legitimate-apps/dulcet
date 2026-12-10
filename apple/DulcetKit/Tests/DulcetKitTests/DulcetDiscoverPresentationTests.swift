@@ -25,11 +25,14 @@ import Testing
         let quiet = DulcetDiscoverStatus(age: kept, error: nil, connection: "online", now: now)
         #expect(quiet.ageText == nil, "an answer this device kept from earlier draws no line while it refreshes")
         #expect(quiet.notice == nil)
-        #expect(quiet.accessibleAge == DulcetStrings.discoverUpdated(relative(111, now: now)),
-                "the age stays available to accessibility")
+        #expect(quiet.accessibleAge == nil)
+        let week = DulcetDiscoverStatus(age: .init(sourceAgeSeconds: 4 * 86_400, receivedAt: now), error: nil, connection: "online", now: now)
+        #expect(week.accessibleAge == nil, "four days is normal for an answer the server keeps for a week")
+        let overdue = DulcetDiscoverStatus(age: .init(sourceAgeSeconds: 8 * 86_400, receivedAt: now, stale: true), error: nil, connection: "online", now: now)
+        #expect(overdue.accessibleAge == DulcetStrings.discoverUpdated(relative(8 * 86_400, now: now)))
         let live = DulcetDiscoverStatus(age: .init(sourceAgeSeconds: 5, receivedAt: now), error: nil, connection: "online", now: now)
         #expect(live.ageText == nil)
-        #expect(live.accessibleAge == DulcetStrings.discoverUpdated(DulcetStrings.readerJustNow))
+        #expect(live.accessibleAge == nil)
         let cancelled = DulcetDiscoverStatus(age: kept, error: .init(code: "cancelled", retryAt: nil, retryable: false), connection: "online", now: now)
         #expect(cancelled.ageText == nil, "a cancelled refresh is not a failure")
     }

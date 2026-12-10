@@ -272,8 +272,23 @@ func mixMosaicSkipsCoversTheServerHasNoPictureFor() {
     #expect(DulcetPlaylistPresentation.mosaicCovers(from: candidates, withoutPicture: [])
         .compactMap { $0.remoteReference?.artworkKey } == ["cover-a", "cover-b", "cover-c", "cover-d"])
     let allBlank = Set(candidates.compactMap(\.remoteReference))
-    #expect(DulcetPlaylistPresentation.mosaicCovers(from: candidates, withoutPicture: allBlank).isEmpty,
-            "with no picture anywhere the collection's own fallback is drawn")
+    #expect(DulcetPlaylistPresentation.mosaicCovers(from: candidates, withoutPicture: allBlank)
+        .compactMap { $0.remoteReference?.artworkKey } == ["cover-a", "cover-b", "cover-c", "cover-d"],
+            "with no real cover anywhere the first albums' made covers are drawn")
+    let loose = DulcetPlaylistPresentation.mosaicCandidates(in: [track("loose", cover: "cover-x")])
+    #expect(DulcetPlaylistPresentation.mosaicCovers(from: loose, withoutPicture: Set(loose.compactMap(\.remoteReference))).isEmpty,
+            "a song with no album has no made cover, so the collection's own fallback is drawn")
+}
+
+/// Each miss asks the server about one more cover, so a long mix of coverless albums stops looking.
+@Test
+func mixMosaicStopsLookingWhenEveryCoverIsMissing() {
+    let candidates = DulcetPlaylistPresentation.mosaicCandidates(in: (0..<200).map { track("t\($0)", album: "a\($0)", cover: "c\($0)") })
+    var missing: Set<DulcetArtworkReference> = []
+    while let next = DulcetPlaylistPresentation.mosaicCovers(from: candidates, withoutPicture: missing)
+        .compactMap(\.remoteReference).first(where: { !missing.contains($0) }) { missing.insert(next) }
+    #expect(missing.count == DulcetPlaylistPresentation.mosaicMissLimit)
+    #expect(DulcetPlaylistPresentation.mosaicCovers(from: candidates, withoutPicture: missing).count == 4)
 }
 
 @Test

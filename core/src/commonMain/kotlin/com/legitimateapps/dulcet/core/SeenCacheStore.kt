@@ -357,6 +357,8 @@ internal data class CacheRowState(
 
 internal data class CachedArtist(val record: CacheArtistRecord, val row: CacheRowState)
 
+internal data class AlbumSleeveWords(val title: String, val artist: String?, val artistRawId: String?, val fromAlbum: Boolean)
+
 internal data class CachedAlbum(
     val record: CacheAlbumRecord,
     val row: CacheRowState,
@@ -1109,6 +1111,21 @@ internal class BoundSeenCache internal constructor(
         val album = queries.selectAlbum(serverId, rawId).executeAsOneOrNull()
         if (album?.gone == 1L) return null
         return album?.artwork_key ?: queries.selectAlbumSiblingArtwork(serverId, rawId).executeAsOneOrNull()
+    }
+
+    /** What to print on a made cover: the album's title and first artist. */
+    internal fun albumSleeveWords(rawId: String): AlbumSleeveWords? {
+        fun first(credits: List<CacheCredit>, role: CreditRole) = credits.firstOrNull { it.role == role }
+        album(rawId)?.let { album ->
+            if (album.row.gone || album.record.title.isBlank()) return null
+            val artist = first(album.record.credits, CreditRole.AlbumArtist) ?: album.record.credits.firstOrNull()
+            return AlbumSleeveWords(album.record.title, artist?.name, artist?.artistRawId, fromAlbum = true)
+        }
+        val song = trackIdsForAlbum(rawId).firstNotNullOfOrNull { id ->
+            track(id)?.record?.takeUnless { it.albumTitle.isNullOrBlank() }
+        } ?: return null
+        val artist = first(song.credits, CreditRole.AlbumArtist)
+        return AlbumSleeveWords(song.albumTitle!!, artist?.name, artist?.artistRawId, fromAlbum = false)
     }
 
     fun track(rawId: String): CachedTrack? =

@@ -140,12 +140,12 @@ func artworkDiskCacheMarksAShortLivedImageStaleOnlyAfterItsLifetimeAndKeepsItsBy
 
     await cache.insert(Data([1, 2, 3]), for: standIn, freshFor: 300)
     await cache.insert(Data([4, 5, 6]), for: lasting)
-    #expect(await cache.saved(for: standIn) == .init(data: Data([1, 2, 3]), isStale: false))
+    #expect(await cache.saved(for: standIn) == .init(data: Data([1, 2, 3]), isStale: false, isPhoto: false))
 
     clock.now = clock.now.addingTimeInterval(299)
     #expect(await cache.saved(for: standIn)?.isStale == false)
     clock.now = clock.now.addingTimeInterval(1)
-    #expect(await cache.saved(for: standIn) == .init(data: Data([1, 2, 3]), isStale: true))
+    #expect(await cache.saved(for: standIn) == .init(data: Data([1, 2, 3]), isStale: true, isPhoto: false))
     #expect(await cache.data(for: standIn) == Data([1, 2, 3]), "a stale image is still there to show offline")
 
     clock.now = clock.now.addingTimeInterval(10 * 365 * 86_400)
@@ -384,7 +384,7 @@ func songArtworkUsesTheArtistsPictureAfterBothCoversReturnTheSameStockImage() {
     var metadata: [DulcetArtworkOwner] = []
     var keys: [String] = []
     var delivered: Data?
-    _ = DulcetSongArtworkLoad(reference: reference, sizeBucket: .pixels512, lookup: { owner, answer in
+    _ = DulcetSongArtworkLoad(reference: reference, sizeBucket: .pixels512, lookup: { owner, _, answer in
         metadata.append(owner)
         switch owner {
         case .album: answer(.key("stock-cover"))
@@ -410,7 +410,7 @@ func missingSongCoverUsesTheAlbumsCachedSizeAndDoesNotOpenTheArtist() {
         albumID: "release", artistID: "performer")
     var delivered: DulcetArtworkFetchOutcome?
     var keys: [String] = []
-    _ = DulcetSongArtworkLoad(reference: reference, sizeBucket: .pixels512, lookup: { owner, answer in
+    _ = DulcetSongArtworkLoad(reference: reference, sizeBucket: .pixels512, lookup: { owner, _, answer in
         #expect(owner == .album(.init(providerInstanceID: "library", rawID: "release")))
         answer(.key("album-version"))
         return nil

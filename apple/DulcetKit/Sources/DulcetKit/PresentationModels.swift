@@ -293,7 +293,7 @@ public struct DulcetArtworkReference: Sendable, Hashable {
     public let albumID: String?
     public let artistID: String?
 
-    /// Song pictures also reject stock images when their metadata names no other owner.
+    /// Song and album pictures reject stock images, even when their metadata names no other owner.
     public let isSong: Bool
 
     public init(serverID: String, artworkKey: String?, albumID: String? = nil, artistID: String? = nil, isSong: Bool = false) {
@@ -487,7 +487,7 @@ public struct DulcetAlbum: Identifiable, Sendable, Hashable {
         self.year = year
         self.duration = duration
         self.mediaSourceID = mediaSourceID
-        self.artwork = artwork
+        self.artwork = artwork.forAlbum(id)
         self.trackCount = trackCount ?? tracks.count
         self.areTracksLoaded = areTracksLoaded
         self.tracks = tracks
@@ -654,9 +654,11 @@ public struct DulcetSearchResult: Identifiable, Sendable, Hashable {
         self.trackNumber = trackNumber
         self.sourceContainer = sourceContainer
         self.mediaSourceID = mediaSourceID
-        self.artwork = kind == .track
-            ? artwork.forTrack(id, album: albumID, artist: credits.first { $0.role == .artist }?.id)
-            : artwork
+        self.artwork = switch kind {
+        case .track: artwork.forTrack(id, album: albumID, artist: credits.first { $0.role == .artist }?.id)
+        case .album: artwork.forAlbum(id)
+        default: artwork
+        }
     }
 
     public var displayTitle: String {

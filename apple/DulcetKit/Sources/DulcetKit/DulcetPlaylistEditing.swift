@@ -353,21 +353,32 @@ public enum DulcetPlaylistPresentation {
         return withKey + withoutKey
     }
 
-    /// The first four distinct pictures still eligible, showing an album at most once.
+    /// How many covers may turn out to be missing before a mosaic stops looking for real ones.
+    static let mosaicMissLimit = 12
+
+    /// The first four distinct pictures still eligible, showing an album at most once. Once the
+    /// candidates or the search limit run out, the covers made for albums without one fill the
+    /// tiles left over.
     static func mosaicCovers(from candidates: [DulcetArtwork],
                              withoutPicture: Set<DulcetArtworkReference>) -> [DulcetArtwork] {
         var albums = Set<String>()
         var keys = Set<String>()
         var covers: [DulcetArtwork] = []
-        for artwork in candidates {
-            guard let reference = artwork.remoteReference, !withoutPicture.contains(reference),
+        var missed: [DulcetArtwork] = []
+        func add(_ artwork: DulcetArtwork) {
+            guard covers.count < 4, let reference = artwork.remoteReference,
                   reference.albumID.map({ !albums.contains($0) }) ?? true,
-                  reference.artworkKey.map({ !keys.contains($0) }) ?? true else { continue }
+                  reference.artworkKey.map({ !keys.contains($0) }) ?? true else { return }
             if let album = reference.albumID { albums.insert(album) }
             if let key = reference.artworkKey { keys.insert(key) }
             covers.append(artwork)
-            if covers.count == 4 { break }
         }
+        for artwork in candidates {
+            guard covers.count < 4, missed.count < mosaicMissLimit else { break }
+            if let reference = artwork.remoteReference, withoutPicture.contains(reference) { missed.append(artwork) }
+            else { add(artwork) }
+        }
+        for artwork in missed where artwork.remoteReference?.albumID != nil { add(artwork) }
         return covers
     }
 

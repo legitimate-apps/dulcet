@@ -230,6 +230,19 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
     }
 }
 
+extension DulcetCoreArtworkFetcher: DulcetArtworkKeeping {
+    func keepMadeCover(_ data: Data, for reference: DulcetArtworkReference) {
+        guard let artworkKey = reference.artworkKey else { return }
+        let serverID = reference.serverID
+        let accountAccess = DulcetArtworkAccountAccess(databaseName: databaseName, serverID: serverID)
+        let key = DulcetArtworkCacheKey(serverID: serverID, artworkKey: artworkKey, sizeBucket: .pixels1024)
+        Task {
+            await cache.insert(data, for: key, authorize: { accountAccess.authorized })
+            scheduleBudgetReconcile(serverID: serverID)
+        }
+    }
+}
+
 extension DulcetCoreArtworkFetcher: DulcetArtworkCacheRemoving {
     func removeCachedArtwork(serverID: String) async {
         for operation in operations where operation.serverID == serverID { operation.cancel() }
@@ -289,6 +302,15 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
             guard let self else { return }
             guard !Task.isCancelled, !cancelled else { return }
             var fallback: DulcetArtworkFetchOutcome?
+            if request.purpose == .recheck {
+                guard !request.cachedOnly, mayFetchRemote() else { deliver(.unavailable); return }
+                startNetworkRequest(key: key, fallback: nil)
+                return
+            }
+            if request.purpose == .photo {
+                await startPhoto(key: key)
+                return
+            }
             if !request.excludedSizeBuckets.contains(key.sizeBucket), let cached = await cache.saved(for: key) {
                 guard !Task.isCancelled, !cancelled else { return }
                 if Self.isDecodableImage(cached.data) {
@@ -315,6 +337,19 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
             guard !request.cachedOnly, mayFetchRemote() else { deliver(fallback ?? .unavailable); return }
             startNetworkRequest(key: key, fallback: fallback)
         }
+    }
+
+    private func startPhoto(key: DulcetArtworkCacheKey) async {
+        let saved = await cache.saved(for: key)
+        guard !Task.isCancelled, !cancelled else { return }
+        if let saved, saved.isPhoto == true, !saved.isStale || request.cachedOnly { deliver(.loaded(saved.data)); return }
+        var fallback = saved.flatMap { $0.isPhoto == true ? DulcetArtworkFetchOutcome.loaded($0.data) : nil }
+        if fallback == nil, let alternate = await cache.alternate(for: key), alternate.saved.isPhoto == true {
+            fallback = .loadedFromOtherSize(alternate.saved.data, alternate.bucket)
+        }
+        guard !Task.isCancelled, !cancelled else { return }
+        guard !request.cachedOnly, mayFetchRemote() else { deliver(fallback ?? .unavailable); return }
+        startNetworkRequest(key: key, fallback: fallback)
     }
 
     func cancel() {
@@ -352,7 +387,8 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
                     let picture = await cache.insert(data, for: key, freshFor: freshFor, authorize: authorizeCacheWrite)
                     reconcileCacheBudget()
                     guard !Task.isCancelled, !cancelled, mayFetchRemote() else { return }
-                    deliver(.loaded(picture))
+                    let isStandIn = request.purpose == .photo && freshFor.map(DulcetArtworkDiskCache.isStandIn) == true
+                    deliver(isStandIn ? .unavailable : .loaded(picture))
                 }
                 return
             }

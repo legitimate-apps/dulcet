@@ -17,6 +17,16 @@ public struct DulcetArtworkFetchRequest: Sendable,
     public let cachedOnly: Bool
     /// Buckets already examined for this key that contained a stand-in.
     public let excludedSizeBuckets: Set<DulcetArtworkSizeBucket>
+    public let purpose: Purpose
+
+    public enum Purpose: Sendable {
+        case picture
+        /// Ask the server again about a cover it answered with its stock image, whatever is saved.
+        case recheck
+        /// A photo to print on a made cover. Another album's cover standing in for an artist the
+        /// server has no photo of is no answer.
+        case photo
+    }
 
     public init(
         reference: DulcetArtworkReference,
@@ -26,8 +36,10 @@ public struct DulcetArtworkFetchRequest: Sendable,
         password: String,
         allowLocalHTTP: Bool,
         cachedOnly: Bool = false,
-        excludedSizeBuckets: Set<DulcetArtworkSizeBucket> = []
+        excludedSizeBuckets: Set<DulcetArtworkSizeBucket> = [],
+        purpose: Purpose = .picture
     ) {
+        self.purpose = purpose
         self.reference = reference
         self.sizeBucket = sizeBucket
         self.normalizedServerURL = normalizedServerURL
@@ -73,8 +85,20 @@ public protocol DulcetArtworkFetching: AnyObject {
     ) -> any DulcetArtworkFetchOperation
 }
 
+/// A fetcher that stores pictures on this device. Only one of these can hold an old stock image
+/// worth asking about again, or keep a cover the app made.
+@MainActor
+public protocol DulcetArtworkKeeping: DulcetArtworkFetching {
+    func keepMadeCover(_ data: Data, for reference: DulcetArtworkReference)
+}
+
 @MainActor
 public protocol DulcetArtworkLoading: AnyObject {
+    /// Whether the picture now shown for `reference` is one the app made for an album without a cover.
+    func isMadeCover(_ reference: DulcetArtworkReference) -> Bool
+    /// Called when a picture already handed out has been replaced by a better one.
+    func setArtworkReplacedHandler(_ handler: @escaping @MainActor () -> Void)
+
     func cachedArtwork(
         _ reference: DulcetArtworkReference,
         sizeBucket: DulcetArtworkSizeBucket,
@@ -95,6 +119,8 @@ public protocol DulcetArtworkCacheRemoving: AnyObject {
 }
 
 public extension DulcetArtworkLoading {
+    func isMadeCover(_ reference: DulcetArtworkReference) -> Bool { false }
+    func setArtworkReplacedHandler(_ handler: @escaping @MainActor () -> Void) {}
     func cachedArtwork(
         _ reference: DulcetArtworkReference,
         sizeBucket: DulcetArtworkSizeBucket,
@@ -255,6 +281,13 @@ final class DulcetArtworkMemoryCache {
             }
     }
 
+    /// Drops the sizes of one cover that `isUnwanted` picks out.
+    func remove(artworkKey: String, serverID: String, where isUnwanted: (CGImage) -> Bool) {
+        for (key, entry) in entries where key.artworkKey == artworkKey && key.serverID == serverID && isUnwanted(entry.image) {
+            remove(key)
+        }
+    }
+
     func remove(serverID: String) {
         for key in entries.keys.filter({ $0.serverID == serverID }) { remove(key) }
     }
@@ -303,20 +336,47 @@ public enum DulcetArtworkOwnerLookup: Sendable {
     case failed
 }
 
-@MainActor
-public protocol DulcetArtworkMetadataReading: AnyObject {
-    func artworkKey(for owner: DulcetArtworkOwner, cachedOnly: Bool,
-                    completion: @escaping @MainActor (DulcetArtworkOwnerLookup) -> Void) -> any DulcetLibraryReaderCancellable
+/// What is printed on a made cover, read from the album itself so that every surface, whichever
+/// song or tile it starts from, prints the same thing.
+public struct DulcetAlbumSleeveWords: Sendable, Equatable {
+    public let title: String
+    public let artist: String?
+    public let artistID: String?
+    /// False when only a song on the album could be read; the cover is made again once the album can.
+    public let fromAlbum: Bool
+
+    public init(title: String, artist: String?, artistID: String?, fromAlbum: Bool) {
+        self.title = title
+        self.artist = artist
+        self.artistID = artistID
+        self.fromAlbum = fromAlbum
+    }
 }
 
-/// Walks one song's references in order. Metadata is opened only after the previous picture
-/// missed. A synchronous memory hit can finish or advance the walk before a handle returns.
+@MainActor
+public protocol DulcetArtworkMetadataReading: AnyObject {
+    /// `rejecting` holds the keys that already answered with a stand-in.
+    func artworkKey(for owner: DulcetArtworkOwner, rejecting: Set<String>, cachedOnly: Bool,
+                    completion: @escaping @MainActor (DulcetArtworkOwnerLookup) -> Void) -> any DulcetLibraryReaderCancellable
+    func sleeveWords(forAlbum id: DulcetProviderItemID, cachedOnly: Bool,
+                     completion: @escaping @MainActor (DulcetAlbumSleeveWords?) -> Void)
+}
+
+/// Walks one song's or album's references in order: its own cover, its album's, the cover made for
+/// the album, and the artist only where no album is known. Metadata is opened only after the
+/// previous picture missed. A synchronous memory hit can finish or advance the walk before a
+/// handle returns.
 @MainActor
 final class DulcetSongArtworkLoad: DulcetArtworkFetchOperation {
-    typealias Lookup = (DulcetArtworkOwner, @escaping @MainActor (DulcetArtworkOwnerLookup) -> Void) -> (any DulcetLibraryReaderCancellable)?
+    typealias Lookup = (DulcetArtworkOwner, Set<String>, @escaping @MainActor (DulcetArtworkOwnerLookup) -> Void) -> (any DulcetLibraryReaderCancellable)?
     typealias Load = (String, Set<DulcetArtworkSizeBucket>, @escaping @MainActor (DulcetArtworkFetchOutcome, Bool) -> Void) -> (any DulcetArtworkFetchOperation)?
+    /// Offered once the album's own covers have missed; the flag says a stock image was seen for
+    /// them. Nil when no cover can be made.
+    typealias Sleeve = (Bool, @escaping @MainActor (DulcetArtworkFetchOutcome?) -> Void) -> (any DulcetArtworkFetchOperation)?
     private let requestedSize: DulcetArtworkSizeBucket
     private let lookup: Lookup
+    private var sleeve: Sleeve?
+    private var sawStandIn = false
     private let load: Load
     private var owners: ArraySlice<DulcetArtworkOwner>
     private var tried: Set<String> = []
@@ -326,11 +386,12 @@ final class DulcetSongArtworkLoad: DulcetArtworkFetchOperation {
     private var stopStep: (() -> Void)?
 
     init(reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket, startAfterCurrentTurn: Bool = false,
-         lookup: @escaping Lookup, load: @escaping Load,
+         lookup: @escaping Lookup, load: @escaping Load, sleeve: Sleeve? = nil,
          completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void) {
         self.requestedSize = sizeBucket
         self.lookup = lookup
         self.load = load
+        self.sleeve = reference.albumID == nil ? nil : sleeve
         self.completion = completion
         owners = reference.owners[...]
         if startAfterCurrentTurn {
@@ -357,6 +418,7 @@ final class DulcetSongArtworkLoad: DulcetArtworkFetchOperation {
             if case .cancelled = outcome { finish(.cancelled); return }
             if case .failed = outcome { failed = true }
             if outcome.imageData != nil {
+                sawStandIn = true
                 let actual = if case let .loadedFromOtherSize(_, bucket) = outcome { bucket } else { requestedSize }
                 var rejected = rejected
                 if rejected.insert(actual).inserted, rejected.count < DulcetArtworkSizeBucket.allCases.count {
@@ -370,10 +432,23 @@ final class DulcetSongArtworkLoad: DulcetArtworkFetchOperation {
     }
 
     private func nextOwner() {
+        if let sleeve, !owners.contains(where: { if case .album = $0 { true } else { false } }) {
+            self.sleeve = nil
+            // A cover that could not be asked for may exist: that is retried, not papered over.
+            if failed, !sawStandIn { return finish(.failed) }
+            step += 1
+            let current = step
+            let operation = sleeve(sawStandIn) { [self] outcome in
+                guard completion != nil, step == current else { return }
+                if let outcome { finish(outcome) } else { nextOwner() }
+            }
+            if current == step { stopStep = { operation?.cancel() } }
+            return
+        }
         guard let owner = owners.popFirst() else { return finish(failed ? .failed : .unavailable) }
         step += 1
         let current = step
-        let operation = lookup(owner) { [self] result in
+        let operation = lookup(owner, tried) { [self] result in
             guard completion != nil, step == current else { return }
             switch result {
             case let .key(key): tryKey(key)
@@ -400,4 +475,12 @@ final class DulcetSongArtworkLoad: DulcetArtworkFetchOperation {
         stopStep?()
         stopStep = nil
     }
+}
+
+/// Stops waiting for a picture that others may still be waiting for.
+@MainActor
+final class DulcetArtworkWait: DulcetArtworkFetchOperation {
+    private var stop: (() -> Void)?
+    init(_ stop: @escaping () -> Void) { self.stop = stop }
+    func cancel() { stop?(); stop = nil }
 }

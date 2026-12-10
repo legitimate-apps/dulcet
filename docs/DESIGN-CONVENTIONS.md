@@ -102,6 +102,8 @@ inside one component.
 - Apple cover corners scale with size through `DulcetMetrics.artworkCornerRadius(forSize:)`: 5 up to
   32 pt, 6 up to 64, 8 up to 120, then 12.
 - Artists are circles and covers are never circles, on every platform.
+- Apple: an album with no cover shows the one `DulcetAlbumSleeve` makes for it. Views pass the album's or song's
+  own `artwork` to `DulcetArtworkView` and never draw a title or a photo over a placeholder themselves.
 - A context-menu preview uses the item's own shape (`contextMenuCoverPreviewSize`,
   `contextMenuArtistPreviewSize`).
 

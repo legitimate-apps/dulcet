@@ -2374,7 +2374,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// thumbnail. Keep the engine's visible picture until the reconnected lookup delivers.
     private func retryDeviceOnlyArtworkIfConnected() {
         guard requestedDeviceOnlyArtwork, networkAvailable, serverAvailable, wireClient != nil,
-              let snapshot = queueClient.snapshot().snapshot else { return }
+              queueClient.snapshot().snapshot != nil else { return }
+        systemArtworkWasReplaced()
+    }
+
+    /// Asks again for the playing song's picture and its neighbours'. The one on the Lock Screen
+    /// stays until the new one is delivered.
+    func systemArtworkWasReplaced() {
+        guard let snapshot = queueClient.snapshot().snapshot else { return }
         cancelArtwork()
         if let session = snapshot.currentSession,
            let track = catalog[DulcetProviderItemID(providerInstanceID: session.providerInstanceId, rawID: session.rawId)] {

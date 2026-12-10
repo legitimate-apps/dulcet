@@ -483,7 +483,14 @@ public final class DulcetPresentationStore {
         (source as? any DulcetDownloadStateReading)?.setDownloadStateChangeHandler { [weak self] in
             self?.downloadStateRevision &+= 1
         }
+        (source as? any DulcetArtworkLoading)?.setArtworkReplacedHandler { [weak self] in
+            self?.artworkRevision &+= 1
+        }
     }
+
+    /// Bumped when a picture already on screen has been replaced, such as a made cover by the real
+    /// one; artwork views ask again, and an unchanged picture answers from memory.
+    private(set) var artworkRevision = 0
 
     /// Bumped whenever the source says a download state may have changed; read by
     /// `downloadState(for:)` so every row showing one is drawn again.
@@ -1066,6 +1073,10 @@ public final class DulcetPresentationStore {
     ) -> CGImage? {
         (source as? any DulcetArtworkLoading)?.cachedArtwork(
             reference, sizeBucket: sizeBucket, allowingOtherSizes: allowingOtherSizes)
+    }
+
+    func isMadeCover(_ reference: DulcetArtworkReference) -> Bool {
+        (source as? any DulcetArtworkLoading)?.isMadeCover(reference) ?? false
     }
 
     /// The decoded picture a ``loadArtwork(_:sizeBucket:completion:)`` outcome left in the
