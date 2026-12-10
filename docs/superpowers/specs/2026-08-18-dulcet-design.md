@@ -5461,9 +5461,10 @@ album: the album's title set like a sleeve above its artist's photo printed in t
 when there is no photo. Album tiles, song rows, players and the system media entry use the item's own cover,
 then its album's, then the album's made cover. A song with no album uses its credited artist's image. The
 words and the photo come from the album's own row, never from the song that asked. A picture the server sends
-with a lifetime of an hour or less stands in for an artist's photo and is not printed. While a made cover is
-shown, the server is asked again about the missing one at most once an hour in a running app, and a real cover
-replaces the made one on every surface without a relaunch. Each key comes from
+with a lifetime of an hour or less stands in for an artist's photo and is not printed. A made cover
+does not poll: when a surface next loads that picture, a saved stock image is asked about again, at most once an
+hour per key and size in a running app, and an album lookup that got no definite answer is repeated. Once a real
+cover has loaded, it replaces the made one on every surface without a relaunch. Each key comes from
 metadata in the same account. Offline, every step reads local metadata and images, including
 alternate pixel sizes and durable download covers. Mixes promote another pictured song when a
 candidate has no image.
@@ -8342,10 +8343,11 @@ argue against the recorded rationale — not as filling in a blank.
 
 **2026-12-10 — An album without a cover has one made for it on Apple (§18.2).** It replaces the tinted
 note on album surfaces, and the artist's image for songs on a known album, so one album shows one picture
-everywhere, offline included. Made covers are drawn on the device once and named
-`dulcet-sleeve/…`; that name never goes to a server. Those printed with a photo are kept in the evictable
+everywhere, offline included. Made covers are drawn on the device once and kept in a key space of their own,
+so no server key can read one back and none of their names goes to a server. Those printed with a photo are kept in the evictable
 artwork cache, and those without are drawn again from the same words. A mix's collage still prefers real
-covers, stops looking after twelve misses and fills what is left with made ones.
+covers, stops looking after twelve misses and fills what is left with made ones. On `/rest`, Dulcet Server
+gives an album cover standing in for an artist its short lifetime whether or not Connections are configured.
 
 **2026-12-10 — Discover states a shelf's age only when it is overdue.** Servers keep some answers, such as
 similar artists, for a week by design. The age is drawn and read by assistive technology when the

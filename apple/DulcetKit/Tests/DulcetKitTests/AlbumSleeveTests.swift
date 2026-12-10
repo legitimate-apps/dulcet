@@ -11,6 +11,13 @@ private final class Cancel: DulcetLibraryReaderCancellable, DulcetArtworkFetchOp
     func cancel() {}
 }
 
+@MainActor
+private final class Stop: DulcetLibraryReaderCancellable, DulcetArtworkFetchOperation {
+    private let stop: () -> Void
+    init(_ stop: @escaping () -> Void) { self.stop = stop }
+    func cancel() { stop() }
+}
+
 /// A server and this device's disk, in one: what each cover key answers, and what has been kept.
 @MainActor
 private final class SleeveFetcher: DulcetArtworkKeeping {
@@ -18,8 +25,20 @@ private final class SleeveFetcher: DulcetArtworkKeeping {
     /// Artist pictures that only stand in for a photo.
     var standIns: Set<String> = []
     private(set) var disk: [String: Data] = [:]
+    /// Covers the app made, kept apart from the server's.
+    private(set) var made: [String: Data] = [:]
     private(set) var keptCovers = 0
     private(set) var requests: [DulcetArtworkFetchRequest] = []
+    /// Keys whose answers wait for `release`. Cancelling one drops its answer, as the app's fetcher may.
+    var holding: Set<String> = []
+    private var held: [UUID: (key: String, answer: () -> Void)] = [:]
+    var heldCount: Int { held.count }
+    func release() {
+        holding = []
+        let answers = held.values.map(\.answer)
+        held = [:]
+        answers.forEach { $0() }
+    }
 
     func fetch(_ request: DulcetArtworkFetchRequest, completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void)
         -> any DulcetArtworkFetchOperation {
@@ -28,6 +47,8 @@ private final class SleeveFetcher: DulcetArtworkKeeping {
         let outcome: DulcetArtworkFetchOutcome
         if !request.excludedSizeBuckets.isEmpty || (request.purpose == .photo && standIns.contains(key)) {
             outcome = .unavailable
+        } else if request.purpose == .made {
+            outcome = made[key].map { .loaded($0) } ?? .unavailable
         } else if request.purpose != .recheck, let saved = disk[key] {
             outcome = .loaded(saved)
         } else if !request.cachedOnly, let data = served[key] {
@@ -36,31 +57,59 @@ private final class SleeveFetcher: DulcetArtworkKeeping {
         } else {
             outcome = .unavailable
         }
+        if holding.contains(key) {
+            let id = UUID()
+            held[id] = (key, { completion(outcome) })
+            return Stop { [weak self] in self?.held[id] = nil }
+        }
         Task { @MainActor in completion(outcome) }
         return Cancel()
     }
 
     func keepMadeCover(_ data: Data, for reference: DulcetArtworkReference) {
         keptCovers += 1
-        disk[reference.artworkKey ?? ""] = data
+        made[reference.artworkKey ?? ""] = data
     }
 }
 
 @MainActor
 private final class SleeveReader: DulcetLibraryReading, DulcetArtworkMetadataReading {
     var keys: [String: String] = [:]
+    /// By album id, or by account and album id where two accounts use the same one.
     var words: [String: DulcetAlbumSleeveWords] = [:]
+    /// Owners whose lookup times out.
+    var failing: Set<String> = []
+    /// Owners whose lookup is never answered.
+    var silent: Set<String> = []
+    private(set) var lookups: [String] = []
+    var holdsWords = false
+    private var heldWords: [() -> Void] = []
+    var heldWordCount: Int { heldWords.count }
+    func releaseWords() {
+        holdsWords = false
+        let answers = heldWords
+        heldWords = []
+        answers.forEach { $0() }
+    }
 
     func artworkKey(for owner: DulcetArtworkOwner, rejecting: Set<String>, cachedOnly: Bool,
                     completion: @escaping @MainActor (DulcetArtworkOwnerLookup) -> Void) -> any DulcetLibraryReaderCancellable {
         let key = keys[owner.id.rawID]
+        lookups.append(owner.id.rawID)
+        if silent.contains(owner.id.rawID) { return Cancel() }
+        if failing.contains(owner.id.rawID) {
+            Task { @MainActor in completion(.failed) }
+            return Cancel()
+        }
         Task { @MainActor in completion(key.map { .key($0) } ?? .missing) }
         return Cancel()
     }
     func sleeveWords(forAlbum id: DulcetProviderItemID, cachedOnly: Bool,
-                     completion: @escaping @MainActor (DulcetAlbumSleeveWords?) -> Void) {
-        let found = words[id.rawID]
+                     completion: @escaping @MainActor (DulcetAlbumSleeveWords?) -> Void) -> any DulcetLibraryReaderCancellable {
+        let found = words["\(id.providerInstanceID)/\(id.rawID)"] ?? words[id.rawID]
+        if holdsWords { heldWords.append { completion(found) }; return Cancel() }
         Task { @MainActor in completion(found) }
+        return Cancel()
     }
 
     func subscribeWindow(_ query: DulcetLibraryQuery, onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void)
@@ -79,7 +128,7 @@ private final class SleeveReader: DulcetLibraryReading, DulcetArtworkMetadataRea
     func setForeground(_ foreground: Bool) {}
     func setNetworkConstrained(_ constrained: Bool) {}
     func setupFailed(completion: @escaping @MainActor (Bool) -> Void) -> any DulcetLibraryReaderCancellable { Cancel() }
-    func close(completion: @escaping @MainActor () -> Void) { completion() }
+    func close(completion: @escaping @MainActor () -> Void) { Task { @MainActor in completion() } }
 }
 
 @MainActor
@@ -115,12 +164,14 @@ private struct SleeveApp {
     let store: DulcetPresentationStore
     let stock: Data
 
-    init() throws {
+    /// `saved` holds accounts that are already signed in; the first connects at once.
+    init(saved: SavedServerMemoryCredentials? = nil) throws {
         stock = try png(serverStockAlbumLike(96))
         session = DulcetLibrarySession(factory: SleeveReaderFactory(reader), reachability: reachability, unreachableGrace: .zero)
-        source = DulcetAccountDataSource(connector: SleeveConnector(), artworkFetcher: fetcher,
+        source = DulcetAccountDataSource(connector: SleeveConnector(), credentialStore: saved, artworkFetcher: fetcher,
                                          providerInstanceIDFactory: { server }, librarySession: session)
         store = DulcetPresentationStore(source: source)
+        if saved != nil { return }
         store.accountServerURL = "https://music.example.invalid"
         store.accountUsername = "listener"
         store.accountPassword = "fixture-password"
@@ -182,7 +233,7 @@ func anAlbumWithoutACoverShowsOnePictureFromEveryPlaceThatNamesIt() async throws
         #expect(app.source.cachedArtwork(reference, sizeBucket: .pixels256, allowingOtherSizes: true) != nil)
         #expect(app.store.isMadeCover(reference))
     }
-    #expect(app.fetcher.requests.allSatisfy { !($0.reference.artworkKey ?? "").hasPrefix("dulcet-sleeve") || $0.cachedOnly },
+    #expect(app.fetcher.requests.allSatisfy { ($0.purpose == .made) == ($0.reference.artworkKey ?? "").hasPrefix("dulcet-sleeve") && ($0.purpose != .made || $0.cachedOnly) },
             "the app's own name for a made cover never goes to the server")
     #expect(!app.fetcher.requests.contains { $0.reference.artworkKey == "ar-guest" })
 }
@@ -199,7 +250,7 @@ func aMadeCoverIsTheSamePictureOfflineAfterARelaunch() async throws {
 
     let offline = try SleeveApp()
     // The made cover is kept; the stock image and the photo may have been evicted.
-    for (key, data) in online.fetcher.disk where key.hasPrefix("dulcet-sleeve") {
+    for (key, data) in online.fetcher.made {
         offline.fetcher.keepMadeCover(data, for: .init(serverID: server, artworkKey: key))
     }
     offline.reader.keys = online.reader.keys
@@ -225,7 +276,10 @@ func aRealCoverReplacesTheMadeOneWithoutARelaunch() async throws {
     let real = try plain(0.5, 0.6)
     app.fetcher.served = ["al-craze": real]
     var systemRefreshes = 0
-    app.source.onArtworkReplaced = { systemRefreshes += 1 }
+    app.source.onArtworkReplaced = { change in
+        #expect(change == .init(serverID: server, artworkKey: "al-craze", albumID: "craze"))
+        systemRefreshes += 1
+    }
 
     let first = try #require(try await app.load(tile))
     #expect(first != app.stock && first != real, "control: the made cover is shown first")
@@ -341,4 +395,164 @@ func theDiskRemembersWhichArtistPicturesAreStandIns() async throws {
     await cache.insert(try plain(0.3, 0.4), for: key("photo"))
     #expect(await cache.saved(for: key("standin"))?.isPhoto == false)
     #expect(await cache.saved(for: key("photo"))?.isPhoto == true)
+}
+
+// MARK: Accounts, failures and cancellation
+
+@Test @MainActor
+func switchingAccountsWhileACoverIsBeingMadeKeepsTheTwoApart() async throws {
+    let saved = SavedServerMemoryCredentials()
+    for account in ["other", server] {
+        try saved.save(.init(serverURL: "https://\(account).example.invalid", username: account, password: "fixture",
+                             allowLocalHTTP: false), providerInstanceID: account, serverIdentity: "")
+    }
+    let app = try SleeveApp(saved: saved)
+    await artworkSettles { app.session.account?.providerInstanceID == server && app.store.snapshot.accountConnected }
+    let photo = try plain(0.9, 0.1)
+    app.fetcher.served = ["al-1": app.stock, "ar-1": photo]
+    app.reader.keys = ["1": "al-1", "artist": "ar-1"]
+    app.reader.words = ["\(server)/1": .init(title: "First Account", artist: "Singer", artistID: "artist", fromAlbum: true),
+                        "other/1": .init(title: "Second Account", artist: "Singer", artistID: "artist", fromAlbum: true)]
+    func tile(_ account: String) throws -> DulcetArtworkReference {
+        try #require(DulcetArtwork.derived(seed: "s", serverID: account, artworkKey: "al-1")
+            .forAlbum(.init(providerInstanceID: account, rawID: "1")).remoteReference)
+    }
+    app.reader.holdsWords = true
+    var first: DulcetArtworkFetchOutcome?
+    _ = app.store.loadArtwork(try tile(server), sizeBucket: .pixels256) { first = $0 }
+    await artworkSettles { app.reader.heldWordCount == 1 }
+    #expect(app.reader.heldWordCount == 1, "control: the first account's cover is being made")
+
+    app.source.selectSavedServer("other")
+    await artworkSettles { app.session.account?.providerInstanceID == "other" && app.session.reader != nil && app.store.snapshot.accountConnected }
+    #expect(app.session.account?.providerInstanceID == "other" && app.session.reader != nil, "control: the second account is open")
+    var second: DulcetArtworkFetchOutcome?
+    _ = app.store.loadArtwork(try tile("other"), sizeBucket: .pixels256) { second = $0 }
+    await artworkSettles { app.reader.heldWordCount == 2 }
+    app.reader.releaseWords()
+    await artworkSettles { second != nil }
+
+    let drawn = DulcetAlbumSleeve(title: "Second Account", artist: "Singer")
+        .render(photo: DulcetArtworkMemoryCache.decode(photo))
+    #expect(second?.imageData == drawn, "the second account gets its own album's cover")
+    #expect(first != nil && first?.imageData == nil, "the first account's wait ends without a picture")
+    for request in app.fetcher.requests {
+        #expect(request.cachedOnly || request.normalizedServerURL == "https://\(request.reference.serverID).example.invalid",
+                "one account's server is never asked for the other's picture")
+    }
+    #expect(app.fetcher.keptCovers == 1)
+}
+
+@Test @MainActor
+func aLookupThatTimedOutOrWasAbandonedIsAskedAgainOnTheNextVisit() async throws {
+    let app = try SleeveApp()
+    let real = try plain(0.2, 0.7)
+    app.fetcher.served = ["song-cover": app.stock, "album-cover": real]
+    app.session.onArtworkOwnerSeen?(.album(id("album")), "song-cover")
+    app.reader.keys = ["album": "album-cover"]
+    app.reader.words = ["album": .init(title: "Album", artist: nil, artistID: nil, fromAlbum: true)]
+    let song = art("song-cover").forTrack(id("t"), album: id("album"), artist: nil)
+
+    app.reader.failing = ["album"]
+    #expect(try await app.load(song) != real, "control: the lookup failed")
+    app.reader.failing = []
+    app.reader.silent = ["album"]
+    let asked = app.reader.lookups.count
+    let abandoned = app.store.loadArtwork(try #require(song.remoteReference), sizeBucket: .pixels256) { _ in }
+    await artworkSettles { app.reader.lookups.count > asked }
+    #expect(app.reader.lookups.count > asked, "a timeout is not an answer")
+    abandoned?.cancel()
+    app.reader.silent = []
+    #expect(try await app.load(song) == real)
+}
+
+@Test @MainActor
+func aCoverNobodyCanFinishOrNobodyWantsStopsBeingMade() async throws {
+    let app = try SleeveApp()
+    app.fetcher.served = ["al-1": app.stock, "al-2": app.stock, "ar": try plain(0.9, 0.1)]
+    app.fetcher.holding = ["ar"]
+    app.reader.keys = ["artist": "ar"]
+    app.reader.words = ["1": .init(title: "One", artist: "Singer", artistID: "artist", fromAlbum: true),
+                        "2": .init(title: "Two", artist: "Singer", artistID: "artist", fromAlbum: true)]
+    let one = try #require(art("al-1").forAlbum(id("1")).remoteReference)
+
+    let views = [DulcetArtworkSizeBucket.pixels96, .pixels256].map { app.store.loadArtwork(one, sizeBucket: $0) { _ in } }
+    await artworkSettles { app.fetcher.heldCount == 1 }
+    #expect(app.fetcher.heldCount == 1, "control: the photo is on its way, once for both")
+    views[0]?.cancel()
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(app.fetcher.heldCount == 1, "another view still wants it")
+    views[1]?.cancel()
+    await artworkSettles { app.fetcher.heldCount == 0 }
+    #expect(app.fetcher.heldCount == 0, "the last view left, so the work stops")
+
+    var outcome: DulcetArtworkFetchOutcome?
+    let two = try #require(art("al-2").forAlbum(id("2")).remoteReference)
+    _ = app.store.loadArtwork(two, sizeBucket: .pixels256) { outcome = $0 }
+    await artworkSettles { app.fetcher.heldCount == 1 }
+    #expect(app.fetcher.heldCount == 1, "control: the second cover waits for its photo")
+    app.session.onServerIdentityChanged?()
+    await artworkSettles { outcome != nil }
+    #expect(outcome != nil, "a rejected server identity ends the wait")
+    #expect(app.fetcher.keptCovers == 0)
+}
+
+@Test @MainActor
+func anOrdinaryLoadOfARealCoverReplacesTheMadeOneOnTheLockScreen() async throws {
+    let app = try SleeveApp()
+    app.reader.words = ["craze": .init(title: "Latest Craze, Part 1", artist: "Peven Everett", artistID: nil, fromAlbum: true)]
+    let tile = art("al-craze").forAlbum(id("craze"))
+    let song = try #require(art("al-craze").forTrack(id("t1"), album: id("craze"), artist: nil).remoteReference)
+    var systemRefreshes = 0
+    app.source.onArtworkReplaced = { change in
+        #expect(change == .init(serverID: server, artworkKey: "al-craze", albumID: "craze"))
+        systemRefreshes += 1
+    }
+    let made = try #require(try await app.load(tile))
+    #expect(app.source.cachedSystemArtwork(song) == made, "control: the Lock Screen has the made cover")
+
+    let real = try plain(0.5, 0.6)
+    app.fetcher.served = ["al-craze": real]
+    #expect(try await app.load(tile) == real)
+    #expect(app.fetcher.requests.allSatisfy { $0.purpose != .recheck }, "control: nothing but ordinary loads")
+    #expect(systemRefreshes == 1)
+    #expect(app.source.cachedSystemArtwork(song) == real)
+    #expect(try await app.load(tile, .pixels512) == real)
+    #expect(systemRefreshes == 1, "told once, not once per size")
+}
+
+@Test @MainActor
+func onlyAFewCoversAreMadeAtOnce() async throws {
+    let app = try SleeveApp()
+    let albums = (0..<20).map(String.init)
+    app.fetcher.served = ["ar": try plain(0.9, 0.1)]
+    app.fetcher.holding = ["ar"]
+    app.reader.keys = ["artist": "ar"]
+    for album in albums { app.reader.words[album] = .init(title: "Album \(album)", artist: "Singer", artistID: "artist", fromAlbum: true) }
+    var shown = 0
+    for album in albums {
+        _ = app.store.loadArtwork(try #require(art(nil).forAlbum(id(album)).remoteReference), sizeBucket: .pixels96) {
+            if $0.imageData != nil { shown += 1 }
+        }
+    }
+    await artworkSettles { app.fetcher.heldCount == 4 }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(app.fetcher.heldCount == 4)
+    app.fetcher.release()
+    await artworkSettles { shown == albums.count }
+    #expect(shown == albums.count, "the rest follow")
+}
+
+@Test
+func aServersKeyNeverReadsAMadeCoverBack() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let cache = DulcetArtworkDiskCache(rootDirectory: root.appendingPathComponent("cache"), protectedDirectory: root.appendingPathComponent("kept"))
+    let made = DulcetArtworkCacheKey(serverID: server, artworkKey: "same", sizeBucket: .pixels1024, isMade: true)
+    let theirs = DulcetArtworkCacheKey(serverID: server, artworkKey: "same", sizeBucket: .pixels1024)
+    await cache.insert(Data("made".utf8), for: made)
+    #expect(await cache.saved(for: theirs) == nil)
+    #expect(await cache.alternate(for: theirs) == nil)
+    await cache.insert(Data("theirs".utf8), for: theirs)
+    #expect(await cache.saved(for: made)?.data == Data("made".utf8))
 }

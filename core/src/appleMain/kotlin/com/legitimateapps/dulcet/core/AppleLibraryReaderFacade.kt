@@ -204,7 +204,7 @@ public class AppleLibraryReaderClient internal constructor(
     public fun artworkOwnerKey(providerInstanceId: String, kind: String, rawId: String, rejectedKeys: List<String>,
         cachedOnly: Boolean,
         completion: (AppleArtworkOwnerLookup) -> Unit): AppleLibraryReaderOperation =
-        operation(completion, failed = { AppleArtworkOwnerLookup(null, retryable = it == "internalFailure") }) { session ->
+        operation(completion, failed = { AppleArtworkOwnerLookup(null, retryable = true) }) { session ->
             val library = session.reader
             val missing = AppleArtworkOwnerLookup(null)
             if (providerInstanceId != library.cache.serverId || rawId.isBlank()) return@operation missing
@@ -217,7 +217,10 @@ public class AppleLibraryReaderClient internal constructor(
             }
             fun lent(key: String) = kind == "album" && key in rejectedKeys && cache.album(rawId)?.record?.artworkKey == null
             saved()?.takeUnless(::lent)?.let { return@operation AppleArtworkOwnerLookup(it) }
-            if (cachedOnly || !library.online || !authorized()) return@operation missing
+            if (cachedOnly) return@operation missing
+            // The server was not asked, so this is no answer about its cover.
+            val unasked = AppleArtworkOwnerLookup(null, retryable = true)
+            if (!library.online || !authorized()) return@operation unasked
             when (kind) {
                 "album" -> {
                     if (library.readAlbumDetail(rawId) is DetailReadResult.Failed)
@@ -232,13 +235,13 @@ public class AppleLibraryReaderClient internal constructor(
                         return@operation AppleArtworkOwnerLookup(null, retryable = !failure.asReaderError().isNotFound())
                     }
                     val artist = parseReaderArtist(sent.response.body, rawId).first
-                    if (!authorized()) return@operation missing
+                    if (!authorized()) return@operation unasked
                     cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), library.sessionEpoch?.key),
                         CacheEntitySource.Detail, CacheEntities(artists = listOf(artist)))
                 }
                 else -> return@operation missing
             }
-            if (authorized()) AppleArtworkOwnerLookup(saved()) else missing
+            if (authorized()) AppleArtworkOwnerLookup(saved()) else unasked
         }
 
     /** The words printed on the cover the app makes for an album that has none. The album's own

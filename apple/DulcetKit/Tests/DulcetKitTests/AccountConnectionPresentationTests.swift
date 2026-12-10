@@ -4925,7 +4925,7 @@ func serverConfirmedIdenticalCanonicalUsernameRetainsMediaAfterTypedCaseChanges(
 
 
 @MainActor
-private final class SavedServerMemoryCredentials: DulcetSavedServerCredentialStoring {
+final class SavedServerMemoryCredentials: DulcetSavedServerCredentialStoring {
     private var records: [String: (DulcetAccountConnectRequest, String)] = [:]
     private(set) var savedProviderInstanceIDs: [String] = []
     var providerInstanceID: String?

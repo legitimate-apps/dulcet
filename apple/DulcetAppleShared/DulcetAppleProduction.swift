@@ -331,7 +331,7 @@ enum DulcetAppleProduction {
         playbackController.cachedSystemArtwork = { [weak accountSource] reference in
             accountSource?.cachedSystemArtwork(reference)
         }
-        accountSource.onArtworkReplaced = { [weak playbackController] in playbackController?.systemArtworkWasReplaced() }
+        accountSource.onArtworkReplaced = { [weak playbackController] in playbackController?.systemArtworkWasReplaced($0) }
         let store = DulcetPresentationStore(source: accountSource)
         DulcetSystemActions.shared.store = store
         DulcetSurfacePublisher.shared.attach(store)
@@ -1589,13 +1589,14 @@ private final class DulcetCoreConnectionObservation: DulcetAccountConnectOperati
 
 extension DulcetCoreLibraryReader: DulcetArtworkMetadataReading {
     func sleeveWords(forAlbum id: DulcetProviderItemID, cachedOnly: Bool,
-                     completion: @escaping @MainActor (DulcetAlbumSleeveWords?) -> Void) {
-        _ = client.albumSleeveWords(providerInstanceId: id.providerInstanceID, rawId: id.rawID, cachedOnly: cachedOnly) { words in
+                     completion: @escaping @MainActor (DulcetAlbumSleeveWords?) -> Void) -> any DulcetLibraryReaderCancellable {
+        let operation = client.albumSleeveWords(providerInstanceId: id.providerInstanceID, rawId: id.rawID, cachedOnly: cachedOnly) { words in
             MainActor.assumeIsolated {
                 completion(words.map { DulcetAlbumSleeveWords(title: $0.title, artist: $0.artist,
                                                               artistID: $0.artistRawId, fromAlbum: $0.fromAlbum) })
             }
         }
+        return DulcetDiscoverCancellation { operation.cancel() }
     }
 
     func artworkKey(for owner: DulcetArtworkOwner, rejecting: Set<String>, cachedOnly: Bool,

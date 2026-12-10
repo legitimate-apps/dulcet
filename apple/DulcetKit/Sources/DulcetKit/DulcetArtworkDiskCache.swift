@@ -6,12 +6,17 @@ public struct DulcetArtworkCacheKey: Sendable, Hashable {
     public let serverID: String
     public let artworkKey: String
     public let sizeBucket: DulcetArtworkSizeBucket
+    /// A cover the app drew. Server keys are opaque, so only a separate space keeps one of them from
+    /// ever naming a made cover.
+    public let isMade: Bool
 
     public init(
         serverID: String,
         artworkKey: String,
-        sizeBucket: DulcetArtworkSizeBucket
+        sizeBucket: DulcetArtworkSizeBucket,
+        isMade: Bool = false
     ) {
+        self.isMade = isMade
         self.serverID = serverID
         self.artworkKey = artworkKey
         self.sizeBucket = sizeBucket
@@ -195,7 +200,8 @@ public actor DulcetArtworkDiskCache {
         let candidates = buckets.filter { $0.rawValue > key.sizeBucket.rawValue }
             + buckets.reversed().filter { $0.rawValue < key.sizeBucket.rawValue }
         for bucket in candidates where !rejected.contains(bucket) {
-            let alternate = DulcetArtworkCacheKey(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: bucket)
+            let alternate = DulcetArtworkCacheKey(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: bucket,
+                                                  isMade: key.isMade)
             if let saved = saved(for: alternate) { return (bucket, saved) }
         }
         return nil
@@ -239,7 +245,7 @@ public actor DulcetArtworkDiskCache {
                 streamEntries[key.serverID]?[url.lastPathComponent] = entry
             } else {
                 remember(entry)
-                if streamOwners[key.serverID]?.contains(key.artworkKey) == true {
+                if !key.isMade, streamOwners[key.serverID]?.contains(key.artworkKey) == true {
                     retainStreamCopy(serverID: key.serverID, artworkKey: key.artworkKey)
                 }
                 evictIfNeeded()
@@ -635,9 +641,13 @@ public actor DulcetArtworkDiskCache {
 
     private func fileURL(for key: DulcetArtworkCacheKey) -> URL {
         serverDirectory(for: key.serverID).appendingPathComponent(
-            "\(Self.digest(key.artworkKey + "\0" + String(key.sizeBucket.rawValue))).image",
+            Self.fileName(for: key),
             isDirectory: false
         )
+    }
+
+    private static func fileName(for key: DulcetArtworkCacheKey) -> String {
+        "\(key.isMade ? "made-" : "")\(digest(key.artworkKey + "\0" + String(key.sizeBucket.rawValue))).image"
     }
 
     private func serverDirectory(for serverID: String) -> URL {
@@ -646,7 +656,7 @@ public actor DulcetArtworkDiskCache {
 
     private func protectedFileURL(for key: DulcetArtworkCacheKey) -> URL {
         protectedServerDirectory(for: key.serverID).appendingPathComponent(
-            "\(Self.digest(key.artworkKey + "\0" + String(key.sizeBucket.rawValue))).image",
+            Self.fileName(for: key),
             isDirectory: false
         )
     }

@@ -658,13 +658,18 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     /// The cover made for each album without one, by album id, and whether a better one could still
     /// be made (the artist's photo or the album's own words were out of reach).
     private var madeCovers: [String: (key: String, settled: Bool)] = [:]
-    private var madeCoverWaiters: [String: [UUID: (bucket: DulcetArtworkSizeBucket, answer: @MainActor (Data?) -> Void)]] = [:]
+    /// In the order they were asked for; the first few are running.
+    private var madeCoverJobs: [DulcetMadeCoverJob] = []
+    private var madeCoversRunning = 0
+    /// The album whose made cover is shown for want of a real picture under this key.
+    private var albumsShowingMadeCover: [String: String] = [:]
     /// When the server was last asked again about a cover it answered with its stock image.
     private var standInChecks: [DulcetArtworkCacheKey: ContinuousClock.Instant] = [:]
+    /// Albums the server is being asked about, or has given a definite answer for.
     private var albumsAskedForOwnCover: Set<String> = []
     private var artworkReplacedHandler: (@MainActor () -> Void)?
     /// The Lock Screen's copy of a replaced picture is the player's to refresh.
-    public var onArtworkReplaced: (@MainActor () -> Void)?
+    public var onArtworkReplaced: (@MainActor (DulcetArtworkChange) -> Void)?
     private var artworkGeneration = 0
     private var installingAuthenticatedAccount = false
     private var rejectedArtworkServerIDs: Set<String> = []
@@ -725,7 +730,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var localNetworkRetryUsed = false
     private var libraryGeneration = 0
     private var searchGeneration = 0
-    private var providerInstanceID: String?
+    private var providerInstanceID: String? {
+        // Album and cover ids belong to one account, so nothing remembered or under way carries over.
+        didSet { if providerInstanceID != oldValue { forgetArtworkOwners() } }
+    }
     private var accountRemovalStatus: DulcetAccountRemovalStatus = .idle
     private var savedServerName: String?
     private var searchQuery = ""
@@ -2787,7 +2795,6 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         cancelLibraryRefresh()
         cancelSearchRequest()
         forgetArtworkOwners()
-        artworkGeneration += 1
         let removedServerID = providerInstanceID
         let cacheRemover = artworkFetcher as? any DulcetArtworkCacheRemoving
         let removalID = UUID()
@@ -2919,7 +2926,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         defer { handlingIdentityRejection = false }
         librarySession?.rejectServerIdentity()
         if let providerInstanceID {
-            if rejectedArtworkServerIDs.insert(providerInstanceID).inserted { artworkGeneration += 1 }
+            if rejectedArtworkServerIDs.insert(providerInstanceID).inserted { retireArtworkWork() }
             (artworkFetcher as? any DulcetArtworkRemoteAccessControlling)?.rejectServerIdentity(serverID: providerInstanceID)
         }
         playbackController?.rejectServerIdentity()
@@ -3158,10 +3165,10 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         // A song on a known album never borrows its artist's picture here: its album's made cover
         // is on the way, and two pictures would flash past.
         let owners = reference.albumID == nil ? reference.owners : Array(reference.owners.prefix(1))
-        let keys = [reference.artworkKey].compactMap { $0 } + owners.compactMap { ownerArtworkKeys[$0] }
-            + (reference.albumID.flatMap { madeCovers[$0]?.key }.map { [$0] } ?? [])
-        for id in keys {
-            let key = DulcetArtworkCacheKey(serverID: reference.serverID, artworkKey: id, sizeBucket: bucket)
+        let keys = ([reference.artworkKey] + owners.map { ownerArtworkKeys[$0] }).compactMap { $0 }
+            .map { DulcetArtworkCacheKey(serverID: reference.serverID, artworkKey: $0, sizeBucket: bucket) }
+            + (reference.albumID.flatMap { madeCovers[$0] }.map { [madeKey($0.key, server: reference.serverID, bucket)] } ?? [])
+        for key in keys {
             if let match = artworkMemoryCache.matchingKey(key, allowingOtherSizes: otherSizes,
                     accepting: { !reference.isSong || Self.isSongPicture($0) }) { return match }
         }
@@ -3173,13 +3180,18 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         if ownerArtworkKeys.count >= 512 && ownerArtworkKeys[owner] == nil {
             ownerArtworkKeys.removeAll(keepingCapacity: true)
         }
+        if case let .album(album) = owner, ownerArtworkKeys[owner] != key,
+           madeCovers[album.rawID] != nil || madeCoverJobs.contains(where: { $0.album == album.rawID }) {
+            madeCoverStandsIn(forKey: key, album: album.rawID)
+        }
         ownerArtworkKeys[owner] = key
     }
 
     private func forgetArtworkOwners() {
+        retireArtworkWork()
         ownerArtworkKeys = [:]
         madeCovers = [:]
-        madeCoverWaiters = [:]
+        albumsShowingMadeCover = [:]
         standInChecks = [:]
         albumsAskedForOwnCover = []
     }
@@ -3188,14 +3200,14 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         artworkReplacedHandler = handler
     }
 
-    private func artworkWasReplaced() {
+    private func artworkWasReplaced(_ change: DulcetArtworkChange) {
         artworkReplacedHandler?()
-        onArtworkReplaced?()
+        onArtworkReplaced?(change)
     }
 
     public func isMadeCover(_ reference: DulcetArtworkReference) -> Bool {
-        guard let album = reference.albumID, let made = madeCovers[album] else { return false }
-        return pictureKey(for: reference, bucket: .pixels512, otherSizes: true)?.artworkKey == made.key
+        guard reference.serverID == providerInstanceID else { return false }
+        return pictureKey(for: reference, bucket: .pixels512, otherSizes: true)?.isMade == true
     }
 
     private static func isSongPicture(_ image: CGImage) -> Bool {
@@ -3229,20 +3241,40 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         let waitForAccount = installingAuthenticatedAccount && !cachedOnly && !currentSnapshot.accountConnected
         return DulcetSongArtworkLoad(reference: reference, sizeBucket: sizeBucket, startAfterCurrentTurn: waitForAccount, lookup: { [weak self] owner, tried, answer in
             guard let self, self.acceptsArtwork(reference, generation: generation) else { answer(.missing); return nil }
-            if let known = self.ownerArtworkKeys[owner] {
+            let known = self.ownerArtworkKeys[owner]
+            if let known, !tried.contains(known) { answer(.key(known)); return nil }
+            guard let session = self.librarySession, session.account?.providerInstanceID == reference.serverID,
+                  let reader = session.reader as? any DulcetArtworkMetadataReading else {
+                answer(known.map { .key($0) } ?? .missing)
+                return nil
+            }
+            let fromDevice = cachedOnly || !session.isOnline || !self.reconnectReachable
+            let album = owner.id.rawID
+            if let known {
                 // A song may have lent its album the cover that just turned out to be a stock
                 // image. The album is asked once whether it has its own.
-                guard tried.contains(known), case .album = owner, !self.artworkIsLocalOnly(reference.serverID, cachedOnly),
-                      self.albumsAskedForOwnCover.insert(owner.id.rawID).inserted else { answer(.key(known)); return nil }
+                guard case .album = owner, !fromDevice, !self.artworkIsLocalOnly(reference.serverID, cachedOnly),
+                      self.albumsAskedForOwnCover.insert(album).inserted else { answer(.key(known)); return nil }
             }
-            guard let session = self.librarySession, session.account?.providerInstanceID == reference.serverID,
-                  let reader = session.reader as? any DulcetArtworkMetadataReading else { answer(.missing); return nil }
+            // Only a definite answer counts as having asked: after a timeout, or when the view that
+            // asked went away, the next visit asks again.
+            let askAgain: @MainActor () -> Void = { [weak self] in
+                guard known != nil, let self, self.artworkGeneration == generation else { return }
+                self.albumsAskedForOwnCover.remove(album)
+            }
             let readerGeneration = session.readerGeneration
-            return reader.artworkKey(for: owner, rejecting: tried, cachedOnly: cachedOnly || !session.isOnline || !self.reconnectReachable) { [weak self, weak session] result in
+            var answered = false
+            let operation = reader.artworkKey(for: owner, rejecting: tried, cachedOnly: fromDevice) { [weak self, weak session] result in
+                answered = true
                 guard let self, session?.readerGeneration == readerGeneration,
-                      self.acceptsArtwork(reference, generation: generation) else { answer(.missing); return }
+                      self.acceptsArtwork(reference, generation: generation) else { askAgain(); answer(.missing); return }
                 if case let .key(key) = result { self.rememberArtworkKey(key, for: owner) }
+                if case .failed = result { askAgain() }
                 answer(result)
+            }
+            return DulcetArtworkWait {
+                if !answered { askAgain() }
+                operation.cancel()
             }
         }, load: { [weak self] key, rejected, answer in
             guard let self, self.acceptsArtwork(reference, generation: generation) else { answer(.cancelled, false); return nil }
@@ -3269,10 +3301,11 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
                 }
                 answer(outcome, picture)
             }
-        }, sleeve: { [weak self] sawStandIn, answer in
+        }, sleeve: { [weak self] missed, sawStandIn, answer in
             guard let self, let album = reference.albumID else { answer(nil); return nil }
+            guard self.acceptsArtwork(reference, generation: generation) else { answer(.cancelled); return nil }
             return self.loadMadeCover(album: album, server: reference.serverID, sizeBucket: sizeBucket,
-                                      cachedOnly: cachedOnly, sawStandIn: sawStandIn, completion: answer)
+                                      cachedOnly: cachedOnly, missed: missed, sawStandIn: sawStandIn, completion: answer)
         }, completion: completion)
     }
 
@@ -3298,22 +3331,24 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
                 let image = await DulcetArtworkMemoryCache.decodeOffMain(data, maximumPixelSize: key.sizeBucket.rawValue)
                 guard let self, let image, Self.isSongPicture(image),
                       self.acceptsArtwork(reference, generation: generation) else { return }
-                self.artworkMemoryCache.remove(artworkKey: key.artworkKey, serverID: key.serverID) { !Self.isSongPicture($0) }
                 self.artworkMemoryCache.insert(data, image: image, for: key)
-                self.artworkWasReplaced()
+                self.realPictureArrived(key, replacesStock: true)
             }
         }
     }
 
     /// The cover made for an album the server has none for. One is made per album and shared: every
-    /// song, tile and the Lock Screen resolve to the same key and the same bytes.
+    /// song, tile and the Lock Screen resolve to the same key and the same bytes. `missed` are the
+    /// covers it stands in for.
     private func loadMadeCover(album: String, server: String, sizeBucket: DulcetArtworkSizeBucket, cachedOnly: Bool,
-                               sawStandIn: Bool, completion: @escaping @MainActor (DulcetArtworkFetchOutcome?) -> Void) -> (any DulcetArtworkFetchOperation)? {
+                               missed: Set<String>, sawStandIn: Bool,
+                               completion: @escaping @MainActor (DulcetArtworkFetchOutcome?) -> Void) -> (any DulcetArtworkFetchOperation)? {
         let localOnly = artworkIsLocalOnly(server, cachedOnly)
-        let made = madeCovers[album]
-        if let made, made.settled || localOnly {
-            let key = DulcetArtworkCacheKey(serverID: server, artworkKey: made.key, sizeBucket: sizeBucket)
-            if let data = artworkMemoryCache.data(for: key) { completion(.loaded(data)); return nil }
+        for key in missed { madeCoverStandsIn(forKey: key, album: album) }
+        if let made = madeCovers[album], made.settled || localOnly,
+           let data = artworkMemoryCache.data(for: madeKey(made.key, server: server, sizeBucket)) {
+            completion(.loaded(data))
+            return nil
         }
         // While the account is still connecting, a cover that simply isn't on this device yet is not
         // a missing one. Its artist's picture must not flash past either; the connection asks again.
@@ -3322,37 +3357,81 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             return nil
         }
         let id = UUID()
-        let generation = artworkGeneration
-        let line = "\(generation)/\(localOnly)/\(album)"
-        let isFirst = madeCoverWaiters[line] == nil
-        madeCoverWaiters[line, default: [:]][id] = (sizeBucket, { completion($0.map { .loaded($0) }) })
-        if isFirst {
-            Task { @MainActor [weak self] in
-                let cover = await self?.makeCover(album: album, server: server, localOnly: localOnly)
-                await self?.deliverMadeCover(cover, album: album, server: server, generation: generation, line: line)
+        let job: DulcetMadeCoverJob
+        if let running = madeCoverJobs.first(where: { $0.album == album && $0.localOnly == localOnly }) {
+            job = running
+        } else {
+            job = DulcetMadeCoverJob(album: album, server: server, localOnly: localOnly)
+            madeCoverJobs.append(job)
+        }
+        job.waiters[id] = (sizeBucket, completion)
+        startMadeCovers()
+        return DulcetArtworkWait { [weak self] in
+            guard job.waiters.removeValue(forKey: id) != nil, job.waiters.isEmpty else { return }
+            // Nobody is left to see it.
+            self?.madeCoverJobs.removeAll { $0 === job }
+            job.task?.cancel()
+        }
+    }
+
+    /// Covers made at once. The rest wait their turn, and leave the line if their views scroll away.
+    static let madeCoverLimit = 4
+
+    private func startMadeCovers() {
+        for job in madeCoverJobs where job.task == nil && madeCoversRunning < Self.madeCoverLimit {
+            madeCoversRunning += 1
+            let generation = artworkGeneration
+            job.task = Task { @MainActor [weak self] in
+                let cover = await self?.makeCover(job, generation: generation)
+                await self?.deliverMadeCover(cover, job: job, generation: generation)
+                self?.madeCoversRunning -= 1
+                self?.startMadeCovers()
             }
         }
-        return DulcetArtworkWait { [weak self] in _ = self?.madeCoverWaiters[line]?.removeValue(forKey: id) }
+    }
+
+    /// Ends every picture being fetched or made for the account as it was. Nobody is left waiting.
+    private func retireArtworkWork() {
+        artworkGeneration += 1
+        let jobs = madeCoverJobs
+        madeCoverJobs = []
+        for job in jobs {
+            job.task?.cancel()
+            let waiters = job.waiters
+            job.waiters = [:]
+            for waiter in waiters.values { waiter.answer(.cancelled) }
+        }
+    }
+
+    private func madeKey(_ key: String, server: String, _ bucket: DulcetArtworkSizeBucket) -> DulcetArtworkCacheKey {
+        DulcetArtworkCacheKey(serverID: server, artworkKey: key, sizeBucket: bucket, isMade: true)
     }
 
     private struct MadeCover { let key: String; let data: Data; let settled: Bool }
 
-    private func makeCover(album: String, server: String, localOnly: Bool) async -> MadeCover? {
-        if let made = madeCovers[album], made.settled || localOnly {
+    /// Every wait below can outlive the account or the views that asked, so each is followed by
+    /// `isWanted`: past that line, the current address and credentials are still this account's.
+    private func makeCover(_ job: DulcetMadeCoverJob, generation: Int) async -> MadeCover? {
+        let album = job.album, server = job.server
+        func isWanted() -> Bool {
+            !Task.isCancelled && acceptsArtwork(.init(serverID: server, artworkKey: nil), generation: generation)
+        }
+        func isLocalOnly() -> Bool { artworkIsLocalOnly(server, job.localOnly) }
+        guard isWanted() else { return nil }
+        if let made = madeCovers[album], made.settled || job.localOnly {
             // Any size in memory carries the full drawing.
-            let any = DulcetArtworkCacheKey(serverID: server, artworkKey: made.key, sizeBucket: .pixels1024)
-            if let data = artworkMemoryCache.data(for: any, allowingOtherSizes: true) {
+            if let data = artworkMemoryCache.data(for: madeKey(made.key, server: server, .pixels1024), allowingOtherSizes: true) {
                 return MadeCover(key: made.key, data: data, settled: made.settled)
             }
         }
         guard let reader = librarySession?.reader as? any DulcetArtworkMetadataReading,
               librarySession?.account?.providerInstanceID == server else { return nil }
-        let words: DulcetAlbumSleeveWords? = await withCheckedContinuation { continuation in
-            reader.sleeveWords(forAlbum: .init(providerInstanceID: server, rawID: album), cachedOnly: localOnly) {
-                continuation.resume(returning: $0)
-            }
+        let words: DulcetAlbumSleeveWords? = await dulcetAnswer(ifCancelled: nil) { answer in
+            let operation = reader.sleeveWords(forAlbum: .init(providerInstanceID: server, rawID: album), cachedOnly: isLocalOnly(),
+                                               completion: answer)
+            return { operation.cancel() }
         }
-        guard let words else { return nil }
+        guard isWanted(), let words else { return nil }
         let sleeve = DulcetAlbumSleeve(title: words.title, artist: words.artist)
         var photoKey: String?
         var settled = words.fromAlbum
@@ -3360,14 +3439,17 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             let owner = DulcetArtworkOwner.artist(.init(providerInstanceID: server, rawID: artist))
             photoKey = ownerArtworkKeys[owner]
             if photoKey == nil {
-                let lookup: DulcetArtworkOwnerLookup = await withCheckedContinuation { continuation in
-                    _ = reader.artworkKey(for: owner, rejecting: [], cachedOnly: localOnly) { continuation.resume(returning: $0) }
+                let fromDevice = isLocalOnly()
+                let lookup: DulcetArtworkOwnerLookup = await dulcetAnswer(ifCancelled: .failed) { answer in
+                    let operation = reader.artworkKey(for: owner, rejecting: [], cachedOnly: fromDevice, completion: answer)
+                    return { operation.cancel() }
                 }
+                guard isWanted() else { return nil }
                 switch lookup {
                 case let .key(key):
                     photoKey = key
                     rememberArtworkKey(key, for: owner)
-                case .missing: if localOnly { settled = false }
+                case .missing: if fromDevice { settled = false }
                 case .failed: settled = false
                 }
             }
@@ -3375,21 +3457,24 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         let key = sleeve.cacheKey(album: album, photo: photoKey)
         let reference = DulcetArtworkReference(serverID: server, artworkKey: key)
         var photo: Data?
-        if let photoKey, let artworkFetcher {
+        if let photoKey, artworkFetcher != nil {
             // One already printed with the photo is kept on this device, so it looks the same
             // offline after the photo itself has gone.
-            if artworkFetcher is any DulcetArtworkKeeping,
-               let saved = await fetch(artworkRequest(reference, sizeBucket: .pixels1024, localOnly: true)).imageData {
-                return MadeCover(key: key, data: saved, settled: words.fromAlbum)
+            if artworkFetcher is any DulcetArtworkKeeping {
+                let saved = await fetch(artworkRequest(reference, sizeBucket: .pixels1024, purpose: .made)).imageData
+                guard isWanted() else { return nil }
+                if let saved { return MadeCover(key: key, data: saved, settled: words.fromAlbum) }
             }
-            let outcome = await fetch(artworkRequest(.init(serverID: server, artworkKey: photoKey), sizeBucket: .pixels1024,
-                                                     localOnly: localOnly, purpose: .photo))
+            let request = artworkRequest(.init(serverID: server, artworkKey: photoKey), sizeBucket: .pixels1024,
+                                         localOnly: job.localOnly, purpose: .photo)
+            let outcome = await fetch(request)
+            guard isWanted() else { return nil }
             photo = outcome.imageData
             switch outcome {
             case .loaded: break
             // A smaller copy prints softer; the full one is asked for when the server is back.
             case .loadedFromOtherSize: settled = false
-            case .unavailable: if localOnly { settled = false }
+            case .unavailable: if request.cachedOnly { settled = false }
             case .failed, .cancelled: settled = false
             }
         }
@@ -3398,44 +3483,69 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
                 .flatMap { DulcetStockArtistImage.isStock($0) || DulcetStockAlbumImage.isStock($0) ? nil : $0 }
             return (sleeve.render(photo: image), image != nil)
         }.value
-        guard let data = drawn.data else { return nil }
+        guard isWanted(), let data = drawn.data else { return nil }
         if drawn.hasPhoto, settled { (artworkFetcher as? any DulcetArtworkKeeping)?.keepMadeCover(data, for: reference) }
         // A drawing without the photo has its own name, so the one with it is never mistaken for it.
         return MadeCover(key: drawn.hasPhoto ? key : sleeve.cacheKey(album: album, photo: nil), data: data, settled: settled)
     }
 
-    private func deliverMadeCover(_ made: MadeCover?, album: String, server: String, generation: Int, line: String) async {
-        let reference = DulcetArtworkReference(serverID: server, artworkKey: made?.key)
-        guard acceptsArtwork(reference, generation: generation) else { madeCoverWaiters[line] = nil; return }
+    private func deliverMadeCover(_ made: MadeCover?, job: DulcetMadeCoverJob, generation: Int) async {
+        // A job that was retired, or that nobody waits for, is no longer in the list; whoever
+        // retired it has answered its waiters.
+        func isWanted() -> Bool { artworkGeneration == generation && madeCoverJobs.contains { $0 === job } }
+        guard isWanted() else { return }
+        let album = job.album, server = job.server
         var cover = made
         if made?.settled == false, let better = madeCovers[album], better.settled,
-           let data = artworkMemoryCache.data(for: .init(serverID: server, artworkKey: better.key, sizeBucket: .pixels1024),
-                                              allowingOtherSizes: true) {
+           let data = artworkMemoryCache.data(for: madeKey(better.key, server: server, .pixels1024), allowingOtherSizes: true) {
             // A reading from this device alone finished after the server's.
             cover = MadeCover(key: better.key, data: data, settled: true)
         }
         if let cover {
             // A waiter that arrives while one size decodes is picked up by the next turn.
-            while let bucket = madeCoverWaiters[line]?.values.first(where: {
-                artworkMemoryCache.data(for: .init(serverID: server, artworkKey: cover.key, sizeBucket: $0.bucket)) == nil
+            while let bucket = job.waiters.values.first(where: {
+                artworkMemoryCache.data(for: madeKey(cover.key, server: server, $0.bucket)) == nil
             })?.bucket {
                 let image = await DulcetArtworkMemoryCache.decodeOffMain(cover.data, maximumPixelSize: bucket.rawValue)
-                guard acceptsArtwork(reference, generation: generation) else { madeCoverWaiters[line] = nil; return }
+                guard isWanted() else { return }
                 guard let image else { break }
-                artworkMemoryCache.insert(cover.data, image: image, for: .init(serverID: server, artworkKey: cover.key, sizeBucket: bucket))
+                artworkMemoryCache.insert(cover.data, image: image, for: madeKey(cover.key, server: server, bucket))
             }
         }
         let previous = madeCovers[album]?.key
         if let cover { madeCovers[album] = (cover.key, cover.settled) }
-        let waiters = madeCoverWaiters.removeValue(forKey: line) ?? [:]
-        for waiter in waiters.values { waiter.answer(cover?.data) }
-        if let previous, let cover, previous != cover.key { artworkWasReplaced() }
+        madeCoverJobs.removeAll { $0 === job }
+        let waiters = job.waiters
+        job.waiters = [:]
+        for waiter in waiters.values { waiter.answer(cover.map { .loaded($0.data) }) }
+        if let previous, let cover, previous != cover.key {
+            artworkWasReplaced(.init(serverID: server, artworkKey: cover.key, albumID: album))
+        }
+    }
+
+    private func madeCoverStandsIn(forKey key: String, album: String) {
+        if albumsShowingMadeCover.count >= 512 && albumsShowingMadeCover[key] == nil {
+            albumsShowingMadeCover.removeAll(keepingCapacity: true)
+        }
+        albumsShowingMadeCover[key] = album
+    }
+
+    /// A real picture has arrived for a cover that was missing: every surface drops the made one,
+    /// however the picture was asked for. `replacesStock` says a stock image was handed out for it,
+    /// whether or not an album's made cover was.
+    private func realPictureArrived(_ key: DulcetArtworkCacheKey, replacesStock: Bool = false) {
+        let album = albumsShowingMadeCover.removeValue(forKey: key.artworkKey)
+        guard album != nil || replacesStock else { return }
+        artworkMemoryCache.remove(artworkKey: key.artworkKey, serverID: key.serverID) { !Self.isSongPicture($0) }
+        if let album { madeCovers[album] = nil }
+        artworkWasReplaced(.init(serverID: key.serverID, artworkKey: key.artworkKey, albumID: album))
     }
 
     private func fetch(_ request: DulcetArtworkFetchRequest) async -> DulcetArtworkFetchOutcome {
         guard let artworkFetcher else { return .unavailable }
-        return await withCheckedContinuation { continuation in
-            _ = artworkFetcher.fetch(request) { continuation.resume(returning: $0) }
+        return await dulcetAnswer(ifCancelled: .cancelled) { answer in
+            let operation = artworkFetcher.fetch(request, completion: answer)
+            return { operation.cancel() }
         }
     }
 
@@ -3490,7 +3600,10 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
                 let image = await DulcetArtworkMemoryCache.decodeOffMain(data,
                     maximumPixelSize: accepted.sizeBucket.rawValue)
                 guard let self, self.acceptsArtwork(reference, generation: requestGeneration) else { return }
-                if let image { self.artworkMemoryCache.insert(data, image: image, for: accepted) }
+                if let image {
+                    self.artworkMemoryCache.insert(data, image: image, for: accepted)
+                    if Self.isSongPicture(image) { self.realPictureArrived(accepted) }
+                }
                 completion(outcome)
             }
         }

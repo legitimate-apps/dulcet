@@ -499,6 +499,12 @@ class AppleLibraryReaderFacadeTest {
         }
         assertEquals("lent" to 0, lookup(emptyList()))
         assertEquals(1, lookup(listOf("lent")).second)
+        // Off line the album was not asked about, so nothing was learned about its cover.
+        c.client.setOnline(false)
+        var unasked: AppleArtworkOwnerLookup? = null
+        c.client.artworkOwnerKey(BINDING.serverId, "album", "never-read", emptyList(), false) { unasked = it }
+        pumpUntil("the unasked lookup") { unasked != null }
+        assertEquals(null to true, unasked!!.key to unasked!!.retryable)
     }
 
     /** `leadingOffset` crosses: a rebased window says where it starts, and `loadBefore` reaches the top. */

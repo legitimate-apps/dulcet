@@ -55,7 +55,7 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
     func rejectServerIdentity(serverID: String) {
         guard rejectedServers.insert(serverID).inserted else { return }
         authorityGenerations[serverID, default: 0] &+= 1
-        for operation in operations where operation.serverID == serverID && operation.isRemote { operation.cancel() }
+        for operation in operations where operation.serverID == serverID && operation.isRemote { operation.retire() }
         operations.removeAll { !$0.isActive }
         protectedFetchOperations.removeValue(forKey: serverID)?.values.forEach { $0.cancel() }
         failedProtectedArtworkByServer.removeValue(forKey: serverID)
@@ -237,7 +237,7 @@ extension DulcetCoreArtworkFetcher: DulcetArtworkKeeping {
         guard let artworkKey = reference.artworkKey else { return }
         let serverID = reference.serverID
         let accountAccess = DulcetArtworkAccountAccess(databaseName: databaseName, serverID: serverID)
-        let key = DulcetArtworkCacheKey(serverID: serverID, artworkKey: artworkKey, sizeBucket: .pixels1024)
+        let key = DulcetArtworkCacheKey(serverID: serverID, artworkKey: artworkKey, sizeBucket: .pixels1024, isMade: true)
         Task {
             await cache.insert(data, for: key, authorize: { accountAccess.authorized })
             scheduleBudgetReconcile(serverID: serverID)
@@ -247,7 +247,7 @@ extension DulcetCoreArtworkFetcher: DulcetArtworkKeeping {
 
 extension DulcetCoreArtworkFetcher: DulcetArtworkCacheRemoving {
     func removeCachedArtwork(serverID: String) async {
-        for operation in operations where operation.serverID == serverID { operation.cancel() }
+        for operation in operations where operation.serverID == serverID { operation.retire() }
         operations.removeAll { $0.serverID == serverID || !$0.isActive }
         protectedFetchOperations.removeValue(forKey: serverID)?.values.forEach { $0.cancel() }
         failedProtectedArtworkByServer.removeValue(forKey: serverID)
@@ -354,6 +354,13 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
         startNetworkRequest(key: key, fallback: fallback)
     }
 
+    /// Ended by the account going away, not by whoever asked: they are told.
+    func retire() {
+        let completion = completion
+        cancel()
+        completion?(.cancelled)
+    }
+
     func cancel() {
         guard !cancelled else { return }
         cancelled = true
@@ -375,7 +382,8 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
             allowLocalHttp: request.allowLocalHTTP
         )
         coreOperation = client.startFetch(request: coreRequest) { [weak self] outcome in
-            guard let self, !cancelled, mayFetchRemote() else { return }
+            guard let self, !cancelled else { return }
+            guard mayFetchRemote() else { deliver(.cancelled); return }
             coreOperation = nil
             if let foundationData = outcome.data {
                 let data = foundationData as Data
@@ -385,10 +393,12 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
                 }
                 let freshFor = outcome.freshForSeconds >= 0 ? TimeInterval(outcome.freshForSeconds) : nil
                 task = Task { [weak self] in
-                    guard let self, !Task.isCancelled, !cancelled, mayFetchRemote() else { return }
+                    guard let self, !Task.isCancelled, !cancelled else { return }
+                    guard mayFetchRemote() else { deliver(.cancelled); return }
                     let picture = await cache.insert(data, for: key, freshFor: freshFor, authorize: authorizeCacheWrite)
                     reconcileCacheBudget()
-                    guard !Task.isCancelled, !cancelled, mayFetchRemote() else { return }
+                    guard !Task.isCancelled, !cancelled else { return }
+                    guard mayFetchRemote() else { deliver(.cancelled); return }
                     let isStandIn = request.purpose == .photo && freshFor.map(DulcetArtworkDiskCache.isStandIn) == true
                     deliver(isStandIn ? .unavailable : .loaded(picture))
                 }
@@ -410,7 +420,8 @@ private final class DulcetCoreArtworkFetchOperation: DulcetArtworkFetchOperation
         DulcetArtworkCacheKey(
             serverID: request.reference.serverID,
             artworkKey: artworkKey,
-            sizeBucket: request.sizeBucket
+            sizeBucket: request.sizeBucket,
+            isMade: request.purpose == .made
         )
     }
 
