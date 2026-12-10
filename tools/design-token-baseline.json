@@ -143,7 +143,7 @@
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetLibraryReadingViews.swift": {
       "artwork-size": 1,
-      "corner-radius": 3,
+      "corner-radius": 2,
       "font-size": 1,
       "frame": 7,
       "local-metric": 7,

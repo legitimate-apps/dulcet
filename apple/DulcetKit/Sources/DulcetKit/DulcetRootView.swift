@@ -713,6 +713,9 @@ private struct DulcetCompactShell: View {
 
     var body: some View {
         if #available(iOS 26.1, *) {
+            // Listen Now's root opens at the top. Let the tab bar follow its scroll view from
+            // the outset, so the first flick needn't also reconfigure the tab bar and player.
+            let home = store.selectedDestination == .listenNow && store.readerPath.isEmpty
             modernTabs
                 .tabViewStyle(.sidebarAdaptable)
                 .tabViewSearchActivation(horizontalSizeClass == .compact && !usesInlineSearch ? .searchTabSelection : .automatic)
@@ -720,8 +723,10 @@ private struct DulcetCompactShell: View {
                     DulcetNowPlayingBar(store: store, onOpen: onOpenPlayer)
                         .dulcetQueueDropTarget(store: store, cornerRadius: 12)
                 }
-                .tabBarMinimizeBehavior(allowsTabMinimization ? .onScrollDown : .never)
-                .environment(\.dulcetUserScrollAwayFromTop, { allowsTabMinimization = $0 })
+                .tabBarMinimizeBehavior(home || allowsTabMinimization ? .onScrollDown : .never)
+                .environment(\.dulcetUserScrollAwayFromTop, { away in
+                    if !home { allowsTabMinimization = away }
+                })
                 .onChange(of: store.readerPath) { _, _ in allowsTabMinimization = false }
                 .onChange(of: store.selectedDestination) { _, _ in allowsTabMinimization = false }
         } else if #available(iOS 18.0, *) {
