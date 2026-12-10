@@ -3272,7 +3272,7 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         }, sleeve: { [weak self] sawStandIn, answer in
             guard let self, let album = reference.albumID else { answer(nil); return nil }
             return self.loadMadeCover(album: album, server: reference.serverID, sizeBucket: sizeBucket,
-                                      cachedOnly: cachedOnly, sawStandIn: sawStandIn) { answer($0.map { .loaded($0) }) }
+                                      cachedOnly: cachedOnly, sawStandIn: sawStandIn, completion: answer)
         }, completion: completion)
     }
 
@@ -3308,24 +3308,24 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
     /// The cover made for an album the server has none for. One is made per album and shared: every
     /// song, tile and the Lock Screen resolve to the same key and the same bytes.
     private func loadMadeCover(album: String, server: String, sizeBucket: DulcetArtworkSizeBucket, cachedOnly: Bool,
-                               sawStandIn: Bool, completion: @escaping @MainActor (Data?) -> Void) -> (any DulcetArtworkFetchOperation)? {
+                               sawStandIn: Bool, completion: @escaping @MainActor (DulcetArtworkFetchOutcome?) -> Void) -> (any DulcetArtworkFetchOperation)? {
         let localOnly = artworkIsLocalOnly(server, cachedOnly)
         let made = madeCovers[album]
         if let made, made.settled || localOnly {
             let key = DulcetArtworkCacheKey(serverID: server, artworkKey: made.key, sizeBucket: sizeBucket)
-            if let data = artworkMemoryCache.data(for: key) { completion(data); return nil }
+            if let data = artworkMemoryCache.data(for: key) { completion(.loaded(data)); return nil }
         }
         // While the account is still connecting, a cover that simply isn't on this device yet is not
-        // a missing one.
+        // a missing one. Its artist's picture must not flash past either; the connection asks again.
         guard sawStandIn || !localOnly || librarySession?.isDeviceOffline == true || !reconnectReachable else {
-            completion(nil)
+            completion(.unavailable)
             return nil
         }
         let id = UUID()
         let generation = artworkGeneration
         let line = "\(generation)/\(localOnly)/\(album)"
         let isFirst = madeCoverWaiters[line] == nil
-        madeCoverWaiters[line, default: [:]][id] = (sizeBucket, completion)
+        madeCoverWaiters[line, default: [:]][id] = (sizeBucket, { completion($0.map { .loaded($0) }) })
         if isFirst {
             Task { @MainActor [weak self] in
                 let cover = await self?.makeCover(album: album, server: server, localOnly: localOnly)
