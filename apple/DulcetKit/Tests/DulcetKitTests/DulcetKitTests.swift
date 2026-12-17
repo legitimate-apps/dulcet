@@ -463,6 +463,61 @@ func searchFieldUsesTheNativeWindowToolbarAcrossFlexibleContentStates() async th
     }
 }
 
+@MainActor @Observable
+private final class PushedPages { var path: [Int] = [] }
+
+private struct PushedPageHost: View {
+    @Bindable var pages: PushedPages
+    var body: some View {
+        NavigationSplitView { Text(verbatim: "Sidebar") } detail: {
+            NavigationStack(path: $pages.path) {
+                Text(verbatim: "Root").navigationDestination(for: Int.self) { _ in
+                    Text(verbatim: "Page").toolbar { ToolbarItem(placement: .primaryAction) { Button("Pushed") {} } }
+                }
+            }
+        }
+        .dulcetPlainWindowToolbar()
+    }
+}
+
+/// The Mac's toolbar buttons are plain symbols on the bar: the system's sidebar and Back buttons
+/// as well as a page's own, including those a page adds once the window is up.
+@Test @MainActor
+func macToolbarButtonsDrawNoGlassOfTheirOwn() async throws {
+    guard #available(macOS 26, *) else { return }
+    let pages = PushedPages()
+    let view = NSHostingView(rootView: PushedPageHost(pages: pages))
+    view.sceneBridgingOptions = [.toolbars]
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 947, height: 728),
+                          styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    window.orderBack(nil)
+    defer { window.close() }
+
+    // The buttons are the items with a view; the spacer and the sidebar's separator have none.
+    func buttons(atLeast count: Int) async throws -> [NSToolbarItem] {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var found: [NSToolbarItem] = []
+        repeat {
+            view.superview?.layoutSubtreeIfNeeded()
+            found = window.toolbar?.items.filter { $0.view != nil } ?? []
+            if found.count >= count { break }
+            try await Task.sleep(for: .milliseconds(50))
+        } while ContinuousClock.now < deadline
+        return found
+    }
+
+    let root = try await buttons(atLeast: 1)
+    #expect(root.count == 1, "the system's sidebar button: \(root.map(\.label))")
+    #expect(root.allSatisfy { !$0.isBordered })
+    pages.path = [1]
+    let pushed = try await buttons(atLeast: 3)
+    #expect(pushed.count == 3, "sidebar, Back and the page's own: \(pushed.map(\.label))")
+    #expect(pushed.allSatisfy { !$0.isBordered })
+}
+
 @MainActor
 private func accountTextFields(in root: NSView) -> [NSTextField] {
     var fields: [NSTextField] = []

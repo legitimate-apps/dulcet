@@ -426,6 +426,7 @@ private struct DulcetPlaylistPageContent: View {
                 Menu(DulcetStrings.more, systemImage: "ellipsis") {
                     playlistMenuItems(item)
                 }
+                .dulcetToolbarMenuTint()
                 .accessibilityLabel(DulcetStrings.more)
                 .accessibilityIdentifier("dulcet.playlist.more")
             }

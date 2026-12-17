@@ -72,6 +72,7 @@ public struct DulcetRootView: View {
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)
         .frame(minWidth: 900, minHeight: 600)
+        .dulcetPlainWindowToolbar()
         .tint(.dulcetAccent)
         .dulcetUIProofMarkers()
 #elseif os(iOS)
