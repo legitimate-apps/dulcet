@@ -2344,10 +2344,11 @@ struct DulcetReaderAlbumGridView: View {
                     ToolbarItem(placement: .primaryAction) {
                         Menu { DulcetLibraryCategoryControls(category: category, albumSort: true, menuPresentation: true) }
                         label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+                        .dulcetToolbarMenuTint()
                         .accessibilityIdentifier("dulcet.library.\(category).options")
                     }
                 } else if let sort {
-                    ToolbarItem(placement: .primaryAction) { sortPicker(sort) }
+                    ToolbarItem(placement: .primaryAction) { sortPicker(sort).dulcetToolbarMenuTint() }
                 }
             }
 #endif
@@ -2409,6 +2410,7 @@ struct DulcetReaderSimpleListView: View {
                     ToolbarItem(placement: .primaryAction) {
                         Menu { DulcetLibraryCategoryControls(category: "artists", offersArtist: false, menuPresentation: true) }
                         label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+                        .dulcetToolbarMenuTint()
                         .accessibilityIdentifier("dulcet.library.artists.sort")
                     }
                 }
@@ -2827,6 +2829,7 @@ struct DulcetReaderTrackListPage: View {
                     )
                 }
                 label: { Label(DulcetStrings.more, systemImage: "ellipsis") }
+                    .dulcetToolbarMenuTint()
                     .accessibilityIdentifier("dulcet.\(kind.rawValue).more")
             }
         }
@@ -3088,6 +3091,7 @@ struct DulcetReaderArtistPage: View {
                 // Built from a title, as the playlist page's is: a Mac menu with a custom label
                 // reached accessibility as no element at all.
                 Menu(DulcetStrings.more, systemImage: "ellipsis") { DulcetReaderItemMenuItems(item: header) }
+                    .dulcetToolbarMenuTint()
                     .accessibilityLabel(DulcetStrings.more)
                     .accessibilityIdentifier("dulcet.artist.more")
             }

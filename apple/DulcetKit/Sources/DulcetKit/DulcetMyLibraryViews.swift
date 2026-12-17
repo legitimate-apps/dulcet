@@ -335,6 +335,7 @@ struct DulcetMyLibrarySectionPage: View {
                     Menu {
                         DulcetLibraryCategoryControls(category: "myLibrary.\(section.rawValue)", offersArtist: section != .artists, menuPresentation: true)
                     } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+                    .dulcetToolbarMenuTint()
                     .accessibilityIdentifier("dulcet.myLibrary.\(section.rawValue).options")
                 }
             }

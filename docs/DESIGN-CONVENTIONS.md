@@ -179,6 +179,9 @@ A screen picks a text style; it never sets a point or sp size.
 - Detail header: artwork, then `DulcetSpacing.md`, then text, top-aligned; the iPhone artist and album
   headers are centred. Its actions slot holds Play and Shuffle through `DulcetEqualWidthActions`
   (`fillsWidth: true`, `DulcetSpacing.xs` gap); every other page action goes in the toolbar More menu.
+- Mac toolbar: buttons and menus are plain symbols on the bar, in the label colour, with no glass capsule of
+  their own. `dulcetPlainWindowToolbar()` on the root view does it for every item, the system's sidebar and
+  Back buttons included; a toolbar menu also takes `.dulcetToolbarMenuTint()`. Search keeps its field.
 - Android trailing controls end their ink on the 16 dp keyline through `TrailingSlot` or
   `Modifier.trailingOptical()`; a screen adds no `offset` of its own.
 - Android phone playback uses five equal transport columns, with Lyrics under Previous, the sleep

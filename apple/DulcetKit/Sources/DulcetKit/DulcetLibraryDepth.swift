@@ -426,6 +426,7 @@ struct DulcetLibrarySongsPage: View {
                     ToolbarItem(placement: .primaryAction) {
                         Menu { DulcetLibraryCategoryControls(category: "songs", menuPresentation: true) }
                         label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+                        .dulcetToolbarMenuTint()
                         .accessibilityIdentifier("dulcet.library.songs.sort")
                     }
                 }
