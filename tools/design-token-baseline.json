@@ -160,7 +160,7 @@
       "stack-spacing": 1
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetListenNow.swift": {
-      "frame": 2
+      "frame": 1
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetLyricsView.swift": {
       "local-metric": 3,
@@ -173,7 +173,7 @@
     "apple/DulcetKit/Sources/DulcetKit/DulcetNativeFoundation.swift": {
       "frame": 1,
       "padding": 2,
-      "stack-spacing": 2
+      "stack-spacing": 1
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetNowPlayingBar.swift": {
       "corner-radius": 3,

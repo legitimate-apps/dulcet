@@ -12,7 +12,7 @@ enum DulcetStorefrontMetrics {
     /// Faces sit a little above the middle, and the caption covers the bottom.
     static let photoCrop: CGFloat = 0.4
     /// How long the first cards wait to learn which artists have a photo.
-    static let photoWait: Duration = .seconds(2)
+    static let photoWait: Duration = .seconds(4)
     /// The album's cover over the corner of its artist's photo.
     static let cornerCoverSize: CGFloat = 48
     /// The blur of a cover standing in for a photo, on its 96-pixel copy.
@@ -78,7 +78,8 @@ struct DulcetStorefrontCard: Identifiable, Hashable, Sendable {
         for card in cards where !shelves.contains(card.shelf) { shelves.append(card.shelf) }
         return shelves.flatMap { shelf in
             let group = cards.filter { $0.shelf == shelf }
-            return group.filter { photos[$0.id] == true } + group.filter { photos[$0.id] != true }
+            // One still unanswered comes before one known to have none.
+            return [true, nil, false].flatMap { answer in group.filter { photos[$0.id] == answer } }
         }
     }
 
@@ -197,8 +198,8 @@ private struct DulcetStorefrontCards: View {
     let width: CGFloat
     /// Which cards' artists have a photo, as each answer comes.
     @State private var photos: [DulcetProviderItemID: Bool] = [:]
-    /// The cards whose order is settled. Until then they keep their room and stay unseen, so none
-    /// trades places under the listener.
+    /// The cards whose order is settled. Until then quiet shapes hold their place, so none trades
+    /// places under the listener.
     @State private var settled: [DulcetStorefrontCard] = []
 
     private var leadingGroup: [DulcetStorefrontCard] { cards.filter { $0.shelf == cards.first?.shelf } }
@@ -229,6 +230,19 @@ private struct DulcetStorefrontCards: View {
             .modifier(DulcetEdgeToEdgeShelf(pageWidth: width))
             .dulcetReleasesFarCovers()
             .opacity(ready ? 1 : 0)
+            .overlay(alignment: .bottomLeading) {
+                if !ready {
+                    HStack(spacing: DulcetLibraryMetrics.shelfTileSpacing) {
+                        ForEach(0..<2, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: DulcetStorefrontMetrics.cornerRadius, style: .continuous)
+                                .fill(Color.dulcetControl)
+                                .frame(width: cardWidth, height: cardWidth * DulcetStorefrontMetrics.pictureHeightPerWidth)
+                        }
+                    }
+                    .frame(width: width, alignment: .leading)
+                    .accessibilityHidden(true)
+                }
+            }
             .background {
                 ForEach(leadingGroup) { card in
                     DulcetArtistPhotoProbe(artist: card.item.artistID, size: cardWidth) { photos[card.id] = $0 }
@@ -255,6 +269,10 @@ private struct DulcetStorefrontCardView: View {
     let index: Int
 
     private var lines: Int { dynamicTypeSize.isAccessibilitySize ? 2 : 1 }
+    private var spoken: String {
+        [card.label, card.item.displayTitle, card.item.artistName ?? String(), card.caption]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
+    }
 
     var body: some View {
         Button {
@@ -284,8 +302,7 @@ private struct DulcetStorefrontCardView: View {
         .dulcetMediaButtonStyle(hover: .lift)
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
-        .accessibilityLabel([card.label, card.item.displayTitle, card.item.artistName ?? String(), card.caption]
-            .filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityLabel(spoken)
         .accessibilityIdentifier("dulcet.new.card.\(index)")
         .dulcetReaderItemContextMenu(card.item)
     }
@@ -518,6 +535,10 @@ private struct DulcetShelfSongRow: View {
     }
 
     private var lines: Int { dynamicTypeSize.isAccessibilitySize ? 2 : 1 }
+    private var spoken: String {
+        [rank.map { $0.formatted() } ?? String(), item.displayTitle, item.artistName ?? String()]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
+    }
 
     var body: some View {
         let track = item.playableTrack
@@ -555,8 +576,7 @@ private struct DulcetShelfSongRow: View {
             .disabled(!playable)
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
-            .accessibilityLabel([rank.map { $0.formatted() } ?? String(), item.displayTitle, item.artistName ?? String()]
-                .filter { !$0.isEmpty }.joined(separator: ", "))
+            .accessibilityLabel(spoken)
             .accessibilityIdentifier("dulcet.listenNow.\(shelf.rawValue).track.\(index)")
             if let target = item.favouriteTarget {
                 DulcetMyLibraryButton(target: target, albumRawID: item.albumID?.rawID, style: .row, itemTitle: item.displayTitle)
