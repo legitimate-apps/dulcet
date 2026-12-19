@@ -81,6 +81,8 @@ struct DulcetMyLibraryButton: View {
                     if session.toggleMyLibrary(target, albumRawID: albumRawID) { DulcetHaptic.library.play() }
                 } label: {
                     mark(style, on: on)
+                        // A disc over a cover or at a row's end keeps its size; its name is spoken.
+                        .dynamicTypeSize(...(style == .glyph ? .accessibility5 : .xLarge))
                         .contentTransition(.symbolEffect(.replace))
                         .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget)
                         .contentShape(Rectangle())

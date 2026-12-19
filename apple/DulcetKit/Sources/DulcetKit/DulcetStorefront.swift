@@ -12,14 +12,15 @@ enum DulcetStorefrontMetrics {
     /// Faces sit a little above the middle, and the caption covers the bottom.
     static let photoCrop: CGFloat = 0.4
     /// How long the first cards wait to learn which artists have a photo.
-    static let photoWait: Duration = .milliseconds(1500)
+    static let photoWait: Duration = .seconds(2)
     /// The album's cover over the corner of its artist's photo.
     static let cornerCoverSize: CGFloat = 48
     /// The blur of a cover standing in for a photo, on its 96-pixel copy.
     static let softCoverSigma: Double = 7
-    /// How far up a card its caption's shade reaches.
-    static let shadeStart: CGFloat = 0.45
-    static let shadeOpacity: CGFloat = 0.72
+    /// The shade behind a card's caption: where it starts, and where it is full, at the caption's top.
+    static let shadeStart: CGFloat = 0.35
+    static let shadeFull: CGFloat = 0.78
+    static let shadeOpacity: CGFloat = 0.74
     /// Songs in one column before the grid continues to the side.
     static let songsPerColumn = 4
     static let rankColumnWidth: CGFloat = 24
@@ -216,7 +217,8 @@ private struct DulcetStorefrontCards: View {
             let cardWidth = DulcetStorefrontMetrics.cardWidth(pageWidth: width, inset: inset)
             let ready = Set(settled) == Set(cards)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
+                // Five cards at most. Their words can take different heights; the pictures line up.
+                HStack(alignment: .bottom, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
                     ForEach(Array((ready ? settled : cards).enumerated()), id: \.element.id) { index, card in
                         DulcetStorefrontCardView(card: card, width: cardWidth, index: index)
                     }
@@ -259,20 +261,19 @@ private struct DulcetStorefrontCardView: View {
             if let route = card.item.route { store.pushReaderPage(route) }
         } label: {
             VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
-                // Every card's words take the same room, so the pictures stay on one line.
                 VStack(alignment: .leading, spacing: 0) {
                     Text(card.label.localizedUppercase)
                         .font(.caption2.weight(.semibold))
                         .dulcetForeground(.accentTextOnWindow)
-                        .lineLimit(lines, reservesSpace: true)
+                        .lineLimit(lines)
                     Text(verbatim: card.item.displayTitle)
                         .font(.title3)
                         .dulcetForeground(.primaryTextOnWindow)
-                        .lineLimit(lines, reservesSpace: true)
+                        .lineLimit(lines)
                     Text(verbatim: card.item.artistName ?? String())
                         .font(.title3)
                         .dulcetForeground(.secondaryTextOnWindow)
-                        .lineLimit(lines, reservesSpace: true)
+                        .lineLimit(lines)
                 }
                 .multilineTextAlignment(.leading)
                 picture
@@ -437,11 +438,11 @@ private struct DulcetStorefrontPicture: View {
             .overlay {
                 LinearGradient(stops: [
                     .init(color: .clear, location: DulcetStorefrontMetrics.shadeStart),
-                    .init(color: .black.opacity(DulcetStorefrontMetrics.shadeOpacity), location: 1),
+                    .init(color: .black.opacity(DulcetStorefrontMetrics.shadeOpacity), location: DulcetStorefrontMetrics.shadeFull),
                 ], startPoint: .top, endPoint: .bottom)
             }
             HStack(spacing: DulcetSpacing.sm) {
-                DulcetArtworkView(artwork: card.item.artwork, size: DulcetStorefrontMetrics.cornerCoverSize)
+                DulcetArtworkView(artwork: card.item.artwork, size: DulcetStorefrontMetrics.cornerCoverSize, showsBorder: true)
                 caption
             }
             .padding(DulcetSpacing.sm)
@@ -462,6 +463,7 @@ private struct DulcetStorefrontPicture: View {
 
 /// Songs in columns of four that page sideways, as Music lists them. A tap plays from that song on.
 struct DulcetShelfSongGrid: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let window: DulcetLibraryWindow
     let shelf: DulcetListenNowShelf
     let width: CGFloat
@@ -471,7 +473,7 @@ struct DulcetShelfSongGrid: View {
         let columnWidth = DulcetStorefrontMetrics.cardWidth(pageWidth: width, inset: inset)
         let columns = stride(from: 0, to: window.items.count, by: DulcetStorefrontMetrics.songsPerColumn).map { $0 }
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: DulcetSpacing.md) {
+            row {
                 ForEach(columns, id: \.self) { start in
                     VStack(spacing: 0) {
                         ForEach(start..<min(start + DulcetStorefrontMetrics.songsPerColumn, window.items.count), id: \.self) { index in
@@ -487,6 +489,16 @@ struct DulcetShelfSongGrid: View {
         }
         .scrollTargetBehavior(.viewAligned)
         .modifier(DulcetEdgeToEdgeShelf(pageWidth: width))
+    }
+
+    /// A lazy row takes its height from its first column, and every column is as tall as that one
+    /// until the accessibility sizes let a title wrap.
+    @ViewBuilder private func row<Columns: View>(@ViewBuilder _ columns: () -> Columns) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            HStack(alignment: .top, spacing: DulcetSpacing.md, content: columns)
+        } else {
+            LazyHStack(alignment: .top, spacing: DulcetSpacing.md, content: columns)
+        }
     }
 }
 
@@ -519,17 +531,20 @@ private struct DulcetShelfSongRow: View {
                             .dulcetForeground(.primaryTextOnWindow)
                             .frame(minWidth: rankWidth)
                     }
-                    DulcetArtworkView(artwork: item.artwork, size: DulcetMetrics.rowArtworkSize, muted: !playable)
+                    // At the accessibility sizes the words need the cover's room.
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        DulcetArtworkView(artwork: item.artwork, size: DulcetMetrics.rowArtworkSize, muted: !playable)
+                    }
                     VStack(alignment: .leading, spacing: 0) {
                         Text(verbatim: item.displayTitle)
                             .font(.body)
                             .dulcetForeground(!playable ? .secondaryTextOnWindow
                                 : track.map(store.isNowPlaying) == true ? .accentTextOnWindow : .primaryTextOnWindow)
-                            .lineLimit(lines, reservesSpace: true)
+                            .lineLimit(lines)
                         Text(verbatim: item.artistName ?? String())
                             .font(.subheadline)
                             .dulcetForeground(.secondaryTextOnWindow)
-                            .lineLimit(1, reservesSpace: true)
+                            .lineLimit(lines)
                     }
                     Spacer(minLength: 0)
                 }
