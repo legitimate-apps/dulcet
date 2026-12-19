@@ -168,13 +168,23 @@ enum DulcetListenNowPicks {
         return Array(picks.prefix(maximum))
     }
 
-    /// The albums Home has already shown by the time Hear the Rest comes: every Top Pick, and the two
-    /// that Recently Played opens on. That shelf keeps them, after the ones not seen yet.
-    static func shownAboveHearTheRest(_ picks: [DulcetListenNowPick],
-                                      recent: [DulcetReaderItem]) -> Set<DulcetProviderItemID> {
-        Set(recent.prefix(2).map(\.id)).union(picks.compactMap { pick in
+    /// The albums Home has already shown by the time Hear the Rest or Heavy Rotation comes: every Top
+    /// Pick, and the two that each of those shelves above it opens on. Other shelves keep their own order.
+    static func shownAbove(_ shelf: DulcetListenNowShelf, picks: [DulcetListenNowPick],
+                           shelves: [DulcetListenNowShelf: [DulcetReaderItem]]) -> Set<DulcetProviderItemID> {
+        guard shelf == .hearTheRest || shelf == .frequent else { return [] }
+        var shown = Set((shelves[.recent] ?? []).prefix(2).map(\.id)).union(picks.compactMap { pick in
             if case let .collection(item) = pick.content { item.id } else { nil }
         })
+        if shelf == .frequent {
+            shown.formUnion(arranged(shelves[.hearTheRest] ?? [], shownAbove: shown).prefix(2).map(\.id))
+        }
+        return shown
+    }
+
+    /// The same items with those the page has already shown after the rest.
+    static func arranged(_ items: [DulcetReaderItem], shownAbove: Set<DulcetProviderItemID>) -> [DulcetReaderItem] {
+        items.filter { !shownAbove.contains($0.id) } + items.filter { shownAbove.contains($0.id) }
     }
 
     /// The artists the personal shelves are made of: what they play, and who "Because You Play" names.

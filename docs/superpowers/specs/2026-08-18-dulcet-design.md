@@ -8346,6 +8346,13 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-19 — Home and New repeat less and explain less on iPhone, iPad and Mac (§29.4.1).** A shelf whose items are all
+songs is drawn as rows with a + on Home too, so a cover on its own always opens what it shows. Hear the Rest is left out
+when the page has already shown every album on it; Heavy Rotation puts albums shown above it last. On New, the cards'
+albums go last in New Releases and Just Added, and Just Added also leaves the two that New Releases opens on for later.
+Headings carry no line of explanation, and a card states a date and a song count only. On iPhone the title of Home, New
+and Library sits beside the account button and still shrinks on scrolling.
+
 **2026-12-19 — New releases say whose artist the server holds, and an album's saved songs are counted apart from its
 downloaded ones (§29.4.1, §29.10).** Discover's `newReleases` is everybody's list, and New showed it as "from artists you
 already have". Each item of that shelf now carries an additive `artistHeld`, true when the caller can see one of its

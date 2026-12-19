@@ -1001,6 +1001,7 @@ struct DulcetDestinationStack: View {
                 }
             }
             .modifier(DulcetAccountToolbar(isEnabled: showsRoot))
+            .modifier(DulcetRootTitle(isEnabled: usesReader))
             .allowsHitTesting(showing)
             .modifier(bar(drawsNotices: showing && showsRoot))
             .navigationDestination(for: StackRoute.self) { path in
