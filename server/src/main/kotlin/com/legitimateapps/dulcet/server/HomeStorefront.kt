@@ -30,6 +30,7 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
         const val TURN_LEAD = 5
         const val TURN_LEAD_POOL = 20
         private val seasonStart = MonthDay.of(11, 15)
+        fun inSeason(today: LocalDate) = MonthDay.from(today) >= seasonStart
         private val becauseIds = List(SEEDS) { "because${it + 1}" }
     }
 
@@ -183,8 +184,6 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
                 ORDER BY al.compilation,t.album_artist_id<>t.artist_id,al.song_count<$FULL_ALBUM_SONGS,COALESCE(t.release_date,'9'),t.id LIMIT 1""", *copies.toTypedArray(),
         )!!
     }
-
-    private fun inSeason(today: LocalDate) = MonthDay.from(today) >= seasonStart
 
     // Titles change only with a scan, so which albums are seasonal is worked out once per scan for
     // the whole catalog; visibility is applied to every answer.

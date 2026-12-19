@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.api
 
 import com.legitimateapps.dulcet.server.IGNORED_ARTICLES
+import com.legitimateapps.dulcet.server.RadioStations
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.fold
 import com.legitimateapps.dulcet.server.indexLetter
@@ -53,6 +54,34 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
                 emptyList("album"); emptyList("song"); emptyList("playlist")
                 picks.seed?.let { seed -> emptyList("artist"); add("artist") { this["id"] = seed.id; this["name"] = seed.name } }
                 rows.forEach { add(it) }
+            } }
+        },
+        "getDulcetRadio" to { call ->
+            val sections = ctx.radio.page(call.user.id)
+            ok { child("dulcetRadio") {
+                emptyList("section")
+                sections.forEach { section -> add("section") {
+                    this["id"] = section.id; this["title"] = section.title
+                    emptyList("station")
+                    section.stations.forEach { station -> add("station") {
+                        this["id"] = station.id; this["title"] = station.title; this["kind"] = station.kind
+                        this["coverArt"] = station.coverArt; this["artistId"] = station.artistId
+                    } }
+                } }
+            } }
+        },
+        "getDulcetStation" to { call ->
+            fun number(name: String, default: Int, allowed: IntRange) =
+                call.param(name)?.let { it.toIntOrNull()?.takeIf { n -> n in allowed } ?: throw SubsonicError.missing(name) } ?: default
+            val artist = call.param("artistId")
+            val page = ctx.radio.station(
+                call.user.id, if (artist == null) call.required("id") else null, artist, call.required("session").also { if (it.length > 200) throw SubsonicError.missing("session") },
+                number("offset", 0, 0..RadioStations.MAX_OFFSET), number("size", 25, 1..50),
+            ) ?: throw SubsonicError.notFound("Station")
+            ok { child("dulcetStation") {
+                this["id"] = page.id; this["title"] = page.title; this["session"] = page.session
+                emptyList("song")
+                catalog.songsById(call.user.id, page.songs, elementName = "song").forEach { add(it) }
             } }
         },
         "ping" to { _ -> ok() },

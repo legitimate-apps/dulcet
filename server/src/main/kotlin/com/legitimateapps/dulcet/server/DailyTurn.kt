@@ -7,13 +7,15 @@ import kotlin.random.Random
 /**
  * The order of a shelf that changes daily: the same all day, unrelated the next. An item's place
  * comes from the day and its own id, so an item that joins or leaves the pool during the day does
- * not reshuffle the others.
+ * not reshuffle the others. A radio station takes the same turn from its session instead of the day.
  */
-class DailyTurn(private val day: LocalDate) {
-    /** Items in today's order. One of twice the [weight] is twice as likely to come before another, so strong picks turn up on more days and weak ones still have theirs. */
+class DailyTurn(private val seed: Long) {
+    constructor(day: LocalDate) : this(day.toEpochDay() * 1_000_003)
+
+    /** Items in this turn's order. One of twice the [weight] is twice as likely to come before another, so strong picks turn up more often and weak ones still have their turn. */
     fun <T> order(items: List<T>, id: (T) -> String, weight: (T) -> Double = { 1.0 }): List<T> =
         items.map { item ->
-            val chance = Random(day.toEpochDay() * 1_000_003 + id(item).hashCode()).nextDouble()
+            val chance = Random(seed + id(item).hashCode()).nextDouble()
             Triple(-ln(1.0 - chance) / weight(item), id(item), item)
         }.sortedWith(compareBy({ it.first }, { it.second })).map { it.third }
 
