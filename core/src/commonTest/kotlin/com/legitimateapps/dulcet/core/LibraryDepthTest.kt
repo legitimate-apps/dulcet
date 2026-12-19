@@ -57,13 +57,14 @@ class LibraryDepthTest {
 
     @Test fun releaseMetadataParsesPersistsAndEarlierReadCannotOverwriteIt() = withSeenCache { store, _ ->
         val cache = store.bind(binding)
-        val parsed = parseReaderAlbumList(body(""""albumList2":{"album":[{"id":"new","name":"New","year":2026,"releaseTypes":["ep"],"originalReleaseDate":{"year":2026,"month":10,"day":16}}]}""").body).single()
+        val parsed = parseReaderAlbumList(body(""""albumList2":{"album":[{"id":"new","name":"New","year":2026,"releaseTypes":["ep"],"originalReleaseDate":{"year":2026,"month":10,"day":16},"releaseDate":{"year":2026,"month":12,"day":4}}]}""").body).single()
         val old = stamp(cache)
         cache.writeEntities(stamp(cache), CacheEntitySource.ListPage, CacheEntities(albums = listOf(parsed)))
         cache.writeEntities(old, CacheEntitySource.ListPage, CacheEntities(albums = listOf(parsed.copy(releaseTypes = listOf("album"), originalReleaseDate = "1990"))))
         val record = store.bind(binding).album("new")!!.record
         assertEquals(listOf("ep"), record.releaseTypes)
         assertEquals("2026-10-16", record.originalReleaseDate)
+        assertEquals("2026-12-04", record.releaseDate)
         assertEquals("epsSingles", store.bind(binding).album("new")!!.toItem(null).discographyGroup)
     }
 

@@ -104,7 +104,8 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
                      album: $0.albumTitle, albumID: $0.albumRawId, artwork: $0.artworkKey,
                      duration: $0.durationMilliseconds >= 0 ? $0.durationMilliseconds : nil,
                      sourceContainer: $0.sourceContainer, playability: $0.playability)
-            })
+            },
+            savedSongCounts: publication.memberSongCounts.mapValues { $0.intValue })
     }
 }
 

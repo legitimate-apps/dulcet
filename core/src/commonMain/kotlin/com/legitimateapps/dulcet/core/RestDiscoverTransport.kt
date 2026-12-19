@@ -173,5 +173,6 @@ internal fun parseDiscoverItem(body: JsonObject, provider: String): DiscoverItem
     val target = parseDiscoverTarget(body,kind)
     return DiscoverItem(body.discoverRequired("id"),kind,target,body.discoverRequired("title"),body.discoverText("artist"),body.discoverInteger("year"),body.discoverText("releaseDate"),
         body.discoverText("artworkId"),body.discoverInteger("disc"),body.discoverInteger("position"),body.discoverLong("listenCount"),body.discoverText("primaryType"),discoverLinks(body),
-        body.discoverFlag("wishable") == true && target != null,parseDiscoverAvailability(body.discoverObj("availability"),provider))
+        body.discoverFlag("wishable") == true && target != null,parseDiscoverAvailability(body.discoverObj("availability"),provider),
+        body.discoverFlag("artistHeld") == true)
 }

@@ -1,7 +1,8 @@
 import Foundation
 
 enum DulcetReleaseDatePresentation {
-    private static let validYears = 1000...9999
+    /// A server's year 1, or any other before records were sold, is a tag left unset rather than a date.
+    private static let validYears = 1900...9999
 
     private static func yearComponent(_ date: String) -> Int? {
         date.split(separator: "-", omittingEmptySubsequences: false).first.flatMap { Int($0) }

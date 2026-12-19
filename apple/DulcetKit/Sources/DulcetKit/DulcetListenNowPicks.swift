@@ -15,8 +15,10 @@ enum DulcetListenNowPickReason: Hashable, Sendable {
     case rediscover
     /// Played more than anything else.
     case onRepeat
-    /// The newest album on the server.
-    case justAdded
+    /// A new release by an artist the listener plays.
+    case newRelease(artist: String)
+    /// An album they saved only some songs of.
+    case hearTheRest
 
     var text: String {
         switch self {
@@ -26,7 +28,8 @@ enum DulcetListenNowPickReason: Hashable, Sendable {
         case let .becauseYouLove(genre): DulcetStrings.homePickBecauseYouLove(genre)
         case .rediscover: DulcetStrings.homePickRediscover
         case .onRepeat: DulcetStrings.homePickOnRepeat
-        case .justAdded: DulcetStrings.homePickJustAdded
+        case let .newRelease(artist): DulcetStrings.homePickNewFrom(artist)
+        case .hearTheRest: DulcetStrings.homeHearTheRest
         }
     }
 }
@@ -98,7 +101,9 @@ enum DulcetListenNowPicks {
     /// A mix shorter than this is not worth a card of its own.
     static let minimumMixTracks = 3
 
-    static func plan(_ shelves: [DulcetListenNowShelf: [DulcetReaderItem]]) -> [DulcetListenNowPick] {
+    /// `savedSongs` counts the Library's songs on each Hear the Rest album, by the album's id.
+    static func plan(_ shelves: [DulcetListenNowShelf: [DulcetReaderItem]],
+                     savedSongs: [String: Int] = [:]) -> [DulcetListenNowPick] {
         var picks: [DulcetListenNowPick] = []
         var usedCollections = Set<DulcetProviderItemID>()
 
@@ -125,21 +130,63 @@ enum DulcetListenNowPicks {
             ))
         }
 
-        // A mix made from the listener's own taste leads, as Music's Top Picks do; then the music
-        // they were last in the middle of; then the stations named after what they play.
+        // The album they know part of leads, then the mix made from their own taste; then the music
+        // they were last in the middle of, something new from an artist they play, and the stations
+        // named after what they play.
+        let unfinished = (shelves[.hearTheRest] ?? []).filter { $0.kind == .album }
+        // Recently Played opens on the latest album just below, so another one leads when it can.
+        let latest = shelves[.recent]?.first?.id
+        if let item = unfinished.first(where: { $0.id != latest }) ?? unfinished.first {
+            usedCollections.insert(item.id)
+            let artist = item.artistName ?? String()
+            let saved = savedSongs[item.id.rawID].flatMap { count in
+                item.songCount.flatMap { count < $0 ? DulcetStrings.homeSongsSaved(count, of: $0) : nil }
+            }
+            picks.append(DulcetListenNowPick(reason: .hearTheRest, title: item.displayTitle,
+                subtitle: saved.map { DulcetStrings.homePickSongsSaved(artist, $0) } ?? artist,
+                content: .collection(item)))
+        }
         mix(.dailyMix)
         if shelves[.recent]?.isEmpty == false {
             collection(.recent, reason: .jumpBackIn)
         } else {
             collection(.recentPlaylists, reason: .jumpBackIn)
         }
+        let played = playedArtists(shelves)
+        if let item = shelves[.newReleases]?.first(where: { item in
+            item.kind == .album && !usedCollections.contains(item.id) && item.artistID.map { played.contains($0.rawID) } == true
+        }), let artist = item.artistName {
+            usedCollections.insert(item.id)
+            picks.append(DulcetListenNowPick(reason: .newRelease(artist: artist), title: item.displayTitle,
+                subtitle: artist, content: .collection(item)))
+        }
         mix(.artistStation) { tracks in stationArtist(tracks).map { .becauseYouPlay(artist: $0) } }
         collection(.rediscover, reason: .rediscover)
         mix(.genreStation) { tracks in stationGenre(tracks).map { .becauseYouLove(genre: $0) } }
         mix(.favourites)
         collection(.frequent, reason: .onRepeat)
-        collection(.newest, reason: .justAdded)
         return Array(picks.prefix(maximum))
+    }
+
+    /// The albums Home has already shown by the time Hear the Rest comes: every Top Pick, and the two
+    /// that Recently Played opens on. That shelf keeps them, after the ones not seen yet.
+    static func shownAboveHearTheRest(_ picks: [DulcetListenNowPick],
+                                      recent: [DulcetReaderItem]) -> Set<DulcetProviderItemID> {
+        Set(recent.prefix(2).map(\.id)).union(picks.compactMap { pick in
+            if case let .collection(item) = pick.content { item.id } else { nil }
+        })
+    }
+
+    /// The artists the personal shelves are made of: what they play, and who "Because You Play" names.
+    private static func playedArtists(_ shelves: [DulcetListenNowShelf: [DulcetReaderItem]]) -> Set<String> {
+        var artists = Set<String>()
+        for shelf in [DulcetListenNowShelf.recent, .frequent, .rediscover, .hearTheRest] {
+            artists.formUnion((shelves[shelf] ?? []).compactMap(\.artistID?.rawID))
+        }
+        for shelf in [DulcetListenNowShelf.because1, .because2, .because3] {
+            if let seed = shelf.seedArtist(in: shelves[shelf] ?? []) { artists.insert(seed.id.rawID) }
+        }
+        return artists
     }
 
     /// The one artist every track of a station shares, or nil when it mixes artists (a plain
@@ -161,6 +208,8 @@ enum DulcetListenNowPicks {
             stationArtist(items).map(DulcetStrings.homeMoreFrom) ?? shelf.title
         case .genreStation:
             stationGenre(items).map(DulcetStrings.homeMoreGenre) ?? shelf.title
+        case .because1, .because2, .because3:
+            shelf.seedArtist(in: items).map { DulcetStrings.homeBecauseYouPlay($0.displayTitle) } ?? shelf.title
         default:
             shelf.title
         }

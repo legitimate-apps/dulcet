@@ -387,10 +387,22 @@ public class AppleLibraryReaderClient internal constructor(
             session.connection(session.reader.reconnect())
         }
 
-    /** Local download promotion/removal: republishes playability without any server read. */
+    /**
+     * Local download promotion/removal: republishes playability without any server read. Every state a
+     * download passes through calls this, and one pass republishes every open screen, so calls that
+     * arrive while a pass is still queued are that pass: a library downloading in the background
+     * must not line up ahead of the page the listener just opened.
+     */
     public fun downloadsChanged() {
-        onReader { composition?.session?.reader?.downloadsChanged() }
+        if (!downloadsPassQueued.compareAndSet(expectedValue = false, newValue = true)) return
+        val queued = onReader {
+            downloadsPassQueued.store(false)
+            composition?.session?.reader?.downloadsChanged()
+        }
+        if (!queued) downloadsPassQueued.store(false)
     }
+
+    private val downloadsPassQueued = AtomicBoolean(false)
 
     /**
      * Reachability as the platform reports it; call it on every change. Unreachable takes the reader

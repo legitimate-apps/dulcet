@@ -110,11 +110,11 @@ import Testing
         let navigation = DulcetDiscoverNavigation(), reader = DiscoverProofReader()
         let route = DulcetDiscoverHomeRoute.playlist("opaque")
         let page = navigation.page(route, reader: reader); page.scrollID = "21"
-        navigation.path = [route]; navigation.homeScroll = "publicPlaylists"
+        navigation.homeScroll = "publicPlaylists"
         #expect(navigation.page(route, reader: reader) === page)
         #expect(navigation.page(route, reader: reader).scrollID == "21")
         navigation.close()
-        #expect(navigation.path.isEmpty && navigation.homeScroll == nil)
+        #expect(navigation.homeScroll == nil)
         #expect(navigation.page(route, reader: reader) !== page)
     }
 }

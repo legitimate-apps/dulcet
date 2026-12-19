@@ -73,8 +73,52 @@ enum DulcetStrings {
         )
     }
     static let myLibraryEmptyTitle = text("myLibrary.empty.title", "Your Library Starts Here")
-    static let myLibraryEmptyBody = text("myLibrary.empty.body", "Find music in Browse and add the albums, artists and songs you want to keep here.")
+#if os(tvOS)
+    static let myLibraryEmptyBody = text("myLibrary.empty.body.tv", "Find music in Browse and add the albums, artists and songs you want to keep here.")
+#else
+    static let myLibraryEmptyBody = text("myLibrary.empty.body", "Find music in New and add the albums, artists and songs you want to keep here.")
+#endif
+    static let findMusic = text("myLibrary.findMusic", "Find Music")
     static let listenNow = text("sidebar.listenNow", "Listen Now")
+    static let homeTab = text("sidebar.home", "Home")
+    static let newTab = text("sidebar.new", "New")
+    static let homeEmptyTitle = text("home.empty.title", "Nothing Played Yet")
+    static let homeEmptyBody = text("home.empty.body", "Albums and songs you play show up here, with more like them.")
+    static let homeHearTheRest = text("home.hearTheRest", "Hear the Rest")
+    static let homeHearTheRestSubtitle = text("home.hearTheRest.subtitle", "Albums you saved a few songs from")
+    static let homeBecauseYouPlayAnyone = text("home.because", "Because You Play")
+    static func homeBecauseYouPlay(_ artist: String) -> String { formatted("home.becauseArtist", "Because You Play %@", artist) }
+    static func homeSongsSaved(_ saved: Int, of total: Int) -> String {
+        formatted("home.songsSaved", "%1$@ of %2$@", saved.formatted(), readerCount(.tracks, total))
+    }
+    static func homePickSongsSaved(_ artist: String, _ saved: String) -> String {
+        formatted("home.pick.songsSaved", "%1$@ · you have %2$@", artist, saved)
+    }
+    static func homePickNewFrom(_ artist: String) -> String { formatted("home.pick.newFrom", "New from %@", artist) }
+    static let newReleases = text("new.releases", "New Releases")
+    static let newSongs = text("new.songs", "Best New Songs")
+    static let newJustAdded = text("new.justAdded", "Just Added")
+    static let newEssentials = text("new.essentials", "Essentials You Haven't Played")
+    static let newTopSongs = text("new.topSongs", "Top Songs")
+    static let newTopSongsSubtitle = text("new.topSongs.subtitle", "Ranked by how many people play them, from what's on your server")
+    static let newChristmas = text("new.christmas", "Christmas")
+    static let newHiRes = text("new.hiRes", "In Hi-Res")
+    static let newNotOnServer = text("new.notOnServer", "Not on Your Server Yet")
+    static let newNotOnServerSubtitle = text("new.notOnServer.subtitle", "New and upcoming from artists you already have. Tap the bookmark to ask for one.")
+    static let newMoreToExplore = text("new.moreToExplore", "More to Explore")
+    static let newLabelAlbum = text("new.label.album", "New Album")
+    static let newLabelEP = text("new.label.ep", "New EP")
+    static let newLabelSingle = text("new.label.single", "New Single")
+    static let newLabelUnplayed = text("new.label.unplayed", "You Haven't Played This")
+    static let newLabelSeason = text("new.label.season", "For the Season")
+    static let newLabelJustAdded = text("new.label.justAdded", "Just Added")
+    static let newLabelFromServer = text("new.label.fromServer", "From Your Server")
+    static func newOnServer(_ songs: String) -> String { formatted("new.onServer", "%@, on your server now.", songs) }
+    static func newOutOnServer(_ date: String, _ songs: String) -> String {
+        formatted("new.outOnServer", "Out %1$@. %2$@, on your server now.", date, songs)
+    }
+    static func newReleased(_ date: String) -> String { formatted("new.released", "Released %@", date) }
+    static func newOut(_ date: String) -> String { formatted("new.out", "Out %@", date) }
     static let homeTitle = text("home.title", "Find your next listen")
     static let homeBody = text("home.body", "Your music, ready when you are. Return to an album, revisit a favorite or explore your server.")
     static let continueListening = text("home.continue", "Continue Listening")

@@ -1088,7 +1088,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                     DulcetMyLibraryButton(
                         target: libraryQuickTarget,
                         albumRawID: store.libraryAlbumID(for: track)?.rawID,
-                        quickAction: true,
+                        style: .glyph,
                         itemTitle: track.title
                     )
                 }

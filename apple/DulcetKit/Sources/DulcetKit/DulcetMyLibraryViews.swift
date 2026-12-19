@@ -9,8 +9,12 @@ struct DulcetReaderCollectionRoot: View {
             if store.myLibraryAvailable { DulcetMyLibraryView() }
             else { DulcetPersonalLibraryRoot() }
         } else {
+#if os(tvOS)
             DulcetReaderLibraryRoot()
                 .dulcetNavigationTitle(destination.windowTitle, keepsTVNavigationBar: true)
+#else
+            DulcetStorefrontView()
+#endif
         }
     }
 }
@@ -20,14 +24,52 @@ struct DulcetMyLibraryButton: View {
     let target: DulcetFavouriteTarget
     var albumRawID: String? = nil
     var menu = false
-    var quickAction = false
+    /// One-tap controls beside or on an item; nil is the plain toolbar or menu control.
+    enum Style {
+        /// A bare symbol beside a tile's caption.
+        case glyph
+        /// A disc in the corner of an album's cover.
+        case cover
+        /// A grey disc at the end of a song's row.
+        case row
+    }
+    var style: Style? = nil
     var itemTitle: String? = nil
+    /// What the last tap asked for, drawn until the Library publishes it: the change is recorded at
+    /// once, but the whole Library is read again before it says so.
+    @State private var answered: Bool?
+    private static let answerHolds: Duration = .seconds(5)
 
     static func title(membership: DulcetMyLibraryMembership, trackHasOnlyAlbumMembership: Bool) -> String {
         if membership == .added {
             return trackHasOnlyAlbumMembership ? DulcetStrings.removeAlbumFromLibrary : DulcetStrings.removeFromLibrary
         }
         return DulcetStrings.addToLibrary
+    }
+
+    @ViewBuilder private func mark(_ style: Style, on: Bool) -> some View {
+        switch style {
+        case .glyph:
+            Image(systemName: on ? "checkmark.circle.fill" : "plus.circle").font(.body.weight(.medium))
+        case .cover:
+            let symbol = Image(systemName: on ? "checkmark" : "plus").font(.footnote.weight(.bold))
+            if on {
+                symbol.dulcetForeground(.labelOnAccentFill)
+                    .frame(width: DulcetMetrics.coverButtonSize, height: DulcetMetrics.coverButtonSize)
+                    .background(Color.dulcetAccent, in: Circle())
+            } else {
+                symbol.dulcetForeground(.primaryTextOnRegularMaterial)
+                    .frame(width: DulcetMetrics.coverButtonSize, height: DulcetMetrics.coverButtonSize)
+                    .background(.regularMaterial, in: Circle())
+                    // On a white cover the disc would otherwise have no edge.
+                    .overlay { Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
+            }
+        case .row:
+            Image(systemName: on ? "checkmark" : "plus").font(.footnote.weight(.bold))
+                .dulcetForeground(.accentIconOnWindow)
+                .frame(width: DulcetMetrics.coverButtonSize, height: DulcetMetrics.coverButtonSize)
+                .background(Color.dulcetControl, in: Circle())
+        }
     }
 
     var body: some View {
@@ -39,15 +81,29 @@ struct DulcetMyLibraryButton: View {
             let inheritedOnly = on && target.kind == .track &&
                 session.myLibraryTrackHasOnlyAlbumMembership(target, albumRawID: albumRawID)
             let title = Self.title(membership: membership, trackHasOnlyAlbumMembership: inheritedOnly)
-            let identifier = quickAction ? "dulcet.membership.quick" : "dulcet.membership"
-            if quickAction {
-                Button { session.toggleMyLibrary(target, albumRawID: albumRawID) } label: {
-                    Image(systemName: on ? "checkmark.circle.fill" : "plus.circle")
-                        .font(.body.weight(.medium))
+            let identifier = style != nil ? "dulcet.membership.quick" : "dulcet.membership"
+            if let style {
+                let shown = answered ?? on
+                let title = answered.map { $0 ? DulcetStrings.removeFromLibrary : DulcetStrings.addToLibrary } ?? title
+                Button {
+                    guard session.setMyLibraryMembership(target, added: !shown, albumRawID: albumRawID) else { return }
+                    DulcetHaptic.library.play()
+                    withAnimation(.snappy) { answered = !shown }
+                } label: {
+                    mark(style, on: shown)
+                        // A disc over a cover or at a row's end keeps its size; its name is spoken.
+                        .dynamicTypeSize(...(style == .glyph ? .accessibility5 : .xLarge))
+                        .contentTransition(.symbolEffect(.replace))
                         .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
+                .onChange(of: on) { _, published in if published == answered { answered = nil } }
+                .task(id: answered) {
+                    // A change the Library never takes, such as one the server refused, shows as it is.
+                    guard answered != nil, (try? await Task.sleep(for: Self.answerHolds)) != nil else { return }
+                    answered = nil
+                }
                 .accessibilityLabel(itemTitle.map { DulcetStrings.readerRowAccessibility(title, $0) } ?? title)
                 .accessibilityIdentifier("\(identifier).\(target.kind.rawValue).\(target.id.rawID)")
             } else {
@@ -145,7 +201,7 @@ struct DulcetMyLibraryEmptyState: View {
                 .font(.subheadline)
                 .dulcetForeground(.secondaryTextOnWindow)
                 .fixedSize(horizontal: false, vertical: true)
-            Button(DulcetStrings.browseSection, systemImage: "globe") { store.navigate(to: .browse) }
+            Button(DulcetStrings.findMusic, systemImage: DulcetSidebarDestination.browse.symbolName) { store.navigate(to: .browse) }
                 .buttonStyle(.bordered)
                 .padding(.top, DulcetSpacing.xs)
                 .accessibilityIdentifier("dulcet.myLibrary.browse")
@@ -185,7 +241,7 @@ struct DulcetMyLibraryEmptyState: View {
             title: DulcetStrings.myLibraryEmptyTitle,
             message: DulcetStrings.myLibraryEmptyBody,
             action: DulcetStateAction(
-                DulcetStrings.browseSection,
+                DulcetStrings.findMusic,
                 isDefaultAction: false,
                 accessibilityIdentifier: "dulcet.myLibrary.browse"
             ) { store.navigate(to: .browse) }
@@ -381,7 +437,7 @@ struct DulcetMyLibrarySectionPage: View {
         } else if section == .songs && library.songs.isEmpty && library.syncState != "syncing" {
             browseInvitation(
                 DulcetStrings.myLibrarySongHint,
-                buttonTitle: DulcetStrings.browseSection,
+                buttonTitle: DulcetStrings.findMusic,
                 identifier: "dulcet.myLibrary.songs.empty"
             ) {
                 store.navigate(to: .browse)

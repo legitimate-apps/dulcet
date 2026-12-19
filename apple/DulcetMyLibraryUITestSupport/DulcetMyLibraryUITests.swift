@@ -1805,7 +1805,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
 #elseif os(tvOS)
         return app.buttons["dulcet.tab.\(section)"].firstMatch
 #else
-        let nativeTab = app.tabBars.buttons[section == "library" ? "Library" : section == "browse" ? "Browse" : "Search"].firstMatch
+        let nativeTab = app.tabBars.buttons[section == "library" ? "Library" : section == "browse" ? "New" : "Search"].firstMatch
         if nativeTab.exists { return nativeTab }
         if UIDevice.current.userInterfaceIdiom == .pad {
             // Adaptable TabView exposes its native sidebar destination as a Cell.
@@ -1813,7 +1813,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
             if nativeSidebar.exists { return nativeSidebar }
             return app.descendants(matching: .any)["dulcet.sidebar.\(section)"].firstMatch
         }
-        let title = section == "library" ? "Library" : section == "browse" ? "Browse" : section == "settings" ? "Connection" : "Search"
+        let title = section == "library" ? "Library" : section == "browse" ? "New" : section == "settings" ? "Connection" : "Search"
         return app.tabBars.buttons[title].firstMatch
 #endif
     }

@@ -310,6 +310,8 @@ internal data class MyLibrarySnapshot(
     val tracksOfMemberAlbums: Set<String> = emptySet(),
     /** True when the device has a complete read, so absence means "not a member". */
     val complete: Boolean,
+    /** Effective member songs of each album, before any sort or filter: music only downloaded here is not counted. */
+    val memberSongCounts: Map<String, Int> = emptyMap(),
 ) {
     /**
      * The albums to say an artist has. The server's count is of its whole discography; offline, or
@@ -748,7 +750,7 @@ internal class MyLibrary(
             lastReadAtWall = state?.readAtWall,
             albums = reader.applyMyLibraryCategory(albums.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId })), "myLibrary.albums", { it.record.rawId }, { it.rank }, if (sort == MyLibrarySort.RecentlyAdded) "recentlyAdded" else "title") { entry ->
                 val r = entry.record
-                LibraryItem.Album(r.rawId, r.title, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.year, r.genre, r.durationMilliseconds, r.songCount, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, false, r.releaseTypes, r.originalReleaseDate, discographyGroup(r.releaseTypes))
+                LibraryItem.Album(r.rawId, r.title, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.year, r.genre, r.durationMilliseconds, r.songCount, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, false, r.releaseTypes, r.originalReleaseDate, discographyGroup(r.releaseTypes), r.releaseDate)
             },
             artists = reader.applyMyLibraryCategory(artists.sortedWith(order(sort, { it.rank }, { it.record.name }, { it.record.rawId })), "myLibrary.artists", { it.record.rawId }, { it.rank }, if (sort == MyLibrarySort.RecentlyAdded) "recentlyAdded" else "title") { entry ->
                 val r = entry.record
@@ -761,6 +763,7 @@ internal class MyLibrary(
             memberIds = members,
             albumsWithMemberSongs = memberTrackAlbums,
             tracksOfMemberAlbums = tracksOfMemberAlbums,
+            memberSongCounts = memberSongsByAlbum.mapValues { it.value.size },
             complete = state?.complete == true,
         )
     }

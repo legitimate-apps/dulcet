@@ -98,6 +98,30 @@ class LibraryReaderTest {
     }
 
     @Test
+    fun aDownloadChangeReadsTheDownloadsOnceForEveryOpenScreen() = readerTest { env ->
+        var reads = 0
+        val downloaded = setOf("${albumId(7)}-track-0")
+        val reader = env.reader(downloads = object : DownloadedTrackSource {
+            override fun downloadedTrackRawIds(serverId: String) = trackSets(serverId).downloaded
+            override fun localTrackRawIds(serverId: String) = trackSets(serverId).local
+            override fun trackSets(serverId: String): DownloadedTrackSets {
+                reads += 1
+                return DownloadedTrackSets(downloaded, downloaded)
+            }
+        })
+        reader.connect()
+        val screens = List(3) { Publications(env.server).also { pubs -> reader.open(LibraryQuery.Album(albumId(7)), pubs) } }
+        advanceUntilIdle()
+        val published = screens.map { it.all.size }
+        reads = 0
+        reader.downloadsChanged()
+        assertEquals(1, reads)
+        assertEquals(published.map { it + 1 }, screens.map { it.all.size }, "control: every screen answered")
+        reader.open(LibraryQuery.Album(albumId(7)), Publications(env.server))
+        assertTrue(reads > 1, "a screen opened later reads again")
+    }
+
+    @Test
     fun promotedAndRemovedDownloadsRepublishAnOpenOfflineAlbumWithoutServerReads() = readerTest { env ->
         val downloaded = mutableSetOf<String>()
         val reader = env.reader(downloads = { downloaded })

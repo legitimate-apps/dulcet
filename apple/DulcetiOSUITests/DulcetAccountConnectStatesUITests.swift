@@ -299,7 +299,7 @@ final class DulcetAccountConnectStatesUITests: XCTestCase {
 
     @MainActor
     private func openArtworkGrid(in app: XCUIApplication, compact: Bool) -> Bool {
-        guard openRootDestination("Browse", identifier: "browse", in: app) else { return false }
+        guard openRootDestination("New", identifier: "browse", in: app) else { return false }
         let albums = app.buttons["dulcet.reader.section.albums"].firstMatch
         let back = app.navigationBars.buttons["BackButton"].firstMatch
         var pops = 0

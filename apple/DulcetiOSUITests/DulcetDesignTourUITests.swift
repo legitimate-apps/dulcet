@@ -130,7 +130,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(openArtist(artist, in: app, compact: compact), app.debugDescription)
         _ = settle(app, seconds: 4)
         shoot("artist-art-\(phase)-hero", app)
-        XCTAssertTrue(openDestination("Discover", sidebar: "dulcet.sidebar.discover", in: app, compact: compact),
+        XCTAssertTrue(openDiscover(in: app, compact: compact),
             app.debugDescription)
         _ = settle(app, seconds: 6)
         shoot("artist-art-\(phase)-discover", app)
@@ -424,7 +424,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         // Saved Home can appear before reconnect completes. Wait for the real connection
         // before choosing a tile, so a freshly published shelf cannot move it under the tap.
         XCTAssertTrue(awaitConnection(in: app, compact: compact), app.debugDescription)
-        XCTAssertTrue(openDestination("Listen Now", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact))
+        XCTAssertTrue(openDestination("Home", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact))
         let home = app.descendants(matching: .any)["dulcet.listenNow"].firstMatch
         XCTAssertTrue(home.waitForExistence(timeout: 40), app.debugDescription)
         let album = app.buttons["dulcet.library.album"].firstMatch
@@ -449,7 +449,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(album.waitForExistence(timeout: 20), "Cached home must survive relaunch")
         shoot("listen-now-relaunch", app)
         XCTAssertTrue(openDestination("Library", sidebar: "dulcet.sidebar.library", in: app, compact: compact))
-        XCTAssertTrue(openDestination("Listen Now", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact))
+        XCTAssertTrue(openDestination("Home", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact))
         XCTAssertTrue(home.waitForExistence(timeout: 10))
         try provePlaylistContextIfAdvertised(in: app, compact: compact, environment: environment)
     }
@@ -477,7 +477,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         guard let width = settledWindowWidth(app.windows.firstMatch) else { return }
         let compact = width < 700
         XCTAssertTrue(awaitConnection(in: app, compact: compact), app.debugDescription)
-        XCTAssertTrue(openDestination("Listen Now", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact))
+        XCTAssertTrue(openDestination("Home", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact))
         let home = app.descendants(matching: .any)["dulcet.listenNow"].firstMatch
         XCTAssertTrue(home.waitForExistence(timeout: 40), app.debugDescription)
         _ = settle(app, seconds: 6)
@@ -545,7 +545,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         shoot("home-hero-opened", app)
 
         // Discover opens on artists like the listener's own, ahead of what is trending.
-        XCTAssertTrue(openDestination("Discover", sidebar: "dulcet.sidebar.discover", in: app, compact: compact),
+        XCTAssertTrue(openDiscover(in: app, compact: compact),
             app.debugDescription)
         let forYou = app.descendants(matching: .any)["discover.forYou"].firstMatch
         let shown = forYou.waitForExistence(timeout: 30)
@@ -828,7 +828,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
     @MainActor
     func testDiscoverClearsItsRefreshFailureAfterTheServerRestarts() throws {
         let (app, control, compact) = try launchConnectionRecoveryFixture()
-        XCTAssertTrue(openDestination("Discover", sidebar: "dulcet.sidebar.discover", in: app, compact: compact))
+        XCTAssertTrue(openDiscover(in: app, compact: compact))
         let refresh = app.buttons["discover.home.refresh"].firstMatch
         let shelfItem = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
             "discover.shelf.trendingArtists.item.")).firstMatch
@@ -937,8 +937,9 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         }
 
         func open(_ tab: String, _ id: String) {
-            XCTAssertTrue(openDestination(tab, sidebar: "dulcet.sidebar." + id, in: app, compact: compact),
-                app.debugDescription)
+            let opened = tab == "Discover" ? openDiscover(in: app, compact: compact)
+                : openDestination(tab, sidebar: "dulcet.sidebar." + id, in: app, compact: compact)
+            XCTAssertTrue(opened, app.debugDescription)
         }
 
         func search(_ text: String) {
@@ -977,7 +978,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         // Foreground reconnects the existing reader and shares its failure with every screen.
         XCUIDevice.shared.press(.home)
         app.activate()
-        for (tab, id) in [("Listen Now", "listenNow"), ("Library", "library"), ("Discover", "discover"), ("Browse", "browse")] {
+        for (tab, id) in [("Home", "listenNow"), ("Library", "library"), ("Discover", "discover"), ("New", "browse")] {
             open(tab, id)
             capture(id, failed: true)
         }
@@ -988,7 +989,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         connectionWordsOutageControl = nil
         retry.firstMatch.tap()
         capture("album", failed: false)
-        for (tab, id) in [("Listen Now", "listenNow"), ("Library", "library"), ("Discover", "discover"), ("Browse", "browse")] {
+        for (tab, id) in [("Home", "listenNow"), ("Library", "library"), ("Discover", "discover"), ("New", "browse")] {
             open(tab, id)
             capture(id, failed: false)
         }
@@ -1084,7 +1085,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(waitFor(timeout: 50) { historyContainsPlaylist() }, "A real playlist play must reach the server with its raw playlist ID")
         if app.buttons["dulcet.now-playing.close"].firstMatch.exists { closePlayer(in: app) }
         dismissOverlay(in: app)
-        XCTAssertTrue(openDestination("Listen Now", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact))
+        XCTAssertTrue(openDestination("Home", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact))
         let refresh = app.buttons["dulcet.listenNow.refresh"].firstMatch
         XCTAssertTrue(scrollIntoView(refresh, in: app))
         refresh.tap()
@@ -1269,7 +1270,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                 return
             }
             step("listen-now-no-history", app) {
-                self.openDestination("Listen Now", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact)
+                self.openDestination("Home", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact)
                     && app.descendants(matching: .any)["dulcet.listenNow"].firstMatch.waitForExistence(timeout: 20)
                     && app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30)
             }
@@ -1473,7 +1474,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         }
 
         step("listen-now", app) {
-            self.openDestination("Listen Now", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact)
+            self.openDestination("Home", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact)
                 && app.descendants(matching: .any)["dulcet.listenNow"].firstMatch.waitForExistence(timeout: 20)
                 && app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30) && self.settle(app)
         }
@@ -1563,18 +1564,15 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             return app.buttons["dulcet.reader.section.playlists"].firstMatch.waitForExistence(timeout: 30)
                 && self.settle(app)
         }
-        // Phone Home exposes two full-list links even when their shelves are empty. Regular
-        // widths also expose Recently Added's See All button. Photograph the real list page,
-        // including its empty state, rather than requiring this synthetic corpus to fill it.
-        // Browse ends with the Recently Added and Most Played shelves; each See All opens its full
-        // list. Recently Played has no full-list page any more (Listen Now's Recent shelf covers it).
-        let homeLists = [("recentlyAdded", "Recently Added", "recently-added"), ("mostPlayed", "Most Played", "most-played")]
-        for (row, title, screen) in homeLists {
+        // What was just added is a shelf of New; what is played most is one of Home's. Each opens its full list.
+        let shelfLists = [("New", "browse", "newest", "Just Added", "recently-added"),
+                          ("Home", "listenNow", "frequent", "Heavy Rotation", "most-played")]
+        for (tab, destination, shelf, title, screen) in shelfLists {
             step(screen, app) {
-                guard self.openDestination("Browse", sidebar: "dulcet.sidebar.browse", in: app, compact: compact) else { return false }
-                let link = app.buttons["dulcet.reader.home.\(row).all"].firstMatch
-                // The shelves sit below Browse's section rows; a lazy list makes them only when scrolled near.
-                _ = app.buttons["dulcet.reader.section.albums"].firstMatch.waitForExistence(timeout: 30)
+                guard self.openDestination(tab, sidebar: "dulcet.sidebar.\(destination)", in: app, compact: compact) else { return false }
+                let link = app.buttons["dulcet.listenNow.\(shelf).all"].firstMatch
+                // A lazy page makes a shelf only when it is scrolled near.
+                _ = app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30)
                 for _ in 0..<8 where !link.exists { app.swipeUp() }
                 guard link.waitForExistence(timeout: 10), self.scrollIntoView(link, in: app),
                       self.openSectionLink(link, in: app) else { return false }
@@ -2086,7 +2084,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             }
         }
         step("listen-now", app) {
-            destination("Listen Now", "dulcet.sidebar.listenNow")
+            destination("Home", "dulcet.sidebar.listenNow")
                 && app.descendants(matching: .any)["dulcet.listenNow"].firstMatch.waitForExistence(timeout: 20)
                 && app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30)
         }
@@ -2097,40 +2095,22 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         }
         if nativeAccount {
             step("browse", app) {
-                destination("Browse", "dulcet.sidebar.browse")
-                    && app.navigationBars["Browse"].firstMatch.waitForExistence(timeout: 15)
-                    && app.buttons["dulcet.reader.section.albums"].firstMatch.waitForExistence(timeout: 20)
-                    && self.scrollIntoView(app.buttons["dulcet.reader.home.recentlyAdded.all"].firstMatch, in: app)
-                    && app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30)
-                    && self.scrollIntoView(app.buttons["dulcet.reader.section.albums"].firstMatch, in: app)
+                destination("New", "dulcet.sidebar.browse")
+                    && app.navigationBars["New"].firstMatch.waitForExistence(timeout: 15)
+                    && app.buttons["dulcet.new.card.0"].firstMatch.waitForExistence(timeout: 30)
             }
             step("browse-shelves", app) {
-                self.scrollIntoView(app.buttons["dulcet.reader.home.recentlyAdded.all"].firstMatch, in: app)
+                self.scrollIntoView(app.buttons["dulcet.listenNow.newest.all"].firstMatch, in: app)
                     && app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30)
             }
-            step("most-played-rank", app) {
-                // The tile combines its caption for VoiceOver. Measure that entire tile,
-                // including the visible rank caption, rather than its artwork alone.
-                let rankedTile = app.buttons.matching(identifier: "dulcet.library.album")
-                    .matching(NSPredicate(format: "label BEGINSWITH %@", "1, ")).firstMatch
-                // At accessibility sizes this lazy shelf begins below the instantiated
-                // content. Scrolling must create its node before an existence wait can pass.
-                guard self.scrollIntoView(rankedTile, in: app),
-                      rankedTile.waitForExistence(timeout: 30) else { return false }
-                let bars = app.tabBars.firstMatch
-                let lowerEdge = bars.exists ? bars.frame.minY : app.windows.firstMatch.frame.maxY
-                for _ in 0..<3 where rankedTile.frame.maxY >= lowerEdge - 12 {
-                    app.swipeUp()
-                    _ = self.settle(app, seconds: 0.6)
-                }
-                let frame = rankedTile.frame
-                return frame.height > 0 && frame.maxY < lowerEdge - 12
+            step("browse-explore", app) {
+                self.scrollIntoView(app.buttons["dulcet.reader.section.albums"].firstMatch, in: app)
             }
         } else {
             print("DULCET FOUNDATION absent=browse reason=ordinary-server-had-no-browse-destination")
         }
         step("albums", app) {
-            guard destination(nativeAccount ? "Browse" : "Library", nativeAccount ? "dulcet.sidebar.browse" : "dulcet.sidebar.library") else { return false }
+            guard destination(nativeAccount ? "New" : "Library", nativeAccount ? "dulcet.sidebar.browse" : "dulcet.sidebar.library") else { return false }
             if !compact && !nativeAccount { return self.tapSidebarSection("albums", in: app)
                 && app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30) }
             let link = app.buttons["dulcet.reader.section.albums"].firstMatch
@@ -2418,6 +2398,14 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         remainingScrolls -= 1
     }
 
+    /// Discover is a page of New, reached from the links at its foot. Kept out of `openDestination`, which
+    /// `tools/test-account-connect-idle-waits` compiles on its own.
+    @MainActor
+    private func openDiscover(in app: XCUIApplication, compact: Bool) -> Bool {
+        openDestination("New", sidebar: "dulcet.sidebar.browse", in: app, compact: compact)
+            && openSectionLink(app.buttons["discover.destination"].firstMatch, in: app)
+    }
+
     @MainActor
     private func openDestination(_ tab: String, sidebar: String, in app: XCUIApplication, compact: Bool) -> Bool {
         if tab != "Search" {
@@ -2453,7 +2441,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
             }
             let account = app.navigationBars.buttons["dulcet.account.open"].firstMatch
             if !account.exists, !app.tabBars.buttons["Connection"].firstMatch.exists {
-                let roots = [app.tabBars.buttons["Listen Now"].firstMatch,
+                let roots = [app.tabBars.buttons["Home"].firstMatch,
                              app.descendants(matching: .any)["dulcet.tab.listenNow"].firstMatch]
                 // iPad exposes adaptable tabs outside tabBars. A first tap may restore
                 // a retained page; reselect its native tab to reach the account entry.
@@ -2492,7 +2480,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         guard waitFor(timeout: 10, { [nativeTab, nativeSidebar, legacySidebar].contains { $0.exists && $0.isHittable } }) else { return false }
         guard let button = [nativeTab, nativeSidebar, legacySidebar].first(where: { $0.exists && $0.isHittable }) else { return false }
         button.tap()
-        if tab == "Library" || tab == "Browse" { button.tap() }
+        if tab == "Library" || tab == "New" { button.tap() }
         return waitFor(timeout: 5, {
             (tab == "Search" && app.searchFields.firstMatch.exists) || (button.exists && button.isSelected)
         }) && settle(app, seconds: 1.2)
@@ -2536,7 +2524,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
     @MainActor
     private func openSection(_ section: String, in app: XCUIApplication, compact: Bool) -> Bool {
         let personal = section == "favourites" || section == "downloaded"
-        guard openDestination(personal ? "Library" : "Browse",
+        guard openDestination(personal ? "Library" : "New",
             sidebar: personal ? "dulcet.sidebar.library" : "dulcet.sidebar.browse", in: app, compact: compact) else { return false }
         let link = app.buttons["dulcet.reader.section.\(section)"].firstMatch
         return openSectionLink(link, in: app)
@@ -2720,7 +2708,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         app.launchArguments.removeAll { $0 == "-dulcet-debug-connect-account" }
         self.launchInInteractionScope(app)
         step("listen-now-offline", app) {
-            self.openDestination("Listen Now", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact)
+            self.openDestination("Home", sidebar: "dulcet.sidebar.listenNow", in: app, compact: compact)
                 && app.staticTexts["Can’t reach your server"].firstMatch.waitForExistence(timeout: 60)
                 && app.buttons["Try Again"].firstMatch.exists
                 && self.restoredMiniPlayerSettled(in: app) && self.settle(app)
@@ -2731,7 +2719,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                 && app.descendants(matching: .any)["dulcet.reader.deviceOnly"].firstMatch.waitForExistence(timeout: 20) && self.settle(app)
         }
         step("browse-offline", app) {
-            self.openDestination("Browse", sidebar: "dulcet.sidebar.browse", in: app, compact: compact)
+            self.openDestination("New", sidebar: "dulcet.sidebar.browse", in: app, compact: compact)
                 && app.descendants(matching: .any)["dulcet.reader.deviceOnly"].firstMatch.waitForExistence(timeout: 20) && self.settle(app)
         }
         step("downloads-offline", app) {

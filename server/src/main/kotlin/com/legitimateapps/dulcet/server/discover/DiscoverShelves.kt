@@ -7,6 +7,7 @@ import com.legitimateapps.dulcet.server.auth.AccountAccess
 class DiscoverShelves(private val db:Db,private val access:AccountAccess,private val client:ListenBrainzClient) {
     companion object {
         const val TRENDING_LABEL="Trending on ListenBrainz"
+        private const val VARIOUS_ARTISTS_MBID="89ad4ac3-39f7-470e-963a-56509c546377"
         const val CREDIT="Data from MusicBrainz and ListenBrainz"
     }
     suspend fun playlistShelf()=client.searchPlaylists("",100)
@@ -15,8 +16,10 @@ class DiscoverShelves(private val db:Db,private val access:AccountAccess,private
         "trendingAlbums"->client.trending(DiscoverKind.Album).map(::once)
         "trendingSongs"->client.trending(DiscoverKind.Song).map(::once)
         "newReleases"->client.freshReleases().map { rows ->
-            val preferred=myArtists(userId)
-            rows.sortedWith(compareByDescending<DiscoverItem> { it.externalIds[DiscoverKind.Artist.registryKey] in preferred || it.artistMbids.any { id -> id in preferred } }.thenByDescending { it.releaseDate ?: "" }.thenBy { it.externalIds[DiscoverKind.Album.registryKey] })
+            val preferred=myArtists(userId); val held=heldArtists(userId)
+            fun DiscoverItem.by(artists:Set<String>)=externalIds[DiscoverKind.Artist.registryKey] in artists || artistMbids.any { it in artists }
+            rows.map { it.copy(artistHeld=it.by(held)) }
+                .sortedWith(compareByDescending<DiscoverItem> { it.by(preferred) }.thenByDescending { it.artistHeld }.thenByDescending { it.releaseDate ?: "" }.thenBy { it.externalIds[DiscoverKind.Album.registryKey] })
         }
         "similarArtists"->similar(userId)
         else->throw IllegalArgumentException("Unknown discover shelf")
@@ -34,6 +37,10 @@ class DiscoverShelves(private val db:Db,private val access:AccountAccess,private
             AND EXISTS(SELECT 1 FROM library_item l WHERE l.user_id=? AND
             ((l.item_type='artist' AND l.item_id=a.id) OR (l.item_type='album' AND l.item_id=t.album_id) OR (l.item_type='song' AND l.item_id=t.id)))""",userId) { it.string("mbz_artist_id") }.toSet()
     }
+    /** The artists this person can see on the server. Various Artists is a label on compilations, not an artist they have. */
+    private fun heldArtists(userId:String):Set<String> = db.read {
+        query("SELECT DISTINCT lower(a.mbz_artist_id) AS mbid FROM artist a WHERE a.mbz_artist_id IS NOT NULL AND ${access.catalogPredicate(userId,"artist","a")}") { it.string("mbid") }.toSet()
+    }-VARIOUS_ARTISTS_MBID
     private suspend fun similar(userId:String):Cached<List<DiscoverItem>> {
         val visible=access.catalogPredicate(userId,"track","t")
         val candidates=db.read {

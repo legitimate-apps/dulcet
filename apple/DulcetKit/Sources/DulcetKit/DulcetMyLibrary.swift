@@ -17,13 +17,17 @@ public struct DulcetMyLibrarySnapshot: Sendable {
     public var albums: [DulcetReaderItem]
     public var artists: [DulcetReaderItem]
     public var songs: [DulcetReaderItem]
+    /// How many songs of each album are saved, by the album's id. `songs` also lists music that is only
+    /// downloaded here, so counting it would call a downloaded album saved whole.
+    public var savedSongCounts: [String: Int]
 
     public init(availability: DulcetMyLibraryAvailability = .unknown, syncState: String = "never",
                 error: DulcetReaderErrorKind? = nil, lastReadAt: Date? = nil,
-                albums: [DulcetReaderItem] = [], artists: [DulcetReaderItem] = [], songs: [DulcetReaderItem] = []) {
+                albums: [DulcetReaderItem] = [], artists: [DulcetReaderItem] = [], songs: [DulcetReaderItem] = [], savedSongCounts: [String: Int] = [:]) {
         self.availability = availability; self.syncState = syncState
         self.error = error; self.lastReadAt = lastReadAt
         self.albums = albums; self.artists = artists; self.songs = songs
+        self.savedSongCounts = savedSongCounts
     }
 }
 

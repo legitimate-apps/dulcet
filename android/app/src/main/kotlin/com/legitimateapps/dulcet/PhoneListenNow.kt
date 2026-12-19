@@ -28,7 +28,7 @@ import com.legitimateapps.dulcet.ui.ArtworkEntity
 internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, actions: PhoneActions, playbackState: AndroidPlaybackState, playback: AndroidPlaybackController?) {
     // Home owns its independent shelf windows for its whole lifetime. A lazy row may be
     // empty or offscreen when a refresh starts; it must still receive the live read.
-    val shelves = ListenNowShelf.entries.associateWith { shelf ->
+    val shelves = ListenNowShelf.home.associateWith { shelf ->
         rememberSurface(session, shelf) { openListenNow(shelf) }
     }
     val states = shelves.mapValues { (_, surface) -> surface.state.collectAsState() }
@@ -36,7 +36,7 @@ internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, act
     // Shelf hygiene: keep shelves with content, drop loaded-empty ones, and drop a shelf when
     // more than half of its items were already shown on an earlier visible shelf.
     val seen = mutableSetOf<String>()
-    val visible = ListenNowShelf.entries.filter { shelf ->
+    val visible = ListenNowShelf.home.filter { shelf ->
         val current = states.getValue(shelf).value
         current == null || current.freshness == AndroidLibraryFreshness.Loading ||
             keepListenNowShelf(current.items.map { it::class.simpleName + it.rawId }, seen,

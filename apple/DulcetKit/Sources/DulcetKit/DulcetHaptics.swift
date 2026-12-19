@@ -28,13 +28,15 @@ enum DulcetHaptic: String {
     case remove
     /// The heart, on or off.
     case favorite
+    /// An album or song added to the Library or taken out of it.
+    case library
 
     @MainActor
     func play() {
         DulcetUIProofMarkers.record("haptic:\(rawValue)")
 #if os(iOS)
         switch self {
-        case .playPause, .skip, .queue:
+        case .playPause, .skip, .queue, .library:
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         case .swipeSkip:
             UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.7)

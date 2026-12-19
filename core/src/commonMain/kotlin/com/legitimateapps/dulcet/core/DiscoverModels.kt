@@ -32,7 +32,9 @@ data class DiscoverItem(val id: String, val kind: String, val target: DiscoverTa
     val title: String, val artist: String?, val year: Int?, val releaseDate: String?,
     val artworkId: String?, val disc: Int?, val position: Int?, val listenCount: Long?,
     val primaryType: String?, val links: List<DiscoverLink>, val wishable: Boolean,
-    val availability: DiscoverAvailability)
+    val availability: DiscoverAvailability,
+    /** The server holds one of this item's artists. False when it did not say. */
+    val artistHeld: Boolean = false)
 @HiddenFromObjC
 @Serializable
 data class DiscoverPage(val items: List<DiscoverItem>, val nextCursor: String?, val age: DiscoverAge)

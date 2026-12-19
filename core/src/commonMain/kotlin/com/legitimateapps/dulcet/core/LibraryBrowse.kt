@@ -967,14 +967,19 @@ private fun JsonObject.readerAlbum(): CacheAlbumRecord = CacheAlbumRecord(
     artworkKey = optionalOpaqueId("coverArt"),
     userState = readerUserState(withPlays = true),
     releaseTypes = arrayOrEmpty("releaseTypes").mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
-    originalReleaseDate = (get("originalReleaseDate") as? JsonObject)?.let { date ->
-        val year = date.int("year")?.takeIf { it in 1..9999 } ?: return@let null
-        val month = date.int("month")?.takeIf { it in 1..12 }
-        val day = date.int("day")?.takeIf { it in 1..31 }
-        year.toString().padStart(4, '0') + (month?.let { "-" + it.toString().padStart(2, '0') } ?: "") +
-            (if (month != null) day?.let { "-" + it.toString().padStart(2, '0') } ?: "" else "")
-    },
+    originalReleaseDate = readerItemDate("originalReleaseDate"),
+    releaseDate = readerItemDate("releaseDate"),
 )
+
+/** An OpenSubsonic ItemDate as `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, as far as the server knows it. */
+private fun JsonObject.readerItemDate(key: String): String? {
+    val date = get(key) as? JsonObject ?: return null
+    val year = date.int("year")?.takeIf { it in 1..9999 } ?: return null
+    val month = date.int("month")?.takeIf { it in 1..12 }
+    val day = date.int("day")?.takeIf { it in 1..31 }
+    return year.toString().padStart(4, '0') + (month?.let { "-" + it.toString().padStart(2, '0') } ?: "") +
+        (if (month != null) day?.let { "-" + it.toString().padStart(2, '0') } ?: "" else "")
+}
 
 internal fun parseReaderAllSongs(body: String): List<CacheTrackRecord> {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()

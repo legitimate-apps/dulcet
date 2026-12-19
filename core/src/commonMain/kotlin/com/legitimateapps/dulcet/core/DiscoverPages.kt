@@ -65,7 +65,7 @@ internal class DiscoverPages(
         if(op is PageOperation<*> && !op.done) albumOperations.getOrPut(mbid){mutableSetOf()}.add(op)
         return op
     }
-    fun cachedShelf(id: String): DiscoverShelfPage? = store.read(shelfKey(id, null, 12))?.let {
+    fun cachedShelf(id: String): DiscoverShelfPage? = store.read(shelfKey(id, null, homeLimit(id)))?.let {
         runCatching { Json.decodeFromString(DiscoverShelfPage.serializer(), it.decodeToString()).let { page -> page.copy(age=page.age.copy(fromDeviceCache=true)) } }.getOrNull()
     }
     fun needsHomeRefresh(page: DiscoverShelfPage?, nowMillis: Long): Boolean =
@@ -79,6 +79,14 @@ internal class DiscoverPages(
 
     private fun shelfKey(id: String, cursor: String?, limit: Int) = "shelf:${id.length}:$id:${cursor?.let { "${it.length}:$it" } ?: "null"}:$limit"
     private fun listKey(type: String, id: String, cursor: String?) = shelfKey("$type:$id", cursor, 20)
+    /**
+     * How many of a shelf Home reads. New releases are sorted with the artists the server holds first, and New shows only
+     * those, so it reads past the first dozen: a live server held the artists of 16 (2026-12-19).
+     */
+    fun homeLimit(id: String) = if(id == "newReleases") 40 else HOME_ITEMS
+    /** The covers Home saves ahead of scrolling: the first dozen, and every one New can show. */
+    fun homeArtwork(items: List<DiscoverItem>) = items.filterIndexed {index,item -> index < HOME_ITEMS || item.artistHeld}.mapNotNull {it.artworkId}
+    private companion object {const val HOME_ITEMS = 12}
     fun shelf(id: String, cursor: String?, completion: (DiscoverResult<DiscoverShelfPage>)->Unit, limit: Int = 20,
         valid: ()->Boolean = {true}): DiscoverOperation = json(
         shelfKey(id,cursor,limit), DiscoverShelfPage.serializer(), {it.copy(age=it.age.copy(fromDeviceCache=true))}, completion,

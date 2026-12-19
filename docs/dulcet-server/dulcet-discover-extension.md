@@ -35,8 +35,10 @@ Shelf ids are `trendingArtists`, `trendingAlbums`, `trendingSongs`, `newReleases
 general chart. Discover carries **Data from MusicBrainz and ListenBrainz**. The similar shelf
 uses at most five visible artists from My Library, ranked by plays then favourites; without a
 signal it is empty and makes no similarity request. Public responses are cached per seed, then
-assembled for the requesting user; upstreams receive no Dulcet user id or token. `getTopSongs` asks for an
-artist's popular recordings with the artist's MusicBrainz id only (see `DULCET_LISTENBRAINZ_TOKEN`).
+assembled for the requesting user; upstreams receive no Dulcet user id or token. `newReleases` is
+everybody's list, sorted for the caller: artists in My Library, then other artists the server holds,
+then the rest, newest date first in each. `artistHeld` says the caller can see one of the item's
+artists on this server (Various Artists never counts); read it as false when absent. `getTopSongs` asks for an artist's popular recordings with the artist's MusicBrainz id only (see `DULCET_LISTENBRAINZ_TOKEN`).
 
 ## Data model
 
@@ -46,7 +48,7 @@ XML represents one child per row. No playback media or preview is provided by Di
 
 | Object | Fields and children |
 |---|---|
-| Item | `id` opaque server id, `kind`, `title`, optional `artist`, `year`, `releaseDate`, `artworkId`, `disc`, `position`, `listenCount`, `primaryType`; `wishable` boolean; `externalIds`, `availability`, `links.link[]`, `artistMbids[]` |
+| Item | `id` opaque server id, `kind`, `title`, optional `artist`, `year`, `releaseDate`, `artworkId`, `disc`, `position`, `listenCount`, `primaryType`; `wishable` boolean; on `newReleases`, `artistHeld` boolean; `externalIds`, `availability`, `links.link[]`, `artistMbids[]` |
 | `externalIds` | MusicBrainz UUIDs: `musicbrainzArtistId`, `musicbrainzReleaseGroupId`, `musicbrainzRecordingId`, and source-specific release/CAA ids when supplied. Canonical wish identity is kind plus the corresponding first three keys. These are external ids, never server catalog ids. |
 | `links.link` | `relation`, `url` (safe HTTP or HTTPS relation); open in the browser, never treat as a media URL |
 | `availability` | `status=held\|partlyHeld\|notHeld`, `completeness=known\|unknown`; optional `matchedBy=mbid\|name`, `matchedTrackCount`, `totalTrackCount`, `editionReleaseId`; `libraryItems.item[]` |

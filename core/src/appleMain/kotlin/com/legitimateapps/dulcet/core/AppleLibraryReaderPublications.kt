@@ -95,6 +95,8 @@ public class AppleLibraryReaderItem internal constructor(
     public val releaseTypes: String = "",
     public val originalReleaseDate: String? = null,
     public val discographyGroup: String = "albums",
+    /** An album only: the release date of this edition, as `YYYY-MM-DD` when the server knows the day. */
+    public val releaseDate: String? = null,
 )
 
 /**
@@ -374,6 +376,7 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
         artworkKey = artworkKey, owner = null, favourite = starred, rating = userRating,
         playCount = playCount, playability = null, detailComplete = detailComplete, metadataMissing = false,
         releaseTypes = releaseTypes.joinToString(","), originalReleaseDate = originalReleaseDate, discographyGroup = discographyGroup,
+        releaseDate = releaseDate,
     )
     is LibraryItem.Artist -> AppleLibraryReaderItem(
         kind = "artist", providerInstanceId = providerInstanceId, rawId = rawId, title = name,

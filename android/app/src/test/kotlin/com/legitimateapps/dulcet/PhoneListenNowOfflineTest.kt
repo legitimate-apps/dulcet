@@ -179,7 +179,7 @@ class PhoneListenNowOfflineTest {
         await("shelves read on a connected session") {
             session.connection.value is LibraryConnectionState.Online && tags().none { it.endsWith(".loading") } && tags().any { it.endsWith(".item.0") }
         }
-        fun shelves() = ListenNowShelf.entries.map { it.wireName }.filter { "listenNow.$it.item.0" in tags() }
+        fun shelves() = ListenNowShelf.home.map { it.wireName }.filter { "listenNow.$it.item.0" in tags() }
         val read = shelves()
         assertTrue(read.size >= 2, "the condition under test: several shelves were read; shelves=$read tags=${tags()}")
         server.close()
@@ -208,6 +208,6 @@ class PhoneListenNowOfflineTest {
         }
         println("PHONE LISTEN NOW OFFLINE tags=${tags()} connection=${session.connection.value}")
         assertEquals(listOf("library.saved"), statements())
-        for (shelf in ListenNowShelf.entries.map { it.wireName }) assertFalse(tags().contains("listenNow.$shelf"), "$shelf is a bare heading; tags=${tags()}")
+        for (shelf in ListenNowShelf.home.map { it.wireName }) assertFalse(tags().contains("listenNow.$shelf"), "$shelf is a bare heading; tags=${tags()}")
     }
 }

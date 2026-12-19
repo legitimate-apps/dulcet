@@ -25,18 +25,18 @@ internal fun TvListenNow(account: SearchAccount, session: LibrarySession, playba
     val plays = rememberPlaybackBinding(playback)
     val state by remember(playback) { playback?.state ?: kotlinx.coroutines.flow.MutableStateFlow(AndroidPlaybackState()) }.collectAsState()
     val context = LocalContext.current
-    val shelves = ListenNowShelf.entries.associateWith { shelf -> rememberSurface(session, shelf) { openListenNow(shelf) } }
+    val shelves = ListenNowShelf.home.associateWith { shelf -> rememberSurface(session, shelf) { openListenNow(shelf) } }
     val publications = shelves.mapValues { it.value.state.collectAsState().value }
     val connection by session.connection.collectAsState()
     // A refresh that failed leaves the shelf's old items on screen with Cached(Failed): the server went away
     // mid-use while the platform still reports a network. That is a failure too, said once for the page.
-    val firstFailure = ListenNowShelf.entries.firstOrNull { publications[it]?.tvReadFailed() == true }
+    val firstFailure = ListenNowShelf.home.firstOrNull { publications[it]?.tvReadFailed() == true }
     // A shelf with nothing in it is a bare heading over blank space.
     fun shelfShown(shelf: ListenNowShelf): Boolean {
         val current = publications[shelf]
         return current == null || current.items.isNotEmpty() || current.freshness == AndroidLibraryFreshness.Loading
     }
-    val nothingToShow = connection.hasConnectionNotice() && ListenNowShelf.entries.none(::shelfShown)
+    val nothingToShow = connection.hasConnectionNotice() && ListenNowShelf.home.none(::shelfShown)
     val tile = tvShelfTile(session, account, readFailed = firstFailure != null)
     var menu by remember { mutableStateOf(false) }
     if (menu) TvQueueMenu("listenNow.menu", "Listen Now",
@@ -75,7 +75,7 @@ internal fun TvListenNow(account: SearchAccount, session: LibrarySession, playba
                 }
             }
             if (nothingToShow) item { TvNothingSaved("listenNow.nothingSaved") }
-            items(ListenNowShelf.entries, key = { it.wireName }) { shelf ->
+            items(ListenNowShelf.home, key = { it.wireName }) { shelf ->
                 val current = publications[shelf]
                 val shelfTitle = shelf.androidTitle()
                 val shown by rememberUpdatedState(current)

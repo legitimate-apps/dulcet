@@ -486,7 +486,9 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         try await reveal(id, in: app) { app.identifier($0) == id }
     }
     private func discoverHome(_ app: HostedApp) async throws {
-        try await app.selectSidebarRow(identifiedBy: "discover.destination")
+        // Discover is a page of New, reached from the links at New's foot.
+        try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.browse")
+        try app.press(try await shelfElement("discover.destination", in: app), named: "Discover")
         _ = try await app.element(identifiedBy: "discover.home.refresh", timeout: .seconds(20))
     }
     func testDiscoverShelvesMixedPagingAndShelfWish() async throws {
@@ -562,19 +564,19 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         _ = try await shelfElement(prefix + ".entry.24", in: app)
         app.window.setContentSize(NSSize(width: 900, height: 600))
         _ = try await shelfElement(prefix + ".entry.24", in: app)
-        XCTAssertEqual(app.store.discoverNavigation.path, [.playlists, .playlist(id)])
+        XCTAssertEqual(app.store.readerPath, [.discoverPage(nil), .discoverPage(.playlists), .discoverPage(.playlist(id))])
         try await capture("Shelves-Playlist-Minimum", app)
-        for expectedDepth in [1, 0] {
+        for expectedDepth in [2, 1] {
             let back = try await app.element(timeout: .seconds(10), described: "native Discover Back", in: app.window.contentView?.superview) {
                 let label = app.label($0) ?? ""
                 let help = app.value("accessibilityHelp", of: $0) as? String ?? ""
                 return (label == "Back" || help == "Back") && app.isAccessibilityEnabled($0)
             }
             let frame = try app.frame(back)
-            print("DISCOVER_MAC_BACK label=\(app.label(back) ?? "nil") role=\(String(describing: app.value("accessibilityRole", of: back))) frame=\(frame) oldPath=\(app.store.discoverNavigation.path)")
+            print("DISCOVER_MAC_BACK label=\(app.label(back) ?? "nil") role=\(String(describing: app.value("accessibilityRole", of: back))) frame=\(frame) oldPath=\(app.store.readerPath)")
             try app.click(atScreenPoint: NSPoint(x: frame.midX, y: frame.midY))
-            try await waitUntil(timeout: .seconds(10), "Back must pop exactly one Discover page") { app.store.discoverNavigation.path.count == expectedDepth }
-            if expectedDepth == 1 { _ = try await app.element(identifiedBy: "discover.playlists.query", timeout: .seconds(10)) }
+            try await waitUntil(timeout: .seconds(10), "Back must pop exactly one Discover page") { app.store.readerPath.count == expectedDepth }
+            if expectedDepth == 2 { _ = try await app.element(identifiedBy: "discover.playlists.query", timeout: .seconds(10)) }
         }
         _ = try await shelfElement("discover.home.refresh", in: app)
         try app.press(try await shelfElement("discover.recentWishes.all", in: app), named: "Recent wishes")

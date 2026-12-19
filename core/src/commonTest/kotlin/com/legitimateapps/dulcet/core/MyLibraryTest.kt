@@ -698,6 +698,30 @@ class MyLibraryTest {
     }
 
     /**
+     * "1 of 14 songs" on Home: an album downloaded whole with one song saved has one saved, and saving
+     * another changes the count although the list of songs stays as long (phone use, 2026-12-19).
+     */
+    @Test
+    fun savedSongsAreCountedApartFromDownloadedOnes() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        val album = albumId(3)
+        val downloaded = setOf("$album-track-0", "$album-track-1")
+        server.serverAdd("song", "$album-track-0")
+        val session = online(session(env, server, downloads = DownloadedTrackSource { downloaded }))
+        session.reader.open(LibraryQuery.Album(album), Recorder(server.inner))
+        advanceUntilIdle()
+        session.myLibrary.refresh()
+        val before = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded)
+        assertEquals(downloaded, before.songs.map { it.record.rawId }.toSet(), "fixture: both songs are listed")
+        assertEquals(mapOf(album to 1), before.memberSongCounts)
+
+        session.myLibrary.add(LibraryEntityRef(LibraryEntityKind.Track, "$album-track-1"))
+        val after = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded)
+        assertEquals(before.songs.size, after.songs.size)
+        assertEquals(mapOf(album to 2), after.memberSongCounts)
+    }
+
+    /**
      * Offline, nothing of an album that has no song on this device can play: its tracks are
      * unavailable offline, so a shell's Play has nothing to start, and its row or tile says so.
      */

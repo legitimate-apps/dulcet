@@ -201,6 +201,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
     public let albumID: DulcetProviderItemID?
     public let year: Int?
     public let originalReleaseDate: String?
+    /// This edition's own date, `YYYY-MM-DD` when the server knows the day.
+    public let releaseDate: String?
     public let releaseTypes: [String]
     public let discographyGroup: String?
     public let genre: String?
@@ -266,7 +268,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         isPublic: Bool? = nil,
         originalReleaseDate: String? = nil,
         releaseTypes: [String] = [],
-        discographyGroup: String? = nil
+        discographyGroup: String? = nil,
+        releaseDate: String? = nil
     ) {
         guard let itemKind = DulcetReaderItemKind(rawValue: kind) else { return nil }
         self.kind = itemKind
@@ -280,6 +283,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         self.originalReleaseDate = originalReleaseDate
         self.releaseTypes = releaseTypes
         self.discographyGroup = discographyGroup
+        self.releaseDate = releaseDate
         self.genre = genre
         duration = durationMilliseconds.flatMap { $0 > 0 ? .milliseconds($0) : nil }
         self.songCount = songCount

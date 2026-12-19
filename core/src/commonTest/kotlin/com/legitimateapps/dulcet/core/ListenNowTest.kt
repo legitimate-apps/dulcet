@@ -181,4 +181,92 @@ class ListenNowTest {
         assertTrue(env.uncaught.isEmpty())
     }
 
+    private val versionTwo = ListenNowShelf.entries.filter { it.minimumVersion == 2 }
+
+    @Test fun aVersionTwoShelfIsAskedForOnlyWhereVersionTwoIsAdvertised() {
+        for (advertised in listOf("[]", """[{"name":"dulcetHome","versions":[1]}]""", """[{"name":"dulcetHome","versions":[1,2]}]""")) readerTest { env ->
+            val asked = mutableListOf<String>()
+            val wire = LibraryEndpointTransport { endpoint, parameters ->
+                when (endpoint) {
+                    "getOpenSubsonicExtensions" -> envelope("\"openSubsonicExtensions\":$advertised")
+                    "getDulcetHome" -> {
+                        asked += parameters.getValue("shelf")
+                        envelope(""""dulcetHome":{"album":[{"id":"a","name":"A"}]}""")
+                    }
+                    "ping" -> envelope("\"version\":\"1.16.1\"")
+                    else -> env.server.request(endpoint, parameters)
+                }
+            }
+            val reader = env.reader(transport = wire); reader.connect()
+            val offered = "2" in advertised
+            val publications = versionTwo.associateWith { shelf ->
+                Publications(env.server).also { reader.open(LibraryQuery.ListenNow(shelf), it) }
+            }
+            advanceUntilIdle()
+            assertEquals(if (offered) versionTwo.map { it.wireName }.toSet() else emptySet(), asked.toSet(), advertised)
+            for ((shelf, pubs) in publications) {
+                assertEquals(if (offered) listOf("a") else emptyList(), pubs.ids(), "$shelf $advertised")
+                assertEquals(LibraryFreshness.Live, pubs.last.freshness, "$shelf $advertised")
+            }
+            assertTrue(env.uncaught.isEmpty())
+        }
+    }
+
+    /** A shelf that emptied, or that the server no longer knows, must not keep its old albums on screen. */
+    @Test fun anEmptiedOrUnknownShelfReplacesItsCachedAnswer() {
+        for (later in listOf(envelope(""""dulcetHome":{"album":[]}"""), LibraryEndpointResponse(200,
+            """{"subsonic-response":{"status":"failed","error":{"code":70}}}""", "https://music.example/<redacted>"))) readerTest { env ->
+            var answer = envelope(""""dulcetHome":{"album":[{"id":"carols","name":"Carols"}]}""")
+            val wire = LibraryEndpointTransport { endpoint, parameters ->
+                when (endpoint) {
+                    "getOpenSubsonicExtensions" -> envelope(""""openSubsonicExtensions":[{"name":"dulcetHome","versions":[1,2]}]""")
+                    "getDulcetHome" -> answer
+                    "ping" -> envelope("\"version\":\"1.16.1\"")
+                    else -> env.server.request(endpoint, parameters)
+                }
+            }
+            val first = env.reader(transport = wire); first.connect()
+            val before = Publications(env.server)
+            first.open(LibraryQuery.ListenNow(ListenNowShelf.Christmas), before)
+            advanceUntilIdle()
+            assertEquals(listOf("carols"), before.ids())
+            first.setOnline(false)
+            answer = later
+            val next = env.reader(transport = wire); next.connect()
+            val after = Publications(env.server)
+            next.open(LibraryQuery.ListenNow(ListenNowShelf.Christmas), after)
+            advanceUntilIdle()
+            assertTrue(after.last.items.isEmpty())
+            assertEquals(LibraryFreshness.Live, after.last.freshness)
+            assertTrue(env.uncaught.isEmpty())
+        }
+    }
+
+    /** The seed heads its shelf, offline too, and its bare name never blanks what is cached about that artist. */
+    @Test fun theSeedArtistLeadsItsShelfAndKeepsItsCachedPicture() = readerTest { env ->
+        val wire = LibraryEndpointTransport { endpoint, parameters ->
+            when (endpoint) {
+                "getOpenSubsonicExtensions" -> envelope(""""openSubsonicExtensions":[{"name":"dulcetHome","versions":[1,2]}]""")
+                "getStarred2" -> envelope(""""starred2":{"artist":[{"id":"seed","name":"Seed","coverArt":"photo","albumCount":4,"starred":"2026-01-01T00:00:00Z"}]}""")
+                "getDulcetHome" -> envelope(""""dulcetHome":{"artist":[{"id":"seed","name":"Seed"}],"album":[{"id":"a","name":"A"}]}""")
+                else -> env.server.request(endpoint, parameters)
+            }
+        }
+        val reader = env.reader(transport = wire); reader.connect()
+        reader.open(LibraryQuery.Starred, Publications(env.server))
+        advanceUntilIdle()
+        val pubs = Publications(env.server)
+        reader.open(LibraryQuery.ListenNow(ListenNowShelf.Because1), pubs)
+        advanceUntilIdle()
+        assertEquals(listOf("seed", "a"), pubs.ids())
+        val seed = assertIs<LibraryItem.Artist>(pubs.last.items.first())
+        assertEquals("photo", seed.artworkKey)
+        assertEquals(4, seed.albumCount)
+        // Another shelf that happens to name an artist draws albums only.
+        val plain = Publications(env.server)
+        reader.open(LibraryQuery.ListenNow(ListenNowShelf.Essentials), plain)
+        advanceUntilIdle()
+        assertEquals(listOf("a"), plain.ids())
+        assertTrue(env.uncaught.isEmpty())
+    }
 }

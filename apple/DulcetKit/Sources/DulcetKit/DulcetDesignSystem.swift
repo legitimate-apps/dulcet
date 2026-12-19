@@ -42,6 +42,9 @@ enum DulcetMetrics {
 // that needs a value not here adds a token in this extension with a line naming its use; it never
 // writes the number in place. `docs/DESIGN-CONVENTIONS.md` describes where each one applies.
 extension DulcetMetrics {
+    /// The disc of a one-tap control on a cover or at the end of a row; its hit area is `minimumTouchTarget`.
+    static let coverButtonSize: CGFloat = 30
+
     /// Corner radius for square artwork drawn `size` points wide. One fixed 12 pt radius turned a
     /// 28 pt thumbnail into a circle, the shape Dulcet keeps for artists. Artists stay `Circle()`.
     static func artworkCornerRadius(forSize size: CGFloat) -> CGFloat {
@@ -688,8 +691,12 @@ struct DulcetArtworkView: View {
     @State private var isOnScreen = true
     /// Listen Now builds all of its shelves at once, so its tiles appear together and never
     /// disappear while the page is open. On the Mac a tile far from the visible part of its scroll
-    /// view still loads its cover, which saves it on the device, but keeps no pixels of it.
+    /// view still loads its cover, which saves it on the device, but keeps no pixels of it. On
+    /// iPhone and iPad a whole shelf answers for its tiles (`dulcetReleasesFarCovers`).
     @State private var isNearViewport = true
+#if os(iOS)
+    @Environment(\.dulcetKeepsCovers) private var keepsCovers
+#endif
 
     /// Waits before each retry of a transient failure. A cover fetched while the network was
     /// briefly unusable -- the local-network prompt still up, a Wi-Fi handover -- otherwise stays
@@ -724,6 +731,17 @@ struct DulcetArtworkView: View {
             isOnScreen = false
             decodedImage = nil
         }
+#if os(iOS)
+        .onChange(of: keepsCovers, initial: true) { _, keeps in
+            guard keeps != isNearViewport else { return }
+            isNearViewport = keeps
+            if !keeps {
+                decodedImage = nil
+            } else if isOnScreen, decodedImage == nil, operation == nil, retryTask == nil || loadFinished {
+                startLoading()
+            }
+        }
+#endif
 #if os(macOS)
         .onGeometryChange(for: Bool.self) { proxy in
             DulcetViewportReach.contains(CGRect(origin: .zero, size: proxy.size),
@@ -865,6 +883,44 @@ struct DulcetArtworkView: View {
         retryTask = nil
         operation?.cancel()
         operation = nil
+    }
+}
+
+#if os(iOS)
+private struct DulcetKeepsCoversKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// False inside a shelf far from the visible part of its page.
+    var dulcetKeepsCovers: Bool {
+        get { self[DulcetKeepsCoversKey.self] }
+        set { self[DulcetKeepsCoversKey.self] = newValue }
+    }
+}
+
+private struct DulcetFarCoverRelease: ViewModifier {
+    @State private var near = true
+    func body(content: Content) -> some View {
+        content
+            .environment(\.dulcetKeepsCovers, near)
+            .onGeometryChange(for: Bool.self) { proxy in
+                DulcetViewportReach.contains(CGRect(origin: .zero, size: proxy.size),
+                    vertical: proxy.bounds(of: .scrollView(axis: .vertical)), horizontal: nil)
+            } action: { near = $0 }
+    }
+}
+#endif
+
+extension View {
+    /// A shelf of a page that builds all its shelves at once: its covers are given back while the
+    /// shelf is more than half a screen away. One measurement per shelf, not one per tile.
+    @ViewBuilder func dulcetReleasesFarCovers() -> some View {
+#if os(iOS)
+        modifier(DulcetFarCoverRelease())
+#else
+        self
+#endif
     }
 }
 

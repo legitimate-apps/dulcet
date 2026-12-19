@@ -5,7 +5,10 @@ import androidx.compose.ui.res.stringResource
 import com.legitimateapps.dulcet.core.ListenNowShelf
 import com.legitimateapps.dulcet.shared.R
 
-/** Android section headings use sentence case independently of other native shells. */
+/**
+ * Android section headings use sentence case independently of other native shells. Android's home
+ * draws [ListenNowShelf.home]; a shelf outside it has no heading of its own here.
+ */
 @Composable
 public fun ListenNowShelf.androidTitle(): String = stringResource(when (this) {
     ListenNowShelf.Recent -> R.string.listen_shelf_recent
@@ -18,4 +21,5 @@ public fun ListenNowShelf.androidTitle(): String = stringResource(when (this) {
     ListenNowShelf.ArtistStation -> R.string.listen_shelf_artists
     ListenNowShelf.GenreStation -> R.string.listen_shelf_genres
     ListenNowShelf.Random -> R.string.listen_shelf_random
+    else -> return title
 })

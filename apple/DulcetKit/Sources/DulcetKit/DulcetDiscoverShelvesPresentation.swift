@@ -61,13 +61,12 @@ public struct DulcetDiscoverShelfPresentation {
     public var source: DulcetWishSource { .init(type: "shelf", id: state.id) }
 }
 
-enum DulcetDiscoverHomeRoute: Hashable {
+public enum DulcetDiscoverHomeRoute: Hashable, Sendable {
     case shelf(String), playlists, playlist(String), metadata(DulcetDiscoverDestination, DulcetWishSource)
 }
 
 /// Retained by the presentation store across compact/sidebar reconstruction, scoped to its reader.
 @MainActor @Observable final class DulcetDiscoverNavigation {
-    var path: [DulcetDiscoverHomeRoute] = []
     var homeScroll: String?
     private var pages: [DulcetDiscoverHomeRoute: DulcetDiscoverListModel] = [:]
     func page(_ route: DulcetDiscoverHomeRoute, reader: any DulcetDiscoverReading) -> DulcetDiscoverListModel {
@@ -76,7 +75,7 @@ enum DulcetDiscoverHomeRoute: Hashable {
         pages[route] = page
         return page
     }
-    func close() { pages.values.forEach { $0.close() }; pages = [:]; path = []; homeScroll = nil }
+    func close() { pages.values.forEach { $0.close() }; pages = [:]; homeScroll = nil }
 }
 
 /// UI request selection and page assembly only. Admission, size, cursors, cache and retry

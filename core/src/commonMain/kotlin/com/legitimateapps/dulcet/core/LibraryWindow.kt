@@ -2007,6 +2007,7 @@ internal fun CachedAlbum.toItem(pending: PendingUserState?): LibraryItem.Album {
         detailComplete = detailComplete,
         releaseTypes = record.releaseTypes,
         originalReleaseDate = record.originalReleaseDate,
+        releaseDate = record.releaseDate,
         discographyGroup = discographyGroup(record.releaseTypes, record.songCount),
     )
 }

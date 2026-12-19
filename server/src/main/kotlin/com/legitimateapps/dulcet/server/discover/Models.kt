@@ -15,7 +15,9 @@ fun canonicalMbid(value: String): String {
 data class LibraryRef(val id: String, val type: String)
 data class ExternalLink(val relation: String, val url: String)
 data class Availability(val status: String = "notHeld", val libraryItems: List<LibraryRef> = emptyList(), val matchedBy: String? = null, val matchedTrackCount: Int? = null, val totalTrackCount: Int? = null, val editionReleaseId: String? = null, val completeness: String = "unknown")
-data class DiscoverItem(val id: String = "", val kind: DiscoverKind, val title: String, val artist: String? = null, val year: Int? = null, val releaseDate: String? = null, val externalIds: ExternalIds = emptyMap(), val artworkId: String? = null, val links: List<ExternalLink> = emptyList(), val wishable: Boolean = true, val availability: Availability = Availability(), val disc: Int? = null, val position: Int? = null, val listenCount: Long? = null, val artistMbids: List<String> = emptyList(), val primaryType: String? = null)
+data class DiscoverItem(val id: String = "", val kind: DiscoverKind, val title: String, val artist: String? = null, val year: Int? = null, val releaseDate: String? = null, val externalIds: ExternalIds = emptyMap(), val artworkId: String? = null, val links: List<ExternalLink> = emptyList(), val wishable: Boolean = true, val availability: Availability = Availability(), val disc: Int? = null, val position: Int? = null, val listenCount: Long? = null, val artistMbids: List<String> = emptyList(), val primaryType: String? = null,
+    /** Whether this server holds one of the item's artists, for the person asking. Null where it was not looked up. */
+    val artistHeld: Boolean? = null)
 data class CacheAge(val fetchedAt: Long, val ageSeconds: Long, val stale: Boolean)
 data class DiscoverPage<T>(val items: List<T>, val nextCursor: String?, val age: CacheAge)
 data class PageRequest(val limit: Int = 20, val cursor: String? = null) { init { require(limit in 1..100) { "Limit must be 1..100" } } }

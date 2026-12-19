@@ -7805,6 +7805,9 @@ components:
         primaryType:
           type: string
           description: Open MusicBrainz release-group primary type.
+        artistHeld:
+          type: boolean
+          description: newReleases only. The caller can see one of the item's artists on this server. False when absent.
     DiscoverPlaylistSummary:
       type: object
       required:

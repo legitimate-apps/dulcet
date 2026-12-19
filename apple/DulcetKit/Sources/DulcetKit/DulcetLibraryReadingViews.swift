@@ -887,6 +887,10 @@ struct DulcetReaderTile: View {
     var takesFocusOnArrival = false
     var showsTVActionsMenu = false
     var showsLibraryQuickAction = false
+    /// The + that adds an album to the Library, drawn in the cover's corner and a check once it is there.
+    var showsLibraryButtonOnCover = false
+    /// A second line of its own under the subtitle: how much of the album is already saved.
+    var detail: String? = nil
     /// The page this tile opens when it is not the item's own (Downloaded opens its album view).
     var opens: DulcetReaderRoute? = nil
 #if os(tvOS)
@@ -930,10 +934,16 @@ struct DulcetReaderTile: View {
         styledAction
             .dulcetReaderItemContextMenu(item) { menuOpen = $0 }
             .dulcetReaderQueueDragSource(item)
+            .overlay(alignment: .topLeading) {
+                if showsLibraryButtonOnCover, item.kind == .album, let target = item.favouriteTarget {
+                    DulcetMyLibraryButton(target: target, style: .cover, itemTitle: item.displayTitle)
+                        .frame(width: width, height: width, alignment: .bottomTrailing)
+                }
+            }
 #if os(iOS)
             .overlay(alignment: .bottomTrailing) {
                 if offersLibraryQuickAction, let target = item.favouriteTarget {
-                    DulcetMyLibraryButton(target: target, quickAction: true, itemTitle: item.displayTitle)
+                    DulcetMyLibraryButton(target: target, style: .glyph, itemTitle: item.displayTitle)
                 }
             }
 #endif
@@ -1049,6 +1059,13 @@ struct DulcetReaderTile: View {
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let detail {
+                Text(detail)
+                    .font(.caption)
+                    .dulcetForeground(.secondaryTextOnWindow)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.trailing, offersLibraryQuickAction ? DulcetMetrics.minimumTouchTarget : 0)
         .frame(minHeight: offersLibraryQuickAction ? DulcetMetrics.minimumTouchTarget : nil, alignment: .center)
@@ -1070,7 +1087,8 @@ struct DulcetReaderTile: View {
 
     private var accessibilityLabel: String {
         let title = rank.map { DulcetStrings.readerRowAccessibility($0.formatted(), item.displayTitle) } ?? item.displayTitle
-        let base = resolvedSubtitle.isEmpty ? title : DulcetStrings.readerRowAccessibility(title, resolvedSubtitle)
+        let spoken = [resolvedSubtitle, detail ?? String()].filter { !$0.isEmpty }.joined(separator: ", ")
+        let base = spoken.isEmpty ? title : DulcetStrings.readerRowAccessibility(title, spoken)
         guard store.librarySession?.isFavourite(item.id, published: item.isFavourite) == true else { return base }
         return DulcetStrings.readerFavoriteAccessibility(base)
     }
@@ -1678,19 +1696,21 @@ struct DulcetReaderGrid: View {
     let width: CGFloat
     /// The tiles' line under the title, when the item's own would repeat the page's; nil leaves
     /// each item's own line.
-    var tileSubtitle: ((DulcetReaderItem) -> String)? = nil
+    var tileSubtitle: ((DulcetReaderItem) -> String?)? = nil
     var showsLibraryQuickActions = false
     /// The page a tile opens when it is not the item's own; nil opens the item's own page.
     var opens: ((DulcetReaderItem) -> DulcetReaderRoute?)? = nil
+    /// Leading items that describe the list rather than belong to it, such as the artist a shelf is drawn from.
+    var leadingItemsToSkip = 0
 
     var body: some View {
-        DulcetArtworkGrid(items: model.window?.items ?? [], width: width) { item, index, size in
-            DulcetReaderTile(item: item, width: size, subtitle: tileSubtitle?(item),
+        DulcetArtworkGrid(items: Array((model.window?.items ?? []).dropFirst(leadingItemsToSkip)), width: width) { item, index, size in
+            DulcetReaderTile(item: item, width: size, subtitle: tileSubtitle.flatMap { $0(item) },
                 rank: model.query == .albums(.frequent) ? index + 1 : nil,
                 takesFocusOnArrival: index == 0, showsLibraryQuickAction: showsLibraryQuickActions,
                 opens: opens?(item))
                 .id(item.id)
-                .dulcetReaderRow(index, in: model)
+                .dulcetReaderRow(index + leadingItemsToSkip, in: model)
         }
     }
 
@@ -2547,6 +2567,7 @@ struct DulcetReaderRouteView: View {
 #if !os(tvOS)
         case .wishlist: DulcetWishlistDestinationView()
         case let .discover(destination): DulcetDiscoverReaderDestinationView(destination: destination)
+        case let .discoverPage(route): DulcetDiscoverHomeDestination(route: route)
 #endif
         case .songs: DulcetLibrarySongsPage(downloaded: false)
         case .downloaded: DulcetDownloadedPage()
@@ -2817,7 +2838,7 @@ struct DulcetReaderTrackListPage: View {
 #if os(iOS)
             if kind == .album, !openedFromDownloaded, store.myLibraryAvailable, let target = item.favouriteTarget {
                 ToolbarItem(placement: .primaryAction) {
-                    DulcetMyLibraryButton(target: target, quickAction: true, itemTitle: item.displayTitle)
+                    DulcetMyLibraryButton(target: target, style: .glyph, itemTitle: item.displayTitle)
                 }
             }
 #endif
