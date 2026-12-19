@@ -48,10 +48,15 @@ internal suspend fun connectionIntentContinuityProof(
         try {
             client.refreshWishlist(WishFilter())
             client.setQuery("Fixture")
-            waitFor("Owned fixture must advertise Wishlist and return actual Discover songs") {
-                publication?.access?.canAddWish == true && publication?.groups?.any { it.kind == "song" && it.page?.items?.isNotEmpty() == true } == true
+            // Songs that cannot be wished for can arrive first, and the publication keeps changing:
+            // wait for one that can, and keep that one.
+            var wishable: DiscoverItem? = null
+            waitFor("Owned fixture must advertise Wishlist and return a Discover song that can be wished for") {
+                wishable = publication?.takeIf { it.access.canAddWish }?.groups
+                    ?.firstOrNull { it.kind == "song" }?.page?.items?.firstOrNull { it.wishable && it.target != null }
+                wishable != null
             }
-            val item = publication!!.groups.single { it.kind == "song" }.page!!.items.first { it.wishable && it.target != null }
+            val item = checkNotNull(wishable)
             session.reader.setOnline(false)
             val added = command<WishEnqueued> { client.add(item, WishSource("search", null), it) }
             val wishes = DiscoverStore(store.database, anchor.accountId)
