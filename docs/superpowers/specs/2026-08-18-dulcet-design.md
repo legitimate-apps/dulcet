@@ -8346,6 +8346,16 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-19 — `dulcetRadio` version 1: stations made from the server's music (§29.4.2).** Apple Music's Radio tab is a
+page of stations a person taps and leaves on. Dulcet Server now offers the same from its own collection: `getDulcetRadio`
+returns the page (Made for You, Artist Stations, Stations by Genre, Stations by Decade, More Genres) and `getDulcetStation`
+pages through one station's endless order. The server keeps nothing between calls: the reply's `session` string pins the
+caller's listening as it stood when the station started, so songs heard on page one do not move page two. An artist
+station can be started from any artist the caller sees (`artistId`). To date decades, MusicBrainz first-release dates and
+compilation flags are now looked up for every album, in batches of 50, not only those in the New Releases window.
+**OBSERVED** on a copy of a library of 39,472 songs: the page and a station's page of 25 answered in 10 to 60 ms warm,
+and the first 25 songs of twelve stations for two accounts are in the round's notes.
+
 **2026-12-19 — Optional Dolby Atmos mixes (§29.4).** Dulcet Server attaches a mix to the existing
 song ID and journals availability changes. Clients opt into direct playback with `dulcetAtmos` v1.
 
@@ -16506,7 +16516,9 @@ Popularity is the number of ListenBrainz listeners of a song, from the stored an
 the same rule; an album's is the median over its songs, with an unmatched song as zero. The figures live in
 `track_popularity` and `album_popularity`, updated in the background when an artist's answer arrives, after a scan and at
 startup. The first release date behind `newReleases` is the MusicBrainz release group's, found from the album's release id through
-the shared polite queue after a scan and at startup; a year alone counts as its last day, so doubt keeps a record in.
+the shared polite queue after a scan and at startup, albums in the window first and one at a time, then every other album
+in batches of 50 with whether the release group is a compilation (§29.4.2); a year alone counts as its last day, so doubt
+keeps a record in.
 `essentials`, `hiRes` and `because*` consider only albums of at least seven songs that are neither compilations
 nor seasonal, since a single's median is its one hit. A Christmas record must have songs that agree with its title or
 genre tag; either alone misjudges ordinary records. A daily turn draws on the 60 most popular that qualify,
@@ -16534,6 +16546,54 @@ Android TV full-grid and Home cards offer a focusable More action for card comma
 normal activation; the action does not require a native context-menu gesture. tvOS full-grid
 cards similarly offer a separate focusable More button and a native confirmation dialog,
 sharing the existing item commands while preserving primary Select navigation.
+
+### 29.4.2 Radio
+
+`dulcetRadio` version 1 (REST only) adds two methods. `getDulcetRadio` answers `dulcetRadio.section[]`, each with `id`,
+`title` and `station[]` of `{ id, title, kind, coverArt?, artistId? }`; `title` is the bare name and `kind` is `you`,
+`unheard`, `rest`, `artist`, `genre` or `decade`. Station ids are opaque; an unknown one fails with 70.
+
+| section | stations |
+|---|---|
+| `yours` Made for You | `you` Your Station: the caller's played, starred, rated and added artists with similar ones; `unheard` Unheard: the 3,000 best-known songs the caller has not played, starred, rated or added in any copy, leaning to the caller's genres; `rest` Keep Going: the songs left on albums the caller has played. Each is left out with fewer than 25 songs to draw on |
+| `artists` Artist Stations | the caller's ten most played artists, then up to six similar ones, then well-known artists spread over genres; 20 in all, each with at least five songs |
+| `genres` Stations by Genre | 20 genres of at least 50 songs: broad ones first (a genre is narrow when its name holds a bigger one's words, as Indie Rock holds Rock), the caller's own weighted up, never two sharing a word side by side |
+| `decades` Stations by Decade | decades of at least 100 songs, newest first |
+| `moreGenres` | every other genre of at least 50 songs, A to Z |
+
+`getDulcetStation` takes `id` (or `artistId` to start that artist's station), `session`, `offset` and `size` (1 to 50,
+default 25) and answers `dulcetStation { id, title, session, song[] }`. The first call may send any random string as
+`session`; the reply's `session` is sent from then on. It carries the start time, and the caller's plays, stars, ratings
+and library are read as they stood then (a play since takes one off that song's count), so a page never shifts because
+the page before it was played. The same id and session always give the same order; every song plays once before any
+plays again, and the order then goes round in another turn, so the list never ends. The server keeps nothing between calls.
+
+A station draws on one entry per song: copies on singles, collections and other editions are one song, played from its
+own full album where held; a song held only as a live take, demo or remix counts for a fifth. Songs under 75 seconds
+or over 20 minutes, and intro, outro, interlude, skit, commentary and interview tracks, are left out. Christmas songs and
+records come only from 15 November to 31 December. The order shares a station out between artists before songs, then
+weights each artist's songs by worldwide listeners raised to 1.5 (2.5 for the artist's own on its station), with its ten
+best known here four times and the next fifteen twice as likely, since a band's album tracks are often played nearly as much
+as its hits. No artist plays twice within eight songs while others are left (on its own station, not twice running), and
+no album twice within twenty. A genre
+or decade station opens on one of its 60 best-known songs that is also among its artist's three best known; an artist
+station opens on one of the artist's three best known.
+
+An artist station gives about one place in three to the artist (its own albums may recur after seven places) and the rest
+to similar artists. Similarity starts from genres: each artist's share of genre tags, weighted by how few artists share
+each genre, compared as vectors, keeping the 20 most alike. The stored ListenBrainz similar-artist answer lifts those it
+names in proportion to how alike their genres are, because listeners of one well-known act play every other: its answer
+for Johnny Cash places Radiohead fourth (**OBSERVED**, stored answer of 2026-12-19). A missing answer is fetched in the
+background and the station is whole without it. On a genre station an artist's share grows with the square of how much of
+its genre tagging is that genre or a narrower kind of it, so a pop act whose songs also carry Rock plays seldom on Rock. A
+decade goes by the year the song first came out: the MusicBrainz release group's first date for its album where known, no
+year from a compilation or from an album named as an anniversary, remastered or expanded edition with no known date, and
+otherwise the earliest tagged year among its copies; a year before 1900 is no year.
+
+Every pool is filtered by the caller's catalog access; nothing reads another account's listening or library, and no
+request waits on the network. The song table the stations draw from is read once per scan and per folder set, and new
+popularity figures or release dates are taken in after an hour. **OBSERVED** on a copy of a 39,472-song library on a
+desktop Mac: the page 30 to 75 ms and a page of 25 songs 10 to 60 ms once warm; the first request after a start, up to 2 s.
 
 ### 29.5 Lyrics
 
