@@ -83,6 +83,7 @@ struct DulcetListenNowView: View {
         let picks = DulcetListenNowPicks.plan(shownItems, savedSongs: savedSongs)
 #endif
         let zoomOwners = zoomOwners(picks)
+        let shownAbove = DulcetListenNowPicks.shownAboveHearTheRest(picks, recent: shownItems[.recent] ?? [])
         DulcetReaderPage(title: DulcetSidebarDestination.listenNow.windowTitle, sectionSpacing: 0) { width in
 #if !os(tvOS)
             // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
@@ -102,7 +103,8 @@ struct DulcetListenNowView: View {
                 DulcetListenNowShelfView(shelf: shelf, width: width, recentItems: recentItems,
                     takesArrivalFocus: shelf == arrivalShelf,
                     zoomedElsewhere: { zoomOwners[$0].map { $0 != shelf } ?? false },
-                    savedSongs: savedSongsOnShelf)
+                    savedSongs: savedSongsOnShelf,
+                    shownAbove: shelf == .hearTheRest ? shownAbove : [])
             }
 #if !os(tvOS)
             DulcetListenNowFeed(shelf: .newReleases)
@@ -377,6 +379,8 @@ struct DulcetListenNowShelfView: View {
     var zoomedElsewhere: (DulcetReaderRoute) -> Bool = { _ in false }
     /// How many songs of an album are in the Library, by the album's id, for Hear the Rest.
     var savedSongs: [String: Int] = [:]
+    /// Albums this page has drawn higher up: the shelf keeps them, after the rest.
+    var shownAbove: Set<DulcetProviderItemID> = []
     var body: some View {
         DulcetReaderScreen(query: .listenNow(shelf)) { model in
             // Keep a concrete view alive before the first publication. An EmptyView does not
@@ -465,6 +469,9 @@ struct DulcetListenNowShelfView: View {
     }
     private func shelfItems(_ items: [DulcetReaderItem]) -> [DulcetReaderItem] {
         if shelf.seedArtist(in: items) != nil { return Array(items.dropFirst()) }
+        if !shownAbove.isEmpty {
+            return items.filter { !shownAbove.contains($0.id) } + items.filter { shownAbove.contains($0.id) }
+        }
         guard shelf == .dailyMix else { return items }
         func hasCandidate(_ item: DulcetReaderItem) -> Bool {
             item.artwork.remoteReference.map { !missingMixPictures.contains($0) } ?? false

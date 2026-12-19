@@ -43,10 +43,15 @@ struct DulcetStorefrontCard: Identifiable, Hashable, Sendable {
         guard sources.allSatisfy({ (outcomes[$0] ?? .waiting) != .waiting }) else { return [] }
         var used = Set<DulcetProviderItemID>()
         func take(_ shelf: DulcetListenNowShelf, _ count: Int, label: (DulcetReaderItem) -> String) -> [Self] {
-            (shelves[shelf] ?? []).lazy.filter { $0.kind == .album && used.insert($0.id).inserted }.prefix(count).map {
-                Self(label: label($0), item: $0,
-                     caption: caption($0, dated: shelf == .newReleases, now: now, calendar: calendar))
+            // An eager loop: a lazy filter asks its question of one item more than once, and `used`
+            // would answer differently the second time.
+            var cards: [Self] = []
+            for item in shelves[shelf] ?? [] where cards.count < count && item.kind == .album {
+                guard used.insert(item.id).inserted else { continue }
+                cards.append(Self(label: label(item), item: item,
+                    caption: caption(item, dated: shelf == .newReleases, now: now, calendar: calendar)))
             }
+            return cards
         }
         let cards = take(.newReleases, newReleases, label: releaseLabel)
             + take(.essentials, 1) { _ in DulcetStrings.newLabelUnplayed }
@@ -279,14 +284,14 @@ private struct DulcetStorefrontPicture: View {
                     }
                 HStack(spacing: DulcetSpacing.sm) {
                     DulcetArtworkView(artwork: card.item.artwork, size: DulcetStorefrontMetrics.cornerCoverSize)
-                    caption
+                    caption(lines: 2)
                 }
                 .padding(DulcetSpacing.sm)
             } else {
                 DulcetPlayerBackdrop(artwork: card.item.artwork)
                 HStack(spacing: DulcetSpacing.md) {
                     DulcetArtworkView(artwork: card.item.artwork, size: height, roundsCorners: false)
-                    caption.padding(.trailing, DulcetSpacing.sm)
+                    caption(lines: 5).padding(.trailing, DulcetSpacing.sm)
                     Spacer(minLength: 0)
                 }
             }
@@ -295,12 +300,12 @@ private struct DulcetStorefrontPicture: View {
         .onChange(of: store.librarySession?.isOnline) { _, _ in withoutPhoto = nil }
     }
 
-    private var caption: some View {
+    private func caption(lines: Int) -> some View {
         Text(card.caption)
             .font(.subheadline)
             .dulcetForeground(.primaryTextOnArtworkTint)
             .multilineTextAlignment(.leading)
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? lines + 1 : lines)
             .minimumScaleFactor(0.7)
     }
 }
@@ -358,13 +363,13 @@ private struct DulcetShelfSongRow: View {
         HStack(spacing: DulcetSpacing.xs) {
             Button { if let track { play(track) } } label: {
                 HStack(spacing: DulcetSpacing.sm) {
-                    DulcetArtworkView(artwork: item.artwork, size: DulcetMetrics.rowArtworkSize, muted: !playable)
                     if let rank {
                         Text(rank.formatted())
                             .font(.body.weight(.semibold).monospacedDigit())
                             .dulcetForeground(.primaryTextOnWindow)
                             .frame(minWidth: rankWidth)
                     }
+                    DulcetArtworkView(artwork: item.artwork, size: DulcetMetrics.rowArtworkSize, muted: !playable)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(verbatim: item.displayTitle)
                             .font(.body)

@@ -133,7 +133,10 @@ enum DulcetListenNowPicks {
         // The album they know part of leads, then the mix made from their own taste; then the music
         // they were last in the middle of, something new from an artist they play, and the stations
         // named after what they play.
-        if let item = shelves[.hearTheRest]?.first(where: { $0.kind == .album }) {
+        let unfinished = (shelves[.hearTheRest] ?? []).filter { $0.kind == .album }
+        // Recently Played opens on the latest album just below, so another one leads when it can.
+        let latest = shelves[.recent]?.first?.id
+        if let item = unfinished.first(where: { $0.id != latest }) ?? unfinished.first {
             usedCollections.insert(item.id)
             let artist = item.artistName ?? String()
             let saved = savedSongs[item.id.rawID].flatMap { count in
@@ -163,6 +166,15 @@ enum DulcetListenNowPicks {
         mix(.favourites)
         collection(.frequent, reason: .onRepeat)
         return Array(picks.prefix(maximum))
+    }
+
+    /// The albums Home has already shown by the time Hear the Rest comes: every Top Pick, and the two
+    /// that Recently Played opens on. That shelf keeps them, after the ones not seen yet.
+    static func shownAboveHearTheRest(_ picks: [DulcetListenNowPick],
+                                      recent: [DulcetReaderItem]) -> Set<DulcetProviderItemID> {
+        Set(recent.prefix(2).map(\.id)).union(picks.compactMap { pick in
+            if case let .collection(item) = pick.content { item.id } else { nil }
+        })
     }
 
     /// The artists the personal shelves are made of: what they play, and who "Because You Play" names.
