@@ -8356,7 +8356,7 @@ the server has a real one; with only a stock picture it draws the album's own co
 again rather than counted as none. On these shelves an album's line names its artist and no year, because a library
 often knows only its edition's. A year before 1900 is unknown and not shown. A change of downloads is read once for
 every open screen, however many changes arrive together: a burst of downloads had kept every page's reads waiting.
-**OBSERVED**: 2026-12-19, iPhone, iPad and Mac against local fixtures of version 2, version 1 and a plain server.
+**OBSERVED**: 2026-12-19, local fixtures: iPhone on version 2, version 1 and a plain server; Mac on 2 and 1; iPad on 2.
 
 **2026-12-19 — Essentials and Hi-Res take a daily turn; a new record is not shown by its intro (§29.4.1).** Both
 shelves were a fixed ranking, the same row every day until something was played. A brand-new album has no popularity
