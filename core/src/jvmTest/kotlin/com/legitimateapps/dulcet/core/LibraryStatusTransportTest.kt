@@ -3,6 +3,8 @@ package com.legitimateapps.dulcet.core
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.io.Closeable
+import java.lang.ref.Reference
+import java.lang.ref.WeakReference
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -11,6 +13,7 @@ import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.seconds
 
@@ -28,6 +31,30 @@ class LibraryStatusTransportTest {
         assertEquals(200, response.statusCode)
         assertEquals("getDulcetDiscoverCoverArt", response.requestTrace.endpoint)
         kotlin.test.assertFalse(response.redactedUrl.contains("u="))
+    }
+
+    @Test
+    fun openTransportReleasesCompletedRequestTraces() {
+        StatusServer("200 OK", emptyList(), "fixture", persistent = true).use { server ->
+            val transport = KtorLibraryEndpointTransport(server.request(), null, null, systemHostResolver())
+            try {
+                // Finish the coroutine before collecting, so its stack cannot keep responses alive.
+                val traces = runBlocking {
+                    List(32) {
+                        val response = transport.requestBinary("getCoverArt", mapOf("id" to "$it"), 1024)
+                        assertEquals("getCoverArt", response.requestTrace.endpoint)
+                        WeakReference(response.requestTrace)
+                    }
+                }
+                assertEquals(traces.size, server.requestLines.size)
+                System.gc()
+                val live = traces.count { it.get() != null }
+                Reference.reachabilityFence(transport)
+                assertTrue(live <= 1, "Open transport retained $live of ${traces.size} completed request traces")
+            } finally {
+                transport.close()
+            }
+        }
     }
 
     private fun classified(response: LibraryEndpointResponse): DomainError =

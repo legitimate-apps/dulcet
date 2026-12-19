@@ -102,9 +102,9 @@ internal data class AuthenticatedEndpointPreparedRequest(
  */
 internal class AuthenticatedEndpointClient(
     private val credentials: AuthenticatedEndpointCredentials,
-    operationName: String,
+    private val operationName: String,
     saltSource: SaltSource? = null,
-    logSink: LogSink? = null,
+    private val logSink: LogSink? = null,
     hostResolver: HostResolver = systemHostResolver(),
     private val clientTransport: AccountClientTransport = AccountClientTransport.Default(),
     /** Explicit user-chosen enrollment bootstrap must not consult a previous route selection. */
@@ -112,7 +112,6 @@ internal class AuthenticatedEndpointClient(
 ) {
     private val saltSource = saltSource ?: AccountConnectionContract.secureSaltSource()
     private val localHttpPolicy = LocalHttpConnectionPolicy(hostResolver)
-    private val traceRecorder = RequestTraceRecorder(logSink, operationName)
     private val client = endpointClient(strictMediaFraming = false)
     private val mediaClient = lazy { endpointClient(strictMediaFraming = true) }
 
@@ -122,8 +121,9 @@ internal class AuthenticatedEndpointClient(
             followRedirects = false
             install(RequestTracePlugin) {
                 observe = { request, content ->
-                    request.attributes.getOrNull(ROUTE_SCOPE_ATTRIBUTE)?.let(::requireCurrent)
-                    traceRecorder.observe(request, content)
+                    val scope = request.attributes[ROUTE_SCOPE_ATTRIBUTE]
+                    requireCurrent(scope)
+                    scope.traceRecorder.observe(request, content)
                 }
             }
             install(HttpTimeout) {
@@ -257,14 +257,14 @@ internal class AuthenticatedEndpointClient(
                 }
             }
             requireCurrent(scope)
-            val redactedUrl = traceRecorder.latestRedactedUrl()
+            val trace = scope.traceRecorder.latestTrace()
             if (snapshot.statusCode !in REDIRECT_STATUS_CODES) {
                 return AuthenticatedEndpointResponse(
                     statusCode = snapshot.statusCode,
                     body = snapshot.body,
-                    redactedUrl = redactedUrl,
+                    redactedUrl = trace.redactedUrl,
                     headers = snapshot.headers,
-                    requestTrace = traceRecorder.latestTrace(),
+                    requestTrace = trace,
                 )
             }
             if (options.rejectRedirects) throw AuthenticatedEndpointFailure(
@@ -274,9 +274,9 @@ internal class AuthenticatedEndpointClient(
                 ?: return AuthenticatedEndpointResponse(
                     statusCode = snapshot.statusCode,
                     body = snapshot.body,
-                    redactedUrl = redactedUrl,
+                    redactedUrl = trace.redactedUrl,
                     headers = snapshot.headers,
-                    requestTrace = traceRecorder.latestTrace(),
+                    requestTrace = trace,
                 )
             val nextUrl = resolveRedirectUrl(currentUrl, location)
                 ?: throw AuthenticatedEndpointFailure(
@@ -313,7 +313,11 @@ internal class AuthenticatedEndpointClient(
         }
     }
 
-    private data class RequestRouteScope(val baseUrl: String, val lease: RouteLease?, val enrolled: Boolean)
+    private inner class RequestRouteScope(val baseUrl: String, val lease: RouteLease?, val enrolled: Boolean) {
+        // One request and its redirects. A client-wide recorder retains every send (even a
+        // refused connection) and can return another concurrent request's trace.
+        val traceRecorder = RequestTraceRecorder(logSink, operationName)
+    }
 
     private suspend fun requestRouteScope(): RequestRouteScope {
         if (!useEnrolledRoute) return RequestRouteScope(credentials.normalizedBaseUrl, null, false)
