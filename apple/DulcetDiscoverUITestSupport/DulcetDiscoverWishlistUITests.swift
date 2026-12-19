@@ -163,7 +163,7 @@ import UIKit
 #if os(macOS)
         let row = app.descendants(matching: .any)["dulcet.sidebar.\(section)"].firstMatch
 #else
-        let titles = ["listenNow": "Listen Now", "discover": "Discover", "library": "Library", "browse": "Browse", "search": "Search", "settings": "Connection"]
+        let titles = ["listenNow": "Home", "library": "Library", "browse": "New", "search": "Search", "settings": "Connection"]
         var tab = app.tabBars.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "dulcet.tab." + section, titles[section] ?? section)).firstMatch
         if !tab.waitForExistence(timeout: 2) {
             // On a cold offline launch UIKit retains the native tab labels but drops the
@@ -580,11 +580,12 @@ import UIKit
         destination("browse")
 #if os(iOS)
         let albumListLink = UIDevice.current.userInterfaceIdiom == .phone
-            ? "dulcet.reader.section.albums" : "dulcet.reader.home.recentlyAdded.all"
+            ? "dulcet.new.card.0" : "dulcet.listenNow.newest.all"
 #else
-        let albumListLink = "dulcet.reader.home.recentlyAdded.all"
+        let albumListLink = "dulcet.listenNow.newest.all"
 #endif
         let all = app.buttons[albumListLink].firstMatch
+        reveal(all)
         XCTAssertTrue(all.waitForExistence(timeout: 30)); try photo("browse")
         // Seed real personal membership through the disposable fixture, then reconnect so
         // the app's ordinary synchronization reads the new albums, artists and songs.
@@ -677,13 +678,16 @@ import UIKit
         print("NATIVE BASELINE variant=\(variant) supplemental=\(number - 80)")
     }
 
+    /// Discover is a page of New, reached from the links at New's foot.
+    func openDiscover() {
+        select("browse")
+        let link = app.buttons["discover.destination"].firstMatch
+        reveal(link, inViewport: true)
+        XCTAssertTrue(link.waitForExistence(timeout: 30))
+        activate(link)
+    }
     func discover() {
-        var destination = app.descendants(matching: .any)["discover.destination"].firstMatch
-        if app.tabBars.firstMatch.exists {
-            destination = app.tabBars.buttons["Discover"].firstMatch
-        }
-        XCTAssertTrue(destination.waitForExistence(timeout: 30))
-        activate(destination)
+        openDiscover()
         XCTAssertTrue(app.buttons["discover.home.refresh"].waitForExistence(timeout: 30))
     }
     func shelfReveal(_ id: String) -> XCUIElement {
@@ -787,9 +791,7 @@ import UIKit
         let populated = try control("populate-personal", [:])
         XCTAssertEqual(populated["populated"] as? Bool, true)
         let firstHold = try scenario("held-shelves")
-        let tab = app.tabBars.buttons["Discover"].firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 30))
-        activate(tab)
+        openDiscover()
         try capture("Discover-01-First-Visit-Loading")
         let firstFrame = descendants(try app.snapshot())
         XCTAssertTrue(firstFrame.contains { $0.identifier == "discover.shelf.trendingArtists.loading" })
@@ -812,9 +814,7 @@ import UIKit
         let coldHold = try scenario("held-shelves")
         try launch(connect: false)
         XCTAssertTrue(waitForCatalog(timeout: 90), "The saved account must reopen on a fresh process")
-        XCTAssertTrue(tab.waitForExistence(timeout: 30))
-        XCTAssertFalse(tab.isSelected)
-        activate(tab)
+        openDiscover()
         try capture("Discover-02-Relaunch-Cached-Shelves")
         let coldFrame = descendants(try app.snapshot())
         for id in savedIDs {
@@ -1312,8 +1312,6 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         let id = "00000258-1111-4111-8111-111111111111"
         let window = app.windows.firstMatch
         let original = window.frame
-        let sidebar = app.descendants(matching: .any)["discover.destination"].firstMatch
-        XCTAssertTrue(sidebar.isSelected)
         let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -4, dy: -4))
         corner.press(forDuration: 0.1, thenDragTo: window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 590, dy: original.height - 20)))
         let compact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

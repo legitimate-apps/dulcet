@@ -16,8 +16,8 @@ enum DulcetStorefrontMetrics {
     static let cornerCoverSize: CGFloat = 48
     /// The shade behind a card's caption: where it starts, and where it is full, at the caption's top.
     static let shadeStart: CGFloat = 0.35
-    static let shadeFull: CGFloat = 0.78
-    static let shadeOpacity: CGFloat = 0.74
+    static let shadeFull: CGFloat = 0.72
+    static let shadeOpacity: CGFloat = 0.86
     /// Songs in one column before the grid continues to the side.
     static let songsPerColumn = 4
     static let rankColumnWidth: CGFloat = 24

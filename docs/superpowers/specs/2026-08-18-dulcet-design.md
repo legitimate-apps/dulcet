@@ -8346,6 +8346,18 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-19 — Apple's tabs are Home, New, Library and Search, and Discover is a page of New (§29.4.1).** This
+replaces the Apple parts of the 2026-11-02 navigation entries: Listen Now becomes Home, Browse becomes New, and Discover
+leaves the iPhone's tab bar and the iPad and Mac sidebars for a link at the foot of New. Home holds only the listener's
+own music; what came out, what was added, top songs and what they have not met are New's. Every server type gets the
+four destinations: shelves a server does not offer are absent and take no room, and without version 2 New opens on what
+was just added. Apple TV and Android keep their destinations and names. A card in New draws the artist's photo only when
+the server has a real one; with only a stock picture it draws the album's own cover, and a read that failed is asked
+again rather than counted as none. On these shelves an album's line names its artist and no year, because a library
+often knows only its edition's. A year before 1900 is unknown and not shown. A change of downloads is read once for
+every open screen, however many changes arrive together: a burst of downloads had kept every page's reads waiting.
+**OBSERVED**: 2026-12-19, iPhone, iPad and Mac against local fixtures of version 2, version 1 and a plain server.
+
 **2026-12-19 — Essentials and Hi-Res take a daily turn; a new record is not shown by its intro (§29.4.1).** Both
 shelves were a fixed ranking, the same row every day until something was played. A brand-new album has no popularity
 figures, so its first track stood for it, often an intro. ListenBrainz's gateway sometimes answers an API call with

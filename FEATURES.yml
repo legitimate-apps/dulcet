@@ -3255,7 +3255,7 @@
               "test": "DulcetKitTests/myLibraryMembershipUsesOnlyTheCurrentAccountAndClosesItsPublication"
             },
             {
-              "observes": "the production Mac app sources in the dedicated Mac UI proof host against real disposable Dulcet Server: Browse Add, My Library membership and direct server read-back, saved-account relaunch, Remove, offline Add, pending membership surviving offline relaunch, and server membership after reconnect",
+              "observes": "the production Mac app sources in the dedicated Mac UI proof host against real disposable Dulcet Server: Add from New, My Library membership and direct server read-back, saved-account relaunch, Remove, offline Add, pending membership surviving offline relaunch, and server membership after reconnect",
               "workflow": "apple-ci",
               "job": "apple-ci",
               "test": "DulcetMyLibraryMacUITests/testBrowseAddRemoveRelaunchAndOfflineReplay"
@@ -3267,7 +3267,7 @@
               "test": "DulcetMyLibraryMacUITests/testNonDulcetServerKeepsTheOriginalLibraryNavigation"
             },
             {
-              "observes": "the Mac Library, Browse and album Add screens captured as nine compressed JPEGs in light, dark and largest Dynamic Type variants",
+              "observes": "the Mac Library, New and album Add screens captured as nine compressed JPEGs in light, dark and largest Dynamic Type variants",
               "workflow": "apple-ci",
               "job": "apple-ci",
               "test": "DulcetMyLibraryMacUITests/testLibraryBrowseAndAlbumInLightDarkAndLargestText"
@@ -3291,7 +3291,7 @@
               "test": "DulcetKitTests/myLibraryMembershipUsesOnlyTheCurrentAccountAndClosesItsPublication"
             },
             {
-              "observes": "the production iPhone app on iPhone 17 Pro against real disposable Dulcet Server: Browse Add, My Library membership and direct server read-back, saved-account relaunch, Remove, offline Add, pending membership surviving offline relaunch, and server membership after reconnect",
+              "observes": "the production iPhone app on iPhone 17 Pro against real disposable Dulcet Server: Add from New, My Library membership and direct server read-back, saved-account relaunch, Remove, offline Add, pending membership surviving offline relaunch, and server membership after reconnect",
               "workflow": "apple-ci",
               "job": "apple-ci",
               "test": "DulcetMyLibraryIPhoneUITests/testBrowseAddRemoveRelaunchAndOfflineReplay"
@@ -3309,7 +3309,7 @@
               "test": "DulcetMyLibraryIPhoneUITests/testNonDulcetServerKeepsTheOriginalLibraryNavigation"
             },
             {
-              "observes": "the iPhone Library, Browse and album Add screens captured as nine compressed JPEGs in light, dark and largest Dynamic Type variants",
+              "observes": "the iPhone Library, New and album Add screens captured as nine compressed JPEGs in light, dark and largest Dynamic Type variants",
               "workflow": "apple-ci",
               "job": "apple-ci",
               "test": "DulcetMyLibraryIPhoneUITests/testLibraryBrowseAndAlbumInLightDarkAndLargestText"
@@ -3339,7 +3339,7 @@
               "test": "DulcetKitTests/myLibraryMembershipUsesOnlyTheCurrentAccountAndClosesItsPublication"
             },
             {
-              "observes": "the production iPad app on the resolved iPadOS simulator against real disposable Dulcet Server: Browse Add, My Library membership and direct server read-back, saved-account relaunch, Remove, offline Add, pending membership surviving offline relaunch, and server membership after reconnect",
+              "observes": "the production iPad app on the resolved iPadOS simulator against real disposable Dulcet Server: Add from New, My Library membership and direct server read-back, saved-account relaunch, Remove, offline Add, pending membership surviving offline relaunch, and server membership after reconnect",
               "workflow": "apple-ci",
               "job": "apple-ci",
               "test": "DulcetMyLibraryIPadUITests/testBrowseAddRemoveRelaunchAndOfflineReplay"
@@ -3351,7 +3351,7 @@
               "test": "DulcetMyLibraryIPadUITests/testNonDulcetServerKeepsTheOriginalLibraryNavigation"
             },
             {
-              "observes": "the iPad Library, Browse and album Add screens captured as nine compressed JPEGs in light, dark and largest Dynamic Type variants",
+              "observes": "the iPad Library, New and album Add screens captured as nine compressed JPEGs in light, dark and largest Dynamic Type variants",
               "workflow": "apple-ci",
               "job": "apple-ci",
               "test": "DulcetMyLibraryIPadUITests/testLibraryBrowseAndAlbumInLightDarkAndLargestText"
@@ -4615,7 +4615,7 @@
               "test": "DulcetiOSUITests/testEveryPlaylistEditReachesTheServerOnIPhone"
             },
             {
-              "observes": "through the iPhone app against the disposable fixture, song menus in Search, Library Songs, a playlist, Now Playing and Up Next offer Add to Playlist, Rating and Create Station; Library Songs and playlist rows keep duration in VoiceOver without drawing it, and the seeded Most Played shelf is reached",
+              "observes": "through the iPhone app against the disposable fixture, song menus in Search, Library Songs, a playlist, Now Playing and Up Next offer Add to Playlist, Rating and Create Station; Library Songs and playlist rows keep duration in VoiceOver without drawing it, and Home's seeded Heavy Rotation shelf is reached",
               "workflow": "apple-ci",
               "job": "apple-ci",
               "test": "DulcetiOSUITests/testSongMenusOfferPlaylistRatingAndStationAcrossSurfacesOnIPhone"

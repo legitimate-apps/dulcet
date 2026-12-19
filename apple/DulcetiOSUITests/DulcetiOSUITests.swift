@@ -333,7 +333,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
                       "The Search tab must show search")
         // Immediate native search presents the keyboard over the bottom accessory. End
         // search and visit another content tab before judging the player's visibility.
-        guard openDestination("Listen Now", sidebarIdentifier: "dulcet.sidebar.listenNow", in: app, compact: true) else { return }
+        guard openDestination("Home", sidebarIdentifier: "dulcet.sidebar.listenNow", in: app, compact: true) else { return }
         XCTAssertTrue(bar.waitForExistence(timeout: 5) && self.playerElementIsHittable(bar),
                       "The now-playing bar must stay on screen on another tab")
 
@@ -1003,14 +1003,14 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         remainingScrolls -= 1
     }
 
-    /// Server categories live in Browse; personal playlists live in Library. A tab retains
+    /// Server categories live in New; personal playlists live in Library. A tab retains
     /// its stack, including an album restored after reconnect, so return through native Back
     /// controls before requiring the destination's category row.
     @MainActor
     private func openSidebarLibrarySection(
         _ section: String, in app: XCUIApplication, compact: Bool = false
     ) -> Bool {
-        let destination = section == "playlists" ? "Library" : "Browse"
+        let destination = section == "playlists" ? "Library" : "New"
         let sidebar = section == "playlists" ? "dulcet.sidebar.library" : "dulcet.sidebar.browse"
         guard openDestination(destination, sidebarIdentifier: sidebar, in: app, compact: compact) else { return false }
         let identifiers = ["dulcet.reader.section.\(section)"]
@@ -1061,7 +1061,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             if close.exists { close.tap(); guard close.waitForNonExistence(timeout: 10) else { return false } }
             let account = app.buttons["dulcet.account.open"].firstMatch
             if !account.exists, !app.tabBars.buttons["Connection"].firstMatch.exists {
-                let roots = [app.tabBars.buttons["Listen Now"].firstMatch,
+                let roots = [app.tabBars.buttons["Home"].firstMatch,
                              app.descendants(matching: .any)["dulcet.tab.listenNow"].firstMatch]
                 // iPad exposes adaptable tabs outside tabBars. A first tap may restore
                 // a retained page; reselect its native tab to reach the account entry.
@@ -1483,13 +1483,13 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertEqual(awaitServerAlbumStarred(album, configuration: configuration, expected: true, timeout: 20), true,
             "The favorite must reach the server")
 
-        // 2. Relaunch with nothing but the saved account at the default Listen Now destination.
+        // 2. Relaunch with nothing but the saved account at the default Home destination.
         app.terminate()
         app.launchArguments = liveAccountFixtureArguments(serverURL: configuration.serverURL)
         app.launch()
-        let landing = app.navigationBars["Listen Now"].firstMatch
+        let landing = app.navigationBars["Home"].firstMatch
         XCTAssertTrue(landing.waitForExistence(timeout: 15),
-            "A saved account must open Listen Now without an account prompt: " + app.debugDescription)
+            "A saved account must open Home without an account prompt: " + app.debugDescription)
         guard awaitSavedAccountReconnection(in: app, compact: compact) else {
             XCTFail("The saved account must reconnect without a tap: " + app.debugDescription)
             return
@@ -1934,23 +1934,23 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             return nil
         }
         guard requireProofMarkers(in: app),
-              openDestination("Browse", sidebarIdentifier: "dulcet.sidebar.browse", in: app, compact: true) else {
+              openDestination("New", sidebarIdentifier: "dulcet.sidebar.browse", in: app, compact: true) else {
             return nil
         }
-        // Browse owns the server catalog. Its category rows can put Recently Added below
-        // the fold at accessibility sizes; reach the shelf through actual touch scrolling.
+        // New owns the server catalog. Its cards put Just Added below
+        // the fold; reach the shelf through actual touch scrolling.
         let albums = app.buttons.matching(identifier: "dulcet.library.album")
         let album = albums.matching(NSPredicate(format: "label BEGINSWITH %@", probe.album)).firstMatch
         let firstAlbum = albums.firstMatch
         let catalogInitiallyReachable = firstAlbum.exists && firstAlbum.isHittable
-        let catalogHeading = app.buttons["dulcet.reader.home.recentlyAdded.all"].firstMatch
+        let catalogHeading = app.buttons["dulcet.listenNow.newest.all"].firstMatch
         // A native List may not materialize this shelf until it scrolls into view.
         _ = catalogHeading.waitForExistence(timeout: 5)
         guard let headingSwipes = scrollIntoViewCountingSwipes(
                 catalogHeading, in: app, probingBlockingSystemAlerts: false,
                 minimumSpaceBelow: app.windows.firstMatch.frame.height / 2
               ) else {
-            XCTFail("Touch scrolling must reveal Recently Added with room for its lazy grid: " + app.debugDescription)
+            XCTFail("Touch scrolling must reveal Just Added with room for its lazy grid: " + app.debugDescription)
             return nil
         }
         // Revealing a stable heading is independent of the catalog request completing. Retain
@@ -1960,7 +1960,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             firstAlbum, in: app, probingBlockingSystemAlerts: false,
             maximumSwipes: 6 - headingSwipes
         ), firstAlbum.exists, firstAlbum.isHittable else {
-            XCTFail("Touch scrolling must reveal Browse's actual album catalog: " + app.debugDescription)
+            XCTFail("Touch scrolling must reveal New's actual album catalog: " + app.debugDescription)
             return nil
         }
         let catalogSwipes = headingSwipes + tileSwipes
@@ -1968,10 +1968,10 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             + " swipes=\(catalogSwipes) tile-hittable=\(firstAlbum.isHittable)")
         // The shelf is horizontal. At accessibility sizes the third fixture cover is
         // outside the window even after its shelf is vertically visible.
-        let shelf = app.descendants(matching: .any)["dulcet.reader.home.recentlyAdded"]
+        let shelf = app.descendants(matching: .any)["dulcet.listenNow.newest"]
             .scrollViews.firstMatch
         guard shelf.waitForExistence(timeout: 5) else {
-            XCTFail("Recently Added must expose its horizontal shelf: " + app.debugDescription)
+            XCTFail("Just Added must expose its horizontal shelf: " + app.debugDescription)
             return nil
         }
         for _ in 0..<6 {
@@ -7749,14 +7749,14 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(proveFullSongMenu(on: "Thirty One Seconds", in: app, screenshot: "up-next-song-menu"))
         let close = app.buttons["dulcet.now-playing.close"].firstMatch
         if close.exists { close.tap() }
-        guard openDestination("Browse", sidebarIdentifier: "dulcet.sidebar.browse", in: app, compact: true) else { return }
-        let shelf = app.descendants(matching: .any)["dulcet.reader.home.mostPlayed"].firstMatch
+        guard openDestination("Home", sidebarIdentifier: "dulcet.sidebar.listenNow", in: app, compact: true) else { return }
+        let shelf = app.descendants(matching: .any)["dulcet.listenNow.frequent"].firstMatch
         guard shelf.waitForExistence(timeout: 30), scrollIntoView(shelf, in: app) else {
-            XCTFail("Browse must show the seeded Most Played shelf: " + app.debugDescription)
+            XCTFail("Home must show the seeded Heavy Rotation shelf: " + app.debugDescription)
             return
         }
         let tile = shelf.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Threshold Boundary")).firstMatch
-        XCTAssertTrue(tile.waitForExistence(timeout: 15), "Most Played must contain the played album: " + app.debugDescription)
+        XCTAssertTrue(tile.waitForExistence(timeout: 15), "Heavy Rotation must contain the played album: " + app.debugDescription)
         attachScreenshot(named: "most-played-with-artwork", app: app)
         print("DULCET SONG MENUS PASS library=true playlist=true nowPlaying=true upNext=true mostPlayed=true")
     }
@@ -7856,7 +7856,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             XCTAssertNotNil(restCall("scrobble", [
                 URLQueryItem(name: "id", value: songID), URLQueryItem(name: "submission", value: "true"),
                 URLQueryItem(name: "time", value: String(Int64(Date().timeIntervalSince1970 * 1000))),
-            ], configuration: configuration), "Every presentation fixture must enter Most Played")
+            ], configuration: configuration), "Every presentation fixture must enter Heavy Rotation")
         }
         var launchArguments: [String] = []
         if let appearance = ProcessInfo.processInfo.environment["DULCET_SONG_MENUS_APPEARANCE"] {
@@ -7865,23 +7865,23 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         guard let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true,
                                         extraArguments: launchArguments + ["-dulcet-debug-ui-markers"]),
               requireProofMarkers(in: app),
-              openDestination("Browse", sidebarIdentifier: "dulcet.sidebar.browse", in: app, compact: true) else { return }
-        let shelf = app.descendants(matching: .any)["dulcet.reader.home.mostPlayed"].firstMatch
+              openDestination("Home", sidebarIdentifier: "dulcet.sidebar.listenNow", in: app, compact: true) else { return }
+        let shelf = app.descendants(matching: .any)["dulcet.listenNow.frequent"].firstMatch
         guard shelf.waitForExistence(timeout: 30), scrollIntoView(shelf, in: app) else { return }
         let undatedTile = shelf.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Undated Placeholder")).firstMatch
         let stockTile = shelf.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Undated Without Artist")).firstMatch
         let datedTile = shelf.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Durationless")).firstMatch
-        XCTAssertTrue(undatedTile.waitForExistence(timeout: 15), "The stock-placeholder album must enter Most Played")
-        XCTAssertTrue(stockTile.waitForExistence(timeout: 15), "The art-less album must enter Most Played")
-        XCTAssertTrue(datedTile.waitForExistence(timeout: 15), "The real-art album must enter Most Played")
+        XCTAssertTrue(undatedTile.waitForExistence(timeout: 15), "The stock-placeholder album must enter Heavy Rotation")
+        XCTAssertTrue(stockTile.waitForExistence(timeout: 15), "The art-less album must enter Heavy Rotation")
+        XCTAssertTrue(datedTile.waitForExistence(timeout: 15), "The real-art album must enter Heavy Rotation")
         XCTAssertNotNil(scrollIntoViewCountingSwipes(undatedTile, in: app, minimumSpaceBelow: 80),
-                        "The Most Played tile and its caption must be visible together")
+                        "The Heavy Rotation tile and its caption must be visible together")
         let tabBar = app.tabBars.firstMatch
         XCTAssertTrue(tabBar.exists && undatedTile.frame.maxY <= tabBar.frame.minY,
                       "The complete tile, including its caption, must sit above the tab bar")
-        XCTAssertFalse(undatedTile.label.contains(" · 1"), "Most Played must omit an unknown year: \(undatedTile.label)")
-        XCTAssertFalse(stockTile.label.contains(" · 1"), "Most Played must omit an unknown year with no image: \(stockTile.label)")
-        XCTAssertTrue(datedTile.label.contains(" · 2026"), "Most Played must retain a real release year: \(datedTile.label)")
+        XCTAssertFalse(undatedTile.label.contains(" · 1"), "Heavy Rotation must omit an unknown year: \(undatedTile.label)")
+        XCTAssertFalse(stockTile.label.contains(" · 1"), "Heavy Rotation must omit an unknown year with no image: \(stockTile.label)")
+        XCTAssertFalse(datedTile.label.contains("2026"), "A Home tile names the artist, not the year: \(datedTile.label)")
         XCTAssertTrue(waitForArtworkOutcome(undatedKey, image: false, in: app), "The stock PNG must become Dulcet's designed placeholder on both stock albums")
         XCTAssertTrue(waitForArtworkOutcome(stockKey, image: false, in: app), "The stock PNG must become Dulcet's designed placeholder")
         XCTAssertTrue(waitForArtworkOutcome(realKey, image: true, in: app), "The positive control must render its real album JPEG")

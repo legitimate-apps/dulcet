@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import DulcetKit
 
@@ -6,7 +7,7 @@ import Testing
 struct ListenNowTests {
     @Test func homeIsTheFirstDestinationAndQueriesUseTheCoreShelfSeam() {
         #expect(DulcetSidebarDestination.allCases.first == .listenNow)
-        #expect(DulcetListenNowShelf.allCases.count == 10)
+        #expect(Set(DulcetListenNowShelf.allCases.map(\.rawValue)).count == DulcetListenNowShelf.allCases.count)
         for shelf in DulcetListenNowShelf.allCases {
             let request = DulcetLibraryQuery.listenNow(shelf).request
             #expect(request.kind == "listenNow")
@@ -63,7 +64,6 @@ struct ListenNowTopPicksTests {
             .recent: [album("a1", "Brighten the Corners"), album("a2", "Crooked Rain")],
             .recentPlaylists: [playlist("p1", "Agent mix")],
             .frequent: [album("a1", "Brighten the Corners"), album("a3", "Wowee Zowee")],
-            .newest: [album("a4", "Terror Twilight")],
             .rediscover: [album("a5", "Slanted and Enchanted")],
             .dailyMix: daily,
             .favourites: favourites,
@@ -82,8 +82,8 @@ struct ListenNowTopPicksTests {
         #expect(picks[2].title == "Pavement Mix")
         #expect(picks[4].title == "Dream Pop Mix")
         #expect(picks[5].title == "Favorites Mix")
-        // Six cards are all there is room for: On Repeat and Just Added fall off the end.
-        #expect(!picks.contains { $0.reason == .onRepeat || $0.reason == .justAdded })
+        // Six cards are all there is room for: On Repeat falls off the end.
+        #expect(!picks.contains { $0.reason == .onRepeat })
     }
 
     /// One album is one card, even when two shelves carry it: Heavy Rotation's first album is the
@@ -92,10 +92,9 @@ struct ListenNowTopPicksTests {
         let picks = DulcetListenNowPicks.plan([
             .recent: [album("a1", "Brighten the Corners")],
             .frequent: [album("a1", "Brighten the Corners"), album("a3", "Wowee Zowee")],
-            .newest: [album("a3", "Wowee Zowee"), album("a4", "Terror Twilight")],
         ])
-        #expect(picks.map(\.title) == ["Brighten the Corners", "Wowee Zowee", "Terror Twilight"])
-        #expect(picks.map(\.reason) == [.jumpBackIn, .onRepeat, .justAdded])
+        #expect(picks.map(\.title) == ["Brighten the Corners", "Wowee Zowee"])
+        #expect(picks.map(\.reason) == [.jumpBackIn, .onRepeat])
         #expect(Set(picks.map(\.id)).count == picks.count)
     }
 
@@ -108,10 +107,9 @@ struct ListenNowTopPicksTests {
         let picks = DulcetListenNowPicks.plan([
             .recent: [album("a1", "Brighten the Corners")],
             .frequent: [album("a2", "Crooked Rain")],
-            .newest: [album("a4", "Terror Twilight")],
             .artistStation: similar,
         ])
-        #expect(picks.map(\.reason) == [.jumpBackIn, .madeForYou, .onRepeat, .justAdded])
+        #expect(picks.map(\.reason) == [.jumpBackIn, .madeForYou, .onRepeat])
         #expect(picks[1].title == DulcetListenNowShelf.artistStation.title)
         #expect(picks[1].subtitle == "Silver Jews and Built to Spill")
     }
@@ -138,6 +136,24 @@ struct ListenNowTopPicksTests {
         let coldPick = try #require(DulcetListenNowPicks.plan([.dailyMix: noneAvailable]).first)
         #expect(coldPick.artworks == onlinePick.artworks)
         #expect(coldPick.playableMixTracks.isEmpty)
+    }
+
+    /// What was just added, and what the server has for everyone, are New's; Home's picks never use them.
+    @Test func homePicksLeaveTheServersOwnShelvesToNew() {
+        #expect(DulcetListenNowPicks.plan([.newest: [album("a4", "Terror Twilight")],
+            .essentials: [album("a5", "OK Computer")], .christmas: [album("a6", "Noel")]]).isEmpty)
+    }
+
+    /// An album the Library has part of leads, unless it is the one Recently Played opens on.
+    @Test func hearTheRestLeadsWithAnAlbumRecentlyPlayedDoesNotOpenOn() {
+        let first = album("a1", "Brighten the Corners"), second = album("a2", "Crooked Rain")
+        let picks = DulcetListenNowPicks.plan([.hearTheRest: [first, second], .recent: [first]], savedSongs: ["a2": 3])
+        #expect(picks.map(\.reason) == [.hearTheRest, .jumpBackIn])
+        #expect(picks.map(\.title) == ["Crooked Rain", "Brighten the Corners"])
+        #expect(picks[0].subtitle.contains("3") && picks[0].subtitle.contains("12"))
+        #expect(DulcetListenNowPicks.plan([.hearTheRest: [first], .recent: [first]]).first?.title == "Brighten the Corners")
+        #expect(DulcetListenNowPicks.shownAboveHearTheRest(picks, recent: [first, album("a7", "Spit"), album("a8", "Later")])
+            == Set([first.id, second.id, album("a7", "Spit").id]))
     }
 
     /// A recently played playlist stands in for Jump Back In when no album has been played.
@@ -189,6 +205,60 @@ struct ListenNowTopPicksTests {
         #expect(M.scrolledOpacity(offset: 80) == 1)
     }
 }
+
+#if !os(tvOS)
+@MainActor
+struct StorefrontCardTests {
+    private let answered: [DulcetListenNowShelf: DulcetShelfOutcome] =
+        [.newReleases: .shown, .essentials: .shown, .christmas: .shown]
+
+    /// Three new releases, one to meet and one for the season, and no album twice. A shelf asked more than
+    /// once about the same album must still give the same answer: that crashed the page once.
+    @Test func cardsComeFromThreeShelvesAndNeverRepeatAnAlbum() {
+        let releases = (1...6).map { album("n\($0)", "New \($0)") }
+        let cards = DulcetStorefrontCard.plan([
+            .newReleases: releases, .essentials: [releases[0], album("e1", "OK Computer")],
+            .christmas: [album("c1", "Noel"), album("c2", "Joy")], .newest: [album("j1", "Added")],
+        ], outcomes: answered)
+        #expect(cards.map(\.id.rawID) == ["n1", "n2", "n3", "e1", "c1"])
+        #expect(cards.map(\.shelf) == [.newReleases, .newReleases, .newReleases, .essentials, .christmas])
+    }
+
+    @Test func cardsWaitForEveryShelfTheyComeFrom() {
+        #expect(DulcetStorefrontCard.plan([.newReleases: [album("n1", "New")]], outcomes: [.newReleases: .shown]).isEmpty)
+    }
+
+    /// A server without those shelves still opens New on what was just added to it.
+    @Test func anOlderServerGetsCardsFromWhatWasAdded() {
+        let none: [DulcetListenNowShelf: DulcetShelfOutcome] = [.newReleases: .empty, .essentials: .empty, .christmas: .empty]
+        let added = (1...5).map { album("j\($0)", "Added \($0)") }
+        let cards = DulcetStorefrontCard.plan([.newest: added, .random: [added[0], album("r1", "Any")]], outcomes: none)
+        #expect(cards.map(\.id.rawID) == ["j1", "j2", "j3", "r1"])
+        #expect(DulcetStorefrontCard.plan([:], outcomes: none).isEmpty)
+    }
+
+    /// Within its shelf an artist with a photo comes first, one not yet known next, one without last.
+    @Test func photosLeadWithinTheirOwnShelf() {
+        let cards = DulcetStorefrontCard.plan([
+            .newReleases: (1...3).map { album("n\($0)", "New \($0)") }, .essentials: [album("e1", "OK Computer")],
+        ], outcomes: answered)
+        let photos = [cards[0].id: false, cards[2].id: true, cards[3].id: true]
+        #expect(DulcetStorefrontCard.leadingWithPhotos(cards, photos: photos).map(\.id.rawID) == ["n3", "n2", "n1", "e1"])
+    }
+
+    @Test func releaseDaysReadAsTheListenerSaysThem() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        calendar.locale = Locale(identifier: "en_US")
+        let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 19)))
+        func line(_ value: String?) -> String? { DulcetReleaseDay.line(value, now: now, calendar: calendar) }
+        #expect(line("2026-12-04") == "Released Dec 4")
+        #expect(line("2027-01-08") == "Out Jan 8, 2027")
+        #expect(line("2025-03-02") == "Released Mar 2, 2025")
+        #expect(line("2026") == nil && line(nil) == nil && line("") == nil)
+    }
+}
+#endif
 
 struct DiscoverHomeOrderTests {
     /// Discover opens on artists like the listener's own once there are any; until then on
