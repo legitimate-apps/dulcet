@@ -3,6 +3,8 @@ import Foundation
 import ImageIO
 #if canImport(UIKit) && !os(watchOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 public struct DulcetArtworkFetchRequest: Sendable,
@@ -164,7 +166,11 @@ public extension DulcetArtworkLoading {
 /// the small list and queue thumbnails beside them. It gives that memory back when it is wanted:
 /// all of it when the system reports memory pressure, and all but the most recent
 /// ``backgroundByteCount`` when the app goes to the background, where it may play for hours and
-/// the system ends the largest apps first.
+/// the system ends the largest apps first. A Mac app stays open behind other windows for days, so
+/// there it gives the memory back when another app comes forward.
+///
+/// Core Animation keeps its own copy of a picture it has drawn for as long as the picture lives, so
+/// a full cache costs about twice its bound. The Mac's bound is smaller for that reason.
 @MainActor
 final class DulcetArtworkMemoryCache {
     private struct Entry {
@@ -186,7 +192,13 @@ final class DulcetArtworkMemoryCache {
     nonisolated(unsafe) private let memoryPressure: any DispatchSourceMemoryPressure
     nonisolated(unsafe) private var backgroundObserver: (any NSObjectProtocol)?
 
-    init(maximumByteCount: Int = 160 * 1024 * 1024, maximumEntryCount: Int = 400) {
+#if os(macOS)
+    nonisolated static let defaultByteCount = 96 * 1024 * 1024
+#else
+    nonisolated static let defaultByteCount = 160 * 1024 * 1024
+#endif
+
+    init(maximumByteCount: Int = DulcetArtworkMemoryCache.defaultByteCount, maximumEntryCount: Int = 400) {
         precondition(maximumByteCount > 0 && maximumEntryCount > 0)
         self.maximumByteCount = maximumByteCount
         self.maximumEntryCount = maximumEntryCount
@@ -196,8 +208,13 @@ final class DulcetArtworkMemoryCache {
         }
         memoryPressure.resume()
         #if canImport(UIKit) && !os(watchOS)
+        let leftForeground = UIApplication.didEnterBackgroundNotification
+        #elseif os(macOS)
+        let leftForeground = NSApplication.didResignActiveNotification
+        #endif
+        #if !os(watchOS)
         backgroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+            forName: leftForeground, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.trim(toByteCount: Self.backgroundByteCount) }
         }

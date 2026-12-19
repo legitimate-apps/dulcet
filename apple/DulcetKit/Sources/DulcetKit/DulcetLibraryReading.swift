@@ -196,6 +196,15 @@ public struct DulcetLibraryNotice: Sendable, Hashable, Identifiable {
     public let message: String
 }
 
+/// A screen that reads through the session, for telling one screen's fault from the server's.
+enum DulcetReaderSurface: Hashable {
+    case discoverHome
+    /// A library window or search model, forgotten when it opens or closes.
+    case model(ObjectIdentifier)
+
+    init(_ model: AnyObject) { self = .model(ObjectIdentifier(model)) }
+}
+
 /// The reader for the app's account, and everything about it that outlives one screen.
 @MainActor
 @Observable
@@ -232,6 +241,12 @@ public final class DulcetLibrarySession {
     @ObservationIgnored private var recoveryRetry: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var recoveryDelay: Duration = .seconds(1)
     @ObservationIgnored private var backgroundRecoveryRetries = 0
+    /// Screens whose reads got no answer. An answered reconnect does not clear a screen: the server
+    /// answered that, and the screen failed again.
+    @ObservationIgnored private var failingSurfaces: [DulcetReaderSurface: SurfaceFailures] = [:]
+    @ObservationIgnored private var answeredReconnects = 0
+    @ObservationIgnored private var recoveryRetryWait: Duration = .zero
+    @ObservationIgnored private var discoverHomeFailed = false
     private static let backgroundRecoveryRetryLimit = 3
     @ObservationIgnored private var noticeSequence = 0
     /// The reader to make once the previous one has closed.
@@ -451,17 +466,25 @@ public final class DulcetLibrarySession {
         readerGeneration += 1
         readerSetupFailed = false
         let generation = readerGeneration
+        forgetSurfaceFailures()
         refreshLibraryDepth()
 #if !os(tvOS)
+        discoverHomeFailed = false
         if let discover = (made as? any DulcetDiscoverProviding)?.openDiscover() {
             discoverSubscription = discover.observe { [weak self] publication in
                 guard let self, self.readerGeneration == generation,
                       self.account?.providerInstanceID == publication.providerInstanceId else { return }
                 guard publication.generation > (self.discoverPublication?.generation ?? -1) else { return }
                 self.discoverPublication = publication
-                if let home = publication.home,
-                   DulcetDiscoverStatus.home(home, connection: publication.connection).serverReadFailed {
-                    self.noteSurfaceTransportFailure()
+                // A publication repeats the failure it still shows; only a new one is news.
+                guard let home = publication.home else { return }
+                let failed = DulcetDiscoverStatus.home(home, connection: publication.connection).serverReadFailed
+                let isNew = failed && !self.discoverHomeFailed
+                self.discoverHomeFailed = failed
+                if isNew {
+                    self.noteSurfaceTransportFailure(from: .discoverHome)
+                } else if !failed, !home.wishesLoading, !home.shelves.contains(where: \.loading) {
+                    self.noteSurfaceAnswered(.discoverHome)
                 }
             }
             // The child begins unresolved. Its first refresh negotiates extensions before any
@@ -589,6 +612,7 @@ public final class DulcetLibrarySession {
         onConnectionEnvironmentChanged?(foreground, lastReachable != false)
         if foreground {
             reachability?.refreshCurrentPath()
+            forgetSurfaceFailures()
             reconnect()
         } else if !canRetryConnection() {
             endRecoveryRetries()
@@ -601,6 +625,7 @@ public final class DulcetLibrarySession {
     /// setup failed has nothing to reconnect: it is replaced by a new one, which connects.
     public func reconnect() {
         failedWindowReconnectRearms = 0
+        forgetSurfaceFailures()
         if reconnectInFlightGeneration == readerGeneration {
             // A reconnect is running: whatever is asked for now is answered by one follow-up
             // when it answers, however many arrive (§16.14, round 18).
@@ -736,6 +761,7 @@ public final class DulcetLibrarySession {
     private func beginRecoveryGrace() {
         releaseRecoveryGrace()
         endRecoveryRetries()
+        forgetSurfaceFailures()
         backgroundRecoveryRetries = Self.backgroundRecoveryRetryLimit
         if connectionFailure?.isTransportFailure == true { connectionFailure = nil }
         recoveryGrace = delays.schedule(after: Self.defaultRecoveryGrace) { [weak self] in
@@ -763,6 +789,7 @@ public final class DulcetLibrarySession {
         reachability?.stop()
         releaseHeldUnreachable()
         releaseRecoveryGrace()
+        forgetSurfaceFailures()
         endRecoveryRetries()
         lastReachable = nil
     }
@@ -785,10 +812,54 @@ public final class DulcetLibrarySession {
         scheduleRecoveryRetry()
     }
 
-    func noteSurfaceTransportFailure() {
+    /// A screen's read got no answer. The first failures ask for a reconnect at once, because the
+    /// server may have gone. A screen that fails again after each answered reconnect has a fault of
+    /// its own, and every reconnect re-reads every screen, so that screen then asks ever less often.
+    /// Another screen's failure, the connection's and playback's keep their own prompt retries.
+    func noteSurfaceTransportFailure(from surface: DulcetReaderSurface) {
         if heldUnreachable != nil { surfaceFailedDuringHeldLoss = true }
         surfaceFailureRevision += 1
-        scheduleRecoveryRetry()
+        var failures = failingSurfaces[surface] ?? SurfaceFailures()
+        failures.settling?.cancel()
+        failures.settling = nil
+        if failures.answeredReconnects != answeredReconnects {
+            failures.answeredReconnects = answeredReconnects
+            failures.count += 1
+        }
+        failingSurfaces[surface] = failures
+        let slowRetries = failures.count - Self.promptSurfaceRetries
+        guard slowRetries > 0 else { return scheduleRecoveryRetry() }
+        scheduleRecoveryRetry(after: min(.seconds(30 * (1 << min(slowRetries - 1, 8))), .seconds(600)))
+    }
+
+    /// The screen has its answer. It is well once it keeps it: a screen can read one page and
+    /// fail on the next after every reconnect.
+    func noteSurfaceAnswered(_ surface: DulcetReaderSurface) {
+        guard let failures = failingSurfaces[surface], failures.settling == nil else { return }
+        failingSurfaces[surface]?.settling = delays.schedule(after: Self.surfaceSettledPeriod) { [weak self] in
+            self?.failingSurfaces[surface] = nil
+        }
+    }
+
+    private struct SurfaceFailures {
+        var count = 0
+        /// ``answeredReconnects`` at the last failure counted: several failures of one screen
+        /// between two reconnects are one.
+        var answeredReconnects = -1
+        var settling: (any DulcetLibraryReaderCancellable)?
+    }
+
+    private static let promptSurfaceRetries = 3
+    private static let surfaceSettledPeriod: Duration = .seconds(90)
+
+    /// A screen that closed leaves its wait behind it.
+    func forgetSurface(_ surface: DulcetReaderSurface) {
+        failingSurfaces.removeValue(forKey: surface)?.settling?.cancel()
+    }
+
+    private func forgetSurfaceFailures() {
+        failingSurfaces.values.forEach { $0.settling?.cancel() }
+        failingSurfaces = [:]
     }
 
     /// A new server answer retires transport failures from older connection attempts.
@@ -807,17 +878,25 @@ public final class DulcetLibrarySession {
         return foreground || backgroundRecoveryRetries > 0
     }
 
-    private func scheduleRecoveryRetry() {
-        guard recoveryRetry == nil, canRetryConnection(), lastReachable == true, heldUnreachable == nil,
+    private func scheduleRecoveryRetry(after slow: Duration? = nil) {
+        guard canRetryConnection(), lastReachable == true, heldUnreachable == nil,
               mode == .connected, !serverIdentityRejected else { return }
+        let wait = slow ?? recoveryDelay
+        if let recoveryRetry {
+            // A screen's slow retry never holds back one the connection or playback needs sooner.
+            guard wait < recoveryRetryWait else { return }
+            recoveryRetry.cancel()
+        }
         let generation = readerGeneration
-        let wait = recoveryDelay
+        recoveryRetryWait = wait
         // A server can restart on the same path. Leave time within the five-second recovery
         // target for the reconnect and revalidation even when earlier retries all failed.
-        recoveryDelay = min(recoveryDelay * 2, .seconds(3))
+        if slow == nil { recoveryDelay = min(recoveryDelay * 2, .seconds(3)) }
         recoveryRetry = delays.schedule(after: wait) { [weak self] in
             guard let self else { return }
             self.recoveryRetry = nil
+            // The reconnect this retry owed is made when the path returns, if it only blinked.
+            if self.heldUnreachable != nil { self.surfaceFailedDuringHeldLoss = true }
             guard self.readerGeneration == generation, self.canRetryConnection(), !self.serverIdentityRejected,
                   self.lastReachable == true, self.heldUnreachable == nil, self.mode == .connected else { return }
             if !self.foreground { self.backgroundRecoveryRetries -= 1 }
@@ -851,6 +930,7 @@ public final class DulcetLibrarySession {
             library.refreshMyLibrary()
         }
         if connection.epochKnown {
+            answeredReconnects += 1
             connectionFailure = nil
             serverReportsNoEpoch = connection.serverReportsNoEpoch
             let hasFailedWindow = surfaceFailedDuringAttempt ||
@@ -866,6 +946,8 @@ public final class DulcetLibrarySession {
         } else if let error = connection.error, error != .cancelled, error != .closed {
             connectionFailure = error
             if error.isTransportFailure {
+                // The server itself has gone, so the screens' failures are the outage's.
+                forgetSurfaceFailures()
                 scheduleRecoveryRetry()
             } else {
                 endRecoveryRetries()
@@ -880,11 +962,13 @@ public final class DulcetLibrarySession {
     // MARK: Windows
 
     func register(_ window: DulcetLibraryWindowModel) {
+        forgetSurface(DulcetReaderSurface(window))
         windows.add(window)
     }
 
     func unregister(_ window: DulcetLibraryWindowModel) {
         windows.remove(window)
+        forgetSurface(DulcetReaderSurface(window))
     }
 
     /// Records the favourite state of every entity a screen was shown, so surfaces that hold an
@@ -1303,9 +1387,10 @@ public final class DulcetLibraryWindowModel {
         if let lastWindowSequence, window.sequence < lastWindowSequence { return }
         lastWindowSequence = window.sequence
         if window.freshness.isConnectionFailure {
-            session?.noteSurfaceTransportFailure()
+            session?.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
         } else if window.freshness == .live, self.window?.freshness != .live {
             session?.noteFreshServerAnswer()
+            session?.noteSurfaceAnswered(DulcetReaderSurface(self))
         }
         session?.observe(window.items)
         if let header = window.header { session?.observe([header]) }
@@ -1427,10 +1512,11 @@ public final class DulcetReaderSearchModel {
                 guard let self, let session, self.subscriptionRevision == revision,
                       publication.query == self.query else { return }
                 if publication.scope.isConnectionFailure {
-                    session.noteSurfaceTransportFailure()
+                    session.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
                 } else if publication.scope == .serverAndDevice,
                           self.current?.scope != .serverAndDevice || !self.subscriptionAnswered {
                     session.noteFreshServerAnswer()
+                    session.noteSurfaceAnswered(DulcetReaderSurface(self))
                 }
                 self.publication = publication
                 self.publicationSource = source
@@ -1460,6 +1546,7 @@ public final class DulcetReaderSearchModel {
         subscription?.close()
         subscription = nil
         subscribedGeneration = nil
+        session?.forgetSurface(DulcetReaderSurface(self))
     }
 
     /// The publication for the text in the field: an older query's rows are not shown under a
