@@ -167,10 +167,12 @@ public extension DulcetArtworkLoading {
 /// all of it when the system reports memory pressure, and all but the most recent
 /// ``backgroundByteCount`` when the app goes to the background, where it may play for hours and
 /// the system ends the largest apps first. A Mac app stays open behind other windows for days, so
-/// there it gives the memory back when another app comes forward.
+/// there it gives all of it back when another app comes forward; the covers in view stay, because
+/// their tiles hold them.
 ///
 /// Core Animation keeps its own copy of a picture it has drawn for as long as the picture lives, so
-/// a full cache costs about twice its bound. The Mac's bound is smaller for that reason.
+/// a full cache costs about twice its bound. The Mac's bound is smaller for that reason: about 45
+/// covers to scroll back over, and the disk cache behind them.
 @MainActor
 final class DulcetArtworkMemoryCache {
     private struct Entry {
@@ -187,13 +189,18 @@ final class DulcetArtworkMemoryCache {
     private let maximumEntryCount: Int
 
     /// What a cache keeps while the app is in the background: the covers last drawn, such as the
-    /// queue's and the player's, for the moment the app comes back.
+    /// queue's and the player's, for the moment the app comes back. A Mac's window is still there
+    /// with its covers, so it needs none.
+#if os(macOS)
+    static let backgroundByteCount = 0
+#else
     static let backgroundByteCount = 32 * 1024 * 1024
+#endif
     nonisolated(unsafe) private let memoryPressure: any DispatchSourceMemoryPressure
     nonisolated(unsafe) private var backgroundObserver: (any NSObjectProtocol)?
 
 #if os(macOS)
-    nonisolated static let defaultByteCount = 96 * 1024 * 1024
+    nonisolated static let defaultByteCount = 48 * 1024 * 1024
 #else
     nonisolated static let defaultByteCount = 160 * 1024 * 1024
 #endif

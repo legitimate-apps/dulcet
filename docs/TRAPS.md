@@ -1068,3 +1068,6 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     picture is released, so any limit on decoded pixels costs about twice what it says. Drop the picture in `onDisappear` and let the bounded cache serve the way
     back; attach a remembered answer to the image itself (`DulcetImageVerdict`). `leaks --traceTree`
     on a surviving `CGImage` names its holder.
+    A page that builds its shelves at once has the same cost without a lazy grid: its tiles never
+    disappear, so `onDisappear` releases nothing. Listen Now on the Mac held 82 covers where about 20
+    fit. `DulcetViewportReach` drops those more than half a viewport away.
