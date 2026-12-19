@@ -15,9 +15,9 @@ enum DulcetStorefrontMetrics {
     /// The album's cover over the corner of its artist's photo.
     static let cornerCoverSize: CGFloat = 48
     /// The shade behind a card's caption: where it starts, and where it is full, at the caption's top.
-    static let shadeStart: CGFloat = 0.35
-    static let shadeFull: CGFloat = 0.72
-    static let shadeOpacity: CGFloat = 0.86
+    static let shadeStart: CGFloat = 0.5
+    static let shadeFull: CGFloat = 0.8
+    static let shadeOpacity: CGFloat = 0.62
     /// Songs in one column before the grid continues to the side.
     static let songsPerColumn = 4
     static let rankColumnWidth: CGFloat = 24
@@ -80,6 +80,18 @@ struct DulcetStorefrontCard: Identifiable, Hashable, Sendable {
         }
     }
 
+    /// The albums a shelf of New puts last, because the cards above it have them. Until every source of
+    /// the cards has answered, the newest releases stand in for them: they are always the first cards.
+    /// Just Added also leaves the first two of New Releases, drawn right above it, for later.
+    static func shownAbove(_ shelf: DulcetListenNowShelf, cards: [Self],
+                           shelves: [DulcetListenNowShelf: [DulcetReaderItem]]) -> Set<DulcetProviderItemID> {
+        guard shelf == .newReleases || shelf == .newest else { return [] }
+        let releases = shelves[.newReleases] ?? []
+        let onCards = cards.isEmpty ? Set(releases.prefix(newReleases).map(\.id)) : Set(cards.map(\.id))
+        guard shelf == .newest else { return onCards }
+        return onCards.union(DulcetListenNowPicks.arranged(releases, shownAbove: onCards).prefix(2).map(\.id))
+    }
+
     private static func releaseLabel(_ item: DulcetReaderItem) -> String {
         let types = item.releaseTypes.map { $0.lowercased() }
         if types.contains("ep") { return DulcetStrings.newLabelEP }
@@ -90,9 +102,9 @@ struct DulcetStorefrontCard: Identifiable, Hashable, Sendable {
         guard let count = item.songCount, count > 0 else { return String() }
         let songs = DulcetStrings.readerCount(.tracks, count)
         if dated, let date = DulcetReleaseDay.text(item.releaseDate, width: .wide, now: now, calendar: calendar) {
-            return DulcetStrings.newOutOnServer(date, songs)
+            return DulcetStrings.newCardCaption(date, songs)
         }
-        return DulcetStrings.newOnServer(songs)
+        return songs
     }
 }
 
@@ -132,10 +144,12 @@ struct DulcetStorefrontView: View {
 
     var body: some View {
         DulcetReaderPage(title: DulcetSidebarDestination.browse.windowTitle, sectionSpacing: 0) { width in
-            DulcetStorefrontCards(cards: DulcetStorefrontCard.plan(shownItems, outcomes: outcomes), width: width)
+            let cards = DulcetStorefrontCard.plan(shownItems, outcomes: outcomes)
+            DulcetStorefrontCards(cards: cards, width: width)
             DulcetShelfPageState(outcomes: outcomes, shelves: Self.shelves + [.random]) { EmptyView() }
             ForEach(Self.shelves) { shelf in
-                DulcetListenNowShelfView(shelf: shelf, width: width)
+                DulcetListenNowShelfView(shelf: shelf, width: width,
+                    shownAbove: DulcetStorefrontCard.shownAbove(shelf, cards: cards, shelves: shownItems))
             }
             if store.librarySession?.discoverPublication?.access.discoverAvailable == true,
                let reader = store.librarySession?.discover {
@@ -280,7 +294,7 @@ private struct DulcetStorefrontCardView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(card.label.localizedUppercase)
                         .font(.caption2.weight(.semibold))
-                        .dulcetForeground(.accentTextOnWindow)
+                        .dulcetForeground(.secondaryTextOnWindow)
                         .lineLimit(lines)
                     Text(verbatim: card.item.displayTitle)
                         .font(.title3)
@@ -293,6 +307,14 @@ private struct DulcetStorefrontCardView: View {
                 }
                 .multilineTextAlignment(.leading)
                 picture
+                // At the accessibility sizes the line would cover the picture, so it goes under it.
+                if dynamicTypeSize.isAccessibilitySize, !card.caption.isEmpty {
+                    Text(card.caption)
+                        .font(.subheadline)
+                        .dulcetForeground(.secondaryTextOnWindow)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(width: width, alignment: .leading)
             .contentShape(Rectangle())
@@ -423,29 +445,32 @@ private struct DulcetStorefrontPicture: View {
             .frame(width: width, height: height, alignment: .top)
             .clipped()
             .overlay {
-                LinearGradient(stops: [
-                    .init(color: .clear, location: DulcetStorefrontMetrics.shadeStart),
-                    .init(color: .black.opacity(DulcetStorefrontMetrics.shadeOpacity), location: DulcetStorefrontMetrics.shadeFull),
-                ], startPoint: .top, endPoint: .bottom)
+                if captioned {
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: DulcetStorefrontMetrics.shadeStart),
+                        .init(color: .black.opacity(DulcetStorefrontMetrics.shadeOpacity), location: DulcetStorefrontMetrics.shadeFull),
+                    ], startPoint: .top, endPoint: .bottom)
+                }
             }
             HStack(spacing: DulcetSpacing.sm) {
                 if photo?.artwork != nil {
                     DulcetArtworkView(artwork: card.item.artwork, size: DulcetStorefrontMetrics.cornerCoverSize, showsBorder: true)
                 }
-                caption
+                if captioned { caption }
             }
             .padding(DulcetSpacing.sm)
         }
         .frame(width: width, height: height)
     }
 
+    private var captioned: Bool { !dynamicTypeSize.isAccessibilitySize && !card.caption.isEmpty }
+
     private var caption: some View {
         Text(card.caption)
             .font(.subheadline)
             .dulcetForeground(.primaryTextOnArtworkTint)
-            .multilineTextAlignment(.leading)
-            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
-            .minimumScaleFactor(0.7)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
     }
 }
 
@@ -582,8 +607,12 @@ private struct DulcetShelfSongMenu: ViewModifier {
 /// Discover's new releases by artists already on the server, each with its wish button.
 struct DulcetStorefrontNotOnServer: View {
     @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model: DulcetDiscoverModel
     let width: CGFloat
+    private var tileWidth: CGFloat {
+        DulcetListenNowShelfMetrics.tileWidth(pageWidth: width, accessibilityText: dynamicTypeSize.isAccessibilitySize)
+    }
 
     init(reader: any DulcetDiscoverReading, width: CGFloat) {
         _model = State(initialValue: .init(reader: reader))
@@ -603,7 +632,7 @@ struct DulcetStorefrontNotOnServer: View {
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
             if let page = state?.page, case let items = Self.shown(page.items), !items.isEmpty {
                 let source = DulcetWishSource(type: "shelf", id: shelf.rawValue)
-                DulcetShelfHeader(title: DulcetStrings.newNotOnServer, subtitle: DulcetStrings.newNotOnServerSubtitle,
+                DulcetShelfHeader(title: DulcetStrings.newNotOnServer,
                                   identifier: "dulcet.new.notOnServer.all") {
                     store.pushReaderPage(.discoverPage(nil))
                 }
@@ -611,7 +640,7 @@ struct DulcetStorefrontNotOnServer: View {
                     LazyHStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
                         ForEach(items, id: \.id) { item in
                             DulcetDiscoverShelfItem(model: model, item: item, source: source,
-                                identifier: "dulcet.new.notOnServer.item.\(item.id)", style: .tile,
+                                identifier: "dulcet.new.notOnServer.item.\(item.id)", style: .tile, side: tileWidth,
                                 refreshedAt: page.age.fromDeviceCache || page.refreshError != nil ? nil : page.age.receivedAt,
                                 releaseText: DulcetReleaseDay.line(item.releaseDate),
                                 navigate: { store.pushReaderPage(.discoverPage(.metadata($0, source))) },

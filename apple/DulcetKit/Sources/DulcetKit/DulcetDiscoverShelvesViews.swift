@@ -227,6 +227,8 @@ struct DulcetDiscoverShelfItem: View {
     let source: DulcetWishSource
     let identifier: String
     var style: Style = .row
+    /// A tile's width, where its neighbours on another page are not Discover's own.
+    var side: CGFloat = Self.tileSide
     var refreshedAt: Date? = nil
     /// When the record came out or will, under the artist on a tile; nil draws no line.
     var releaseText: String? = nil
@@ -271,7 +273,6 @@ struct DulcetDiscoverShelfItem: View {
         }
     }
     private var tile: some View {
-        let side = Self.tileSide
         let circle = item.kind == "artist"
         return VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
             ZStack(alignment: .topLeading) {

@@ -215,6 +215,8 @@ object Schema {
         CREATE INDEX IF NOT EXISTS track_release_date ON track(release_date, album_id);
         CREATE INDEX IF NOT EXISTS track_hi_res ON track(album_id, folder_id) WHERE bit_depth >= 24 AND sample_rate > 48000;
         """.trimIndent(),
+        // When the album behind a MusicBrainz release id first came out in any edition (FirstReleases).
+        "CREATE TABLE IF NOT EXISTS album_first_release (mbz_album_id TEXT PRIMARY KEY, released TEXT NOT NULL) WITHOUT ROWID;",
     )
 
     private fun installJournal(s: Db.Session) = with(s) {

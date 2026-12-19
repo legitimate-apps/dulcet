@@ -5,28 +5,28 @@ import SwiftUI
 enum DulcetListenNowHeroMetrics {
     /// A card is a little taller than wide, the shape of Music's Top Picks: a square cover over a
     /// band of its own colour that carries the title.
-    static let heightPerWidth: CGFloat = 1.3
+    static let heightPerWidth: CGFloat = 1.34
     static let maximumCardWidth: CGFloat = 330
-    /// How much of the next card shows at the trailing edge on a phone, so the row says it scrolls.
+    /// A card's share of a phone's width: 255 points of 414, as Music's are, with the next one half in view.
+    static let cardWidthPerPage: CGFloat = 0.616
+    /// How much of the next card shows at the trailing edge when a card is as wide as a phone lets it be.
     static let nextCardPeek: CGFloat = 44
     static let cornerRadius: CGFloat = 22
-    static let playButtonSize: CGFloat = 46
+    static let playButtonSize: CGFloat = 40
     static let shadowRadius: CGFloat = 14
     static let shadowOffset: CGFloat = 6
     /// How far a card's cover drifts against its card while the row pages (motion off: none).
     static let parallax: CGFloat = 40
-    /// A card leaving the centre of the row settles back a little, as Music's do.
-    static let pagedScale: CGFloat = 0.93
     static let pressedScale: CGFloat = 0.97
     /// Pulled down, the row grows from its bottom edge by this fraction of the pull's distance.
     static let stretchPerPoint: CGFloat = 0.0012
     /// Scrolled up, the row fades out across this distance as the page passes over it.
     static let fadeDistance: CGFloat = 420
 
-    /// The width of one card on a page `pageWidth` wide with `inset` margins: on a phone one card
-    /// and a peek of the next, elsewhere never wider than `maximumCardWidth`.
-    static func cardWidth(pageWidth: CGFloat, inset: CGFloat) -> CGFloat {
-        max(200, min(maximumCardWidth, pageWidth - inset * 2 - nextCardPeek))
+    /// The width of one card on a page `pageWidth` wide with `inset` margins, never wider than
+    /// `maximumCardWidth`. The accessibility sizes take the width of the phone but a peek.
+    static func cardWidth(pageWidth: CGFloat, inset: CGFloat, accessibilityText: Bool = false) -> CGFloat {
+        max(200, min(maximumCardWidth, accessibilityText ? pageWidth - inset * 2 - nextCardPeek : pageWidth * cardWidthPerPage))
     }
 
     /// The row's scale for a top edge `offset` points below where it rests: up to grow on a pull,
@@ -47,32 +47,30 @@ enum DulcetListenNowHeroMetrics {
 /// Hidden when nothing personal is known yet; the shelves below still show.
 struct DulcetListenNowHero: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dulcetListenNowZoom) private var zoom
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let picks: [DulcetListenNowPick]
     let width: CGFloat
 
     var body: some View {
         if !picks.isEmpty {
             let inset = DulcetLibraryMetrics.horizontalInset(forWidth: width)
-            let cardWidth = DulcetListenNowHeroMetrics.cardWidth(pageWidth: width, inset: inset)
+            let cardWidth = DulcetListenNowHeroMetrics.cardWidth(pageWidth: width, inset: inset,
+                accessibilityText: dynamicTypeSize.isAccessibilitySize)
             let motion = !reduceMotion
-            VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text(DulcetStrings.homeTopPicks)
                     .font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
+                    // Six cards at most. One whose words need more height at the largest sizes makes the row taller.
+                    HStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
                         ForEach(Array(picks.enumerated()), id: \.element.id) { index, pick in
                             DulcetListenNowPickCard(pick: pick, index: index, width: cardWidth)
-                                .scrollTransition(axis: .horizontal) { content, phase in
-                                    content
-                                        .scaleEffect(motion && !phase.isIdentity ? DulcetListenNowHeroMetrics.pagedScale : 1)
-                                        .opacity(phase.isIdentity ? 1 : 0.8)
-                                }
                                 .transition(motion ? .opacity.combined(with: .scale(scale: 0.96)) : .opacity)
                         }
                     }
                     .scrollTargetLayout()
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, DulcetSpacing.xs)
                 }
                 .scrollTargetBehavior(.viewAligned)
@@ -125,18 +123,45 @@ private struct DulcetListenNowPickCard: View {
                 .accessibilityLabel(DulcetStrings.homePickOpen(pick.reason.text, pick.title, pick.subtitle))
                 .accessibilityIdentifier("dulcet.listenNow.hero.card.\(index)")
                 playButton
-                    .padding(DulcetSpacing.md)
+                    .padding(DulcetSpacing.sm)
             }
-            .frame(width: width, height: height)
+            .frame(width: width)
             .dulcetZoomSource(pick.route, in: zoom)
         }
         .onChange(of: store.librarySession?.isOnline) { _, _ in withoutPicture = [] }
     }
 
     private var card: some View {
-        ZStack(alignment: .bottomLeading) {
-            // The card's colour is its artwork's: the field the player draws behind the same cover.
+        content
+        // The card's colour is its artwork's: the field the player draws behind the same cover.
+        .background {
             DulcetPlayerBackdrop(artwork: pick.artworks.first ?? DulcetArtwork.derived(seed: pick.id, serverID: String(), artworkKey: nil))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: DulcetListenNowHeroMetrics.cornerRadius, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: DulcetListenNowHeroMetrics.cornerRadius, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: DulcetListenNowHeroMetrics.shadowRadius,
+                y: DulcetListenNowHeroMetrics.shadowOffset)
+    }
+
+    /// The words over the foot of the cover, or, at the accessibility sizes, under it on the plain colour.
+    @ViewBuilder private var content: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 0) {
+                fadingCover
+                caption.frame(maxHeight: .infinity, alignment: .topLeading)
+            }
+            .frame(width: width, alignment: .leading)
+            .frame(minHeight: height, maxHeight: .infinity)
+        } else {
+            ZStack(alignment: .bottomLeading) {
+                fadingCover.frame(maxHeight: .infinity, alignment: .top)
+                caption
+            }
+            .frame(width: width, height: height)
+        }
+    }
+
+    private var fadingCover: some View {
             cover
                 .frame(width: width, height: width)
                 .scrollTransition(axis: .horizontal) { content, phase in
@@ -147,19 +172,18 @@ private struct DulcetListenNowPickCard: View {
                     LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)],
                                    startPoint: .top, endPoint: .bottom)
                 }
-                .frame(maxHeight: .infinity, alignment: .top)
-            DulcetListenNowPickCaption(title: pick.title, subtitle: pick.subtitle)
+    }
+
+    /// Clear of the Play button in the corner: beside it, or above it at the accessibility sizes, whose
+    /// words need the whole width.
+    private var caption: some View {
+        let clearance = DulcetListenNowHeroMetrics.playButtonSize + DulcetSpacing.sm + DulcetSpacing.xs
+        let large = dynamicTypeSize.isAccessibilitySize
+        return DulcetListenNowPickCaption(title: pick.title, subtitle: pick.subtitle)
             .multilineTextAlignment(.leading)
             .padding(.leading, DulcetSpacing.md)
-            // Clear of the Play button at the trailing corner.
-            .padding(.trailing, DulcetListenNowHeroMetrics.playButtonSize + DulcetSpacing.md * 2)
-            .padding(.bottom, DulcetSpacing.md)
-        }
-        .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: DulcetListenNowHeroMetrics.cornerRadius, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: DulcetListenNowHeroMetrics.cornerRadius, style: .continuous))
-        .shadow(color: .black.opacity(0.18), radius: DulcetListenNowHeroMetrics.shadowRadius,
-                y: DulcetListenNowHeroMetrics.shadowOffset)
+            .padding(.trailing, large ? DulcetSpacing.md : clearance)
+            .padding(.bottom, large ? clearance : DulcetSpacing.md)
     }
 
     @ViewBuilder private var cover: some View {
@@ -211,6 +235,7 @@ private struct DulcetListenNowPickCard: View {
                 .frame(width: DulcetListenNowHeroMetrics.playButtonSize, height: DulcetListenNowHeroMetrics.playButtonSize)
                 .contentTransition(.symbolEffect(.replace))
                 .dulcetHeroGlassCircle()
+                .contentShape(Circle().inset(by: (DulcetListenNowHeroMetrics.playButtonSize - DulcetMetrics.minimumTouchTarget) / 2))
         }
         .buttonStyle(DulcetPressedCardStyle(reduceMotion: reduceMotion))
         .accessibilityLabel(playing ? DulcetStrings.pause : DulcetStrings.homePlay(pick.title))
@@ -261,7 +286,7 @@ struct DulcetListenNowPickCaption: View {
             if !subtitle.isEmpty {
                 Text(verbatim: subtitle)
                     .font(.subheadline)
-                    .lineLimit(2)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 2)
                     .dulcetForeground(.secondaryTextOnArtworkTint)
             }
         }

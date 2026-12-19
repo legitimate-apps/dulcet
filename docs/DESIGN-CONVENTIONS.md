@@ -159,7 +159,7 @@ A screen picks a text style; it never sets a point or sp size.
 
 | Role | Apple | Android phone | Android TV |
 |---|---|---|---|
-| page title | system large title (`.navigationTitle`); tvOS `DulcetTVPageTitle` (`DulcetDesignSystem.swift`) | `TopAppBar` title (`LargeTopAppBar` on roots) | `TvPageHeader`: `displaySmall` |
+| page title | system large title (`.navigationTitle`), beside the account button on iPhone's tab roots (`DulcetRootTitle`); tvOS `DulcetTVPageTitle` (`DulcetDesignSystem.swift`) | `TopAppBar` title (`LargeTopAppBar` on roots) | `TvPageHeader`: `displaySmall` |
 | detail title | `DulcetDetailHeader`: `.largeTitle` bold beside the artwork, `.title2` bold stacked | `LibraryDetailHeader` | the TV detail page's header |
 | section heading | `DulcetShelfHeader` | `DulcetSectionHeader(role = Shelf)`: `titleLarge`; `role = Detail`: `titleMedium` | shelf `headlineSmall`; settings `TvSettingsHeader` |
 | row title / secondary | `.body` / `.subheadline` in the secondary colour; duration `.monospacedDigit()` | `bodyLarge` / `bodyMedium` `onSurfaceVariant`; meta lines `MetadataText` | tv-material `ListItem` defaults; meta lines `tvMetaLineStyle()` |

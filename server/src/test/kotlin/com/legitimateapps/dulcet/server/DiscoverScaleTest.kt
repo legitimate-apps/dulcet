@@ -29,7 +29,7 @@ class DiscoverScaleTest {
             statements++
             val s = sql.lowercase().replace(Regex("\\s+"), " ").replace(Regex("\\s*=\\s*"), "=")
             if (s.startsWith("select") && Regex("from track(?: t)? where").containsMatchIn(s) &&
-                !s.contains("where id=") && !s.contains("where t.id=") &&
+                !s.contains("where id=") && !s.contains("where t.id=") && !s.contains("where id in (?") &&
                 !s.contains("album_id=?") && !s.contains("mbz_recording_id=?")) catalogReads++
             if (s.startsWith("select") && "from wishlist_rejected_match" in s) rejectionReads++
         }

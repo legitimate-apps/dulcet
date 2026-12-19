@@ -46,15 +46,6 @@ public enum DulcetListenNowShelf: String, CaseIterable, Sendable, Hashable, Iden
         }
     }
 
-    /// The line under the heading, where the heading alone leaves a question.
-    var subtitle: String? {
-        switch self {
-        case .hearTheRest: DulcetStrings.homeHearTheRestSubtitle
-        case .topSongs: DulcetStrings.newTopSongsSubtitle
-        default: nil
-        }
-    }
-
     /// An album's line on these shelves: its artist. A library's year is often its edition's, and beside
     /// a record decades older it reads as a mistake; the album's own page has room to say which it is.
     func tileSubtitle(_ item: DulcetReaderItem) -> String? {
@@ -91,7 +82,6 @@ struct DulcetListenNowView: View {
         let picks = DulcetListenNowPicks.plan(shownItems, savedSongs: savedSongs)
 #endif
         let zoomOwners = zoomOwners(picks)
-        let shownAbove = DulcetListenNowPicks.shownAboveHearTheRest(picks, recent: shownItems[.recent] ?? [])
         DulcetReaderPage(title: DulcetSidebarDestination.listenNow.windowTitle, sectionSpacing: 0) { width in
 #if !os(tvOS)
             // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
@@ -112,7 +102,7 @@ struct DulcetListenNowView: View {
                     takesArrivalFocus: shelf == arrivalShelf,
                     zoomedElsewhere: { zoomOwners[$0].map { $0 != shelf } ?? false },
                     savedSongs: savedSongs,
-                    shownAbove: shelf == .hearTheRest ? shownAbove : [])
+                    shownAbove: DulcetListenNowPicks.shownAbove(shelf, picks: picks, shelves: shownItems))
             }
 #if !os(tvOS)
             DulcetListenNowFeed(shelf: .newReleases)
@@ -379,11 +369,12 @@ struct DulcetListenNowShelfView: View {
                 if shows(window) {
                     VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                         DulcetShelfHeader(title: DulcetListenNowPicks.shelfTitle(shelf, items: window.items),
-                            subtitle: shelf.subtitle, identifier: "dulcet.listenNow.\(shelf.rawValue).all") {
+                            identifier: "dulcet.listenNow.\(shelf.rawValue).all") {
                             store.pushReaderPage(.listenNowShelf(shelf))
                         }
 #if !os(tvOS)
-                        if shelf == .newSongs || shelf == .topSongs {
+                        // Songs are rows wherever they are: a cover on its own looks like an album, and opens one.
+                        if window.items.allSatisfy({ $0.kind == .track }) {
                             DulcetShelfSongGrid(window: window, shelf: shelf, width: width)
                         } else {
                             tiles(window, model: model)
@@ -458,9 +449,7 @@ struct DulcetListenNowShelfView: View {
     }
     private func shelfItems(_ items: [DulcetReaderItem]) -> [DulcetReaderItem] {
         if shelf.seedArtist(in: items) != nil { return Array(items.dropFirst()) }
-        if !shownAbove.isEmpty {
-            return items.filter { !shownAbove.contains($0.id) } + items.filter { shownAbove.contains($0.id) }
-        }
+        if !shownAbove.isEmpty { return DulcetListenNowPicks.arranged(items, shownAbove: shownAbove) }
         guard shelf == .dailyMix else { return items }
         func hasCandidate(_ item: DulcetReaderItem) -> Bool {
             item.artwork.remoteReference.map { !missingMixPictures.contains($0) } ?? false
@@ -474,7 +463,11 @@ struct DulcetListenNowShelfView: View {
         if offline && shelf == .newest { return false }
 #endif
         if offline && [.random, .rediscover].contains(shelf) { return false }
-        return !shelfItems(window.items).isEmpty && !(shelf == .frequent && window.items.map(\.id) == recentItems)
+        return !shelfItems(window.items).isEmpty && !repeatsThePage(window) && !(shelf == .frequent && window.items.map(\.id) == recentItems)
+    }
+    /// Hear the Rest with nothing on it that the page has not already shown higher up.
+    private func repeatsThePage(_ window: DulcetLibraryWindow) -> Bool {
+        shelf == .hearTheRest && window.items.allSatisfy { shownAbove.contains($0.id) }
     }
 #if os(tvOS)
     /// Apple TV's page has no state of its own: its newest shelf stands in for the page.
@@ -489,7 +482,7 @@ struct DulcetListenNowShelfView: View {
 
     private func outcome(_ window: DulcetLibraryWindow?) -> DulcetShelfOutcome {
         guard let window else { return .waiting }
-        if shows(window) { return .shown }
+        if shows(window) || (window.hasContent && repeatsThePage(window)) { return .shown }
         switch window.freshness {
         case .loading: return .waiting
         case let .unavailable(reason): return .unavailable(reason)

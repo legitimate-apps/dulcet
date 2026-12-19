@@ -152,8 +152,14 @@ struct ListenNowTopPicksTests {
         #expect(picks.map(\.title) == ["Crooked Rain", "Brighten the Corners"])
         #expect(picks[0].subtitle.contains("3") && picks[0].subtitle.contains("12"))
         #expect(DulcetListenNowPicks.plan([.hearTheRest: [first], .recent: [first]]).first?.title == "Brighten the Corners")
-        #expect(DulcetListenNowPicks.shownAboveHearTheRest(picks, recent: [first, album("a7", "Spit"), album("a8", "Later")])
-            == Set([first.id, second.id, album("a7", "Spit").id]))
+        let spit = album("a7", "Spit"), later = album("a8", "Later"), third = album("a3", "Wowee Zowee")
+        let shelves: [DulcetListenNowShelf: [DulcetReaderItem]] =
+            [.recent: [first, spit, later], .hearTheRest: [first, second, third]]
+        #expect(DulcetListenNowPicks.shownAbove(.hearTheRest, picks: picks, shelves: shelves) == Set([first.id, second.id, spit.id]))
+        // Heavy Rotation comes after Hear the Rest has opened on the third.
+        let above = DulcetListenNowPicks.shownAbove(.frequent, picks: picks, shelves: shelves)
+        #expect(DulcetListenNowPicks.arranged([first, later, third], shownAbove: above).map(\.id.rawID) == ["a8", "a1", "a3"])
+        #expect(DulcetListenNowPicks.shownAbove(.rediscover, picks: picks, shelves: shelves).isEmpty)
     }
 
     /// A recently played playlist stands in for Jump Back In when no album has been played.
@@ -191,8 +197,8 @@ struct ListenNowTopPicksTests {
         typealias M = DulcetListenNowHeroMetrics
         // One card and a peek of the next on a phone; never a wall-to-wall card on a wide page.
         let phone: CGFloat = M.cardWidth(pageWidth: 402, inset: 20)
-        let expected: CGFloat = 402 - 40 - M.nextCardPeek
-        #expect(abs(phone - expected) < 0.001)
+        #expect(phone > 200 && phone < 402 * 0.65)
+        #expect(abs(M.cardWidth(pageWidth: 414, inset: 20) - 255) < 0.1)
         #expect(M.cardWidth(pageWidth: 1200, inset: 40) == M.maximumCardWidth)
         // Resting: drawn as laid out.
         #expect(M.stretchScale(offset: 0) == 1)
@@ -235,6 +241,22 @@ struct StorefrontCardTests {
             release("some songs here", "partlyHeld", held: true), release("somebody else's", "notHeld"),
         ]).map(\.id) == ["wanted"])
         #expect(DulcetStorefrontNotOnServer.shown([release("older server", "notHeld")]).isEmpty)
+    }
+
+    /// Three shelves once opened on the same three records. A card's album goes last in New Releases and
+    /// Just Added, and so does what New Releases then opens on in Just Added. Nothing is dropped.
+    @Test func theCardsAlbumsGoLastInTheShelvesUnderThem() {
+        let releases = (1...6).map { album("n\($0)", "New \($0)") }
+        let shelves: [DulcetListenNowShelf: [DulcetReaderItem]] = [.newReleases: releases, .newest: releases]
+        func order(_ shelf: DulcetListenNowShelf, _ cards: [DulcetStorefrontCard]) -> [String] {
+            DulcetListenNowPicks.arranged(releases, shownAbove: DulcetStorefrontCard.shownAbove(shelf, cards: cards, shelves: shelves)).map(\.id.rawID)
+        }
+        // The same before the cards are up and after, so no shelf changes under the listener.
+        for cards in [[], DulcetStorefrontCard.plan(shelves, outcomes: answered)] {
+            #expect(order(.newReleases, cards) == ["n4", "n5", "n6", "n1", "n2", "n3"])
+            #expect(order(.newest, cards) == ["n6", "n1", "n2", "n3", "n4", "n5"])
+        }
+        #expect(DulcetStorefrontCard.shownAbove(.hiRes, cards: [], shelves: shelves).isEmpty)
     }
 
     @Test func cardsWaitForEveryShelfTheyComeFrom() {
