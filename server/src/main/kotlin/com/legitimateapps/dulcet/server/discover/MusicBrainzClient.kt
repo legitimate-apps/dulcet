@@ -63,6 +63,11 @@ class MusicBrainzClient(private val http:PoliteHttp,private val cache:DiscoverCa
         return combineCached(parts,parts.flatMap { it.value.items }.distinctBy { it.releaseMbid })
     }
     suspend fun release(releaseMbid:String)=load("/ws/2/release/${canonicalMbid(releaseMbid)}",mapOf("inc" to "recordings+artist-credits+release-groups+url-rels")) { edition(it,null) }
+    val enabled get() = settings.enabled
+    /** When the album that [releaseMbid] is an edition of first came out; null when MusicBrainz has no date. */
+    suspend fun firstReleaseDate(releaseMbid:String):Cached<String?> = load("/ws/2/release/${canonicalMbid(releaseMbid)}",mapOf("inc" to "release-groups"),30*DiscoverCache.DAY) { root ->
+        (root["release-group"] as? JsonObject ?: throw UpstreamUnavailable()).text("first-release-date")?.ifBlank { null }
+    }
     private fun item(root:JsonObject,kind:DiscoverKind):DiscoverItem {
         val id=canonicalMbid(root.requiredText("id")); val date=root.text("first-release-date")
         val ids=mutableMapOf(kind.registryKey to id)

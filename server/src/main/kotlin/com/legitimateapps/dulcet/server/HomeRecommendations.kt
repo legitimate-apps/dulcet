@@ -1,10 +1,24 @@
 package com.legitimateapps.dulcet.server
 
+import com.legitimateapps.dulcet.server.discover.SongTitles
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.math.sqrt
+
 /** Bounded, explainable recommendations over this user's imported and live annotations. */
 class HomeRecommendations(private val ctx: ServerContext) {
     data class Shelf(val id: String, val title: String, val reason: String, val type: String, val ids: List<String>, val seed: Seed? = null)
     /** The artist a shelf is built from. */
     data class Seed(val id: String, val name: String)
+
+    private class Song(val id: String, val title: String, val artistId: String, val album: String, val albumArtistId: String)
+    private class Candidate(val id: String, val affinity: Long)
+    private companion object {
+        const val MAX_ITEMS = 50
+        const val SONGS_PER_ALBUM = 2
+        const val DETAIL_ROWS = 100
+    }
 
     private val storefront = HomeStorefront(ctx)
 
@@ -16,12 +30,12 @@ class HomeRecommendations(private val ctx: ServerContext) {
         storefront.shelf(user, id, limit, now) ?: shelves(user, limit, now, only = id).firstOrNull()
 
     fun shelves(user: String, limit: Int = 20, now: Long = System.currentTimeMillis(), only: String? = null): List<Shelf> {
-        require(limit in 1..50)
-        val day = now / 86_400_000L
+        require(limit in 1..MAX_ITEMS)
+        val turn = DailyTurn(LocalDate.ofInstant(Instant.ofEpochMilli(now), ZoneId.systemDefault()))
         val visible = ctx.access.catalogPredicate(user, "track", "t")
         // MAX avoids counting the same scrobble both on its album and its songs. Imported song-only
         // history still contributes, including its original last-played timestamp.
-        val albums = """SELECT al.id, al.created, al.sort_name, al.rowid AS rank_seed,
+        val albums = """SELECT al.id, al.created, al.sort_name,
             MAX(COALESCE(a.play_count,0), COALESCE(SUM(s.play_count),0)) AS plays,
             MAX(COALESCE(a.played,0), COALESCE(MAX(s.played),0)) AS played,
             MAX(COALESCE(a.rating,0), COALESCE(MAX(s.rating),0)) AS rating,
@@ -44,17 +58,33 @@ class HomeRecommendations(private val ctx: ServerContext) {
             LEFT JOIN annotation ar ON ar.user_id=a_user.id AND ar.item_type='artist' AND ar.item_id=t.artist_id"""
         // Bind the user once for every annotation join, including album/artist-only favourites.
         val trackSource = "track t JOIN user a_user ON a_user.id=? $signals"
-        fun tracks(where: String, order: String, vararg args: Any?) = ctx.db.read {
-            query("SELECT t.id FROM $trackSource WHERE ($where) AND $eligible AND $visible ORDER BY $order, t.id LIMIT ?", user, *args, limit) { it.string("id") }
+        // Today's turn through every song that qualifies. Places are worked out for the largest shelf, so a
+        // longer answer starts with the shorter one.
+        fun tracks(where: String, vararg args: Any?, weight: (Candidate) -> Double = { 1.0 }): List<String> {
+            val pool = ctx.db.read {
+                query("SELECT t.id,$affinity FROM $trackSource WHERE ($where) AND $eligible AND $visible", user, *args) { Candidate(it.stringOrNull(1)!!, it.long(2)) }
+            }
+            // A genre can hold a third of the library, so titles are read only as far down the order as the shelf needs.
+            val songs = turn.order(pool, Candidate::id, weight).asSequence().chunked(DETAIL_ROWS).flatMap { part ->
+                val found = ctx.db.read {
+                    query("SELECT id,title,artist_id,album,album_artist_id FROM track WHERE id IN (${part.joinToString(",") { "?" }})", *part.map { it.id }.toTypedArray()) {
+                        Song(it.string("id"), it.string("title"), it.string("artist_id"), it.string("album"), it.string("album_artist_id"))
+                    }
+                }.associateBy { it.id }
+                part.mapNotNull { found[it.id] }
+            }
+            return DailyTurn.spread(
+                songs, MAX_ITEMS, SONGS_PER_ALBUM,
+                group = { it.albumArtistId to SongTitles.work(it.album) }, same = { it.artistId to SongTitles.version(it.title) },
+            ).take(limit).map { it.id }
         }
-        // A deterministic rotation changes daily without trusting a random candidate order or
-        // manufacturing affinity for an account that has never listened or liked anything.
-        val rotate = "((t.rowid + $day) % (SELECT MAX(rowid) FROM track))"
         val topArtist by lazy { ctx.db.read {
             string("SELECT t.artist_id FROM $trackSource WHERE $visible AND $eligible AND $affinity>0 GROUP BY t.artist_id ORDER BY SUM($affinity) DESC,t.artist_id LIMIT 1", user)
         } }
         val topGenre by lazy { ctx.db.read {
-            string("SELECT g.genre FROM $trackSource JOIN track_genre g ON g.track_id=t.id WHERE $visible AND $eligible AND $affinity>0 GROUP BY g.genre ORDER BY SUM($affinity) DESC,g.genre LIMIT 1", user)
+            // Finds the liked songs first: joined directly, SQLite starts from every genre tag and looks each song up.
+            string("""WITH liked AS MATERIALIZED (SELECT t.id,$affinity AS affinity FROM $trackSource WHERE $visible AND $eligible AND $affinity>0)
+                SELECT g.genre FROM liked l CROSS JOIN track_genre g ON g.track_id=l.id GROUP BY g.genre ORDER BY SUM(l.affinity) DESC,g.genre LIMIT 1""", user)
         } }
         return buildList {
             fun pick(id: String, title: String, reason: String, type: String, ids: () -> List<String>) {
@@ -78,15 +108,19 @@ class HomeRecommendations(private val ctx: ServerContext) {
             pick("rediscover", "Rediscover", "Loved, highly rated or played often; unheard for 30 days", "album") {
                 albumIds("(starred>0 OR rating>=4 OR plays>=3) AND played<?", "played ASC, plays DESC", now-30L*86_400_000)
             }
-            pick("dailyMix", "Daily Mix", "A daily rotation of your plays, stars and ratings", "track") { tracks("$affinity>0", "$rotate, $affinity DESC") }
-            pick("favourites", "Favourites Mix", "Tracks you starred or rated four stars and above", "track") { tracks("a.starred IS NOT NULL OR aa.starred IS NOT NULL OR ar.starred IS NOT NULL OR $rating>=4", "$rotate") }
+            pick("dailyMix", "Daily Mix", "A daily rotation of your plays, stars and ratings", "track") { tracks("$affinity>0") { sqrt(it.affinity.toDouble()) } }
+            pick("favourites", "Favourites Mix", "Tracks you starred or rated four stars and above", "track") { tracks("a.starred IS NOT NULL OR aa.starred IS NOT NULL OR ar.starred IS NOT NULL OR $rating>=4") }
             pick("artistStation", "From Your Artists", "More from an artist you play, star or rate", "track") {
-                topArtist?.let { tracks("t.artist_id=?", "$rotate", it) } ?: emptyList()
+                topArtist?.let { tracks("t.artist_id=?", it) } ?: emptyList()
             }
             pick("genreStation", "From Your Genres", "More from a genre you play, star or rate", "track") {
-                topGenre?.let { tracks("t.id IN (SELECT track_id FROM track_genre WHERE genre=?)", "$rotate", it) } ?: emptyList()
+                topGenre?.let { tracks("t.id IN (SELECT track_id FROM track_genre WHERE genre=?)", it) } ?: emptyList()
             }
-            pick("random", "Explore Your Server", "A selection from your server", "album") { albumIds("1=1", "((rank_seed + $day) % (SELECT MAX(rowid) FROM album))") }
+            pick("random", "Explore Your Server", "A selection from your server", "album") {
+                class Album(val id: String, val artistId: String)
+                val held = ctx.db.read { query("SELECT al.id,al.artist_id FROM album al WHERE ${ctx.access.catalogPredicate(user, "album", "al")}") { Album(it.string("id"), it.string("artist_id")) } }
+                DailyTurn.spread(turn.order(held, Album::id).asSequence(), MAX_ITEMS, 1, { it.artistId }).take(limit).map { it.id }
+            }
         }
     }
 }
