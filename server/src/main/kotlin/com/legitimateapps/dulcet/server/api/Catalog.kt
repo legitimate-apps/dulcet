@@ -89,11 +89,13 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
     private fun songNodes(rows: List<SongRow>, elementName: String): List<Node> {
         if (rows.isEmpty()) return emptyList()
         val ids = rows.map { it.id }
+        val atmos = HashSet<String>()
         val credits = HashMap<String, MutableList<Triple<String, String, String>>>()
         val genres = HashMap<String, MutableList<String>>()
         db.read {
             ids.chunked(500).forEach { chunk ->
                 val marks = chunk.joinToString(",") { "?" }
+                query("SELECT track_id FROM atmos_track WHERE track_id IN ($marks)", *chunk.toTypedArray()) { atmos.add(it.string("track_id")) }
                 query("SELECT track_id, role, artist_id, name FROM track_artist WHERE track_id IN ($marks) ORDER BY position", *chunk.toTypedArray()) {
                     credits.getOrPut(it.string("track_id")) { ArrayList() }.add(Triple(it.string("role"), it.string("artist_id"), it.string("name")))
                 }
@@ -102,7 +104,7 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
                 }
             }
         }
-        return rows.map { row -> songNode(row, elementName, credits[row.id].orEmpty(), genres[row.id].orEmpty()) }
+        return rows.map { row -> songNode(row, elementName, credits[row.id].orEmpty(), genres[row.id].orEmpty()).apply { if (row.id in atmos) this["atmos"] = true } }
     }
 
     private fun songNode(r: SongRow, elementName: String, credits: List<Triple<String, String, String>>, genres: List<String>): Node = Node(elementName).apply {

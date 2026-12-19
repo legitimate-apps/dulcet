@@ -217,6 +217,14 @@ object Schema {
         """.trimIndent(),
         // When the album behind a MusicBrainz release id first came out in any edition (FirstReleases).
         "CREATE TABLE IF NOT EXISTS album_first_release (mbz_album_id TEXT PRIMARY KEY, released TEXT NOT NULL) WITHOUT ROWID;",
+        """
+        CREATE TABLE IF NOT EXISTS track_profile(track_id TEXT PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE, profile TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS atmos_file(path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER, artist TEXT, title TEXT, album TEXT,
+            duration REAL, bitrate INTEGER, suffix TEXT, content_type TEXT, codec TEXT, channels INTEGER, sample_rate INTEGER, bit_depth INTEGER);
+        CREATE TABLE IF NOT EXISTS atmos_copy(track_id TEXT PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE, path TEXT NOT NULL);
+        CREATE VIEW IF NOT EXISTS atmos_track AS SELECT track_id FROM atmos_copy UNION ALL
+            SELECT track_id FROM track_profile WHERE profile LIKE '%Dolby Atmos%';
+        """.trimIndent(),
     )
 
     private fun installJournal(s: Db.Session) = with(s) {

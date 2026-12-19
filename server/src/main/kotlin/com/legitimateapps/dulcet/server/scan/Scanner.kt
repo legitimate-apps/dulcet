@@ -32,6 +32,7 @@ class Scanner(
     private val musicFolder: Path,
     private val probe: Probe,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val atmosFolder: Path? = null,
     private val afterCatalogCommit:(ScanDelta)->Unit = {},
 ) {
     init { db.write { execute("CREATE TABLE IF NOT EXISTS track_file_identity_v1(path TEXT PRIMARY KEY,identity TEXT NOT NULL)"); execute("CREATE TABLE IF NOT EXISTS wishlist_scan_pending(id TEXT PRIMARY KEY,scan_id TEXT NOT NULL,track_ids TEXT NOT NULL,album_ids TEXT NOT NULL,artist_ids TEXT NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0)") } }
@@ -109,7 +110,8 @@ class Scanner(
         val root = musicFolder.toRealPath()
         val files = ArrayList<FileEntry>()
         val folderArt = HashMap<String, String>()
-        walk(root, root, files, folderArt)
+        val mixesRoot = atmosFolder?.let { runCatching { it.toRealPath() }.getOrDefault(it) }
+        walk(root, root, files, folderArt, mixesRoot)
 
         data class Existing(val id: String, val mtime: Long, val size: Long, val sidecar: String?, val created: Long)
         val existing = db.read {
@@ -165,8 +167,10 @@ class Scanner(
             sourceStamps(EMBEDDED_ART_SOURCES) != embeddedArtSources(::identity) ||
                 sourceStamps(ARTIST_ART_SOURCES) != artistArtSources(root, ::identity)
         }
+        val mixes = AtmosScan.read(db, atmosFolder, probe)
         if (!force && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
             if (files.any { previousIdentities[it.relative] != identities.getValue(it.relative) }) db.write { saveIdentities(emptySet()) }
+            if (mixes != null && mixes.hasChanges) db.write { mixes.attach(this, clock()) }
             log.info("scan unchanged in {} ms: tracks={} tags_read=0 identities_adopted={}", clock()-started, unchanged, files.count { it.relative !in previousIdentities })
             return ScanResult(added = 0, updated = 0, removed = 0, unchanged = unchanged, failed = 0)
         }
@@ -292,6 +296,7 @@ class Scanner(
                 claimed[id] = track.path
                 val created = previous?.created?.takeIf { previous.id == id } ?: upgraded?.created?.takeIf { upgradedHere } ?: now
                 insertTrack(id, track, created = created, updated = now)
+                track.profile?.let { execute("INSERT INTO track_profile VALUES(?,?)", id, it) }
                 execute("INSERT INTO track_identity VALUES (?,?,?) ON CONFLICT(path) DO UPDATE SET track_id = excluded.track_id, fingerprint = excluded.fingerprint", track.path, id, fingerprint)
             }
             // A full retag keeps the album identity. Many-to-one changes merge onto a
@@ -391,6 +396,7 @@ class Scanner(
             execute("INSERT INTO wishlist_scan_pending VALUES('pending',?,?,?,?,0) ON CONFLICT(id) DO UPDATE SET scan_id=excluded.scan_id,track_ids=excluded.track_ids,album_ids=excluded.album_ids,artist_ids=excluded.artist_ids,next_attempt=0",scanId,tracksJson,albumsJson,artistsJson)
             execute("INSERT INTO meta(key,value) VALUES('discover_scan_stamp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",scanId)
             execute("INSERT INTO meta(key, value) VALUES('last_scan', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", Instant.ofEpochMilli(now).toString())
+            mixes?.attach(this, now)
             execute("INSERT INTO meta(key, value) VALUES('folder_count', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", folderArt.size.toString())
             execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",FOLDER_ART_STAMP,artStamp)
         }
@@ -472,7 +478,7 @@ class Scanner(
 
     private data class FileEntry(val relative: String, val parent: String, val name: String, val mtime: Long, val size: Long, val sidecar: String?)
 
-    private fun walk(root: Path, directory: Path, files: MutableList<FileEntry>, folderArt: MutableMap<String, String>) {
+    private fun walk(root: Path, directory: Path, files: MutableList<FileEntry>, folderArt: MutableMap<String, String>, mixesRoot: Path?) {
         val children = Files.list(directory).use { stream -> stream.toList() }
         val relativeDir = root.relativize(directory).toString().replace('\\', '/')
         val names = children.filter { com.legitimateapps.dulcet.server.musicFile(root, it) != null }.associateBy { it.name.lowercase() }
@@ -481,7 +487,7 @@ class Scanner(
         for (child in children.sortedBy { it.name }) {
             if (child.name.startsWith(".")) continue
             if (child.isDirectory()) {
-                if (!Files.isSymbolicLink(child)) walk(root, child, files, folderArt)
+                if (!Files.isSymbolicLink(child) && child != mixesRoot) walk(root, child, files, folderArt, mixesRoot)
                 continue
             }
             val suffix = child.name.substringAfterLast('.', "").lowercase()

@@ -54,6 +54,7 @@ data class TrackInfo(
     val rgTrackPeak: Double?,
     val rgAlbumGain: Double?,
     val rgAlbumPeak: Double?,
+    val profile: String? = null,
     val mbzReleaseGroupId: String? = null,
 ) {
     val artistDisplay: String get() = artists.joinToString(DISPLAY_JOIN) { it.name }
@@ -110,6 +111,7 @@ data class TrackInfo(
                 channels = tags.channels,
                 bitDepth = tags.bitDepth,
                 codec = tags.codec,
+                profile = tags.profile,
                 suffix = suffix,
                 contentType = contentTypeFor(suffix),
                 compilation = compilation,

@@ -42,6 +42,26 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         }
     }?.let { media -> com.legitimateapps.dulcet.server.musicFile(ctx.config.musicFolder, media.path)?.let { media.copy(path = it) } }
 
+    fun atmos(id: String): Media? {
+        val root = ctx.config.atmosFolder
+        if (root != null) {
+            val copy = ctx.db.read {
+                single("SELECT f.* FROM atmos_copy c JOIN atmos_file f ON f.path=c.path WHERE c.track_id=?", id) {
+                    Media(id, Path.of(it.string("path")), it.string("suffix"), it.string("content_type"),
+                        it.intOrNull("bitrate") ?: 0, it.stringOrNull("codec"), it.intOrNull("channels"), it.intOrNull("sample_rate"), it.intOrNull("bit_depth"))
+                }
+            }
+            if (copy != null) com.legitimateapps.dulcet.server.musicFile(root, copy.path)?.let { return copy.copy(path = it) }
+        }
+        val native = ctx.db.read { string("SELECT profile FROM track_profile WHERE track_id=? AND profile LIKE '%Dolby Atmos%'", id) }
+        return if (native != null) media(id) else null
+    }
+
+    fun requested(call: Call): Media {
+        val id = call.required("id")
+        return (if (call.param("rendition") == "atmos") atmos(id) else media(id)) ?: throw SubsonicError.notFound("Song")
+    }
+
     val cacheRoot = ctx.config.dataFolder.resolve("cache").resolve("transcode")
 
     /**
@@ -89,11 +109,12 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
 
     return mapOf(
         "stream" to stream@{ call ->
-            val media = media(call.required("id")) ?: throw SubsonicError.notFound("Song")
+            val media = requested(call)
             val format = call.param("format")?.takeIf(String::isNotEmpty)
             val maxBitRate = call.int("maxBitRate", 0)
             val offset = call.int("timeOffset", 0)
             val target = when {
+                call.param("rendition") == "atmos" -> null
                 format == "raw" -> null
                 format != null -> OutputFormat.byLegacyName(format) ?: if (format.equals(media.suffix, true)) null else OutputFormat.MP3
                 maxBitRate > 0 && (media.bitrate == 0 || media.bitrate > maxBitRate) -> OutputFormat.MP3
@@ -109,7 +130,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             Reply.Handled
         },
         "download" to { call ->
-            val media = media(call.required("id")) ?: throw SubsonicError.notFound("Song")
+            val media = requested(call)
             serveFile(call, media.path, ContentType.parse(media.contentType), attachment = true)
             Reply.Handled
         },
@@ -128,7 +149,8 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             val media = media(mediaId) ?: throw SubsonicError.notFound("Song")
             val profile = runCatching { Json.parseToJsonElement(call.body ?: "{}").jsonObject }.getOrNull()
                 ?: throw SubsonicError(10, "Invalid client profile")
-            ok { put(decide(ctx, media, profile)) }
+            val mix = if (profile["atmos"] == JsonPrimitive(true)) atmos(mediaId) else null
+            ok { put(decide(ctx, mix ?: media, profile, fallback = if (mix != null) media else null)) }
         },
         "getTranscodeStream" to stream@{ call ->
             val mediaId = call.param("mediaId")
@@ -206,7 +228,7 @@ private fun structured(text: LyricsText, artist: String, title: String): Node = 
 }
 
 /** Direct play or a transcode, from the flat client profile Dulcet sends (OpenSubsonic `transcoding`). */
-private fun decide(ctx: ServerContext, media: Media, profile: JsonObject): Node {
+private fun decide(ctx: ServerContext, media: Media, profile: JsonObject, fallback: Media? = null): Node {
     fun JsonObject.strings(key: String): List<String> = (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.lowercase() }.orEmpty()
     fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
     val sourceContainer = containerOf(media.suffix)
@@ -234,6 +256,7 @@ private fun decide(ctx: ServerContext, media: Media, profile: JsonObject): Node 
         canDirect = false
         reasons.add("audio bitrate not supported")
     }
+    if (fallback != null && (!canDirect || (maxBitrate != null && media.bitrate == 0))) return decide(ctx, fallback, profile)
     var transcode: Triple<OutputFormat, Int, Int?>? = null
     if (!canDirect) {
         for (candidate in (profile["transcodingProfiles"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }) {
@@ -249,6 +272,7 @@ private fun decide(ctx: ServerContext, media: Media, profile: JsonObject): Node 
         }
     }
     return Node("transcodeDecision").apply {
+        if (fallback != null) this["rendition"] = "atmos"
         this["canDirectPlay"] = canDirect
         this["canTranscode"] = transcode != null
         if (!canDirect) strings("transcodeReason", reasons)
