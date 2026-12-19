@@ -205,6 +205,16 @@ object Schema {
         CREATE INDEX IF NOT EXISTS album_created ON album(created DESC, sort_name COLLATE NOCASE, id);
         CREATE INDEX IF NOT EXISTS artist_sort_name ON artist(sort_name COLLATE NOCASE, id);
         """.trimIndent(),
+        // Worldwide listeners per song and per album, derived from the stored popularity answers (SongPopularity), and the
+        // indexes the Home shelves read. All of it can be rebuilt.
+        """
+        CREATE TABLE IF NOT EXISTS track_popularity (track_id TEXT PRIMARY KEY, listeners INTEGER NOT NULL) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS track_popularity_rank ON track_popularity(listeners DESC, track_id);
+        CREATE TABLE IF NOT EXISTS album_popularity (album_id TEXT PRIMARY KEY, listeners INTEGER NOT NULL) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS track_album_title ON track(album_id, title);
+        CREATE INDEX IF NOT EXISTS track_release_date ON track(release_date, album_id);
+        CREATE INDEX IF NOT EXISTS track_hi_res ON track(album_id, folder_id) WHERE bit_depth >= 24 AND sample_rate > 48000;
+        """.trimIndent(),
     )
 
     private fun installJournal(s: Db.Session) = with(s) {

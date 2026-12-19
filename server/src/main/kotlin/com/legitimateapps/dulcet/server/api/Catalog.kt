@@ -198,6 +198,7 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
         val artists = HashMap<String, MutableList<Pair<String, String>>>()
         val genres = HashMap<String, MutableSet<String>>()
         val discs = HashMap<String, MutableMap<Int, String?>>()
+        val released = HashMap<String, java.time.LocalDate>()
         db.read {
             ids.chunked(500).forEach { chunk ->
                 val marks = chunk.joinToString(",") { "?" }
@@ -206,6 +207,9 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
                 }
                 query("SELECT DISTINCT t.album_id, g.genre FROM track t JOIN track_genre g ON g.track_id = t.id WHERE t.album_id IN ($marks) AND ${access.catalogPredicate(userId,"track","t")}", *chunk.toTypedArray()) {
                     genres.getOrPut(it.string("album_id")) { LinkedHashSet() }.add(it.string("genre"))
+                }
+                query("SELECT album_id, MAX(release_date) AS released FROM track t WHERE album_id IN ($marks) AND length(release_date)=10 AND ${access.catalogPredicate(userId,"track","t")} GROUP BY album_id", *chunk.toTypedArray()) {
+                    com.legitimateapps.dulcet.server.fullDate(it.string("released"))?.let { date -> released[it.string("album_id")] = date }
                 }
                 query("SELECT album_id, disc_no, MAX(disc_subtitle) AS sub FROM track t WHERE album_id IN ($marks) AND ${access.catalogPredicate(userId,"track","t")} AND disc_no IS NOT NULL GROUP BY album_id, disc_no", *chunk.toTypedArray()) {
                     discs.getOrPut(it.string("album_id")) { sortedMapOf() }[it.int("disc_no")] = it.stringOrNull("sub")
@@ -234,6 +238,8 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
                 (v["u_played"] as Long?)?.let { this["played"] = iso(it) }
                 this["created"] = iso(v["created"] as Long)
                 this["year"] = v["year"]
+                // The edition's own date (the scanner reads the `date` tag first), so never sent as originalReleaseDate.
+                released[id]?.let { date -> child("releaseDate") { this["year"] = date.year; this["month"] = date.monthValue; this["day"] = date.dayOfMonth } }
                 this["genre"] = v["genre"]
                 (v["u_starred"] as Long?)?.let { this["starred"] = iso(it) }
                 (v["u_rating"] as Int?)?.takeIf { it > 0 }?.let { this["userRating"] = it }
@@ -258,6 +264,13 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
         } else {
             long("SELECT COUNT(*) FROM ($albumSelect WHERE ($where) AND ${access.catalogPredicate(userId,"album","al")})", userId, userId, *args.toTypedArray())
         }
+    }
+
+    /** Albums in a given id order, skipping ids that no longer exist or the caller may not see. */
+    fun albumsById(userId: String, ids: List<String>): List<Node> {
+        if (ids.isEmpty()) return emptyList()
+        val byId = albums(userId, "al.id IN (${ids.joinToString(",") { "?" }})", ids).associateBy { it["id"] as String }
+        return ids.mapNotNull { byId[it] }
     }
 
     fun album(userId: String, id: String): Node? = albums(userId, "al.id = ?", listOf(id)).firstOrNull()
