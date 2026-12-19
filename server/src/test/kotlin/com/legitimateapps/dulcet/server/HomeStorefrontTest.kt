@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server
 
+import com.legitimateapps.dulcet.server.api.TopSongs
 import com.legitimateapps.dulcet.server.auth.User
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.discover.DiscoverSettings
@@ -27,14 +28,14 @@ class HomeStorefrontTest {
             execute("INSERT INTO artist(id,name,sort_name,mbz_artist_id,album_count,song_count,search) VALUES(?,?,?,?,1,1,?)", "ar-$name", name, name, mbid, fold(name))
         }
         /** Song ids are "album/1", "album/2"…; [listeners] is every song's figure. */
-        fun album(id: String, artist: String, songs: Int = 8, listeners: Long = 0, date: String = "2001-02-03", folder: Int = 1, hiRes: Boolean = false, genre: String? = null, titles: (Int) -> String = { "$id song $it" }) = ctx.db.write {
+        fun album(id: String, artist: String, songs: Int = 8, listeners: Long = 0, date: String = "2001-02-03", folder: Int = 1, hiRes: Boolean = false, genre: String? = null, seconds: (Int) -> Int = { 200 }, titles: (Int) -> String = { "$id song $it" }) = ctx.db.write {
             execute("INSERT INTO album(id,name,sort_name,album_artist,artist_id,genre,compilation,song_count,duration,size,created,search) VALUES(?,?,?,?,?,?,0,?,1,1,1,?)", id, id, id, artist, "ar-$artist", genre, songs, fold(id))
             execute("INSERT INTO album_artist VALUES(?,?,?,0)", id, "ar-$artist", artist)
             for (n in 1..songs) {
                 execute(
                     """INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,album_artist,album_artist_id,track_no,release_date,duration,bitrate,sample_rate,bit_depth,suffix,content_type,created,updated,search)
-                        VALUES(?,?,?,?,1,1,?,?,?,?,?,?,?,?,?,200,900,?,?,'flac','audio/flac',1,1,?)""",
-                    "$id/$n", "$id/$n.flac", folder, id, titles(n), id, id, artist, "ar-$artist", artist, "ar-$artist", n, date, if (hiRes) 96000 else 44100, if (hiRes) 24 else 16, fold(titles(n)),
+                        VALUES(?,?,?,?,1,1,?,?,?,?,?,?,?,?,?,?,900,?,?,'flac','audio/flac',1,1,?)""",
+                    "$id/$n", "$id/$n.flac", folder, id, titles(n), id, id, artist, "ar-$artist", artist, "ar-$artist", n, date, seconds(n), if (hiRes) 96000 else 44100, if (hiRes) 24 else 16, fold(titles(n)),
                 )
                 execute("INSERT INTO track_artist VALUES(?,'artist',?,?,0)", "$id/$n", "ar-$artist", artist)
                 genre?.let { execute("INSERT INTO track_genre VALUES(?,?)", "$id/$n", it) }
@@ -109,7 +110,7 @@ class HomeStorefrontTest {
         annotate(alice, "song", "SongPlayed/3", plays = 1); annotate(alice, "album", "AlbumPlayed", plays = 1)
         annotate(alice, "song", "SongStarred/3", starred = 1); annotate(alice, "album", "AlbumStarred", starred = 1)
         add(alice, "song", "SongAdded/3"); add(alice, "album", "AlbumAdded"); add(alice, "song", "Blue/1")
-        assertEquals(listOf("Best", "Other"), ids(alice, "essentials", december))
+        assertEquals(setOf("Best", "Other"), ids(alice, "essentials", december).toSet())
     }
 
     @Test fun `hear the rest holds part-owned albums only, latest first`() = world {
@@ -162,10 +163,38 @@ class HomeStorefrontTest {
         val store = SongPopularity(ctx.db)
         store.store(mbid(1), (1..8).map { PopularRecording(null, "Loop $it", 1_000_000, if (it == 1) 5_000 else 10) })
         store.store(mbid(2), (1..8).map { PopularRecording(null, "Known $it", 900, 300) })
-        assertEquals(listOf("Known", "Loop"), ids(alice, "essentials", december))
+        assertEquals(listOf("Known", "Loop"), ctx.db.read { query("SELECT album_id FROM album_popularity ORDER BY listeners DESC") { it.string("album_id") } })
         assertEquals(listOf("Loop/1", "Known/1", "Known/2"), ids(alice, "topSongs", december, 3), "at most two songs per artist")
         store.store(mbid(2), emptyList())
         assertEquals(listOf("Loop"), ids(alice, "essentials", december), "an answer that no longer names a song withdraws its figure")
+    }
+
+    @Test fun `a record with no figures is not represented by its intro, a skit or a clip`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        artist("A", mbid(1)); artist("B", mbid(2)); artist("C", mbid(3))
+        val opening = listOf("Thankful (intro)", "Clip", "Skit 2", "The Song", "Another")
+        album("New", "A", songs = 5, date = "2026-12-18", seconds = { if (it == 2) TopSongs.SHORT_SECONDS.toInt() - 1 else 200 }) { opening[it - 1] }
+        album("Only intros", "B", songs = 2, date = "2026-12-17") { "Intro $it" }
+        album("Known intro", "C", songs = 2, date = "2026-12-16", listeners = 5) { if (it == 1) "Intro" else "Song" }
+        assertEquals(listOf("New/4", "Only intros/1", "Known intro/1"), ids(alice, "newSongs", december))
+    }
+
+    @Test fun `essentials and hi-res take a daily turn led by the most popular`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        for (n in 1..70) { artist("A$n", mbid(n)); album("R$n", "A$n", listeners = 1000L - n, hiRes = true) }
+        ready()
+        for (shelf in listOf("essentials", "hiRes")) {
+            val days = (0L..6L).map { ids(alice, shelf, december + it * 86_400_000, 50) }
+            val midnight = LocalDate.parse("2026-12-19").atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            for (time in listOf(midnight, midnight + 86_399_000)) assertEquals(days[0], ids(alice, shelf, time, 50), "fixed for the day")
+            assertEquals(days[0].take(10), ids(alice, shelf, december, 10), "the same whatever size is asked for")
+            assertEquals(7, days.map { it.take(5) }.distinct().size, "another five each day")
+            val rank = { id: String -> id.drop(1).toInt() }
+            for (day in days) { assertTrue(day.take(5).all { rank(it) <= 20 }); assertTrue(day.all { rank(it) <= 60 }); assertEquals(50, day.distinct().size) }
+        }
+        val before = ids(alice, "essentials", december, 50)
+        annotate(alice, "album", before[10], plays = 1)
+        assertEquals(before.take(10), ids(alice, "essentials", december, 10), "playing one album does not reshuffle the rest")
     }
 
     @Test fun `because you play names its artist, skips one with too few similar, and never waits`() = testApplication {

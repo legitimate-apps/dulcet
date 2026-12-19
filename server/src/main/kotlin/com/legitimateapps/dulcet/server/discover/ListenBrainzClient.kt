@@ -3,9 +3,20 @@ package com.legitimateapps.dulcet.server.discover
 import kotlinx.serialization.json.*
 
 class ListenBrainzClient(private val http:PoliteHttp,private val cache:DiscoverCache,private val settings:DiscoverSettings) {
-    companion object { const val COVER_ART_RELEASE="coverArtArchiveReleaseId"; const val SIMILAR_ALGORITHM="session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30" }
+    companion object {
+        /** The longest popularity answer seen is 12 MB, for Johann Sebastian Bach (14,573 recordings); only a fraction of it is stored. */
+        private const val POPULARITY_BYTES=32*1024*1024
+        const val COVER_ART_RELEASE="coverArtArchiveReleaseId"; const val SIMILAR_ALGORITHM="session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
+    }
+    /** ListenBrainz's gateway sometimes answers an API call with a "Verifying your browser" page and status 200. That is
+     * a refusal, not an answer that failed to parse: what is stored stays, and the next lookup asks again. */
+    private suspend fun fetch(base:String,path:String,query:Map<String,String>,maxBytes:Int=8*1024*1024,authorization:String?=null):UpstreamResponse {
+        val response=http.get(base,path,query,maxBytes,authorization=authorization)
+        if(response.headers["content-type"]?.firstOrNull()?.startsWith("text/html",ignoreCase=true)==true && response.status==200) throw UpstreamUnavailable(reason=UpstreamFailure.BrowserCheck)
+        return response
+    }
     private suspend fun <T> load(path:String,query:Map<String,String>,ttl:Long,base:String=settings.listenBrainzUrl,decode:(JsonElement)->T)=
-        cache.read(CacheKey(base,path,query),ttl,{ decode(Json.parseToJsonElement(it.decodeToString())) }) { if(!settings.enabled)throw UpstreamUnavailable(reason=UpstreamFailure.CacheOnly); http.get(base,path,query) }
+        cache.read(CacheKey(base,path,query),ttl,{ decode(Json.parseToJsonElement(it.decodeToString())) }) { if(!settings.enabled)throw UpstreamUnavailable(reason=UpstreamFailure.CacheOnly); fetch(base,path,query) }
     suspend fun trending(kind:DiscoverKind):Cached<List<DiscoverItem>> {
         val entity=when(kind) { DiscoverKind.Artist->"artists"; DiscoverKind.Album->"release-groups"; DiscoverKind.Song->"recordings" }
         return load("/1/stats/sitewide/$entity",mapOf("range" to "week"),6*DiscoverCache.HOUR) { element ->
@@ -65,7 +76,7 @@ class ListenBrainzClient(private val http:PoliteHttp,private val cache:DiscoverC
     suspend fun topRecordingsForArtist(artistMbid:String):Cached<List<PopularRecording>>? {
         val authorization=settings.listenBrainzAuthorization ?: return null
         val key=popularityKey(artistMbid)
-        return cache.read(key,7*DiscoverCache.DAY,::decodePopularity) { if(!settings.enabled)throw UpstreamUnavailable(reason=UpstreamFailure.CacheOnly); compactPopularity(http.get(key.baseUrl,key.path,emptyMap(),authorization=authorization)) }
+        return cache.read(key,7*DiscoverCache.DAY,::decodePopularity) { if(!settings.enabled)throw UpstreamUnavailable(reason=UpstreamFailure.CacheOnly); compactPopularity(fetch(key.baseUrl,key.path,emptyMap(),POPULARITY_BYTES,authorization)) }
     }
     /** The stored answer only, marked stale past its week; no lock, no network call. */
     fun cachedTopRecordingsForArtist(artistMbid:String):Cached<List<PopularRecording>>? =

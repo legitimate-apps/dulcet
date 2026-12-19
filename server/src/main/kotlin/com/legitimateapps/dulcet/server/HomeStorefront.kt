@@ -1,10 +1,12 @@
 package com.legitimateapps.dulcet.server
 
+import com.legitimateapps.dulcet.server.api.TopSongs
 import com.legitimateapps.dulcet.server.discover.SongTitles
 import java.time.Instant
 import java.time.LocalDate
 import java.time.MonthDay
 import java.time.ZoneId
+import kotlin.random.Random
 
 /**
  * The version 2 shelves of `dulcetHome`: what is new, well known or in season on the server, and
@@ -23,10 +25,15 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
         const val SEED_SPREAD = 20
         /** How many of the caller's most played artists are tried for the three shelves. */
         const val SEED_CANDIDATES = 24
+        /** A shelf with a daily turn draws on this many of the best that qualify, and opens with [TURN_LEAD] of the [TURN_LEAD_POOL] most popular. */
+        const val TURN_POOL = 60
+        const val TURN_LEAD = 5
+        const val TURN_LEAD_POOL = 20
         private val seasonStart = MonthDay.of(11, 15)
         private val becauseIds = List(SEEDS) { "because${it + 1}" }
     }
 
+    private val between = Regex("\\b(intro|outro|interlude|skit|prelude)\\b")
     private class Album(val id: String, val artistId: String, val title: String)
 
     /** Null when [id] is not one of these shelves. */
@@ -37,10 +44,10 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
         return when (id) {
             "newReleases" -> of("New Releases", "Albums released in the last four months", "album", newReleases(user, today, limit))
             "newSongs" -> of("Best New Songs", "The most popular song from each new release", "track", newSongs(user, today, limit))
-            "essentials" -> of("Essentials You Haven't Played", "Well-known albums you have not played or added", "album", essentials(user, limit))
+            "essentials" -> of("Essentials You Haven't Played", "Well-known albums you have not played or added", "album", essentials(user, today, limit))
             "topSongs" -> of("Top Songs", "The most popular songs on your server", "track", topSongs(user, limit))
             "christmas" -> of("Christmas", "Christmas and holiday albums", "album", if (inSeason(today)) christmas(user, limit) else emptyList())
-            "hiRes" -> of("Hi-Res Lossless", "Albums above CD quality: 24-bit, over 48 kHz", "album", hiRes(user, limit))
+            "hiRes" -> of("Hi-Res Lossless", "Albums above CD quality: 24-bit, over 48 kHz", "album", hiRes(user, today, limit))
             "hearTheRest" -> of("Hear the Rest", "Albums you have some songs from", "album", hearTheRest(user, limit))
             in becauseIds -> becauseYouPlay(user).getOrNull(becauseIds.indexOf(id)).let { found ->
                 HomeRecommendations.Shelf(
@@ -69,15 +76,21 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
     private fun newSongs(user: String, today: LocalDate, limit: Int): List<String> {
         val albums = newReleases(user, today, limit)
         if (albums.isEmpty()) return emptyList()
-        class Song(val id: String, val albumId: String, val work: Pair<String, String>)
+        class Song(val id: String, val albumId: String, val work: Pair<String, String>, val listeners: Long, val whole: Boolean)
         // The album artist's own songs go before a guest's, which can be far better known for other music.
         val songs = ctx.db.read {
             query(
-                """SELECT t.id,t.album_id,t.artist_id,t.title FROM track t LEFT JOIN track_popularity p ON p.track_id=t.id
+                """SELECT t.id,t.album_id,t.artist_id,t.title,t.duration,COALESCE(p.listeners,0) AS listeners FROM track t LEFT JOIN track_popularity p ON p.track_id=t.id
                     WHERE t.album_id IN (${albums.joinToString(",") { "?" }}) AND ${tracksVisible(user)}
                     ORDER BY t.artist_id<>t.album_artist_id,COALESCE(p.listeners,0) DESC,COALESCE(t.disc_no,1),COALESCE(t.track_no,9999),t.path""", *albums.toTypedArray(),
-            ) { Song(it.string("id"), it.string("album_id"), it.string("artist_id") to workTitle(it.string("title"))) }
-        }.groupBy { it.albumId }
+            ) {
+                val title = it.string("title")
+                Song(it.string("id"), it.string("album_id"), it.string("artist_id") to workTitle(title), it.long("listeners"), it.double("duration") >= TopSongs.SHORT_SECONDS && !between.containsMatchIn(fold(title)))
+            }
+        }.groupBy { it.albumId }.mapValues { (_, own) ->
+            // A record nobody has figures for yet is in track order, and its first track is often an intro.
+            if (own.any { it.listeners > 0 }) own else own.filter { it.whole }.ifEmpty { own }
+        }
         // A single and the album it came from would otherwise give the same song twice.
         val used = HashSet<Pair<String, String>>()
         return albums.mapNotNull { album -> songs[album]?.let { own -> own.firstOrNull { used.add(it.work) } ?: own.first() }?.id }.distinct()
@@ -120,9 +133,22 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
         return key(title.take(cut).substringBefore(" - Remaster")).ifEmpty { key(title) }.ifEmpty { title }
     }
 
-    private fun essentials(user: String, limit: Int): List<String> {
+    private fun essentials(user: String, today: LocalDate, limit: Int): List<String> {
         val known = known(user)
-        return popularAlbums(user).asSequence().filterNot(known).distinctBy { it.artistId }.take(limit).map { it.id }.toList()
+        return turn(popularAlbums(user).filterNot(known), today, limit)
+    }
+
+    /**
+     * [albums] (most popular first) as today's selection, one per artist: the same all day and
+     * different tomorrow, so a shelf of favourites is not the same row until something is played.
+     * Each album's place comes from the day and its own id, so one that stops qualifying during the
+     * day does not reshuffle the others.
+     */
+    private fun turn(albums: List<Album>, today: LocalDate, limit: Int): List<String> {
+        val pool = albums.distinctBy { it.artistId }.take(TURN_POOL).map { it.id }
+        val place = pool.associateWith { Random(today.toEpochDay() * 1_000_003 + it.hashCode()).nextInt() }
+        val lead = pool.take(TURN_LEAD_POOL).sortedBy(place::getValue).take(TURN_LEAD)
+        return (lead + (pool - lead.toSet()).sortedBy(place::getValue)).take(limit)
     }
 
     private fun topSongs(user: String, limit: Int): List<String> {
@@ -183,10 +209,10 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
     }
 
     /** More than half the album's songs, so one high-resolution bonus track does not qualify a record. */
-    private fun hiRes(user: String, limit: Int): List<String> = popularAlbums(
+    private fun hiRes(user: String, today: LocalDate, limit: Int): List<String> = turn(popularAlbums(
         user,
         "album al JOIN (SELECT t.album_id,COUNT(*) AS songs FROM track t WHERE t.bit_depth>=24 AND t.sample_rate>48000 AND ${tracksVisible(user)} GROUP BY t.album_id) h ON h.album_id=al.id AND h.songs*2>al.song_count",
-    ).distinctBy { it.artistId }.take(limit).map { it.id }
+    ), today, limit)
 
     /** Adding an album adds the whole of it, so only albums known by their songs can be part-owned. */
     private fun hearTheRest(user: String, limit: Int): List<String> = ctx.db.read {

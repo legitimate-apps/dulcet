@@ -60,6 +60,23 @@ class ListenBrainzClientTest {
             c.similarArtists(id); assertEquals(6,f.requests.size)
         } } }
     }
+    /** The gateway's "Verifying your browser" page comes with status 200 (seen 2026-12-19): the stored answer stays and it is not counted as a parse failure. */
+    @Test fun aBrowserCheckPageIsARefusalNotAnAnswer() = runBlocking {
+        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+            h.configureOrigin(f.baseUrl,0)
+            val clock=object:DiscoverClock { var now=0L; override fun wallMillis()=now; override fun monotonicNanos()=now*1_000_000; override suspend fun sleepMillis(millis:Long) {} }; val lines=mutableListOf<String>()
+            val c=ListenBrainzClient(h,DiscoverCache(db,clock,diagnostics=DiscoverDiagnostics { lines+=it }),DiscoverSettings(listenBrainzUrl=f.baseUrl,listenBrainzToken="t"))
+            val path="/1/popularity/top-recordings-for-artist/$id"
+            f.json(path,"""[{"recording_name":"Song","total_listen_count":9,"total_user_count":4,"artists":[{}]}]""")
+            val stored=listOf(PopularRecording(null,"Song",9,4))
+            assertEquals(stored,c.topRecordingsForArtist(id)!!.value)
+            clock.now+=8*DiscoverCache.DAY
+            f.json(path,"<!DOCTYPE html><title>Verifying your browser</title>",headers=mapOf("Content-Type" to "text/html; charset=utf-8"))
+            val kept=c.topRecordingsForArtist(id)!!
+            assertEquals(stored,kept.value); assertTrue(kept.age.stale)
+            assertTrue(lines.any { "event=refresh_failure outcome=browser_check" in it }); assertTrue(lines.none { "event=decode" in it })
+        } } }
+    }
     @Test fun similarUsesOneSeedAndNoIdentity() = runBlocking {
         FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
             h.configureOrigin(f.baseUrl,0)
