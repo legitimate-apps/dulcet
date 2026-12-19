@@ -199,8 +199,10 @@ public struct DulcetLibraryNotice: Sendable, Hashable, Identifiable {
 /// A screen that reads through the session, for telling one screen's fault from the server's.
 enum DulcetReaderSurface: Hashable {
     case discoverHome
-    case search
-    case window(ObjectIdentifier)
+    /// A library window or search model, forgotten when it opens or closes.
+    case model(ObjectIdentifier)
+
+    init(_ model: AnyObject) { self = .model(ObjectIdentifier(model)) }
 }
 
 /// The reader for the app's account, and everything about it that outlives one screen.
@@ -850,6 +852,11 @@ public final class DulcetLibrarySession {
     private static let promptSurfaceRetries = 3
     private static let surfaceSettledPeriod: Duration = .seconds(90)
 
+    /// A screen that closed leaves its wait behind it.
+    func forgetSurface(_ surface: DulcetReaderSurface) {
+        failingSurfaces.removeValue(forKey: surface)?.settling?.cancel()
+    }
+
     private func forgetSurfaceFailures() {
         failingSurfaces.values.forEach { $0.settling?.cancel() }
         failingSurfaces = [:]
@@ -955,12 +962,13 @@ public final class DulcetLibrarySession {
     // MARK: Windows
 
     func register(_ window: DulcetLibraryWindowModel) {
+        forgetSurface(DulcetReaderSurface(window))
         windows.add(window)
     }
 
     func unregister(_ window: DulcetLibraryWindowModel) {
         windows.remove(window)
-        failingSurfaces.removeValue(forKey: .window(ObjectIdentifier(window)))?.settling?.cancel()
+        forgetSurface(DulcetReaderSurface(window))
     }
 
     /// Records the favourite state of every entity a screen was shown, so surfaces that hold an
@@ -1379,10 +1387,10 @@ public final class DulcetLibraryWindowModel {
         if let lastWindowSequence, window.sequence < lastWindowSequence { return }
         lastWindowSequence = window.sequence
         if window.freshness.isConnectionFailure {
-            session?.noteSurfaceTransportFailure(from: .window(ObjectIdentifier(self)))
+            session?.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
         } else if window.freshness == .live, self.window?.freshness != .live {
             session?.noteFreshServerAnswer()
-            session?.noteSurfaceAnswered(.window(ObjectIdentifier(self)))
+            session?.noteSurfaceAnswered(DulcetReaderSurface(self))
         }
         session?.observe(window.items)
         if let header = window.header { session?.observe([header]) }
@@ -1504,11 +1512,11 @@ public final class DulcetReaderSearchModel {
                 guard let self, let session, self.subscriptionRevision == revision,
                       publication.query == self.query else { return }
                 if publication.scope.isConnectionFailure {
-                    session.noteSurfaceTransportFailure(from: .search)
+                    session.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
                 } else if publication.scope == .serverAndDevice,
                           self.current?.scope != .serverAndDevice || !self.subscriptionAnswered {
                     session.noteFreshServerAnswer()
-                    session.noteSurfaceAnswered(.search)
+                    session.noteSurfaceAnswered(DulcetReaderSurface(self))
                 }
                 self.publication = publication
                 self.publicationSource = source
@@ -1538,6 +1546,7 @@ public final class DulcetReaderSearchModel {
         subscription?.close()
         subscription = nil
         subscribedGeneration = nil
+        session?.forgetSurface(DulcetReaderSurface(self))
     }
 
     /// The publication for the text in the field: an older query's rows are not shown under a

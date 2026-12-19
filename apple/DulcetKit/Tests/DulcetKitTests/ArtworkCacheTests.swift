@@ -1,3 +1,6 @@
+#if os(macOS)
+import AppKit
+#endif
 import CoreGraphics
 import Foundation
 import ObjectiveC
@@ -244,6 +247,24 @@ func trimmingTheMemoryCacheKeepsTheMostRecentlyUsedCovers() throws {
     cache.trim(toByteCount: 0)
     #expect(cache.entryCount == 0 && cache.byteCount == 0)
 }
+
+#if os(macOS)
+/// The Mac has no background to go to, so covers are given back when another app comes forward.
+@Test @MainActor
+func aMacAppBehindAnotherKeepsOnlyTheCoversDrawnLast() throws {
+    let cache = DulcetArtworkMemoryCache()
+    let image = try #require(DulcetArtworkMemoryCache.decode(artworkMemoryFixturePNG(), maximumPixelSize: 96))
+    let encoded = Data(count: 8 * 1024 * 1024)
+    for index in 0..<8 {
+        cache.insert(encoded, image: image, for: DulcetArtworkCacheKey(
+            serverID: "art-A", artworkKey: "cover-\(index)", sizeBucket: .pixels96))
+    }
+    #expect(cache.entryCount == 8)
+    NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+    #expect(cache.byteCount <= DulcetArtworkMemoryCache.backgroundByteCount)
+    #expect(cache.entryCount > 0)
+}
+#endif
 
 @Test
 func artworkDiskCacheInventoriesOnceAndTracksReplacementRemovalAndRelaunch() async throws {

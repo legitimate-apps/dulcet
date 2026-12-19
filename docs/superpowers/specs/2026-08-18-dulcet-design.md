@@ -8346,9 +8346,9 @@ argue against the recorded rationale — not as filling in a blank.
 **2026-12-19 — A screen that keeps failing asks Apple to reconnect ever less often (§16.14).** A read
 that gets no answer asks the shared session for a reconnect after 1 to 3 s, because the server may have
 gone. When reconnects are answered and the same screen still fails, the fault is that screen's: after
-three such reconnects its next one waits 30 s, doubling to one every 10 minutes for as long as it
+three or four such reconnects its next one waits 30 s, doubling to one every 10 minutes for as long as it
 fails. Each screen is counted alone, so another screen's failure, playback and a lost connection keep
-their prompt retries. A screen that keeps its answer for 90 s, a path change, returning to the
+their prompt retries. Closing the screen, an answer it keeps for 90 s, a path change, returning to the
 foreground, Reconnect, or a reconnect the server does not answer restores the prompt retry. A Discover
 Home that still shows an old failure does not report it again. OBSERVED on macOS (2026-12-19)
 with every Discover shelf read refused and the rest of the server answering: 114 shelf reads a minute

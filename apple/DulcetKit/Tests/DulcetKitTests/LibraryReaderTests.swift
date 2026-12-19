@@ -3819,20 +3819,23 @@ func aPauseDiscardsTheOldBackgroundRecoveryBudget() throws {
     reachability.report(reachable: true)
     session.setForeground(false)
     reachability.report(reachable: true, pathChanged: true)
-    session.noteSurfaceTransportFailure(from: .search)
+    session.noteSurfaceTransportFailure(from: searchSurface)
     wantsPlayback = false
     delays.advance(by: .seconds(1))
     func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
     #expect(reconnects() == 1)
 
     wantsPlayback = true
-    session.noteSurfaceTransportFailure(from: .search)
+    session.noteSurfaceTransportFailure(from: searchSurface)
     delays.advance(by: .seconds(3))
     #expect(reconnects() == 1, "An unrelated failure cannot spend the paused song's remaining budget")
     session.retryConnectionForPlayback()
     delays.advance(by: .seconds(3))
     #expect(reconnects() == 2, "A new playback recovery grants its own retry budget")
 }
+
+@MainActor private let searchModel = DulcetReaderSearchModel()
+@MainActor private var searchSurface: DulcetReaderSurface { DulcetReaderSurface(searchModel) }
 
 /// One screen whose read never gets an answer must not keep the app reconnecting: each reconnect
 /// re-reads every screen, and it used to run once a second for as long as the app stayed open.
@@ -3850,7 +3853,7 @@ func aScreenThatFailsAfterEveryAnsweredReconnectAsksEverLessOften() throws {
     reachability.report(reachable: true)
     func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
 
-    session.noteSurfaceTransportFailure(from: .search)
+    session.noteSurfaceTransportFailure(from: searchSurface)
     var answered = reconnects()
     let start = answered
     var firstMinute = 0
@@ -3859,7 +3862,7 @@ func aScreenThatFailsAfterEveryAnsweredReconnectAsksEverLessOften() throws {
         if reconnects() > answered {
             answered = reconnects()
             reader.answerConnections(up)
-            session.noteSurfaceTransportFailure(from: .search)
+            session.noteSurfaceTransportFailure(from: searchSurface)
         }
         if second == 10 { #expect(answered - start >= 3, "The first retries stay prompt") }
         if second == 60 { firstMinute = answered - start }
@@ -3877,17 +3880,51 @@ func aScreenThatFailsAfterEveryAnsweredReconnectAsksEverLessOften() throws {
     session.wantsPlaybackConnectionRecovery = { true }
     #expect(reconnectsWithinOneSecond { session.retryConnectionForPlayback() } == 1)
     reader.answerConnections(up)
-    session.noteSurfaceTransportFailure(from: .search)
+    session.noteSurfaceTransportFailure(from: searchSurface)
     #expect(reconnectsWithinOneSecond { session.noteSurfaceTransportFailure(from: .discoverHome) } == 1)
     reader.answerConnections(up)
 
     // An answer the screen does not keep is not recovery; one it keeps is.
-    session.noteSurfaceAnswered(.search)
-    #expect(reconnectsWithinOneSecond { session.noteSurfaceTransportFailure(from: .search) } == 0)
-    session.noteSurfaceAnswered(.search)
+    session.noteSurfaceAnswered(searchSurface)
+    #expect(reconnectsWithinOneSecond { session.noteSurfaceTransportFailure(from: searchSurface) } == 0)
+    session.noteSurfaceAnswered(searchSurface)
     delays.advance(by: .seconds(700))
     reader.answerConnections(up)
-    #expect(reconnectsWithinOneSecond { session.noteSurfaceTransportFailure(from: .search) } == 1)
+    #expect(reconnectsWithinOneSecond { session.noteSurfaceTransportFailure(from: searchSurface) } == 1)
+}
+
+/// Leaving Search drops its wait, so the next search is not slowed by an older one's failures.
+@Test @MainActor
+func aClosedSearchLeavesNoWaitForTheNextOne() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays)
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    let up = DulcetReaderConnection(epochKnown: true, serverReportsNoEpoch: false,
+                                    discardedPendingChanges: 0, errorKind: nil)
+    reader.answerConnections(up)
+    reachability.report(reachable: true)
+    let search = DulcetReaderSearchModel()
+    search.open(in: session, query: "a")
+    func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
+    for _ in 1...8 {
+        session.noteSurfaceTransportFailure(from: DulcetReaderSurface(search))
+        delays.advance(by: .seconds(601))
+        reader.answerConnections(up)
+    }
+    func retriesPromptly() -> Bool {
+        let before = reconnects()
+        session.noteSurfaceTransportFailure(from: DulcetReaderSurface(search))
+        delays.advance(by: .seconds(1))
+        return reconnects() == before + 1
+    }
+    #expect(!retriesPromptly())
+    delays.advance(by: .seconds(601))
+    reader.answerConnections(up)
+    search.close()
+    #expect(retriesPromptly())
 }
 
 /// A slow retry that comes due while the path is only blinking is made once the path is back.
@@ -3927,7 +3964,7 @@ func prolongedServerOutageKeepsTheNextForegroundRetryWithinTheRecoveryBudget() t
     reader.answerConnections(up)
     reachability.report(reachable: true)
     func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
-    session.noteSurfaceTransportFailure(from: .search)
+    session.noteSurfaceTransportFailure(from: searchSurface)
     for milliseconds in [1000, 2000, 3000, 3000, 3000] {
         let before = reconnects()
         delays.advance(by: .milliseconds(milliseconds - 100))
