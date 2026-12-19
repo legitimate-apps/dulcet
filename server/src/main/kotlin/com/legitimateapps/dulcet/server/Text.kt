@@ -15,6 +15,13 @@ fun fold(value: String): String {
 }
 
 /**
+ * A release date a person could be told, or null. Taggers pad a date known only to the year as
+ * 1 January and an unknown one as year 1, and a real 1 January release is rare, so neither counts as a full date.
+ */
+fun fullDate(value: String?): java.time.LocalDate? = value?.takeIf { it.length == 10 }
+    ?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }?.takeIf { it.year >= 1900 && it.dayOfYear > 1 }
+
+/**
  * Opaque, deterministic identifiers. They are derived from content (MusicBrainz ids or tags), not
  * from the file path, so moving a folder keeps every id and with it every star, rating, play count,
  * playlist entry and My Library membership. Clients must treat them as opaque strings.

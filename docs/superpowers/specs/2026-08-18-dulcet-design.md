@@ -8346,6 +8346,19 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-19 — `dulcetHome` version 2: shelves that present the server's own collection (§29.4.1).** A person's
+Library holds what they picked, so most of a large server is music they have never met. Version 2 adds ten shelf ids
+to `getDulcetHome` (new releases and their songs, essentials not yet played, top songs, Christmas, hi-res, part-owned
+albums, and three "Because You Play"); version 1 ids and the response shape are unchanged, and a `because*` answer
+also names its seed artist. Popularity is ranked on ListenBrainz **listeners**, not listens, matched to songs once in
+the background and kept per song and per album (the median song), because ranking a library from per-artist answers
+inside a request is too slow. Stored popularity answers now keep only the four fields that are read: whole answers
+averaged 290 KB an artist, so 738 of them filled 215 MB of the 256 MiB Discover cache and further artists evicted others.
+Every album element whose full release date is known now carries OpenSubsonic `releaseDate` (`year`, `month`, `day`;
+attributes of a `releaseDate` child in XML). It is the edition's date, so `originalReleaseDate` is not sent. A
+1 January date is treated as a year only: taggers pad unknown days, and 732 of the 3,866 albums in the library
+measured carry one. **OBSERVED**: 2026-12-19, on a copy of a 39,451-song library; `HomeStorefrontTest`.
+
 **2026-12-19 — A screen that keeps failing asks Apple to reconnect ever less often (§16.14).** A read
 that gets no answer asks the shared session for a reconnect after 1 to 3 s, because the server may have
 gone. When reconnects are answered and the same screen still fails, the fault is that screen's: after
@@ -16398,6 +16411,32 @@ catalog access before selection; no other user's annotations participate.
 Its `dulcetHome` response contains normal `album`, `playlist` and `song` arrays. Both contracts use the same
 selection function. Unknown shelf ids fail with 70. Reading recommendations changes no user data.
 The core's public shelf ids are available to shells and future system surfaces.
+
+`dulcetHome` v2 adds these ids to the same method. They are REST shelves only; `dulcet.home` v1 keeps its ten.
+
+| id | type | holds |
+|---|---|---|
+| `newReleases` | album | full release date within the last 120 days and not in the future, newest first |
+| `newSongs` | song | one song from each `newReleases` album, same order: the album artist's most popular, else the first track; a song already given by an earlier album is passed over |
+| `essentials` | album | most popular albums the caller has not played, starred, rated or added in any edition, one per artist |
+| `topSongs` | song | most popular songs, at most two per artist, each from the artist's own full album where held |
+| `christmas` | album | Christmas and holiday records, most popular first; empty outside 15 November to 31 December by the server's clock |
+| `hiRes` | album | more than half the songs above 48 kHz and at least 24 bit, most popular first, one per artist |
+| `hearTheRest` | album | some but not all songs in the caller's library and the album itself not added; most recently played or added first |
+| `because1` `because2` `because3` | album | from each artist similar to one the caller plays most, their most popular album the caller does not know; most similar first |
+
+Popularity is the number of ListenBrainz listeners of a song, from the stored answers `getTopSongs` uses, matched by
+the same rule; an album's is the median over its songs, with an unmatched song as zero. The figures live in
+`track_popularity` and `album_popularity`, updated in the background when an artist's answer arrives, after a scan and at
+startup. `essentials`, `hiRes` and `because*` consider only albums of at least seven songs that are neither compilations
+nor seasonal, since a single's median is its one hit. A Christmas record must have songs that agree with its title or
+genre tag; either alone misjudges ordinary records. A `because*` answer carries its seed as one `artist` child (`id`,
+`name`). The seeds are the three most played artists with at least four similar artists to show; similar artists come
+from the ListenBrainz answer already stored, and a miss is fetched in the background, sending only the artist's
+MusicBrainz id. With fewer seeds the shelf is empty and names no artist. An artist among the first twenty of one such
+shelf is not repeated on the next. No request waits on the network, every shelf is filtered by the caller's catalog
+access, and none reads another account's listening or library. Without a ListenBrainz token the popularity-ranked
+shelves are empty.
 
 The same extension accepts optional `dulcetContextType=playlist` and `dulcetContextId` on
 `scrobble` submissions. Clients attach only the actual playlist queue source, after negotiating

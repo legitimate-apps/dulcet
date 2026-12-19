@@ -41,18 +41,18 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
             val shelf = call.required("shelf")
             val size = call.param("size")?.let { it.toIntOrNull() ?: throw SubsonicError.missing("size") } ?: 20
             if (size !in 1..50) throw SubsonicError.missing("size")
-            val picks = ctx.home.shelves(call.user.id, size, only = shelf).firstOrNull { it.id == shelf }
-                ?: throw SubsonicError.notFound("Shelf")
+            val picks = ctx.home.shelf(call.user.id, shelf, size) ?: throw SubsonicError.notFound("Shelf")
+            // One read for the whole shelf; a row that vanished since it was picked is left out.
+            val rows = when (picks.type) {
+                "album" -> catalog.albumsById(call.user.id, picks.ids)
+                "playlist" -> picks.ids.mapNotNull { id -> ctx.db.read { playlistRows("p.id=?",id).firstOrNull()?.let { playlistNode(it,call.user.id,ctx) } } }
+                else -> catalog.songsById(call.user.id, picks.ids, elementName = "song")
+            }
             ok { child("dulcetHome") {
                 this["id"] = picks.id; this["title"] = picks.title; this["reason"] = picks.reason
                 emptyList("album"); emptyList("song"); emptyList("playlist")
-                picks.ids.forEach { id ->
-                    (when (picks.type) {
-                        "album" -> catalog.album(call.user.id,id)
-                        "playlist" -> ctx.db.read { playlistRows("p.id=?",id).firstOrNull()?.let { playlistNode(it,call.user.id,ctx) } }
-                        else -> catalog.song(call.user.id,id)
-                    })?.let { add(it) }
-                }
+                picks.seed?.let { seed -> emptyList("artist"); add("artist") { this["id"] = seed.id; this["name"] = seed.name } }
+                rows.forEach { add(it) }
             } }
         },
         "ping" to { _ -> ok() },

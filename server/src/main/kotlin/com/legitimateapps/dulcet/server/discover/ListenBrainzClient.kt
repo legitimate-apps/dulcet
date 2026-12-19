@@ -50,24 +50,39 @@ class ListenBrainzClient(private val http:PoliteHttp,private val cache:DiscoverC
         return rows.mapNotNull { source ->
             val row=source as? JsonObject ?: return@mapNotNull null
             val title=row.text("recording_name") ?: return@mapNotNull null
-            PopularRecording(mbidOrNull(row.text("recording_mbid")),title,row.text("total_listen_count")?.toLongOrNull() ?: 0)
+            PopularRecording(mbidOrNull(row.text("recording_mbid")),title,row.text("total_listen_count")?.toLongOrNull() ?: 0,row.text("total_user_count")?.toLongOrNull() ?: 0)
         }
+    }
+    /** Only the fields [decodePopularity] reads. The full answer averages about 290 KB an artist, so a library of a
+     * thousand artists overran the shared cache budget and each refresh evicted another artist's answer. */
+    private fun compactPopularity(response:UpstreamResponse):UpstreamResponse {
+        if(response.status!=200) return response
+        // An answer that does not parse is passed on as it came, for the cache to report.
+        val rows=runCatching { Json.parseToJsonElement(response.body.decodeToString()) as? JsonArray }.getOrNull() ?: return response
+        val kept=listOf("recording_mbid","recording_name","total_listen_count","total_user_count")
+        return response.copy(body=JsonArray(rows.map { row -> (row as? JsonObject)?.let { JsonObject(it.filterKeys { name -> name in kept }) } ?: row }).toString().toByteArray())
     }
     suspend fun topRecordingsForArtist(artistMbid:String):Cached<List<PopularRecording>>? {
         val authorization=settings.listenBrainzAuthorization ?: return null
         val key=popularityKey(artistMbid)
-        return cache.read(key,7*DiscoverCache.DAY,::decodePopularity) { if(!settings.enabled)throw UpstreamUnavailable(reason=UpstreamFailure.CacheOnly); http.get(key.baseUrl,key.path,emptyMap(),authorization=authorization) }
+        return cache.read(key,7*DiscoverCache.DAY,::decodePopularity) { if(!settings.enabled)throw UpstreamUnavailable(reason=UpstreamFailure.CacheOnly); compactPopularity(http.get(key.baseUrl,key.path,emptyMap(),authorization=authorization)) }
     }
     /** The stored answer only, marked stale past its week; no lock, no network call. */
     fun cachedTopRecordingsForArtist(artistMbid:String):Cached<List<PopularRecording>>? =
         if(!popularityConfigured) null else cache.peek(popularityKey(artistMbid),7*DiscoverCache.DAY,::decodePopularity)
-    suspend fun similarArtists(seedMbid:String):Cached<List<DiscoverItem>> = load("/similar-artists/json",mapOf("artist_mbids" to canonicalMbid(seedMbid),"algorithm" to SIMILAR_ALGORITHM),7*DiscoverCache.DAY,settings.listenBrainzLabsUrl) { element ->
+    private fun similarKey(seedMbid:String)=CacheKey(settings.listenBrainzLabsUrl,"/similar-artists/json",mapOf("artist_mbids" to canonicalMbid(seedMbid),"algorithm" to SIMILAR_ALGORITHM))
+    private fun decodeSimilar(element:JsonElement):List<DiscoverItem> {
         val rows=element as? JsonArray ?: throw UpstreamUnavailable()
-        rows.mapNotNull { source ->
+        return rows.mapNotNull { source ->
             val row=source.obj(); val id=mbidOrNull(row.text("artist_mbid")) ?: return@mapNotNull null
             DiscoverItem(kind=DiscoverKind.Artist,title=row.requiredText("name"),externalIds=mapOf(DiscoverKind.Artist.registryKey to id))
         }
     }
+    val enabled:Boolean get()=settings.enabled
+    suspend fun similarArtists(seedMbid:String):Cached<List<DiscoverItem>> = similarKey(seedMbid).let { load(it.path,it.query,7*DiscoverCache.DAY,it.baseUrl,::decodeSimilar) }
+    /** The stored answer only, marked stale past its week; no lock, no network call. */
+    fun cachedSimilarArtists(seedMbid:String):Cached<List<DiscoverItem>>? =
+        if(!settings.enabled) null else cache.peek(similarKey(seedMbid),7*DiscoverCache.DAY) { decodeSimilar(Json.parseToJsonElement(it.decodeToString())) }
     suspend fun searchPlaylists(query:String,count:Int):Cached<List<PlaylistSummary>> {
         require(query.length<=1000 && count in 1..100)
         return load("/1/playlist/search",mapOf("query" to query,"count" to "$count"),DiscoverCache.HOUR) { element ->

@@ -89,17 +89,20 @@ object TopSongs {
      * left out, so "no figure" is never confused with "few listens". Search uses this to lead with the version of a title
      * people actually play: the original has a figure, a live session or a cover does not.
      */
-    fun listensFor(songs: List<SongRef>, popular: List<PopularRecording>): Map<String, Long> {
-        val listens = HashMap<String, Long>()
+    fun listensFor(songs: List<SongRef>, popular: List<PopularRecording>): Map<String, Long> = matches(songs, popular).mapValues { it.value.listens }
+
+    /** The recording each of [songs] is, by the rule of [listensFor]; a song none matches is left out. */
+    fun matches(songs: List<SongRef>, popular: List<PopularRecording>): Map<String, PopularRecording> {
+        val found = HashMap<String, PopularRecording>()
+        val byMbid = songs.groupBy { mbidOrNull(it.recordingMbid) }
+        // Titles that normalise to the same name carry the same version words, so the name alone decides a title match.
+        val byName = songs.groupBy { SongTitles.normalizeName(it.title) }
         for (recording in popular.sortedByDescending { it.listens }) {
-            val wanted = recording.recordingMbid?.let(::mbidOrNull)
-            val open = songs.filter { it.id !in listens }
-            val byMbid = if (wanted == null) emptyList() else open.filter { mbidOrNull(it.recordingMbid) == wanted && SongTitles.sameVersion(it.title, recording.title) }
-            val name = SongTitles.normalizeName(recording.title)
-            val matched = byMbid.ifEmpty { open.filter { name.isNotEmpty() && SongTitles.normalizeName(it.title) == name && SongTitles.sameVersion(it.title, recording.title) } }
-            matched.forEach { listens[it.id] = recording.listens }
+            val tagged = recording.recordingMbid?.let(::mbidOrNull)?.let { byMbid[it] }.orEmpty().filter { it.id !in found && SongTitles.sameVersion(it.title, recording.title) }
+            val matched = tagged.ifEmpty { SongTitles.normalizeName(recording.title).takeIf { it.isNotEmpty() }?.let { byName[it] }.orEmpty().filter { it.id !in found } }
+            matched.forEach { found[it.id] = recording }
         }
-        return listens
+        return found
     }
 
     fun withPopularity(candidates: List<Candidate>, popular: List<PopularRecording>?): List<Candidate> {

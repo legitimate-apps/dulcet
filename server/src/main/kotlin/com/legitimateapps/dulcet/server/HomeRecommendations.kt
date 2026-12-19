@@ -2,7 +2,15 @@ package com.legitimateapps.dulcet.server
 
 /** Bounded, explainable recommendations over this user's imported and live annotations. */
 class HomeRecommendations(private val ctx: ServerContext) {
-    data class Shelf(val id: String, val title: String, val reason: String, val type: String, val ids: List<String>)
+    data class Shelf(val id: String, val title: String, val reason: String, val type: String, val ids: List<String>, val seed: Seed? = null)
+    /** The artist a shelf is built from. */
+    data class Seed(val id: String, val name: String)
+
+    private val storefront = HomeStorefront(ctx)
+
+    /** One shelf by id, of either version; null when the id is unknown. */
+    fun shelf(user: String, id: String, limit: Int = 20, now: Long = System.currentTimeMillis()): Shelf? =
+        storefront.shelf(user, id, limit, now) ?: shelves(user, limit, now, only = id).firstOrNull()
 
     fun shelves(user: String, limit: Int = 20, now: Long = System.currentTimeMillis(), only: String? = null): List<Shelf> {
         require(limit in 1..50)
