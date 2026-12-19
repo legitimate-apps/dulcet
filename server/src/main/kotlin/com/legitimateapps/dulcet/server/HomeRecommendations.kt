@@ -8,6 +8,9 @@ class HomeRecommendations(private val ctx: ServerContext) {
 
     private val storefront = HomeStorefront(ctx)
 
+    /** Works out ahead of a request what changes only with a scan; called after one commits and at startup. */
+    fun prepare() = storefront.prepare()
+
     /** One shelf by id, of either version; null when the id is unknown. */
     fun shelf(user: String, id: String, limit: Int = 20, now: Long = System.currentTimeMillis()): Shelf? =
         storefront.shelf(user, id, limit, now) ?: shelves(user, limit, now, only = id).firstOrNull()

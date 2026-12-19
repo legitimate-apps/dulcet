@@ -151,7 +151,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val discover = com.legitimateapps.dulcet.server.discover.DiscoverService(this)
     val apiWishlist = com.legitimateapps.dulcet.server.v1.ApiWishlist(this)
     val apiDiscover = com.legitimateapps.dulcet.server.v1.ApiDiscover(this)
-    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe),afterCatalogCommit={ delta -> wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary() })
+    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe),afterCatalogCommit={ delta -> wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); home.prepare() })
     override fun close() { integrations.close();wishFulfilment.close();artistPopularity.close();similarArtists.close();discoverHttp.close() }
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, integrations.takeIf { it.configured })
     val transcoder = Transcoder(config.ffmpeg)
@@ -277,6 +277,7 @@ private fun serve(ctx: ServerContext) {
     if (ctx.config.scanOnStart) ctx.requestScan()
     // Fills the song popularity tables from answers already stored, without waiting for a scan to finish.
     ctx.artistPopularity.refreshLibrary()
+    launchBackground { ctx.home.prepare() }
     if (ctx.config.watchSeconds > 0) {
         Thread({
             while (true) {

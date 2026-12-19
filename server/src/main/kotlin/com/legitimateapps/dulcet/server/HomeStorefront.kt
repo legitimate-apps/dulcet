@@ -157,6 +157,8 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
     // the whole catalog; visibility is applied to every answer.
     @Volatile private var seasonal: Pair<String?, Set<String>>? = null
 
+    fun prepare() { seasonalAlbums() }
+
     private fun seasonalAlbums(): Set<String> {
         val scan = ctx.db.read { string("SELECT value FROM meta WHERE key='last_scan'") }
         seasonal?.takeIf { it.first == scan }?.let { return it.second }
