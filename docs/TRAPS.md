@@ -1058,3 +1058,12 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     `ConnectionTlsEnrollmentTest` failed before the fix (one declaration) and passes with
     fifteen actual requests across five shapes, three statuses, one dispatch each and no
     selected-authority change. This is JVM transport evidence, not native UI evidence.
+
+87. **A lazy grid and an image-keyed cache each keep pictures no limit counts.** OBSERVED 2026-12-19
+    on macOS 27: `LazyVGrid` keeps the tiles it has drawn, with their `@State`, after they scroll
+    away, so a decoded cover in `@State` stayed for as long as the page did. `NSCache` retains its
+    keys, so remembering one yes or no per `CGImage` kept up to 512 covers alive per cache. The
+    album grid held 2.9 GB after ten trips to its end while `DulcetArtworkMemoryCache` stayed
+    within its 160 MB. Drop the picture in `onDisappear` and let the bounded cache serve the way
+    back; attach a remembered answer to the image itself (`DulcetImageVerdict`). `leaks --traceTree`
+    on a surviving `CGImage` names its holder.
