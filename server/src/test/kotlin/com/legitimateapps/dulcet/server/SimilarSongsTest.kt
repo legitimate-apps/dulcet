@@ -84,13 +84,16 @@ class SimilarSongsTest {
         val ctx = fixture()
         // Grow a scanned artist neighbour without spawning hundreds of audio probes. The copied
         // catalog rows retain real scanner metadata and credits, with distinct opaque ids/paths.
+        // Resolve the original before any copy exists: the copies share its title, and a lookup by
+        // title returns whichever id sorts first.
+        val original = ctx.id("Artist A")
         ctx.db.write {
             val columns = query("PRAGMA table_info(track)") { it.string("name") }
             val values = columns.joinToString(",") { when (it) { "id", "path" -> "?"; else -> it } }
             repeat(505) { index ->
                 val id = "count-neighbour-$index"
-                execute("INSERT INTO track (${columns.joinToString(",")}) SELECT $values FROM track WHERE title='Artist A' LIMIT 1", id, "$id.flac")
-                execute("INSERT INTO track_artist SELECT ?,role,artist_id,name,position FROM track_artist WHERE track_id=?", id, ctx.id("Artist A"))
+                execute("INSERT INTO track (${columns.joinToString(",")}) SELECT $values FROM track WHERE id=?", id, "$id.flac", original)
+                execute("INSERT INTO track_artist SELECT ?,role,artist_id,name,position FROM track_artist WHERE track_id=?", id, original)
             }
         }
         application { dulcetModule(ctx) }
