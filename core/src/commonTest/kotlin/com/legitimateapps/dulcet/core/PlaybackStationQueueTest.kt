@@ -1,0 +1,174 @@
+package com.legitimateapps.dulcet.core
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+
+/** A queue that is a station (spec §29.4): it grows from pages and never loses its place. */
+class PlaybackStationQueueTest {
+    @Test
+    fun aPageIsAskedForWithFewerThanTenSongsLeftAndAddsOnlyNewSongsAfterTheOnesAlreadyThere() {
+        val fixture = Fixture()
+        val player = fixture.controller()
+        player.replaceAndStart(station(1..25))
+        repeat(14) { player.next() }
+        assertNull(player.takeAutoplayRequest(), "ten songs still follow the fifteenth")
+        player.next()
+        val ask = assertNotNull(player.takeAutoplayRequest())
+        assertEquals(25, assertNotNull(ask.station).nextOffset)
+        assertEquals(25, ask.count)
+        assertNull(player.takeAutoplayRequest(), "one page at a time")
+
+        val before = player.snapshot()
+        // The library changed under the order: the page repeats two songs of the last one.
+        val after = player.appendStationPage(ask.key, items(24..48), returned = 25).snapshot
+        assertEquals(before.entries, after.entries.take(25), "nothing already queued moved")
+        assertEquals(names(1..48), after.rawIds())
+        assertEquals(before.currentIndex, after.currentIndex)
+        assertTrue(after.entries.all { it.sourceDisplayName == "Gorillaz Station" && !it.isAutoplay })
+        assertEquals(50, assertNotNull(after.station).nextOffset)
+
+        // The same page answered twice is added once.
+        assertEquals(names(1..48), player.appendStationPage(ask.key, items(60..84), returned = 25).snapshot.rawIds())
+    }
+
+    @Test
+    fun aRelaunchCarriesOnFromTheNextPage() {
+        val fixture = Fixture()
+        val player = fixture.controller()
+        player.replaceAndStart(station(1..25))
+        repeat(20) { player.next() }
+        player.appendStationPage(assertNotNull(player.takeAutoplayRequest()).key, items(26..50), returned = 25)
+        repeat(20) { player.next() }
+        // The process ends with the third page asked for and not answered.
+        assertNotNull(player.takeAutoplayRequest())
+
+        val relaunched = fixture.controller()
+        assertEquals("song-41", assertNotNull(relaunched.restoreCurrentPaused().startDirective).itemId.rawId)
+        val ask = assertNotNull(relaunched.takeAutoplayRequest())
+        val station = assertNotNull(ask.station)
+        assertEquals(listOf("gorillaz", "session-1", 50), listOf(station.id, station.session, station.nextOffset))
+        assertEquals(names(1..75), relaunched.appendStationPage(ask.key, items(51..75), returned = 25).snapshot.rawIds())
+    }
+
+    @Test
+    fun theSessionAPageBringsIsTheOneTheNextPageAndARelaunchUse() {
+        val fixture = Fixture()
+        val player = fixture.controller()
+        player.replaceAndStart(station(1..25))
+        repeat(15) { player.next() }
+        player.appendStationPage(assertNotNull(player.takeAutoplayRequest()).key, items(26..50), returned = 25, session = "pinned-2")
+        repeat(25) { player.next() }
+        assertEquals("pinned-2", assertNotNull(assertNotNull(player.takeAutoplayRequest()).station).session)
+
+        val relaunched = fixture.controller()
+        relaunched.restoreCurrentPaused()
+        val station = assertNotNull(assertNotNull(relaunched.takeAutoplayRequest()).station)
+        assertEquals("pinned-2" to 50, station.session to station.nextOffset)
+    }
+
+    @Test
+    fun aStationThatHasPlayedEverySongGoesRoundAgain() {
+        val player = Fixture().controller()
+        player.replaceAndStart(station(1..25))
+        repeat(24) { player.next() }
+        // The server carries on from the start of the order.
+        val wrapped = player.appendStationPage(assertNotNull(player.takeAutoplayRequest()).key, items(1..25), returned = 25)
+        assertEquals(names(1..25) + names(1..25), wrapped.snapshot.rawIds())
+
+        // One that sends nothing past the end instead gets a new order from the start.
+        repeat(25) { player.next() }
+        val empty = assertNotNull(player.takeAutoplayRequest())
+        player.appendStationPage(empty.key, emptyList(), returned = 0)
+        val again = assertNotNull(assertNotNull(player.takeAutoplayRequest()).station)
+        assertEquals(0, again.nextOffset)
+        assertTrue(again.session != "session-1")
+    }
+
+    @Test
+    fun aStationTheServerNoLongerHasEndsAndAutoplayTakesOver() {
+        val player = Fixture().controller()
+        player.setAutoplay(true)
+        player.replaceAndStart(station(1..3))
+        assertTrue(!player.snapshot().autoplayActive)
+        player.appendStationPage(assertNotNull(player.takeAutoplayRequest()).key, emptyList(), returned = 0)
+        player.appendStationPage(assertNotNull(player.takeAutoplayRequest()).key, emptyList(), returned = 0)
+        repeat(2) { player.next() }
+        assertNull(player.snapshot().station)
+        assertNull(assertNotNull(player.takeAutoplayRequest()).station)
+    }
+
+    @Test
+    fun aPageThatArrivesAfterTheLastSongEndedStartsItsFirstSong() {
+        val player = Fixture().controller()
+        val only = assertNotNull(player.replaceAndStart(station(1..1)).startDirective)
+        val ask = assertNotNull(player.takeAutoplayRequest())
+        player.recordPlaybackEvent(PlaybackEngineEvent.Ready(only.attemptId, 180.seconds, PlaybackSeekability.Seekable))
+        player.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(only.attemptId, 180.seconds))
+        assertNull(player.snapshot().currentSession)
+        val late = player.appendStationPage(ask.key, items(2..26), returned = 25)
+        assertEquals("song-2", assertNotNull(late.startDirective).itemId.rawId)
+    }
+
+    @Test
+    fun shuffleAndRepeatDoNotApplyAndRepeatReturnsWithTheNextQueue() {
+        val fixture = Fixture()
+        val player = fixture.controller()
+        player.replaceAndStart(album(1..5))
+        assertEquals(QueueRepeatMode.All, player.cycleRepeatMode().snapshot.repeatMode)
+        assertEquals(QueueRepeatMode.Off, player.replaceAndStart(station(10..34)).snapshot.repeatMode)
+        // One station after another still remembers what came before the first.
+        player.replaceAndStart(station(40..64))
+        assertEquals(QueueRepeatMode.Off, player.cycleRepeatMode().snapshot.repeatMode)
+        assertEquals(names(40..64), player.setShuffle(true).snapshot.rawIds())
+
+        val next = fixture.controller().replaceAndStart(album(1..5)).snapshot
+        assertEquals(QueueRepeatMode.All, next.repeatMode)
+        assertNull(next.station)
+    }
+
+    @Test
+    fun clearingUpNextEndsTheStation() {
+        val player = Fixture().controller()
+        player.replaceAndStart(station(1..25))
+        val cleared = player.clearUpcoming().snapshot
+        assertEquals(names(1..1), cleared.rawIds())
+        assertNull(cleared.station)
+        assertNull(player.takeAutoplayRequest())
+    }
+
+    private class Fixture {
+        private val database = DulcetDatabaseStore.open(createTestDriver()).database
+        private var identity = 0
+
+        fun controller() = PlaybackQueueController(
+            queues = PersistentQueueStore(database),
+            resumePositions = PersistentResumePositionStore(database),
+            identities = PlaybackIdentitySource { prefix -> "$prefix:${identity++}" },
+        )
+    }
+
+    private fun names(range: IntRange) = range.map { "song-$it" }
+    private fun items(range: IntRange) = names(range).map { PlaybackQueueItem(ProviderItemId(SERVER, it), 180.seconds) }
+    private fun PlaybackQueueSnapshot.rawIds() = entries.map { it.itemId.rawId }
+
+    private fun station(range: IntRange) = PlaybackQueueRequest(
+        items = items(range),
+        sourceContext = QueueSourceContext(QueueSourceKind.Library, null, "Gorillaz Station"),
+        startIndex = 0,
+        shuffle = false,
+        station = QueueStation(StationSource.Server, "gorillaz", "Gorillaz Station", "session-1", range.count()),
+    )
+
+    private fun album(range: IntRange) = PlaybackQueueRequest(
+        items = items(range),
+        sourceContext = QueueSourceContext(QueueSourceKind.Album, ProviderItemId(SERVER, "album"), "Album"),
+        startIndex = 0,
+        shuffle = false,
+    )
+
+    private companion object { const val SERVER = "server:station" }
+}

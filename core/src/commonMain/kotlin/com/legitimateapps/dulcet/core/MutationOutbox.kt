@@ -990,6 +990,9 @@ internal class LibraryReaderSession(
 
     private fun hasPersonalLibrary(): Boolean = myLibrary.availability() == MyLibraryAvailability.Available
 
+    /** The Radio page and a station's first songs (§29.4). */
+    val radio = RadioReader(reader, discoverStore)
+
     private val searches = mutableListOf<LibrarySearchSession>()
 
     /**

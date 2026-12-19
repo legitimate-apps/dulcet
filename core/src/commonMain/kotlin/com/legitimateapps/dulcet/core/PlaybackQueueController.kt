@@ -27,9 +27,12 @@ internal data class PlaybackQueueRequest(
     /** The original-order index to activate. Null means the head after optional shuffling. */
     val startIndex: Int?,
     val shuffle: Boolean,
+    /** Set when [items] are a station's first page: the queue then grows from it (§29.4). */
+    val station: QueueStation? = null,
 ) {
     init {
         require(items.isNotEmpty())
+        require(station == null || !shuffle) { "A station has its own order" }
         require(startIndex == null || startIndex in items.indices)
         require(items.all { it.itemId.providerInstanceId == items.first().itemId.providerInstanceId })
         require(
@@ -90,6 +93,8 @@ internal data class PlaybackQueueSnapshot(
      * boundary. The owner hands it to the engine for the current attempt (§12.8).
      */
     val crossfadeIntoNext: Duration = Duration.ZERO,
+    /** The station this queue plays, or null. Shuffle, repeat and AutoPlay do not apply to one. */
+    val station: QueueStation? = null,
 )
 
 /** Where a sleep timer that waits for the music stops it. */
@@ -116,6 +121,11 @@ internal data class PlaybackAutoplayRequest(
     val seed: ProviderItemId,
     val excludedRawIds: Set<String>,
     val count: Int,
+    /**
+     * Set when the queue is a station: the owner reads [count] of its songs from
+     * [QueueStation.nextOffset] and answers with [PlaybackQueueController.appendStationPage].
+     */
+    val station: QueueStation? = null,
 )
 
 internal data class PlaybackQueueTransition(
@@ -203,6 +213,7 @@ internal class PlaybackQueueController(
      * to the finished queue) is a different key and only appends.
      */
     private var finishedAwaitingAutoplayKey: String? = null
+    private var emptyStationPages = 0
     private var stopPoint: PlaybackStopPoint? = null
     private var crossfade: Duration = Duration.ZERO
     private var registeredPreload: RegisteredPreload? = null
@@ -289,8 +300,9 @@ internal class PlaybackQueueController(
         if (!request.shuffle && !canPlayItem(selectedItem.itemId)) return emptyTransition()
         skippedPastFailures.clear()
         val serverId = ServerId(request.items.first().itemId.providerInstanceId)
-        val previousRepeatMode = queues.load(serverId).repeatMode
+        val repeatMode = if (request.station == null) queues.repeatModeToCarry(serverId) else QueueRepeatMode.Off
         autoplayGeneration++
+        emptyStationPages = 0
         val entries = playable.map { item ->
             QueueEntry(
                 queueEntryId = nextQueueEntryId(),
@@ -306,8 +318,9 @@ internal class PlaybackQueueController(
                 serverId = serverId,
                 entries = entries,
                 currentIndex = null,
-                repeatMode = previousRepeatMode,
+                repeatMode = repeatMode,
                 shuffleState = QueueShuffleState.Disabled,
+                station = request.station,
             ),
         )
         queues.activate(serverId)
@@ -404,7 +417,8 @@ internal class PlaybackQueueController(
             key = key,
             seed = state.entries.last().providerItemId,
             excludedRawIds = state.entries.mapTo(mutableSetOf()) { it.providerItemId.rawId },
-            count = AUTOPLAY_BATCH,
+            count = if (state.station == null) AUTOPLAY_BATCH else STATION_PAGE,
+            station = state.station,
         )
     }
 
@@ -430,8 +444,7 @@ internal class PlaybackQueueController(
     fun appendAutoplay(key: String, items: List<PlaybackQueueItem>): PlaybackQueueTransition {
         val serverId = queues.activeServerId() ?: return emptyTransition()
         val state = queues.load(serverId)
-        if (key != takenAutoplayKey || key == retryableAutoplayKey || answeredAutoplayKey == key ||
-            state.autoplayKey() != key) return emptyTransition()
+        if (state.station != null || !state.awaitsAnswer(key)) return emptyTransition()
         answeredAutoplayKey = key
         val awaited = finishedAwaitingAutoplayKey == key
         finishedAwaitingAutoplayKey = null
@@ -452,14 +465,80 @@ internal class PlaybackQueueController(
             )
         }
         entries.forEach { queues.insert(serverId, it, QueueInsertionMode.Append) }
-        if (awaited && playback.currentSession == null) {
-            val updated = queues.load(serverId)
-            val current = updated.currentIndex
-            if (current != null && current + 1 in updated.entries.indices) {
-                return startAt(updated, current + 1)
-            }
+        return startAwaitedEntry(serverId, awaited) ?: editedTransition()
+    }
+
+    /**
+     * The answer to a station's request [key]: the next part of its order, added at the end in the
+     * order given. [returned] is how many songs the server sent, playable here or not; the next page
+     * starts after all of them. [session] is the order the server pinned for the next page, where it
+     * sent one; the station keeps it, a relaunch included.
+     *
+     * A song already in the queue is not added again, which also covers a page that overlaps the last
+     * one because the library changed in between. A page of nothing but songs already in the queue
+     * means the station has come round: every song has played, and it goes on from there. A page with
+     * no songs at all starts the station again in a new order, and a station with none left ends, so
+     * AutoPlay can carry on if it is on.
+     */
+    fun appendStationPage(
+        key: String,
+        items: List<PlaybackQueueItem>,
+        returned: Int,
+        session: String? = null,
+    ): PlaybackQueueTransition {
+        require(returned >= 0)
+        val serverId = queues.activeServerId() ?: return emptyTransition()
+        val state = queues.load(serverId)
+        val station = state.station ?: return emptyTransition()
+        if (!state.awaitsAnswer(key)) return emptyTransition()
+        answeredAutoplayKey = key
+        val awaited = finishedAwaitingAutoplayKey == key
+        finishedAwaitingAutoplayKey = null
+        val playable = items
+            .filter { it.itemId.providerInstanceId == serverId.value && canPlayItem(it.itemId) }
+            .distinctBy { it.itemId.rawId }
+        val present = state.entries.mapTo(mutableSetOf()) { it.providerItemId.rawId }
+        val last = state.entries.lastOrNull()?.providerItemId
+        val taken = playable.filter { it.itemId.rawId !in present }
+            .ifEmpty { playable.dropWhile { it.itemId == last } }
+        emptyStationPages = if (taken.isEmpty()) emptyStationPages + 1 else 0
+        if (emptyStationPages > MAX_EMPTY_STATION_PAGES || (returned == 0 && station.nextOffset == 0)) {
+            queues.endStation(serverId)
+            autoplayGeneration++
+            // Whatever AutoPlay finds next starts where the station's own next song would have.
+            finishedAwaitingAutoplayKey = if (awaited) queues.load(serverId).autoplayKey() else null
+            return editedTransition()
         }
+        queues.appendStationPage(
+            serverId,
+            taken.map { item ->
+                QueueEntry(
+                    queueEntryId = nextQueueEntryId(),
+                    providerItemId = item.itemId,
+                    sourceContext = QueueSourceContext(QueueSourceKind.Library, null, station.title),
+                    addedBy = QueueAddedBy.PlayNow,
+                    duration = item.duration,
+                    albumRawId = item.albumRawId,
+                )
+            },
+            session = if (returned == 0) identities.next("station") else session?.takeIf { it.isNotBlank() } ?: station.session,
+            nextOffset = if (returned == 0) 0 else station.nextOffset + returned,
+        )
+        startAwaitedEntry(serverId, awaited)?.let { return it }
+        // Nothing to start yet: the next page's first song does.
+        if (awaited) finishedAwaitingAutoplayKey = queues.load(serverId).autoplayKey()
         return editedTransition()
+    }
+
+    private fun QueueState.awaitsAnswer(key: String): Boolean =
+        key == takenAutoplayKey && key != retryableAutoplayKey && answeredAutoplayKey != key && autoplayKey() == key
+
+    /** Starts the entry after the one the queue finished on, when that finish was waiting for it. */
+    private fun startAwaitedEntry(serverId: ServerId, awaited: Boolean): PlaybackQueueTransition? {
+        if (!awaited || playback.currentSession != null) return null
+        val updated = queues.load(serverId)
+        val next = (updated.currentIndex ?: return null) + 1
+        return if (next in updated.entries.indices) startAt(updated, next) else null
     }
 
     /**
@@ -489,13 +568,19 @@ internal class PlaybackQueueController(
     }
 
     private fun QueueState.autoplayIsActive(): Boolean =
-        autoplayEnabled && repeatMode == QueueRepeatMode.Off &&
+        station == null && autoplayEnabled && repeatMode == QueueRepeatMode.Off &&
             shuffleState == QueueShuffleState.Disabled
 
-    /** The key of the AutoPlay request this queue wants, or null when it wants none. */
+    /** The key of the AutoPlay request or station page this queue wants, or null when it wants none. */
     private fun QueueState.autoplayKey(): String? {
-        if (!autoplayIsActive() || stopPoint == PlaybackStopPoint.EndOfQueue) return null
+        if (stopPoint == PlaybackStopPoint.EndOfQueue) return null
         val current = currentIndex ?: return null
+        if (station != null) {
+            if (entries.size - 1 - current >= STATION_LOW_WATER) return null
+            // The place in the order is the request: adding or removing songs does not change it.
+            return "$autoplayGeneration:station:${station.session}:${station.nextOffset}"
+        }
+        if (!autoplayIsActive()) return null
         if (entries.size - 1 - current >= AUTOPLAY_LOW_WATER) return null
         return "$autoplayGeneration:${entries.last().queueEntryId.value}"
     }
@@ -537,6 +622,11 @@ internal class PlaybackQueueController(
     fun clearUpcoming(): PlaybackQueueTransition {
         val serverId = queues.activeServerId() ?: return emptyTransition()
         skippedPastFailures.clear()
+        // Cleared means nothing follows; a station would fill it again at once.
+        if (queues.load(serverId).station != null) {
+            queues.endStation(serverId)
+            autoplayGeneration++
+        }
         queues.removeUpcoming(serverId)
         return editedTransition()
     }
@@ -882,6 +972,7 @@ internal class PlaybackQueueController(
 
     fun setShuffle(enabled: Boolean): PlaybackQueueTransition {
         val serverId = queues.activeServerId() ?: return emptyTransition()
+        if (queues.load(serverId).station != null) return emptyTransition()
         skippedPastFailures.clear()
         autoplayGeneration++
         if (enabled) {
@@ -896,8 +987,9 @@ internal class PlaybackQueueController(
 
     fun cycleRepeatMode(): PlaybackQueueTransition {
         val serverId = queues.activeServerId() ?: return emptyTransition()
-        skippedPastFailures.clear()
         val state = queues.load(serverId)
+        if (state.station != null) return emptyTransition()
+        skippedPastFailures.clear()
         val next = when (state.repeatMode) {
             QueueRepeatMode.Off -> QueueRepeatMode.All
             QueueRepeatMode.All -> QueueRepeatMode.One
@@ -1368,6 +1460,7 @@ internal class PlaybackQueueController(
         autoplayActive = autoplayIsActive(),
         stopPoint = stopPoint,
         crossfadeIntoNext = crossfadeIntoNext(),
+        station = station,
     )
 
     private fun emptyTransition(
@@ -1386,6 +1479,15 @@ internal class PlaybackQueueController(
 
         /** How many tracks one AutoPlay request asks for. */
         const val AUTOPLAY_BATCH = 10
+
+        /** A station asks for its next page when fewer songs than this follow the current one. */
+        const val STATION_LOW_WATER = 10
+
+        /** How many songs a station page asks for. */
+        const val STATION_PAGE = 25
+
+        /** Pages in a row with nothing this device can play before a station gives up. */
+        const val MAX_EMPTY_STATION_PAGES = 3
 
         /** The source name AutoPlay entries carry; shells present their own localized label. */
         const val AUTOPLAY_SOURCE_NAME = "AutoPlay"

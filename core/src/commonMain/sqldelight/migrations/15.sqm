@@ -1,0 +1,9 @@
+-- A queue that is a station (spec §29.4): what it plays from, its random order's session, and the
+-- place its next page starts at. All null while the queue is not one.
+ALTER TABLE queue_state ADD COLUMN station_source TEXT;
+ALTER TABLE queue_state ADD COLUMN station_id TEXT;
+ALTER TABLE queue_state ADD COLUMN station_title TEXT;
+ALTER TABLE queue_state ADD COLUMN station_session TEXT;
+ALTER TABLE queue_state ADD COLUMN station_next_offset INTEGER;
+-- A station plays straight through; the repeat mode it replaced returns with the next queue.
+ALTER TABLE queue_state ADD COLUMN station_repeat_before TEXT;
