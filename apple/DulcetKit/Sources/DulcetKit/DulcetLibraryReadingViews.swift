@@ -1696,7 +1696,7 @@ struct DulcetReaderGrid: View {
     let width: CGFloat
     /// The tiles' line under the title, when the item's own would repeat the page's; nil leaves
     /// each item's own line.
-    var tileSubtitle: ((DulcetReaderItem) -> String)? = nil
+    var tileSubtitle: ((DulcetReaderItem) -> String?)? = nil
     var showsLibraryQuickActions = false
     /// The page a tile opens when it is not the item's own; nil opens the item's own page.
     var opens: ((DulcetReaderItem) -> DulcetReaderRoute?)? = nil
@@ -1705,7 +1705,7 @@ struct DulcetReaderGrid: View {
 
     var body: some View {
         DulcetArtworkGrid(items: Array((model.window?.items ?? []).dropFirst(leadingItemsToSkip)), width: width) { item, index, size in
-            DulcetReaderTile(item: item, width: size, subtitle: tileSubtitle?(item),
+            DulcetReaderTile(item: item, width: size, subtitle: tileSubtitle.flatMap { $0(item) },
                 rank: model.query == .albums(.frequent) ? index + 1 : nil,
                 takesFocusOnArrival: index == 0, showsLibraryQuickAction: showsLibraryQuickActions,
                 opens: opens?(item))

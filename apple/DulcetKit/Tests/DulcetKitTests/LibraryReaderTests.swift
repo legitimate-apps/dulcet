@@ -4099,8 +4099,8 @@ func unavailableAlbumSongsUseTheDevicePathForTheirLabel() {
     }
 
     #expect(album(year: 1).albumSubtitle == "Artist")
-    #expect(album(year: 999).displayReleaseDate == nil)
-    #expect(album(year: 1000).albumSubtitle == "Artist · 1000")
+    #expect(album(year: 1899).displayReleaseDate == nil)
+    #expect(album(year: 1900).albumSubtitle == "Artist · 1900")
     #expect(album(year: 1, originalDate: "1994-02-14").albumSubtitle == "Artist · 1994")
     #expect(album(year: 1, originalDate: "1994-02-14").displayReleaseDate == "1994-02-14")
     #expect(album(year: 1994, originalDate: "0001-01-01").displayReleaseDate == "1994")

@@ -6,7 +6,7 @@ import kotlin.test.assertNull
 
 class ReleaseDatePresentationTest {
     @Test fun sentinelAndPartialYearsAreNotShownOnAnyAlbumSurface() {
-        for (year in listOf(null, -1, 0, 1, 999)) {
+        for (year in listOf(null, -1, 0, 1, 1899)) {
             assertNull(displayReleaseYear(year), "year=$year")
             assertNull(displayReleaseYear(year, "0001-01-01"), "year=$year")
         }

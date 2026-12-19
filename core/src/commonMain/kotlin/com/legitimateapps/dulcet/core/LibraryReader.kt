@@ -60,7 +60,7 @@ internal class LibraryReader(
     scope: CoroutineScope,
     internal val config: LibraryReaderConfig = LibraryReaderConfig(),
     internal val overlay: LibraryMutationOverlay = LibraryMutationOverlay.None,
-    internal val downloads: DownloadedTrackSource = DownloadedTrackSource.None,
+    downloads: DownloadedTrackSource = DownloadedTrackSource.None,
     private val outboxes: ReconnectOutboxes = ReconnectOutboxes.None,
     private val validateServerIdentity: suspend () -> DomainError? = { null },
     private val identityAuthorization: () -> Long? = { 0L },
@@ -75,6 +75,8 @@ internal class LibraryReader(
     internal val hasPersonalLibrary: () -> Boolean = { false },
 ) {
     private val owner = currentThreadIdentity()
+
+    internal val downloads = ReaderDownloads(downloads)
 
     /** Failures that reached the backstop handler instead of a publication; empty when healthy. */
     internal val uncaughtFailures = mutableListOf<Throwable>()
@@ -861,8 +863,10 @@ internal class LibraryReader(
     /** Recomputes local download playability without reading the server. */
     fun downloadsChanged() {
         checkConfined()
-        visibleHandles().forEach { it.republish() }
-        localCollectionsChanged?.invoke()
+        downloads.readingOnce {
+            visibleHandles().forEach { it.republish() }
+            localCollectionsChanged?.invoke()
+        }
         // Offline searches re-run entirely on the device. When the server is unreachable while
         // still on a network path, republish open searches locally without triggering a new server
         // read.
@@ -1912,6 +1916,31 @@ internal data class DownloadedTrackSets(val local: Set<String>, val downloaded: 
     companion object {
         val Empty = DownloadedTrackSets(emptySet(), emptySet())
     }
+}
+
+/**
+ * The reader's own view of [source]. While [readingOnce] runs, every screen answers from one read of the
+ * downloads: each read checks every downloaded file, and a home page has some twenty shelves open.
+ */
+internal class ReaderDownloads(private val source: DownloadedTrackSource) : DownloadedTrackSource by source {
+    private var reading = false
+    private val read = mutableMapOf<String, DownloadedTrackSets>()
+
+    /** Confined to the reader's thread, as every caller is; [block] doesn't suspend. */
+    fun readingOnce(block: () -> Unit) {
+        if (reading) return block()
+        reading = true
+        try { block() } finally { reading = false; read.clear() }
+    }
+
+    override fun trackSets(serverId: String): DownloadedTrackSets =
+        if (reading) read.getOrPut(serverId) { source.trackSets(serverId) } else source.trackSets(serverId)
+
+    override fun localTrackRawIds(serverId: String): Set<String> =
+        if (reading) trackSets(serverId).local else source.localTrackRawIds(serverId)
+
+    override fun downloadedTrackRawIds(serverId: String): Set<String> =
+        if (reading) trackSets(serverId).downloaded else source.downloadedTrackRawIds(serverId)
 }
 
 /** The tracks whose files are on the device, so they play offline: read from the `download` table. */

@@ -4,10 +4,10 @@ package com.legitimateapps.dulcet
 public fun displayReleaseYear(year: Int?, originalReleaseDate: String? = null, preferOriginalDate: Boolean = true): String? {
     val originalYear = originalReleaseDate?.substringBefore('-')?.toIntOrNull()
     val candidates = if (preferOriginalDate) listOf(originalYear, year) else listOf(year, originalYear)
-    return candidates.firstOrNull { it != null && it in 1000..9999 }?.toString()
+    return candidates.firstOrNull { it != null && it in 1900..9999 }?.toString()
 }
 
 public fun displayReleaseDate(date: String?): String? = date?.takeIf {
     val year = it.substringBefore('-').toIntOrNull()
-    year != null && year in 1000..9999
+    year != null && year in 1900..9999
 }

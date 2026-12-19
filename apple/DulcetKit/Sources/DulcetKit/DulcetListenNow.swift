@@ -55,6 +55,16 @@ public enum DulcetListenNowShelf: String, CaseIterable, Sendable, Hashable, Iden
         }
     }
 
+    /// An album's line on these shelves: its artist. A library's year is often its edition's, and beside
+    /// a record decades older it reads as a mistake; the album's own page has room to say which it is.
+    func tileSubtitle(_ item: DulcetReaderItem) -> String? {
+#if os(tvOS)
+        nil
+#else
+        item.kind == .album ? item.artistName : nil
+#endif
+    }
+
     /// The artist a "Because You Play" shelf is drawn from: the list's first member, not one of its albums.
     func seedArtist(in items: [DulcetReaderItem]) -> DulcetReaderItem? {
         switch self {
@@ -451,7 +461,8 @@ struct DulcetListenNowShelfView: View {
                         .accessibilityIdentifier("dulcet.listenNow.\(shelf.rawValue).track.\(index)")
                         .modifier(DulcetListenNowArrivalFocus(active: takesArrivalFocus && index == 0))
                     } else {
-                        DulcetReaderTile(item: item, width: tileWidth, showsLibraryButtonOnCover: true, detail: detail(item))
+                        DulcetReaderTile(item: item, width: tileWidth, subtitle: shelf.tileSubtitle(item),
+                            showsLibraryButtonOnCover: true, detail: detail(item))
                             .dulcetZoomSource(item.route.flatMap { zoomedElsewhere($0) ? nil : $0 }, in: zoom)
                             .modifier(DulcetListenNowArrivalFocus(active: takesArrivalFocus && index == 0))
                             .dulcetReaderRow(index + seeds, in: model)
@@ -615,6 +626,7 @@ struct DulcetListenNowShelfPage: View {
             }
         } else {
             DulcetReaderGrid(model: model, width: width,
+                tileSubtitle: shelf.tileSubtitle,
                 leadingItemsToSkip: shelf.seedArtist(in: window.items) == nil ? 0 : 1)
         }
     }
