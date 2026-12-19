@@ -6,7 +6,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.MonthDay
 import java.time.ZoneId
-import kotlin.random.Random
 
 /**
  * The version 2 shelves of `dulcetHome`: what is new, well known or in season on the server, and
@@ -63,7 +62,7 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
     private fun albumsVisible(user: String) = ctx.access.catalogPredicate(user, "album", "al")
 
     /** Albums dated in full within the window, newest first. The date is the edition's. */
-    private fun newReleases(user: String, today: LocalDate, limit: Int): List<String> = ctx.db.read {
+    private fun newReleases(user: String, today: LocalDate, limit: Int = Int.MAX_VALUE): List<String> = ctx.db.read {
         query(
             """SELECT n.album_id AS id,n.released FROM (SELECT t.album_id,MAX(t.release_date) AS released FROM track t
                 WHERE t.release_date>=? AND t.release_date<=? AND length(t.release_date)=10 AND ${tracksVisible(user)} GROUP BY t.album_id) n
@@ -74,7 +73,7 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
     }.filter { fullDate(it.second) != null }.take(limit).map { it.first }
 
     private fun newSongs(user: String, today: LocalDate, limit: Int): List<String> {
-        val albums = newReleases(user, today, limit)
+        val albums = newReleases(user, today)
         if (albums.isEmpty()) return emptyList()
         class Song(val id: String, val albumId: String, val work: Pair<String, String>, val listeners: Long, val whole: Boolean)
         // The album artist's own songs go before a guest's, which can be far better known for other music.
@@ -85,15 +84,26 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
                     ORDER BY t.artist_id<>t.album_artist_id,COALESCE(p.listeners,0) DESC,COALESCE(t.disc_no,1),COALESCE(t.track_no,9999),t.path""", *albums.toTypedArray(),
             ) {
                 val title = it.string("title")
-                Song(it.string("id"), it.string("album_id"), it.string("artist_id") to workTitle(title), it.long("listeners"), it.double("duration") >= TopSongs.SHORT_SECONDS && !between.containsMatchIn(fold(title)))
+                Song(it.string("id"), it.string("album_id"), it.string("artist_id") to SongTitles.work(title), it.long("listeners"), it.double("duration") >= TopSongs.SHORT_SECONDS && !between.containsMatchIn(fold(title)))
             }
         }.groupBy { it.albumId }.mapValues { (_, own) ->
             // A record nobody has figures for yet is in track order, and its first track is often an intro.
             if (own.any { it.listeners > 0 }) own else own.filter { it.whole }.ifEmpty { own }
         }
+        // A song also held on a record from over a year ago is not new: the album reissued, or its single's remixes.
+        val artists = songs.values.flatten().map { it.work.first }.distinct()
+        val old = ctx.db.read {
+            query(
+                "SELECT t.artist_id,t.title FROM track t WHERE t.artist_id IN (${artists.joinToString(",") { "?" }}) AND t.release_date<? AND ${tracksVisible(user)}",
+                *artists.toTypedArray(), today.minusYears(1).toString(),
+            ) { it.string("artist_id") to SongTitles.work(it.string("title")) }.toHashSet()
+        }
         // A single and the album it came from would otherwise give the same song twice.
         val used = HashSet<Pair<String, String>>()
-        return albums.mapNotNull { album -> songs[album]?.let { own -> own.firstOrNull { used.add(it.work) } ?: own.first() }?.id }.distinct()
+        return albums.mapNotNull { album ->
+            val own = songs[album].orEmpty().filter { it.work !in used }
+            (own.firstOrNull { it.work !in old } ?: own.firstOrNull())?.also { used.add(it.work) }
+        }.sortedWith(compareBy<Song> { it.work in old }.thenByDescending { it.listeners }).take(limit).map { it.id }
     }
 
     /** Every full album by a named artist that anyone listens to, most popular first; Christmas records have their own shelf. */
@@ -122,15 +132,8 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
             ) { Album(it.string("id"), it.string("artist_id"), it.string("name")) }
         }
         val ids = mine.mapTo(HashSet()) { it.id }
-        val editions = mine.mapTo(HashSet()) { it.artistId to workTitle(it.title) }
-        return { it.id in ids || (it.artistId to workTitle(it.title)) in editions }
-    }
-
-    /** A title without its trailing edition or featured-artist note: "Blue (Deluxe Edition)" and "Blue" are one work. */
-    private fun workTitle(title: String): String {
-        val cut = title.indexOfAny(charArrayOf('(', '['), 1).takeIf { it > 0 } ?: title.length
-        fun key(part: String) = SongTitles.normalizeName(part).replace(" ", "")
-        return key(title.take(cut).substringBefore(" - Remaster")).ifEmpty { key(title) }.ifEmpty { title }
+        val editions = mine.mapTo(HashSet()) { it.artistId to SongTitles.work(it.title) }
+        return { it.id in ids || (it.artistId to SongTitles.work(it.title)) in editions }
     }
 
     private fun essentials(user: String, today: LocalDate, limit: Int): List<String> {
@@ -141,14 +144,13 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
     /**
      * [albums] (most popular first) as today's selection, one per artist: the same all day and
      * different tomorrow, so a shelf of favourites is not the same row until something is played.
-     * Each album's place comes from the day and its own id, so one that stops qualifying during the
-     * day does not reshuffle the others.
      */
     private fun turn(albums: List<Album>, today: LocalDate, limit: Int): List<String> {
         val pool = albums.distinctBy { it.artistId }.take(TURN_POOL).map { it.id }
-        val place = pool.associateWith { Random(today.toEpochDay() * 1_000_003 + it.hashCode()).nextInt() }
-        val lead = pool.take(TURN_LEAD_POOL).sortedBy(place::getValue).take(TURN_LEAD)
-        return (lead + (pool - lead.toSet()).sortedBy(place::getValue)).take(limit)
+        val turn = DailyTurn(today).order(pool, { it })
+        val best = pool.take(TURN_LEAD_POOL).toSet()
+        val lead = turn.filter { it in best }.take(TURN_LEAD)
+        return (lead + (turn - lead.toSet())).take(limit)
     }
 
     private fun topSongs(user: String, limit: Int): List<String> {
@@ -162,7 +164,7 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
                 ) { Song(it.string("id"), it.string("artist_id"), it.string("title")) }
             }
             val perArtist = HashMap<String, Int>()
-            return songs.groupBy { it.artistId to workTitle(it.title) }.values.asSequence()
+            return songs.groupBy { it.artistId to SongTitles.work(it.title) }.values.asSequence()
                 .filter { perArtist.merge(it.first().artistId, 1, Int::plus)!! <= 2 }.take(limit)
                 .map { copies -> bestCopy(copies.filter { SongTitles.sameVersion(it.title, copies.first().title) }.map { it.id }) }.toList()
         }
@@ -205,7 +207,7 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
         // Two editions of one record are one entry, the better known.
         return ctx.db.read {
             query("SELECT al.id,al.artist_id,al.name FROM album al LEFT JOIN album_popularity p ON p.album_id=al.id WHERE ${albumsVisible(user)} ORDER BY COALESCE(p.listeners,0) DESC,al.sort_name COLLATE NOCASE,al.id") { Album(it.string("id"), it.string("artist_id"), it.string("name")) }
-        }.filter { it.id in seasonal }.distinctBy { it.artistId to workTitle(it.title) }.take(limit).map { it.id }
+        }.filter { it.id in seasonal }.distinctBy { it.artistId to SongTitles.work(it.title) }.take(limit).map { it.id }
     }
 
     /** More than half the album's songs, so one high-resolution bonus track does not qualify a record. */

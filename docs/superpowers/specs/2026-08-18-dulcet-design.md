@@ -8346,6 +8346,17 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-19 — Home's daily shelves change every day and mix records; Best New Songs goes by listeners (§29.4.1).**
+Daily Mix, Favourites Mix, the artist and genre stations and Explore Your Server were ordered by row number plus the day,
+so neighbours came from one record and the next day moved the start by one row. They now take the day-seeded turn
+Essentials uses, over the same songs and albums, for the server's calendar day rather than the UTC one. A shelf gives an album two
+songs at most and never side by side while others can go between; Explore gives an artist one album; a pool too small for
+that fills the shelf with the rest. Daily Mix favours the strongest affinities. `newSongs` chooses from every new release
+rather than the newest few and is ordered by listeners, then date; a song also held on a record from over a year ago goes
+last. A reissue of an old album the server holds in no earlier edition still counts as new, since tags carry only the
+edition's date. **OBSERVED** on a copy of a library of 39,000 songs: two consecutive days' genre station and Explore shared nothing in
+their first 20. Daily Mix, Favourites Mix and Explore answer sooner than before, the genre station in 390 ms rather than 360.
+
 **2026-12-19 — New releases say whose artist the server holds, and an album's saved songs are counted apart from its
 downloaded ones (§29.4.1, §29.10).** Discover's `newReleases` is everybody's list, and New showed it as "from artists you
 already have". Each item of that shelf now carries an additive `artistHeld`, true when the caller can see one of its
@@ -16431,7 +16442,12 @@ Recent playlist picks use only playlist contexts recorded in that user's play hi
 annotations. Imported song-only play counts and last-played times contribute to album shelves;
 `MAX(album plays, sum of song plays)` avoids counting each scrobble twice. Rediscover requires
 a favourite, rating >=4 or at least three plays and no play in 30 days. Daily and station shelves
-have no candidates until that user has an affinity signal. Personal track shelves omit one- and
+have no candidates until that user has an affinity signal. `dailyMix`, `favourites`, `artistStation`, `genreStation`
+and `random` put their whole pool in an order seeded by the server's calendar day and each item's id, so it holds all day,
+differs the next, and a shorter answer is the start of a longer one. `dailyMix` weights that order by the square root
+of the affinity. The song shelves take at most two songs from one album (its editions and same-named singles count as one) and
+one copy of a song, and keep songs of one album apart while others can go between; `random` takes one album per artist.
+When that leaves a shelf short, the items passed over fill it. Personal track shelves omit one- and
 two-star songs; explicit song ratings take precedence over album/artist ratings, with zero
 meaning unrated. Recent/frequent album shelves continue to report actual history. Every candidate is filtered through
 catalog access before selection; no other user's annotations participate.
@@ -16447,7 +16463,7 @@ The core's public shelf ids are available to shells and future system surfaces.
 | id | type | holds |
 |---|---|---|
 | `newReleases` | album | full release date within the last 120 days and not in the future, newest first |
-| `newSongs` | song | one song from each `newReleases` album, same order: the album artist's most popular; on an album with no figures the first track that is neither under 75 seconds nor titled intro, outro, interlude, skit or prelude, else the first track; a song already given by an earlier album is passed over |
+| `newSongs` | song | one song from each `newReleases` album, most listeners first and newest first where there are no figures: the album artist's most popular; on an album with no figures the first track that is neither under 75 seconds nor titled intro, outro, interlude, skit or prelude, else the first track; a song already given by another of them is passed over, and so is one also held on a record from over a year ago unless the album has no other, when it goes last |
 | `essentials` | album | most popular albums the caller has not played, starred, rated or added in any edition, one per artist, in a daily turn |
 | `topSongs` | song | most popular songs, at most two per artist, each from the artist's own full album where held |
 | `christmas` | album | Christmas and holiday records, most popular first; empty outside 15 November to 31 December by the server's clock |

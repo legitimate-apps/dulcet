@@ -176,7 +176,70 @@ class HomeStorefrontTest {
         album("New", "A", songs = 5, date = "2026-12-18", seconds = { if (it == 2) TopSongs.SHORT_SECONDS.toInt() - 1 else 200 }) { opening[it - 1] }
         album("Only intros", "B", songs = 2, date = "2026-12-17") { "Intro $it" }
         album("Known intro", "C", songs = 2, date = "2026-12-16", listeners = 5) { if (it == 1) "Intro" else "Song" }
-        assertEquals(listOf("New/4", "Only intros/1", "Known intro/1"), ids(alice, "newSongs", december))
+        assertEquals(listOf("Known intro/1", "New/4", "Only intros/1"), ids(alice, "newSongs", december))
+    }
+
+    @Test fun `new songs go by listeners, then date, with a song from an older record last`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        for (n in 1..5) artist("A$n", mbid(n))
+        album("Quiet", "A1", date = "2026-12-18"); album("Known", "A2", listeners = 50, date = "2026-12-01"); album("Loved", "A3", listeners = 900, date = "2026-09-01")
+        album("Silent", "A4", date = "2026-11-01")
+        album("First", "A5", songs = 1, listeners = 5_000, date = "2020-01-01") { "Hit" }
+        album("Remixes", "A5", songs = 1, listeners = 5_000, date = "2026-12-10") { "Hit (Remix)" }
+        album("Again", "A5", songs = 2, listeners = 10, date = "2026-12-09") { if (it == 1) "Hit (Reissue)" else "New one" }
+        val all = ids(alice, "newSongs", december)
+        assertEquals(listOf("Loved/1", "Known/1", "Again/2", "Quiet/1", "Silent/1", "Remixes/1"), all)
+        assertEquals(all.take(1), ids(alice, "newSongs", december, 1), "the best of every new record, not of the newest few")
+    }
+
+    @Test fun `daily shelves keep one order for the day, another the next, and at most two songs an album`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        for (a in 1..6) { artist("A$a", mbid(a)); for (r in 1..5) album("R$a-$r", "A$a", songs = 10, genre = "Jazz") }
+        // A1 is the most played; its songs are on five records.
+        for (a in 1..6) for (r in 1..5) for (n in 1..10) annotate(alice, "song", "R$a-$r/$n", plays = if (a == 1) 30 else 1, starred = 5)
+        val day = 86_400_000L
+        val midnight = LocalDate.parse("2026-12-19").atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        for (shelf in listOf("dailyMix", "favourites", "artistStation", "genreStation", "random")) {
+            val today = ids(alice, shelf, midnight, 50)
+            assertEquals(today, ids(alice, shelf, midnight + day - 1_000, 50), "$shelf holds for the server's day")
+            assertEquals(today.take(20), ids(alice, shelf, december, 20), "$shelf is the same whatever size is asked for")
+            val next = ids(alice, shelf, december + day, 50)
+            val kept = today.zipWithNext().toSet().intersect(next.zipWithNext().toSet()).size
+            assertTrue(kept < today.size / 4, "$shelf: $kept neighbours stayed together, so the day only moved the start")
+            if (shelf == "random") continue
+            val albums = today.map { it.substringBefore('/') }
+            assertTrue(albums.zipWithNext().none { (a, b) -> a == b }, "$shelf: $albums")
+            if (shelf != "artistStation") assertTrue(albums.groupingBy { it }.eachCount().values.all { it <= 2 }, "$shelf: $albums")
+        }
+        // Thirty albums by six artists: each artist once before any comes again.
+        assertEquals(6, ids(alice, "random", december, 6).map { it.substringBefore('-') }.toSet().size)
+        assertEquals(30, ids(alice, "random", december, 50).toSet().size)
+        // Five albums give ten songs two at a time; the rest fill the station.
+        val station = ids(alice, "artistStation", december, 50)
+        assertEquals(50, station.toSet().size)
+        assertEquals(setOf(2), station.take(10).groupingBy { it.substringBefore('/') }.eachCount().values.toSet())
+        val strong = (0L until 30).sumOf { d -> ids(alice, "dailyMix", december + d * day, 5).count { it.startsWith("R1-") } }
+        assertTrue(strong in 40..140, "$strong of 150 openers are by the artist played most, whose songs are a sixth of the pool")
+    }
+
+    @Test fun `an artist with one album fills the station, and copies of a song come last`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        artist("Only", mbid(1))
+        album("Record", "Only", songs = 9) { "Song $it" }
+        album("Single", "Only", songs = 1) { "Song 1 (Single Version)" }
+        annotate(alice, "song", "Record/1", plays = 3)
+        val station = ids(alice, "artistStation", december, 50)
+        assertEquals(10, station.toSet().size)
+        assertTrue(station.last() in setOf("Record/1", "Single/1"), "$station")
+    }
+
+    @Test fun `a shelf keeps groups apart whenever their numbers allow`() {
+        fun spread(items: String, size: Int, most: Int) = DailyTurn.spread(items.toList().withIndex().toList(), size, most, { it.value }).map { it.value }.joinToString("")
+        assertEquals("ABAB", spread("AABB", 4, 2))
+        assertEquals("BACA", spread("BCAA", 4, 2), "the pair is not left for the end")
+        assertEquals("ABABA", spread("AAABB", 5, 2), "filled past the limit")
+        assertEquals("AAA", spread("AAA", 5, 2))
+        assertEquals("", spread("", 5, 2))
     }
 
     @Test fun `essentials and hi-res take a daily turn led by the most popular`() = world {
