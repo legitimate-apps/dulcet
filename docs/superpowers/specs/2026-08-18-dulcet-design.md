@@ -8366,6 +8366,15 @@ albums go last in New Releases and Just Added, and Just Added also leaves the tw
 Headings carry no line of explanation, and a card states a date and a song count only. On iPhone the title of Home, New
 and Library sits beside the account button and still shrinks on scrolling.
 
+**2026-12-19 — Radio in the apps: a station is a queue that grows (§29.11).** iPhone, iPad and Mac gain a Radio tab
+between New and Library; Apple TV and Android keep theirs. A tap on a station plays it. The queue keeps the station with
+it (schema 16: source, id, title, the server's pinned `session` and the next `offset`), asks for the next page with fewer
+than ten songs left, adds a page's songs at the end without moving or repeating any already queued, and carries on after a
+relaunch. Shuffle and Repeat do not apply while a station plays; the repeat mode it replaced returns with the next queue.
+Create Station asks `getDulcetStation?artistId=` on a server that offers `dulcetRadio`. A server without it gets the same
+page from `getGenres`, `getRandomSongs` and `getAlbumList2`, and artist stations from `getTopSongs` and
+`getSimilarSongs2`, leaving out songs the queue already holds.
+
 **2026-12-19 — A reissue is not a new release (§29.4.1).** Tags carry only the edition's date, so a 2026 pressing of a 2005
 album opened Best New Songs. For each album in or ahead of the New Releases window that has a MusicBrainz release id, the
 server now asks MusicBrainz in the background when the album behind it first came out, and keeps the answer for good in
@@ -16809,6 +16818,28 @@ same queue. Disabled Wishlist retains rows/work; disabled Discover allows local/
 payloads, states/notes, 30-day default-list aging and offline add/remove/cancel/re-add sequences.
 [Server evidence](../../evidence/discover-wishlist-server.md) separates fixture observations from
 later core/app/conformance controls and pre-PROD conditions.
+
+### 29.11 Radio in the apps
+
+The Radio tab (iPhone, iPad, Mac; not Apple TV) draws `dulcetRadio`'s sections where the server advertises version 1, and
+otherwise the same page from plain OpenSubsonic: Artist Stations from the artists of `getAlbumList2` `frequent` then
+`random`, Stations by Genre from `getGenres` (at least 25 songs, the twenty largest; the rest are More Genres, A to Z),
+and Stations by Decade where `getRandomSongs` with `fromYear`/`toYear` returns 25 songs of that decade. A failure to ask
+is reported, never taken for a server without the extension. The page last read is cached and shown at once; offline the
+page says stations need the server. A station's art is the artist's photo, or for every other kind its name set large on a
+colour drawn from the name. The name under a tile is what Up Next says: "Gorillaz Station", "1990s Station", and the
+names of `you`, `unheard` and `rest` as they are.
+
+A station is a queue (`QueueStation`, stored on `queue_state`): its source (`server` for `dulcetRadio`'s own ids, else
+`genre`, `decade` or `artist`), id, title, `session` and next `offset`. The first page is 25 songs. The queue asks for the
+next 25 through the AutoPlay request path when fewer than ten follow the current song; one page is asked for at a time,
+keyed on the station's place, so adding or removing songs does not ask again. A page's songs already in the queue are
+dropped (a rescan can shift the server's order); a page of only those means the order came round and is taken whole. The
+next `offset` counts every song the server sent, readable here or not, and the reply's `session` replaces the one sent.
+An empty page at the start ends the station, later one starts a fresh session at offset 0, and three pages in a row with
+nothing playable end it; AutoPlay then carries on if it is on. Clear Up Next ends the station. Plain stations draw
+`getRandomSongs` three times over and leave out songs already queued until none are left; an artist's opens on one of
+theirs and is about one song in three by them, the rest from `getSimilarSongs2`, topped up by AutoPlay's own search.
 
 ## 30. Dulcet API
 

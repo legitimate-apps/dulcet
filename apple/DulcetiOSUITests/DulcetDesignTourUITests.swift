@@ -978,7 +978,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         // Foreground reconnects the existing reader and shares its failure with every screen.
         XCUIDevice.shared.press(.home)
         app.activate()
-        for (tab, id) in [("Home", "listenNow"), ("Library", "library"), ("Discover", "discover"), ("New", "browse")] {
+        for (tab, id) in [("Home", "listenNow"), ("Library", "library"), ("Discover", "discover"), ("New", "browse"), ("Radio", "radio")] {
             open(tab, id)
             capture(id, failed: true)
         }
@@ -989,7 +989,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         connectionWordsOutageControl = nil
         retry.firstMatch.tap()
         capture("album", failed: false)
-        for (tab, id) in [("Home", "listenNow"), ("Library", "library"), ("Discover", "discover"), ("New", "browse")] {
+        for (tab, id) in [("Home", "listenNow"), ("Library", "library"), ("Discover", "discover"), ("New", "browse"), ("Radio", "radio")] {
             open(tab, id)
             capture(id, failed: false)
         }
