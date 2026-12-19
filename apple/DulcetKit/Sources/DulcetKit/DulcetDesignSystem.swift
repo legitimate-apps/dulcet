@@ -682,6 +682,10 @@ struct DulcetArtworkView: View {
     @State private var loadGeneration = 0
     @State private var retryTask: Task<Void, Never>?
     @State private var loadFinished = false
+    /// A lazy grid keeps every tile it has drawn, with its state, long after the tile scrolled
+    /// away. A tile out of sight therefore holds no picture: the bounded
+    /// ``DulcetArtworkMemoryCache`` keeps the recent ones for the way back.
+    @State private var isOnScreen = true
 
     /// Waits before each retry of a transient failure. A cover fetched while the network was
     /// briefly unusable -- the local-network prompt still up, a Wi-Fi handover -- otherwise stays
@@ -706,9 +710,16 @@ struct DulcetArtworkView: View {
         }
         .saturation(muted ? 0.28 : 1)
         .accessibilityHidden(true)
-        .onAppear(perform: startLoading)
-        .onChange(of: loadIdentity) { _, _ in startLoading() }
-        .onDisappear(perform: cancelLoading)
+        .onAppear {
+            isOnScreen = true
+            startLoading()
+        }
+        .onChange(of: loadIdentity) { _, _ in if isOnScreen { startLoading() } }
+        .onDisappear {
+            cancelLoading()
+            isOnScreen = false
+            decodedImage = nil
+        }
     }
 
     private var sizeBucket: DulcetArtworkSizeBucket {
@@ -731,7 +742,7 @@ struct DulcetArtworkView: View {
     }
 
     private var loadedImage: CGImage? {
-        guard let reference = artwork.remoteReference else { return nil }
+        guard isOnScreen, let reference = artwork.remoteReference else { return nil }
         return (decodedReference == reference ? decodedImage : nil)
             ?? store.cachedArtwork(reference, sizeBucket: sizeBucket)
     }

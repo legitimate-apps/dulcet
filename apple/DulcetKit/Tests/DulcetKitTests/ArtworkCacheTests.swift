@@ -1,4 +1,7 @@
+import CoreGraphics
 import Foundation
+import ObjectiveC
+import os
 import Testing
 @testable import DulcetKit
 
@@ -499,4 +502,36 @@ func streamArtworkReleaseRetriesAfterTheCacheDirectoryIsWritableAgain() async th
     await cache.protectDownloadedArtwork(serverID: "s", artworkKeys: [], streamedArtworkKeys: [])
     #expect(await cache.statistics(serverID: "s") == .init(evictableByteCount: bytes.count, protectedByteCount: 0))
     #expect(await cache.data(for: key) == bytes)
+}
+
+/// Counts the pictures still alive: the marker is attached to a picture and goes with it.
+private final class PictureMarker: @unchecked Sendable {
+    nonisolated(unsafe) static var key: UInt8 = 0
+    let gone: @Sendable () -> Void
+    init(gone: @escaping @Sendable () -> Void) { self.gone = gone }
+    deinit { gone() }
+}
+
+@Test
+func askingWhetherAPictureIsStockDoesNotKeepThePicture() throws {
+    let released = OSAllocatedUnfairLock(initialState: 0)
+    for index in 0..<40 {
+        try autoreleasepool {
+            let context = try #require(CGContext(
+                data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 256,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            context.setFillColor(CGColor(red: Double(index) / 40, green: 0.2, blue: 0.6, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+            let image = try #require(context.makeImage())
+            objc_setAssociatedObject(image, &PictureMarker.key, PictureMarker { released.withLock { $0 += 1 } },
+                                     .OBJC_ASSOCIATION_RETAIN)
+            #expect(!DulcetStockAlbumImage.isStock(image))
+            #expect(!DulcetStockArtistImage.isStock(image))
+            // The second answer comes from memory and must match the first.
+            #expect(!DulcetStockAlbumImage.isStock(image))
+            #expect(!DulcetStockArtistImage.isStock(image))
+        }
+    }
+    #expect(released.withLock { $0 } == 40)
 }

@@ -3834,6 +3834,57 @@ func aPauseDiscardsTheOldBackgroundRecoveryBudget() throws {
     #expect(reconnects() == 2, "A new playback recovery grants its own retry budget")
 }
 
+/// One screen whose read never gets an answer must not keep the app reconnecting: each reconnect
+/// re-reads every screen, and it used to run once a second for as long as the app stayed open.
+@Test @MainActor
+func aScreenThatFailsAfterEveryAnsweredReconnectAsksEverLessOften() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays)
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    let up = DulcetReaderConnection(epochKnown: true, serverReportsNoEpoch: false,
+                                    discardedPendingChanges: 0, errorKind: nil)
+    reader.answerConnections(up)
+    reachability.report(reachable: true)
+    func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
+
+    session.noteSurfaceTransportFailure()
+    var answered = reconnects()
+    let start = answered
+    var firstMinute = 0
+    for second in 1...3_600 {
+        delays.advance(by: .seconds(1))
+        if reconnects() > answered {
+            answered = reconnects()
+            reader.answerConnections(up)
+            session.noteSurfaceTransportFailure()
+        }
+        if second == 10 { #expect(answered - start >= 3, "The first retries stay prompt") }
+        if second == 60 { firstMinute = answered - start }
+    }
+    #expect(firstMinute <= 5)
+    #expect(answered - start <= 15, "\(answered - start) reconnects in an hour")
+
+    // Music that loses its stream cannot wait behind the screen's slow retry.
+    session.wantsPlaybackConnectionRecovery = { true }
+    let before = reconnects()
+    session.retryConnectionForPlayback()
+    delays.advance(by: .seconds(1))
+    #expect(reconnects() == before + 1)
+    reader.answerConnections(up)
+
+    // Once the screens have been quiet, a new failure is prompt again.
+    delays.advance(by: .seconds(700))
+    reader.answerConnections(up)
+    delays.advance(by: .seconds(100))
+    let quiet = reconnects()
+    session.noteSurfaceTransportFailure()
+    delays.advance(by: .seconds(1))
+    #expect(reconnects() == quiet + 1)
+}
+
 @Test @MainActor
 func prolongedServerOutageKeepsTheNextForegroundRetryWithinTheRecoveryBudget() throws {
     let factory = RecordingReaderFactory()

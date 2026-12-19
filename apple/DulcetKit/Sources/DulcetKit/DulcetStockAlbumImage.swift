@@ -25,17 +25,10 @@ enum DulcetStockAlbumImage {
         return cells
     }()
 
-    nonisolated(unsafe) private static let verdicts: NSCache<AnyObject, NSNumber> = {
-        let cache = NSCache<AnyObject, NSNumber>()
-        cache.countLimit = 512
-        return cache
-    }()
+    nonisolated(unsafe) private static var verdictKey: UInt8 = 0
 
     static func isStock(_ image: CGImage) -> Bool {
-        if let known = verdicts.object(forKey: image) { return known.boolValue }
-        let verdict = measure(image)
-        verdicts.setObject(NSNumber(value: verdict), forKey: image)
-        return verdict
+        DulcetImageVerdict.remembered(on: image, key: &verdictKey) { measure(image) }
     }
 
     static func measure(_ image: CGImage) -> Bool {

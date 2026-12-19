@@ -360,13 +360,27 @@ enum DulcetDiscoverImageMemory {
     typealias Platform = NSImage
 #endif
     private static let cache: NSCache<NSString, Platform> = {
-        let cache = NSCache<NSString, Platform>(); cache.countLimit = 200; return cache
+        let cache = NSCache<NSString, Platform>(); cache.countLimit = 200
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
     }()
     static func image(for artworkId: String) -> Platform? { cache.object(forKey: artworkId as NSString) }
     @discardableResult static func store(_ data: Data, for artworkId: String) -> Platform? {
         guard let image = Platform(data: data) else { return nil }
-        cache.setObject(image, forKey: artworkId as NSString)
+        let pixels = image.representationPixelCount
+        cache.setObject(image, forKey: artworkId as NSString, cost: data.count + pixels * 4)
         return image
+    }
+}
+
+private extension DulcetDiscoverImageMemory.Platform {
+    /// Pixels once decoded, which is what a held picture costs.
+    var representationPixelCount: Int {
+#if os(iOS)
+        Int(size.width * scale) * Int(size.height * scale)
+#else
+        representations.map { $0.pixelsWide * $0.pixelsHigh }.max() ?? 0
+#endif
     }
 }
 
@@ -419,13 +433,21 @@ struct DulcetDiscoverArtworkView: View {
                 else { retryAfterLoad = true }
             }
         }
-        .onDisappear(perform: cancelLoad)
+        .onDisappear {
+            cancelLoad()
+            // A lazy list keeps the rows it has drawn, so a row out of sight holds no picture.
+            image = nil
+        }
     }
     private var outline: AnyShape {
         shape == .circle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: DulcetDiscoverMetrics.artworkCornerRadius(forSize: size), style: .continuous))
     }
     private func load() {
         guard image == nil, operation == nil, let artworkId else { return }
+        if let held = DulcetDiscoverImageMemory.image(for: artworkId) {
+            image = held
+            return
+        }
         loadGeneration += 1
         let generation = loadGeneration
         var finished = false

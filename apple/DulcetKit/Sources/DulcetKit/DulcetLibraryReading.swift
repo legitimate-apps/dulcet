@@ -232,6 +232,12 @@ public final class DulcetLibrarySession {
     @ObservationIgnored private var recoveryRetry: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var recoveryDelay: Duration = .seconds(1)
     @ObservationIgnored private var backgroundRecoveryRetries = 0
+    /// Reconnects asked for by a screen's own failed read since the screens were last quiet. An
+    /// answered reconnect does not clear it: the server answered that, and the screen failed again.
+    @ObservationIgnored private var surfaceRetries = 0
+    @ObservationIgnored private var surfaceQuiet: (any DulcetLibraryReaderCancellable)?
+    @ObservationIgnored private var recoveryRetryWait: Duration = .zero
+    @ObservationIgnored private var discoverHomeFailed = false
     private static let backgroundRecoveryRetryLimit = 3
     @ObservationIgnored private var noticeSequence = 0
     /// The reader to make once the previous one has closed.
@@ -453,16 +459,20 @@ public final class DulcetLibrarySession {
         let generation = readerGeneration
         refreshLibraryDepth()
 #if !os(tvOS)
+        discoverHomeFailed = false
         if let discover = (made as? any DulcetDiscoverProviding)?.openDiscover() {
             discoverSubscription = discover.observe { [weak self] publication in
                 guard let self, self.readerGeneration == generation,
                       self.account?.providerInstanceID == publication.providerInstanceId else { return }
                 guard publication.generation > (self.discoverPublication?.generation ?? -1) else { return }
                 self.discoverPublication = publication
-                if let home = publication.home,
-                   DulcetDiscoverStatus.home(home, connection: publication.connection).serverReadFailed {
-                    self.noteSurfaceTransportFailure()
-                }
+                // A publication repeats the failure it still shows; only a new one is news.
+                let failed = publication.home.map {
+                    DulcetDiscoverStatus.home($0, connection: publication.connection).serverReadFailed
+                } ?? false
+                let isNew = failed && !self.discoverHomeFailed
+                self.discoverHomeFailed = failed
+                if isNew { self.noteSurfaceTransportFailure() }
             }
             // The child begins unresolved. Its first refresh negotiates extensions before any
             // feature endpoint; absent extensions stop in the core without a Wishlist request.
@@ -589,6 +599,7 @@ public final class DulcetLibrarySession {
         onConnectionEnvironmentChanged?(foreground, lastReachable != false)
         if foreground {
             reachability?.refreshCurrentPath()
+            forgetSurfaceRetries()
             reconnect()
         } else if !canRetryConnection() {
             endRecoveryRetries()
@@ -601,6 +612,7 @@ public final class DulcetLibrarySession {
     /// setup failed has nothing to reconnect: it is replaced by a new one, which connects.
     public func reconnect() {
         failedWindowReconnectRearms = 0
+        forgetSurfaceRetries()
         if reconnectInFlightGeneration == readerGeneration {
             // A reconnect is running: whatever is asked for now is answered by one follow-up
             // when it answers, however many arrive (§16.14, round 18).
@@ -736,6 +748,7 @@ public final class DulcetLibrarySession {
     private func beginRecoveryGrace() {
         releaseRecoveryGrace()
         endRecoveryRetries()
+        forgetSurfaceRetries()
         backgroundRecoveryRetries = Self.backgroundRecoveryRetryLimit
         if connectionFailure?.isTransportFailure == true { connectionFailure = nil }
         recoveryGrace = delays.schedule(after: Self.defaultRecoveryGrace) { [weak self] in
@@ -763,6 +776,7 @@ public final class DulcetLibrarySession {
         reachability?.stop()
         releaseHeldUnreachable()
         releaseRecoveryGrace()
+        forgetSurfaceRetries()
         endRecoveryRetries()
         lastReachable = nil
     }
@@ -776,6 +790,7 @@ public final class DulcetLibrarySession {
         recoveryDelay = .seconds(1)
         backgroundRecoveryRetries = 0
         failedWindowReconnectRearms = 0
+        waitForQuietSurfaces()
     }
 
     /// The media stream can fail on an unchanged network before an open library surface notices.
@@ -785,10 +800,39 @@ public final class DulcetLibrarySession {
         scheduleRecoveryRetry()
     }
 
+    /// A screen's read got no answer. The first failures ask for a reconnect at once, because the
+    /// server may have gone. A screen that fails again after each answered reconnect has a fault of
+    /// its own, and every reconnect re-reads every screen, so from then on it asks ever less often.
     func noteSurfaceTransportFailure() {
         if heldUnreachable != nil { surfaceFailedDuringHeldLoss = true }
         surfaceFailureRevision += 1
-        scheduleRecoveryRetry()
+        surfaceQuiet?.cancel()
+        surfaceQuiet = nil
+        let answered = connectionFailure?.isTransportFailure != true
+        guard answered, surfaceRetries >= Self.promptSurfaceRetries else {
+            scheduleRecoveryRetry(forSurface: true)
+            return
+        }
+        let doublings = min(surfaceRetries - Self.promptSurfaceRetries, 8)
+        scheduleRecoveryRetry(after: min(.seconds(30 * (1 << doublings)), .seconds(600)), forSurface: true)
+    }
+
+    private static let promptSurfaceRetries = 3
+    /// Longer than a read waits for an answer: no new failure by then means the screens are well.
+    private static let surfaceQuietPeriod: Duration = .seconds(90)
+
+    /// Runs whenever no retry is waiting, so the screens' earlier failures are always forgotten in time.
+    private func waitForQuietSurfaces() {
+        guard surfaceRetries > 0, surfaceQuiet == nil else { return }
+        surfaceQuiet = delays.schedule(after: Self.surfaceQuietPeriod) { [weak self] in
+            self?.forgetSurfaceRetries()
+        }
+    }
+
+    private func forgetSurfaceRetries() {
+        surfaceRetries = 0
+        surfaceQuiet?.cancel()
+        surfaceQuiet = nil
     }
 
     /// A new server answer retires transport failures from older connection attempts.
@@ -807,17 +851,25 @@ public final class DulcetLibrarySession {
         return foreground || backgroundRecoveryRetries > 0
     }
 
-    private func scheduleRecoveryRetry() {
-        guard recoveryRetry == nil, canRetryConnection(), lastReachable == true, heldUnreachable == nil,
+    private func scheduleRecoveryRetry(after slow: Duration? = nil, forSurface: Bool = false) {
+        guard canRetryConnection(), lastReachable == true, heldUnreachable == nil,
               mode == .connected, !serverIdentityRejected else { return }
+        let wait = slow ?? recoveryDelay
+        if let recoveryRetry {
+            // A screen's slow retry never holds back one the connection or playback needs sooner.
+            guard wait < recoveryRetryWait else { return }
+            recoveryRetry.cancel()
+        }
         let generation = readerGeneration
-        let wait = recoveryDelay
+        recoveryRetryWait = wait
         // A server can restart on the same path. Leave time within the five-second recovery
         // target for the reconnect and revalidation even when earlier retries all failed.
-        recoveryDelay = min(recoveryDelay * 2, .seconds(3))
+        if slow == nil { recoveryDelay = min(recoveryDelay * 2, .seconds(3)) }
         recoveryRetry = delays.schedule(after: wait) { [weak self] in
             guard let self else { return }
             self.recoveryRetry = nil
+            if forSurface { self.surfaceRetries += 1 }
+            self.waitForQuietSurfaces()
             guard self.readerGeneration == generation, self.canRetryConnection(), !self.serverIdentityRejected,
                   self.lastReachable == true, self.heldUnreachable == nil, self.mode == .connected else { return }
             if !self.foreground { self.backgroundRecoveryRetries -= 1 }
@@ -851,6 +903,8 @@ public final class DulcetLibrarySession {
             library.refreshMyLibrary()
         }
         if connection.epochKnown {
+            // The server itself had gone, so the screens' failures were the outage's.
+            if connectionFailure?.isTransportFailure == true { forgetSurfaceRetries() }
             connectionFailure = nil
             serverReportsNoEpoch = connection.serverReportsNoEpoch
             let hasFailedWindow = surfaceFailedDuringAttempt ||
