@@ -91,7 +91,6 @@ extension EnvironmentValues {
 enum DulcetStackRoute: Hashable {
     case reader(DulcetReaderRoute)
     case library(DulcetLibraryRoute)
-    case discover(DulcetDiscoverHomeRoute)
 }
 
 struct DulcetReaderNavigationLink: View {
@@ -392,6 +391,8 @@ private struct DulcetContentMarginPadding: ViewModifier {
 
 struct DulcetShelfHeader: View {
     let title: String
+    /// One quiet line under the heading, where the heading alone leaves a question. Not on Apple TV.
+    var subtitle: String? = nil
     var identifier: String?
     let onSeeAll: () -> Void
     var body: some View {
@@ -414,11 +415,19 @@ struct DulcetShelfHeader: View {
         .padding(.bottom, DulcetSpacing.xs)
 #else
         Button(action: onSeeAll) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.title2.bold()).dulcetForeground(.primaryTextOnWindow)
-                Image(systemName: "chevron.forward").font(.subheadline.weight(.semibold))
-                    .dulcetForeground(.secondaryTextOnWindow)
-                Spacer(minLength: 8)
+            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(title).font(.title2.bold()).dulcetForeground(.primaryTextOnWindow)
+                        .multilineTextAlignment(.leading)
+                    Image(systemName: "chevron.forward").font(.subheadline.weight(.semibold))
+                        .dulcetForeground(.secondaryTextOnWindow)
+                    Spacer(minLength: DulcetSpacing.xs)
+                }
+                if let subtitle {
+                    Text(subtitle).font(.subheadline).dulcetForeground(.secondaryTextOnWindow)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .contentShape(Rectangle())
         }

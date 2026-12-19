@@ -913,7 +913,7 @@ class AndroidPhoneDesignTourTest {
 
     /** A home screenshot waits for every visible shelf to settle, not only the first shelf with art. */
     private fun settledListenNow(shots: DesignTourShots): Boolean {
-        fun noShelfLoading() = ListenNowShelf.entries.all { shelf ->
+        fun noShelfLoading() = ListenNowShelf.home.all { shelf ->
             compose.onAllNodes(hasTestTag("listenNow.${shelf.wireName}.loading")).fetchSemanticsNodes().isEmpty()
         }
         // The resume card now rests above the shelves, so the first shelf may start below the fold;

@@ -517,7 +517,7 @@ private struct DulcetIOSShell: View {
     /// Show Now Playing command, a restored selection) opens the player over that place.
     @State private var lastPlace: DulcetSidebarDestination = .listenNow
 
-    static let places: [DulcetSidebarDestination] = [.listenNow, .discover, .library, .browse, .search]
+    static let places: [DulcetSidebarDestination] = [.listenNow, .browse, .library, .search]
 
     private var compact: Bool { horizontalSizeClass == .compact }
     /// Whether each place is a tab with its own navigation stack, rather than the detail column
@@ -714,9 +714,9 @@ private struct DulcetCompactShell: View {
 
     var body: some View {
         if #available(iOS 26.1, *) {
-            // Listen Now's root opens at the top. Let the tab bar follow its scroll view from
-            // the outset, so the first flick needn't also reconfigure the tab bar and player.
-            let home = store.selectedDestination == .listenNow && store.readerPath.isEmpty
+            // Home and New open at the top. Let the tab bar follow their scroll views from the
+            // outset, so the first flick needn't also reconfigure the tab bar and player.
+            let home = [.listenNow, .browse].contains(store.selectedDestination) && store.readerPath.isEmpty
             modernTabs
                 .tabViewStyle(.sidebarAdaptable)
                 .tabViewSearchActivation(horizontalSizeClass == .compact && !usesInlineSearch ? .searchTabSelection : .automatic)
@@ -888,7 +888,7 @@ private struct DulcetCompactShell: View {
 
     private func tabLabel(_ destination: DulcetSidebarDestination) -> some View {
         Label(destination.windowTitle, systemImage: destination.symbolName)
-            .accessibilityIdentifier(destination == .discover ? "discover.destination" : "dulcet.tab.\(destination.rawValue)")
+            .accessibilityIdentifier("dulcet.tab.\(destination.rawValue)")
     }
 
     private var tabSelection: Binding<DulcetSidebarDestination> {
@@ -950,12 +950,6 @@ struct DulcetDestinationStack: View {
     }
     private typealias ReaderPresentation = DulcetReaderStackPresentation<DulcetReaderRoute, ReaderContext>
     @State private var readerPresentation = ReaderPresentation()
-    private typealias DiscoverPresentation = DulcetReaderStackPresentation<DulcetDiscoverHomeRoute, ReaderContext>
-    @State private var discoverPresentation = DiscoverPresentation()
-    private var discoverRequest: DiscoverPresentation.Request {
-        .init(context: .init(destination: destination, generation: store.librarySession?.readerGeneration ?? 0, enabled: destination == .discover),
-              path: destination == .discover ? store.discoverNavigation.path : [])
-    }
 
     private var readerRequest: ReaderPresentation.Request {
         .init(context: .init(destination: destination, generation: store.librarySession?.readerGeneration ?? 0,
@@ -989,11 +983,9 @@ struct DulcetDestinationStack: View {
         // One concrete root and one destination registration survive reader/snapshot changes.
         // Group distributes a registration into its changing children; a split column or a
         // retained tab must keep the navigation owner even while those children change.
-        NavigationStack(path: destination == .discover ? discoverPath : usesReaderStack ? readerPath : snapshotPath) {
+        NavigationStack(path: usesReaderStack ? readerPath : snapshotPath) {
             ZStack {
-                if destination == .discover {
-                    DulcetDiscoverHomeDestination()
-                } else if usesReader {
+                if usesReader {
                     if destination == .listenNow {
                         DulcetListenNowView().environment(\.dulcetListenNowZoom, listenNowZoom)
                             .onPreferenceChange(DulcetListenNowShelfItems.self) { items in
@@ -1008,7 +1000,7 @@ struct DulcetDestinationStack: View {
                     Color.dulcetWindow.ignoresSafeArea()
                 }
             }
-            .modifier(DulcetAccountToolbar(isEnabled: destination == .discover ? store.discoverNavigation.path.isEmpty : showsRoot))
+            .modifier(DulcetAccountToolbar(isEnabled: showsRoot))
             .allowsHitTesting(showing)
             .modifier(bar(drawsNotices: showing && showsRoot))
             .navigationDestination(for: StackRoute.self) { path in
@@ -1019,13 +1011,6 @@ struct DulcetDestinationStack: View {
         .environment(\.dulcetPageNowPlayingBar, bar(drawsNotices: showing))
         // The split detail keeps its navigation owner when a destination changes. Recreating
         // it with an already-pushed path causes SwiftUI to write its initial [] over that push.
-        .onChange(of: discoverRequest, initial: true) { _, request in discoverPresentation.request(request) }
-        .task(id: discoverPresentation.pendingReplay) {
-            guard let request = discoverPresentation.pendingReplay else { return }
-            await Task.yield()
-            guard !Task.isCancelled, discoverRequest == request else { return }
-            discoverPresentation.replay(request)
-        }
         .onAppear(perform: retainLibrary)
         .onChange(of: store.snapshot) { _, _ in retainLibrary() }
         .onChange(of: readerRequest, initial: true) { _, request in
@@ -1069,14 +1054,6 @@ struct DulcetDestinationStack: View {
     }
 
     /// The common route type is rendered completely by the stack's sole registration.
-    private var discoverPath: Binding<[StackRoute]> {
-        Binding(get: { discoverPresentation.displayedPath(for: discoverRequest).map(StackRoute.discover) }, set: { updated in
-            guard store.selectedDestination == .discover else { return }
-            let routes = updated.compactMap { if case let .discover(route) = $0 { return route }; return nil }
-            guard routes.count == updated.count else { return }
-            if discoverPresentation.wrote(routes) { store.discoverNavigation.path = routes }
-        })
-    }
     @ViewBuilder private func stackPage(_ path: StackRoute) -> some View {
         switch path {
         case let .reader(route):
@@ -1093,9 +1070,6 @@ struct DulcetDestinationStack: View {
                 // no tile on Listen Now to grow out of.
                 .modifier(DulcetListenNowZoomPage(route: route, namespace: listenNowZoom,
                     zooms: destination == .listenNow && store.readerPath(for: .listenNow) == [route]))
-        case let .discover(route):
-            DulcetDiscoverHomeDestination(route: route).modifier(bar(drawsNotices: showing))
-                .onAppear { discoverPresentation.appeared(route) }
         case let .library(route):
             DulcetLibraryRouteView(store: store, route: route)
                 .modifier(bar(drawsNotices: showing && libraryPath.wrappedValue.last == route))
@@ -1348,7 +1322,7 @@ struct DulcetSidebar: View {
     @Bindable var store: DulcetPresentationStore
     /// The rows to show. The Mac lists Now Playing as a place; iOS presents it over the content
     /// from the now-playing bar instead, and leaves it out.
-    var destinations: [DulcetSidebarDestination] = [.listenNow, .discover, .library, .search, .nowPlaying, .settings]
+    var destinations: [DulcetSidebarDestination] = [.listenNow, .browse, .library, .search, .nowPlaying, .settings]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 #if os(macOS)
     @Environment(\.openSettings) private var openSettings
@@ -1365,11 +1339,10 @@ struct DulcetSidebar: View {
             List(selection: listSelection) {
                 Section {
                     if destinations.contains(.listenNow) {
-                        sidebarRow(DulcetStrings.listenNow, symbol: "play.circle", destination: .listenNow)
+                        sidebarRow(DulcetSidebarDestination.listenNow.windowTitle, symbol: DulcetSidebarDestination.listenNow.symbolName, destination: .listenNow)
                     }
-                    if destinations.contains(.discover), store.librarySession?.discoverPublication?.access.discoverAvailable == true {
-                        sidebarChoice(.destination(.discover)) { Label(DulcetStrings.discoverTitle, systemImage: "sparkles") }
-                            .accessibilityLabel(DulcetStrings.discoverTitle).accessibilityIdentifier("discover.destination")
+                    if destinations.contains(.browse) {
+                        sidebarRow(DulcetSidebarDestination.browse.windowTitle, symbol: DulcetSidebarDestination.browse.symbolName, destination: .browse)
                     }
                     if destinations.contains(.library) {
                         sidebarRow(DulcetStrings.library, symbol: DulcetSidebarDestination.library.symbolName, destination: .library)
@@ -1378,9 +1351,6 @@ struct DulcetSidebar: View {
                         sidebarChoice(.wishlist) { Label(DulcetStrings.wishlist, systemImage: "bookmark") }
                             .accessibilityLabel(DulcetStrings.wishlist)
                             .accessibilityIdentifier("wishlist.destination")
-                    }
-                    if destinations.contains(.library) {
-                        sidebarRow(DulcetStrings.browseSection, symbol: "globe", destination: .browse)
                     }
                     if destinations.contains(.search) {
                         sidebarRow(DulcetStrings.search, symbol: DulcetSidebarDestination.search.symbolName, destination: .search)
@@ -1717,9 +1687,15 @@ extension DulcetSidebarDestination {
     var symbolName: String {
         switch self {
         case .discover: "sparkles"
+#if os(tvOS)
         case .listenNow: "play.circle"
         case .library: "rectangle.grid.2x2"
         case .browse: "globe"
+#else
+        case .listenNow: "house"
+        case .library: "music.note.square.stack"
+        case .browse: "square.grid.2x2"
+#endif
         case .search: "magnifyingglass"
         case .nowPlaying: "waveform"
         case .settings: "server.rack"
@@ -1729,9 +1705,14 @@ extension DulcetSidebarDestination {
     var windowTitle: String {
         switch self {
         case .discover: "Discover"
+#if os(tvOS)
         case .listenNow: DulcetStrings.listenNow
-        case .library: DulcetStrings.library
         case .browse: DulcetStrings.browseSection
+#else
+        case .listenNow: DulcetStrings.homeTab
+        case .browse: DulcetStrings.newTab
+#endif
+        case .library: DulcetStrings.library
         case .search: DulcetStrings.search
         case .nowPlaying: DulcetStrings.nowPlaying
         case .settings: DulcetStrings.accountSection

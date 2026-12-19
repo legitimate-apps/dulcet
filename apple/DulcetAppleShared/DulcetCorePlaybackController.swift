@@ -3734,7 +3734,8 @@ extension DulcetReaderItem {
             isPublic: item.isPublic?.boolValue,
             originalReleaseDate: item.originalReleaseDate,
             releaseTypes: item.releaseTypes.split(separator: ",").map(String.init),
-            discographyGroup: item.discographyGroup
+            discographyGroup: item.discographyGroup,
+            releaseDate: item.releaseDate
         )
     }
 

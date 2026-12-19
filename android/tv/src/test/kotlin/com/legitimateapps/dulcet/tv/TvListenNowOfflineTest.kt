@@ -79,7 +79,7 @@ class TvListenNowOfflineTest {
         compose.waitForIdle()
         println("TV LISTEN NOW OFFLINE tags=${tags()} connection=${session.connection.value}")
         await("the one statement") { tags().contains("listenNow.nothingSaved") }
-        for (shelf in com.legitimateapps.dulcet.core.ListenNowShelf.entries.map { it.wireName }) {
+        for (shelf in com.legitimateapps.dulcet.core.ListenNowShelf.home.map { it.wireName }) {
             assertFalse(tags().contains("listenNow.$shelf"), "$shelf is a bare heading over nothing; tags=${tags()}")
         }
     }
@@ -139,7 +139,7 @@ class TvListenNowOfflineTest {
         val notice = compose.onNode(androidx.compose.ui.test.SemanticsMatcher("the notice") { node ->
             node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.TestTag)?.let { it.startsWith("listenNow.") && it.endsWith(".freshness") } == true
         }, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-        for (shelf in com.legitimateapps.dulcet.core.ListenNowShelf.entries) {
+        for (shelf in com.legitimateapps.dulcet.core.ListenNowShelf.home) {
             val nodes = compose.onAllNodes(androidx.compose.ui.test.hasTestTag("listenNow.${shelf.wireName}"), useUnmergedTree = true).fetchSemanticsNodes()
             nodes.forEach { assertTrue(notice.bottom <= it.boundsInRoot.top, "the notice ends at ${notice.bottom}, shelf ${shelf.wireName} starts at ${it.boundsInRoot.top}") }
         }

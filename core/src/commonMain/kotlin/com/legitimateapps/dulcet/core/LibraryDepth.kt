@@ -82,12 +82,24 @@ internal fun BoundSeenCache.clearRecentSearches() = depthQueries.deleteCategory(
 internal fun encodeAlbumMetadata(album: CacheAlbumRecord): String = JsonObject(mapOf(
     "types" to JsonArray(album.releaseTypes.map(::JsonPrimitive)),
     "date" to JsonPrimitive(album.originalReleaseDate),
+    "editionDate" to JsonPrimitive(album.releaseDate),
 )).toString()
 
-internal fun decodeAlbumMetadata(encoded: String?): Pair<List<String>, String?> {
-    if (encoded == null) return emptyList<String>() to null
+/** [originalDate] is the album's first release; [editionDate] is the release of this edition. */
+internal data class AlbumReleaseMetadata(
+    val types: List<String> = emptyList(),
+    val originalDate: String? = null,
+    val editionDate: String? = null,
+)
+
+internal fun decodeAlbumMetadata(encoded: String?): AlbumReleaseMetadata {
+    if (encoded == null) return AlbumReleaseMetadata()
     val value = LIBRARY_JSON.parseToJsonElement(encoded).jsonObject
-    return value.getValue("types").jsonArray.map { it.jsonPrimitive.content } to value["date"]?.jsonPrimitive?.contentOrNull
+    return AlbumReleaseMetadata(
+        types = value.getValue("types").jsonArray.map { it.jsonPrimitive.content },
+        originalDate = value["date"]?.jsonPrimitive?.contentOrNull,
+        editionDate = value["editionDate"]?.jsonPrimitive?.contentOrNull,
+    )
 }
 
 internal fun discographyGroup(types: List<String>, songCount: Int? = null): String {

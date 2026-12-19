@@ -102,7 +102,7 @@ struct DulcetDiscoverHomeView: View {
             }
             if presentation.showsAll {
                 DulcetShelfHeader(title: shelf.title, identifier: prefix + ".all") {
-                    navigation.path.append(shelf == .publicPlaylists ? .playlists : .shelf(shelf.rawValue))
+                    store.pushReaderPage(.discoverPage(shelf == .publicPlaylists ? .playlists : .shelf(shelf.rawValue)))
                 }
                 .accessibilityValue(shelfAge)
             } else {
@@ -125,7 +125,7 @@ struct DulcetDiscoverHomeView: View {
                         ForEach(page.items, id: \.id) { item in
                             DulcetDiscoverShelfItem(model: model, item: item, source: presentation.source,
                                 identifier: prefix + ".item." + item.id, style: .tile,
-                                refreshedAt: page.age.fromDeviceCache || page.refreshError != nil ? nil : page.age.receivedAt, navigate: { navigation.path.append(.metadata($0, presentation.source)) }, openLibrary: store.openDiscoverLibrary)
+                                refreshedAt: page.age.fromDeviceCache || page.refreshError != nil ? nil : page.age.receivedAt, navigate: { store.pushReaderPage(.discoverPage(.metadata($0, presentation.source))) }, openLibrary: store.openDiscoverLibrary)
                         }
                         ForEach(page.playlists, id: \.id) { playlist in
                             playlistButton(playlist, prefix: prefix + ".playlist.")
@@ -166,7 +166,7 @@ struct DulcetDiscoverHomeView: View {
     }
 
     private func playlistButton(_ playlist: DulcetDiscoverPlaylistSummary, prefix: String) -> some View {
-        Button { navigation.path.append(.playlist(playlist.id)) } label: { DulcetDiscoverPlaylistTile(summary: playlist) }
+        Button { store.pushReaderPage(.discoverPage(.playlist(playlist.id))) } label: { DulcetDiscoverPlaylistTile(summary: playlist) }
             .buttonStyle(.plain).accessibilityIdentifier(prefix + playlist.id)
     }
     @ViewBuilder private func wishes(_ home: DulcetDiscoverHome) -> some View {
@@ -228,6 +228,8 @@ struct DulcetDiscoverShelfItem: View {
     let identifier: String
     var style: Style = .row
     var refreshedAt: Date? = nil
+    /// When the record came out or will, under the artist on a tile; nil draws no line.
+    var releaseText: String? = nil
     let navigate: (DulcetDiscoverDestination) -> Void
     let openLibrary: (DulcetDiscoverLibraryRef) -> Void
     private var row: DulcetWishRow? { model.row(for: item) }
@@ -282,6 +284,9 @@ struct DulcetDiscoverShelfItem: View {
                                 .dulcetForeground(.primaryTextOnWindow)
                             if let subtitle {
                                 Text(verbatim: subtitle).font(.caption).lineLimit(1).dulcetForeground(.secondaryTextOnWindow)
+                            }
+                            if let releaseText {
+                                Text(verbatim: releaseText).font(.caption).lineLimit(1).dulcetForeground(.secondaryTextOnWindow)
                             }
                         }.frame(width: side, alignment: circle ? .center : .leading)
                          .multilineTextAlignment(circle ? .center : .leading)
@@ -362,9 +367,8 @@ struct DulcetDiscoverListView: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Bindable var page: DulcetDiscoverListModel
     @State private var model: DulcetDiscoverModel
-    @Bindable var navigation: DulcetDiscoverNavigation
-    init(page: DulcetDiscoverListModel, navigation: DulcetDiscoverNavigation) {
-        self.page = page; self.navigation = navigation; _model = State(initialValue: .init(reader: page.reader))
+    init(page: DulcetDiscoverListModel) {
+        self.page = page; _model = State(initialValue: .init(reader: page.reader))
     }
     private var prefix: String {
         switch page.route {
@@ -421,7 +425,7 @@ struct DulcetDiscoverListView: View {
                         itemView(item, id: prefix + ".item." + item.id).id(item.id)
                     }
                     ForEach(page.playlists?.items ?? [], id: \.id) { summary in
-                        Button { navigation.path.append(.playlist(summary.id)) } label: { DulcetDiscoverPlaylistLabel(summary: summary) }
+                        Button { store.pushReaderPage(.discoverPage(.playlist(summary.id))) } label: { DulcetDiscoverPlaylistLabel(summary: summary) }
                             .buttonStyle(.plain).accessibilityIdentifier("discover.playlists.item." + summary.id).id(summary.id)
                     }
                     ForEach(page.playlist?.entries ?? [], id: \.position) { entry in
@@ -446,7 +450,7 @@ struct DulcetDiscoverListView: View {
     }
     private func itemView(_ item: DulcetDiscoverItem, id: String) -> some View {
         DulcetDiscoverShelfItem(model: model, item: item, source: page.source, identifier: id,
-            navigate: { navigation.path.append(.metadata($0, page.source)) }, openLibrary: store.openDiscoverLibrary)
+            navigate: { store.pushReaderPage(.discoverPage(.metadata($0, page.source))) }, openLibrary: store.openDiscoverLibrary)
     }
 }
 
@@ -461,8 +465,8 @@ struct DulcetDiscoverHomeDestination: View {
                     switch route {
                     case let .metadata(destination, source):
                         DulcetDiscoverDetailView(reader: reader, destination: destination, openLibrary: store.openDiscoverLibrary,
-                            openMetadata: { store.discoverNavigation.path.append(.metadata($0, source)) }, wishSourceOverride: source)
-                    default: DulcetDiscoverListView(page: store.discoverNavigation.page(route, reader: reader), navigation: store.discoverNavigation)
+                            openMetadata: { store.pushReaderPage(.discoverPage(.metadata($0, source))) }, wishSourceOverride: source)
+                    default: DulcetDiscoverListView(page: store.discoverNavigation.page(route, reader: reader))
                     }
                 } else {
                     DulcetDiscoverHomeView(reader: reader, navigation: store.discoverNavigation,

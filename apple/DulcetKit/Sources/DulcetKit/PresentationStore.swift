@@ -151,6 +151,8 @@ public enum DulcetReaderRoute: Hashable, Sendable {
 #if !os(tvOS)
     case wishlist
     case discover(DulcetDiscoverDestination)
+    /// Discover itself (nil) or one of its lists, opened from New.
+    case discoverPage(DulcetDiscoverHomeRoute?)
 #endif
 }
 
@@ -540,6 +542,14 @@ public final class DulcetPresentationStore {
                 newPath: String(describing: readerPath), outcome: "drop:applyingSourceSnapshot requested=\(destination)")
             return
         }
+#if !os(tvOS)
+        // Discover is a page of New, so a request for it from anywhere opens it there.
+        if destination == .discover {
+            if selectedDestination != .browse { selectDestination(.browse) }
+            if librarySession?.discoverPublication?.access.discoverAvailable == true { readerPath = [.discoverPage(nil)] }
+            return
+        }
+#endif
         if isReaderDestination { savedReaderPaths[selectedDestination] = readerPath }
         if keepsReaderPages(destination) {
             readerPath = savedReaderPaths[destination] ?? []
@@ -560,11 +570,6 @@ public final class DulcetPresentationStore {
         guard !isApplyingSourceSnapshot else {
             navigationBindingReceipt("navigate(to:).guard", oldPath: String(describing: readerPath),
                 newPath: String(describing: readerPath), outcome: "drop:applyingSourceSnapshot requested=\(destination)")
-            return
-        }
-        if destination == .discover {
-            if selectedDestination == .discover { discoverNavigation.path = [] }
-            selectDestination(destination)
             return
         }
         if keepsReaderPages(destination), readerOwnsLibrary {

@@ -1716,6 +1716,7 @@ internal sealed interface LibraryItem {
         val releaseTypes: List<String> = emptyList(),
         val originalReleaseDate: String? = null,
         val discographyGroup: String = "albums",
+        val releaseDate: String? = null,
     ) : LibraryItem
 
     data class Artist(

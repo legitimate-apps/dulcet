@@ -265,6 +265,8 @@ internal data class CacheArtistRecord(
     val albumCount: Int? = null,
     val artworkKey: String? = null,
     val userState: CacheUserState = CacheUserState(),
+    /** A mention carrying only an id and a name: it adds an unseen artist, and changes no other. */
+    val nameOnly: Boolean = false,
 )
 
 internal data class CacheAlbumRecord(
@@ -279,6 +281,8 @@ internal data class CacheAlbumRecord(
     val userState: CacheUserState = CacheUserState(),
     val releaseTypes: List<String> = emptyList(),
     val originalReleaseDate: String? = null,
+    /** This edition's own date. Never a substitute for [originalReleaseDate], which orders a discography. */
+    val releaseDate: String? = null,
 )
 
 internal data class CacheTrackRecord(
@@ -502,7 +506,7 @@ internal class BoundSeenCache internal constructor(
         depthQueries.selectAlbumMetadata(serverId).executeAsList()
             .associate { it.raw_id to decodeAlbumMetadata(it.value_) }.toMutableMap()
     }
-    private fun releaseMetadata(rawId: String): Pair<List<String>, String?> = releaseMetadata[rawId] ?: (emptyList<String>() to null)
+    private fun releaseMetadata(rawId: String): AlbumReleaseMetadata = releaseMetadata[rawId] ?: AlbumReleaseMetadata()
     internal fun depthPut(category: String, rawId: String, value: String, sequence: Long = issue()) {
         depthQueries.putEntry(serverId, category, rawId, value, sequence)
         if (category == "albumMetadata") releaseMetadata[rawId] = decodeAlbumMetadata(value)
@@ -604,8 +608,9 @@ internal class BoundSeenCache internal constructor(
 
     private fun upsertArtist(stamp: CacheWriteStamp, artist: CacheArtistRecord): Boolean {
         val existing = queries.selectArtistIssueSeq(serverId, artist.rawId).executeAsOneOrNull()
+        if (artist.nameOnly && existing != null) return false
         val state = artist.userState
-        noteMembership(CacheItemKind.Artist, artist.rawId, state, stamp.issueSeq)
+        if (!artist.nameOnly) noteMembership(CacheItemKind.Artist, artist.rawId, state, stamp.issueSeq)
         if (existing == null) {
             queries.insertArtist(
                 serverId, artist.rawId, artist.name, normalizeSearchText(artist.name),
@@ -1552,8 +1557,9 @@ internal class BoundSeenCache internal constructor(
             songCount = song_count?.toInt(),
             artworkKey = artwork_key,
             userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt(), play_count, played),
-            releaseTypes = releaseMetadata(raw_id).first,
-            originalReleaseDate = releaseMetadata(raw_id).second,
+            releaseTypes = releaseMetadata(raw_id).types,
+            originalReleaseDate = releaseMetadata(raw_id).originalDate,
+            releaseDate = releaseMetadata(raw_id).editionDate,
         ),
         CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
         detailComplete = detail_complete == 1L,
