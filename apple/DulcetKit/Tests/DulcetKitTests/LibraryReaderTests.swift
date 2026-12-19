@@ -3819,14 +3819,14 @@ func aPauseDiscardsTheOldBackgroundRecoveryBudget() throws {
     reachability.report(reachable: true)
     session.setForeground(false)
     reachability.report(reachable: true, pathChanged: true)
-    session.noteSurfaceTransportFailure()
+    session.noteSurfaceTransportFailure(from: .search)
     wantsPlayback = false
     delays.advance(by: .seconds(1))
     func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
     #expect(reconnects() == 1)
 
     wantsPlayback = true
-    session.noteSurfaceTransportFailure()
+    session.noteSurfaceTransportFailure(from: .search)
     delays.advance(by: .seconds(3))
     #expect(reconnects() == 1, "An unrelated failure cannot spend the paused song's remaining budget")
     session.retryConnectionForPlayback()
@@ -3850,7 +3850,7 @@ func aScreenThatFailsAfterEveryAnsweredReconnectAsksEverLessOften() throws {
     reachability.report(reachable: true)
     func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
 
-    session.noteSurfaceTransportFailure()
+    session.noteSurfaceTransportFailure(from: .search)
     var answered = reconnects()
     let start = answered
     var firstMinute = 0
@@ -3859,30 +3859,57 @@ func aScreenThatFailsAfterEveryAnsweredReconnectAsksEverLessOften() throws {
         if reconnects() > answered {
             answered = reconnects()
             reader.answerConnections(up)
-            session.noteSurfaceTransportFailure()
+            session.noteSurfaceTransportFailure(from: .search)
         }
         if second == 10 { #expect(answered - start >= 3, "The first retries stay prompt") }
         if second == 60 { firstMinute = answered - start }
     }
-    #expect(firstMinute <= 5)
+    #expect(firstMinute <= 6)
     #expect(answered - start <= 15, "\(answered - start) reconnects in an hour")
 
-    // Music that loses its stream cannot wait behind the screen's slow retry.
+    // A slow retry is waiting. Playback and another screen do not inherit its wait.
+    func reconnectsWithinOneSecond(_ ask: () -> Void) -> Int {
+        let before = reconnects()
+        ask()
+        delays.advance(by: .seconds(1))
+        return reconnects() - before
+    }
     session.wantsPlaybackConnectionRecovery = { true }
-    let before = reconnects()
-    session.retryConnectionForPlayback()
-    delays.advance(by: .seconds(1))
-    #expect(reconnects() == before + 1)
+    #expect(reconnectsWithinOneSecond { session.retryConnectionForPlayback() } == 1)
+    reader.answerConnections(up)
+    session.noteSurfaceTransportFailure(from: .search)
+    #expect(reconnectsWithinOneSecond { session.noteSurfaceTransportFailure(from: .discoverHome) } == 1)
     reader.answerConnections(up)
 
-    // Once the screens have been quiet, a new failure is prompt again.
+    // An answer the screen does not keep is not recovery; one it keeps is.
+    session.noteSurfaceAnswered(.search)
+    #expect(reconnectsWithinOneSecond { session.noteSurfaceTransportFailure(from: .search) } == 0)
+    session.noteSurfaceAnswered(.search)
     delays.advance(by: .seconds(700))
     reader.answerConnections(up)
-    delays.advance(by: .seconds(100))
-    let quiet = reconnects()
-    session.noteSurfaceTransportFailure()
-    delays.advance(by: .seconds(1))
-    #expect(reconnects() == quiet + 1)
+    #expect(reconnectsWithinOneSecond { session.noteSurfaceTransportFailure(from: .search) } == 1)
+}
+
+/// A slow retry that comes due while the path is only blinking is made once the path is back.
+@Test @MainActor
+func aRetryDueDuringAShortPathLossIsMadeWhenThePathReturns() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays)
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    reader.answerConnections(DulcetReaderConnection(epochKnown: true, serverReportsNoEpoch: false,
+                                                    discardedPendingChanges: 0, errorKind: nil))
+    reachability.report(reachable: true)
+    func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
+    let before = reconnects()
+    session.noteSurfaceTransportFailure(from: .discoverHome)
+    reachability.report(reachable: false)
+    delays.advance(by: .seconds(2))
+    #expect(reconnects() == before)
+    reachability.report(reachable: true)
+    #expect(reconnects() == before + 1)
 }
 
 @Test @MainActor
@@ -3900,7 +3927,7 @@ func prolongedServerOutageKeepsTheNextForegroundRetryWithinTheRecoveryBudget() t
     reader.answerConnections(up)
     reachability.report(reachable: true)
     func reconnects() -> Int { reader.events.filter { $0 == "reconnect" }.count }
-    session.noteSurfaceTransportFailure()
+    session.noteSurfaceTransportFailure(from: .search)
     for milliseconds in [1000, 2000, 3000, 3000, 3000] {
         let before = reconnects()
         delays.advance(by: .milliseconds(milliseconds - 100))
