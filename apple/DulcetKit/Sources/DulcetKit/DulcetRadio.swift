@@ -425,7 +425,8 @@ private struct DulcetRadioList: View {
                                 ProgressView().controlSize(.small)
                             } else {
                                 let playing = store.snapshot.nowPlaying.flatMap { $0.stationID == station.id ? $0 : nil }
-                                Image(systemName: playing?.isPlaying == true ? "waveform" : "play.fill")
+                                // Apple's rows end in a chevron; a playing station shows it plays.
+                                Image(systemName: playing?.isPlaying == true ? "waveform" : "chevron.forward")
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(playing == nil ? Color.secondary : Color.dulcetAccent)
                                     .symbolEffect(.variableColor.iterative, isActive: playing?.isPlaying == true)
