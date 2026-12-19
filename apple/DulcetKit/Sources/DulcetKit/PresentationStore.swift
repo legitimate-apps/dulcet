@@ -317,7 +317,7 @@ public final class DulcetPresentationStore {
     /// Whether `destination` keeps a stack of reader pages in the store.
     func keepsReaderPages(_ destination: DulcetSidebarDestination) -> Bool {
         switch destination {
-        case .listenNow, .library, .browse: true
+        case .listenNow, .library, .browse, .radio: true
         case .search: searchKeepsPages
         default: false
         }
@@ -327,7 +327,7 @@ public final class DulcetPresentationStore {
         var result: [DulcetSidebarDestination] = []
         for destination in base {
 #if os(tvOS)
-            if destination == .discover { continue }
+            if destination == .discover || destination == .radio { continue }
 #else
             if destination == .discover && librarySession?.discoverPublication?.access.discoverAvailable != true { continue }
 #endif

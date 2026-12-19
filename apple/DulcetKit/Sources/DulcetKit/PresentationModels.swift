@@ -44,6 +44,8 @@ public enum DulcetSidebarDestination: String, CaseIterable, Identifiable, Sendab
     case discover
     case library
     case browse
+    /// Stations made from the server's music (§29.4). Not on Apple TV.
+    case radio
     case search
     case nowPlaying
     case settings
@@ -758,6 +760,8 @@ public struct DulcetNowPlaying: Sendable, Hashable {
     public let autoplayActive: Bool
     /// The sleep timer that is set, if one is (§12.13).
     public let sleepTimer: DulcetSleepTimerState?
+    /// The station the queue plays, if it is one (§29.4). Shuffle and Repeat do not apply to it.
+    public let stationID: String?
 
     public init(
         sessionID: DulcetPlaybackSessionID? = nil,
@@ -782,7 +786,8 @@ public struct DulcetNowPlaying: Sendable, Hashable {
         queueEntries: [DulcetQueueEntry] = [],
         currentEntryIndex: Int? = nil,
         autoplayActive: Bool = false,
-        sleepTimer: DulcetSleepTimerState? = nil
+        sleepTimer: DulcetSleepTimerState? = nil,
+        stationID: String? = nil
     ) {
         self.sessionID = sessionID
         self.current = current
@@ -807,6 +812,7 @@ public struct DulcetNowPlaying: Sendable, Hashable {
         self.currentEntryIndex = currentEntryIndex
         self.autoplayActive = autoplayActive
         self.sleepTimer = sleepTimer
+        self.stationID = stationID
     }
 
 }

@@ -85,6 +85,24 @@ extension DulcetNowPlaying {
     }
 }
 
+/// The station a queue plays (§29.4): where it comes from and its place in its order. The core
+/// gives it; a shell only carries it from a station's start to the queue.
+public struct DulcetStationQueue: Sendable, Hashable {
+    public let source: String
+    public let id: String
+    public let title: String
+    public let session: String
+    public let nextOffset: Int
+
+    public init(source: String, id: String, title: String, session: String, nextOffset: Int) {
+        self.source = source
+        self.id = id
+        self.title = title
+        self.session = session
+        self.nextOffset = nextOffset
+    }
+}
+
 public struct DulcetPlaybackQueueIntent: Sendable, Hashable {
     public let tracks: [DulcetTrack]
     public let sourceKind: DulcetPlaybackQueueSourceKind
@@ -92,6 +110,8 @@ public struct DulcetPlaybackQueueIntent: Sendable, Hashable {
     public let sourceDisplayName: String
     public let startIndex: Int?
     public let shuffle: Bool
+    /// Set when the tracks are a station's first songs: the queue then grows from it.
+    public let station: DulcetStationQueue?
 
     public init(
         tracks: [DulcetTrack],
@@ -99,8 +119,10 @@ public struct DulcetPlaybackQueueIntent: Sendable, Hashable {
         sourceID: DulcetProviderItemID?,
         sourceDisplayName: String,
         startIndex: Int?,
-        shuffle: Bool
+        shuffle: Bool,
+        station: DulcetStationQueue? = nil
     ) {
+        self.station = station
         self.tracks = tracks
         self.sourceKind = sourceKind
         self.sourceID = sourceID

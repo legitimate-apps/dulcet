@@ -82,6 +82,15 @@ enum DulcetStrings {
     static let listenNow = text("sidebar.listenNow", "Listen Now")
     static let homeTab = text("sidebar.home", "Home")
     static let newTab = text("sidebar.new", "New")
+    static let radioTab = text("sidebar.radio", "Radio")
+    static let radioNoStations = text("radio.none", "No stations yet. Play some music and come back.")
+    static let radioPlaying = text("radio.playing", "Playing")
+    static let radioPaused = text("radio.paused", "Paused")
+    static let radioTapToPause = text("radio.tapToPause", "Pauses the station")
+    static let radioTapToPlay = text("radio.tapToPlay", "Plays the station")
+    static let radioCreateStation = text("radio.createStation", "Create Station")
+    static func radioNothingToPlay(_ title: String) -> String { formatted("radio.nothing", "%@ has nothing to play right now.", title) }
+    static func radioCouldNotStart(_ title: String) -> String { formatted("radio.failed", "Couldn't start %@.", title) }
     static let homeEmptyTitle = text("home.empty.title", "Nothing Played Yet")
     static let homeEmptyBody = text("home.empty.body", "Albums and songs you play show up here, with more like them.")
     static let homeHearTheRest = text("home.hearTheRest", "Hear the Rest")

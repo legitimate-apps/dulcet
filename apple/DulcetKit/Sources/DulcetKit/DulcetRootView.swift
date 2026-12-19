@@ -517,7 +517,7 @@ private struct DulcetIOSShell: View {
     /// Show Now Playing command, a restored selection) opens the player over that place.
     @State private var lastPlace: DulcetSidebarDestination = .listenNow
 
-    static let places: [DulcetSidebarDestination] = [.listenNow, .browse, .library, .search]
+    static let places: [DulcetSidebarDestination] = [.listenNow, .browse, .radio, .library, .search]
 
     private var compact: Bool { horizontalSizeClass == .compact }
     /// Whether each place is a tab with its own navigation stack, rather than the detail column
@@ -716,7 +716,7 @@ private struct DulcetCompactShell: View {
         if #available(iOS 26.1, *) {
             // Home and New open at the top. Let the tab bar follow their scroll views from the
             // outset, so the first flick needn't also reconfigure the tab bar and player.
-            let home = [.listenNow, .browse].contains(store.selectedDestination) && store.readerPath.isEmpty
+            let home = [.listenNow, .browse, .radio].contains(store.selectedDestination) && store.readerPath.isEmpty
             modernTabs
                 .tabViewStyle(.sidebarAdaptable)
                 .tabViewSearchActivation(horizontalSizeClass == .compact && !usesInlineSearch ? .searchTabSelection : .automatic)
@@ -962,7 +962,7 @@ struct DulcetDestinationStack: View {
 
     /// Whether the reader draws this destination's root.
     private var usesReader: Bool {
-        (destination == .listenNow || destination == .library || destination == .browse) && store.readerOwnsLibrary
+        [.listenNow, .library, .browse, .radio].contains(destination) && store.readerOwnsLibrary
     }
 
     /// Whether this stack's path is the store's reader stack for its destination: the reader's
@@ -992,6 +992,7 @@ struct DulcetDestinationStack: View {
                                 if items != listenNowShown { listenNowShown = items }
                             }
                     }
+                    else if destination == .radio { DulcetRadioRoot() }
                     else { DulcetReaderCollectionRoot(destination: destination) }
                 } else if let displayed = displayedSnapshot {
                     DulcetStateSurface(store: store, libraryAsStackRoot: true,
@@ -1323,7 +1324,7 @@ struct DulcetSidebar: View {
     @Bindable var store: DulcetPresentationStore
     /// The rows to show. The Mac lists Now Playing as a place; iOS presents it over the content
     /// from the now-playing bar instead, and leaves it out.
-    var destinations: [DulcetSidebarDestination] = [.listenNow, .browse, .library, .search, .nowPlaying, .settings]
+    var destinations: [DulcetSidebarDestination] = [.listenNow, .browse, .radio, .library, .search, .nowPlaying, .settings]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 #if os(macOS)
     @Environment(\.openSettings) private var openSettings
@@ -1344,6 +1345,9 @@ struct DulcetSidebar: View {
                     }
                     if destinations.contains(.browse) {
                         sidebarRow(DulcetSidebarDestination.browse.windowTitle, symbol: DulcetSidebarDestination.browse.symbolName, destination: .browse)
+                    }
+                    if destinations.contains(.radio) {
+                        sidebarRow(DulcetSidebarDestination.radio.windowTitle, symbol: DulcetSidebarDestination.radio.symbolName, destination: .radio)
                     }
                     if destinations.contains(.library) {
                         sidebarRow(DulcetStrings.library, symbol: DulcetSidebarDestination.library.symbolName, destination: .library)
@@ -1523,6 +1527,8 @@ private struct DulcetStateSurface: View {
 #endif
         case .listenNow:
             if store.readerOwnsLibrary { DulcetListenNowView() } else { librarySurface }
+        case .radio:
+            if store.readerOwnsLibrary { DulcetRadioRoot() } else { librarySurface }
         case .library, .browse:
             if store.readerOwnsLibrary {
                 DulcetReaderCollectionRoot(destination: store.selectedDestination)
@@ -1697,6 +1703,7 @@ extension DulcetSidebarDestination {
         case .library: "music.note.square.stack"
         case .browse: "square.grid.2x2"
 #endif
+        case .radio: "dot.radiowaves.left.and.right"
         case .search: "magnifyingglass"
         case .nowPlaying: "waveform"
         case .settings: "server.rack"
@@ -1713,6 +1720,7 @@ extension DulcetSidebarDestination {
         case .listenNow: DulcetStrings.homeTab
         case .browse: DulcetStrings.newTab
 #endif
+        case .radio: DulcetStrings.radioTab
         case .library: DulcetStrings.library
         case .search: DulcetStrings.search
         case .nowPlaying: DulcetStrings.nowPlaying

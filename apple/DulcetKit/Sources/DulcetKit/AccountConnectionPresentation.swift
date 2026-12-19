@@ -1075,6 +1075,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             case .listenNow:
                 cancelSearchRequest()
                 publish(state: .libraryBrowse, destination: .listenNow, form: currentSnapshot.accountForm, status: currentSnapshot.accountConnection)
+            case .radio:
+                cancelSearchRequest()
+                publish(state: .libraryBrowse, destination: .radio, form: currentSnapshot.accountForm, status: currentSnapshot.accountConnection)
             case .library, .browse:
                 cancelSearchRequest()
                 openLibrary(reason: .entered)
@@ -1633,7 +1636,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
                 switch self.currentSnapshot.selectedDestination {
                 case .library, .browse: self.openLibrary(reason: .connected)
                 case .search: self.openSearch()
-                case .discover, .listenNow, .nowPlaying, .settings: break
+                case .discover, .listenNow, .radio, .nowPlaying, .settings: break
                 }
             }
         case let .failed(failure) where failure.kind == .transportCancelled:
