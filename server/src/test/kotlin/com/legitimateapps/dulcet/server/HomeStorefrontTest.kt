@@ -50,7 +50,7 @@ class HomeStorefrontTest {
         fun ids(user: User, shelf: String, now: Long, limit: Int = 20) = ctx.home.shelf(user.id, shelf, limit, now)!!.ids
     }
 
-    private fun world(block: suspend World.() -> Unit) = FixtureDiscoverUpstream().use { lb ->
+    internal fun world(block: suspend World.() -> Unit) = FixtureDiscoverUpstream().use { lb ->
         val root = Files.createTempDirectory("storefront")
         val ctx = ServerContext(
             Config(
