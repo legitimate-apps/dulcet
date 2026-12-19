@@ -64,6 +64,16 @@ class RadioLibrary private constructor(
         return one.entries.sumOf { (genre, weight) -> weight * (two[genre] ?: 0.0) }
     }
     fun prepare() { taste.size }
+    private val alike = java.util.concurrent.ConcurrentHashMap<String, Map<String, Double>>()
+    /** The [many] artists whose genres are most like [artist]'s, with [likeness]; worked out once per library. */
+    fun alike(artist: String, many: Int): Map<String, Double> = alike.getOrPut("$many $artist") {
+        artists.keys.asSequence().filter { it != artist }.map { it to likeness(artist, it) }.filter { it.second > 0 }
+            .sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first }).take(many).toMap()
+    }
+    /** Artists by MusicBrainz id. */
+    val byMbid: Map<String, List<Artist>> by lazy { artists.values.filter { it.mbid != null }.groupBy { it.mbid!! } }
+    /** How many songs each decade holds. */
+    val decades: Map<Int, Int> by lazy { songs.mapNotNull { it.year }.groupingBy { it / 10 * 10 }.eachCount() }
 
     companion object {
         const val LONGEST_SECONDS = 1200.0
@@ -73,6 +83,8 @@ class RadioLibrary private constructor(
         private val otherTakeNote = Regex("\\b(live|remix\\w*|(?<!original |extended |album |single )mix|demos?|instrumental|karaoke|a ?cappella|unplugged|rehearsal|outtakes?|take \\d+|alternate|sessions?|reprise)\\b")
         private val liveAlbum = Regex("(\\b(live|recorded) (at|in|from|on)\\b|[(\\[:-] ?live\\b|\\blive$|\\b(unplugged|demos|remixes|instrumentals?|sessions|karaoke)\\b)")
         private val collection = Regex("\\b(greatest hits|best of|the best|very best|essentials?|collection|anthology|hits|ultimate|definitive|complete|legends?|legendary|great songs|singles|box set|years)\\b")
+        /** An album named as a later edition, whose own date is not its songs'. */
+        private val reissue = Regex("\\b(anniversary|remaster(ed)?|reissue|expanded|legacy edition)\\b")
         private val christmasGenre = Regex("\\b(christmas|xmas|holiday)\\b")
 
         fun genreKey(name: String): String = SongTitles.normalizeName(name)
@@ -92,7 +104,7 @@ class RadioLibrary private constructor(
 
         /** [visible] is the caller's catalog predicate over `track t`. */
         fun read(ctx: ServerContext, visible: String): RadioLibrary {
-            class Album(val title: String, val collection: Boolean, val year: Int?, val known: Boolean, val full: Boolean, val live: Boolean)
+            class Album(val title: String, val collection: Boolean, val year: Int?, val known: Boolean, val full: Boolean, val live: Boolean, val reissue: Boolean)
             class Row(val id: String, val title: String, val albumId: String, val artistId: String, val albumArtistId: String, val seconds: Double, val year: Int?, val listeners: Long)
             fun year(date: String?) = date?.take(4)?.toIntOrNull()?.takeIf { it >= 1900 }
             val genreNames = HashMap<String, HashMap<String, Int>>()
@@ -121,7 +133,7 @@ class RadioLibrary private constructor(
                     albumTags[it.string("id")] = it.string("name") to it.string("album_artist")
                     albums[it.string("id")] = Album(
                         SongTitles.work(it.string("name")), it.bool("compilation") || collected == 1 || (collected == null && collection.containsMatchIn(title)), year(released),
-                        released != null, it.int("song_count") >= HomeStorefront.FULL_ALBUM_SONGS, liveAlbum.containsMatchIn(title),
+                        released != null, it.int("song_count") >= HomeStorefront.FULL_ALBUM_SONGS, liveAlbum.containsMatchIn(title), reissue.containsMatchIn(title),
                     )
                 }
                 query("SELECT id,name,lower(mbz_artist_id) AS mbid FROM artist") { artistNames[it.string("id")] = it.string("name") to it.stringOrNull("mbid")?.ifEmpty { null } }
@@ -146,7 +158,7 @@ class RadioLibrary private constructor(
                     )
                     val same = copies.filter { it.otherTake == best.otherTake }
                     // The earliest a copy could have come out. A collection's date says nothing about its songs.
-                    val year = same.mapNotNull { copy -> if (copy.album == null || copy.album.collection) null else if (copy.album.known) copy.album.year else copy.row.year }.minOrNull()
+                    val year = same.mapNotNull { copy -> if (copy.album == null || copy.album.collection) null else if (copy.album.known) copy.album.year else if (copy.album.reissue) null else copy.row.year }.minOrNull()
                     val song = Song(
                         best.row.artistId, best.row.albumArtistId, rounded(same.maxOf { it.row.listeners }), year, genresOf[best.row.id].orEmpty(),
                         best.row.albumId in christmasAlbums || SeasonalAlbums.isChristmasSong(best.row.title), if (best.otherTake) 0.2 else 1.0,

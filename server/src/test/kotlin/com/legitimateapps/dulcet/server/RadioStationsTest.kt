@@ -119,6 +119,39 @@ class RadioStationsTest {
         assertTrue("rest" !in ctx.radio.page(alice.id, december).first().stations.map { it.id })
     }
 
+    @Test fun `songs heard on page one leave page two as it was`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        rock(12)
+        ready()
+        annotate(alice, "song", "R1/1", plays = 1)
+        val first = ctx.radio.station(alice.id, "unheard", null, "s", 0, 25, december)!!
+        val untouched = ctx.radio.station(alice.id, "unheard", null, first.session, 25, 25, december + 60_000)!!.songs
+        // The first page is played through: each song's count and time move on, as a scrobble does.
+        ctx.db.write { for (id in first.songs) execute("INSERT OR REPLACE INTO annotation(user_id,item_type,item_id,play_count,played) VALUES(?,'song',?,1,?)", alice.id, id, december + 30_000) }
+        val next = ctx.radio.station(alice.id, "unheard", null, first.session, 25, 25, december + 60_000)!!
+        assertEquals(untouched, next.songs)
+        assertTrue(next.songs.none { it in first.songs })
+        assertTrue(ctx.radio.station(alice.id, "unheard", null, "fresh", 0, 50, december + 600_000)!!.songs.none { it in first.songs }, "control: a new session leaves them out")
+    }
+
+    @Test fun `a decade goes by when the album first came out, and a collection or undated reissue gives none`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        artist("A", mbid(1))
+        album("Remastered", "A", songs = 120, date = "2014-01-01", genre = "Rock")
+        album("Greatest Hits", "A", songs = 120, date = "2019-01-01", titles = { "Hit $it" })
+        album("Twentieth Anniversary Edition", "A", songs = 120, date = "2024-01-01", titles = { "Bonus $it" })
+        album("Plain", "A", songs = 120, date = "2001-05-05", titles = { "Plain $it" })
+        ctx.db.write {
+            execute("UPDATE album SET mbz_album_id=? WHERE id='Remastered'", mbid(50))
+            execute("INSERT INTO album_first_release(mbz_album_id,released,compilation) VALUES(?,'1994-03-01',0)", mbid(50))
+            execute("UPDATE album SET compilation=1 WHERE id='Greatest Hits'")
+        }
+        ready()
+        val decades = ctx.radio.page(alice.id, december).single { it.id == "decades" }.stations.map { it.id }
+        assertEquals(listOf("decade:2000", "decade:1990"), decades)
+        assertTrue(listen(alice, "decade:1990", "s", pages = 2).all { it.startsWith("Remastered/") })
+    }
+
     @Test fun `an unknown station is error 70`() = testApplication {
         world {
             ctx.users.create("alice", "password", false)

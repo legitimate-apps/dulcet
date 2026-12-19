@@ -30,12 +30,25 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         const val SHELF = 20
         const val ALBUM_GAP = 20
         const val ARTIST_GAP = 8
+        /** On an artist station, places between two of the artist's own songs from one album. */
+        const val OWN_ALBUM_GAP = 7
+        /**
+         * How strongly a song's worldwide listeners count against the artist's other songs. An artist's
+         * long tail is many songs, so below this its deep cuts together outweigh its hits.
+         */
+        private const val HITS = 1.5
+        /** The same for an artist's own songs on its station: a band whose album tracks are nearly as played as its hits still opens with them. */
+        private const val OWN_HITS = 2.5
+        /** How strongly an artist's fame counts on a genre or decade station, where small acts are many. */
+        private const val FAME = 0.8
+        /** A station opens on one of this many of its best-known songs. */
+        private const val OPENERS = 60
         const val MAX_OFFSET = 100_000
         private const val OWN_ARTISTS = 10
         /** How many of the caller's artists bring similar ones into Your Station. */
         private const val SEEDS = 16
-        /** With fewer similar artists than this, artists of the same genres join them. */
-        private const val ENOUGH_SIMILAR = 15
+        /** How many artists of the most alike genres an artist's similar ones always include. */
+        private const val NEAR = 20
         private const val UNHEARD_SONGS = 3000
         /** The phone's clock may run behind the server's, so a station's first play can be dated just before it. */
         private const val CLOCK_SLACK = 120_000L
@@ -125,22 +138,24 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val ranked: List<String> = artists.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).map { it.key }
     }
 
-    /** Held artists similar to [seed], each with how close it is, up to 1. [answered] is whether the stored answer may be used. */
+    /**
+     * Held artists similar to [seed], each with how close it is, up to about 1. [answer] is the stored
+     * list of similar artists, most similar first, or null while there is none.
+     *
+     * Its genres decide first. The stored list comes from what people play together, and people who
+     * play one well-known act play every other (Radiohead stands fourth beside Johnny Cash), so it
+     * only lifts an artist that already sounds alike, and an artist missing from it still counts.
+     */
     private fun similar(library: RadioLibrary, seed: RadioLibrary.Artist, answer: List<String>?): Map<String, Double> {
-        val found = LinkedHashMap<String, Double>()
-        if (answer != null) {
-            val byMbid = library.artists.values.groupBy { it.mbid }
-            // People who play one well-known act play every other, so an act of quite another kind counts for less.
-            answer.asSequence().flatMap { byMbid[it].orEmpty() }.filter { it.id != seed.id }.forEachIndexed { place, artist ->
-                found.putIfAbsent(artist.id, (0.15 + library.likeness(seed.id, artist.id)).coerceAtMost(1.0) / (1 + place / 12.0))
-            }
-        }
-        if (found.size < ENOUGH_SIMILAR) {
-            library.artists.values.asSequence().filter { it.id != seed.id && it.id !in found }.map { it.id to library.likeness(seed.id, it.id) }
-                .filter { it.second > 0 }.sortedWith(compareByDescending<Pair<String, Double>> { it.second }.thenBy { it.first }).take(ENOUGH_SIMILAR + 5 - found.size)
-                .forEach { (id, likeness) -> found[id] = likeness * likeness * if (answer == null) 1.0 else 0.5 }
-        }
-        return found
+        val listed = HashMap<String, Double>()
+        answer?.forEachIndexed { place, mbid -> library.byMbid[mbid]?.forEach { if (it.id != seed.id) listed.putIfAbsent(it.id, 1 / (1 + place / 12.0)) } }
+        val tagged = library.likeness(seed.id, seed.id) > 0
+        val alike = library.alike(seed.id, NEAR)
+        return (alike.keys + listed.keys).associateWith { id ->
+            // An artist with no genre tags has only the stored list to go by.
+            val like = if (tagged) alike[id] ?: library.likeness(seed.id, id) else 0.3
+            like * like + 0.5 * like * (listed[id] ?: 0.0)
+        }.filterValues { it > 0 }
     }
 
     private fun answer(library: RadioLibrary, artistId: String): List<String>? = library.artists[artistId]?.mbid?.let(ctx.similarArtists::cached)
@@ -160,7 +175,12 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val own = picks.filter { christmas || !it.song.christmas }.groupBy { it.song.artistId }
         for ((id, theirs) in own) {
             val share = artist(id, RadioLibrary.fame(theirs.map { it.song }))
-            val each = theirs.map { (it.song.listeners + 20).pow(hits) * it.song.fit * songs(it.song) * if (it.song.christmas && theirs.size > 1) 0.3 else 1.0 }
+            // A band's fans play its album tracks too, so its hits stand barely above them by count; its own ten best known come up more.
+            val place = theirs.sortedWith(compareByDescending<Pick> { it.song.listeners }.thenBy { it.id }).withIndex().associate { (i, pick) -> pick to i }
+            val each = theirs.map {
+                val standing = when (place.getValue(it)) { in 0 until 10 -> 4.0; in 10 until 25 -> 2.0; else -> 1.0 }
+                (it.song.listeners + 20).pow(hits) * standing * it.song.fit * songs(it.song) * if (it.song.christmas && theirs.size > 1) 0.3 else 1.0
+            }
             val total = each.sum()
             if (share > 0 && total > 0) theirs.forEachIndexed { i, pick -> weights[pick] = share * each[i] / total }
         }
@@ -206,7 +226,11 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         return out.map { it.id }
     }
 
-    private fun best(picks: List<Pick>, many: Int) = picks.sortedWith(compareByDescending<Pick> { it.song.listeners * it.song.fit }.thenBy { it.id }).take(many).toSet()
+    /** The [many] best-known of [picks] that are also among their artist's three best known here, so a band whose every song is played does not open on an album track. */
+    private fun best(picks: List<Pick>, many: Int): Set<Pick> {
+        val order = compareByDescending<Pick> { it.song.listeners * it.song.fit }.thenBy { it.id }
+        return picks.groupBy { it.song.artistId }.values.flatMap { it.sortedWith(order).take(3) }.sortedWith(order).take(many).toSet()
+    }
 
     private inner class Station(val id: String, val title: String, val play: (Session, Int) -> Pair<List<String>, Long>)
 
@@ -217,9 +241,10 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val answer = answer(library, artist.id).takeIf { session.similar != 0L }
         val season = christmas(session.since)
         val mine = artist.songs.map { it.pick }
-        val own = lane(mine, 0.6, season) { _, _ -> 1.0 }.let { Lane(it.picks, it.weight, 1, minOf(ALBUM_GAP, 2 * (it.picks.map(Pick::album).distinct().size - 1))) }
+        // Its own songs need not wait twenty places for another album, or its hits would give way to every record it made.
+        val own = lane(mine, OWN_HITS, season) { _, _ -> 1.0 }.let { Lane(it.picks, it.weight, 1, minOf(OWN_ALBUM_GAP, 2 * (it.picks.map(Pick::album).distinct().size - 1))) }
         val closeness = similar(library, artist, answer)
-        val others = lane(closeness.keys.flatMap { id -> library.artists.getValue(id).songs.map { it.pick } }, 0.9, season) { id, fame -> closeness.getValue(id) * (fame + 100).pow(0.3) }
+        val others = lane(closeness.keys.flatMap { id -> library.artists.getValue(id).songs.map { it.pick } }, HITS, season) { id, fame -> closeness.getValue(id) * (fame + 100).pow(0.3) }
         val places = DailyTurn(session.seed(id(artist.id), -1)).let { order ->
             val taken = HashSet<Int>()
             var at = 0
@@ -243,8 +268,8 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
             similar(library, library.artists.getValue(seed), answer).forEach { (id, close) -> if (id !in listener.artists) closeness.merge(id, close * sqrt(listener.artists.getValue(seed)), Double::plus) }
         }
         fun picks(artists: Collection<String>) = artists.flatMap { id -> library.artists.getValue(id).songs }.filter { it !in listener.refused }.map { it.pick }
-        val familiar = lane(picks(listener.ranked), 0.5, season, { 1 + 2 * sqrt(listener.liked[it] ?: 0.0) }) { id, _ -> sqrt(listener.artists.getValue(id)) }
-        val others = lane(picks(closeness.keys), 0.9, season) { id, fame -> closeness.getValue(id) * (fame + 100).pow(0.3) }
+        val familiar = lane(picks(listener.ranked), 1.0, season, { 1 + 2 * sqrt(listener.liked[it] ?: 0.0) }) { id, _ -> sqrt(listener.artists.getValue(id)) }
+        val others = lane(picks(closeness.keys), HITS, season) { id, fame -> closeness.getValue(id) * (fame + 100).pow(0.3) }
         val turn = DailyTurn(session.seed("you", -1))
         play(session, "you", listOf(familiar, others), count, familiar.picks.filter { it.song in listener.liked }.toSet()) { if (it == 0) 0 else turn.order(listOf(0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1), { lane -> "$it $lane" }, { 1.0 }).first() } to known
     }
@@ -258,7 +283,8 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val seeds = listener.ranked.take(SEEDS)
         // A lean towards the caller's kind of music, not a limit to it.
         fun lean(artist: String) = 1 + 3 * (seeds.maxOfOrNull { library.likeness(it, artist) } ?: 0.0)
-        play(session, "unheard", listOf(lane(unheardSongs(library, listener), 1.0, christmas(session.since)) { id, fame -> fame.pow(0.6) * lean(id) }), count) to 0L
+        val songs = lane(unheardSongs(library, listener), HITS, christmas(session.since)) { id, fame -> fame.pow(0.6) * lean(id) }
+        play(session, "unheard", listOf(songs), count, best(songs.picks, OPENERS)) to 0L
     }
 
     /** What is left of every album the caller has played a song of. */
@@ -270,18 +296,30 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         play(session, "rest", listOf(lane(left, 0.5, christmas(session.since)) { _, _ -> 1.0 }), count) to 0L
     }
 
+    /**
+     * The share of an artist's genre tags that are [genre] or a kind of it (Indie Rock for Rock). A
+     * pop act whose songs are also tagged Rock is not a rock act, though most of its songs carry it.
+     */
+    private fun centrality(artist: RadioLibrary.Artist?, genre: RadioLibrary.Genre): Double {
+        val genres = artist?.genres ?: return 0.0
+        val words = genre.key.split(' ')
+        val total = genres.values.sum()
+        return if (total == 0.0) 0.0 else genres.entries.sumOf { (key, share) -> if (key.split(' ').containsAll(words)) share else 0.0 } / total
+    }
+
     private fun genreStation(genre: RadioLibrary.Genre, library: RadioLibrary) = Station("genre:${genre.key}", title(genre)) { session, count ->
         val season = christmas(session.since)
-        val songs = lane(genre.songs.map { it.pick }, 0.9, season, { RadioLibrary.tagWeight(it) }) { id, fame ->
-            (fame + 50).pow(0.6) * (library.artists[id]?.genres?.get(genre.key) ?: 0.05).pow(1.5)
+        val songs = lane(genre.songs.map { it.pick }, HITS, season, { RadioLibrary.tagWeight(it) }) { id, fame ->
+            (fame + 50).pow(FAME) * centrality(library.artists[id], genre).coerceAtLeast(0.02).pow(2)
         }
-        play(session, "genre:${genre.key}", listOf(songs), count) to 0L
+        play(session, "genre:${genre.key}", listOf(songs), count, best(songs.picks.filter { centrality(library.artists[it.song.artistId], genre) >= 0.3 }, OPENERS)) to 0L
     }
 
     private fun decadeSongs(library: RadioLibrary, decade: Int) = library.songs.filter { it.year != null && it.year / 10 * 10 == decade }.map { it.pick }
 
     private fun decadeStation(library: RadioLibrary, decade: Int) = Station("decade:$decade", "${decade}s") { session, count ->
-        play(session, "decade:$decade", listOf(lane(decadeSongs(library, decade), 0.9, christmas(session.since)) { _, fame -> (fame + 50).pow(0.6) }), count) to 0L
+        val songs = lane(decadeSongs(library, decade), HITS, christmas(session.since)) { _, fame -> (fame + 50).pow(FAME) }
+        play(session, "decade:$decade", listOf(songs), count, best(songs.picks, OPENERS)) to 0L
     }
 
     // ---- requests ------------------------------------------------------------------------------
@@ -311,14 +349,14 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val library = library(user)
         val listener = Listener(library, user, now)
         val season = christmas(now)
+        val genres = genres(library, listener, season)
+        val shown = genres.toSet()
         return listOf(
             Section("yours", "Made for You", yours(library, listener)),
             Section("artists", "Artist Stations", artists(library, listener)),
-            genres(library, listener, season).let { Section("genres", "Stations by Genre", it.map(::tile)) },
-            Section("decades", "Stations by Decade", library.songs.mapNotNull { it.year }.groupingBy { it / 10 * 10 }.eachCount().filter { it.value >= MIN_DECADE }.keys.sortedDescending().map { Tile("decade:$it", "${it}s", "decade") }),
-            genres(library, listener, season).toSet().let { shown ->
-                Section("moreGenres", "More Genres", library.genres.values.filter { it.songs.size >= MIN_GENRE && it !in shown && (season || !it.christmas) }.map(::tile).sortedBy { fold(it.title) })
-            },
+            Section("genres", "Stations by Genre", genres.map(::tile)),
+            Section("decades", "Stations by Decade", library.decades.filter { it.value >= MIN_DECADE }.keys.sortedDescending().map { Tile("decade:$it", "${it}s", "decade") }),
+            Section("moreGenres", "More Genres", library.genres.values.filter { it.songs.size >= MIN_GENRE && it !in shown && (season || !it.christmas) }.map(::tile).sortedBy { fold(it.title) }),
         )
     }
 
@@ -351,7 +389,8 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
 
     private fun tile(genre: RadioLibrary.Genre) = Tile("genre:${genre.key}", title(genre), "genre")
     private val initials = Regex("\\b(Edm|Idm|Uk|Us|Dj|Mpb|Ebm|Aor)\\b")
-    private fun title(genre: RadioLibrary.Genre) = initials.replace(genre.title) { it.value.uppercase() }
+    private val possessive = Regex("'S\\b")
+    private fun title(genre: RadioLibrary.Genre) = initials.replace(genre.title) { it.value.uppercase() }.replace(possessive, "'s")
 
     /**
      * Broad genres first: one whose name is not a longer form of another's here, as Indie Rock is of
