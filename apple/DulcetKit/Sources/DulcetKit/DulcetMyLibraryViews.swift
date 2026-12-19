@@ -35,6 +35,10 @@ struct DulcetMyLibraryButton: View {
     }
     var style: Style? = nil
     var itemTitle: String? = nil
+    /// What the last tap asked for, drawn until the Library publishes it: the change is recorded at
+    /// once, but the whole Library is read again before it says so.
+    @State private var answered: Bool?
+    private static let answerHolds: Duration = .seconds(5)
 
     static func title(membership: DulcetMyLibraryMembership, trackHasOnlyAlbumMembership: Bool) -> String {
         if membership == .added {
@@ -57,6 +61,8 @@ struct DulcetMyLibraryButton: View {
                 symbol.dulcetForeground(.primaryTextOnRegularMaterial)
                     .frame(width: DulcetMetrics.coverButtonSize, height: DulcetMetrics.coverButtonSize)
                     .background(.regularMaterial, in: Circle())
+                    // On a white cover the disc would otherwise have no edge.
+                    .overlay { Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
             }
         case .row:
             Image(systemName: on ? "checkmark" : "plus").font(.footnote.weight(.bold))
@@ -77,10 +83,14 @@ struct DulcetMyLibraryButton: View {
             let title = Self.title(membership: membership, trackHasOnlyAlbumMembership: inheritedOnly)
             let identifier = style != nil ? "dulcet.membership.quick" : "dulcet.membership"
             if let style {
+                let shown = answered ?? on
+                let title = answered.map { $0 ? DulcetStrings.removeFromLibrary : DulcetStrings.addToLibrary } ?? title
                 Button {
-                    if session.toggleMyLibrary(target, albumRawID: albumRawID) { DulcetHaptic.library.play() }
+                    guard session.setMyLibraryMembership(target, added: !shown, albumRawID: albumRawID) else { return }
+                    DulcetHaptic.library.play()
+                    withAnimation(.snappy) { answered = !shown }
                 } label: {
-                    mark(style, on: on)
+                    mark(style, on: shown)
                         // A disc over a cover or at a row's end keeps its size; its name is spoken.
                         .dynamicTypeSize(...(style == .glyph ? .accessibility5 : .xLarge))
                         .contentTransition(.symbolEffect(.replace))
@@ -88,6 +98,12 @@ struct DulcetMyLibraryButton: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
+                .onChange(of: on) { _, published in if published == answered { answered = nil } }
+                .task(id: answered) {
+                    // A change the Library never takes, such as one the server refused, shows as it is.
+                    guard answered != nil, (try? await Task.sleep(for: Self.answerHolds)) != nil else { return }
+                    answered = nil
+                }
                 .accessibilityLabel(itemTitle.map { DulcetStrings.readerRowAccessibility(title, $0) } ?? title)
                 .accessibilityIdentifier("\(identifier).\(target.kind.rawValue).\(target.id.rawID)")
             } else {
