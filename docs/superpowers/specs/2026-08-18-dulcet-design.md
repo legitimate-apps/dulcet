@@ -5479,7 +5479,10 @@ loads. Covers are decoded off the main thread, and the check for a server's stoc
 there too, so a cover that arrives while a row scrolls costs that frame nothing. The memory cache
 holds a home screen's covers (160 MB and 400 entries, about 140 covers at the 512 px bucket), gives
 all of it back when the system reports memory pressure, and trims to the most recently used 32 MB
-when the app goes to the background. A saved larger size can satisfy a smaller request. If the requested size is unavailable
+when the app goes to the background. On the Mac, where the system keeps a second copy of every cover
+drawn, it holds 48 MB and is emptied when another app comes forward, and a tile more than half a
+viewport from the visible part of its scroll view keeps no picture. Such a tile still loads its cover,
+so it is saved for offline. A saved larger size can satisfy a smaller request. If the requested size is unavailable
 from the server, the same account and artwork key can use another size from disk. The alternative
 is recorded under its own size in memory. Disk cache accounting is incremental after one inventory;
 eviction may remove a small

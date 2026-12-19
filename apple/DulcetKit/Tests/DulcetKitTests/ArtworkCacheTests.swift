@@ -249,22 +249,36 @@ func trimmingTheMemoryCacheKeepsTheMostRecentlyUsedCovers() throws {
 }
 
 #if os(macOS)
-/// The Mac has no background to go to, so covers are given back when another app comes forward.
+/// The Mac has no background to go to, so recent covers are given back when another app comes
+/// forward. The covers in view are held by their tiles.
 @Test @MainActor
-func aMacAppBehindAnotherKeepsOnlyTheCoversDrawnLast() throws {
+func aMacAppBehindAnotherGivesBackItsRecentCovers() throws {
     let cache = DulcetArtworkMemoryCache()
     let image = try #require(DulcetArtworkMemoryCache.decode(artworkMemoryFixturePNG(), maximumPixelSize: 96))
     let encoded = Data(count: 8 * 1024 * 1024)
-    for index in 0..<8 {
+    for index in 0..<4 {
         cache.insert(encoded, image: image, for: DulcetArtworkCacheKey(
             serverID: "art-A", artworkKey: "cover-\(index)", sizeBucket: .pixels96))
     }
-    #expect(cache.entryCount == 8)
+    #expect(cache.entryCount == 4)
     NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
-    #expect(cache.byteCount <= DulcetArtworkMemoryCache.backgroundByteCount)
-    #expect(cache.entryCount > 0)
+    #expect(cache.entryCount == 0 && cache.byteCount == 0)
 }
 #endif
+
+@Test
+func aTileFarFromTheVisiblePartOfItsShelfIsOutOfReach() {
+    let tile = CGRect(x: 0, y: 0, width: 200, height: 200)
+    let page = CGRect(x: -100, y: -300, width: 1000, height: 800)
+    #expect(DulcetViewportReach.contains(tile, vertical: nil, horizontal: nil))
+    #expect(DulcetViewportReach.contains(tile, vertical: page, horizontal: page))
+    // Half a viewport away is near enough to have its cover ready; further is not.
+    #expect(DulcetViewportReach.contains(tile, vertical: page.offsetBy(dx: 0, dy: -850), horizontal: page))
+    #expect(!DulcetViewportReach.contains(tile, vertical: page.offsetBy(dx: 0, dy: -950), horizontal: page))
+    #expect(!DulcetViewportReach.contains(tile, vertical: page.offsetBy(dx: 0, dy: 950), horizontal: page))
+    #expect(!DulcetViewportReach.contains(tile, vertical: page, horizontal: page.offsetBy(dx: -1500, dy: 0)))
+    #expect(!DulcetViewportReach.contains(tile, vertical: page, horizontal: page.offsetBy(dx: 900, dy: 0)))
+}
 
 @Test
 func artworkDiskCacheInventoriesOnceAndTracksReplacementRemovalAndRelaunch() async throws {

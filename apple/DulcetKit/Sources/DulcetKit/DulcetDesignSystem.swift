@@ -686,6 +686,10 @@ struct DulcetArtworkView: View {
     /// away. A tile out of sight therefore holds no picture: the bounded
     /// ``DulcetArtworkMemoryCache`` keeps the recent ones for the way back.
     @State private var isOnScreen = true
+    /// Listen Now builds all of its shelves at once, so its tiles appear together and never
+    /// disappear while the page is open. On the Mac a tile far from the visible part of its scroll
+    /// view still loads its cover, which saves it on the device, but keeps no pixels of it.
+    @State private var isNearViewport = true
 
     /// Waits before each retry of a transient failure. A cover fetched while the network was
     /// briefly unusable -- the local-network prompt still up, a Wi-Fi handover -- otherwise stays
@@ -720,6 +724,21 @@ struct DulcetArtworkView: View {
             isOnScreen = false
             decodedImage = nil
         }
+#if os(macOS)
+        .onGeometryChange(for: Bool.self) { proxy in
+            DulcetViewportReach.contains(CGRect(origin: .zero, size: proxy.size),
+                vertical: proxy.bounds(of: .scrollView(axis: .vertical)),
+                horizontal: proxy.bounds(of: .scrollView(axis: .horizontal)))
+        } action: { near in
+            guard near != isNearViewport else { return }
+            isNearViewport = near
+            if !near {
+                decodedImage = nil
+            } else if isOnScreen, decodedImage == nil, operation == nil, retryTask == nil || loadFinished {
+                startLoading()
+            }
+        }
+#endif
     }
 
     private var sizeBucket: DulcetArtworkSizeBucket {
@@ -742,7 +761,7 @@ struct DulcetArtworkView: View {
     }
 
     private var loadedImage: CGImage? {
-        guard isOnScreen, let reference = artwork.remoteReference else { return nil }
+        guard isOnScreen, isNearViewport, let reference = artwork.remoteReference else { return nil }
         return (decodedReference == reference ? decodedImage : nil)
             ?? store.cachedArtwork(reference, sizeBucket: sizeBucket)
     }
@@ -762,7 +781,7 @@ struct DulcetArtworkView: View {
     }
 
     private func recordArtworkOutcome(_ image: Image?) {
-        guard image != nil || loadFinished else { return }
+        guard image != nil || loadFinished && isNearViewport else { return }
         let outcome = artwork.remoteReference?.artworkKey ?? "local"
         DulcetUIProofMarkers.record("artwork-\(image == nil ? "placeholder" : "image"):\(outcome)")
     }
@@ -774,7 +793,7 @@ struct DulcetArtworkView: View {
         decodedReference = artwork.remoteReference
         if let reference = artwork.remoteReference, !reference.isSong,
            let cached = store.cachedArtwork(reference, sizeBucket: sizeBucket, allowingOtherSizes: false) {
-            decodedImage = cached
+            decodedImage = isNearViewport ? cached : nil
             loadFinished = true
             return
         }
@@ -803,7 +822,7 @@ struct DulcetArtworkView: View {
                     }
                 }
                 if let cached = store.cachedArtwork(reference, loadedAs: outcome, requested: sizeBucket) {
-                    decodedImage = cached
+                    decodedImage = isNearViewport ? cached : nil
                     loadFinished = true
                     return
                 }
@@ -814,7 +833,7 @@ struct DulcetArtworkView: View {
                 retryTask = Task { @MainActor in
                     let image = await DulcetArtworkMemoryCache.decodeOffMain(data, maximumPixelSize: bucket.rawValue)
                     guard !Task.isCancelled, generation == loadGeneration else { return }
-                    decodedImage = image
+                    decodedImage = isNearViewport ? image : nil
                     loadFinished = true
                 }
             case .failed where attempt < Self.transientRetryDelays.count:
@@ -846,6 +865,19 @@ struct DulcetArtworkView: View {
         retryTask = nil
         operation?.cancel()
         operation = nil
+    }
+}
+
+/// Whether a tile is in, or within half a viewport of, the visible part of the scroll views around it.
+enum DulcetViewportReach {
+    /// `vertical` and `horizontal` are the nearest scroll views' visible bounds in the tile's own
+    /// coordinates; nil where nothing scrolls that way.
+    static func contains(_ tile: CGRect, vertical: CGRect?, horizontal: CGRect?) -> Bool {
+        if let vertical, vertical.height > 0,
+           tile.maxY < vertical.minY - vertical.height / 2 || tile.minY > vertical.maxY + vertical.height / 2 { return false }
+        if let horizontal, horizontal.width > 0,
+           tile.maxX < horizontal.minX - horizontal.width / 2 || tile.minX > horizontal.maxX + horizontal.width / 2 { return false }
+        return true
     }
 }
 
