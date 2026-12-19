@@ -192,6 +192,35 @@ class HomeStorefrontTest {
         assertEquals(all.take(1), ids(alice, "newSongs", december, 1), "the best of every new record, not of the newest few")
     }
 
+    @Test fun `a reissue is not new once MusicBrainz says when the album first came out`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        // A 1 January date is read as a padded year, so the editions skip it.
+        val editions = generateSequence(LocalDate.now().minusDays(10)) { it.minusDays(1) }.filter { it.dayOfYear > 1 }.take(7).toList()
+        val first = listOf("Reissue" to editions[0].minusYears(20).toString(), "Old year" to "${editions[1].year - 2}", "Record" to editions[2].toString(), "This or last year" to "${editions[3].year - 1}", "Undated" to "", "Lookup failed" to null, "No id" to null)
+        val release = first.indices.associate { first[it].first to mbid(100 + it) }
+        first.forEachIndexed { n, (id, date) ->
+            artist(id, mbid(n + 1)); album(id, id, date = editions[n].toString())
+            if (id == "No id") return@forEachIndexed
+            ctx.db.write { execute("UPDATE album SET mbz_album_id=? WHERE id=?", release[id]!!.uppercase(), id) }
+            if (date != null) lb.json("/ws/2/release/${release[id]}", """{"id":"${release[id]}","release-group":{"id":"${mbid(200 + n)}","first-release-date":"$date"}}""")
+        }
+        artist("Old", mbid(50)); album("Old", "Old", date = "2001-01-01"); ctx.db.write { execute("UPDATE album SET mbz_album_id=? WHERE id='Old'", mbid(150)) }
+        val now = System.currentTimeMillis()
+        assertEquals(first.map { it.first }, ids(alice, "newReleases", now), "nothing is known yet")
+        assertEquals(0, lb.requests.size, "a request never asks")
+
+        suspend fun round() { val done = CountDownLatch(1); ctx.firstReleases.afterRefresh = { done.countDown() }; ctx.firstReleases.refresh(); assertTrue(done.await(10, TimeUnit.SECONDS)) }
+        round()
+        val new = first.map { it.first } - setOf("Reissue", "Old year")
+        assertEquals(new, ids(alice, "newReleases", now))
+        assertEquals(new.map { "$it/1" }, ids(alice, "newSongs", now))
+        assertEquals((release - "No id").values.map { "/ws/2/release/$it" }.toSet(), lb.requests.map { it.path }.toSet(), "only editions in the window are asked about")
+        lb.requests.clear()
+        ctx.db.write { execute("DELETE FROM discover_cache") }
+        round()
+        assertEquals(setOf("Undated", "Lookup failed").map { "/ws/2/release/${release[it]}" }.toSet(), lb.requests.map { it.path }.toSet(), "a known date is kept for good")
+    }
+
     @Test fun `daily shelves keep one order for the day, another the next, and at most two songs an album`() = world {
         val alice = ctx.users.create("alice", "password", false)
         for (a in 1..6) { artist("A$a", mbid(a)); for (r in 1..5) album("R$a-$r", "A$a", songs = 10, genre = "Jazz") }
@@ -234,7 +263,7 @@ class HomeStorefrontTest {
     }
 
     @Test fun `a shelf keeps groups apart whenever their numbers allow`() {
-        fun spread(items: String, size: Int, most: Int) = DailyTurn.spread(items.toList().withIndex().toList(), size, most, { it.value }).map { it.value }.joinToString("")
+        fun spread(items: String, size: Int, most: Int) = DailyTurn.spread(items.toList().withIndex().asSequence(), size, most, { it.value }).map { it.value }.joinToString("")
         assertEquals("ABAB", spread("AABB", 4, 2))
         assertEquals("BACA", spread("BCAA", 4, 2), "the pair is not left for the end")
         assertEquals("ABABA", spread("AAABB", 5, 2), "filled past the limit")

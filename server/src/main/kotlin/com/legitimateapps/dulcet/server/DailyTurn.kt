@@ -23,7 +23,7 @@ class DailyTurn(private val day: LocalDate) {
          * of a group side by side while another can go between them. When that leaves the shelf short the
          * items passed over fill it, after the rest and copies last. Reads no further than it needs to.
          */
-        fun <T> spread(items: List<T>, size: Int, most: Int, group: (T) -> Any, same: (T) -> Any = { it as Any }): List<T> {
+        fun <T> spread(items: Sequence<T>, size: Int, most: Int, group: (T) -> Any, same: (T) -> Any = { it as Any }): List<T> {
             val taken = HashMap<Any, Int>()
             val seen = HashSet<Any>()
             val first = ArrayList<T>()

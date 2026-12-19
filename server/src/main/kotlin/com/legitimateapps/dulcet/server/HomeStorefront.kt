@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.api.TopSongs
+import com.legitimateapps.dulcet.server.discover.FirstReleases
 import com.legitimateapps.dulcet.server.discover.SongTitles
 import java.time.Instant
 import java.time.LocalDate
@@ -61,16 +62,20 @@ class HomeStorefront(private val ctx: ServerContext, private val zone: ZoneId = 
     private fun tracksVisible(user: String) = ctx.access.catalogPredicate(user, "track", "t")
     private fun albumsVisible(user: String) = ctx.access.catalogPredicate(user, "album", "al")
 
-    /** Albums dated in full within the window, newest first. The date is the edition's. */
+    /**
+     * Albums dated in full within the window, newest first. The date is the edition's, so an album that
+     * first came out over a year before it is a reissue and left out; one not known to be is kept.
+     */
     private fun newReleases(user: String, today: LocalDate, limit: Int = Int.MAX_VALUE): List<String> = ctx.db.read {
         query(
-            """SELECT n.album_id AS id,n.released FROM (SELECT t.album_id,MAX(t.release_date) AS released FROM track t
+            """SELECT n.album_id AS id,n.released,f.released AS first FROM (SELECT t.album_id,MAX(t.release_date) AS released FROM track t
                 WHERE t.release_date>=? AND t.release_date<=? AND length(t.release_date)=10 AND ${tracksVisible(user)} GROUP BY t.album_id) n
                 JOIN album al ON al.id=n.album_id LEFT JOIN album_popularity p ON p.album_id=al.id
+                LEFT JOIN album_first_release f ON f.mbz_album_id=lower(al.mbz_album_id)
                 ORDER BY n.released DESC,COALESCE(p.listeners,0) DESC,al.sort_name COLLATE NOCASE,al.id""",
             today.minusDays(NEW_RELEASE_DAYS).toString(), today.toString(),
-        ) { it.string("id") to it.string("released") }
-    }.filter { fullDate(it.second) != null }.take(limit).map { it.first }
+        ) { Triple(it.string("id"), fullDate(it.string("released")), it.stringOrNull("first")) }
+    }.filter { (_, released, first) -> released != null && first?.let(FirstReleases::lastDay)?.plusYears(1)?.isBefore(released) != true }.take(limit).map { it.first }
 
     private fun newSongs(user: String, today: LocalDate, limit: Int): List<String> {
         val albums = newReleases(user, today)

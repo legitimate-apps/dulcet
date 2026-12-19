@@ -12,10 +12,12 @@ class HomeRecommendations(private val ctx: ServerContext) {
     /** The artist a shelf is built from. */
     data class Seed(val id: String, val name: String)
 
-    private class Song(val id: String, val title: String, val artistId: String, val album: String, val albumArtistId: String, val affinity: Long)
+    private class Song(val id: String, val title: String, val artistId: String, val album: String, val albumArtistId: String)
+    private class Candidate(val id: String, val affinity: Long)
     private companion object {
         const val MAX_ITEMS = 50
         const val SONGS_PER_ALBUM = 2
+        const val DETAIL_ROWS = 100
     }
 
     private val storefront = HomeStorefront(ctx)
@@ -58,14 +60,21 @@ class HomeRecommendations(private val ctx: ServerContext) {
         val trackSource = "track t JOIN user a_user ON a_user.id=? $signals"
         // Today's turn through every song that qualifies. Places are worked out for the largest shelf, so a
         // longer answer starts with the shorter one.
-        fun tracks(where: String, vararg args: Any?, weight: (Song) -> Double = { 1.0 }): List<String> {
-            val songs = ctx.db.read {
-                query("SELECT t.id,t.title,t.artist_id,t.album,t.album_artist_id,$affinity AS affinity FROM $trackSource WHERE ($where) AND $eligible AND $visible", user, *args) {
-                    Song(it.string("id"), it.string("title"), it.string("artist_id"), it.string("album"), it.string("album_artist_id"), it.long("affinity"))
-                }
+        fun tracks(where: String, vararg args: Any?, weight: (Candidate) -> Double = { 1.0 }): List<String> {
+            val pool = ctx.db.read {
+                query("SELECT t.id,$affinity FROM $trackSource WHERE ($where) AND $eligible AND $visible", user, *args) { Candidate(it.stringOrNull(1)!!, it.long(2)) }
+            }
+            // A genre can hold a third of the library, so titles are read only as far down the order as the shelf needs.
+            val songs = turn.order(pool, Candidate::id, weight).asSequence().chunked(DETAIL_ROWS).flatMap { part ->
+                val found = ctx.db.read {
+                    query("SELECT id,title,artist_id,album,album_artist_id FROM track WHERE id IN (${part.joinToString(",") { "?" }})", *part.map { it.id }.toTypedArray()) {
+                        Song(it.string("id"), it.string("title"), it.string("artist_id"), it.string("album"), it.string("album_artist_id"))
+                    }
+                }.associateBy { it.id }
+                part.mapNotNull { found[it.id] }
             }
             return DailyTurn.spread(
-                turn.order(songs, Song::id, weight), MAX_ITEMS, SONGS_PER_ALBUM,
+                songs, MAX_ITEMS, SONGS_PER_ALBUM,
                 group = { it.albumArtistId to SongTitles.work(it.album) }, same = { it.artistId to SongTitles.version(it.title) },
             ).take(limit).map { it.id }
         }
@@ -73,7 +82,9 @@ class HomeRecommendations(private val ctx: ServerContext) {
             string("SELECT t.artist_id FROM $trackSource WHERE $visible AND $eligible AND $affinity>0 GROUP BY t.artist_id ORDER BY SUM($affinity) DESC,t.artist_id LIMIT 1", user)
         } }
         val topGenre by lazy { ctx.db.read {
-            string("SELECT g.genre FROM $trackSource JOIN track_genre g ON g.track_id=t.id WHERE $visible AND $eligible AND $affinity>0 GROUP BY g.genre ORDER BY SUM($affinity) DESC,g.genre LIMIT 1", user)
+            // Finds the liked songs first: joined directly, SQLite starts from every genre tag and looks each song up.
+            string("""WITH liked AS MATERIALIZED (SELECT t.id,$affinity AS affinity FROM $trackSource WHERE $visible AND $eligible AND $affinity>0)
+                SELECT g.genre FROM liked l CROSS JOIN track_genre g ON g.track_id=l.id GROUP BY g.genre ORDER BY SUM(l.affinity) DESC,g.genre LIMIT 1""", user)
         } }
         return buildList {
             fun pick(id: String, title: String, reason: String, type: String, ids: () -> List<String>) {
@@ -108,7 +119,7 @@ class HomeRecommendations(private val ctx: ServerContext) {
             pick("random", "Explore Your Server", "A selection from your server", "album") {
                 class Album(val id: String, val artistId: String)
                 val held = ctx.db.read { query("SELECT al.id,al.artist_id FROM album al WHERE ${ctx.access.catalogPredicate(user, "album", "al")}") { Album(it.string("id"), it.string("artist_id")) } }
-                DailyTurn.spread(turn.order(held, Album::id), MAX_ITEMS, 1, { it.artistId }).take(limit).map { it.id }
+                DailyTurn.spread(turn.order(held, Album::id).asSequence(), MAX_ITEMS, 1, { it.artistId }).take(limit).map { it.id }
             }
         }
     }

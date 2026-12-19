@@ -8346,6 +8346,13 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-19 — A reissue is not a new release (§29.4.1).** Tags carry only the edition's date, so a 2026 pressing of a 2005
+album opened Best New Songs. For each album in or ahead of the New Releases window that has a MusicBrainz release id, the
+server now asks MusicBrainz in the background when the album behind it first came out, and keeps the answer for good in
+`album_first_release`. `newReleases` and `newSongs` leave out an album first released more than a year before its edition;
+one with no id or no answer yet counts as new. **OBSERVED** on a copy of a library of 39,000 songs: all 54 albums in the
+window had a release id and an answer, and the one reissue dropped out.
+
 **2026-12-19 — Home's daily shelves change every day and mix records; Best New Songs goes by listeners (§29.4.1).**
 Daily Mix, Favourites Mix, the artist and genre stations and Explore Your Server were ordered by row number plus the day,
 so neighbours came from one record and the next day moved the start by one row. They now take the day-seeded turn
@@ -8353,9 +8360,9 @@ Essentials uses, over the same songs and albums, for the server's calendar day r
 songs at most and never side by side while others can go between; Explore gives an artist one album; a pool too small for
 that fills the shelf with the rest. Daily Mix favours the strongest affinities. `newSongs` chooses from every new release
 rather than the newest few and is ordered by listeners, then date; a song also held on a record from over a year ago goes
-last. A reissue of an old album the server holds in no earlier edition still counts as new, since tags carry only the
-edition's date. **OBSERVED** on a copy of a library of 39,000 songs: two consecutive days' genre station and Explore shared nothing in
-their first 20. Daily Mix, Favourites Mix and Explore answer sooner than before, the genre station in 390 ms rather than 360.
+last. **OBSERVED** on a copy of a library of 39,000 songs: two consecutive days' genre station and Explore shared nothing in
+their first 20. Daily Mix, Favourites Mix and Explore answer sooner than before, the genre station in about a quarter of the
+time it took, now that it finds the liked songs before their genres and reads titles only for the songs it may show.
 
 **2026-12-19 — New releases say whose artist the server holds, and an album's saved songs are counted apart from its
 downloaded ones (§29.4.1, §29.10).** Discover's `newReleases` is everybody's list, and New showed it as "from artists you
@@ -16462,7 +16469,7 @@ The core's public shelf ids are available to shells and future system surfaces.
 
 | id | type | holds |
 |---|---|---|
-| `newReleases` | album | full release date within the last 120 days and not in the future, newest first |
+| `newReleases` | album | full release date within the last 120 days and not in the future, newest first; not an album known to have first come out more than a year before that date |
 | `newSongs` | song | one song from each `newReleases` album, most listeners first and newest first where there are no figures: the album artist's most popular; on an album with no figures the first track that is neither under 75 seconds nor titled intro, outro, interlude, skit or prelude, else the first track; a song already given by another of them is passed over, and so is one also held on a record from over a year ago unless the album has no other, when it goes last |
 | `essentials` | album | most popular albums the caller has not played, starred, rated or added in any edition, one per artist, in a daily turn |
 | `topSongs` | song | most popular songs, at most two per artist, each from the artist's own full album where held |
@@ -16474,7 +16481,9 @@ The core's public shelf ids are available to shells and future system surfaces.
 Popularity is the number of ListenBrainz listeners of a song, from the stored answers `getTopSongs` uses, matched by
 the same rule; an album's is the median over its songs, with an unmatched song as zero. The figures live in
 `track_popularity` and `album_popularity`, updated in the background when an artist's answer arrives, after a scan and at
-startup. `essentials`, `hiRes` and `because*` consider only albums of at least seven songs that are neither compilations
+startup. The first release date behind `newReleases` is the MusicBrainz release group's, found from the album's release id through
+the shared polite queue after a scan and at startup; a year alone counts as its last day, so doubt keeps a record in.
+`essentials`, `hiRes` and `because*` consider only albums of at least seven songs that are neither compilations
 nor seasonal, since a single's median is its one hit. A Christmas record must have songs that agree with its title or
 genre tag; either alone misjudges ordinary records. A daily turn draws on the 60 most popular that qualify,
 opens with five of the top 20, and keeps one order for the server's calendar day and another the next.
