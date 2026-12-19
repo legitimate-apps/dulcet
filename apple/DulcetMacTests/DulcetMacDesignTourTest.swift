@@ -19,6 +19,9 @@ import XCTest
 final class DulcetMacDesignTourTest: XCTestCase {
     private let playlistName = "Design Tour Mix"
     private var shotNumber = 0
+    /// `DULCET_DESIGN_TOUR_BACKGROUND=1` photographs a Mac someone is using: the window stays behind
+    /// theirs, the app never takes focus, and each shot is drawn from the view, without materials.
+    private let staysInBackground = ProcessInfo.processInfo.environment["DULCET_DESIGN_TOUR_BACKGROUND"] == "1"
     private var hostingView: NSView?
     private var window: NSWindow?
     private var appearance: NSAppearance?
@@ -91,7 +94,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
         // A programmatically created window otherwise starts at y=0, under the Dock. Keep
         // the complete owned window inside the display's visible area for photography.
         window.center()
-        window.makeKeyAndOrderFront(nil)
+        if staysInBackground { window.orderBack(nil) } else { window.makeKeyAndOrderFront(nil) }
         defer { window.close(); accountSettingsWindow?.close() }
         hostingView = hosting
         self.window = window
@@ -187,6 +190,28 @@ final class DulcetMacDesignTourTest: XCTestCase {
                       await self.find("dulcet.artist.topSongs") != nil else { return false }
                 return true
             }
+            return
+        }
+
+        if !requestedScreens.isEmpty && requestedScreens.isSubset(of: ["home", "new", "new-shelves", "new-explore"]) {
+            store.accountServerURL = serverURL
+            store.accountUsername = username
+            store.accountPassword = password
+            store.accountAllowLocalHTTP = true
+            store.submitAccountConnection()
+            guard await waitFor(seconds: 45, { store.snapshot.accountConnected && session.mode == .connected }) else {
+                return XCTFail("The Home and New tour must connect to its disposable server")
+            }
+            await step("home") {
+                store.navigate(to: .listenNow)
+                return await self.find("dulcet.library.album") != nil
+            }
+            await step("new") {
+                store.navigate(to: .browse)
+                return await self.find("dulcet.new.card.0") != nil
+            }
+            await step("new-shelves") { await self.scrollPage(toEnd: true, byViewportFraction: 0.8) }
+            await step("new-explore") { _ = await self.scrollPage(toEnd: true); return await self.find("dulcet.reader.section.albums") != nil }
             return
         }
 
@@ -1078,8 +1103,10 @@ final class DulcetMacDesignTourTest: XCTestCase {
                     atomically: true, encoding: .utf8)
             }
         }
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        if !staysInBackground {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
         // Scene toolbar bridging installs the toolbar after the window mounts. Match the
         // production WindowGroup's compact unified style once that toolbar exists.
         // Settings windows keep the preference style a Settings scene draws: compact unified
@@ -1090,7 +1117,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
         if screen.hasPrefix("downloads-") { probeDownloadLayout("after-key-toolbar") }
         // Flush the hosted window after native sidebar rows are inserted or removed.
         await settle(seconds: 1.2)
-        guard await waitFor(seconds: 5, { NSApp.isActive }) else {
+        guard await waitFor(seconds: 5, { staysInBackground || NSApp.isActive }) else {
             XCTFail("Mac photography requires the hosted app to be active")
             return
         }

@@ -1,5 +1,4 @@
 #if os(macOS) || os(iOS)
-import CoreImage
 import SwiftUI
 
 /// The sizes behind New's cards and song grids.
@@ -15,8 +14,6 @@ enum DulcetStorefrontMetrics {
     static let photoWait: Duration = .seconds(4)
     /// The album's cover over the corner of its artist's photo.
     static let cornerCoverSize: CGFloat = 48
-    /// The blur of a cover standing in for a photo, on its 96-pixel copy.
-    static let softCoverSigma: Double = 7
     /// The shade behind a card's caption: where it starts, and where it is full, at the caption's top.
     static let shadeStart: CGFloat = 0.35
     static let shadeFull: CGFloat = 0.78
@@ -197,7 +194,7 @@ private struct DulcetStorefrontCards: View {
     let cards: [DulcetStorefrontCard]
     let width: CGFloat
     /// Which cards' artists have a photo, as each answer comes.
-    @State private var photos: [DulcetProviderItemID: Bool] = [:]
+    @State private var photos: [DulcetProviderItemID: DulcetArtistPhoto] = [:]
     /// The cards whose order is settled. Until then quiet shapes hold their place, so none trades
     /// places under the listener.
     @State private var settled: [DulcetStorefrontCard] = []
@@ -205,7 +202,7 @@ private struct DulcetStorefrontCards: View {
     private var leadingGroup: [DulcetStorefrontCard] { cards.filter { $0.shelf == cards.first?.shelf } }
 
     private func settle() {
-        settled = DulcetStorefrontCard.leadingWithPhotos(cards, photos: photos)
+        settled = DulcetStorefrontCard.leadingWithPhotos(cards, photos: photos.mapValues { $0.artwork != nil })
     }
 
     private func settleWhenKnown() {
@@ -221,7 +218,7 @@ private struct DulcetStorefrontCards: View {
                 // Five cards at most. Their words can take different heights; the pictures line up.
                 HStack(alignment: .bottom, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
                     ForEach(Array((ready ? settled : cards).enumerated()), id: \.element.id) { index, card in
-                        DulcetStorefrontCardView(card: card, width: cardWidth, index: index)
+                        DulcetStorefrontCardView(card: card, photo: photos[card.id], width: cardWidth, index: index)
                     }
                 }
                 .scrollTargetLayout()
@@ -244,8 +241,8 @@ private struct DulcetStorefrontCards: View {
                 }
             }
             .background {
-                ForEach(leadingGroup) { card in
-                    DulcetArtistPhotoProbe(artist: card.item.artistID, size: cardWidth) { photos[card.id] = $0 }
+                ForEach(cards) { card in
+                    DulcetArtistPhotoQuestion(artist: card.item.artistID, size: cardWidth) { photos[card.id] = $0 }
                 }
             }
             .onChange(of: photos) { _, _ in settleWhenKnown() }
@@ -265,6 +262,7 @@ private struct DulcetStorefrontCardView: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let card: DulcetStorefrontCard
+    let photo: DulcetArtistPhoto?
     let width: CGFloat
     let index: Int
 
@@ -307,151 +305,123 @@ private struct DulcetStorefrontCardView: View {
         .dulcetReaderItemContextMenu(card.item)
     }
 
-    @ViewBuilder private var picture: some View {
-        let height = width * DulcetStorefrontMetrics.pictureHeightPerWidth
-        Group {
-            if let artist = card.item.artistID {
-                DulcetReaderScreen(query: .artist(rawID: artist.rawID)) { model in
-                    DulcetStorefrontPicture(card: card, photo: model.window?.header?.artwork, width: width, height: height)
-                }
-            } else {
-                DulcetStorefrontPicture(card: card, photo: nil, width: width, height: height)
-            }
-        }
-        .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: DulcetStorefrontMetrics.cornerRadius, style: .continuous))
+    private var picture: some View {
+        DulcetStorefrontPicture(card: card, photo: photo, width: width,
+                                height: width * DulcetStorefrontMetrics.pictureHeightPerWidth)
+            .clipShape(RoundedRectangle(cornerRadius: DulcetStorefrontMetrics.cornerRadius, style: .continuous))
     }
 }
 
-/// Asks once whether the server has a real photo of an artist, which also has it ready for the card.
-private struct DulcetArtistPhotoProbe: View {
+/// What the server has for an artist's picture.
+private enum DulcetArtistPhoto: Equatable {
+    case photo(DulcetArtwork)
+    /// The server has none, or only its stock one.
+    case none
+    /// The question could not be answered; a later try may still find a photo.
+    case failed
+
+    var artwork: DulcetArtwork? { if case let .photo(artwork) = self { artwork } else { nil } }
+}
+
+/// Asks whether the server has a real photo of an artist, which also has it ready for the card.
+private struct DulcetArtistPhotoQuestion: View {
     let artist: DulcetProviderItemID?
     let size: CGFloat
-    let answer: (Bool) -> Void
+    let answer: (DulcetArtistPhoto) -> Void
 
     var body: some View {
         if let artist {
             DulcetReaderScreen(query: .artist(rawID: artist.rawID)) { model in
                 if let artwork = model.window?.header?.artwork, artwork.remoteReference != nil {
-                    DulcetArtistPhotoCheck(artwork: artwork, size: size, answer: answer)
+                    DulcetArtistPhotoLoad(artwork: artwork, size: size, answer: answer)
                 } else {
-                    Color.clear.onChange(of: model.window.map { $0.freshness != .loading } ?? false, initial: true) { _, read in
-                        if read { answer(false) }
+                    Color.clear.onChange(of: model.window?.freshness, initial: true) { _, freshness in
+                        switch freshness {
+                        case nil, .loading: break
+                        case .unavailable: answer(.failed)
+                        case .live, .cached: answer(.none)
+                        }
                     }
                 }
             }
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
         } else {
-            Color.clear.onAppear { answer(false) }
+            Color.clear.onAppear { answer(.none) }
         }
     }
 }
 
-private struct DulcetArtistPhotoCheck: View {
+private struct DulcetArtistPhotoLoad: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.displayScale) private var displayScale
     let artwork: DulcetArtwork
     let size: CGFloat
-    let answer: (Bool) -> Void
+    let answer: (DulcetArtistPhoto) -> Void
     @State private var operation: (any DulcetArtworkFetchOperation)?
+    @State private var tries = 0
+    @State private var retry: Task<Void, Never>?
 
     var body: some View {
-        Color.clear.onAppear {
-            guard let reference = artwork.remoteReference else { return answer(false) }
-            let bucket = DulcetArtworkSizeBucket.containing(pixelSize: size * displayScale)
-            if let image = store.cachedArtwork(reference, sizeBucket: bucket) {
-                return answer(!DulcetStockArtistImage.isStock(image))
-            }
-            operation = store.loadArtwork(reference, sizeBucket: bucket) { outcome in
-                operation = nil
-                guard outcome.imageData != nil else { return answer(false) }
-                answer(store.cachedArtwork(reference, sizeBucket: bucket).map { !DulcetStockArtistImage.isStock($0) } ?? true)
-            }
-        }
-        .onDisappear { operation?.cancel() }
-    }
-}
-
-/// A cover as a wide, soft field of itself. It is blurred once, from a small copy, and kept as a
-/// picture: a live blur would be drawn again for every frame a card moves.
-private struct DulcetSoftCover: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    let artwork: DulcetArtwork
-    let width: CGFloat
-    let height: CGFloat
-    @State private var picture: CGImage?
-    @State private var operation: (any DulcetArtworkFetchOperation)?
-
-    var body: some View {
-        DulcetPlayerBackdrop.brightestField
-            .overlay {
-                if let picture {
-                    Image(decorative: picture, scale: 1)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFill()
-                }
-            }
-            .frame(width: width, height: height)
-            .clipped()
+        Color.clear
             .onAppear(perform: load)
-            .onChange(of: store.artworkRevision) { _, _ in load() }
-            .onDisappear { operation?.cancel(); operation = nil }
+            .onChange(of: store.librarySession?.isOnline) { _, online in
+                if online == true, operation == nil { tries = 0; load() }
+            }
+            .onDisappear { operation?.cancel(); operation = nil; retry?.cancel() }
     }
 
     private func load() {
-        guard let reference = artwork.remoteReference else { return }
-        let bucket = DulcetArtworkSizeBucket.pixels96
+        guard let reference = artwork.remoteReference else { return answer(.none) }
+        let bucket = DulcetArtworkSizeBucket.containing(pixelSize: size * displayScale)
         if let image = store.cachedArtwork(reference, sizeBucket: bucket) {
-            picture = Self.soften(image)
-            return
+            return answer(DulcetStockArtistImage.isStock(image) ? .none : .photo(artwork))
         }
         operation = store.loadArtwork(reference, sizeBucket: bucket) { outcome in
             operation = nil
-            let image = store.cachedArtwork(reference, sizeBucket: bucket)
-                ?? outcome.imageData.flatMap { DulcetArtworkMemoryCache.decode($0, maximumPixelSize: bucket.rawValue) }
-            picture = image.flatMap(Self.soften)
+            switch outcome {
+            case .loaded, .loadedFromOtherSize:
+                let stock = store.cachedArtwork(reference, sizeBucket: bucket).map(DulcetStockArtistImage.isStock) ?? false
+                answer(stock ? .none : .photo(artwork))
+            case .unavailable:
+                answer(.none)
+            case .failed:
+                answer(.failed)
+                guard tries < DulcetArtworkView.transientRetryDelays.count else { return }
+                let delay = DulcetArtworkView.transientRetryDelays[tries]
+                tries += 1
+                retry = Task { @MainActor in
+                    if (try? await Task.sleep(for: delay)) != nil { load() }
+                }
+            case .cancelled:
+                break
+            }
         }
-    }
-
-    private static let context = CIContext(options: [.cacheIntermediates: false])
-
-    private static func soften(_ image: CGImage) -> CGImage? {
-        let side = CGFloat(DulcetArtworkSizeBucket.pixels96.rawValue)
-        let source = CIImage(cgImage: image)
-        guard source.extent.width > 0, source.extent.height > 0 else { return nil }
-        let small = source.transformed(by: CGAffineTransform(scaleX: side / source.extent.width, y: side / source.extent.height))
-        let frame = CGRect(x: 0, y: 0, width: side, height: side)
-        let soft = small.clampedToExtent().applyingGaussianBlur(sigma: DulcetStorefrontMetrics.softCoverSigma).cropped(to: frame)
-        return context.createCGImage(soft, from: frame)
     }
 }
 
-/// The artist's photo, or the album's own cover made soft when the server has no real one, with the
-/// cover and one line of text along the bottom.
+/// The artist's photo with the album's cover in its corner, or the cover itself when the server has
+/// no real photo, cut to the same shape over one line of text. Quiet until that is known.
 private struct DulcetStorefrontPicture: View {
-    @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let card: DulcetStorefrontCard
-    let photo: DulcetArtwork?
+    let photo: DulcetArtistPhoto?
     let width: CGFloat
     let height: CGFloat
-    @State private var withoutPhoto: DulcetArtworkReference?
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             Group {
-                if let photo, let reference = photo.remoteReference, reference != withoutPhoto {
-                    DulcetArtworkView(artwork: photo, size: width, role: .artist, roundsCorners: false,
-                                      onNoPicture: { withoutPhoto = $0 })
+                if let photo {
+                    DulcetArtworkView(artwork: photo.artwork ?? card.item.artwork, size: width,
+                                      role: photo.artwork == nil ? .cover : .artist, roundsCorners: false)
                         .offset(y: (height - width) * DulcetStorefrontMetrics.photoCrop)
-                        .frame(width: width, height: height, alignment: .top)
-                        .clipped()
                 } else {
-                    DulcetSoftCover(artwork: card.item.artwork, width: width, height: height)
+                    DulcetPlayerBackdrop.brightestField
                 }
             }
+            .frame(width: width, height: height, alignment: .top)
+            .clipped()
             .overlay {
                 LinearGradient(stops: [
                     .init(color: .clear, location: DulcetStorefrontMetrics.shadeStart),
@@ -459,13 +429,14 @@ private struct DulcetStorefrontPicture: View {
                 ], startPoint: .top, endPoint: .bottom)
             }
             HStack(spacing: DulcetSpacing.sm) {
-                DulcetArtworkView(artwork: card.item.artwork, size: DulcetStorefrontMetrics.cornerCoverSize, showsBorder: true)
+                if photo?.artwork != nil {
+                    DulcetArtworkView(artwork: card.item.artwork, size: DulcetStorefrontMetrics.cornerCoverSize, showsBorder: true)
+                }
                 caption
             }
             .padding(DulcetSpacing.sm)
         }
         .frame(width: width, height: height)
-        .onChange(of: store.librarySession?.isOnline) { _, _ in withoutPhoto = nil }
     }
 
     private var caption: some View {
