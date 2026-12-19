@@ -8346,6 +8346,13 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-19 — Essentials and Hi-Res take a daily turn; a new record is not shown by its intro (§29.4.1).** Both
+shelves were a fixed ranking, the same row every day until something was played. A brand-new album has no popularity
+figures, so its first track stood for it, often an intro. ListenBrainz's gateway sometimes answers an API call with
+status 200 and a "Verifying your browser" HTML page: the server keeps its stored answer, asks again at the next lookup,
+and logs `browser_check` instead of `parse_failure`. An artist popularity answer may now be 32 MiB before it is
+compacted (Johann Sebastian Bach's was 12 MB and was always refused). **OBSERVED**: 2026-12-19, both answers.
+
 **2026-12-19 — `dulcetHome` version 2: shelves that present the server's own collection (§29.4.1).** A person's
 Library holds what they picked, so most of a large server is music they have never met. Version 2 adds ten shelf ids
 to `getDulcetHome` (new releases and their songs, essentials not yet played, top songs, Christmas, hi-res, part-owned
@@ -16417,11 +16424,11 @@ The core's public shelf ids are available to shells and future system surfaces.
 | id | type | holds |
 |---|---|---|
 | `newReleases` | album | full release date within the last 120 days and not in the future, newest first |
-| `newSongs` | song | one song from each `newReleases` album, same order: the album artist's most popular, else the first track; a song already given by an earlier album is passed over |
-| `essentials` | album | most popular albums the caller has not played, starred, rated or added in any edition, one per artist |
+| `newSongs` | song | one song from each `newReleases` album, same order: the album artist's most popular; on an album with no figures the first track that is neither under 75 seconds nor titled intro, outro, interlude, skit or prelude, else the first track; a song already given by an earlier album is passed over |
+| `essentials` | album | most popular albums the caller has not played, starred, rated or added in any edition, one per artist, in a daily turn |
 | `topSongs` | song | most popular songs, at most two per artist, each from the artist's own full album where held |
 | `christmas` | album | Christmas and holiday records, most popular first; empty outside 15 November to 31 December by the server's clock |
-| `hiRes` | album | more than half the songs above 48 kHz and at least 24 bit, most popular first, one per artist |
+| `hiRes` | album | more than half the songs above 48 kHz and at least 24 bit, one per artist, in a daily turn |
 | `hearTheRest` | album | some but not all songs in the caller's library and the album itself not added; most recently played or added first |
 | `because1` `because2` `because3` | album | from each artist similar to one the caller plays most, their most popular album the caller does not know; most similar first |
 
@@ -16430,7 +16437,9 @@ the same rule; an album's is the median over its songs, with an unmatched song a
 `track_popularity` and `album_popularity`, updated in the background when an artist's answer arrives, after a scan and at
 startup. `essentials`, `hiRes` and `because*` consider only albums of at least seven songs that are neither compilations
 nor seasonal, since a single's median is its one hit. A Christmas record must have songs that agree with its title or
-genre tag; either alone misjudges ordinary records. A `because*` answer carries its seed as one `artist` child (`id`,
+genre tag; either alone misjudges ordinary records. A daily turn draws on the 60 most popular that qualify,
+opens with five of the top 20, and keeps one order for the server's calendar day and another the next.
+A `because*` answer carries its seed as one `artist` child (`id`,
 `name`). The seeds are the three most played artists with at least four similar artists to show; similar artists come
 from the ListenBrainz answer already stored, and a miss is fetched in the background, sending only the artist's
 MusicBrainz id. With fewer seeds the shelf is empty and names no artist. An artist among the first twenty of one such
