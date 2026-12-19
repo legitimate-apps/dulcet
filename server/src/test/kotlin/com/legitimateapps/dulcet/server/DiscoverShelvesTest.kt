@@ -46,6 +46,30 @@ class DiscoverShelvesTest {
             assertEquals(listOf("Mine","Newer"),shelves.shelf(u.id,"newReleases").value.map { it.title })
         } } }
     }
+    /** My Library's artists, then the others the server holds, then everyone; the flag is per person and reaches the wire. */
+    @Test fun newReleasesSayWhoseArtistTheServerHolds() = runBlocking {
+        Fixtures.context(Files.createTempDirectory("discover-held")).use { ctx -> FixtureDiscoverUpstream().use { f -> PoliteHttp().use { h ->
+            val various="89ad4ac3-39f7-470e-963a-56509c546377"
+            val u=ctx.users.create("member","password",false); val blind=ctx.users.create("blind","password",false)
+            for((name,id) in listOf("A" to a,"B" to b,"V" to various)) Fixtures.track(ctx.config.musicFolder.resolve("$name.flac"),tags=mapOf("artist" to name,"album" to name,"MUSICBRAINZ_ARTISTID" to id,"MUSICBRAINZ_ALBUMARTISTID" to id))
+            ctx.scanner.scan()
+            ctx.db.write {
+                execute("INSERT INTO library_item(user_id,item_type,item_id,added) SELECT ?,'song',id,1 FROM track WHERE artist='A'",u.id)
+                execute("INSERT INTO api_user_access(user_id,source_ids) VALUES(?,'[]')",blind.id)
+            }
+            fun row(id:Int,name:String,artists:List<String>,date:String)="""{"release_group_mbid":"${id.toString().repeat(8)}-3333-4333-8333-333333333333","release_name":"$name","artist_mbids":[${artists.joinToString(",") { "\"$it\"" }}],"release_date":"$date"}"""
+            f.json("/1/explore/fresh-releases/","""{"payload":{"releases":[${listOf(
+                row(1,"Nobody's, newest",listOf(x),"2026-10-22"),row(2,"Compilation",listOf(various),"2026-10-21"),
+                row(3,"Held, older",listOf(b),"2026-10-02"),row(4,"Held as a guest, newer",listOf(x,b),"2026-10-03"),
+                row(5,"Mine, oldest",listOf(a),"2026-10-01")).joinToString(",")}]}}""")
+            val shelves=DiscoverShelves(ctx.db,ctx.access,ListenBrainzClient(h,DiscoverCache(ctx.db),DiscoverSettings(listenBrainzUrl=f.baseUrl)))
+            val items=shelves.shelf(u.id,"newReleases").value
+            assertEquals(listOf("Mine, oldest" to true,"Held as a guest, newer" to true,"Held, older" to true,"Nobody's, newest" to false,"Compilation" to false),
+                items.map { it.title to it.artistHeld })
+            assertTrue(shelves.shelf(blind.id,"newReleases").value.none { it.artistHeld==true },"music this person may not see")
+            assertEquals(items.map { it.artistHeld },items.map { readItem(itemJson(it)).artistHeld })
+        } } }
+    }
     @Test fun noSeedsMakesNoRequestAndLabelsAreExact() = runBlocking {
         Fixtures.context(Files.createTempDirectory("discover-empty")).use { ctx -> FixtureDiscoverUpstream().use { f -> PoliteHttp().use { h ->
             val u=ctx.users.create("empty","password",false)

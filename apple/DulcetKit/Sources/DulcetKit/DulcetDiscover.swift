@@ -80,7 +80,9 @@ public struct DulcetDiscoverItem: Sendable, Hashable {
     public var links: [DulcetDiscoverLink]
     public var wishable: Bool
     public var availability: DulcetDiscoverAvailability
-    public init(id: String, kind: String, target: DulcetDiscoverTarget? = nil, title: String, artist: String? = nil, year: Int? = nil, releaseDate: String? = nil, artworkId: String? = nil, disc: Int? = nil, position: Int? = nil, listenCount: Int64? = nil, primaryType: String? = nil, links: [DulcetDiscoverLink] = [], wishable: Bool = false, availability: DulcetDiscoverAvailability) {
+    /// The server holds one of its artists. False from a server that does not say.
+    public var artistHeld: Bool
+    public init(id: String, kind: String, target: DulcetDiscoverTarget? = nil, title: String, artist: String? = nil, year: Int? = nil, releaseDate: String? = nil, artworkId: String? = nil, disc: Int? = nil, position: Int? = nil, listenCount: Int64? = nil, primaryType: String? = nil, links: [DulcetDiscoverLink] = [], wishable: Bool = false, availability: DulcetDiscoverAvailability, artistHeld: Bool = false) {
         self.id = id
         self.kind = kind
         self.target = target
@@ -96,6 +98,7 @@ public struct DulcetDiscoverItem: Sendable, Hashable {
         self.links = links
         self.wishable = wishable
         self.availability = availability
+        self.artistHeld = artistHeld
     }
 }
 

@@ -580,7 +580,7 @@ private struct DulcetShelfSongMenu: ViewModifier {
 }
 
 /// Discover's new releases by artists already on the server, each with its wish button.
-private struct DulcetStorefrontNotOnServer: View {
+struct DulcetStorefrontNotOnServer: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var model: DulcetDiscoverModel
     let width: CGFloat
@@ -590,12 +590,18 @@ private struct DulcetStorefrontNotOnServer: View {
         self.width = width
     }
 
+    /// Discover's own list is everybody's new releases. The heading here promises artists the listener already has
+    /// and records the server doesn't, so a server that does not say whose artists it holds gets no shelf.
+    static func shown(_ items: [DulcetDiscoverItem]) -> [DulcetDiscoverItem] {
+        items.filter { $0.artistHeld && !["held", "partlyHeld"].contains($0.availability.status) }
+    }
+
     var body: some View {
         let shelf = DulcetDiscoverShelf.newReleases
         let state = model.publication?.home?.shelves.first { $0.id == shelf.rawValue }
         // A concrete view stays up before the first answer, so `onAppear` can ask for it.
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-            if let page = state?.page, !page.items.isEmpty {
+            if let page = state?.page, case let items = Self.shown(page.items), !items.isEmpty {
                 let source = DulcetWishSource(type: "shelf", id: shelf.rawValue)
                 DulcetShelfHeader(title: DulcetStrings.newNotOnServer, subtitle: DulcetStrings.newNotOnServerSubtitle,
                                   identifier: "dulcet.new.notOnServer.all") {
@@ -603,7 +609,7 @@ private struct DulcetStorefrontNotOnServer: View {
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
-                        ForEach(page.items, id: \.id) { item in
+                        ForEach(items, id: \.id) { item in
                             DulcetDiscoverShelfItem(model: model, item: item, source: source,
                                 identifier: "dulcet.new.notOnServer.item.\(item.id)", style: .tile,
                                 refreshedAt: page.age.fromDeviceCache || page.refreshError != nil ? nil : page.age.receivedAt,

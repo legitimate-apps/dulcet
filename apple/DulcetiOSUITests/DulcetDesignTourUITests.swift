@@ -130,7 +130,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(openArtist(artist, in: app, compact: compact), app.debugDescription)
         _ = settle(app, seconds: 4)
         shoot("artist-art-\(phase)-hero", app)
-        XCTAssertTrue(openDestination("Discover", sidebar: "dulcet.sidebar.discover", in: app, compact: compact),
+        XCTAssertTrue(openDiscover(in: app, compact: compact),
             app.debugDescription)
         _ = settle(app, seconds: 6)
         shoot("artist-art-\(phase)-discover", app)
@@ -545,7 +545,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         shoot("home-hero-opened", app)
 
         // Discover opens on artists like the listener's own, ahead of what is trending.
-        XCTAssertTrue(openDestination("Discover", sidebar: "dulcet.sidebar.discover", in: app, compact: compact),
+        XCTAssertTrue(openDiscover(in: app, compact: compact),
             app.debugDescription)
         let forYou = app.descendants(matching: .any)["discover.forYou"].firstMatch
         let shown = forYou.waitForExistence(timeout: 30)
@@ -828,7 +828,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
     @MainActor
     func testDiscoverClearsItsRefreshFailureAfterTheServerRestarts() throws {
         let (app, control, compact) = try launchConnectionRecoveryFixture()
-        XCTAssertTrue(openDestination("Discover", sidebar: "dulcet.sidebar.discover", in: app, compact: compact))
+        XCTAssertTrue(openDiscover(in: app, compact: compact))
         let refresh = app.buttons["discover.home.refresh"].firstMatch
         let shelfItem = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
             "discover.shelf.trendingArtists.item.")).firstMatch
@@ -937,8 +937,9 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         }
 
         func open(_ tab: String, _ id: String) {
-            XCTAssertTrue(openDestination(tab, sidebar: "dulcet.sidebar." + id, in: app, compact: compact),
-                app.debugDescription)
+            let opened = tab == "Discover" ? openDiscover(in: app, compact: compact)
+                : openDestination(tab, sidebar: "dulcet.sidebar." + id, in: app, compact: compact)
+            XCTAssertTrue(opened, app.debugDescription)
         }
 
         func search(_ text: String) {
@@ -2397,13 +2398,16 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         remainingScrolls -= 1
     }
 
+    /// Discover is a page of New, reached from the links at its foot. Kept out of `openDestination`, which
+    /// `tools/test-account-connect-idle-waits` compiles on its own.
+    @MainActor
+    private func openDiscover(in app: XCUIApplication, compact: Bool) -> Bool {
+        openDestination("New", sidebar: "dulcet.sidebar.browse", in: app, compact: compact)
+            && openSectionLink(app.buttons["discover.destination"].firstMatch, in: app)
+    }
+
     @MainActor
     private func openDestination(_ tab: String, sidebar: String, in app: XCUIApplication, compact: Bool) -> Bool {
-        if tab == "Discover" {
-            // A page of New, reached from the links at its foot.
-            guard openDestination("New", sidebar: "dulcet.sidebar.browse", in: app, compact: compact) else { return false }
-            return openSectionLink(app.buttons["discover.destination"].firstMatch, in: app)
-        }
         if tab != "Search" {
             let field = app.searchFields.firstMatch
             let closeSearch = app.buttons["Close"].firstMatch

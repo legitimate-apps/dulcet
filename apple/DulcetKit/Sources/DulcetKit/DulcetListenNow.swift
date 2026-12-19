@@ -83,8 +83,6 @@ struct DulcetListenNowView: View {
     @State private var shownItems: [DulcetListenNowShelf: [DulcetReaderItem]] = [:]
 #if !os(tvOS)
     @State private var outcomes: [DulcetListenNowShelf: DulcetShelfOutcome] = [:]
-    /// How many songs of each Hear the Rest album are in the Library, by the album's id.
-    @State private var savedSongs: [String: Int] = [:]
 #endif
     var body: some View {
 #if os(tvOS)
@@ -113,7 +111,7 @@ struct DulcetListenNowView: View {
                 DulcetListenNowShelfView(shelf: shelf, width: width, recentItems: recentItems,
                     takesArrivalFocus: shelf == arrivalShelf,
                     zoomedElsewhere: { zoomOwners[$0].map { $0 != shelf } ?? false },
-                    savedSongs: savedSongsOnShelf,
+                    savedSongs: savedSongs,
                     shownAbove: shelf == .hearTheRest ? shownAbove : [])
             }
 #if !os(tvOS)
@@ -128,8 +126,6 @@ struct DulcetListenNowView: View {
         .onPreferenceChange(DulcetReaderServerFailure.self) { serverReadFailed = $0 }
 #if !os(tvOS)
         .onPreferenceChange(DulcetShelfOutcomes.self) { if $0 != outcomes { outcomes = $0 } }
-        .onChange(of: shownItems[.hearTheRest], initial: true) { _, _ in countSavedSongs() }
-        .onChange(of: store.librarySession?.myLibrary.songs.count) { _, _ in countSavedSongs() }
         .refreshable { store.librarySession?.reconnect() }
 #endif
 #if os(macOS)
@@ -149,26 +145,8 @@ struct DulcetListenNowView: View {
             store.readerConnectionIndicator(serverReadFailed: serverReadFailed) != nil)
     }
 
-    private var savedSongsOnShelf: [String: Int] {
-#if os(tvOS)
-        [:]
-#else
-        savedSongs
-#endif
-    }
-
-#if !os(tvOS)
-    private func countSavedSongs() {
-        let albums = Set((shownItems[.hearTheRest] ?? []).map(\.id.rawID))
-        var counts: [String: Int] = [:]
-        if !albums.isEmpty {
-            for song in store.librarySession?.myLibrary.songs ?? [] {
-                if let album = song.albumID?.rawID, albums.contains(album) { counts[album, default: 0] += 1 }
-            }
-        }
-        if counts != savedSongs { savedSongs = counts }
-    }
-#endif
+    /// How many songs of each album are in the Library, by the album's id.
+    private var savedSongs: [String: Int] { store.librarySession?.myLibrary.savedSongCounts ?? [:] }
 
     /// Which shelf a page opened from Home zooms out of when several show the same album. Nil is a
     /// Top Pick's card, which comes first; two sources for one page would zoom from the wrong one.

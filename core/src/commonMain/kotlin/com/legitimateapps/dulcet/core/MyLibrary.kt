@@ -310,6 +310,8 @@ internal data class MyLibrarySnapshot(
     val tracksOfMemberAlbums: Set<String> = emptySet(),
     /** True when the device has a complete read, so absence means "not a member". */
     val complete: Boolean,
+    /** Effective member songs of each album, before any sort or filter: music only downloaded here is not counted. */
+    val memberSongCounts: Map<String, Int> = emptyMap(),
 ) {
     /**
      * The albums to say an artist has. The server's count is of its whole discography; offline, or
@@ -761,6 +763,7 @@ internal class MyLibrary(
             memberIds = members,
             albumsWithMemberSongs = memberTrackAlbums,
             tracksOfMemberAlbums = tracksOfMemberAlbums,
+            memberSongCounts = memberSongsByAlbum.mapValues { it.value.size },
             complete = state?.complete == true,
         )
     }

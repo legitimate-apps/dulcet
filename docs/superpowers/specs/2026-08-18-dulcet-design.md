@@ -8346,6 +8346,17 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-19 — New releases say whose artist the server holds, and an album's saved songs are counted apart from its
+downloaded ones (§29.4.1, §29.10).** Discover's `newReleases` is everybody's list, and New showed it as "from artists you
+already have". Each item of that shelf now carries an additive `artistHeld`, true when the caller can see one of its
+artists on the server; Various Artists never counts. The order is My Library's artists, then other held artists, then the
+rest. Nothing leaves Discover's own list. New shows only held artists' records that are not on the server, in whole or
+part; when none are left, or an older server sends no flag, the shelf takes no room. Home reads 40 of this shelf
+rather than 12 so held ones are not cut off. "1 of 14 songs" under an album on Home now comes from member songs alone:
+it had counted the Library's song list, which also holds music only downloaded on the device, so an album downloaded
+whole looked saved whole and said nothing. **OBSERVED**: 2026-12-19, 16 of a live server's 1,244 new releases were by
+artists it holds; an iPhone with all 14 songs of an album downloaded and one saved.
+
 **2026-12-19 — Apple's tabs are Home, New, Library and Search, and Discover is a page of New (§29.4.1).** This
 replaces the Apple parts of the 2026-11-02 navigation entries: Listen Now becomes Home, Browse becomes New, and Discover
 leaves the iPhone's tab bar and the iPad and Mac sidebars for a link at the foot of New. Home holds only the listener's
@@ -16661,7 +16672,8 @@ complete padded chunks and image data. Malformed bytes are temporary failures, n
 served; a later request retries and a last good image survives. The 5 MiB limit, up to five
 checked/pinned redirects and no HTTPS downgrade still apply. Artwork stays behind
 an opaque server id. [REST Discover](../../dulcet-server/dulcet-discover-extension.md) gives all
-methods, fields, paging, errors, attribution, TTLs and settings.
+methods, fields, paging, errors, attribution, TTLs and settings. `newReleases` covers every artist; an item whose artist
+the caller can see on the server says so with `artistHeld`, and those sort ahead of the rest.
 
 The scanner additionally stores MUSICBRAINZ_RELEASEGROUPID. Untagged release-group resolution
 runs only for candidate albums of open wishes; no catalog-wide lookup. Song matches prefer recording

@@ -260,7 +260,7 @@ struct Element {
         // only label "Connection". A text query must not invent that child's identifier.
         if key == "dulcet.account.open" {
             return app.nativeAccountFlow && !app.accountPresented
-                && (!app.nativeAccountNeedsRoot || (app.selectedTab == "Listen Now" && !app.listenNowHasPush))
+                && (!app.nativeAccountNeedsRoot || (app.selectedTab == "Home" && !app.listenNowHasPush))
         }
         if key == "dulcet.account.close" { return app.nativeAccountFlow && app.accountPresented && !app.accountCloseAbsent }
         if key == "Account" {
@@ -283,7 +283,7 @@ struct Element {
         precondition(exists, "selected state cannot resolve a native tab replaced by its search field")
         // A missed synthetic tap uses up this attempt's wait, without a real sleep.
         AccountWaitClock.offset += 4
-        return app.selectedTab == (key == "dulcet.tab.listenNow" ? "Listen Now" : key)
+        return app.selectedTab == (key == "dulcet.tab.listenNow" ? "Home" : key)
     }
     var isHittable: Bool {
         if key != "moving-button" { return exists }
@@ -408,10 +408,10 @@ struct Element {
         }
         if scope == "tab" || scope == "sidebar" || key == "dulcet.tab.listenNow" {
             app.navigationTaps += 1
-            let destination = key == "dulcet.tab.listenNow" ? "Listen Now" : key
+            let destination = key == "dulcet.tab.listenNow" ? "Home" : key
             if app.ignoredNavigationTaps > 0 { app.ignoredNavigationTaps -= 1 }
             else {
-                if destination == "Listen Now", app.selectedTab == destination { app.listenNowHasPush = false }
+                if destination == "Home", app.selectedTab == destination { app.listenNowHasPush = false }
                 app.selectedTab = destination
             }
             if key == "Search", app.nativeSearchAutoActivates { app.nativeSearchPresented = true }
@@ -547,9 +547,9 @@ struct Check {
                     pushed.nativeAccountNeedsRoot = true
                     pushed.regularNavigation = regular
                     pushed.listenNowHasPush = retained
-                    pushed.selectedTab = "Browse"
+                    pushed.selectedTab = "New"
                     if regular {
-                        precondition(!pushed.tabBars.buttons["Listen Now"].exists
+                        precondition(!pushed.tabBars.buttons["Home"].exists
                                      && pushed.descendants(matching: .any)["dulcet.tab.listenNow"].exists,
                                      "the regular fixture must expose its real native tab outside tabBars")
                     }
@@ -557,7 +557,7 @@ struct Check {
                         ? proof.openDesignTourDestination("Connection", sidebar: "dulcet.sidebar.settings", in: pushed, compact: !regular)
                         : proof.openDestination("Connection", sidebarIdentifier: "dulcet.sidebar.settings", in: pushed, compact: !regular)
                     precondition(opened && pushed.navigationTaps == (retained ? 2 : 1) && pushed.accountOpens == 1
-                                 && pushed.selectedTab == "Listen Now" && !pushed.listenNowHasPush && pushed.accountPresented)
+                                 && pushed.selectedTab == "Home" && !pushed.listenNowHasPush && pushed.accountPresented)
                 }
             }
         }

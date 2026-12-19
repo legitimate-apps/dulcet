@@ -71,11 +71,12 @@ public class AppleDiscoverItem internal constructor(
     links: List<AppleDiscoverLink>,
     public val wishable: Boolean,
     public val availability: AppleDiscoverAvailability,
+    public val artistHeld: Boolean,
 ) {
     private val links = links.toList()
     public val linkCount: Int get() = links.size
     public fun linkAt(index: Int): AppleDiscoverLink? = links.getOrNull(index)
-    internal fun common(): DiscoverItem = DiscoverItem(id, kind, target?.common(), title, artist, year, releaseDate, artworkId, disc, position, listenCount, primaryType, links.map { it.common() }, wishable, availability.common())
+    internal fun common(): DiscoverItem = DiscoverItem(id, kind, target?.common(), title, artist, year, releaseDate, artworkId, disc, position, listenCount, primaryType, links.map { it.common() }, wishable, availability.common(), artistHeld)
 }
 
 public class AppleDiscoverPage internal constructor(
@@ -254,7 +255,7 @@ internal fun DiscoverAvailability.appleDiscover(): AppleDiscoverAvailability = A
 )
 
 internal fun DiscoverItem.appleDiscover(): AppleDiscoverItem = AppleDiscoverItem(
-    id, kind, target?.appleDiscover(), title, artist, year, releaseDate, artworkId, disc, position, listenCount, primaryType, links.map { it.appleDiscover() }, wishable, availability.appleDiscover()
+    id, kind, target?.appleDiscover(), title, artist, year, releaseDate, artworkId, disc, position, listenCount, primaryType, links.map { it.appleDiscover() }, wishable, availability.appleDiscover(), artistHeld
 )
 
 internal fun DiscoverPage.appleDiscover(): AppleDiscoverPage = AppleDiscoverPage(

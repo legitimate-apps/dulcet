@@ -211,6 +211,9 @@ public class AppleMyLibraryPublication internal constructor(
         return snapshot.membership(entity.cacheKind, rawId, albumRawId).appleKind()
     }
 
+    /** How many songs of each album are members, by the album's id; music only downloaded here is not counted. */
+    public val memberSongCounts: Map<String, Int> get() = snapshot.memberSongCounts
+
     /** True when removing the track means removing its member album, not an explicit song row. */
     public fun trackHasOnlyAlbumMembership(rawId: String, albumRawId: String?): Boolean =
         snapshot.trackHasOnlyAlbumMembership(rawId, albumRawId)

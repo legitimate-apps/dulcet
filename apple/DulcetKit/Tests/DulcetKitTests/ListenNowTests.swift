@@ -224,6 +224,19 @@ struct StorefrontCardTests {
         #expect(cards.map(\.shelf) == [.newReleases, .newReleases, .newReleases, .essentials, .christmas])
     }
 
+    /// "From artists you already have", and not on the server: anything else, or a server that doesn't say, is left out.
+    @Test func notOnYourServerKeepsItsPromise() {
+        func release(_ id: String, _ status: String, held: Bool = false) -> DulcetDiscoverItem {
+            DulcetDiscoverItem(id: id, kind: "album", title: id,
+                availability: .init(status: status, completeness: "known"), artistHeld: held)
+        }
+        #expect(DulcetStorefrontNotOnServer.shown([
+            release("wanted", "notHeld", held: true), release("already here", "held", held: true),
+            release("some songs here", "partlyHeld", held: true), release("somebody else's", "notHeld"),
+        ]).map(\.id) == ["wanted"])
+        #expect(DulcetStorefrontNotOnServer.shown([release("older server", "notHeld")]).isEmpty)
+    }
+
     @Test func cardsWaitForEveryShelfTheyComeFrom() {
         #expect(DulcetStorefrontCard.plan([.newReleases: [album("n1", "New")]], outcomes: [.newReleases: .shown]).isEmpty)
     }
