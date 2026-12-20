@@ -8413,9 +8413,9 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
-**2026-12-20 — Server Sound Check recovery (§29).** Retry strict FLAC measurement up to
-a damaged final packet, reopen old retries once, resume after I/O saturation and exclude
-scan and transcode waits from the attempt deadline.
+**2026-12-20 — Server Sound Check recovery (§29).** Check FLAC frame CRCs and measure
+all clean samples through a failure confined to the last half second. Reopen pending retries
+once, resume after I/O saturation and exclude scan and transcode waits from the attempt deadline.
 
 **2026-12-20 — Search by lyric on Apple platforms (§18.1).** The Apple reader can
 supplement name matches with playable song rows carrying the best matching line
@@ -16520,12 +16520,22 @@ can pick up the latest loudness fields without a fresh snapshot.
 
 The 30-minute attempt limit includes path resolution, decoding and the final file identity check.
 Time waiting for a scan or listener transcode before any process launch is excluded.
-For FLAC with an ID3v1 trailer, ffmpeg reads a local byte range ending before that 128-byte tag.
-After a FLAC decode error the server may omit exactly the last packet. ffprobe must show
-continuous packet offsets and timestamps ending at the audio byte boundary and declared
-sample count. The entire prefix must pass a fresh strict decode and the original duration
-check. Schema version 14 clears pending retry records once so the first pass can try those
-files immediately. Completed measurements and tags are unchanged.
+For native `.flac` files the server reads STREAMINFO after any leading ID3v2 tags and
+passes the entire file to ffmpeg, including any ID3v1 trailer. One strict ffmpeg decode
+uses `-xerror -err_detect crccheck+explode`. The worker sums the sample counts reported by
+ashowinfo before the loudness filter, including queued clean frames reported after a decoder
+diagnostic. Trailing junk therefore cannot remove an already decoded final frame.
+
+With a declared sample count, the decoded count must reach the final 0.5 seconds and must
+not exceed the total, even on a successful exit. A timestamp discontinuity before that
+boundary withholds the song. Within the tail the worker counts decoded samples in order,
+ignoring timestamp jumps. A FLAC decoder error (including a CRC failure) is tolerated only
+after that much clean audio. Without a declared total, any decoder error withholds the song.
+All paths still require the catalog duration and file identity checks below.
+
+Schema version 14 clears pending retry records once so the first pass can try those files
+immediately. Completed measurements and tags are unchanged.
+
 Undefined momentary levels during silence count toward duration but contribute no energy. A finite
 integrated loudness and peak are still required.
 Unrecovered ffmpeg errors, changes to the file and decoded output short by more than the greater of 250 ms

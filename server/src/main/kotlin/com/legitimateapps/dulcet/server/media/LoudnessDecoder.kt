@@ -63,7 +63,7 @@ internal class LoudnessDecoder(
                 val file = checkNotNull(resolve(root, root.resolve(path)))
                 val before = Files.readAttributes(file, BasicFileAttributes::class.java)
                 check(before.size() == size && before.lastModifiedTime().toMillis() == mtime)
-                val measurement = measure(attempt, file, duration, before.size())
+                val measurement = measure(attempt, file, duration)
                 check(resolve(root, root.resolve(path)) == file)
                 val after = Files.readAttributes(file, BasicFileAttributes::class.java)
                 check(before.fileKey() == after.fileKey() && before.size() == after.size() &&
@@ -89,71 +89,66 @@ internal class LoudnessDecoder(
         }
     }
 
-    // The FLAC demuxer can send an ID3v1 trailer to the decoder as a corrupt audio frame.
-    // Limit the local input to bytes before a recognized trailer, retaining strict audio errors.
-    private fun measure(attempt: Attempt, file: Path, duration: Double, size: Long): Measurement {
-        val flac = file.fileName.toString().endsWith(".flac", ignoreCase = true)
-        val trailer = flac && size > 128 && java.io.RandomAccessFile(file.toFile(), "r").use {
-            it.seek(size - 128)
-            it.read() == 'T'.code && it.read() == 'A'.code && it.read() == 'G'.code
-        }
-        val end = if (trailer) size - 128 else size
-        val input = if (trailer) range(file, end) else AUDIO_INPUT_ARGS + listOf("-i", file.toString())
-        return try {
-            strict(attempt, input, duration)
-        } catch (error: FlacFrameError) {
-            if (!flac) throw error
-            val last = lastPacket(attempt, range(file, end), end)
-            strict(attempt, range(file, last), duration)
-        }
+    private data class StreamInfo(val rate: Int, val samples: Long) {
+        fun inTail(decoded: Long) = samples > 0 && decoded <= samples && (samples - decoded) * 2 <= rate
     }
 
-    private class FlacFrameError : Exception()
-
-    private fun range(file: Path, end: Long) = listOf("-protocol_whitelist", "subfile,file",
-        "-format_whitelist", "flac", "-f", "flac", "-end", end.toString(), "-i", "subfile:$file")
-
-    // Require contiguous packets through both physical EOF and the declared final sample.
-    // A lost sync header can otherwise make several frames look like one last packet.
-    private fun lastPacket(attempt: Attempt, input: List<String>, end: Long): Long {
-        val command = listOf("nice", "-n", "19", config.ffprobe, "-v", "error", "-select_streams", "a:0",
-            "-show_entries", "packet=pts,duration,size,pos:stream=duration_ts", "-of", "compact=p=0") + input
-        return runProcess(attempt, command) { process ->
-            var samples = 0L
-            var next = 0L
-            var last = 0L
-            var total = 0L
-            process.inputStream.bufferedReader().forEachLine { line ->
-                val fields = line.split('|').associate { it.substringBefore('=') to it.substringAfter('=').toLong() }
-                if ("duration_ts" in fields) {
-                    total = fields.getValue("duration_ts")
-                } else {
-                    last = fields.getValue("pos")
-                    check((next == 0L || last == next) && fields.getValue("pts") == samples)
-                    next = last + fields.getValue("size")
-                    samples += fields.getValue("duration")
-                }
+    // FLAC STREAMINFO stores a 20-bit rate and a 36-bit sample count in bytes 10..17.
+    private fun streamInfo(file: Path) = java.io.RandomAccessFile(file.toFile(), "r").use {
+        var marker = it.readInt()
+        // Some native FLAC files have a leading ID3v2 tag. Its size is four
+        // seven-bit digits excluding the header and optional v2.4 footer.
+        while (marker ushr 8 == 0x494433) {
+            it.readUnsignedByte()
+            val flags = it.readUnsignedByte()
+            var length = 0
+            repeat(4) { _ ->
+                val digit = it.readUnsignedByte()
+                check(digit < 128)
+                length = length * 128 + digit
             }
-            check(process.waitFor() == 0 && next == end && last in 1 until end && samples == total && total > 0)
-            last
+            val footer = if ((marker and 255) == 4 && flags and 16 != 0) 10 else 0
+            it.seek(it.filePointer + length + footer)
+            marker = it.readInt()
         }
+        check(marker == 0x664c6143 && (it.readInt() and Int.MAX_VALUE) == 34)
+        it.seek(it.filePointer + 10)
+        val packed = it.readLong()
+        val rate = (packed ushr 44).toInt()
+        check(rate > 0)
+        StreamInfo(rate, packed and 0xfffffffffL)
     }
 
-    private fun strict(attempt: Attempt, input: List<String>, duration: Double): Measurement {
+    private fun measure(attempt: Attempt, file: Path, duration: Double): Measurement {
+        val info = if (file.fileName.toString().endsWith(".flac", true)) streamInfo(file) else null
+        // Do not infer frame boundaries from trailing bytes, even a possible ID3v1 tag.
+        val input = AUDIO_INPUT_ARGS + listOf("-i", file.toString())
+        val detection = if (info == null) "explode" else "crccheck+explode"
+        val monitor = if (info == null) "" else "ashowinfo,asetpts=N/SR/TB,"
         val command = listOf("nice", "-n", "19", config.ffmpeg, "-nostdin", "-hide_banner", "-nostats",
-            "-loglevel", "level+info", "-xerror", "-err_detect", "explode", "-threads", "1", "-filter_threads", "1") +
+            "-loglevel", "level+info", "-xerror", "-err_detect", detection, "-threads", "1", "-filter_threads", "1") +
             input + listOf("-map", "0:a:0",
-                "-af", "ebur128=metadata=1:peak=true:framelog=verbose,ametadata=print:key=lavfi.r128.M",
+                "-af", "${monitor}ebur128=metadata=1:peak=true:framelog=verbose,ametadata=print:key=lavfi.r128.M",
                 "-f", "null", "-")
         return runProcess(attempt, command) { process ->
             var frames = 0
             var decodeError = false
             var flacError = false
+            var samples = 0L
             val blocks = mutableMapOf<Int, Int>()
             var integrated: Double? = null
             var peak: Double? = null
             process.inputStream.bufferedReader().forEachLine { raw ->
                 val line = raw.trim()
+                // The decoder and filter log concurrently. Drain all frames accepted before
+                // -xerror stopped the decoder, even if their reports follow its diagnostic.
+                if (info != null && "[Parsed_ashowinfo_" in line && " nb_samples:" in line) {
+                    val pts = line.substringAfter(" pts:").substringBefore(' ').toLong()
+                    // Some final frames have a backward timestamp. Keep their verified PCM,
+                    // but never use a timestamp jump to reach the half-second boundary.
+                    check(pts == samples || info.inTail(samples)) { "FLAC discontinuity at $samples, next $pts" }
+                    samples += line.substringAfter(" nb_samples:").substringBefore(' ').toLong()
+                }
                 when {
                     line.startsWith("[Parsed_ametadata_") && "lavfi.r128.M=" in line -> {
                         frames++
@@ -167,7 +162,7 @@ internal class LoudnessDecoder(
                     }
                     "[error] " in line || "[fatal] " in line || "[panic] " in line -> {
                         decodeError = true
-                        if (line.startsWith("[flac @") || "[dec:flac @" in line) flacError = true
+                        if ("[flac @" in line || "[dec:flac @" in line) flacError = true
                     }
                     line.startsWith("I:") && line.endsWith(" LUFS") ->
                         integrated = line.substringAfter(':').substringBefore(" LUFS").trim().toDouble()
@@ -177,9 +172,15 @@ internal class LoudnessDecoder(
             }
             val exit = process.waitFor()
             check(!attempt.cancelled)
-            // A tool failure alone is no evidence of a damaged audio packet.
-            if (flacError) throw FlacFrameError()
-            check(exit == 0 && !decodeError)
+            val failed = exit != 0 || decodeError
+            if (info != null && info.samples > 0) {
+                check(info.inTail(samples)) {
+                    "FLAC stopped at $samples of ${info.samples} samples (decoder error=$flacError)"
+                }
+                check(!failed || flacError)
+            } else {
+                check(!failed)
+            }
             val gain = replayGain(checkNotNull(integrated))
             check(blocks.isNotEmpty() || integrated == -70.0)
             val ratio = checkNotNull(peak)
