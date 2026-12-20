@@ -151,8 +151,10 @@ internal class RadioSource(
             .filter { it.second >= MINIMUM_SONGS }
             .sortedByDescending { it.second }
             .distinctBy { it.first.lowercase() }
-            .map { (name, _) -> RadioStation(name, name, "genre", StationSource.Genre.storageValue) }
-        return genres.take(SHELF) to genres.drop(SHELF).sortedBy { it.title.lowercase() }
+        val station = { name: String -> RadioStation(name, name, "genre", StationSource.Genre.storageValue) }
+        // The list at the foot holds genres a station can play for a while, as the server's does.
+        return genres.take(SHELF).map { station(it.first) } to
+            genres.drop(SHELF).filter { it.second >= MORE_GENRE_SONGS }.map { station(it.first) }.sortedBy { it.title.lowercase() }
     }
 
     /** OpenSubsonic has no count by decade, so each is asked for as many songs as a station needs. */
@@ -201,7 +203,11 @@ internal class RadioSource(
             ?: return StationPage(emptyList(), 0)
         val songs = randomSongObjects(body).tracks().filter { it.longEnough() }.distinctBy { it.id }
         val unheard = songs.filter { it.id.rawId !in heard }
-        val page = spreadArtists(unheard.ifEmpty { songs }, after = null).take(count)
+        val pool = unheard.ifEmpty { songs }
+        // With others left, a page ends rather than play one artist twice running; the next page
+        // draws again. A pool of one artist plays on.
+        val strict = pool.mapTo(mutableSetOf()) { it.artistName }.size > 1
+        val page = spreadArtists(pool, after = null, stopWhenStuck = strict).take(count)
         return StationPage(page, page.size)
     }
 
@@ -278,6 +284,7 @@ internal class RadioSource(
         /** The most songs `getDulcetStation` gives in one page. */
         const val MAX_PAGE = 50
         private const val MINIMUM_SONGS = 25
+        private const val MORE_GENRE_SONGS = 50
         private const val RANDOM_FACTOR = 3
         private const val OLDEST_DECADE = 1930
         private val SHORTEST_SONG: Duration = 75.seconds
@@ -287,12 +294,14 @@ internal class RadioSource(
         internal fun yearOf(epochSeconds: Long): Int = (1970 + epochSeconds / 31_556_952).toInt()
 
         /** No two songs by one artist next to each other while others are left; otherwise as given. */
-        internal fun spreadArtists(songs: List<LibraryTrack>, after: String?): List<LibraryTrack> {
+        internal fun spreadArtists(songs: List<LibraryTrack>, after: String?, stopWhenStuck: Boolean = false): List<LibraryTrack> {
             val left = songs.toMutableList()
             var last = after
             return buildList {
                 while (left.isNotEmpty()) {
-                    val index = left.indexOfFirst { it.artistName != last }.coerceAtLeast(0)
+                    val found = left.indexOfFirst { it.artistName != last }
+                    if (found < 0 && stopWhenStuck && isNotEmpty()) break
+                    val index = found.coerceAtLeast(0)
                     val song = left.removeAt(index)
                     last = song.artistName
                     add(song)

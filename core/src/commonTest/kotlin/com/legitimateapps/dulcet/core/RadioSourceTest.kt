@@ -132,4 +132,23 @@ class RadioSourceTest {
         assertEquals("Keep Going", stationQueueTitle("Keep Going", "rest"))
         assertEquals("Rock Station", stationQueueTitle("Rock Station", "genre"))
     }
+
+    @Test fun aPlainPageStopsRatherThanPlayOneArtistTwiceInARow() = runTest {
+        val server = Server { _, _ -> """"randomSongs":{"song":[${(1..8).joinToString { song(it, "Prodigy") }},${song(20, "Fatboy")},${song(21, "Chemical")}]}""" }
+        val page = server.source().songs(station(StationSource.Genre, "Big Beat"), emptySet(), 25).songs
+        val artists = page.map { it.credits.first().name }
+        assertTrue(artists.zipWithNext().none { (a, b) -> a == b }, "$artists")
+        assertEquals(5, page.size, "Prodigy, Fatboy, Prodigy, Chemical, Prodigy: the next page goes on from there")
+        val only = Server { _, _ -> """"randomSongs":{"song":[${song(1, "Prodigy")},${song(2, "Prodigy")}]}""" }
+        assertEquals(2, only.source().songs(station(StationSource.Genre, "Big Beat"), emptySet(), 25).songs.size,
+            "with nobody else left, one artist's songs play on")
+    }
+
+    @Test fun morePlainGenresNeedFiftySongs() = runTest {
+        val server = Server { endpoint, _ -> when (endpoint) {
+            "getGenres" -> """"genres":{"genre":[${(1..20).joinToString { """{"value":"G$it","songCount":${1000 - it}}""" }},{"value":"Big","songCount":50},{"value":"Small","songCount":49}]}"""
+            else -> null
+        } }
+        assertEquals(listOf("Big"), server.source().page().sections.single { it.id == "moreGenres" }.stations.map { it.title })
+    }
 }

@@ -16823,7 +16823,8 @@ later core/app/conformance controls and pre-PROD conditions.
 
 The Radio tab (iPhone, iPad, Mac; not Apple TV) draws `dulcetRadio`'s sections where the server advertises version 1, and
 otherwise the same page from plain OpenSubsonic: Artist Stations from the artists of `getAlbumList2` `frequent` then
-`random`, Stations by Genre from `getGenres` (at least 25 songs, the twenty largest; the rest are More Genres, A to Z),
+`random`, Stations by Genre from `getGenres` (at least 25 songs, the twenty largest; the rest with at least 50 are More
+Genres, A to Z),
 and Stations by Decade where `getRandomSongs` with `fromYear`/`toYear` returns 25 songs of that decade. A failure to ask
 is reported, never taken for a server without the extension. The page last read is cached and shown at once; offline the
 page says stations need the server. A station's art is the artist's photo, or for every other kind its name set large on a
@@ -16838,7 +16839,9 @@ dropped (a rescan can shift the server's order); a page of only those means the 
 next `offset` counts every song the server sent, readable here or not, and the reply's `session` replaces the one sent.
 An empty page at the start ends the station, later one starts a fresh session at offset 0, and three pages in a row with
 nothing playable end it; AutoPlay then carries on if it is on. Clear Up Next ends the station. Plain stations draw
-`getRandomSongs` three times over and leave out songs already queued until none are left; an artist's opens on one of
+`getRandomSongs` three times over and leave out songs already queued until none are left; a page ends rather than play
+one artist twice running while others are in the draw (OBSERVED on a real library: a Big Beat station played seven songs
+by one artist in a row before this rule); an artist's opens on one of
 theirs and is about one song in three by them, the rest from `getSimilarSongs2`, topped up by AutoPlay's own search.
 
 ## 30. Dulcet API
