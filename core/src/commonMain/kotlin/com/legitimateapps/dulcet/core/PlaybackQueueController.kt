@@ -807,6 +807,31 @@ internal class PlaybackQueueController(
     }
 
     /**
+     * The stereo replacement of a song whose Dolby Atmos mix the server no longer has (§29.4):
+     * the same session, a new attempt, from where the Atmos start was to start -- a confirmed
+     * position when one exists, else [requestedResumePosition], null being the top. A Pause during
+     * the Atmos start moves to the replacement, so a second failure does not start the next song.
+     */
+    fun retryCurrentWithoutMix(
+        failedAttemptId: AttemptId,
+        requestedResumePosition: Duration?,
+        shouldAutoPlay: Boolean,
+    ): PlaybackQueueTransition {
+        val session = playback.currentSession ?: return emptyTransition()
+        if (session.currentAttempt.attemptId != failedAttemptId || session.failedAtTheEnd) return emptyTransition()
+        val paused = failedAttemptId == pausedStartAttempt
+        val position = routeRecoveryCheckpoint?.takeIf { it.first == session.playbackSessionId }?.second
+            ?: session.currentAttempt.position
+            ?: requestedResumePosition
+        val retried = retryCurrent(allowUnavailableCurrent = true)
+        val directive = retried.startDirective ?: return retried
+        routeRecoveryCheckpoint = position?.let { session.playbackSessionId to it }
+        if (paused) pausedStartAttempt = directive.attemptId
+        return retried.copy(startDirective = directive.copy(
+            resumePosition = position, shouldAutoPlay = shouldAutoPlay && !paused))
+    }
+
+    /**
      * Try Again after a failure at the end is a replay, not a resumption: nothing of that listen
      * is left to play, so -- as repeat-one does -- the session is finalized and a new one plays the
      * entry from the start (§12.1). Resuming inside the old session would have played the track

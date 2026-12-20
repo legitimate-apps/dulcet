@@ -753,6 +753,19 @@ public class ApplePlaybackQueueClient private constructor(
         controllerOrThrow().retryCurrentForRouteRecovery(shouldAutoPlay)
     }
 
+    /** §29.4: the stereo replacement of a song whose mix is gone. A negative position is the top. */
+    public fun retryCurrentWithoutMix(
+        failedAttemptId: String,
+        resumePositionMilliseconds: Long,
+        shouldAutoPlay: Boolean,
+    ): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().retryCurrentWithoutMix(
+            AttemptId(failedAttemptId),
+            resumePositionMilliseconds.takeIf { it > 0 }?.milliseconds,
+            shouldAutoPlay,
+        )
+    }
+
     /** Only the selected current item may be probed; passive queue eligibility is unchanged. */
     public fun retryCurrentAllowingUnavailableCurrent(): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().retryCurrent(allowUnavailableCurrent = true)

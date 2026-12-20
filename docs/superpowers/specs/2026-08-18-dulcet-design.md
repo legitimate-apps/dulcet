@@ -8350,7 +8350,8 @@ argue against the recorded rationale — not as filling in a blank.
 On, Off). Songs with a mix play it where the switch and the output allow and the server advertises `dulcetAtmos` v1; Now
 Playing and album pages show the "Dolby Atmos" mark. The Apple app, whose resource loader validates its own bytes, falls
 back to stereo itself on error 70. Automatic's output rules, and the Mac's channel-count rule, are ASSUMED to match Apple
-Music. The stream cache never holds a mix.
+Music. The stream cache never keeps a response to a request for the mix (`rendition=atmos`), and keeps a cached
+stereo copy as the fallback until a mix asked for in its place is ready.
 
 **2026-12-19 — `dulcetRadio` version 1: stations made from the server's music (§29.4.2).** Apple Music's Radio tab is a
 page of stations a person taps and leaves on. Dulcet Server now offers the same from its own collection: `getDulcetRadio`
@@ -16512,12 +16513,21 @@ other way is decided again. The device profiles for playback and downloads list 
 Now Playing shows the "Dolby Atmos" mark while the mix is what plays: the plan the client resolved names
 `rendition=atmos` and the engine has the item ready, so a stereo fallback or a refused mix never shows it.
 The More menu names the format "Dolby Atmos" then. An album page shows the mark when any of its songs has a
-mix. A download plays its file whatever the setting. The stream cache keeps stereo recordings only: a mix is
-never written to it, and while the server can be reached a song asked for in Atmos streams the mix rather than
-play a cached stereo recording. On Apple the resource loader validates the bytes itself, so the stereo
-fallback is the app's: an Atmos attempt that fails before it starts with error 70 marks the song as having no
-mix until the app restarts and plays it again in stereo from the same position, through the route-recovery
-retry so the queue neither skips nor counts a failure.
+mix. A download plays its file whatever the setting. The stream cache never keeps a response to a request
+for the mix (`rendition=atmos`); an original the server sends as it is, whatever its codec, is cached like
+any other. While the server is known to answer, a song asked for in Atmos streams the mix rather than play a
+cached copy, but the copy is kept until the mix is ready: when the server cannot be reached, its extension list
+cannot be read, or the Atmos start fails, the copy plays. A Try Again or a recovery that already knows the
+server is down plays the copy at once. On Apple the resource loader validates the bytes itself, so the stereo
+fallback is the app's: an Atmos attempt that fails before it starts with error 70 -- the current song's or
+the next song's preload -- marks the song as having no mix until the app restarts. The current song plays
+again in stereo in the same listen, from where the Atmos start was to start (its confirmed position, else the
+position it was started at), resolved like a route recovery so a capped stream starts there through the
+server's offset where the server has one; a Pause during the Atmos start holds, so if the stereo start fails
+too the next song opens paused. A preload is made again in stereo at once, charging the song no failure. A
+preload promoted before it is ready shows the mark only from its own Ready. (ASSUMED, not handled: on the
+Mac, a change of the same output device's channel layout reaches only the next fresh start, not a preload
+already decided.)
 
 ### 29.4.1 Listen Now
 

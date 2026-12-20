@@ -229,6 +229,34 @@ class AtmosPlaybackWireTest {
         }
     }
 
+    @Test
+    fun aFailedEnvelopeFromTheExtensionReadIsAskedAgainNextTime() = runTest {
+        val transport = Transport(gets = ArrayDeque(listOf(envelopeError(0), extensions("dulcetAtmos"))))
+        val client = PlaybackWireClient(ACCOUNT, transport)
+        val gate = AtmosAdvertisement { client.readOpenSubsonicExtensionsOrNull() }
+        assertFalse(gate.gate(legacyRequest(atmos = true)).atmos, "that song plays stereo")
+        assertTrue(gate.gate(legacyRequest(atmos = true)).atmos, "the next one asks again and gets the mix")
+        assertEquals(2, transport.requests.size)
+    }
+
+    @Test
+    fun aMissingEndpointOrAListWithoutTheExtensionIsRemembered() = runTest {
+        for (answer in listOf(response(404, ByteArray(0), "text/plain"), extensions("formPost"))) {
+            val transport = Transport(gets = ArrayDeque(listOf(answer)))
+            val client = PlaybackWireClient(ACCOUNT, transport)
+            val gate = AtmosAdvertisement { client.readOpenSubsonicExtensionsOrNull() }
+            assertFalse(gate.gate(legacyRequest(atmos = true)).atmos)
+            assertFalse(gate.gate(legacyRequest(atmos = true)).atmos)
+            assertEquals(1, transport.requests.size, "read once")
+        }
+    }
+
+    private fun extensions(name: String) = response(
+        200,
+        """{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonic":true,"openSubsonicExtensions":[{"name":"$name","versions":[1]}]}}""".encodeToByteArray(),
+        "application/json",
+    )
+
     private suspend fun resolved(client: PlaybackWireClient, request: PlaybackResolveRequest): RemotePlaybackWirePlan =
         assertIs<PlaybackResolutionResult.Resolved>(client.resolve(request)).plan
 
