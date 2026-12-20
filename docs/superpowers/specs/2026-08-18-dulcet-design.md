@@ -16476,8 +16476,9 @@ Request `rendition=atmos` on `stream` or `download` with the same song ID and pe
 the original mix bytes. An unavailable rendition returns error 70.
 
 The client asks for Dolby Atmos only when the listener’s Atmos setting allows it and the song is
-marked for Atmos. As in Apple Music, the streaming quality cap does not apply to the mix. If the
-mix returns error 70 at the start of playback, the client retries the same song once in stereo.
+marked for Atmos. On `stream` the streaming quality cap does not apply to the mix: the Atmos setting
+decides, which is taken to be Apple Music's behaviour (ASSUMED). If the mix returns error 70 at the
+start of playback, the client plays the same song once in stereo, and that stereo song keeps the cap.
 
 ### 29.4.1 Listen Now
 

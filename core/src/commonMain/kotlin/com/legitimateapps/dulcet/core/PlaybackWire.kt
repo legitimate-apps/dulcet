@@ -167,10 +167,11 @@ public data class PlaybackResolveRequest(
      * ([acceptedContainers]). Where the request carried no hint of its own, a source this device
      * plays at or below the cap is streamed as the original instead, read before the stream
      * ([LegacyPlaybackPreference.originalWhenItFits]).
-     * Atmos and [StreamingQuality.Original] leave this request unchanged. Never applied to a download.
+     * [StreamingQuality.Original] returns this request unchanged. Never applied to a download. An
+     * Atmos request keeps the cap, though the legacy path sends the mix as it is whatever the cap:
+     * the cap is for the stereo song the request falls back to when the mix has gone.
      */
     public fun withStreamingQuality(quality: StreamingQuality): PlaybackResolveRequest {
-        if (atmos) return this
         val capKbps = quality.maxBitRateKbps ?: return this
         val capBitsPerSecond = capKbps * 1_000
         return copy(

@@ -125,6 +125,25 @@ class AtmosPlaybackWireTest {
     }
 
     @Test
+    fun theStereoSongAMissingMixFallsBackToKeepsTheStreamingQualityCap() = runTest {
+        val transport = Transport(
+            gets = ArrayDeque(listOf(notFound(), notFound(), audio("ID3\u0004".encodeToByteArray(), "audio/mpeg"))),
+        )
+        val client = PlaybackWireClient(ACCOUNT, transport, attemptIdSource = PlaybackAttemptIdSource { SECOND_ATTEMPT })
+        val plan = resolved(client, legacyRequest(atmos = true).withStreamingQuality(StreamingQuality.Kbps256))
+
+        val loaded = assertIs<PlaybackLoadResult.Audio>(client.load(plan))
+
+        assertEquals(listOf("stream", "getSong", "stream"), transport.requests.map(Request::endpoint))
+        assertEquals(
+            mapOf("id" to MEDIA_ID, "format" to "mp3", "maxBitRate" to "256"),
+            transport.requests[2].parameters,
+            "an unreadable bitrate keeps the cap, so the stereo song is capped",
+        )
+        assertEquals(AudioContainer.Mp3, loaded.plan.expectedContainer)
+    }
+
+    @Test
     fun aMissingMixAtTheStartOfARangedReadAlsoFallsBack() = runTest {
         val transport = Transport(gets = ArrayDeque(listOf(notFound(), audio(FLAC_BYTES, "audio/flac"))))
         val client = PlaybackWireClient(ACCOUNT, transport, attemptIdSource = PlaybackAttemptIdSource { SECOND_ATTEMPT })
