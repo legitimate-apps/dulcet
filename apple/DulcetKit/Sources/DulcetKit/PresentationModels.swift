@@ -392,6 +392,8 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
     /// Whether the server has a Dolby Atmos mix of this song (spec §29.4). It says nothing about
     /// what is playing.
     public let hasAtmosMix: Bool
+    public let trackGainDb: Double?
+    public let trackPeak: Double?
 
     public init(
         id: DulcetProviderItemID,
@@ -408,7 +410,9 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
         isFavorite: Bool = false,
         downloadState: DulcetDownloadState = .notDownloaded,
         albumID: DulcetProviderItemID? = nil,
-        hasAtmosMix: Bool = false
+        hasAtmosMix: Bool = false,
+        trackGainDb: Double? = nil,
+        trackPeak: Double? = nil
     ) {
         self.id = id
         self.title = title
@@ -425,6 +429,8 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
         self.downloadState = downloadState
         self.albumID = albumID
         self.hasAtmosMix = hasAtmosMix
+        self.trackGainDb = trackGainDb
+        self.trackPeak = trackPeak
     }
 
     public var artistNames: [String] {
@@ -590,7 +596,9 @@ extension DulcetTrack {
             isFavorite: favorite,
             downloadState: downloadState,
             albumID: albumID,
-            hasAtmosMix: hasAtmosMix
+            hasAtmosMix: hasAtmosMix,
+            trackGainDb: trackGainDb,
+            trackPeak: trackPeak
         )
     }
 
@@ -610,7 +618,9 @@ extension DulcetTrack {
             isFavorite: isFavorite,
             downloadState: state,
             albumID: albumID,
-            hasAtmosMix: hasAtmosMix
+            hasAtmosMix: hasAtmosMix,
+            trackGainDb: trackGainDb,
+            trackPeak: trackPeak
         )
     }
 }
@@ -638,6 +648,8 @@ public struct DulcetSearchResult: Identifiable, Sendable, Hashable {
     /// Whether the server has a Dolby Atmos mix of this song (spec §29.4). It says nothing about
     /// what is playing.
     public let hasAtmosMix: Bool
+    public let trackGainDb: Double?
+    public let trackPeak: Double?
 
     public init(
         id: DulcetProviderItemID,
@@ -653,12 +665,16 @@ public struct DulcetSearchResult: Identifiable, Sendable, Hashable {
         trackNumber: Int? = nil,
         sourceContainer: DulcetAudioContainer? = nil,
         albumID: DulcetProviderItemID? = nil,
-        hasAtmosMix: Bool = false
+        hasAtmosMix: Bool = false,
+        trackGainDb: Double? = nil,
+        trackPeak: Double? = nil
     ) {
         self.id = id
         self.title = title
         self.kind = kind
         self.hasAtmosMix = hasAtmosMix
+        self.trackGainDb = trackGainDb
+        self.trackPeak = trackPeak
         self.credits = credits
         self.albumTitle = albumTitle
         self.albumID = albumID
@@ -700,7 +716,9 @@ public struct DulcetSearchResult: Identifiable, Sendable, Hashable {
             mediaSourceID: mediaSourceID,
             artwork: artwork,
             albumID: albumID,
-            hasAtmosMix: hasAtmosMix
+            hasAtmosMix: hasAtmosMix,
+            trackGainDb: trackGainDb,
+            trackPeak: trackPeak
         )
     }
 }

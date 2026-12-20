@@ -3900,6 +3900,34 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentIndex, 0)
     }
 
+    func testSoundCheckOfflineStartAndPreloadUseTheirOwnLevels() async throws {
+        let defaults = UserDefaults.standard
+        let key = DulcetSoundCheckSetting.key
+        let saved = defaults.object(forKey: key)
+        defer { defaults.set(saved, forKey: key) }
+        defaults.set(true, forKey: key)
+        let downloads = try CacheBackedLocalDownloads(account: account(provider))
+        defer { downloads.close() }
+        try downloads.cache("a")
+        try downloads.cache("b")
+        let fixture = makeFixture(tracks: ["a", "b"], sourceContainer: .wav,
+                                  downloadController: downloads, gains: ["a": -8, "b": -14])
+        fixture.controller.setNetworkAvailable(false)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        _ = try await fixture.waitForPreload(rawID: "b")
+        let commands = fixture.engine.commands
+        XCTAssertEqual(try XCTUnwrap(commands.first { $0.kind == "prepare" }?.gain), 0.501187, accuracy: 0.00001)
+        XCTAssertEqual(try XCTUnwrap(commands.first { $0.kind == "preload" }?.gain), 0.251189, accuracy: 0.00001)
+        defaults.set(false, forKey: key)
+        NotificationCenter.default.post(name: DulcetSoundCheckSetting.didChange, object: nil)
+        await fixture.waitFor { fixture.engine.count("preload") == 2 }
+        XCTAssertNil(fixture.engine.commands.last { $0.kind == "preload" }?.gain)
+        XCTAssertEqual(fixture.engine.count("prepare"), 1)
+    }
+
     func testPasswordRefreshKeepsInstalledCurrentAndPreloadedLocalPlans() async throws {
         let downloads = try CacheBackedLocalDownloads(account: account(provider))
         defer { downloads.close() }
@@ -3969,6 +3997,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         unreadRawID: String? = nil,
         configuresAccount: Bool = true,
         atmos: Bool = false,
+        gains: [String: Double] = [:],
         serverURL: String? = nil
     ) -> Fixture {
         let tracks = rawIDs.map { rawID in
@@ -3985,7 +4014,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                     palette: .indigoCoral,
                     remoteReference: DulcetArtworkReference(serverID: provider, artworkKey: "cover-\(rawID)")
                 ),
-                hasAtmosMix: atmos
+                hasAtmosMix: atmos, trackGainDb: gains[rawID]
             )
         }
         let queue = ApplePlaybackQueueClient(databaseName: databaseName)
@@ -4254,6 +4283,7 @@ private struct RecordedCommand: Sendable {
     var container: DulcetAudioContainer? = nil
     /// The cover the plan carried into the engine, for a prepare or a preload.
     var artwork: Data? = nil
+    var gain: Float? = nil
 }
 
 /// Accepts every command; emits nothing on its own.
@@ -4317,7 +4347,7 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
                 recorded.append(.init(kind: "stop", attempt: nil, session: nil, title: nil))
                 recorded.append(.init(kind: "prepare", attempt: plan.attemptID.rawValue,
                                       session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
-                                      container: plan.expectedContainer, artwork: plan.artworkImageData))
+                                      container: plan.expectedContainer, artwork: plan.artworkImageData, gain: plan.soundCheckGain))
                 handOverPlaying.append(playing)
             }
             completion(.accepted(commandID: commandID))
@@ -4329,12 +4359,12 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
         case let .prepare(commandID, plan):
             entry = .init(kind: "prepare", attempt: plan.attemptID.rawValue,
                           session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
-                          container: plan.expectedContainer, artwork: plan.artworkImageData)
+                          container: plan.expectedContainer, artwork: plan.artworkImageData, gain: plan.soundCheckGain)
             outcome = .accepted(commandID: commandID)
         case let .preloadNext(commandID, plan):
             entry = .init(kind: "preload", attempt: plan.attemptID.rawValue,
                           session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
-                          container: plan.expectedContainer, artwork: plan.artworkImageData)
+                          container: plan.expectedContainer, artwork: plan.artworkImageData, gain: plan.soundCheckGain)
             outcome = .accepted(commandID: commandID)
         case let .discardPreloaded(commandID, attemptID):
             entry = .init(kind: "discard", attempt: attemptID.rawValue, session: nil, title: nil)

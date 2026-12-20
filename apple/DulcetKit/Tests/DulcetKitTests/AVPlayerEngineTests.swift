@@ -10,6 +10,95 @@ import CoreAudio
 import Network
 #endif
 
+@Suite(.serialized)
+@MainActor
+struct SoundCheckEngineTests {
+    @Test
+    func targetPeakAndBypass() throws {
+        func gain(_ db: Double?, peak: Double? = nil, enabled: Bool = true, atmos: Bool = false) -> Float? {
+            DulcetSoundCheck.gain(enabled: enabled, trackGainDb: db, trackPeak: peak, isAtmos: atmos)
+        }
+        let adjusted = try #require(gain(-8))
+        #expect(abs(adjusted - 0.501187) < 0.00001)
+        #expect(gain(-3, peak: 2) == 0.5)
+        #expect(gain(4, peak: 0.2) == 1)
+        #expect(gain(-8, peak: 0) == gain(-8))
+        #expect(gain(nil, peak: 2) == nil)
+        #expect(gain(.nan) == nil)
+        #expect(gain(-8, enabled: false) == nil)
+        #expect(gain(-8, atmos: true) == nil)
+    }
+
+    @Test
+    func overlappingPlayersKeepBothItemMixes() async throws {
+        let outgoing = AVQueuePlayer()
+        let incoming = AVQueuePlayer()
+        outgoing.isMuted = true
+        incoming.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: outgoing, clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: true, makeCrossfadePlayer: { item in
+                incoming.insert(item, after: nil)
+                return incoming
+            }, audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        var first = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 6)))
+        first.soundCheckGain = 0.25
+        var next = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 6)),
+                        session: "next", attempt: "next")
+        next.soundCheckGain = 0.5
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .setCrossfade(commandID: .init("arm"), attemptID: first.attemptID, duration: 3))
+        try #require(await execute(engine, .preloadNext(commandID: .init("preload"), plan: next)) ==
+            .accepted(commandID: .init("preload")))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("both decoders must run during the fade", engine: engine, timeout: 15) {
+            guard let fade = engine.crossfadeStateForTesting() else { return false }
+            return fade.incomingRate > 0 && fade.outgoingRate > 0 &&
+                fade.incomingVolume > 0 && fade.outgoingVolume > 0
+        }
+        #expect(volume(outgoing.currentItem) == 0.25)
+        #expect(volume(incoming.currentItem) == 0.5)
+    }
+
+    private func volume(_ item: AVPlayerItem?) -> Float? {
+        var value: Float = 0
+        guard item?.audioMix?.inputParameters.first?.getVolumeRamp(
+            for: .zero, startVolume: &value, endVolume: nil, timeRange: nil
+        ) == true else { return nil }
+        return value
+    }
+
+    @Test
+    func gaplessUsesIncomingMixFromTimeZero() async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        player.volume = 0.75
+        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        var first = plan()
+        first.soundCheckGain = 0.25
+        var next = plan(session: "next", attempt: "next")
+        next.soundCheckGain = 0.5
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        try await waitUntil("first not attached", engine: engine) { player.currentItem != nil }
+        _ = await execute(engine, .preloadNext(commandID: .init("preload"), plan: next))
+        try await waitUntil("preload not attached", engine: engine) { player.items().count == 2 }
+        #expect(volume(player.currentItem) == 0.25)
+        #expect(volume(player.items().last) == 0.5)
+        // Moving to the crossfade decoder and back creates two fresh items on the same asset.
+        _ = await execute(engine, .setCrossfade(commandID: .init("arm"), attemptID: first.attemptID, duration: 1))
+        #expect(engine.preparedCrossfadeStateForTesting() != nil)
+        _ = await execute(engine, .setCrossfade(commandID: .init("zero"), attemptID: first.attemptID, duration: 0))
+        #expect(volume(player.items().last) == 0.5)
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("incoming item never played", engine: engine, timeout: 15) {
+            player.items().count == 1 && player.currentTime().seconds > 0
+        }
+        #expect(volume(player.currentItem) == 0.5)
+        #expect(player.volume == 0.75)
+    }
+}
+
 /// Real decoded PCM drives the boundary; these fail if overlap is merely reported without
 /// running both players, if the gain ignores master volume, or if a tail leaks playback events.
 @Suite(.serialized)

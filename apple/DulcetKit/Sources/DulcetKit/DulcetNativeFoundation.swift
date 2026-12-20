@@ -495,12 +495,14 @@ struct DulcetPlaybackSettingsPage: View {
         DulcetTVFormPage {
             DulcetStreamingQualitySection(store: store)
             DulcetDolbyAtmosSection(store: store)
+            DulcetSoundCheckSection()
             DulcetCrossfadeSection(store: store)
         }
 #else
         Form {
             DulcetStreamingQualitySection(store: store, inForm: true)
             DulcetDolbyAtmosSection(store: store, inForm: true)
+            DulcetSoundCheckSection()
             DulcetCrossfadeSection(store: store, inForm: true)
         }
 #if os(macOS)

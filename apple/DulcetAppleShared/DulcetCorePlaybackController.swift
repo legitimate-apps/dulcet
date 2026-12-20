@@ -1,3 +1,4 @@
+import Combine
 import DulcetCore
 import DulcetKit
 import Foundation
@@ -325,6 +326,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         self.artworkFetcher = artworkFetcher
         installEngineListener()
         engine.setRemoteCommandRouter(remoteBridge)
+        soundCheckChanges = NotificationCenter.default.publisher(for: DulcetSoundCheckSetting.didChange)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, let preload = self.preload, !preload.endHeld else { return }
+                    self.discardPreload(preload, reason: "sound-check")
+                    self.requestPreloadIfNeeded()
+                }
+            }
         downloadController?.setMediaBindingWillChangeHandler { [weak self] nextAccount in
             guard let self, !hasSameMediaBinding(as: nextAccount) else { return }
             invalidatePlaybackForMediaBindingChange()
@@ -442,6 +451,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
         }
     }
+    private var soundCheckChanges: AnyCancellable?
     private lazy var atmosOutput = DulcetAtmosOutputMonitor()
     /// The attempt whose plan asked for the mix, and whether the engine has it ready: the mark
     /// shows only then, so a stereo fallback or a refused mix never shows it.
@@ -1724,7 +1734,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private func prepare(_ plan: DulcetPlaybackPlan, for track: DulcetTrack) {
         Self.startLog.notice("start stage prepare")
-        let plan = withHeldArtwork(plan, for: track)
+        let plan = configuredPlan(plan, for: track, isAtmos: atmosAttempt?.attemptID == plan.attemptID.rawValue)
         execute(.prepare(commandID: commandID("prepare"), plan: plan)) { [weak self] outcome in
             guard case .accepted = outcome else {
                 self?.pendingStarts[plan.attemptID.rawValue] = nil
@@ -1738,7 +1748,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// start can come between them, which a separate stop's completion has to check for.
     private func handOver(_ plan: DulcetPlaybackPlan, for track: DulcetTrack) {
         Self.startLog.notice("start stage handover")
-        let plan = withHeldArtwork(plan, for: track)
+        let plan = configuredPlan(plan, for: track, isAtmos: atmosAttempt?.attemptID == plan.attemptID.rawValue)
         pendingStarts[plan.attemptID.rawValue]?.engineAutoplays = true
         execute(.handOver(commandID: commandID("skip"), plan: plan, playing: true)) { [weak self] outcome in
             guard case .accepted = outcome else {
@@ -2149,7 +2159,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             durationMilliseconds: track.duration?.playbackMilliseconds ?? -1,
             sourceContainer: track.sourceContainer?.coreContainer.name,
             artworkKey: track.artwork.remoteReference?.artworkKey,
-            atmos: track.hasAtmosMix
+            atmos: track.hasAtmosMix,
+            trackGainDb: track.trackGainDb.map { KotlinDouble(value: $0) },
+            trackPeak: track.trackPeak.map { KotlinDouble(value: $0) }
         )
     }
 
@@ -2466,8 +2478,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func deliverPreload(_ plan: DulcetPlaybackPlan) {
         let attemptID = plan.attemptID.rawValue
         var plan = plan
-        if let track = preload?.track, preload?.attemptID == attemptID {
-            plan = withHeldArtwork(plan, for: track)
+        if let preload, preload.attemptID == attemptID {
+            plan = configuredPlan(plan, for: preload.track,
+                                  isAtmos: preload.localMix != nil || preload.corePlan?.isAtmos == true)
         }
         let carriesArtwork = preload.map { carriesSystemSizeArtwork(plan, for: $0.track) } ?? false
         let carriesFirstPaint = plan.artworkImageData != nil
@@ -2630,11 +2643,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         artworkOperations[sessionID] = operation
     }
 
-    /// The plan with the cover already held for its track, if there is one.
-    private func withHeldArtwork(_ plan: DulcetPlaybackPlan, for track: DulcetTrack) -> DulcetPlaybackPlan {
+    /// Use the delivered rendition even when the original request asked for Atmos.
+    /// The item needs its level whether or not artwork is already available.
+    private func configuredPlan(_ plan: DulcetPlaybackPlan, for track: DulcetTrack, isAtmos: Bool) -> DulcetPlaybackPlan {
+        var plan = plan
+        plan.soundCheckGain = DulcetSoundCheck.gain(
+            enabled: DulcetSoundCheckSetting.isEnabled, trackGainDb: track.trackGainDb,
+            trackPeak: track.trackPeak, isAtmos: isAtmos
+        )
         guard plan.artworkImageData == nil, let reference = track.artwork.remoteReference,
               let data = firstPaintArtwork(for: reference) else { return plan }
-        var plan = plan
         plan.artworkImageData = data
         return plan
     }
@@ -3943,7 +3961,9 @@ extension DulcetReaderItem {
             releaseTypes: item.releaseTypes.split(separator: ",").map(String.init),
             discographyGroup: item.discographyGroup,
             releaseDate: item.releaseDate,
-            hasAtmosMix: item.atmos
+            hasAtmosMix: item.atmos,
+            trackGainDb: item.trackGainDb?.doubleValue,
+            trackPeak: item.trackPeak?.doubleValue
         )
     }
 

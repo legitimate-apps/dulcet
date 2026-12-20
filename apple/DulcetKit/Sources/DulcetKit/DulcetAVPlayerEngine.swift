@@ -2,6 +2,19 @@ import AVFoundation
 import Foundation
 import OSLog
 
+/// The server's ReplayGain reference is -18 LUFS. Aim at -16, attenuating only.
+/// A missing gain is distinct from a measured song that needs unity.
+public enum DulcetSoundCheck {
+    public static func gain(
+        enabled: Bool, trackGainDb: Double?, trackPeak: Double?, isAtmos: Bool
+    ) -> Float? {
+        guard enabled, !isAtmos, let trackGainDb, trackGainDb.isFinite else { return nil }
+        let target = pow(10.0, min(0, trackGainDb + 2) / 20)
+        guard let trackPeak, trackPeak.isFinite, trackPeak > 1 else { return Float(target) }
+        return Float(min(target, 1 / trackPeak))
+    }
+}
+
 enum DulcetAVPlayerEngineQueueLiveness: Sendable {
     case responsive(turnaroundSeconds: TimeInterval)
     case notResponsive(waitedSeconds: TimeInterval)
@@ -742,10 +755,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         seedArtwork(from: plan)
         if usesAVFoundationMediaStack {
             player.removeAllItems()
-            player.insert(context.item, after: nil)
-            if let preloaded {
-                player.insert(preloaded.item, after: context.item)
-            }
+            attachWhenMixed(context)
         }
         if usesAVFoundationMediaStack { installCrossfadeTimeObserver() }
         emit(.preparing(attemptID: plan.attemptID))
@@ -774,7 +784,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             completion(.rejected(commandID: commandID, reason: .invalidState))
             return
         }
-        if usesAVFoundationMediaStack, !player.items().contains(where: { $0 === current.item }) {
+        // A mixed current item can still be opening. Hold the preload until both are ready.
+        if usesAVFoundationMediaStack, current.loadingMix == nil,
+           !player.items().contains(where: { $0 === current.item }) {
             completion(.rejected(commandID: commandID, reason: .invalidState))
             return
         }
@@ -791,11 +803,70 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         preloaded = context
         seedArtwork(from: plan)
         if usesAVFoundationMediaStack {
-            if crossfadeDuration > 0 { prepareCrossfadeIncomingIfNeeded() }
-            else { player.insert(context.item, after: current.item) }
+            attachWhenMixed(context)
         }
         emit(.preparing(attemptID: plan.attemptID))
         completion(.accepted(commandID: commandID))
+    }
+
+    /// Resolve track IDs on the same asset and loader that will play the song. Even an
+    /// immediate play request cannot render an unadjusted sample before the mix is ready.
+    private func attachWhenMixed(_ context: PlayerItemContext) {
+        guard let gain = context.plan.soundCheckGain, gain.isFinite, (0..<1).contains(gain) else {
+            attach(context)
+            return
+        }
+        let item = context.item
+        context.loadingMix = Task { @MainActor [weak self, weak context] in
+            let tracks = try? await item.asset.loadTracks(withMediaType: .audio)
+            guard !Task.isCancelled, let context else { return }
+            var volume: Float = 1
+            if let tracks, !tracks.isEmpty {
+                let mix = AVMutableAudioMix()
+                mix.inputParameters = tracks.map { track in
+                    let input = AVMutableAudioMixInputParameters(track: track)
+                    input.setVolume(gain, at: .zero)
+                    return input
+                }
+                item.audioMix = mix
+            }
+            let mixed = item.audioMix?.inputParameters.first?.getVolumeRamp(
+                for: .zero, startVolume: &volume, endVolume: nil, timeRange: nil
+            ) == true
+            self?.enqueue { [volume] engine in
+                guard engine.isActive(context), !context.failureEmitted, !context.waitingForRefresh else { return }
+                context.loadingMix = nil
+                guard mixed else {
+                    engine.itemFailed(context)
+                    return
+                }
+                context.mixedVolume = volume
+                engine.attach(context)
+                if context === engine.current, context.playRequested {
+                    engine.player.playImmediately(atRate: engine.desiredRate)
+                }
+            }
+        }
+    }
+
+    private func attach(_ context: PlayerItemContext) {
+        if context === current {
+            player.insert(context.item, after: nil)
+            if let preloaded, preloaded.loadingMix == nil, !preloaded.failureEmitted {
+                if crossfadeDuration > 0 { prepareCrossfadeIncomingIfNeeded() }
+                else { player.insert(preloaded.item, after: context.item) }
+            }
+        } else if let current, current.loadingMix == nil {
+            if player.currentItem == nil || current.endEmitted {
+                // The outgoing song ended while the preload was opening.
+                player.insert(context.item, after: nil)
+                if current.playRequested { player.playImmediately(atRate: desiredRate) }
+            } else if crossfadeDuration > 0 {
+                prepareCrossfadeIncomingIfNeeded()
+            } else {
+                player.insert(context.item, after: current.item)
+            }
+        }
     }
 
     private func discardPreloadedItem(_ context: PlayerItemContext) {
@@ -1341,13 +1412,13 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// loader (the clone previously made at the boundary). There is no second plan or fetcher.
     private func prepareCrossfadeIncomingIfNeeded() {
         guard usesAVFoundationMediaStack, crossfadeDuration > 0,
-              preparedCrossfadeIncoming == nil, current != nil,
-              let incoming = preloaded, !incoming.failureEmitted, !incoming.waitingForRefresh else { return }
+              preparedCrossfadeIncoming == nil, let current, current.loadingMix == nil,
+              let incoming = preloaded, incoming.loadingMix == nil,
+              !incoming.failureEmitted, !incoming.waitingForRefresh else { return }
         if player.items().contains(where: { $0 === incoming.item }) {
-            let asset = incoming.item.asset
             player.remove(incoming.item)
             incoming.invalidate()
-            incoming.item = AVPlayerItem(asset: asset)
+            incoming.cloneItem()
             observe(incoming)
         }
         let incomingPlayer = makeCrossfadePlayer(incoming.item)
@@ -1394,11 +1465,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func returnPreparedIncomingToNativeQueue() {
         guard let prepared = preparedCrossfadeIncoming else { return }
         let incoming = prepared.context
-        let asset = incoming.item.asset
         discardPreparedIncomingPlayer()
         guard preloaded === incoming, !incoming.failureEmitted, !incoming.waitingForRefresh else { return }
         incoming.invalidate()
-        incoming.item = AVPlayerItem(asset: asset)
+        incoming.cloneItem()
         observe(incoming)
         let after = current.flatMap { context in
             player.items().contains(where: { $0 === context.item }) ? context.item : nil
@@ -2058,6 +2128,13 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         #endif
         if !context.progressBegan {
+            if context.plan.soundCheckGain != nil {
+                let gain = context.mixedVolume ?? 1
+                let mixed = context.mixedVolume != nil
+                Self.log.notice("Sound Check start gain=\(gain, privacy: .public) mix=\(mixed, privacy: .public)")
+            } else {
+                Self.log.notice("Sound Check start bypass")
+            }
             context.progressBegan = true
             context.cancelStartupRecovery()
             context.progressStartWallClock = clock.wallClockNow
@@ -2294,6 +2371,8 @@ private final class QueueLivenessProbeResult: @unchecked Sendable {
 private final class PlayerItemContext: @unchecked Sendable {
     let plan: DulcetPlaybackPlan
     var item: AVPlayerItem
+    var loadingMix: Task<Void, Never>?
+    var mixedVolume: Float?
     let loader: DulcetAVAssetResourceLoaderDelegate
     var isPreloaded: Bool
     var observers: [NSKeyValueObservation] = []
@@ -2338,7 +2417,14 @@ private final class PlayerItemContext: @unchecked Sendable {
         self.rate = rate
     }
 
+    func cloneItem() {
+        // AVPlayerItem's NSCopying implementation keeps the asset and the installed audio mix.
+        if mixedVolume != nil, let copy = item.copy() as? AVPlayerItem { item = copy }
+        else { item = AVPlayerItem(asset: item.asset) }
+    }
+
     func invalidate() {
+        loadingMix?.cancel()
         cancelStartupRecovery()
         observers.forEach { $0.invalidate() }
         observers.removeAll()

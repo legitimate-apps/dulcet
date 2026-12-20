@@ -78,14 +78,18 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
                   album: String? = nil, albumID: String? = nil, year: Int? = nil, artwork: String?,
                   songCount: Int? = nil, albumCount: Int? = nil, duration: Int64? = nil,
                   sourceContainer: String? = nil, playability: String? = nil,
-                  hasAtmosMix: Bool = false) -> DulcetReaderItem {
+                  hasAtmosMix: Bool = false,
+                  trackGainDb: Double? = nil,
+                  trackPeak: Double? = nil) -> DulcetReaderItem {
             DulcetReaderItem(kind: kind, providerInstanceID: serverID, rawID: id, title: title,
                 artistName: artist, artistRawID: artistID, albumTitle: album, albumRawID: albumID,
                 year: year, genre: nil, durationMilliseconds: duration, songCount: songCount,
                 albumCount: albumCount, discNumber: nil, trackNumber: nil, sourceContainer: sourceContainer,
                 artworkKey: artwork, owner: nil, favourite: nil, rating: nil, playCount: nil,
                 playability: playability, detailComplete: false, metadataMissing: false,
-                hasAtmosMix: hasAtmosMix)!
+                hasAtmosMix: hasAtmosMix,
+                trackGainDb: trackGainDb,
+                trackPeak: trackPeak)!
         }
         return DulcetMyLibrarySnapshot(
             availability: DulcetMyLibraryAvailability(rawValue: publication.availability) ?? .unknown,
@@ -106,7 +110,9 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
                      album: $0.albumTitle, albumID: $0.albumRawId, artwork: $0.artworkKey,
                      duration: $0.durationMilliseconds >= 0 ? $0.durationMilliseconds : nil,
                      sourceContainer: $0.sourceContainer, playability: $0.playability,
-                     hasAtmosMix: $0.atmos)
+                     hasAtmosMix: $0.atmos,
+                     trackGainDb: $0.trackGainDb?.doubleValue,
+                     trackPeak: $0.trackPeak?.doubleValue)
             },
             savedSongCounts: publication.memberSongCounts.mapValues { $0.intValue })
     }
