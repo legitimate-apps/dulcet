@@ -8356,6 +8356,9 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-20 — Sound Check measurements (§29.2).** Dulcet Server fills missing ReplayGain fields
+for OpenSubsonic and Dulcet API v1 using a resumable background pass. Playback remains a client choice.
+
 **2026-12-20 — Repair of offline mixes (§14.5, §29.4).** A failed local mix start retries stereo.
 A repaired original cannot inherit its predecessor's mix. Fill checks delivered bytes before claiming
 cache space and waits after server or transport failures.
@@ -16414,6 +16417,22 @@ them.
   sends one `songId` per entry, and Ktor's parser would keep only the first 1000.
 
 ### 29.2 Scanner
+
+**Loudness (OBSERVED in server LoudnessTest and local ffmpeg checks).** Each ReplayGain tag
+takes precedence independently in OpenSubsonic `replayGain` and Dulcet API v1 `loudness`.
+Missing fields appear as measurements become available. The server stores measurements separately
+and never writes audio files. Track gain in dB is −18 minus integrated LUFS from ffmpeg ebur128.
+The album pools each song’s 400 ms blocks at 100 ms intervals in 0.1 LU bins, applying the −70 LUFS
+absolute gate and the relative gate 10 LU below the preliminary mean energy level. No block crosses
+a track boundary. Audio below the gate receives zero gain. True peaks are linear full-scale ratios,
+possibly above 1, with the largest track peak used for the album.
+
+On startup and after catalog changes, a finite pass analyzes pending songs, including tagged songs
+needed for album measurements. Alternate Atmos files are outside the song queue. Replacing a file
+invalidates its measurement. Album membership changes reuse unchanged songs’ blocks. A failed decode
+stays pending for a later pass. `--loudness-workers` (`DULCET_LOUDNESS_WORKERS`) accepts 0 to 4,
+default 1, with 0 disabling analysis. Workers run ffmpeg under `nice -n 19` and defer new decodes
+during scans and transcodes.
 
 - Tags are read with ffprobe, one process per changed file, with up to four running at a time.
   ffprobe and ffmpeg accept only the file protocol and self-contained audio demuxers, excluding

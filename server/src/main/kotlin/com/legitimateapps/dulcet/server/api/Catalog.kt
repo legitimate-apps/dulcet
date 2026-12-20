@@ -24,7 +24,7 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
         SELECT t.id, t.path, t.title, t.sort_title, t.album, t.album_id, t.artist, t.artist_id, t.album_artist, t.album_artist_id,
                t.track_no, t.disc_no, t.year, t.release_date, t.genre, t.duration, t.bitrate, t.sample_rate, t.channels, t.bit_depth,
                t.suffix, t.content_type, t.size, t.created, t.mbz_recording_id, t.mbz_track_id, t.has_embedded_art, t.comment, t.bpm,
-               t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, t.rg_album_peak, t.codec,
+               ${com.legitimateapps.dulcet.server.media.EFFECTIVE_GAINS}, t.codec,
                a.starred AS u_starred, a.rating AS u_rating, a.play_count AS u_play_count, a.played AS u_played,
                li.added AS u_added, al.art_track_id AS al_art_track, al.folder_art AS al_folder_art
         FROM track t
@@ -65,12 +65,12 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
                 "id", "path", "title", "sort_title", "album", "album_id", "artist", "artist_id", "album_artist", "album_artist_id",
                 "track_no", "disc_no", "year", "release_date", "genre", "duration", "bitrate", "sample_rate", "channels", "bit_depth",
                 "suffix", "content_type", "size", "created", "mbz_recording_id", "mbz_track_id", "has_embedded_art", "comment", "bpm",
-                "rg_track_gain", "rg_track_peak", "rg_album_gain", "rg_album_peak", "u_starred", "u_rating", "u_play_count", "u_played",
+                "effective_track_gain", "effective_track_peak", "effective_album_gain", "effective_album_peak", "u_starred", "u_rating", "u_play_count", "u_played",
                 "u_added", "al_art_track", "al_folder_art", "codec",
             )
             private val INTS = setOf("track_no", "disc_no", "year", "bitrate", "sample_rate", "channels", "bit_depth", "bpm", "u_rating", "u_play_count")
             private val LONGS = setOf("size", "created", "u_starred", "u_played", "u_added")
-            private val DOUBLES = setOf("duration", "rg_track_gain", "rg_track_peak", "rg_album_gain", "rg_album_peak")
+            private val DOUBLES = setOf("duration", "effective_track_gain", "effective_track_peak", "effective_album_gain", "effective_album_peak")
 
             fun from(row: Db.Row): SongRow = SongRow(
                 COLUMNS.associateWith { column ->
@@ -138,10 +138,10 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
         this["musicBrainzId"] = r["mbz_recording_id"] ?: ""
         genres.forEach { genre -> add("genres") { this["name"] = genre } }
         child("replayGain") {
-            r["rg_track_gain"]?.let { this["trackGain"] = it }
-            r["rg_album_gain"]?.let { this["albumGain"] = it }
-            r["rg_track_peak"]?.let { this["trackPeak"] = it }
-            r["rg_album_peak"]?.let { this["albumPeak"] = it }
+            r["effective_track_gain"]?.let { this["trackGain"] = it }
+            r["effective_album_gain"]?.let { this["albumGain"] = it }
+            r["effective_track_peak"]?.let { this["trackPeak"] = it }
+            r["effective_album_peak"]?.let { this["albumPeak"] = it }
         }
         this["channelCount"] = r["channels"]
         this["samplingRate"] = r["sample_rate"]

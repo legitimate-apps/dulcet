@@ -58,6 +58,7 @@ class TranscodeBusyException : Exception("Transcode capacity reached")
 
 class Transcoder(private val ffmpeg: String) {
     private val slots = java.util.concurrent.Semaphore(4)
+    val active: Boolean get() = slots.availablePermits() < 4
     fun start(source: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?, offsetSeconds: Int): Process {
         val command = buildList {
             add(ffmpeg); add("-hide_banner"); add("-loglevel"); add("error"); add("-nostdin")

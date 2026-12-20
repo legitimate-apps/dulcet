@@ -6778,7 +6778,10 @@ components:
 
     Loudness:
       type: object
-      description: ReplayGain-style values.
+      description: |
+        ReplayGain values. Gains are in dB and peaks are linear full-scale ratios that can exceed 1.
+        Dulcet Server prefers each supplied tag and fills missing fields from EBU R128 measurements
+        referenced to -18 LUFS. Fields can be absent while analysis is pending.
       properties:
         trackGainDb: {type: number}
         trackPeak: {type: number}
