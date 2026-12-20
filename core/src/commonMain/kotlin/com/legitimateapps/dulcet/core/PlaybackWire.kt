@@ -74,7 +74,8 @@ public data class PlaybackDeviceProfile(
     }
 
     /** The server silently rejects an unrecognised wrapper, so this shape is intentionally flat. */
-    internal fun toFlatClientInfoJson(): String = buildJsonObject {
+    internal fun toFlatClientInfoJson(atmos: Boolean): String = buildJsonObject {
+        if (atmos) put("atmos", true)
         put("name", name)
         put("platform", platform)
         put("maxAudioBitrate", maxAudioBitrate)
@@ -131,7 +132,23 @@ public data class PlaybackResolveRequest(
     val deviceProfile: PlaybackDeviceProfile,
     val legacyPreference: LegacyPlaybackPreference,
     val legacyTimeOffset: Duration? = null,
+    val atmos: Boolean = false,
 ) {
+    // Keep the initializer exported to Swift before Atmos was added.
+    public constructor(
+        playbackSessionId: PlaybackSessionId,
+        attemptId: AttemptId,
+        itemId: ProviderItemId,
+        sourceContainer: AudioContainer,
+        supportsTranscodingExtension: Boolean,
+        deviceProfile: PlaybackDeviceProfile,
+        legacyPreference: LegacyPlaybackPreference,
+        legacyTimeOffset: Duration?,
+    ) : this(
+        playbackSessionId, attemptId, itemId, sourceContainer, supportsTranscodingExtension,
+        deviceProfile, legacyPreference, legacyTimeOffset, atmos = false,
+    )
+
     init {
         require(
             legacyTimeOffset == null ||
@@ -150,9 +167,10 @@ public data class PlaybackResolveRequest(
      * ([acceptedContainers]). Where the request carried no hint of its own, a source this device
      * plays at or below the cap is streamed as the original instead, read before the stream
      * ([LegacyPlaybackPreference.originalWhenItFits]).
-     * [StreamingQuality.Original] returns this request unchanged. Never applied to a download.
+     * Atmos and [StreamingQuality.Original] leave this request unchanged. Never applied to a download.
      */
     public fun withStreamingQuality(quality: StreamingQuality): PlaybackResolveRequest {
+        if (atmos) return this
         val capKbps = quality.maxBitRateKbps ?: return this
         val capBitsPerSecond = capKbps * 1_000
         return copy(
@@ -455,13 +473,15 @@ public class PlaybackWireClient private constructor(
         plan: RemotePlaybackWirePlan,
         purpose: PlaybackWireRequestPurpose = PlaybackWireRequestPurpose.CurrentPlayback,
         range: PlaybackByteRange? = null,
-    ): PlaybackLoadResult = load(plan, purpose, range, allowBadRequestReresolution = true)
+    ): PlaybackLoadResult = load(plan, purpose, range, retry = null)
+
+    private enum class Retry { BadRequest, MissingMix }
 
     private suspend fun load(
         plan: RemotePlaybackWirePlan,
         purpose: PlaybackWireRequestPurpose,
         range: PlaybackByteRange?,
-        allowBadRequestReresolution: Boolean,
+        retry: Retry?,
     ): PlaybackLoadResult {
         require(plan.itemId.providerInstanceId == account.providerInstanceId)
         return try {
@@ -479,16 +499,26 @@ public class PlaybackWireClient private constructor(
                     plan = if (range == null) plan.recording(validation.contentLength) else plan,
                     validation = validation,
                     requestTrace = response.requestTrace,
-                    didReresolveAfterBadRequest = !allowBadRequestReresolution,
+                    didReresolveAfterBadRequest = retry == Retry.BadRequest,
                 )
             }
             validation as PlaybackStreamValidationResult.Failure
+            val missing = validation.error == DomainError.Server.Known(70)
             if (
-                allowBadRequestReresolution &&
+                retry == null &&
+                plan.parameters["rendition"] == "atmos" &&
+                (range == null || range.start == 0L) &&
+                missing
+            ) {
+                return reresolve(plan, purpose, range, Retry.MissingMix)
+            }
+            if (
+                retry == null &&
+                !missing &&
                 plan.path == PlaybackDeliveryPath.ExtensionTranscode &&
                 validation.statusCode == BAD_REQUEST
             ) {
-                return reresolveAfterBadRequest(plan, purpose, range)
+                return reresolve(plan, purpose, range, Retry.BadRequest)
             }
             val isTranscoded = plan.isTranscoded()
             transcodeBudget.observeFailure(purpose, isTranscoded, validation.error)
@@ -498,37 +528,41 @@ public class PlaybackWireClient private constructor(
                 plan = plan,
                 shape = validation.shape,
                 statusCode = validation.statusCode,
-                didReresolveAfterBadRequest = !allowBadRequestReresolution,
+                didReresolveAfterBadRequest = retry == Retry.BadRequest,
             )
         } catch (_: CancellationException) {
-            loadFailure(plan, DomainError.Transport.Cancelled, !allowBadRequestReresolution)
+            loadFailure(plan, DomainError.Transport.Cancelled, retry == Retry.BadRequest)
         } catch (failure: AuthenticatedEndpointFailure) {
-            loadFailure(plan, failure.error, !allowBadRequestReresolution)
+            loadFailure(plan, failure.error, retry == Retry.BadRequest)
         } catch (failure: Throwable) {
             loadFailure(
                 plan,
                 mapAccountConnectionFailure(failure),
-                !allowBadRequestReresolution,
+                retry == Retry.BadRequest,
             )
         }
     }
 
-    private suspend fun reresolveAfterBadRequest(
+    private suspend fun reresolve(
         stalePlan: RemotePlaybackWirePlan,
         purpose: PlaybackWireRequestPurpose,
         range: PlaybackByteRange?,
+        retry: Retry,
     ): PlaybackLoadResult {
         val nextAttemptId = attemptIdSource.nextAttemptId()
         check(nextAttemptId != stalePlan.attemptId) {
             "PlaybackAttemptIdSource returned the current attempt identity"
         }
-        val refreshedRequest = stalePlan.resolutionRequest.copy(attemptId = nextAttemptId)
+        val refreshedRequest = stalePlan.resolutionRequest.copy(
+            attemptId = nextAttemptId,
+            atmos = retry != Retry.MissingMix && stalePlan.resolutionRequest.atmos,
+        )
         val resolution = resolve(refreshedRequest)
         if (resolution is PlaybackResolutionResult.Failed) {
             return loadFailure(
                 stalePlan,
                 resolution.error,
-                didReresolveAfterBadRequest = true,
+                didReresolveAfterBadRequest = retry == Retry.BadRequest,
             )
         }
         val refreshedPlan = (resolution as PlaybackResolutionResult.Resolved).plan
@@ -538,7 +572,7 @@ public class PlaybackWireClient private constructor(
             plan = refreshedPlan,
             purpose = purpose,
             range = range,
-            allowBadRequestReresolution = false,
+            retry = retry,
         )
     }
 
@@ -564,7 +598,7 @@ public class PlaybackWireClient private constructor(
                 "mediaId" to request.itemId.rawId,
                 "mediaType" to MEDIA_TYPE_SONG,
             ),
-            jsonBody = request.deviceProfile.toFlatClientInfoJson(),
+            jsonBody = request.deviceProfile.toFlatClientInfoJson(request.atmos),
         )
         responseError(response)?.let { return PlaybackResolutionResult.Failed(it) }
         val decision = parseTranscodeDecision(response.body)
@@ -572,19 +606,11 @@ public class PlaybackWireClient private constructor(
         if (decision.canDirectPlay) {
             val container = decision.sourceContainer
                 ?: return PlaybackResolutionResult.Failed(DomainError.Protocol.MalformedEnvelope)
+            if (decision.atmos && !request.atmos) {
+                return PlaybackResolutionResult.Failed(DomainError.Protocol.MalformedEnvelope)
+            }
             return PlaybackResolutionResult.Resolved(
-                RemotePlaybackWirePlan(
-                    playbackSessionId = request.playbackSessionId,
-                    attemptId = request.attemptId,
-                    itemId = request.itemId,
-                    path = PlaybackDeliveryPath.ExtensionDirect,
-                    deliveryProtocol = PlaybackDeliveryProtocol.HttpProgressive,
-                    expectedContainer = container,
-                    transcode = PlaybackWireTranscodeDecision.DirectPlay,
-                    endpoint = LEGACY_STREAM_ENDPOINT,
-                    parameters = mapOf("id" to request.itemId.rawId),
-                    resolutionRequest = request,
-                ),
+                directPlan(request, PlaybackDeliveryPath.ExtensionDirect, container, decision.atmos),
             )
         }
         if (decision.canTranscode) {
@@ -627,7 +653,7 @@ public class PlaybackWireClient private constructor(
      * doubt. A server-offset request always keeps it: `timeOffset` needs a transcode.
      */
     private suspend fun withoutAHintTheSourceMeets(request: PlaybackResolveRequest): PlaybackResolveRequest {
-        if (!request.legacyPreference.originalWhenItFits) return request
+        if (request.atmos || !request.legacyPreference.originalWhenItFits) return request
         val capKbps = request.legacyPreference.maxBitRateKbps ?: return request
         if (request.legacyTimeOffset != null) return request
         if (request.deviceProfile.directPlayProfiles.none { request.sourceContainer in it.containers }) {
@@ -652,7 +678,31 @@ public class PlaybackWireClient private constructor(
         null
     }
 
+    private fun directPlan(
+        request: PlaybackResolveRequest,
+        path: PlaybackDeliveryPath,
+        container: AudioContainer,
+        atmos: Boolean,
+    ) = RemotePlaybackWirePlan(
+        playbackSessionId = request.playbackSessionId,
+        attemptId = request.attemptId,
+        itemId = request.itemId,
+        path = path,
+        deliveryProtocol = PlaybackDeliveryProtocol.HttpProgressive,
+        expectedContainer = container,
+        transcode = PlaybackWireTranscodeDecision.DirectPlay,
+        endpoint = LEGACY_STREAM_ENDPOINT,
+        parameters = buildMap {
+            put("id", request.itemId.rawId)
+            if (atmos) put("rendition", "atmos")
+        },
+        resolutionRequest = request,
+    )
+
     private fun resolveLegacy(request: PlaybackResolveRequest): RemotePlaybackWirePlan {
+        if (request.atmos) {
+            return directPlan(request, PlaybackDeliveryPath.Legacy, AudioContainer.Mp4, atmos = true)
+        }
         val preference = request.legacyPreference
         val parameters = linkedMapOf("id" to request.itemId.rawId).apply {
             preference.format?.let { put("format", it.wireName()) }
@@ -810,6 +860,7 @@ internal class KtorPlaybackEndpointTransport(
 
 private data class ParsedTranscodeDecision(
     val canDirectPlay: Boolean,
+    val atmos: Boolean,
     val canTranscode: Boolean,
     val reasons: List<String>,
     val transcodeParams: String?,
@@ -827,12 +878,15 @@ private fun parseTranscodeDecision(body: ByteArray): ParsedTranscodeDecision? = 
     if (envelope.requiredString("status") != "ok") return null
     val decision = envelope["transcodeDecision"] as? JsonObject ?: return null
     val canDirectPlay = decision.requiredBoolean("canDirectPlay") ?: return null
+    val atmos = "rendition" in decision
+    if (atmos && (!canDirectPlay || decision.requiredString("rendition") != "atmos")) return null
     val canTranscode = decision.requiredBoolean("canTranscode") ?: return null
     val reasons = (decision["transcodeReason"] as? JsonArray)?.map { element ->
         (element as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull ?: return null
     } ?: emptyList()
     ParsedTranscodeDecision(
         canDirectPlay = canDirectPlay,
+        atmos = atmos,
         canTranscode = canTranscode,
         reasons = reasons,
         transcodeParams = decision.optionalString("transcodeParams"),

@@ -86,6 +86,23 @@ class PlaybackWireLoadingTest {
     }
 
     @Test
+    fun aMissingStereoTranscodeIsNotRetriedEvenOnHttp400() = runTest {
+        val missing = """{"subsonic-response":{"status":"failed","error":{"code":70,"message":"missing"}}}"""
+        val transport = QueueTransport(
+            posts = ArrayDeque(listOf(decisionResponse(FIRST_PLAN))),
+            gets = ArrayDeque(listOf(response(400, missing.encodeToByteArray(), "application/json"))),
+        )
+        val client = PlaybackWireClient(ACCOUNT, transport)
+        val plan = resolved(client, resolveRequest(FIRST_ATTEMPT))
+        assertEquals(PlaybackDeliveryPath.ExtensionTranscode, plan.path)
+
+        val failure = assertIs<PlaybackLoadResult.Failed>(client.load(plan))
+
+        assertEquals(DomainError.Server.Known(70), failure.error)
+        assertEquals(listOf("POST", "GET"), transport.requests.map(Request::method))
+    }
+
+    @Test
     fun secondPathABadRequestIsTerminal() = runTest {
         val transport = QueueTransport(
             posts = ArrayDeque(listOf(decisionResponse(FIRST_PLAN), decisionResponse(SECOND_PLAN))),

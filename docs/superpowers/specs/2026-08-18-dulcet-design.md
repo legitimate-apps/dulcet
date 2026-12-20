@@ -16475,6 +16475,10 @@ only when a direct play profile and the bitrate limit allow it. Otherwise normal
 Request `rendition=atmos` on `stream` or `download` with the same song ID and permissions to receive
 the original mix bytes. An unavailable rendition returns error 70.
 
+The client asks for Dolby Atmos only when the listener’s Atmos setting allows it and the song is
+marked for Atmos. As in Apple Music, the streaming quality cap does not apply to the mix. If the
+mix returns error 70 at the start of playback, the client retries the same song once in stereo.
+
 ### 29.4.1 Listen Now
 
 Recent playlist picks use only playlist contexts recorded in that user's play history, with playlist visibility and catalog permissions applied. The app's Continue Listening action resumes the existing queue and its position. Plain REST has no playlist play history; it does not fabricate one.
