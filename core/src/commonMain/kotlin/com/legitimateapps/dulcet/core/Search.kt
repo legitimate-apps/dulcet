@@ -34,6 +34,7 @@ public data class SearchResultItem(
     val mediaSourceId: String?,
     val artworkKey: String?,
     val albumRawId: String? = null,
+    val atmos: Boolean = false,
 )
 
 public data class SearchPageRequest(
@@ -939,6 +940,7 @@ private fun parseResults(
             discNumber = track.searchInt("discNumber"),
             trackNumber = track.searchInt("track"),
             sourceContainer = track.searchAudioContainer(),
+            atmos = track.hasAtmosMix(),
             mediaSourceId = null,
             artworkKey = track.searchOptionalOpaqueId("coverArt"),
             albumRawId = track.searchOptionalOpaqueId("albumId"),

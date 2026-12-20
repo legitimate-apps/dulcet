@@ -56,7 +56,25 @@ public class ApplePlaybackAutoplayTrackDto(
     public val durationMilliseconds: Long,
     public val sourceContainer: String?,
     public val artworkKey: String?,
+    public val atmos: Boolean = false,
 ) {
+    // Keep the initializer exported to Swift before Atmos was added.
+    public constructor(
+        rawId: String,
+        title: String,
+        credits: List<ApplePlaybackQueueCreditDto>,
+        albumTitle: String?,
+        albumRawId: String?,
+        discNumber: Int,
+        trackNumber: Int,
+        durationMilliseconds: Long,
+        sourceContainer: String?,
+        artworkKey: String?,
+    ) : this(
+        rawId, title, credits, albumTitle, albumRawId, discNumber, trackNumber,
+        durationMilliseconds, sourceContainer, artworkKey, atmos = false,
+    )
+
     internal fun toCacheRecord(): CacheTrackRecord = CacheTrackRecord(
         rawId = rawId,
         albumRawId = albumRawId,
@@ -69,6 +87,7 @@ public class ApplePlaybackAutoplayTrackDto(
         discNumber = discNumber.takeIf { it >= 0 },
         trackNumber = trackNumber.takeIf { it >= 0 },
         durationMilliseconds = durationMilliseconds.takeIf { it >= 0 },
+        atmos = atmos,
         sourceContainer = sourceContainer?.let { name -> AudioContainer.entries.firstOrNull { it.name == name } },
         artworkKey = artworkKey,
     )
