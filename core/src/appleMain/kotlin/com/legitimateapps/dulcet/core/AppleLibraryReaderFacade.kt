@@ -691,7 +691,7 @@ public class AppleLibraryReaderClient internal constructor(
 /** A session and what closing it releases; the production one owns its database and transport. */
 internal class AppleLibraryReaderComposition(
     val session: LibraryReaderSession,
-    val searchConfig: LibrarySearchConfig = LibrarySearchConfig(),
+    val searchConfig: LibrarySearchConfig = LibrarySearchConfig(searchLyrics = true),
     val release: () -> Unit = {},
 )
 

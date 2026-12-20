@@ -6,14 +6,24 @@ import Testing
 /// what is decided, and so what a wrong change would flip, is tested here.
 @MainActor
 struct SearchTopResultTests {
-    private func row(_ kind: String, _ rawID: String, title: String, rank: Int? = nil) throws -> DulcetReaderSearchRow {
+    private func row(_ kind: String, _ rawID: String, title: String, rank: Int? = nil, line: String? = nil) throws -> DulcetReaderSearchRow {
         try #require(DulcetReaderSearchRow(
             kind: kind, providerInstanceID: "provider-top", rawID: rawID, title: title,
             credits: [(role: "artist", name: "Pavement", rawID: nil)], albumTitle: nil, year: nil,
             durationMilliseconds: 160_000, discNumber: nil, trackNumber: nil, sourceContainer: nil,
             mediaSourceID: nil, artworkKey: "al-\(rawID)", source: "server", favourite: nil, rating: nil,
-            playability: nil, relevanceRank: rank
+            playability: nil, relevanceRank: rank, lyricLine: line
         ))
+    }
+
+    @Test func lyricBelongsToTheMatchOnly() throws {
+        let plain = try row("track", "t", title: "Wharf")
+        let match = try row("track", "t", title: "Wharf", line: "Blue clocks unwind along the quay")
+        #expect(plain.id == match.id)
+        #expect(plain.result.subtitle == match.result.subtitle)
+        #expect(plain.result.lyricLine == nil)
+        #expect(publication([match], top: 0).topResult?.result.lyricLine == "Blue clocks unwind along the quay")
+        #expect(publication([match], top: nil).mixedResults.first?.lyricLine == match.result.lyricLine)
     }
 
     private func publication(_ rows: [DulcetReaderSearchRow], top: Int?) -> DulcetReaderSearchPublication {

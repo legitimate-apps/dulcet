@@ -3473,7 +3473,7 @@
               "test": "DulcetMacAccountConnectAppTest/searchQueryRanksAndActivatesTrackThroughHostedAppUI"
             }
           ],
-          "reason": "apple-ci executes CONF-41 in the macosArm64 core-conformance runtime, and in the same job drives search through the macOS app's own UI: the query is typed into the production search field after it is made first responder, the ranked rows are read back from the real NSTableView, and Return on the canary row is observed to replace exactly one queue with the search-sourced playback intent. A negative control in the same test requires that rendering results alone replaces none. The playback controller is a double, so what is observed is the playback INTENT -- which is exactly what this cell's promotion condition asked for -- not audio."
+          "reason": "apple-ci executes CONF-41 in the macosArm64 core-conformance runtime, and in the same job drives search through the macOS app's own UI: the query is typed into the production search field after it is made first responder, the ranked rows are read back from the real NSTableView, and Return on the canary row is observed to replace exactly one queue with the search-sourced playback intent. A negative control in the same test requires that rendering results alone replaces none. The playback controller is a double, so what is observed is the playback INTENT -- which is exactly what this cell's promotion condition asked for -- not audio. Local macOS check with dulcetLyricsSearch v1 (2026-12-20). The hosted Mac table displayed the lyric and Return started the selected song."
         },
         "ios": {
           "status": "shipped",
@@ -3491,7 +3491,7 @@
               "test": "DulcetiOSUITests/testSimulatorSearchQueryRanksAndActivatesTrackOnIPhone"
             }
           ],
-          "reason": "apple-ci executes CONF-41 in the iosSimulatorArm64 core-conformance runtime, and in the same job drives search through the iPhone app's own UI on a simulator, observing the ranked merged rows render and an activation start the search-sourced queue. What is observed is the playback intent, not audio."
+          "reason": "apple-ci executes CONF-41 in the iosSimulatorArm64 core-conformance runtime, and in the same job drives search through the iPhone app's own UI on a simulator, observing the ranked merged rows render and an activation start the search-sourced queue. What is observed is the playback intent, not audio. Local simulator check with dulcetLyricsSearch v1 (2026-12-20). An exact line and a substituted word found the same song. The line wrapped at the largest text size, the accessible name included it, and tapping the row started playback."
         },
         "ipados": {
           "status": "shipped",
@@ -3509,7 +3509,7 @@
               "test": "DulcetiOSUITests/testSimulatorSearchQueryRanksAndActivatesTrackOnIPadOS"
             }
           ],
-          "reason": "apple-ci executes CONF-41 in the iosSimulatorArm64 core-conformance runtime, which is the same binary slice the iPad app runs, and in the same job drives search through the iPad app's own regular-width UI on a simulator, observing the ranked merged rows render and an activation start the search-sourced queue. The iPad run is its own run: an iPhone run does not evidence it. What is observed is the playback intent, not audio."
+          "reason": "apple-ci executes CONF-41 in the iosSimulatorArm64 core-conformance runtime, which is the same binary slice the iPad app runs, and in the same job drives search through the iPad app's own regular-width UI on a simulator, observing the ranked merged rows render and an activation start the search-sourced queue. The iPad run is its own run: an iPhone run does not evidence it. What is observed is the playback intent, not audio. Local simulator check with dulcetLyricsSearch v1 (2026-12-20). The regular-width result showed the matching line and tapping the song started playback."
         },
         "tvos": {
           "status": "shipped",
@@ -3527,7 +3527,7 @@
               "test": "DulcetTVUITests/testSimulatorSearchQueryRanksAndActivatesTrack"
             }
           ],
-          "reason": "apple-ci executes CONF-41 in the tvosSimulatorArm64 core-conformance runtime, and in the same job drives search through the tvOS app's own UI on a simulator, observing the ranked merged rows render and an activation start the search-sourced queue. What is observed is the playback intent, not audio."
+          "reason": "apple-ci executes CONF-41 in the tvosSimulatorArm64 core-conformance runtime, and in the same job drives search through the tvOS app's own UI on a simulator, observing the ranked merged rows render and an activation start the search-sourced queue. What is observed is the playback intent, not audio. Local simulator check with dulcetLyricsSearch v1 (2026-12-20). The remote reached the matching tile, Select opened Now Playing, and a substituted word still found the song."
         },
         "android": {
           "status": "shipped",

@@ -2,6 +2,8 @@ package com.legitimateapps.dulcet.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -252,6 +254,7 @@ internal data class LibrarySearchConfig(
      * is waiting through it too. The figure is ASSUMED.
      */
     val serverAnswerDeadlineMillis: Long = 8_000,
+    val searchLyrics: Boolean = false,
 ) {
     init {
         require(debounceMillis >= 0)
@@ -311,6 +314,8 @@ internal data class LibrarySearchRow(
      * every other server. After the person's own listening, breaks ties for the Top Result.
      */
     val listens: Long? = null,
+    val lyricLine: String? = null,
+    val lyricOnly: Boolean = false,
 )
 
 internal data class LibrarySearchPublication(
@@ -380,6 +385,8 @@ internal class LibrarySearchSession(
     private var closed = false
     private var scope: SearchScope = SearchScope.DeviceWhileServerPending
     private var items: List<SearchResultItem> = emptyList()
+    private var lyricOnly: Set<ProviderItemId> = emptySet()
+    private var lyricLines: Map<ProviderItemId, String> = emptyMap()
     private var serverIds: Set<ProviderItemId> = emptySet()
     /** Worldwide listens by song id, from the server's last answers (see [LibrarySearchRow.listens]). */
     private val listens = HashMap<String, Long>()
@@ -425,6 +432,8 @@ internal class LibrarySearchSession(
         serverReadAt = null
         serverReadEpoch = null
         items = device
+        lyricLines = emptyMap()
+        lyricOnly = emptySet()
         if (!reader.online) {
             scope = SearchScope.DeviceOffline(local.counts())
             publish(matches.userStates, checkCurrent)
@@ -438,12 +447,9 @@ internal class LibrarySearchSession(
             delay(config.debounceMillis)
             if (submitted != generation || closed) return@launch
             startDeadline(submitted)
-            val outcome = readServer(trimmed)
-            if (submitted != generation || closed) return@launch
-            deadlineJob?.cancel()
-            deadlineJob = null
-            adopt(outcome, device) { local, server -> mergeSearchResults(local, server) }
-            publish()
+            readPage(trimmed, submitted) { outcome ->
+                adopt(outcome, device) { local, server -> mergeSearchResults(local, server) }
+            }
         }
     }
 
@@ -583,12 +589,9 @@ internal class LibrarySearchSession(
         cancelServerRead()
         serverJob = reader.scope.launch {
             if (scope == SearchScope.DeviceWhileServerPending) startDeadline(submitted)
-            val outcome = readServer(trimmed)
-            if (submitted != generation || closed) return@launch
-            deadlineJob?.cancel()
-            deadlineJob = null
-            adopt(outcome, local.search(trimmed).items) { device, server -> keepPositions(device, server) }
-            publish()
+            readPage(trimmed, submitted) { outcome ->
+                adopt(outcome, local.search(trimmed).items) { device, server -> keepPositions(device, server) }
+            }
         }
     }
 
@@ -674,6 +677,54 @@ internal class LibrarySearchSession(
     private sealed interface ServerOutcome {
         data class Read(val items: List<SearchResultItem>, val readAt: Long, val epochKey: String?, val listens: Map<String, Long> = emptyMap()) : ServerOutcome
         data class Failed(val error: DomainError) : ServerOutcome
+    }
+
+    /** A child of the same debounced job. Publish the normal page before waiting for this optional read. */
+    private suspend fun readPage(query: String, submitted: Long, accept: (ServerOutcome) -> Unit) = coroutineScope {
+        val lyrics = if (config.searchLyrics && query.splitToSequence(' ', '\t', '\n', '\r')
+                .filter { word -> word.any(Char::isLetterOrDigit) }.take(3).count() == 3
+        ) async { readLyrics(query) } else null
+        val outcome = readServer(query)
+        if (submitted != generation || closed) return@coroutineScope
+        deadlineJob?.cancel()
+        deadlineJob = null
+        if (outcome is ServerOutcome.Read) {
+            lyricLines = emptyMap()
+            lyricOnly = emptySet()
+        }
+        accept(outcome)
+        publish()
+        if (outcome !is ServerOutcome.Read) {
+            lyrics?.cancel()
+            return@coroutineScope
+        }
+        val matches = lyrics?.await().orEmpty()
+        if (matches.isEmpty() || submitted != generation || closed) return@coroutineScope
+        val shown = items.mapTo(mutableSetOf()) { it.id }
+        val extra = matches.keys.filterNot { it.id in shown }
+        lyricOnly = extra.mapTo(mutableSetOf()) { it.id }
+        lyricLines = matches.mapKeys { it.key.id }
+        serverIds = serverIds + lyricLines.keys
+        items = items + extra
+        publish()
+    }
+
+    private suspend fun readLyrics(query: String): Map<SearchResultItem, String> {
+        try {
+            if (1 !in reader.readOpenSubsonicExtensions()["dulcetLyricsSearch"].orEmpty()) return emptyMap()
+            val epoch = reader.sessionEpoch?.key
+            val sent = reader.sendChecked("searchDulcetLyrics", mapOf("query" to query, "count" to "20", "offset" to "0"))
+            val songs = parseReaderLyricsSearch(sent.response.body)
+            if (songs.isEmpty()) return emptyMap()
+            val tracks = songs.map { completeSearchTrack(it.first) }
+            cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), epoch), CacheEntitySource.Search, CacheEntities(tracks = tracks))
+            cache.evictIfNeeded()
+            return tracks.indices.associate { tracks[it].toSearchResult(cache.serverId) to songs[it].second }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            return emptyMap()
+        }
     }
 
     private suspend fun readServer(query: String): ServerOutcome {
@@ -776,6 +827,8 @@ internal class LibrarySearchSession(
             val overlay = pending[member]
             LibrarySearchRow(
                 item = item,
+                lyricLine = lyricLines[item.id],
+                lyricOnly = item.id in lyricOnly,
                 source = if (item.id in serverIds) SearchResultSource.Server else SearchResultSource.Device,
                 favourite = overlay?.starred ?: state?.starred,
                 rating = overlay?.userRating ?: state?.userRating,
@@ -791,7 +844,8 @@ internal class LibrarySearchSession(
             )
         }
         checkCurrent()
-        val top = topResultIndex(text, rows)
+        val top = topResultIndex(text, rows.dropLastWhile { it.lyricOnly })
+            ?: rows.indexOfFirst { it.lyricLine != null }.takeIf { it >= 0 }
         checkCurrent()
         sequence += 1
         listener(LibrarySearchPublication(text, sequence, scope, rows, top))

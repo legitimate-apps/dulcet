@@ -864,6 +864,15 @@ internal fun parseReaderStarred(body: String): CacheEntities {
     )
 }
 
+/** Keep the matched text with this query only. The song follows the same decoder as search3. */
+internal fun parseReaderLyricsSearch(body: String): List<Pair<CacheTrackRecord, String>> {
+    val result = parseLibraryEnvelope(body)?.payload?.get("dulcetLyricsSearch") as? JsonObject ?: malformed()
+    return result.arrayOrEmpty("song").map { value ->
+        val song = value as? JsonObject ?: malformed()
+        song.readerTrack(null) to song.requiredString("line")
+    }.distinctBy { it.first.rawId }
+}
+
 /** `search3` as seen-cache records, for the search write-through of §16.15 (R1c). */
 internal fun parseReaderSearch3(body: String): CacheEntities {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()

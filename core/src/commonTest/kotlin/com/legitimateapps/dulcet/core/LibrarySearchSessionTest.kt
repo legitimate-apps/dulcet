@@ -15,6 +15,103 @@ import kotlin.test.assertTrue
  * production [LibraryReader] and seen-cache. Request counts are asserted, never wall time.
  */
 class LibrarySearchSessionTest {
+    @Test
+    fun songsFoundOnlyByLyricsKeepServerOrderAndBothRequestsCancelOnEdit() = sessionTest { env ->
+        val session = primed(env)
+        val pubs = Recorder<LibrarySearchPublication>(env.server)
+        val search = session.openSearch(LibrarySearchConfig(searchLyrics = true), pubs)
+        val extensions = "getOpenSubsonicExtensions"
+        env.server.answerInstead = { if (it == extensions) lyricsAnswer(it) else null }
+        env.server.holdBeforeApply += listOf("search3", "searchDulcetLyrics")
+        search.updateQuery("Three shadows count")
+        advanceTimeBy(251)
+        assertEquals(2, env.server.heldCount)
+        search.updateQuery("Three shadows count the")
+        runCurrent()
+        assertEquals(2, env.server.cancelledWhileHeld)
+        env.server.holdBeforeApply.clear()
+        env.server.answerInstead = { if (it == "search3") null else lyricsAnswer(it) }
+        advanceUntilIdle()
+        assertEquals(1, env.server.count(extensions))
+        assertEquals(listOf("song", "normal"), pubs.last.rows.ids())
+        assertEquals(0, pubs.last.topResultIndex)
+        assertTrue(pubs.last.rows.all { it.lyricOnly && it.source == SearchResultSource.Server })
+        search.updateQuery("Clockmaker")
+        assertEquals(null, pubs.last.rows.single().lyricLine, "lines never leak into local title matches")
+    }
+
+    private fun lyricsAnswer(endpoint: String, versions: String = "1"): LibraryEndpointResponse? {
+        val field = when (endpoint) {
+            "getOpenSubsonicExtensions" -> """"openSubsonicExtensions":[{"name":"dulcetLyricsSearch","versions":[$versions]}]"""
+            "search3" -> """"searchResult3":{"song":[{"id":"normal","title":"Clockmaker"}]}"""
+            "searchDulcetLyrics" -> """"dulcetLyricsSearch":{"song":[
+                {"id":"song","title":"Sundial","artist":"The South Wall","albumId":"faces","duration":81,"line":"Three shadows count the minutes"},
+                {"id":"normal","title":"Clockmaker","line":"Three shadows count the hours"}]}"""
+            else -> return null
+        }
+        return LibraryEndpointResponse(200, """{"subsonic-response":{"status":"ok","version":"1.16.1",$field}}""", "https://music.example/rest/$endpoint")
+    }
+
+    @Test
+    fun lyricsRequireVersionOneAndRememberAbsence() = sessionTest { env ->
+        val session = primed(env)
+        env.server.answerInstead = { lyricsAnswer(it, "2") }
+        val search = session.openSearch(LibrarySearchConfig(searchLyrics = true)) {}
+        repeat(2) {
+            search.updateQuery("Three shadows count")
+            advanceUntilIdle()
+        }
+        assertEquals(1, env.server.count("getOpenSubsonicExtensions"))
+        assertEquals(0, env.server.count("searchDulcetLyrics"))
+    }
+
+    @Test
+    fun lyricsShareDebounceRetryFailedDetectionAndLeaveOrdinarySongsInPlace() = sessionTest { env ->
+        val session = primed(env)
+        val pubs = Recorder<LibrarySearchPublication>(env.server)
+        val search = session.openSearch(LibrarySearchConfig(searchLyrics = true), pubs)
+        val extensions = "getOpenSubsonicExtensions"
+        val lyrics = "searchDulcetLyrics"
+        env.server.answerInstead = { lyricsAnswer(it, "bad") }
+        search.updateQuery("Three shadows")
+        advanceUntilIdle()
+        assertEquals(0, env.server.count(extensions))
+        search.updateQuery("Three shadows count")
+        advanceTimeBy(249)
+        assertEquals(0, env.server.count(extensions))
+        advanceUntilIdle()
+        assertEquals(listOf("normal"), pubs.last.rows.ids())
+        assertEquals(1, env.server.count(extensions))
+        env.server.answerInstead = { if (it == lyrics) null else lyricsAnswer(it) }
+        env.server.holdBeforeApply += lyrics
+        search.updateQuery("  Three shadows count  ")
+        advanceUntilIdle()
+        assertEquals(listOf("normal"), pubs.last.rows.ids())
+        assertEquals(SearchScope.ServerAndDevice, pubs.last.scope)
+        assertEquals(mapOf("query" to "Three shadows count", "count" to "20", "offset" to "0"),
+            env.server.log.single { it.endpoint == lyrics }.parameters)
+        search.updateQuery("Three shadows count the")
+        runCurrent()
+        assertEquals(1, env.server.cancelledWhileHeld)
+        env.server.holdBeforeApply.clear()
+        env.server.answerInstead = { lyricsAnswer(it) }
+        advanceUntilIdle()
+        assertEquals(2, env.server.count(extensions))
+        assertEquals(listOf("normal", "song"), pubs.last.rows.ids())
+        assertEquals("Three shadows count the hours", pubs.last.rows.first().lyricLine)
+        val song = pubs.last.rows.last()
+        assertEquals("Three shadows count the minutes", song.lyricLine)
+        assertEquals("faces", song.item.albumRawId)
+        assertEquals(81L, song.item.duration?.inWholeSeconds)
+        assertEquals("Sundial", env.cache().track("song")?.record?.title)
+        env.server.answerInstead = { lyricsAnswer(if (it == lyrics) "search3" else it) }
+        search.updateQuery("Four shadows count")
+        advanceUntilIdle()
+        assertEquals(listOf("normal"), pubs.last.rows.ids())
+        assertEquals(null, pubs.last.rows.single().lyricLine)
+        assertEquals(SearchScope.ServerAndDevice, pubs.last.scope)
+    }
+
     private val grid = LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName)
 
     /** Opens the alphabetical grid once so the cache holds albums 0000..0099 and their epoch. */

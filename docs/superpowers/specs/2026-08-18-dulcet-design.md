@@ -5446,6 +5446,26 @@ and rumours are how this app category accumulates "mysteriously does not work wi
 
 ### 18.1 Search
 
+**Apple reader, 2026-12-20.** For three or more whitespace-separated words containing
+letters or digits, share the ordinary debounce and cancellation. Reuse the reader's
+OpenSubsonic extension answer, retrying failed discovery. Only with
+`dulcetLyricsSearch` version 1, request `searchDulcetLyrics` with the trimmed query,
+count 20 and offset 0 alongside `search3`. Publish ordinary results without waiting.
+A missing or failed supplement changes nothing.
+
+Keep name matches in order. Annotate matching songs in place and append additional
+songs in server order. When there is no ordinary lead, the first lyric match may lead.
+The song stays playable by the usual action. Show its quoted line below the metadata,
+emphasize matching words and include the line in the spoken label. Only the song enters
+the seen-cache. The line belongs to this query.
+
+**OBSERVED in Apple Music on iOS 27.2.1, 2026-12-20.** For a two-line query the first
+screen of Top Results showed lyric matches at positions one and four among other
+kinds. Scrolling revealed more. A third line under the title and song credit showed a
+Lyrics label and a quoted excerpt with matching words in bold. Tapping the first row
+started playback in the mini player and kept Search open. This observation does
+not establish a fixed count or ranking algorithm.
+
 `search3` with per-type counts and offsets, merged with an instant local-cache query.
 
 **Revision 104:** the local half queries the seen-cache (§16.10), not a committed generation, and
@@ -8392,6 +8412,10 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-20 — Search by lyric on Apple platforms (§18.1).** The Apple reader can
+supplement name matches with playable song rows carrying the best matching line
+from servers advertising version 1 of `dulcetLyricsSearch`.
 
 **2026-12-20 — Lyric search limits and refresh (§29.5.1).** Catalog changes retire previous
 lyrics atomically. Bound query size, paging and indexed text. Standalone scans wait for indexing.

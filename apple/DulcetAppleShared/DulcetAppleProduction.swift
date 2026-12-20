@@ -1244,7 +1244,8 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
                 relevanceRank: Int(row.relevanceRank),
                 hasAtmosMix: row.atmos,
                 trackGainDb: row.trackGainDb?.doubleValue,
-                trackPeak: row.trackPeak?.doubleValue
+                trackPeak: row.trackPeak?.doubleValue,
+                lyricLine: row.lyricLine
             ) else { continue }
             if index == coreTop { top = rows.count }
             rows.append(copy)

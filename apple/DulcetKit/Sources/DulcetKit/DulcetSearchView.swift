@@ -1,6 +1,49 @@
 #if os(macOS) || os(iOS) || os(tvOS)
 import SwiftUI
 
+private extension DulcetSearchResult {
+    var spokenSubtitle: String {
+        guard let lyricLine else { return subtitle }
+        return [subtitle, lyricLine].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}
+
+struct DulcetSearchLyric: View {
+    @Environment(\.dynamicTypeSize) private var size
+    let line: AttributedString
+
+    init?(_ result: DulcetSearchResult, query: String) {
+        guard let lyric = result.lyricLine else { return nil }
+        var text = AttributedString(lyric)
+        // The server supplies plain text, including for approximate matches. Only
+        // emphasize whole words we can actually find in the query.
+        func key(_ word: Substring) -> String {
+            String(word).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        }
+        let separator: (Character) -> Bool = { !$0.isLetter && !$0.isNumber }
+        let words = Set(query.split(whereSeparator: separator).map(key))
+        for word in lyric.split(whereSeparator: separator) where words.contains(key(word)) {
+            if let range = Range(word.startIndex..<word.endIndex, in: text) {
+                text[range].inlinePresentationIntent = .stronglyEmphasized
+            }
+        }
+        line = AttributedString(DulcetStrings.lyrics + ": “") + text + AttributedString("”")
+    }
+
+    var body: some View {
+        Text(line)
+            .font(.caption)
+            .dulcetForeground(.secondaryTextOnWindow)
+#if os(tvOS)
+            .lineLimit(size.isAccessibilitySize ? nil : 4)
+#else
+            .lineLimit(size.isAccessibilitySize ? nil : 2)
+#endif
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityHidden(true)
+    }
+}
+
 struct DulcetSearchView: View {
     @Environment(\.dulcetShellSearchField) private var shellSearchField
 #if os(macOS)
@@ -427,6 +470,7 @@ struct DulcetSearchView: View {
                             .dulcetForeground(.secondaryTextOnWindow)
                             .lineLimit(1)
                     }
+                    DulcetSearchLyric(result, query: searchQuery)
                     if let row, row.source == .device || muted {
                         Text(muted ? DulcetStrings.readerNotAvailableOffline : DulcetStrings.readerSearchRowDevice)
                             .font(.caption2.weight(.medium))
@@ -442,7 +486,7 @@ struct DulcetSearchView: View {
         .accessibilityIdentifier("dulcet.search.result.\(rank)")
         .accessibilityLabel(DulcetStrings.searchResultAccessibility(
             title: result.displayTitle,
-            subtitle: result.subtitle,
+            subtitle: result.spokenSubtitle,
             kind: result.kind.displayTitle
         ))
     }
@@ -690,6 +734,7 @@ struct DulcetSearchView: View {
         if selectedGroup == nil, let reader, let publication = reader.publication, let row = publication.topResult {
             DulcetSearchTopResultCard(
                 row: row,
+                lyric: DulcetSearchLyric(row.result, query: searchQuery),
                 accessibilityLabel: resultAccessibilityLabel(row.result),
                 onOpen: { activate(row.id) },
                 onPlay: {
@@ -765,7 +810,8 @@ struct DulcetSearchView: View {
             deviceOnly: row?.source == .device,
             label: resultAccessibilityLabel(result),
             tableSelection: tableSelection,
-            subtitleKind: subtitleKind
+            subtitleKind: subtitleKind,
+            lyric: DulcetSearchLyric(result, query: searchQuery)
         ) {
             DulcetSearchResultMenuItems(result: result, readerRow: row) { activate(result.id) }
                 .environment(store)
@@ -775,7 +821,7 @@ struct DulcetSearchView: View {
     private func resultAccessibilityLabel(_ result: DulcetSearchResult) -> String {
         var label = DulcetStrings.searchResultAccessibility(
             title: result.displayTitle,
-            subtitle: result.subtitle,
+            subtitle: result.spokenSubtitle,
             kind: result.kind.displayTitle
         )
         // What the row shows under its title, said too: never availability by dimming alone.

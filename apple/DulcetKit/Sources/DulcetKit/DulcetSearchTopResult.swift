@@ -5,6 +5,7 @@ import SwiftUI
 struct DulcetSearchTopResultCard<MenuItems: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let row: DulcetReaderSearchRow
+    let lyric: DulcetSearchLyric?
     let accessibilityLabel: String
     let onOpen: () -> Void
     let onPlay: () -> Void
@@ -43,6 +44,7 @@ struct DulcetSearchTopResultCard<MenuItems: View>: View {
                             .font(.caption)
                             .dulcetForeground(.secondaryTextOnWindow)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        lyric
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

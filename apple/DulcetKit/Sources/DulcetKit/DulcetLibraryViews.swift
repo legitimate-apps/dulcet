@@ -884,6 +884,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         /// The native table drives row selection when it supplies this value.
         let tableSelection: Bool?
         let subtitleKind: String?
+        let lyric: DulcetSearchLyric?
         let menu: AnyView
     }
 
@@ -893,12 +894,13 @@ struct DulcetTrackRow<Trailing: View>: View {
         label: String,
         tableSelection: Bool?,
         subtitleKind: String?,
+        lyric: DulcetSearchLyric?,
         @ViewBuilder menu: () -> MenuItems
     ) -> Self {
         var row = self
         row.searchPresentation = SearchPresentation(
             deviceOnly: deviceOnly, label: label, tableSelection: tableSelection,
-            subtitleKind: subtitleKind, menu: AnyView(menu())
+            subtitleKind: subtitleKind, lyric: lyric, menu: AnyView(menu())
         )
         return row
     }
@@ -1354,6 +1356,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                     .dulcetForeground(surface.secondaryPair)
                     .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
             }
+            searchPresentation?.lyric
             if !unavailableOffline, searchPresentation?.deviceOnly == true {
                 Text(DulcetStrings.readerSearchRowDevice)
                     .font(.caption2.weight(.medium))
