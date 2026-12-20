@@ -148,6 +148,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var backgroundEventsFinishedBeforeWait = false
     private var reconciliationGeneration = 0 {
         didSet {
+            cancelMixes()
             cancelDownloadedAssetsSync()
             cancelRemoteValidation()
             myLibraryPlan?.cancel()
@@ -296,7 +297,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         // Unsatisfied paths have no usable cost classification. Retain the last satisfied cost.
         if reachable { networkExpensiveOrConstrained = effective }
         let pathChanged = topologyChanged || reachable != wasReachable || (reachable && wasRestricted != effective)
-        if pathChanged { restartRemoteValidation() }
+        if pathChanged { cancelMixes(); restartRemoteValidation() }
         if reachable, pathChanged || !remoteEligible {
             if !canStageWiFiOnlyTasks, !allowAutomaticDownloadsOnCurrentNetwork {
                 updateTaskNetworkPolicy()
@@ -866,10 +867,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         )
     }
 
+    func offlinePlaybackAsset(for track: DulcetTrack, preferredQualityWireName: String,
+                              allowLowerQualityFallback: Bool) -> DulcetOfflinePlaybackAsset? {
+        offlinePlaybackAsset(for: track, preferredQualityWireName: preferredQualityWireName,
+                             allowLowerQualityFallback: allowLowerQualityFallback, asksForAtmos: false)
+    }
+
     func offlinePlaybackAsset(
         for track: DulcetTrack,
         preferredQualityWireName: String,
-        allowLowerQualityFallback: Bool
+        allowLowerQualityFallback: Bool, asksForAtmos: Bool
     ) -> DulcetOfflinePlaybackAsset? {
         guard reconciled,
               let account,
@@ -890,6 +897,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard let plan = outcome.plan,
               let container = DulcetAudioContainer(coreName: plan.expectedContainer),
               plan.exactByteLength >= 0 else { return nil }
+        if asksForAtmos, !plan.isStreamCache {
+            let path = plan.filePath + ".atmos.m4a"
+            let bytes = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
+            if DulcetMixDownload.useMix(asks: asksForAtmos, stored: bytes > 0),
+               client?.validateMix(path: path, contentType: "application/octet-stream", length: bytes) == "audio" {
+                let mix = DulcetLocalFilePlaybackResource(fileURL: URL(fileURLWithPath: path), exactByteLength: bytes)
+                return .init(expectedContainer: .mp4, exactByteLength: bytes,
+                    resource: cachingResource(mix, track: track, expectedContainer: .mp4, cacheRemoteResponses: false),
+                    isAtmos: true)
+            }
+        }
         let resource = DulcetLocalFilePlaybackResource(
             fileURL: URL(fileURLWithPath: plan.filePath),
             exactByteLength: plan.exactByteLength
@@ -921,9 +939,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         guard reconciled,
               let value = client?.offlineLibraryStorage(allowAutomaticDownloads: allowAutomaticDownloadsOnCurrentNetwork),
               value.errorKind == nil else {
-            return .init(automaticDownloadsOnCellular: automaticDownloadsOnCellular)
+            var storage = DulcetOfflineLibraryStorage(automaticDownloadsOnCellular: automaticDownloadsOnCellular)
+            storage.downloadAtmos = downloadsAtmos
+            return storage
         }
-        return .init(
+        var storage = DulcetOfflineLibraryStorage(
             automaticDownloadsEnabled: value.automaticDownloadsEnabled,
             automaticDownloadsOnCellular: automaticDownloadsOnCellular,
             cacheBudgetBytes: value.cacheBudgetBytes,
@@ -934,10 +954,108 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             completedAutomaticCount: Int(value.completedAutomaticCount),
             waitingForWiFiAutomaticCount: Int(value.waitingForWiFiAutomaticCount)
         )
+        storage.downloadAtmos = downloadsAtmos
+        return storage
+    }
+
+    private var downloadsAtmos: Bool { defaults.bool(forKey: "Dulcet.downloadAtmos") }
+    private var mixTask: Task<Void, Never>?
+    private var mixPending = false
+    private var mixGeneration = 0
+
+    func setDownloadAtmos(_ enabled: Bool) {
+        defaults.set(enabled, forKey: "Dulcet.downloadAtmos")
+        if enabled { fillMixes() } else { cancelMixes() }
+        notifyDownloadStateChanged()
+    }
+
+    private func cancelMixes() {
+        mixGeneration += 1
+        mixTask?.cancel()
+        mixTask = nil
+        mixPending = false
+    }
+
+    private var canFill: Bool {
+        downloadsAtmos && reconciled && !identityRejected && remoteEligible && networkReachable
+            && automaticDownloadContactPermitted && allowAutomaticDownloadsOnCurrentNetwork
+    }
+
+    private func fillMixes() {
+        guard canFill, let client, let account else { return }
+        guard mixTask == nil else { mixPending = true; return }
+        let generation = mixGeneration
+        mixTask = Task { @MainActor [weak self] in
+            guard let self, generation == mixGeneration else { return }
+            defer {
+                if generation == mixGeneration {
+                    mixTask = nil
+                    if mixPending { mixPending = false; fillMixes() }
+                }
+            }
+            let key = "Dulcet.missingMix." + account.providerInstanceID
+            let rows = client.mixCandidates()
+            var refused = Set(defaults.stringArray(forKey: key) ?? [])
+            let cleared = Set(rows.filter { $0.marked == 0 }.map(\.rawId))
+            let marked = refused.subtracting(cleared).union(rows.filter { $0.marked == 1 }.map(\.rawId))
+            refused = DulcetMixDownload.refusals(previous: refused, marked: marked, missing: nil)
+            defaults.set(Array(refused), forKey: key)
+            for row in rows where row.marked == 1 && !refused.contains(row.rawId) {
+                guard canFill, generation == mixGeneration else { return }
+                let destination = URL(fileURLWithPath: row.stereoPath + ".atmos.m4a")
+                let files = FileManager.default
+                guard files.fileExists(atPath: row.stereoPath), !files.fileExists(atPath: destination.path) else { continue }
+                let prepared: (url: String, hostHeader: String?, routeBaseUrl: String, routeGeneration: Int64)? =
+                    await withCheckedContinuation { continuation in
+                        _ = client.prepareMix(rawId: row.rawId) { plan in
+                            continuation.resume(returning: plan.map { ($0.url, $0.hostHeader, $0.routeBaseUrl, $0.routeGeneration) })
+                        }
+                    }
+                guard canFill, generation == mixGeneration,
+                      DulcetMixDownload.shouldFetch(enabled: downloadsAtmos, marked: row.marked == 1,
+                        advertised: prepared != nil, stored: files.fileExists(atPath: destination.path),
+                        refused: refused.contains(row.rawId)),
+                      let prepared, let url = URL(string: prepared.url),
+                      client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration)
+                else { return }
+                guard client.reserveMixSpace(budget: diskBudgetBytes, bytes: unknownLengthReservationBytes) else { return }
+                var request = URLRequest(url: url)
+                request.setValue(prepared.hostHeader, forHTTPHeaderField: "Host")
+                request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                request.allowsCellularAccess = automaticDownloadsOnCellular
+                request.allowsExpensiveNetworkAccess = automaticDownloadsOnCellular
+                request.allowsConstrainedNetworkAccess = automaticDownloadsOnCellular
+                let delegate = FramingDownloadDelegate(owner: self, routeBaseURL: prepared.routeBaseUrl,
+                                                       routeGeneration: prepared.routeGeneration)
+                let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: .main)
+                defer { session.invalidateAndCancel() }
+                do {
+                    let (temporary, response) = try await session.download(for: request)
+                    defer { try? files.removeItem(at: temporary) }
+                    guard canFill, generation == mixGeneration, let http = response as? HTTPURLResponse,
+                          client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration),
+                          files.fileExists(atPath: row.stereoPath),
+                          client.mixCandidates().contains(where: { $0.stereoPath == row.stereoPath && $0.marked == 1 })
+                    else { continue }
+                    let result = client.validateMix(path: temporary.path, contentType: http.mimeType,
+                                                    length: http.expectedContentLength)
+                    if result == "missing" {
+                        refused = DulcetMixDownload.refusals(previous: refused, marked: marked, missing: row.rawId)
+                        defaults.set(Array(refused), forKey: key)
+                    } else if result == "audio", http.statusCode == 200 {
+                        let size = try files.attributesOfItem(atPath: temporary.path)[.size] as? NSNumber
+                        guard let size, client.reserveMixSpace(budget: diskBudgetBytes, bytes: size.int64Value) else { continue }
+                        try files.moveItem(at: temporary, to: destination)
+                        notifyDownloadStateChanged()
+                    }
+                } catch { continue } // No URL-bearing errors leave the executor.
+            }
+        }
     }
 
     func setAutomaticDownloadsOnCellular(_ enabled: Bool) {
         guard automaticDownloadsOnCellular != enabled else { return }
+        cancelMixes()
         automaticDownloadsOnCellular = enabled
         defaults.set(enabled, forKey: Self.automaticDownloadsOnCellularKey)
         updateTaskNetworkPolicy()
@@ -1099,6 +1217,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             wallClockMilliseconds: Date().downloadWallClockMilliseconds))
     }
     func setAutomaticDownloadContactPermitted(_ permitted: Bool) {
+        if !permitted { cancelMixes() }
         automaticDownloadContactPermitted = permitted
         if permitted {
             reconcileMyLibrary()
@@ -1109,6 +1228,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     func rejectServerIdentity() {
         guard !identityRejected else { return }
+        cancelMixes()
         identityRejected = true
         cancelDownloadedAssetsSync()
         cancelFramingVerifications()
@@ -1778,7 +1898,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                     let wakeAgain = scheduleAfterPreparation
                     scheduleAfterPreparation = false
                     handlePreparationOutcome(outcome, fallbackItemID: nil)
-                    if outcome.prepared == nil { flushPendingMissingNotice() }
+                    if outcome.prepared == nil { flushPendingMissingNotice(); fillMixes() }
                     if wakeAgain || (outcome.terminalState == "waitingForWiFi" && allowAutomaticDownloadsOnCurrentNetwork) {
                         scheduleNextDownload()
                     }
@@ -2195,6 +2315,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             notifyDownloadStopped(rawID: rawID)
         } else if publishedState == .downloaded || publishedState == .stale {
             stoppedNoticeRawIDs.remove(rawID)
+            fillMixes()
             refreshArtworkBudget()
             scheduleDownloadedAssetsSync()
         }

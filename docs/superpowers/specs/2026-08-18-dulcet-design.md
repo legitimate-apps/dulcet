@@ -3111,6 +3111,12 @@ after local queue correctness ships.
 
 ### 14.5 Downloads
 
+**Apple Dolby Atmos supplement (§29.4).** The original owns an optional sibling file with suffix
+`.atmos.m4a`. Only the original determines completion, retention and the downloaded song count. The
+sibling contributes to stored bytes and the disk budget, survives orphan cleanup with its owner and
+is removed with it. Apple fetches supplements serially while active under the download network policy,
+recomputing missing work on relaunch. Validate the envelope and MP4 signature before promotion.
+
 The core owns **policy**: what to download, in what order, retry and backoff, disk budget, eviction,
 and reconciliation against a changed server item. The platform owns the **executor**: background
 `URLSession` on Apple, foreground service plus `WorkManager` on Android.
@@ -8345,6 +8351,9 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-20 — Offline Dolby Atmos on iPhone, iPad and Mac (§14.5, §29.4).** An independent download
+setting adds missing mixes to existing downloads. The playback setting selects between the local files.
 
 **2026-12-20 — Dolby Atmos in the Apple apps (§29.4).** Settings has Apple Music's Dolby Atmos switch (Automatic, Always
 On, Off). Songs with a mix play it where the switch and the output allow and the server advertises `dulcetAtmos` v1; Now
@@ -16491,7 +16500,7 @@ only when a direct play profile and the bitrate limit allow it. Otherwise normal
 Request `rendition=atmos` on `stream` or `download` with the same song ID and permissions to receive
 the original mix bytes. An unavailable rendition returns error 70.
 
-The client asks for Dolby Atmos only when the listener’s Atmos setting allows it and the song is
+For playback the client asks for Dolby Atmos only when the listener’s Atmos setting allows it and the song is
 marked for Atmos. On `stream` the streaming quality cap does not apply to the mix: the Atmos setting
 decides, which is taken to be Apple Music's behaviour (ASSUMED). If the mix returns error 70 at the
 start of playback, the client plays the same song once in stereo, and that stereo song keeps the cap.
@@ -16513,7 +16522,17 @@ other way is decided again. The device profiles for playback and downloads list 
 Now Playing shows the "Dolby Atmos" mark while the mix is what plays: the plan the client resolved names
 `rendition=atmos` and the engine has the item ready, so a stereo fallback or a refused mix never shows it.
 The More menu names the format "Dolby Atmos" then. An album page shows the mark when any of its songs has a
-mix. A download plays its file whatever the setting. The stream cache never keeps a response to a request
+mix.
+
+**Downloads (iPhone, iPad and Mac).** Download in Dolby Atmos (Download Dolby Atmos on Mac) starts off
+on each device and is independent of playback. When enabled, after library refresh and as originals
+finish, fill missing mixes for marked downloads from servers advertising `dulcetAtmos` v1 using
+`stream?id=X&rendition=atmos`. Remember error 70 for that account and song until the mark clears.
+Failure leaves stereo available. Disabling stops fetching and keeps completed mixes. Online or offline,
+use the playback decision above to choose a local mix when present, otherwise use local stereo.
+The Now Playing mark follows the ready local rendition. Apple TV has no download control.
+
+The stream cache never keeps a response to a request
 for the mix (`rendition=atmos`); an original the server sends as it is, whatever its codec, is cached like
 any other. While the server is known to answer, a song asked for in Atmos streams the mix rather than play a
 cached copy, but the copy is kept until the mix is ready: when the server cannot be reached, its extension list

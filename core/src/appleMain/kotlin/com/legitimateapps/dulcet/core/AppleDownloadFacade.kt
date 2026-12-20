@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.core
 
+import okio.Path.Companion.toPath
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
@@ -1015,6 +1016,59 @@ public class AppleDownloadClient(
         ApplePlaybackRedirectDecisionDto("reject", emptyList())
     }
 
+    /** A sidecar has no independent ownership, retry state or Downloaded badge. */
+    public fun mixCandidates(): List<AppleMixCandidate> = try {
+        requireReconciled()
+        val policy = requireNotNull(engine)
+        val server = account.providerInstanceId
+        val marks = requireNotNull(database).database.downloadsQueries.downloadMixMarks(server)
+            .executeAsList().associate { it.raw_id to it.marked }
+        policy.records(server).mapNotNull { row ->
+            val raw = row.identity.rawId
+            if (row.identity.isTranscoded || raw !in marks || policy.isCacheOnly(row.identity)) null
+            else AppleMixCandidate(raw, marks[raw] ?: -1L, policy.files.destinationPath(row).toString())
+        }
+    } catch (_: Throwable) { emptyList() }
+
+    private var mixAdvertised: Boolean? = null
+
+    public fun prepareMix(rawId: String, completion: (ApplePreparedDownloadDto?) -> Unit): AppleDownloadOperation =
+        AppleDownloadOperationImpl(scope) {
+            val result = try {
+                requireReconciled()
+                if (mixAdvertised == null) {
+                    mixAdvertised = requireNotNull(wireClient).readOpenSubsonicExtensionsOrNull()?.let {
+                        AtmosAdvertisement.DULCET_ATMOS_VERSION in it[AtmosAdvertisement.DULCET_ATMOS_EXTENSION].orEmpty()
+                    }
+                }
+                if (mixAdvertised != true || validateServerIdentity() != null) null else {
+                    requireReconciled()
+                    val request = requireNotNull(requestClient).prepareGetRequest(
+                        "stream", mapOf("id" to rawId, "rendition" to "atmos"))
+                    requireReconciled()
+                    if (identityRejected) null else ApplePreparedDownloadDto(
+                        "", rawId, request.url, request.hostHeader, "", request.routeBaseUrl,
+                        request.routeGeneration ?: -1, request.routeAttemptGeneration ?: -1, false)
+                }
+            } catch (_: Throwable) { null }
+            completion(result)
+        }
+
+    public fun reserveMixSpace(budget: Long, bytes: Long): Boolean = try {
+        requireReconciled()
+        bytes >= 0 && budget >= 0 && requireNotNull(engine).reserveMediaSpace(account.providerInstanceId, budget, bytes)
+    } catch (_: Throwable) { false }
+
+    public fun validateMix(path: String, contentType: String?, length: Long): String = try {
+        requireReconciled()
+        val result = validateDownloadFile(requireNotNull(engine).files, path.toPath(), AudioContainer.Mp4,
+            contentType, length.takeIf { it >= 0 }?.let { PlaybackContentLength.Exact(it) }).result
+        when (result) {
+            is PlaybackStreamValidationResult.Audio -> "audio"
+            is PlaybackStreamValidationResult.Failure -> if (result.envelopeCode == 70) "missing" else "invalid"
+        }
+    } catch (_: Throwable) { "invalid" }
+
     public fun localPlaybackPlan(rawId: String): AppleLocalPlaybackPlanOutcomeDto =
         localPlaybackPlanForQuality(rawId, StreamingQuality.Original.wireName, allowLowerQualityFallback = true)
 
@@ -1073,7 +1127,9 @@ public class AppleDownloadClient(
         val settings = policy.settings(account.providerInstanceId)
         val stats = policy.stats(account.providerInstanceId, waitingForWiFiPredicate(allowAutomaticDownloads))
         AppleOfflineLibraryStorageDto(settings.automaticDownloadsEnabled, settings.cacheBudgetBytes,
-            stats.downloadBytes, stats.cacheBytes, stats.artworkBytes, stats.queuedAutomaticCount,
+            stats.downloadBytes + requireNotNull(engine).let { policy ->
+                policy.records(account.providerInstanceId).sumOf { policy.files.mixBytes(it) }
+            }, stats.cacheBytes, stats.artworkBytes, stats.queuedAutomaticCount,
             stats.completedAutomaticCount, null, stats.waitingForWiFiAutomaticCount)
     } catch (_: Throwable) { AppleOfflineLibraryStorageDto(false, 0, 0, 0, 0, 0, 0, "persistence") }
 
@@ -1631,3 +1687,10 @@ private fun ByteArray.toNSData(): NSData = usePinned { pinned ->
 }
 
 private const val METERED_DOWNLOAD_CATEGORY = "download.meteredOverride"
+
+
+public class AppleMixCandidate internal constructor(
+    public val rawId: String,
+    public val marked: Long,
+    public val stereoPath: String,
+)

@@ -40,17 +40,19 @@ public struct DulcetOfflinePlaybackAsset: Sendable {
     /// A stream-cache recording, not a download the person asked for: never a response to a
     /// request for the Dolby Atmos mix (spec §29.4).
     public let isStreamCache: Bool
+    public let isAtmos: Bool
 
     public init(
         expectedContainer: DulcetAudioContainer,
         exactByteLength: Int64,
         resource: any DulcetPlaybackResourceLoading,
-        isStreamCache: Bool = false
+        isStreamCache: Bool = false, isAtmos: Bool = false
     ) {
         precondition(exactByteLength >= 0)
         self.expectedContainer = expectedContainer
         self.exactByteLength = exactByteLength
         self.resource = resource
+        self.isAtmos = isAtmos
         self.isStreamCache = isStreamCache
     }
 }
@@ -93,6 +95,8 @@ public protocol DulcetDownloadControlling: AnyObject {
     func refreshWaitingAlbums()
     func status(for id: DulcetProviderItemID) -> DulcetDownloadState
     func offlinePlaybackAsset(for track: DulcetTrack) -> DulcetOfflinePlaybackAsset?
+    func offlinePlaybackAsset(for track: DulcetTrack, preferredQualityWireName: String,
+                              allowLowerQualityFallback: Bool, asksForAtmos: Bool) -> DulcetOfflinePlaybackAsset?
     func offlinePlaybackAsset(
         for track: DulcetTrack,
         preferredQualityWireName: String,
@@ -136,6 +140,11 @@ public extension DulcetDownloadControlling {
     @discardableResult
     func removeDownloads(_ ids: [DulcetProviderItemID]) -> DulcetDownloadRemovalOutcome { .init() }
     func verifyStoredFiles() {}
+    func offlinePlaybackAsset(for track: DulcetTrack, preferredQualityWireName: String,
+                              allowLowerQualityFallback: Bool, asksForAtmos: Bool) -> DulcetOfflinePlaybackAsset? {
+        offlinePlaybackAsset(for: track, preferredQualityWireName: preferredQualityWireName,
+                             allowLowerQualityFallback: allowLowerQualityFallback)
+    }
     func offlinePlaybackAsset(
         for track: DulcetTrack,
         preferredQualityWireName: String,
@@ -227,4 +236,19 @@ private final class DulcetLocalFileLoadOperation: DulcetPlaybackResourceLoadOper
         cancelled = true
         lock.unlock()
     }
+}
+
+/// The mix supplements a completed original. A refusal applies until the mark clears.
+public enum DulcetMixDownload {
+    public static func shouldFetch(enabled: Bool, marked: Bool, advertised: Bool, stored: Bool, refused: Bool) -> Bool {
+        enabled && marked && advertised && !stored && !refused
+    }
+
+    public static func refusals(previous: Set<String>, marked: Set<String>, missing: String?) -> Set<String> {
+        var result = previous.intersection(marked)
+        if let missing { result.insert(missing) }
+        return result
+    }
+
+    public static func useMix(asks: Bool, stored: Bool) -> Bool { asks && stored }
 }

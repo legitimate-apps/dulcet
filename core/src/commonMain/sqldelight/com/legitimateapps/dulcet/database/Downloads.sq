@@ -265,3 +265,10 @@ INSERT INTO download(
   platform_resume_data,
   resume_data_created_at_wall_clock
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL);
+
+downloadMixMarks:
+SELECT d.raw_id, COALESCE(c.atmos, t.atmos, -1) AS marked
+FROM download d
+LEFT JOIN cache_track c ON c.server_id = d.server_id AND c.raw_id = d.raw_id
+LEFT JOIN track t ON t.server_id = d.server_id AND t.raw_id = d.raw_id
+WHERE d.server_id = ? AND d.transcode_profile = 'original' AND d.state IN ('complete', 'stale');

@@ -61,6 +61,7 @@ private struct DulcetPreloadInFlight {
     /// Whether it was asked for in Dolby Atmos (spec §29.4), so a change of the setting or the
     /// output can tell whether it still says what the next song should be.
     var asksForAtmos = false
+    var localAtmos = false
     /// The engine reported it ready: the Dolby Atmos mark may show once it is promoted.
     var ready = false
     /// A stream-cache copy was held back for its Atmos request: if the mix does not come, the
@@ -1500,14 +1501,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let offline = downloadController?.offlinePlaybackAsset(
             for: track,
             preferredQualityWireName: requestedQuality.wireName,
-            allowLowerQualityFallback: !canReachServer
+            allowLowerQualityFallback: !canReachServer, asksForAtmos: atmos
         )
-        // A download plays its file whatever the setting. A stream-cache recording is stereo, so a
+        // A stream-cache recording is stereo, so a
         // song asked for in Atmos streams the mix -- but only while the server is known to answer,
         // and the copy is kept until the mix is ready: an unreachable server, a failed extension
         // read or a failed start plays the copy (§29.4).
         let holdsCacheForAtmos = atmos && canReachServer && serverAvailable && offline?.isStreamCache == true
         if let offline, !holdsCacheForAtmos {
+            if offline.isAtmos { atmosAttempt = (directive.attemptId, track.id, false) }
             currentPlanIsTranscoded = false
             pendingStarts[directive.attemptId] = PendingStart(
                 shouldAutoPlay: shouldAutoPlay,
@@ -1529,7 +1531,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     albumTitle: track.albumTitle
                 )
             )
-            Self.startLog.notice("start stage plan source=local")
+            Self.startLog.notice("start stage plan source=local atmos=\(offline.isAtmos, privacy: .public) asked=\(atmos, privacy: .public)")
             if staged {
                 prepare(plan, for: track)
             } else if handOverPlaying {
@@ -1895,7 +1897,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             routeRecoveryFailedAtMilliseconds = 0
             currentPlanIsTranscoded = currentPreload.corePlan?.isTranscoded ?? false
             // Promoted before its own Ready, the mark waits for that Ready (§29.4).
-            atmosAttempt = currentPreload.corePlan?.isAtmos == true
+            atmosAttempt = currentPreload.localAtmos || currentPreload.corePlan?.isAtmos == true
                 ? (newAttemptID.rawValue, currentPreload.track.id, currentPreload.ready) : nil
             atmosHeldCache = currentPreload.heldCache && !currentPreload.ready
                 ? (newAttemptID.rawValue, currentPreload.track.id) : nil
@@ -2370,10 +2372,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let offline = downloadController?.offlinePlaybackAsset(
             for: track,
             preferredQualityWireName: requestedQuality.wireName,
-            allowLowerQualityFallback: !networkAvailable || !serverAvailable
+            allowLowerQualityFallback: !networkAvailable || !serverAvailable, asksForAtmos: atmos
         )
         inFlight.heldCache = atmos && networkAvailable && serverAvailable && offline?.isStreamCache == true
         if let offline, !inFlight.heldCache {
+            inFlight.localAtmos = offline.isAtmos
             preload = inFlight
             deliverPreload(DulcetPlaybackPlan(
                 playbackSessionID: DulcetPlaybackSessionID(directive.playbackSessionId),

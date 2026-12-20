@@ -35,6 +35,11 @@ enum DulcetStrings {
     static let myLibrarySongs = text("myLibrary.songs", "Songs")
     static let offlineMusic = text("offline.music", "Offline Music")
     static let offlineAutomaticDownloads = text("offline.automaticDownloads", "Automatic Downloads")
+    #if os(macOS)
+    static let downloadAtmos = text("offline.downloadAtmos.mac", "Download Dolby Atmos")
+    #else
+    static let downloadAtmos = text("offline.downloadAtmos", "Download in Dolby Atmos")
+    #endif
     static let offlineAutomaticDownloadsOnCellular = text("offline.automaticDownloads.cellular", "Download Over Cellular")
     static let offlineAutomaticHint = text("offline.automaticHint", "Keep music you add to Library available on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.")
     static let offlineDownloads = text("offline.downloads", "Downloads")

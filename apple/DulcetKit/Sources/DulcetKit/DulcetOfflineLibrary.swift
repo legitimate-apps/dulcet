@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 
 public struct DulcetOfflineLibraryStorage: Sendable, Equatable {
+    public var downloadAtmos = false
     public var automaticDownloadsEnabled: Bool
     public var automaticDownloadsOnCellular: Bool
     public var cacheBudgetBytes: Int64
@@ -39,12 +40,14 @@ public enum DulcetArtworkCacheIntent: Sendable, Equatable {
 public protocol DulcetOfflineLibraryControlling: AnyObject {
     var offlineLibraryStorage: DulcetOfflineLibraryStorage { get }
     func setAutomaticDownloadsEnabled(_ enabled: Bool)
+    func setDownloadAtmos(_ enabled: Bool)
     func setAutomaticDownloadsOnCellular(_ enabled: Bool)
     func setStreamingCacheBudgetBytes(_ bytes: Int64)
     func clearStreamingCache()
 }
 
 public extension DulcetOfflineLibraryControlling {
+    func setDownloadAtmos(_ enabled: Bool) {}
     func setAutomaticDownloadsOnCellular(_ enabled: Bool) {}
 }
 
@@ -177,6 +180,7 @@ struct DulcetOfflineLibrarySection: View {
                 Section {
                     automaticDownloadsToggle
                     automaticDownloadsOnCellularToggle
+                    downloadAtmosToggle
                 } header: {
                     Text(DulcetStrings.offlineMusic)
                 } footer: {
@@ -199,6 +203,7 @@ struct DulcetOfflineLibrarySection: View {
                     Text(DulcetStrings.offlineMusic).font(.headline)
                     automaticDownloadsToggle
                     automaticDownloadsOnCellularToggle
+                    downloadAtmosToggle
                     offlineMusicFooter.font(.footnote).dulcetForeground(.secondaryTextOnWindow)
                     storageSizes
                     cacheSizePicker
@@ -208,6 +213,18 @@ struct DulcetOfflineLibrarySection: View {
                 .accessibilityElement(children: .contain)
             }
         }
+    }
+
+    @ViewBuilder private var downloadAtmosToggle: some View {
+        #if !os(tvOS)
+        Toggle(DulcetStrings.downloadAtmos, isOn: Binding(
+            get: { storage.downloadAtmos }, set: { store.setDownloadAtmos($0) }
+        ))
+        #if os(macOS)
+        .toggleStyle(.checkbox)
+        #endif
+        .accessibilityIdentifier("dulcet.offline.downloadAtmos")
+        #endif
     }
 
     private var automaticDownloadsToggle: some View {

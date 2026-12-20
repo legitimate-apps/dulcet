@@ -59,3 +59,29 @@ final class DolbyAtmosTests: XCTestCase {
         XCTAssertTrue(DulcetAtmosOutput(spatialAudioEnabled: false, outputChannels: 8).rendersAtmos)
     }
 }
+
+extension DolbyAtmosTests {
+    func testMixPlanAndFill() {
+        for mask in 0..<32 {
+            XCTAssertEqual(DulcetMixDownload.shouldFetch(enabled: mask & 1 != 0, marked: mask & 2 != 0,
+                advertised: mask & 4 != 0, stored: mask & 8 != 0, refused: mask & 16 != 0), mask == 7)
+        }
+    }
+
+    func testRefusalResetsOnlyWithMark() {
+        var refused = DulcetMixDownload.refusals(previous: [], marked: ["a", "b"], missing: "a")
+        XCTAssertEqual(refused, ["a"])
+        refused = DulcetMixDownload.refusals(previous: refused, marked: ["a"], missing: nil)
+        XCTAssertEqual(refused, ["a"])
+        XCTAssertTrue(DulcetMixDownload.refusals(previous: refused, marked: [], missing: nil).isEmpty)
+    }
+
+    func testLocalMixChoice() {
+        let spatial = DulcetAtmosOutput(spatialAudioEnabled: true, outputChannels: 2)
+        for mode in DulcetDolbyAtmosMode.allCases {
+            let asks = DulcetAtmosDecision.asksForAtmos(mode: mode, output: spatial, songHasMix: true)
+            XCTAssertEqual(DulcetMixDownload.useMix(asks: asks, stored: true), mode != .off)
+            XCTAssertFalse(DulcetMixDownload.useMix(asks: asks, stored: false))
+        }
+    }
+}
