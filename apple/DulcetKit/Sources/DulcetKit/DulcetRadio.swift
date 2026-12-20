@@ -1,4 +1,9 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
 
 /// Create Station in a song's or an artist's menu (§29.4): plays that artist's station. Shown only
 /// where the server can be asked; Apple TV has no Radio.
@@ -167,6 +172,34 @@ enum DulcetRadioMetrics {
     /// The genres listed at the foot, two across where there is room.
     static let listColumnMinimum: CGFloat = 300
     static let listRowHeight: CGFloat = 48
+    /// A tile's name at the default text size: Title 2, bold.
+#if os(macOS)
+    static let nameSize: CGFloat = 17
+#else
+    static let nameSize: CGFloat = 22
+#endif
+    /// The smallest a tile's name gets when its longest word would not fit across the tile.
+    static let nameMinimumSize: CGFloat = 12
+
+    /// The size a tile's name is drawn at: its text-size size, made smaller until its longest word
+    /// fits across the tile, so a name wraps between words and never inside one ("Magdale-na").
+    static func nameSize(_ title: String, preferred: CGFloat, width: CGFloat) -> CGFloat {
+        let longest = title.split(whereSeparator: \.isWhitespace).map(String.init)
+            .max { wordWidth($0, size: preferred) < wordWidth($1, size: preferred) } ?? title
+        let measured = wordWidth(longest, size: preferred)
+        guard measured > width, measured > 0 else { return preferred }
+        // A little under the exact fit, so rounding never pushes the word onto a second line.
+        return max(nameMinimumSize, (preferred * width / measured * 0.97).rounded(.down))
+    }
+
+    static func wordWidth(_ word: String, size: CGFloat) -> CGFloat {
+#if canImport(UIKit)
+        let font = UIFont.systemFont(ofSize: size, weight: .bold)
+#else
+        let font = NSFont.systemFont(ofSize: size, weight: .bold)
+#endif
+        return ceil((word as NSString).size(withAttributes: [.font: font]).width)
+    }
 }
 
 struct DulcetRadioView: View {
@@ -284,6 +317,7 @@ private struct DulcetRadioShelf: View {
 private struct DulcetRadioTile: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var textSize
+    @ScaledMetric(relativeTo: .title2) private var nameSize = DulcetRadioMetrics.nameSize
     @State private var starter = DulcetStationStarter.shared
     let station: DulcetRadioStation
     let width: CGFloat
@@ -334,11 +368,13 @@ private struct DulcetRadioTile: View {
     }
 
     private var name: some View {
+        // Sized so the longest word fits across the tile; past two lines the whole name shrinks.
         Text(station.title)
-            .font(.title2.bold())
+            .font(.system(size: DulcetRadioMetrics.nameSize(station.title, preferred: nameSize,
+                                                            width: width - 2 * DulcetSpacing.sm), weight: .bold))
             .foregroundStyle(.white)
             .lineLimit(2)
-            .minimumScaleFactor(0.6)
+            .minimumScaleFactor(0.5)
             .multilineTextAlignment(.leading)
             .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
     }
