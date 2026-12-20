@@ -86,6 +86,8 @@ public struct DulcetUpNextModel: Sendable, Hashable {
     /// last: Add to Queue lands before them, so the two never interleave.
     public let autoplay: [DulcetQueueEntry]
     public let sourceDisplayName: String?
+    /// The queue is a station's, which grows by itself, so AutoPlay has nothing to add (§29.11).
+    public let isStation: Bool
 
     public init(nowPlaying: DulcetNowPlaying?) {
         guard let nowPlaying else {
@@ -94,10 +96,12 @@ public struct DulcetUpNextModel: Sendable, Hashable {
             upcoming = []
             autoplay = []
             sourceDisplayName = nil
+            isStation = false
             return
         }
         let entries = nowPlaying.queueEntries
         sourceDisplayName = nowPlaying.sourceDisplayName
+        isStation = nowPlaying.stationID != nil
         let following: [DulcetQueueEntry]
         if let index = nowPlaying.currentEntryIndex, entries.indices.contains(index) {
             history = Array(entries[..<index])
