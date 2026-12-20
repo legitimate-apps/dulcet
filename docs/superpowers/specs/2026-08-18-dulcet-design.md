@@ -8413,6 +8413,10 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-20 — Server Sound Check recovery (§29).** Retry strict FLAC measurement up to
+a damaged final packet, reopen old retries once, resume after I/O saturation and exclude
+scan and transcode waits from the attempt deadline.
+
 **2026-12-20 — Search by lyric on Apple platforms (§18.1).** The Apple reader can
 supplement name matches with playable song rows carrying the best matching line
 from servers advertising version 1 of `dulcetLyricsSearch`.
@@ -16515,15 +16519,22 @@ the ordinary v1 track upserts and record each changed track’s source directly.
 can pick up the latest loudness fields without a fresh snapshot.
 
 The 30-minute attempt limit includes path resolution, decoding and the final file identity check.
+Time waiting for a scan or listener transcode before any process launch is excluded.
 For FLAC with an ID3v1 trailer, ffmpeg reads a local byte range ending before that 128-byte tag.
+After a FLAC decode error the server may omit exactly the last packet. ffprobe must show
+continuous packet offsets and timestamps ending at the audio byte boundary and declared
+sample count. The entire prefix must pass a fresh strict decode and the original duration
+check. Schema version 14 clears pending retry records once so the first pass can try those
+files immediately. Completed measurements and tags are unchanged.
 Undefined momentary levels during silence count toward duration but contribute no energy. A finite
 integrated loudness and peak are still required.
-ffmpeg errors, changes to the file and decoded output short by more than the greater of 250 ms
+Unrecovered ffmpeg errors, changes to the file and decoded output short by more than the greater of 250 ms
 and 2% of catalog duration leave the song pending. After the pass drains, the worker wakes for
 retries due after 10 seconds and one minute, plus up to 20% jitter. After three failures a later
 startup or catalog pass can retry after a six-hour cooldown with the same jitter. A blocked kernel
 call can outlive cancellation. At most eight isolated I/O tasks can remain occupied, and saturation
-stops further submissions without counting unattempted songs as failures.
+defers submissions without counting unattempted songs as failures. The coordinator checks
+for recovery after five seconds and resumes without needing another scan.
 
 `--loudness-workers` (`DULCET_LOUDNESS_WORKERS`) accepts 0 to 4, default 1, with 0 disabling analysis.
 The startup scan reserves its slot first. Workers run ffmpeg under `nice -n 19` and check for active

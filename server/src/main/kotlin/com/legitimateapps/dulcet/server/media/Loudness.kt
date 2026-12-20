@@ -36,14 +36,16 @@ internal class Loudness(
     private val db: Db,
     private val config: Config,
     private val clock: () -> Long = System::currentTimeMillis,
+    timeoutMillis: Long = TimeUnit.MINUTES.toMillis(30),
     private val busy: () -> Boolean = { false },
 ) : AutoCloseable {
     private val log = LoggerFactory.getLogger(javaClass)
-    internal val decoder = LoudnessDecoder(config, busy)
+    internal val decoder = LoudnessDecoder(config, busy, timeoutMillis)
     @Volatile private var closed = false
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     private val wake = Object()
-    @Volatile private var saturated = false
+    @Volatile internal var saturated = false
+        private set
     private var requested = false
     private var running = false
 
@@ -65,9 +67,18 @@ internal class Loudness(
             }
             val retry = runCatching {
                 runPass()
-                if (saturated) 0L else db.read { long("SELECT coalesce(min(due),0) FROM loudness_retry WHERE attempts < 3") }
+                if (saturated) 0L else db.read {
+                    long("SELECT coalesce(min(due),0) FROM loudness_retry WHERE attempts < 3")
+                }
             }.onFailure { if (!closed) log.warn("Loudness pass interrupted", it) }.getOrDefault(0L)
             synchronized(wake) {
+                // Avoid reading the catalog repeatedly during a prolonged mount outage.
+                if (saturated && !closed) {
+                    do {
+                        wake.wait(5_000)
+                    } while (!closed && decoder.atCapacity())
+                    requested = true
+                }
                 if (closed || (!requested && retry == 0L)) {
                     running = false
                     return
