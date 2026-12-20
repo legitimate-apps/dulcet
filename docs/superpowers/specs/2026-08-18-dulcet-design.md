@@ -8356,6 +8356,9 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-20 — Incremental Sound Check updates (§29.2).** Measurement batches publish ordinary
+track revisions to existing v1 cursors. Incomplete decodes stay pending and retry with backoff.
+
 **2026-12-20 — Sound Check measurements (§29.2).** Dulcet Server fills missing ReplayGain fields
 for OpenSubsonic and Dulcet API v1 using a resumable background pass. Playback remains a client choice.
 
@@ -16429,10 +16432,26 @@ possibly above 1, with the largest track peak used for the album.
 
 On startup and after catalog changes, a finite pass analyzes pending songs, including tagged songs
 needed for album measurements. Alternate Atmos files are outside the song queue. Replacing a file
-invalidates its measurement. Album membership changes reuse unchanged songs’ blocks. A failed decode
-stays pending for a later pass. `--loudness-workers` (`DULCET_LOUDNESS_WORKERS`) accepts 0 to 4,
-default 1, with 0 disabling analysis. Workers run ffmpeg under `nice -n 19` and defer new decodes
-during scans and transcodes.
+invalidates its measurement and retry history. Album membership changes reuse unchanged songs’ blocks.
+
+A worker flushes track results at the end of an album, after eight attempts or at the first song
+boundary after five seconds. Album aggregation runs outside the database lock. Album updates commit
+in groups of at most 32 tracks, guarded by the scan generation. Measurement-only transactions retain
+the ordinary v1 track upserts and record each changed track’s source directly. Existing sync cursors
+can pick up the latest loudness fields without a fresh snapshot.
+
+The 30-minute attempt limit includes path resolution, decoding and the final file identity check.
+ffmpeg errors, changes to the file and decoded output short by more than the greater of 250 ms
+and 2% of catalog duration leave the song pending. After the pass drains, the worker wakes for
+retries due after 10 seconds and one minute, plus up to 20% jitter. After three failures a later
+startup or catalog pass can retry after a six-hour cooldown with the same jitter. A blocked kernel
+call can outlive cancellation. At most eight isolated I/O tasks can remain occupied, and saturation
+stops further submissions without counting unattempted songs as failures.
+
+`--loudness-workers` (`DULCET_LOUDNESS_WORKERS`) accepts 0 to 4, default 1, with 0 disabling analysis.
+The startup scan reserves its slot first. Workers run ffmpeg under `nice -n 19` and check for active
+scans and transcodes before resolving a file and again just before launch. Deferral is best effort.
+Work already admitted can overlap a new scan or transcode.
 
 - Tags are read with ffprobe, one process per changed file, with up to four running at a time.
   ffprobe and ffmpeg accept only the file protocol and self-contained audio demuxers, excluding

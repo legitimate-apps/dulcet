@@ -2,16 +2,11 @@ package com.legitimateapps.dulcet.server.media
 
 import com.legitimateapps.dulcet.server.Config
 import com.legitimateapps.dulcet.server.db.Db
-import com.legitimateapps.dulcet.server.musicFile
 import org.slf4j.LoggerFactory
-import java.nio.file.Path
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.log10
 import kotlin.math.pow
-import kotlin.math.roundToInt
 
 internal const val EFFECTIVE_GAINS = """
     coalesce(t.rg_track_gain,t.measured_track_gain) AS effective_track_gain,
@@ -37,134 +32,163 @@ internal fun albumGain(blocks: Map<Int, Int>): Double {
     return replayGain(integrated(maxOf(-70.0, integrated(-70.0) - 10)))
 }
 
-internal class Loudness(private val db: Db, private val config: Config, private val busy: () -> Boolean = { false }) : AutoCloseable {
+internal class Loudness(
+    private val db: Db,
+    private val config: Config,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val busy: () -> Boolean = { false },
+) : AutoCloseable {
     private val log = LoggerFactory.getLogger(javaClass)
-    private val processes = ConcurrentHashMap.newKeySet<Process>()
+    internal val decoder = LoudnessDecoder(config, busy)
     @Volatile private var closed = false
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+    private val wake = Object()
+    @Volatile private var saturated = false
     private var requested = false
     private var running = false
 
-    @Synchronized fun request() {
+    fun request(): Unit = synchronized(wake) {
         if (closed || config.loudnessWorkers == 0) return
         requested = true
-        if (running) return
-        running = true
-        Thread({
-            while (takeRequest()) {
-                runCatching { runPass() }.onFailure { log.warn("Loudness pass interrupted", it) }
+        wake.notifyAll()
+        if (!running) {
+            running = true
+            Thread(::drain, "loudness").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
+        }
+    }
+
+    private fun drain() {
+        while (true) {
+            synchronized(wake) {
+                if (closed) return
+                requested = false
             }
-        }, "loudness").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
+            val retry = runCatching {
+                runPass()
+                if (saturated) 0L else db.read { long("SELECT coalesce(min(due),0) FROM loudness_retry WHERE attempts < 3") }
+            }.onFailure { if (!closed) log.warn("Loudness pass interrupted", it) }.getOrDefault(0L)
+            synchronized(wake) {
+                if (closed || (!requested && retry == 0L)) {
+                    running = false
+                    return
+                }
+                if (!requested) wake.wait((retry - clock()).coerceIn(1, 120_000))
+            }
+        }
     }
 
-    @Synchronized private fun takeRequest(): Boolean {
-        running = requested && !closed
-        requested = false
-        return running
+    override fun close() {
+        synchronized(wake) { closed = true; wake.notifyAll() }
+        decoder.close()
     }
 
-    @Synchronized override fun close() {
-        closed = true
-        processes.forEach { it.destroyForcibly() }
-    }
-
-    private data class Song(val id: String, val path: String, val key: String?)
+    private data class Song(val id: String, val path: String, val key: String?, val duration: Double,
+                            val size: Long, val mtime: Long, val attempts: Int)
 
     internal fun runPass(): Int {
+        if (closed || config.loudnessWorkers == 0) return 0
+        saturated = false
         val albums = ConcurrentLinkedQueue(db.read {
-            query("SELECT DISTINCT album_id FROM track WHERE measured_album_gain IS NULL") { it.string("album_id") }
+            query("SELECT DISTINCT album_id FROM track WHERE measured_album_gain IS NULL ORDER BY album_id") { it.string("album_id") }
         })
-        if (albums.isEmpty() || config.loudnessWorkers == 0) return 0
-        val pool = Executors.newFixedThreadPool(config.loudnessWorkers)
-        try {
-            val workers = List(config.loudnessWorkers) {
-                pool.submit<Int> {
-                    var count = 0
-                    while (!closed) {
-                        val album = albums.poll() ?: break
-                        val songs = db.read {
-                            query("SELECT id,path,measurement_key FROM track WHERE album_id=? AND measured_track_gain IS NULL", album) {
-                                Song(it.string("id"), it.string("path"), it.stringOrNull("measurement_key"))
-                            }
-                        }
-                        for (song in songs) {
-                            while (!closed && busy()) Thread.sleep(500)
-                            if (closed) break
-                            val file = musicFile(config.musicFolder, config.musicFolder.resolve(song.path)) ?: continue
-                            try {
-                                count += measure(song, file)
-                            } catch (_: Exception) {
-                                if (!closed) log.warn("Could not measure track {}", song.id)
-                            }
-                        }
-                        if (!closed) finishAlbum(album)
+        if (albums.isEmpty()) return 0
+        return joinedWorkers(config.loudnessWorkers) {
+            var count = 0
+            while (!closed && !saturated && !Thread.currentThread().isInterrupted) {
+                val album = albums.poll() ?: break
+                val songs = db.read {
+                    query("""SELECT t.id,t.path,t.measurement_key,t.duration,t.size,t.mtime,coalesce(r.attempts,0) AS attempts
+                        FROM track t LEFT JOIN loudness_retry r ON t.id=r.track_id
+                        WHERE t.album_id=? AND t.measured_track_gain IS NULL AND coalesce(r.due,0)<=?""", album, clock()) {
+                        Song(it.string("id"), it.string("path"), it.stringOrNull("measurement_key"), it.double("duration"),
+                            it.long("size"), it.long("mtime"), it.int("attempts"))
                     }
-                    count
                 }
+                val batch = mutableListOf<Pair<Song, Measurement?>>()
+                var started = System.nanoTime()
+                for (song in songs) {
+                    while (!closed && busy()) Thread.sleep(250)
+                    if (closed || saturated) break
+                    val result = try {
+                        decoder.decode(song.path, song.duration, song.size, song.mtime)
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
+                        // All isolated slots are still stuck. Do not quarantine untried songs.
+                        saturated = true
+                        if (!closed) log.warn("Loudness I/O capacity exhausted, deferring pass")
+                        break
+                    } catch (e: InterruptedException) {
+                        throw e
+                    } catch (_: Exception) {
+                        if (!closed) log.warn("Could not measure track {}", song.id)
+                        null
+                    }
+                    batch.add(song to result)
+                    if (batch.size == 8 || System.nanoTime() - started >= TimeUnit.SECONDS.toNanos(5)) {
+                        count += flush(batch)
+                        batch.clear()
+                        started = System.nanoTime()
+                    }
+                }
+                count += flush(batch)
+                if (!closed) finishAlbum(album)
             }
-            return workers.sumOf { it.get() }
-        } finally {
-            pool.shutdownNow()
+            count
         }
     }
 
-    private fun measure(song: Song, file: Path): Int {
-        val command = listOf("nice", "-n", "19", config.ffmpeg, "-nostdin", "-hide_banner", "-nostats",
-            "-threads", "1", "-filter_threads", "1") + AUDIO_INPUT_ARGS + listOf("-i", file.toString(),
-            "-map", "0:a:0", "-af", "ebur128=metadata=1:peak=true:framelog=verbose,ametadata=print:key=lavfi.r128.M",
-            "-f", "null", "-")
-        val process = synchronized(this) {
-            if (closed) return 0
-            ProcessBuilder(command).redirectErrorStream(true).apply { environment()["AV_LOG_FORCE_NOCOLOR"] = "1" }
-                .start().also { processes.add(it) }
-        }
-        try {
-            process.onExit().orTimeout(30, TimeUnit.MINUTES).exceptionally { process.destroyForcibly() }
-            val blocks = mutableMapOf<Int, Int>()
-            var integrated: Double? = null
-            var peak: Double? = null
-            process.inputStream.bufferedReader().forEachLine { raw ->
-                val line = raw.trim()
-                when {
-                    line.startsWith("[Parsed_ametadata_") && "lavfi.r128.M=" in line -> {
-                        val level = line.substringAfter("lavfi.r128.M=").toDouble()
-                        if (level >= -70) blocks.merge((level * 10).roundToInt(), 1, Int::plus)
+    private fun flush(batch: List<Pair<Song, Measurement?>>): Int {
+        if (closed || batch.isEmpty()) return 0
+        return db.write {
+            markMeasurementBatch()
+            var count = 0
+            for ((song, result) in batch) {
+                if (result == null) {
+                    val delay = when (song.attempts) {
+                        0 -> 10_000L
+                        1 -> 60_000L
+                        else -> TimeUnit.HOURS.toMillis(6)
                     }
-                    line.startsWith("I:") && line.endsWith(" LUFS") ->
-                        integrated = line.substringAfter(':').substringBefore(" LUFS").trim().toDouble()
-                    line.startsWith("Peak:") && line.endsWith(" dBFS") ->
-                        peak = if ("-inf" in line) 0.0 else 10.0.pow(line.substringAfter(':').substringBefore(" dBFS").trim().toDouble() / 20)
+                    val due = clock() + delay + kotlin.random.Random.nextLong(delay / 5)
+                    execute("""INSERT OR REPLACE INTO loudness_retry(track_id,attempts,due)
+                        SELECT id,?,? FROM track WHERE id=? AND measurement_key IS ? AND measured_track_gain IS NULL""",
+                        song.attempts + 1, due, song.id, song.key)
+                } else {
+                    val changed = execute("""UPDATE track SET measured_track_gain=?, measured_track_peak=?, loudness_blocks=?
+                        WHERE id=? AND measurement_key IS ? AND measured_track_gain IS NULL""",
+                        result.gain, result.peak, result.histogram, song.id, song.key)
+                    if (changed > 0 && song.attempts > 0) execute("DELETE FROM loudness_retry WHERE track_id=?", song.id)
+                    count += changed
                 }
             }
-            check(process.waitFor() == 0 && !closed)
-            val gain = replayGain(checkNotNull(integrated))
-            check(blocks.isNotEmpty() || integrated == -70.0)
-            val ratio = checkNotNull(peak)
-            check(gain.isFinite() && ratio.isFinite())
-            val histogram = blocks.entries.joinToString(",") { "${it.key}:${it.value}" }
-            // A scan may have replaced this row while ffmpeg was reading, even retaining its id.
-            return db.write {
-                execute("""UPDATE track SET measured_track_gain=?, measured_track_peak=?, loudness_blocks=?
-                    WHERE id=? AND measurement_key IS ? AND measured_track_gain IS NULL""",
-                    gain, ratio, histogram, song.id, song.key)
-            }
-        } finally {
-            processes.remove(process)
-            if (process.isAlive) process.destroyForcibly()
+            count
         }
     }
 
-    private fun finishAlbum(album: String) = db.write {
-        val rows = query("SELECT loudness_blocks, measured_track_peak FROM track WHERE album_id=?", album) {
-            it.stringOrNull("loudness_blocks") to it.doubleOrNull("measured_track_peak")
+    private fun Db.Session.scanStamp() = string("SELECT value FROM meta WHERE key='discover_scan_stamp'")
+
+    private fun finishAlbum(album: String) {
+        val (stamp, rows) = db.read {
+            scanStamp() to query("SELECT id,loudness_blocks,measured_track_peak FROM track WHERE album_id=?", album) {
+                Triple(it.string("id"), it.stringOrNull("loudness_blocks"), it.doubleOrNull("measured_track_peak"))
+            }
         }
-        if (rows.isEmpty() || rows.any { it.first == null }) return@write
+        if (rows.isEmpty() || rows.any { it.second == null }) return
         val blocks = mutableMapOf<Int, Int>()
-        for ((histogram, _) in rows) {
+        for ((_, histogram, _) in rows) {
             if (histogram.isNullOrEmpty()) continue
             for (bin in histogram.split(',')) blocks.merge(bin.substringBefore(':').toInt(), bin.substringAfter(':').toInt(), Int::plus)
         }
-        execute("UPDATE track SET measured_album_gain=?, measured_album_peak=? WHERE album_id=? AND measured_album_gain IS NULL",
-            albumGain(blocks), rows.maxOf { it.second!! }, album)
-        Unit
+        val gain = albumGain(blocks)
+        val peak = rows.maxOf { it.third!! }
+        // Any intervening catalog commit requests another pass with fresh membership.
+        for (chunk in rows.chunked(32)) {
+            if (closed) return
+            db.write {
+                if (scanStamp() != stamp) return@write
+                markMeasurementBatch()
+                batch("UPDATE track SET measured_album_gain=?, measured_album_peak=? WHERE id=? AND album_id=? AND measured_album_gain IS NULL",
+                    chunk.map { listOf(gain, peak, it.first, album) })
+            }
+        }
     }
 }

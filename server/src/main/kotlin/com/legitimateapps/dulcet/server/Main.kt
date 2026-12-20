@@ -287,8 +287,9 @@ private fun serve(ctx: ServerContext) {
         log.info("created admin user from DULCET_ADMIN_USER")
     }
     if (ctx.users.count() == 0L) log.warn("no users yet: run `dulcet-server user add <name> <password> --admin` or set DULCET_ADMIN_USER and DULCET_ADMIN_PASSWORD")
+    // Reserve the scan synchronously before any measurement can be admitted.
+    if (ctx.config.scanOnStart) ctx.scanner.startOrJoin { launchBackground(it) }
     ctx.startLoudness()
-    if (ctx.config.scanOnStart) ctx.requestScan()
     // Fills the song popularity tables from answers already stored, without waiting for a scan to finish.
     ctx.artistPopularity.refreshLibrary()
     ctx.firstReleases.refresh()
