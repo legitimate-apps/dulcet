@@ -157,6 +157,16 @@ class Journal(private val db: Db, dataFolder: Path) {
         // An entity-free tail is fully accounted for too. Keep this watermark in the same
         // transaction as the visibility work below, so any later failure rolls both back.
         execute("INSERT INTO meta(key,value) VALUES('api_visibility_head',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",nextHead.toString())
+        // Measurement writes preserve folder membership. Keep ordinary track revisions,
+        // tombstone evidence and incremental cursors without reconciling unrelated entities.
+        // A gap before the batch still requires the normal reconciliation below.
+        if (measurementHead == recorded) {
+            execute("""INSERT INTO api_journal_visibility(seq,source_ids)
+                SELECT j.seq,json_array(CAST(t.folder_id AS TEXT))
+                FROM api_journal j NOT INDEXED CROSS JOIN track t ON t.id=j.id
+                WHERE j.seq>? AND j.type='track' AND j.op='upsert'""", recorded)
+            return@with
+        }
         if (long("SELECT COUNT(*) FROM api_journal NOT INDEXED WHERE seq>? AND type IN ('track','album','artist','genre','source')",recorded) == 0L) return@with
         execute("CREATE TEMP TABLE IF NOT EXISTS api_live_visibility(type TEXT NOT NULL,id TEXT NOT NULL,source_id TEXT NOT NULL,PRIMARY KEY(type,id,source_id))")
         execute("DELETE FROM api_live_visibility")

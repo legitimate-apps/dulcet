@@ -382,7 +382,15 @@ class Scanner(
             }
             val scanId=java.util.UUID.randomUUID().toString()
             val paths=probed.map { it.path }.toSet()
-            val changedTracks=query("SELECT id,path,album_id FROM track") { Triple(it.string("id"),it.string("path"),it.string("album_id")) }.filter { it.second in paths }
+            val finalTracks=query("SELECT id,path,album_id FROM track") { Triple(it.string("id"),it.string("path"),it.string("album_id")) }
+            // A removal, split or merge changes the album measurement even for unchanged files.
+            val membership = finalTracks.groupBy({ it.third }, { it.first }).mapValues { it.value.toSet() }
+            val dirty = oldAlbums.filter { (id, members) ->
+                id in membership && members.map { it.first }.toSet() != membership[id]
+            }.keys + finalTracks.filter { it.second in paths && it.third in oldAlbums }.map { it.third }
+            batch("UPDATE track SET measured_album_gain=NULL, measured_album_peak=NULL WHERE album_id=? AND measured_album_gain IS NOT NULL",
+                dirty.map { listOf(it) })
+            val changedTracks=finalTracks.filter { it.second in paths }
             val trackIds=changedTracks.map { it.first }.toSet()
             val albumIds=changedTracks.map { it.third }.toSet()
             val artistIds=query("SELECT track_id,artist_id FROM track_artist WHERE role IN ('artist','albumartist')") { it.string("track_id") to it.string("artist_id") }.filter { it.first in trackIds }.map { it.second }.toSet()
@@ -514,12 +522,12 @@ class Scanner(
 
     private fun Db.Session.insertTrack(id: String, t: TrackInfo, created: Long, updated: Long) {
         execute(
-            """INSERT INTO track(id, path, folder_id, parent_dir, mtime, size, title, sort_title, album, album_id, artist, artist_id,
+            """INSERT INTO track(measurement_key, id, path, folder_id, parent_dir, mtime, size, title, sort_title, album, album_id, artist, artist_id,
                album_artist, album_artist_id, track_no, disc_no, disc_subtitle, year, release_date, genre, duration, bitrate,
                sample_rate, channels, bit_depth, codec, suffix, content_type, compilation, mbz_track_id, mbz_recording_id,
                mbz_album_id, mbz_artist_id, mbz_album_artist_id, has_embedded_art, lyrics_sidecar, embedded_lyrics, comment, bpm,
                rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, created, updated, search, mbz_release_group_id, mbz_artist_ids, mbz_album_artist_ids)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             id, t.path, 1, t.parentDir, t.mtime, t.size, t.title, t.sortTitle, t.album, t.albumId, t.artistDisplay, t.artists.first().id,
             t.albumArtistDisplay, t.albumArtists.first().id, t.trackNo, t.discNo, t.discSubtitle, t.year, t.releaseDate, t.genres.firstOrNull(),
             t.duration, t.bitRate, t.sampleRate, t.channels, t.bitDepth, t.codec, t.suffix, t.contentType, t.compilation, t.mbzTrackId,

@@ -126,6 +126,14 @@ class Db private constructor(private val connection: Connection, val file: Path?
     override fun close() = lock.withLock { connection.close() }
 
     class Session internal constructor(val connection: Connection, private val observer: WorkObserver? = null) {
+        // Only for top-level writes that change measurements and retry state exclusively.
+        internal var measurementHead: Long? = null
+            private set
+
+        internal fun markMeasurementBatch() {
+            measurementHead = long("SELECT seq FROM sqlite_sequence WHERE name='api_journal'")
+        }
+
         private inline fun <T> observed(sql: String, block: () -> T): T {
             val started = if (observer == null) 0L else System.nanoTime()
             observer?.statement(sql)

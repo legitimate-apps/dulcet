@@ -227,6 +227,19 @@ object Schema {
         """.trimIndent(),
         // Whether that album is a compilation, whose date says nothing about its songs; null until asked.
         "ALTER TABLE album_first_release ADD COLUMN compilation INTEGER;",
+        """
+        ALTER TABLE track ADD COLUMN measurement_key TEXT;
+        ALTER TABLE track ADD COLUMN measured_track_gain REAL;
+        ALTER TABLE track ADD COLUMN measured_track_peak REAL;
+        ALTER TABLE track ADD COLUMN measured_album_gain REAL;
+        ALTER TABLE track ADD COLUMN measured_album_peak REAL;
+        ALTER TABLE track ADD COLUMN loudness_blocks TEXT;
+        CREATE INDEX loudness_pending ON track(album_id) WHERE measured_album_gain IS NULL;
+        """.trimIndent(),
+        """CREATE TABLE IF NOT EXISTS loudness_retry(
+            track_id TEXT PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE,
+            attempts INTEGER NOT NULL, due INTEGER NOT NULL
+        ) WITHOUT ROWID;""",
     )
 
     private fun installJournal(s: Db.Session) = with(s) {
