@@ -6391,6 +6391,57 @@
       }
     },
     {
+      "id": "radio.stations",
+      "title": "Radio: stations made from the server's music that play on a tap and keep adding songs as they play",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#2911-radio-in-the-apps",
+      "gates": [
+        "account:authenticated",
+        "protocol:subsonic-1.16.1"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Core: RadioSourceTest (the page from dulcetRadio or plain requests, the pinned session sent back, Create Station by artistId, plain artist stations) and PlaybackStationQueueTest (paging with ten left, songs already queued not added again unless the station has come round, a page asked for before a step back still taken, relaunch carries on, shuffle and repeat off) in :core:jvmTest. The Mac sidebar lists Radio; not yet driven by a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "radio-app-ui-proof",
+            "reason": "A UI test must start a station on this platform against a disposable server offering dulcetRadio and one without it, and observe the next page appended in Up Next without the songs already queued."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "Core: RadioSourceTest (the page from dulcetRadio or plain requests, the pinned session sent back, Create Station by artistId, plain artist stations) and PlaybackStationQueueTest (paging with ten left, songs already queued not added again unless the station has come round, a page asked for before a step back still taken, relaunch carries on, shuffle and repeat off) in :core:jvmTest. The Radio tab was drawn on an iPhone 17 Pro simulator against a scratch fixture answering the contract; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "radio-app-ui-proof",
+            "reason": "A UI test must start a station on this platform against a disposable server offering dulcetRadio and one without it, and observe the next page appended in Up Next without the songs already queued."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "As iOS; the tab is in the iPad's sidebar. Not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "radio-app-ui-proof",
+            "reason": "A UI test must start a station on this platform against a disposable server offering dulcetRadio and one without it, and observe the next page appended in Up Next without the songs already queued."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Apple TV keeps its sections this round (spec 29.11)."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android keeps its tabs this round (spec 29.11)."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV keeps its sections this round (spec 29.11)."
+        }
+      }
+    },
+    {
       "id": "home.tv_grid_actions",
       "title": "Remote-accessible TV full-grid item actions",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#2941-listen-now",

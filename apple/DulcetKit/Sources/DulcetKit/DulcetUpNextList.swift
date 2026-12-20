@@ -433,7 +433,8 @@ private struct DulcetQueueHeader: View {
                 EditButton().accessibilityIdentifier("dulcet.upNext.edit")
 #endif
             }
-            if let autoplay {
+            // A station never runs out, so AutoPlay has nothing to do while one plays.
+            if let autoplay, !model.isStation {
                 Button { autoplay.set(!autoplay.isOn) } label: {
                     Image(systemName: "infinity")
                         .frame(minWidth: 36, minHeight: 36)
@@ -528,7 +529,7 @@ struct DulcetAutoplaySection: View {
     }
 
     var body: some View {
-        if toggle.isOn && !model.autoplay.isEmpty {
+        if toggle.isOn && !model.autoplay.isEmpty && !model.isStation {
         Section {
             if toggle.isOn {
                 autoplayRows

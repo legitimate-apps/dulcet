@@ -317,7 +317,7 @@ public final class DulcetPresentationStore {
     /// Whether `destination` keeps a stack of reader pages in the store.
     func keepsReaderPages(_ destination: DulcetSidebarDestination) -> Bool {
         switch destination {
-        case .listenNow, .library, .browse: true
+        case .listenNow, .library, .browse, .radio: true
         case .search: searchKeepsPages
         default: false
         }
@@ -327,7 +327,7 @@ public final class DulcetPresentationStore {
         var result: [DulcetSidebarDestination] = []
         for destination in base {
 #if os(tvOS)
-            if destination == .discover { continue }
+            if destination == .discover || destination == .radio { continue }
 #else
             if destination == .discover && librarySession?.discoverPublication?.access.discoverAvailable != true { continue }
 #endif
@@ -743,17 +743,30 @@ public final class DulcetPresentationStore {
         (source as? any DulcetExternalPlaybackPreparing)?.prepareForExternalPlayback()
     }
 
+    /// Bumped by every playback choice made through the store: playing something, a transport
+    /// control, a jump or a clear. A request that started earlier (a station's first page) plays
+    /// only if no choice came after it.
+    public private(set) var playbackChoice = 0
+
+    /// A playback choice that sends nothing yet: a station tapped, whose songs are still loading.
+    public func notePlaybackChoice() {
+        playbackChoice += 1
+    }
+
     public func playLibrary(shuffle: Bool) {
+        playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.playLibrary(shuffle: shuffle))
     }
 
     public func playAlbum(_ id: DulcetProviderItemID, shuffle: Bool) {
+        playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.playAlbum(id, shuffle: shuffle))
     }
 
     public func activateTrack(albumID: DulcetProviderItemID, trackID: DulcetProviderItemID) {
+        playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.activateTrack(albumID: albumID, trackID: trackID))
     }
@@ -763,6 +776,7 @@ public final class DulcetPresentationStore {
     }
 
     public func sendPlaybackControl(_ intent: DulcetPlaybackControlIntent) {
+        playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.playbackControl(intent))
     }
@@ -1007,6 +1021,7 @@ public final class DulcetPresentationStore {
 
     /// Plays tracks a reader screen resolved.
     public func playTracks(_ intent: DulcetPlaybackQueueIntent) {
+        playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.playTracks(intent))
     }
@@ -1049,6 +1064,11 @@ public final class DulcetPresentationStore {
 
     /// Play Next, Play Later, reorder, remove, clear upcoming, and jump to a queue row.
     public func editQueue(_ intent: DulcetQueueEditIntent) {
+        switch intent {
+        case .move, .remove: break
+        // Play Next and Later start playback on an empty player; a jump or clear is a choice too.
+        case .playNext, .playLater, .clearUpcoming, .jump: playbackChoice += 1
+        }
         source.send(.editQueue(intent))
     }
 

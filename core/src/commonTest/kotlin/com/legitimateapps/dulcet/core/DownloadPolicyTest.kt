@@ -536,7 +536,7 @@ class DownloadPolicyTest {
             "INSERT INTO mutation_outbox VALUES ('$SERVER_ID', 'target', 'starred', 'true', 1, $NOW)",
             "INSERT INTO resume_position VALUES ('$SERVER_ID', 'resume', 41)",
             "INSERT INTO scrobble_outbox(server_id, raw_id, session_start_wall_clock, created_at_wall_clock, attempt_count) VALUES ('$SERVER_ID', 'scrobble', $NOW, $NOW, 0)",
-            "INSERT INTO queue_state VALUES ('$SERVER_ID', NULL, 'off', 0)",
+            "INSERT INTO queue_state(server_id, current_position, repeat_mode, shuffle_enabled) VALUES ('$SERVER_ID', NULL, 'off', 0)",
             "INSERT INTO active_queue VALUES (1, '$SERVER_ID')",
             "INSERT INTO queue_entry(server_id, queue_entry_id, raw_id, source_context_kind, source_context_raw_id, source_context_display_name, added_by, original_position, playback_position) VALUES ('$SERVER_ID', 'entry', 'track', 'library', NULL, 'Library', 'play_now', 0, 0)",
             "INSERT INTO music_folder VALUES ('$SERVER_ID', 'folder', 'Folder', 'folder-key', 7, NULL)",

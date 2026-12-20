@@ -113,6 +113,11 @@ struct DulcetiOSApp: App {
             // is activated; connection proofs can start their request deadline after launch.
             if debugConnectAccount { presentation.submitAccountConnection() }
         }
+        // Opens on a place, for screen captures: the simulator takes no synthetic taps.
+        if let place = Self.launchArgumentValue("-dulcet-debug-destination", in: arguments)
+            .flatMap(DulcetSidebarDestination.init(rawValue:)) {
+            presentation.navigate(to: place)
+        }
         _presentation = State(initialValue: presentation)
 #if DULCET_SIGNED_IPAD_PROOF
         signedProbe.observe(presentation)

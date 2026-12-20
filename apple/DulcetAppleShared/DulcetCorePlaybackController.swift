@@ -250,6 +250,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let tracks: [DulcetTrack]?
         let errorKind: String?
         let retryAfterMilliseconds: Int64?
+        /// A station's page: how many songs the server sent, and the order it pinned (§29.4).
+        var station: (returned: Int, session: String?)? = nil
     }
     var startAutoplayCandidates: ((AppleLibraryBrowseRequest, String, [String], Int32,
         @escaping (AutoplayAnswer) -> Void) -> any AppleLibraryBrowseOperation)?
@@ -308,7 +310,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         self.queueClient = queueClient
         self.engine = engine
         self.configureOfflineDelivery = configureOfflineDelivery ?? { queueClient.configureOfflineDelivery() }
-        catalog = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
+        // A queue may hold one song twice (a playlist, a station that came round): one catalog entry.
+        catalog = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         self.downloadController = downloadController
         self.artworkFetcher = artworkFetcher
         installEngineListener()
@@ -586,7 +589,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             sentCrossfade = nil
             let localTracks = queueClient.cachedQueueTracks(account: coreAccount)
                 .compactMap { DulcetReaderItem(core: $0)?.playableTrack }
-            catalog.merge(Dictionary(uniqueKeysWithValues: localTracks.map { ($0.id, $0) }),
+            catalog.merge(Dictionary(localTracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest }),
                           uniquingKeysWith: { _, fresh in fresh })
         }
         refreshQueueAvailability()
@@ -731,10 +734,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         automaticPreloadFailuresByItem = [:]
         retryLimitReachedForCurrentTrack = false
         catalog.merge(
-            Dictionary(uniqueKeysWithValues: intent.tracks.map { ($0.id, $0) }),
+            Dictionary(intent.tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest }),
             uniquingKeysWith: { _, latest in latest }
         )
-        let transition = queueClient.replaceAndStart(request: ApplePlaybackQueueRequestDto(
+        let request = ApplePlaybackQueueRequestDto(
             items: intent.tracks.map { track in
                 Self.queueItem(track)
             },
@@ -742,8 +745,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             sourceRawId: intent.sourceID?.rawID,
             sourceDisplayName: intent.sourceDisplayName,
             startIndex: Int32(intent.startIndex ?? -1),
-            shuffle: intent.shuffle
-        ))
+            shuffle: intent.shuffle,
+            station: intent.station.map {
+                AppleQueueStationDto(source: $0.source, id: $0.id, title: $0.title, session: $0.session,
+                                     nextOffset: Int32(clamping: $0.nextOffset))
+            }
+        )
+        // A station's songs come from no album or playlist this device holds: the queue keeps
+        // their metadata, as AutoPlay's, so a relaunch names every row.
+        let transition = intent.station == nil
+            ? queueClient.replaceAndStart(request: request)
+            : queueClient.replaceAndStart(request: request, account: account, tracks: intent.tracks.map(Self.autoplayTrack))
         guard transition.errorKind == nil else {
             publishFailure()
             return
@@ -772,7 +784,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     ) {
         guard let account else { return }
         catalog.merge(
-            Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) }),
+            Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest }),
             uniquingKeysWith: { _, latest in latest }
         )
         if catalogCoverage == .partial, !catalogCoversPersistedSelection() {
@@ -1920,7 +1932,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             allowLocalHttp: account.allowLocalHttp
         )
         let operation: any AppleLibraryBrowseOperation
-        if let startAutoplayCandidates {
+        if let station = request.station {
+            // A station's next page, from its place in its order (§29.4).
+            let lastArtist = catalog[DulcetProviderItemID(providerInstanceID: account.providerInstanceId,
+                                                          rawID: request.seedRawId)]?.credits.first?.name
+            operation = autoplayClient.startStationSongs(request: browseRequest, station: station,
+                heardRawIds: request.excludedRawIds, count: request.count, afterArtist: lastArtist) { outcome in
+                completion(AutoplayAnswer(tracks: outcome.tracks?.map { DulcetCoreLibraryTrackCopy.track($0) },
+                    errorKind: outcome.error?.kind, retryAfterMilliseconds: outcome.retryAfterMilliseconds?.int64Value,
+                    station: (Int(outcome.returned), outcome.session)))
+            }
+        } else if let startAutoplayCandidates {
             operation = startAutoplayCandidates(browseRequest, request.seedRawId,
                 request.excludedRawIds, request.count, completion)
         } else {
@@ -1993,6 +2015,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // queue replaced) is ignored by the core; this republishes either way.
         // The queue keeps the metadata of the rows it takes, so a relaunch names every one of
         // them from this device, online or offline.
+        if let station = outcome.station {
+            applyEdit(queueClient.appendStationPage(key: key, items: tracks.map(Self.queueItem),
+                                                    returned: Int32(clamping: station.returned), session: station.session,
+                                                    account: account, tracks: tracks.map(Self.autoplayTrack)))
+            return
+        }
         applyEdit(queueClient.appendAutoplay(key: key, items: tracks.map(Self.queueItem), account: account,
                                              tracks: tracks.map(Self.autoplayTrack)))
     }
@@ -2997,7 +3025,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             queueEntries: queueEntries,
             currentEntryIndex: currentEntryIndex,
             autoplayActive: snapshot.autoplayActive,
-            sleepTimer: sleepTimerState
+            sleepTimer: sleepTimerState,
+            stationID: snapshot.station.map { DulcetStationKey(source: $0.source, id: $0.id) }
         )
     }
 
@@ -3107,7 +3136,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 queueEntries: queueEntries,
                 currentEntryIndex: currentEntryIndex,
                 autoplayActive: snapshot.autoplayActive,
-                sleepTimer: sleepTimerState
+                sleepTimer: sleepTimerState,
+                stationID: snapshot.station.map { DulcetStationKey(source: $0.source, id: $0.id) }
             )
         ))
     }

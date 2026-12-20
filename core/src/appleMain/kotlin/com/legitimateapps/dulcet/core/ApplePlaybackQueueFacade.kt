@@ -80,7 +80,28 @@ public class ApplePlaybackAutoplayRequestDto internal constructor(
     public val seedRawId: String,
     public val excludedRawIds: List<String>,
     public val count: Int,
+    /** Set when the queue is a station: read its next [count] songs and answer `appendStationPage`. */
+    public val station: AppleQueueStationDto? = null,
 )
+
+/**
+ * The station a queue plays (§29.4). [source] is `server` (its own opaque [id]), `genre` (a name),
+ * `decade` (its first year) or `artist` (an id); [session] and [nextOffset] are its place.
+ */
+public class AppleQueueStationDto(
+    public val source: String,
+    public val id: String,
+    public val title: String,
+    public val session: String,
+    public val nextOffset: Int,
+) {
+    internal fun toStation() = QueueStation(
+        source = requireNotNull(StationSource.entries.firstOrNull { it.storageValue == source }) { "unknown station source" },
+        id = id, title = title, session = session, nextOffset = nextOffset,
+    )
+}
+
+internal fun QueueStation.toAppleDto() = AppleQueueStationDto(source.storageValue, id, title, session, nextOffset)
 
 public class ApplePlaybackQueueRequestDto(
     public val items: List<ApplePlaybackQueueItemDto>,
@@ -91,7 +112,14 @@ public class ApplePlaybackQueueRequestDto(
     /** Negative means the head after optional shuffling. */
     public val startIndex: Int,
     public val shuffle: Boolean,
-)
+    /** Set when [items] are a station's first songs; its `nextOffset` is where the next page starts. */
+    public val station: AppleQueueStationDto?,
+) {
+    public constructor(
+        items: List<ApplePlaybackQueueItemDto>, sourceKind: String, sourceRawId: String?,
+        sourceDisplayName: String, startIndex: Int, shuffle: Boolean,
+    ) : this(items, sourceKind, sourceRawId, sourceDisplayName, startIndex, shuffle, null)
+}
 
 /** "Play Next" / "Play Later" (§14.1). `mode` is `playNext` or `playLater`. */
 public class ApplePlaybackQueueInsertionDto(
@@ -155,6 +183,8 @@ public class ApplePlaybackQueueSnapshotDto internal constructor(
     public val stopPoint: String? = null,
     /** The overlap at the current entry's end, in milliseconds; zero is a gapless boundary. */
     public val crossfadeIntoNextMilliseconds: Long = 0,
+    /** The station this queue plays, or null. Shuffle, repeat and AutoPlay do not apply to one. */
+    public val station: AppleQueueStationDto? = null,
 )
 
 public class ApplePlaybackStartDirectiveDto internal constructor(
@@ -502,8 +532,20 @@ public class ApplePlaybackQueueClient private constructor(
                 ),
                 startIndex = request.startIndex.takeIf { it >= 0 },
                 shuffle = request.shuffle,
+                station = request.station?.toStation(),
             ),
         )
+    }
+
+    /** [replaceAndStart], keeping [tracks]' metadata so a relaunch names every row the queue took. */
+    public fun replaceAndStart(
+        request: ApplePlaybackQueueRequestDto,
+        account: PlaybackEndpointAccount?,
+        tracks: List<ApplePlaybackAutoplayTrackDto>,
+    ): ApplePlaybackQueueTransitionDto {
+        val transition = replaceAndStart(request)
+        if (account != null && tracks.isNotEmpty()) rememberQueuedAutoplayTracks(account, tracks)
+        return transition
     }
 
     public fun enqueue(insertion: ApplePlaybackQueueInsertionDto): ApplePlaybackQueueTransitionDto =
@@ -543,6 +585,7 @@ public class ApplePlaybackQueueClient private constructor(
                 seedRawId = request.seed.rawId,
                 excludedRawIds = request.excludedRawIds.toList(),
                 count = request.count,
+                station = request.station?.toAppleDto(),
             )
         }
     } catch (_: Throwable) {
@@ -578,6 +621,26 @@ public class ApplePlaybackQueueClient private constructor(
         tracks: List<ApplePlaybackAutoplayTrackDto>,
     ): ApplePlaybackQueueTransitionDto {
         val transition = appendAutoplay(key, items)
+        if (account != null && tracks.isNotEmpty()) rememberQueuedAutoplayTracks(account, tracks)
+        return transition
+    }
+
+    /**
+     * Answers a station's request [key] with the songs read from its place; [returned] counts every
+     * song the server sent and [session] is the order it pinned, if any. Keeps [tracks]' metadata as
+     * [appendAutoplay] does.
+     */
+    public fun appendStationPage(
+        key: String,
+        items: List<ApplePlaybackQueueItemDto>,
+        returned: Int,
+        session: String?,
+        account: PlaybackEndpointAccount?,
+        tracks: List<ApplePlaybackAutoplayTrackDto>,
+    ): ApplePlaybackQueueTransitionDto {
+        val transition = runClosed {
+            controllerOrThrow().appendStationPage(key, items.map(ApplePlaybackQueueItemDto::toQueueItem), returned, session)
+        }
         if (account != null && tracks.isNotEmpty()) rememberQueuedAutoplayTracks(account, tracks)
         return transition
     }
@@ -1442,6 +1505,7 @@ private fun PlaybackQueueSnapshot.toAppleDto() = ApplePlaybackQueueSnapshotDto(
         PlaybackStopPoint.EndOfQueue -> "endOfQueue"
     },
     crossfadeIntoNextMilliseconds = crossfadeIntoNext.inWholeMilliseconds,
+    station = station?.toAppleDto(),
 )
 
 private class ApplePlaybackAvailability(var online: Boolean = true) {

@@ -976,6 +976,8 @@ struct DulcetNowPlayingView: View {
                 symbol: "shuffle",
                 font: .title3,
                 label: DulcetStrings.shuffle,
+                // A station has its own order (§29.4).
+                enabled: player.stationID == nil,
                 value: player.shuffleEnabled ? DulcetStrings.controlOn : DulcetStrings.controlOff
             ) {
                 onControl(.setShuffle(!player.shuffleEnabled))
@@ -1018,6 +1020,7 @@ struct DulcetNowPlayingView: View {
                 symbol: repeatSymbol,
                 font: .title3,
                 label: DulcetStrings.repeatMode,
+                enabled: player.stationID == nil,
                 value: repeatAccessibilityValue
             ) {
                 onControl(.cycleRepeat)

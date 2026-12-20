@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.core
 
 import app.cash.sqldelight.db.SqlDriver
 import com.legitimateapps.dulcet.database.DulcetDatabase
+import com.legitimateapps.dulcet.database.SelectQueueState
 import kotlin.concurrent.Volatile
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -70,12 +71,43 @@ internal enum class QueueShuffleState { Disabled, Enabled }
 
 internal enum class QueueInsertionMode { PlayNext, Append }
 
+/** Where a station's songs come from: `dulcetRadio` on a server that offers it, or plain requests. */
+internal enum class StationSource(internal val storageValue: String) {
+    /** [QueueStation.id] is the server's own opaque station id. */
+    Server("server"),
+    /** [QueueStation.id] is a genre's name. */
+    Genre("genre"),
+    /** [QueueStation.id] is the decade's first year. */
+    Decade("decade"),
+    /** [QueueStation.id] is an artist's id. */
+    Artist("artist"),
+}
+
+/**
+ * The station a queue plays (spec §29.4): the queue is the part of it that has arrived, and
+ * [nextOffset] is where the rest continues in the order [session] names. It is stored with the
+ * queue, so a relaunch carries on where the last page ended.
+ */
+internal data class QueueStation(
+    val source: StationSource,
+    val id: String,
+    val title: String,
+    val session: String,
+    val nextOffset: Int,
+) {
+    init {
+        require(id.isNotBlank() && title.isNotBlank() && session.isNotBlank())
+        require(nextOffset >= 0)
+    }
+}
+
 internal data class QueueState(
     val serverId: ServerId,
     val entries: List<QueueEntry>,
     val currentIndex: Int?,
     val repeatMode: QueueRepeatMode,
     val shuffleState: QueueShuffleState,
+    val station: QueueStation? = null,
 ) {
     init {
         require(currentIndex == null || currentIndex in entries.indices)
@@ -178,7 +210,42 @@ internal class PersistentQueueStore(
             currentEntryId = state.currentIndex?.let(state.entries::get)?.queueEntryId,
             repeatMode = state.repeatMode,
             shuffleState = QueueShuffleState.Disabled,
+            replacesStation = true,
+            station = state.station,
         )
+    }
+
+    /** The repeat mode to carry into the next queue: a station plays straight through without changing it. */
+    fun repeatModeToCarry(serverId: ServerId): QueueRepeatMode =
+        database.queueQueries.selectRepeatBeforeStation(serverId.value).executeAsOneOrNull()
+            ?.station_repeat_before?.let(::queueRepeatMode) ?: load(serverId).repeatMode
+
+    /**
+     * Adds a station's next page at the end and moves its place, together: a process that ends
+     * between the two would otherwise hear the page twice or never. Nothing already queued moves.
+     */
+    fun appendStationPage(serverId: ServerId, entries: List<QueueEntry>, session: String, nextOffset: Int): QueueState {
+        require(entries.all { it.providerItemId.providerInstanceId == serverId.value })
+        write {
+            database.transaction {
+                val start = selectByOriginalPosition(serverId).size.toLong()
+                entries.forEachIndexed { offset, entry -> insertEntry(serverId, entry, start + offset, start + offset) }
+                database.queueQueries.advanceQueueStation(session, nextOffset.toLong(), serverId.value)
+            }
+        }
+        return load(serverId)
+    }
+
+    /** The queue stops being a station and keeps its entries. */
+    fun endStation(serverId: ServerId): QueueState {
+        val repeatMode = repeatModeToCarry(serverId)
+        write {
+            database.transaction {
+                updateState(load(serverId).copy(repeatMode = repeatMode))
+                database.queueQueries.setQueueStation(null, null, null, null, null, null, serverId.value)
+            }
+        }
+        return load(serverId)
     }
 
     fun enableShuffle(serverId: ServerId, random: Random = Random.Default): QueueState {
@@ -346,12 +413,20 @@ internal class PersistentQueueStore(
      * Removes every entry after the current one in the order the listener sees. With no current
      * entry everything is upcoming. Entries already played keep their positions (§14.2).
      */
-    fun removeUpcoming(serverId: ServerId): QueueState {
+    fun removeUpcoming(serverId: ServerId): QueueState = removeUpcoming(serverId, endingStation = false)
+
+    /**
+     * [removeUpcoming] for a station's queue: the rows go, the station ends and the repeat mode from
+     * before it returns, all in one transaction.
+     */
+    fun clearUpcomingEndingStation(serverId: ServerId): QueueState = removeUpcoming(serverId, endingStation = true)
+
+    private fun removeUpcoming(serverId: ServerId, endingStation: Boolean): QueueState {
         val state = load(serverId)
         val keep = state.entries.take(state.currentIndex?.plus(1) ?: 0)
             .map(QueueEntry::queueEntryId)
             .toSet()
-        if (keep.size == state.entries.size) return state
+        if (keep.size == state.entries.size) return if (endingStation) endStation(serverId) else state
         val currentEntryId = state.currentIndex?.let(state.entries::get)?.queueEntryId
         val original = selectByOriginalPosition(serverId)
             .filter { it.entry.queueEntryId in keep }
@@ -363,7 +438,8 @@ internal class PersistentQueueStore(
         val rewritten = original.map { row ->
             row.copy(playbackPosition = playbackPositions.getValue(row.entry.queueEntryId))
         }
-        rewriteQueue(serverId, rewritten, currentEntryId, state.repeatMode, state.shuffleState)
+        val repeatMode = if (endingStation) repeatModeToCarry(serverId) else state.repeatMode
+        rewriteQueue(serverId, rewritten, currentEntryId, repeatMode, state.shuffleState, replacesStation = endingStation, station = null)
         return load(serverId)
     }
 
@@ -390,10 +466,10 @@ internal class PersistentQueueStore(
     }
 
     override fun load(serverId: ServerId): QueueState {
-        val metadata = database.queueQueries.selectQueueState(serverId.value) { current, repeat, shuffle ->
-            Triple(current, repeat, shuffle)
-        }.executeAsOneOrNull() ?: return QueueState.empty(serverId)
-        val stored = if (metadata.third == 0L) {
+        val metadata = database.queueQueries.selectQueueState(serverId.value).executeAsOneOrNull()
+            ?: return QueueState.empty(serverId)
+        val shuffled = metadata.shuffle_enabled != 0L
+        val stored = if (!shuffled) {
             selectByOriginalPosition(serverId)
         } else {
             selectByPlaybackPosition(serverId)
@@ -403,13 +479,21 @@ internal class PersistentQueueStore(
         return QueueState(
             serverId = serverId,
             entries = stored.map(StoredQueueEntry::entry),
-            currentIndex = metadata.first?.toInt(),
-            repeatMode = queueRepeatMode(metadata.second),
-            shuffleState = if (metadata.third == 0L) {
-                QueueShuffleState.Disabled
-            } else {
-                QueueShuffleState.Enabled
-            },
+            currentIndex = metadata.current_position?.toInt(),
+            repeatMode = queueRepeatMode(metadata.repeat_mode),
+            shuffleState = if (shuffled) QueueShuffleState.Enabled else QueueShuffleState.Disabled,
+            station = metadata.station(),
+        )
+    }
+
+    private fun SelectQueueState.station(): QueueStation? {
+        val source = StationSource.entries.firstOrNull { it.storageValue == station_source } ?: return null
+        return QueueStation(
+            source = source,
+            id = station_id ?: return null,
+            title = station_title ?: return null,
+            session = station_session ?: return null,
+            nextOffset = station_next_offset?.toInt() ?: return null,
         )
     }
 
@@ -438,6 +522,9 @@ internal class PersistentQueueStore(
         currentEntryId: QueueEntryId?,
         repeatMode: QueueRepeatMode,
         shuffleState: QueueShuffleState,
+        /** True when a different queue takes this one's place, with its own [station] or none. */
+        replacesStation: Boolean = false,
+        station: QueueStation? = null,
     ) {
         val active = if (shuffleState == QueueShuffleState.Enabled) {
             stored.sortedBy(StoredQueueEntry::playbackPosition)
@@ -451,6 +538,13 @@ internal class PersistentQueueStore(
         write {
             database.transaction {
                 database.queueQueries.insertQueueStateIfMissing(serverId.value)
+                if (replacesStation) {
+                    val repeatBefore = station?.let { repeatModeToCarry(serverId).storageValue }
+                    database.queueQueries.setQueueStation(
+                        station?.source?.storageValue, station?.id, station?.title, station?.session,
+                        station?.nextOffset?.toLong(), repeatBefore, serverId.value,
+                    )
+                }
                 database.queueQueries.deleteQueueEntries(serverId.value)
                 stored.sortedBy(StoredQueueEntry::originalPosition).forEach { row ->
                     insertEntry(
