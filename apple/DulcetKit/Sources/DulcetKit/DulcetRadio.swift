@@ -392,7 +392,7 @@ private struct DulcetRadioTile: View {
         }
         .dulcetMediaButtonStyle(hover: .lift)
         .accessibilityLabel(station.queueTitle)
-        .accessibilityValue(playing.map { $0.isPlaying ? DulcetStrings.radioPlaying : DulcetStrings.radioPaused } ?? "")
+        .accessibilityValue(playing.map { $0.isPlaying ? DulcetStrings.radioPlaying : DulcetStrings.radioPaused } ?? String())
         .accessibilityHint(playing?.isPlaying == true ? DulcetStrings.radioTapToPause : DulcetStrings.radioTapToPlay)
     }
 
