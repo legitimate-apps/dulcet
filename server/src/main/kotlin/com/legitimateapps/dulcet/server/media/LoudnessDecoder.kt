@@ -127,10 +127,11 @@ internal class LoudnessDecoder(
         val monitor = if (info == null) "" else "ashowinfo,asetpts=N/SR/TB,"
         val command = listOf("nice", "-n", "19", config.ffmpeg, "-nostdin", "-hide_banner", "-nostats",
             "-loglevel", "level+info", "-xerror", "-err_detect", detection, "-threads", "1", "-filter_threads", "1") +
-            input + listOf("-map", "0:a:0",
+            (if (info == null) emptyList() else listOf("-copyts")) + input + listOf("-map", "0:a:0",
                 "-af", "${monitor}ebur128=metadata=1:peak=true:framelog=verbose,ametadata=print:key=lavfi.r128.M",
                 "-f", "null", "-")
-        return runProcess(attempt, command) { process ->
+        var recoverySamples: Long? = null
+        val measurement = runProcess(attempt, command) { process ->
             var frames = 0
             var decodeError = false
             var flacError = false
@@ -146,7 +147,7 @@ internal class LoudnessDecoder(
                     val pts = line.substringAfter(" pts:").substringBefore(' ').toLong()
                     // Some final frames have a backward timestamp. Keep their verified PCM,
                     // but never use a timestamp jump to reach the half-second boundary.
-                    check(pts == samples || info.inTail(samples)) { "FLAC discontinuity at $samples, next $pts" }
+                    check(pts == samples || (samples > 0 && info.inTail(samples))) { "FLAC discontinuity at $samples, next $pts" }
                     samples += line.substringAfter(" nb_samples:").substringBefore(' ').toLong()
                 }
                 when {
@@ -178,6 +179,7 @@ internal class LoudnessDecoder(
                     "FLAC stopped at $samples of ${info.samples} samples (decoder error=$flacError)"
                 }
                 check(!failed || flacError)
+                if (failed) recoverySamples = samples
             } else {
                 check(!failed)
             }
@@ -190,6 +192,37 @@ internal class LoudnessDecoder(
             // Allow padding and small container duration errors but reject premature EOF.
             check(frames > 0 && frames * 0.1 + maxOf(0.25, duration * 0.02) >= duration)
             Measurement(gain, ratio, histogram)
+        }
+        recoverySamples?.let { verifyExtent(attempt, file, checkNotNull(info), it) }
+        return measurement
+    }
+
+    // The catalog duration and STREAMINFO can agree on an understated total. Let ffprobe
+    // continue past the strict decoder's first error and inspect actual decoded frames.
+    // Packet durations alone can describe a full block for a shorter final frame.
+    private fun verifyExtent(attempt: Attempt, file: Path, info: StreamInfo, decoded: Long) {
+        val command = listOf("nice", "-n", "19", config.ffprobe, "-v", "quiet", "-threads", "1",
+            "-select_streams", "a:0", "-show_entries", "frame=pts,pkt_pos,nb_samples", "-of", "csv=p=0") +
+            AUDIO_INPUT_ARGS + listOf("-i", file.toString())
+        val size = Files.size(file)
+        runProcess(attempt, command) { process ->
+            var end = 0L
+            var observed = 0L
+            process.inputStream.bufferedReader().forEachLine { line ->
+                val fields = line.split(',')
+                check(fields.size == 3)
+                val (timestamp, position, count) = fields
+                val offset = position.toLong()
+                val samples = count.toLong()
+                // FFmpeg 6 may repeat the last frame at physical EOF without a timestamp.
+                if (offset == size && timestamp == "N/A" && end == info.samples) return@forEachLine
+                check(offset in 0 until size && samples > 0)
+                val start = if (timestamp == "N/A" && end > 0) end else timestamp.toLong()
+                check(start >= 0 && start <= info.samples - samples) { "FLAC frame exceeds declared total" }
+                end = start + samples
+                observed += samples
+            }
+            check(process.waitFor() == 0 && observed >= decoded && decoded > 0 && !attempt.cancelled)
         }
     }
 

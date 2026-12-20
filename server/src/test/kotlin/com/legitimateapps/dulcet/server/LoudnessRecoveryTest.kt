@@ -49,6 +49,66 @@ class LoudnessRecoveryTest {
         Fixtures.context(Files.createTempDirectory("frames")).use { Audio(it.config).test() }
     }
 
+    private fun Audio.missingOpening(source: String, trailer: ByteArray) {
+        val clean = generate(source)
+        val frames = packets()
+        assertEquals(4608, frames[1][0])
+        val damaged = clean.copyOf(frames[0].last()) + clean.copyOfRange(frames[1].last(), clean.size) + trailer
+        assertContains(strict(damaged, true), "invalid sync code")
+        assertEquals(4608, packets().first()[0])
+        val normalized = tool(config.ffmpeg, "-hide_banner", "-threads", "1", "-i", file.toString(),
+            "-af", "ashowinfo", "-f", "null", "-", success = false)
+        assertContains(normalized, "n:0 pts:0 ")
+        val error = assertFailsWith<java.util.concurrent.ExecutionException> { measure(damaged) }
+        assertContains(error.cause?.message.orEmpty(), "FLAC discontinuity at 0, next 4608")
+    }
+
+    @Test fun missingOpeningBeforeLoudEndingAndJunk() = audio {
+        missingOpening("""aevalsrc=if(lt(n\,129024)\,0.01\,0.9)*sin(2*PI*440*t):s=44100""",
+            "APETAGEX".toByteArray() + ByteArray(24))
+    }
+
+    @Test fun missingLoudOpeningWithId3Trailer() = audio {
+        missingOpening("""aevalsrc=if(lt(n\,4608)\,0.9\,0.01)*sin(2*PI*440*t):s=44100""",
+            "TAG".toByteArray() + ByteArray(125))
+    }
+
+    @Test fun shortClipStillRequiresOpeningFrame() = audio {
+        val data = generate("anoisesrc=r=44100:seed=1")
+        val frames = packets()
+        val declared = 4L * 4608
+        val header = java.nio.ByteBuffer.wrap(data)
+        header.putLong(18, (header.getLong(18) and 0xfffffffffL.inv()) or declared)
+        val clip = data.copyOf(frames[4].last())
+        val duration = declared / 44100.0
+        assertTrue(duration < 0.5)
+        measure(clip, duration)
+        val missing = clip.copyOf(frames[0].last()) + clip.copyOfRange(frames[1].last(), clip.size)
+        strict(missing, false)
+        assertEquals(4608, packets().first()[0])
+        val error = assertFailsWith<java.util.concurrent.ExecutionException> { measure(missing, duration) }
+        assertContains(error.cause?.message.orEmpty(), "FLAC discontinuity at 0, next 4608")
+    }
+
+    @Test fun understatedTotalCannotHideLaterAudio() = audio {
+        val data = generate("""aevalsrc=if(lt(n\,129024)\,0.01\,0.9)*sin(2*PI*440*t):s=44100""")
+        val frames = packets()
+        val declared = 82944L
+        val header = java.nio.ByteBuffer.wrap(data)
+        header.putLong(18, (header.getLong(18) and 0xfffffffffL.inv()) or declared)
+        val index = frames.indexOfFirst { it[0] == 78336 }
+        data.fill(0, frames[index].last() + 16, frames[index + 1].last())
+        assertContains(strict(data, true), "invalid residual")
+        val duration = tool(config.ffprobe, "-v", "error", "-show_entries", "format=duration",
+            "-of", "csv=p=0", file.toString()).trim().toDouble()
+        assertEquals(declared / 44100.0, duration, 0.000001)
+        val last = tool(config.ffprobe, "-v", "error", "-show_entries", "packet=pts,duration",
+            "-of", "csv=p=0", file.toString()).trim().lines().last()
+        assertEquals("129024,3276", last)
+        val error = assertFailsWith<java.util.concurrent.ExecutionException> { measure(data, duration) }
+        assertContains(error.cause?.message.orEmpty(), "FLAC frame exceeds declared total")
+    }
+
     @Test fun junkCannotEraseLoudFinalFrame() = audio {
         val clean = generate("""aevalsrc=if(lt(n\,129024)\,0.01\,0.9)*sin(2*PI*440*t):s=44100""")
         val last = packets().last()

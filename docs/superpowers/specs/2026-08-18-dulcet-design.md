@@ -8413,9 +8413,10 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
-**2026-12-20 — Server Sound Check recovery (§29).** Check FLAC frame CRCs and measure
-all clean samples through a failure confined to the last half second. Reopen pending retries
-once, resume after I/O saturation and exclude scan and transcode waits from the attempt deadline.
+**2026-12-20 — Server Sound Check recovery (§29).** Preserve FLAC timestamps, require
+an opening frame at zero, check CRCs and verify the audio extent independently before
+accepting errors in the final half second. Reopen pending retries once, resume after I/O
+saturation and exclude scan and transcode waits from the attempt deadline.
 
 **2026-12-20 — Search by lyric on Apple platforms (§18.1).** The Apple reader can
 supplement name matches with playable song rows carrying the best matching line
@@ -16522,16 +16523,24 @@ The 30-minute attempt limit includes path resolution, decoding and the final fil
 Time waiting for a scan or listener transcode before any process launch is excluded.
 For native `.flac` files the server reads STREAMINFO after any leading ID3v2 tags and
 passes the entire file to ffmpeg, including any ID3v1 trailer. One strict ffmpeg decode
-uses `-xerror -err_detect crccheck+explode`. The worker sums the sample counts reported by
-ashowinfo before the loudness filter, including queued clean frames reported after a decoder
-diagnostic. Trailing junk therefore cannot remove an already decoded final frame.
+uses `-copyts -xerror -err_detect crccheck+explode`. Before asetpts resets the timeline
+for the loudness filter, ashowinfo must report a first timestamp of zero, even on clips
+shorter than half a second. The worker sums the sample counts, including queued clean
+frames reported after a decoder diagnostic. Trailing junk therefore cannot remove an already decoded final frame.
 
 With a declared sample count, the decoded count must reach the final 0.5 seconds and must
 not exceed the total, even on a successful exit. A timestamp discontinuity before that
 boundary withholds the song. Within the tail the worker counts decoded samples in order,
 ignoring timestamp jumps. A FLAC decoder error (including a CRC failure) is tolerated only
 after that much clean audio. Without a declared total, any decoder error withholds the song.
-All paths still require the catalog duration and file identity checks below.
+
+Only an otherwise recoverable failure launches ffprobe under the same attempt deadline.
+It reads through the file independently of the strict decoder. Each decoded frame's start
+plus its actual sample count must fit the declared total. A missing timestamp continues
+from the preceding frame end. FFmpeg 6 can repeat an untimed frame at the physical EOF
+after reaching the declared end, which the worker ignores. The probe must succeed and
+account for at least as many samples as the strict decode. Its audio never contributes
+to the measurement. All paths retain the catalog duration and file identity checks.
 
 Schema version 14 clears pending retry records once so the first pass can try those files
 immediately. Completed measurements and tags are unchanged.
