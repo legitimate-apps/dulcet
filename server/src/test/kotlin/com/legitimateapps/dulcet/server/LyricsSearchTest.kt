@@ -186,4 +186,24 @@ class LyricsSearchTest {
             ctx.close()
         }
     }
+
+    @Test fun exactThreeLinePassageOutranksOneLineApproximation() {
+        val passage = "Lanterns drift\nunder quiet bridges\nbefore dawn"
+        val joined = passage.replace('\n', ' ')
+        withSongs("Lanterns drift under bridges before dawn", passage) { search ->
+            assertEquals(joined, search.find(joined, 1, 0, "1").values.single())
+            assertEquals(joined, search.find("lanterns drift under quiet bridges before dwan",
+                1, 0, "1").values.single())
+        }
+    }
+
+    @Test fun oneWordPerLineAllowsOnlyOneGap() {
+        withSongs("shells\nand\nsalt\nbeneath\nour\nblue\nboat") { search ->
+            val expected = "shells and salt beneath our blue boat"
+            for (query in listOf(expected, "shells salt beneath our blue boat", "shells and salt beneath our old blue boat")) {
+                assertEquals(expected, search.find(query, 1, 0, "1").values.single())
+            }
+            assertTrue(search.find("shells salt beneath blue boat", 1, 0, "1").isEmpty())
+        }
+    }
 }

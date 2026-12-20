@@ -248,7 +248,8 @@ internal class LyricsSearch(private val db: Db, private val root: Path, private 
         for (start in tokens.indices) {
             fun accept(length: Int, score: Int) {
                 val end = start + length - 1
-                if (lineOf[end] > lineOf[start] + 1) return
+                // One word per line, plus one possible omitted lyric word.
+                if (lineOf[end] - lineOf[start] > n) return
                 if (score == best?.score) occurrences++
                 if (score > (best?.score ?: 0)) {
                     occurrences = 1

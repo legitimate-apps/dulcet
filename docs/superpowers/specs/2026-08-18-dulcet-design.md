@@ -8413,6 +8413,9 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-20 — Search across short lyric lines (§29.5.1).** Bound the passage by
+query length and join all matched lines in the excerpt.
+
 **2026-12-20 — Rank lyric phrases before paging (§29.5.1).** Require ordered local
 matches, tolerate a typo or one word of difference and quote the matching passage.
 
@@ -16861,7 +16864,9 @@ and 32 words. Form bodies are capped at 64 KiB.
 The response is `dulcetLyricsSearch.song[]`. Each entry is a `search3` song with one extra
 string field, `line`, containing the best matching lyric line without timing or formatting tags.
 Folder visibility and ranking apply before paging. Case, accents and punctuation are ignored.
-The server compares words in order within one line or two adjacent lines. It ranks
+The server compares words in order across adjacent lyric lines. A passage may span
+up to the number of query words plus one line, allowing one word per line and
+one omitted lyric word. Line breaks do not reset the edit allowance. The server ranks
 an exact phrase first, then a single character insertion, deletion, substitution or
 adjacent transposition in one word, then a missing word inside a query of at least
 three words, then an extra word in a query of at least four words. All remaining

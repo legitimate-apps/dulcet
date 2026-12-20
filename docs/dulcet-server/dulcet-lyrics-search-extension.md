@@ -5,7 +5,9 @@ authenticated OpenSubsonic request to
 `/rest/searchDulcetLyrics?query=cafe%20lantern&count=20&offset=0&f=json`.
 
 The required `query` is plain text. The server ignores punctuation, case and accents.
-The server compares words in order within one line or two adjacent lines. It ranks
+The server compares words in order across adjacent lyric lines. A passage may span
+up to the number of query words plus one line, allowing one word per line and
+one omitted lyric word. Line breaks do not reset the edit allowance. The server ranks
 an exact phrase first, then a single character insertion, deletion, substitution or
 adjacent transposition in one word, then a missing word inside a query of at least
 three words, then an extra word in a query of at least four words. All remaining
