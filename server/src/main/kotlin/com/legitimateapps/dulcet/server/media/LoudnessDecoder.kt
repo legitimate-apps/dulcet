@@ -208,19 +208,30 @@ internal class LoudnessDecoder(
         runProcess(attempt, command) { process ->
             var end = 0L
             var observed = 0L
+            var lastCount = 0L
+            var eofRepeat = false
             process.inputStream.bufferedReader().forEachLine { line ->
+                check(!eofRepeat) { "Unexpected data after FLAC EOF" }
                 val fields = line.split(',')
                 check(fields.size == 3)
                 val (timestamp, position, count) = fields
                 val offset = position.toLong()
                 val samples = count.toLong()
-                // FFmpeg 6 may repeat the last frame at physical EOF without a timestamp.
-                if (offset == size && timestamp == "N/A" && end == info.samples) return@forEachLine
+                // FFmpeg 6 can report the final frame once more at the byte past the file.
+                // An untimed frame inside the file is still real audio and must count.
+                if (offset == size && timestamp == "N/A" && end == info.samples &&
+                    observed == info.samples && samples == lastCount) {
+                    eofRepeat = true
+                    return@forEachLine
+                }
                 check(offset in 0 until size && samples > 0)
                 val start = if (timestamp == "N/A" && end > 0) end else timestamp.toLong()
                 check(start >= 0 && start <= info.samples - samples) { "FLAC frame exceeds declared total" }
                 end = start + samples
+                // Joined streams can restart their timestamps inside the declared range.
                 observed += samples
+                check(observed <= info.samples) { "FLAC decoded more audio than the declared total" }
+                lastCount = samples
             }
             check(process.waitFor() == 0 && observed >= decoded && decoded > 0 && !attempt.cancelled)
         }

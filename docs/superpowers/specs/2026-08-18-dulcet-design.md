@@ -8414,9 +8414,9 @@ argue against the recorded rationale — not as filling in a blank.
 ## 28. Revision record
 
 **2026-12-20 — Server Sound Check recovery (§29).** Preserve FLAC timestamps, require
-an opening frame at zero, check CRCs and verify the audio extent independently before
-accepting errors in the final half second. Reopen pending retries once, resume after I/O
-saturation and exclude scan and transcode waits from the attempt deadline.
+an opening frame at zero, check CRCs and independently verify both frame ends and the
+cumulative sample count before accepting errors in the final half second. Reopen
+pending retries once, resume after I/O saturation and exclude scan and transcode waits from the attempt deadline.
 
 **2026-12-20 — Search by lyric on Apple platforms (§18.1).** The Apple reader can
 supplement name matches with playable song rows carrying the best matching line
@@ -16537,9 +16537,11 @@ after that much clean audio. Without a declared total, any decoder error withhol
 Only an otherwise recoverable failure launches ffprobe under the same attempt deadline.
 It reads through the file independently of the strict decoder. Each decoded frame's start
 plus its actual sample count must fit the declared total. A missing timestamp continues
-from the preceding frame end. FFmpeg 6 can repeat an untimed frame at the physical EOF
-after reaching the declared end, which the worker ignores. The probe must succeed and
-account for at least as many samples as the strict decode. Its audio never contributes
+from the preceding frame end. Even if timestamps restart, the probe's cumulative sample
+count must be at least the strict decode's count and at most the declared total. Once
+both the frame end and cumulative count reach that total, the worker ignores a single
+final untimed FFmpeg 6 report only when its byte offset equals the file size and its
+sample count matches the preceding frame. The probe must succeed. Its audio never contributes
 to the measurement. All paths retain the catalog duration and file identity checks.
 
 Schema version 14 clears pending retry records once so the first pass can try those files

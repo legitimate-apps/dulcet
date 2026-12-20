@@ -90,6 +90,67 @@ class LoudnessRecoveryTest {
         assertContains(error.cause?.message.orEmpty(), "FLAC discontinuity at 0, next 4608")
     }
 
+    private fun Audio.restartedTimestamps(short: Boolean) {
+        val quiet = generate("aevalsrc=0.01*sin(2*PI*440*t):s=44100")
+        val first = packets()
+        val loud = generate("aevalsrc=0.9*sin(2*PI*440*t):s=44100")
+        val second = packets()
+        val declared = if (short) 82944L else 132300L
+        val damaged = if (short) quiet.copyOf(first[18].last()) else quiet
+        val header = java.nio.ByteBuffer.wrap(damaged)
+        if (short) header.putLong(18, (header.getLong(18) and 0xfffffffffL.inv()) or declared)
+        val last = if (short) first[17] else first.last()
+        damaged.fill(0, last.last() + 16)
+        val joined = damaged + if (short) loud.copyOfRange(second.first().last(), second[11].last()) else loud
+        assertContains(strict(joined, true), "invalid residual")
+
+        // Both segments fit the timestamp range individually. Only their combined
+        // sample count exposes the extra audio after the damaged frame.
+        val rows = tool(config.ffprobe, "-v", "quiet", "-threads", "1", "-select_streams", "a:0",
+            "-show_entries", "frame=pts,pkt_pos,nb_samples", "-of", "csv=p=0", file.toString())
+        var end = 0L
+        var observed = 0L
+        var restarted = false
+        for (row in rows.trim().lines()) {
+            val (pts, pos, count) = row.split(',')
+            val start = if (pts == "N/A") end else pts.toLong()
+            if (start == 0L && end > 0) restarted = true
+            end = start + count.toLong()
+            assertTrue(pos.toLong() in 0 until joined.size.toLong() && end <= declared)
+            observed += count.toLong()
+        }
+        assertTrue(restarted)
+        assertEquals(if (short) 129024L else 261324L, observed)
+        val error = assertFailsWith<java.util.concurrent.ExecutionException> { measure(joined, declared / 44100.0) }
+        assertContains(error.cause?.message.orEmpty(), "FLAC decoded more audio than the declared total")
+    }
+
+    @Test fun joinedFlacRestartsTimestamps() = audio { restartedTimestamps(short = false) }
+
+    @Test fun shorterSpliceRestartsTimestamps() = audio { restartedTimestamps(short = true) }
+
+    @Test fun onlyOneMatchingUntimedRepeatAtPhysicalEofIsIgnored() = audio {
+        val clean = generate("aevalsrc=0.01*sin(2*PI*440*t):s=44100")
+        val reference = measure(clean)
+        val frames = packets()
+        val rows = frames.joinToString("\n") { (pts, count, _, pos) -> "$pts,$pos,$count" }
+        val junk = clean + "APETAGEX".toByteArray() + ByteArray(24)
+        assertContains(strict(junk, true), "invalid sync code")
+        val wrapper = config.dataFolder.resolve("probe")
+        val last = frames.last()[1]
+        val repeat = "N/A,${junk.size},$last"
+        fun inspect(extra: String): Measurement {
+            Files.writeString(wrapper, "#!/bin/sh\ncat <<'END'\n$rows\n$extra\nEND\n")
+            assertTrue(wrapper.toFile().setExecutable(true))
+            return Audio(config.copy(ffprobe = wrapper.toString())).measure(junk)
+        }
+        assertEquals(reference, inspect(repeat))
+        for (extra in listOf("N/A,${junk.size - 1},$last", "N/A,${junk.size},${last - 1}",
+                "0,${junk.size},$last", "$repeat\n$repeat")) {
+            assertFailsWith<java.util.concurrent.ExecutionException> { inspect(extra) }
+        }
+    }
+
     @Test fun understatedTotalCannotHideLaterAudio() = audio {
         val data = generate("""aevalsrc=if(lt(n\,129024)\,0.01\,0.9)*sin(2*PI*440*t):s=44100""")
         val frames = packets()
