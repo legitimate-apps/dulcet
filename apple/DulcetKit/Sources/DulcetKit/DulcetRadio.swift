@@ -180,23 +180,38 @@ enum DulcetRadioMetrics {
 #endif
     /// The smallest a tile's name gets when its longest word would not fit across the tile.
     static let nameMinimumSize: CGFloat = 12
+    /// A genre row's name at the default text size: Body.
+#if os(macOS)
+    static let rowNameSize: CGFloat = 13
+#else
+    static let rowNameSize: CGFloat = 17
+#endif
+    /// Room a row keeps beside its name: its two side insets, the gap and the chevron.
+    static let rowChrome: CGFloat = 2 * DulcetSpacing.md + DulcetSpacing.xs + 20
+
+    /// How wide one of the list's columns is in a page `width` wide, as the adaptive grid lays it out.
+    static func listColumnWidth(_ width: CGFloat) -> CGFloat {
+        let columns = max(1, ((width + DulcetSpacing.sm) / (listColumnMinimum + DulcetSpacing.sm)).rounded(.down))
+        return (width - (columns - 1) * DulcetSpacing.sm) / columns
+    }
 
     /// The size a tile's name is drawn at: its text-size size, made smaller until its longest word
     /// fits across the tile, so a name wraps between words and never inside one ("Magdale-na").
-    static func nameSize(_ title: String, preferred: CGFloat, width: CGFloat) -> CGFloat {
+    static func nameSize(_ title: String, preferred: CGFloat, width: CGFloat, bold: Bool = true) -> CGFloat {
+        let measure = { (word: String) in wordWidth(word, size: preferred, bold: bold) }
         let longest = title.split(whereSeparator: \.isWhitespace).map(String.init)
-            .max { wordWidth($0, size: preferred) < wordWidth($1, size: preferred) } ?? title
-        let measured = wordWidth(longest, size: preferred)
+            .max { measure($0) < measure($1) } ?? title
+        let measured = measure(longest)
         guard measured > width, measured > 0 else { return preferred }
         // A little under the exact fit, so rounding never pushes the word onto a second line.
         return max(nameMinimumSize, (preferred * width / measured * 0.97).rounded(.down))
     }
 
-    static func wordWidth(_ word: String, size: CGFloat) -> CGFloat {
+    static func wordWidth(_ word: String, size: CGFloat, bold: Bool = true) -> CGFloat {
 #if canImport(UIKit)
-        let font = UIFont.systemFont(ofSize: size, weight: .bold)
+        let font = UIFont.systemFont(ofSize: size, weight: bold ? .bold : .regular)
 #else
-        let font = NSFont.systemFont(ofSize: size, weight: .bold)
+        let font = NSFont.systemFont(ofSize: size, weight: bold ? .bold : .regular)
 #endif
         return ceil((word as NSString).size(withAttributes: [.font: font]).width)
     }
@@ -444,6 +459,7 @@ struct DulcetRadioArt: View {
 private struct DulcetRadioList: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var starter = DulcetStationStarter.shared
+    @ScaledMetric(relativeTo: .body) private var rowNameSize = DulcetRadioMetrics.rowNameSize
     let section: DulcetRadioSection
     let width: CGFloat
 
@@ -458,7 +474,12 @@ private struct DulcetRadioList: View {
                 ForEach(Array(section.stations.enumerated()), id: \.element.id) { index, station in
                     Button { starter.tap(station, store: store) } label: {
                         HStack {
-                            Text(station.title).dulcetForeground(.primaryTextOnWindow)
+                            // Wraps between words: "Contemporary" never breaks at the largest sizes.
+                            Text(station.title)
+                                .font(.system(size: DulcetRadioMetrics.nameSize(
+                                    station.title, preferred: rowNameSize,
+                                    width: DulcetRadioMetrics.listColumnWidth(width) - DulcetRadioMetrics.rowChrome, bold: false)))
+                                .dulcetForeground(.primaryTextOnWindow)
                             Spacer(minLength: DulcetSpacing.xs)
                             if starter.startingID == station.id {
                                 ProgressView().controlSize(.small)
