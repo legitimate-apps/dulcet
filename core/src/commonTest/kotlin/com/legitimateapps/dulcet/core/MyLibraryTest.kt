@@ -22,6 +22,7 @@ import kotlin.test.assertTrue
 internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTestServer(FakeReaderServer(albumCount = 12))) :
     LibraryEndpointTransport {
     var advertise = true
+    var atmosSongId: String? = null
 
     /** Overrides extension discovery only, leaving the supported library and writes intact. */
     var detectionResponse: LibraryEndpointResponse? = null
@@ -127,7 +128,8 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
         }
         val songs = of("song").joinToString(",") { m ->
             val album = base.albums.first { m.id in it.songs }
-            """{"id":"${m.id}","title":"Song ${m.id}","album":"${album.name}","albumId":"${album.id}","artist":"Artist One","artistId":"artist-1","duration":60,"dulcetInLibrary":true}"""
+            val mix = if (m.id == atmosSongId) ""","atmos":true""" else ""
+            """{"id":"${m.id}","title":"Song ${m.id}","album":"${album.name}","albumId":"${album.id}","artist":"Artist One","artistId":"artist-1","duration":60,"dulcetInLibrary":true$mix}"""
         }
         val counts = listOf("artist", "album", "song").map { kind -> members.count { it.kind == kind } }
         return envelope(
@@ -187,6 +189,18 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
 }
 
 class MyLibraryTest {
+    @Test fun myLibraryRestoresAtmosForMemberSongs() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        val id = server.trackIds().first()
+        server.serverAdd("song", id)
+        server.atmosSongId = id
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        val song = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).songs.single()
+        assertEquals(id, song.record.rawId)
+        assertTrue(song.record.atmos)
+    }
+
     private val album3 = LibraryEntityRef(LibraryEntityKind.Album, albumId(3))
     private val album5 = LibraryEntityRef(LibraryEntityKind.Album, albumId(5))
     private val track7 = LibraryEntityRef(LibraryEntityKind.Track, "${albumId(7)}-track-0")

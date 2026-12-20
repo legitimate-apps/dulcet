@@ -14,6 +14,31 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 class SearchTest {
+    private suspend fun searchAtmos(value: String?): Boolean {
+        val result = ServerSearch(SearchEndpointTransport {
+            success(envelope("""{"song":[${atmosSong(value)}]}"""))
+        }).search(request())
+        return assertIs<SearchPageResult.Loaded>(result).page.results.single().atmos
+    }
+
+    @Test fun serverSearchReadsAtmosTrue() = runTest {
+        assertEquals(true, searchAtmos("true"))
+    }
+
+    @Test fun serverSearchDefaultsMissingAtmosToFalse() = runTest {
+        assertEquals(false, searchAtmos(null))
+    }
+
+    @Test fun serverSearchReadsAtmosFalse() = runTest {
+        assertEquals(false, searchAtmos("false"))
+    }
+
+    @Test fun serverSearchKeepsSongAndIgnoresNonBooleanAtmos() = runTest {
+        for (value in listOf("\"true\"", "1", "null", "{}", "[]")) {
+            assertEquals(false, searchAtmos(value), value)
+        }
+    }
+
     @Test
     fun serverRowsReplaceLocalRowsInPlaceWhileNewRowsAppendWithoutDuplicates() {
         val overlapId = ProviderItemId(PROVIDER_INSTANCE_ID, "track:opaque/overlap:not-an-integer")

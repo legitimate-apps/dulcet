@@ -15,6 +15,37 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 class LibrarySyncTest {
+    @Test fun committedTrackRestoresAtmos() = checkMixes(true)
+
+    @Test fun gainingOnlyAtmosChangesTheCommittedTrack() = checkMixes(false, true)
+
+    @Test fun losingOnlyAtmosChangesTheCommittedTrack() = checkMixes(true, false)
+
+    @Test fun localSnapshotSearchCarriesAtmos() = checkMixes(true, search = true)
+
+    private fun checkMixes(vararg marks: Boolean, search: Boolean = false) = runTest {
+        val store = DulcetDatabaseStore.open(createTestDriver())
+        try {
+            val repository = LibrarySyncRepository(store)
+            val engine = LibrarySyncEngine(repository)
+            val base = MutableSource()
+            marks.forEachIndexed { index, mark ->
+                val source = object : LibrarySyncSource by base {
+                    override suspend fun trackPage(offset: Long, size: Int) =
+                        base.trackPage(offset, size).map { it.copy(track = it.track.copy(atmos = mark)) }
+                }
+                assertIs<LibrarySyncResult.Completed>(engine.synchronize(SERVER, source))
+                val snapshot = repository.readCommittedLibrary(SERVER)
+                assertEquals(index + 1L, snapshot.generation)
+                if (search) {
+                    assertEquals(mark, LocalLibrarySearch(store).search(SERVER, "track").single().atmos)
+                } else {
+                    assertEquals(mark, snapshot.library.albums.single().tracks.single().atmos)
+                }
+            }
+        } finally { store.close() }
+    }
+
     @Test
     fun rejectedLegacySyncCannotPersistAHeldTrackPageOrCommitItsGeneration() = runTest {
         val store = DulcetDatabaseStore.open(createTestDriver())
