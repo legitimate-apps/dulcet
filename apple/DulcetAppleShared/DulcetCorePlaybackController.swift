@@ -310,7 +310,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         self.queueClient = queueClient
         self.engine = engine
         self.configureOfflineDelivery = configureOfflineDelivery ?? { queueClient.configureOfflineDelivery() }
-        catalog = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
+        // A queue may hold one song twice (a playlist, a station that came round): one catalog entry.
+        catalog = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         self.downloadController = downloadController
         self.artworkFetcher = artworkFetcher
         installEngineListener()
@@ -588,7 +589,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             sentCrossfade = nil
             let localTracks = queueClient.cachedQueueTracks(account: coreAccount)
                 .compactMap { DulcetReaderItem(core: $0)?.playableTrack }
-            catalog.merge(Dictionary(uniqueKeysWithValues: localTracks.map { ($0.id, $0) }),
+            catalog.merge(Dictionary(localTracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest }),
                           uniquingKeysWith: { _, fresh in fresh })
         }
         refreshQueueAvailability()
@@ -733,7 +734,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         automaticPreloadFailuresByItem = [:]
         retryLimitReachedForCurrentTrack = false
         catalog.merge(
-            Dictionary(uniqueKeysWithValues: intent.tracks.map { ($0.id, $0) }),
+            Dictionary(intent.tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest }),
             uniquingKeysWith: { _, latest in latest }
         )
         let request = ApplePlaybackQueueRequestDto(
@@ -783,7 +784,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     ) {
         guard let account else { return }
         catalog.merge(
-            Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) }),
+            Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest }),
             uniquingKeysWith: { _, latest in latest }
         )
         if catalogCoverage == .partial, !catalogCoversPersistedSelection() {
@@ -1933,8 +1934,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let operation: any AppleLibraryBrowseOperation
         if let station = request.station {
             // A station's next page, from its place in its order (§29.4).
+            let lastArtist = catalog[DulcetProviderItemID(providerInstanceID: account.providerInstanceId,
+                                                          rawID: request.seedRawId)]?.credits.first?.name
             operation = autoplayClient.startStationSongs(request: browseRequest, station: station,
-                heardRawIds: request.excludedRawIds, count: request.count) { outcome in
+                heardRawIds: request.excludedRawIds, count: request.count, afterArtist: lastArtist) { outcome in
                 completion(AutoplayAnswer(tracks: outcome.tracks?.map { DulcetCoreLibraryTrackCopy.track($0) },
                     errorKind: outcome.error?.kind, retryAfterMilliseconds: outcome.retryAfterMilliseconds?.int64Value,
                     station: (Int(outcome.returned), outcome.session)))
@@ -3023,7 +3026,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             currentEntryIndex: currentEntryIndex,
             autoplayActive: snapshot.autoplayActive,
             sleepTimer: sleepTimerState,
-            stationID: snapshot.station?.id
+            stationID: snapshot.station.map { DulcetStationKey(source: $0.source, id: $0.id) }
         )
     }
 
@@ -3134,7 +3137,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 currentEntryIndex: currentEntryIndex,
                 autoplayActive: snapshot.autoplayActive,
                 sleepTimer: sleepTimerState,
-                stationID: snapshot.station?.id
+                stationID: snapshot.station.map { DulcetStationKey(source: $0.source, id: $0.id) }
             )
         ))
     }

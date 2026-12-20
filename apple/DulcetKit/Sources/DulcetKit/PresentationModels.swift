@@ -761,7 +761,8 @@ public struct DulcetNowPlaying: Sendable, Hashable {
     /// The sleep timer that is set, if one is (§12.13).
     public let sleepTimer: DulcetSleepTimerState?
     /// The station the queue plays, if it is one (§29.4). Shuffle and Repeat do not apply to it.
-    public let stationID: String?
+    /// The station this queue is, by its source and id together: two sources can share an id.
+    public let stationID: DulcetStationKey?
 
     public init(
         sessionID: DulcetPlaybackSessionID? = nil,
@@ -787,7 +788,7 @@ public struct DulcetNowPlaying: Sendable, Hashable {
         currentEntryIndex: Int? = nil,
         autoplayActive: Bool = false,
         sleepTimer: DulcetSleepTimerState? = nil,
-        stationID: String? = nil
+        stationID: DulcetStationKey? = nil
     ) {
         self.sessionID = sessionID
         self.current = current

@@ -26,6 +26,18 @@ struct DulcetCreateStationButton: View {
     }
 }
 
+/// Which station a queue is: an id means something only with its source ("1990" can be an artist's
+/// id and a decade's).
+public struct DulcetStationKey: Sendable, Hashable {
+    public let source: String
+    public let id: String
+
+    public init(source: String, id: String) {
+        self.source = source
+        self.id = id
+    }
+}
+
 /// Radio's root. Apple TV has no Radio (§29.4): the destination never reaches it there.
 struct DulcetRadioRoot: View {
     var body: some View {
@@ -64,6 +76,8 @@ public struct DulcetRadioStation: Sendable, Hashable, Identifiable {
         self.artistID = artistID
         self.queueTitle = queueTitle
     }
+
+    public var key: DulcetStationKey { DulcetStationKey(source: source, id: id) }
 
     /// Create Station: an artist's station, from the server's own where it has one.
     public static func artist(id: String, name: String) -> Self {
@@ -122,23 +136,31 @@ extension DulcetLibrarySession {
 final class DulcetStationStarter {
     static let shared = DulcetStationStarter()
     /// The station whose first songs are being read.
-    private(set) var startingID: String?
+    private(set) var startingID: DulcetStationKey?
     @ObservationIgnored private var pending: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var generation = 0
     /// The songs a station opens with; the queue asks for more with ten left.
     static let firstPage = 25
 
     func play(_ station: DulcetRadioStation, store: DulcetPresentationStore) {
-        guard let radio = store.librarySession?.radio else { return }
+        guard let session = store.librarySession, let radio = session.radio else { return }
         pending?.cancel()
         generation += 1
         let mine = generation
-        startingID = station.id
+        // This tap is the latest choice; anything chosen while the page loads wins over it, and so
+        // does another account or reader.
+        store.notePlaybackChoice()
+        let choice = store.playbackChoice
+        let reader = session.readerGeneration
+        let account = session.account?.providerInstanceID
+        startingID = station.key
         pending = radio.startStation(station, count: Self.firstPage) { [weak self, weak store] outcome in
             guard let self, mine == self.generation else { return }
             self.startingID = nil
             self.pending = nil
-            guard let store else { return }
+            guard let store, store.playbackChoice == choice,
+                  let current = store.librarySession, current.readerGeneration == reader,
+                  current.account?.providerInstanceID == account else { return }
             switch outcome {
             case let .answered(start) where !start.tracks.isEmpty:
                 store.playTracks(DulcetPlaybackQueueIntent(
@@ -155,7 +177,7 @@ final class DulcetStationStarter {
 
     /// The tile's answer to a tap: its station pauses or plays again, any other starts.
     func tap(_ station: DulcetRadioStation, store: DulcetPresentationStore) {
-        if let player = store.snapshot.nowPlaying, player.stationID == station.id {
+        if let player = store.snapshot.nowPlaying, player.stationID == station.key {
             store.sendPlaybackControl(player.isPlaying ? .pause : .play)
         } else {
             play(station, store: store)
@@ -221,6 +243,9 @@ struct DulcetRadioView: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var sections: [DulcetRadioSection]?
     @State private var failure: DulcetReaderErrorKind??
+    /// The last read found the device offline and asked only for what this device had: reconnecting
+    /// the same reader reads the server then.
+    @State private var waitingForNetwork = false
     @State private var reads: [any DulcetLibraryReaderCancellable] = []
     @State private var readGeneration = 0
 
@@ -230,7 +255,9 @@ struct DulcetRadioView: View {
         }
         .refreshable { read() }
         .task(id: store.librarySession?.readerGeneration) { read() }
-        .onChange(of: store.librarySession?.isOnline) { _, online in if online == true, failure != nil { read() } }
+        .onChange(of: store.librarySession?.isOnline) { _, online in
+            if online == true, failure != nil || waitingForNetwork { read() }
+        }
         .onDisappear { reads.forEach { $0.cancel() }; reads = [] }
 #if os(macOS)
         .toolbar {
@@ -278,12 +305,16 @@ struct DulcetRadioView: View {
         reads = []
         readGeneration += 1
         let mine = readGeneration
+        waitingForNetwork = false
         guard let radio = store.librarySession?.radio else { return }
         reads.append(radio.cachedRadioPage { cached in
             guard mine == readGeneration, sections == nil, let cached else { return }
             sections = cached
         })
-        guard store.librarySession?.isOnline != false else { return }
+        guard store.librarySession?.isOnline != false else {
+            waitingForNetwork = true
+            return
+        }
         reads.append(radio.radioPage { outcome in
             guard mine == readGeneration else { return }
             switch outcome {
@@ -338,7 +369,7 @@ private struct DulcetRadioTile: View {
     let width: CGFloat
 
     private var playing: DulcetNowPlaying? {
-        store.snapshot.nowPlaying.flatMap { $0.stationID == station.id ? $0 : nil }
+        store.snapshot.nowPlaying.flatMap { $0.stationID == station.key ? $0 : nil }
     }
 
     var body: some View {
@@ -395,7 +426,7 @@ private struct DulcetRadioTile: View {
     }
 
     @ViewBuilder private var badge: some View {
-        if starter.startingID == station.id {
+        if starter.startingID == station.key {
             ProgressView()
                 .tint(.white)
                 .frame(width: DulcetRadioMetrics.badgeSize, height: DulcetRadioMetrics.badgeSize)
@@ -481,10 +512,10 @@ private struct DulcetRadioList: View {
                                     width: DulcetRadioMetrics.listColumnWidth(width) - DulcetRadioMetrics.rowChrome, bold: false)))
                                 .dulcetForeground(.primaryTextOnWindow)
                             Spacer(minLength: DulcetSpacing.xs)
-                            if starter.startingID == station.id {
+                            if starter.startingID == station.key {
                                 ProgressView().controlSize(.small)
                             } else {
-                                let playing = store.snapshot.nowPlaying.flatMap { $0.stationID == station.id ? $0 : nil }
+                                let playing = store.snapshot.nowPlaying.flatMap { $0.stationID == station.key ? $0 : nil }
                                 // Apple's rows end in a chevron; a playing station shows it plays.
                                 Image(systemName: playing?.isPlaying == true ? "waveform" : "chevron.forward")
                                     .font(.footnote.weight(.semibold))
