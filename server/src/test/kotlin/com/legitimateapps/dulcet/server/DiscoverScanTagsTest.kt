@@ -39,6 +39,7 @@ class DiscoverScanTagsTest {
                 execute("ALTER TABLE track DROP COLUMN mbz_release_group_id")
                 execute("ALTER TABLE track DROP COLUMN mbz_artist_ids")
                 execute("ALTER TABLE track DROP COLUMN mbz_album_artist_ids"); execute("ALTER TABLE album_first_release DROP COLUMN compilation")
+                dropLoudnessColumns()
                 execute("PRAGMA user_version=2")
             }
         }

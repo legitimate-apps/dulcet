@@ -51,3 +51,12 @@ suspend fun HttpClient.rest(method: String, user: String, password: String, vara
         .joinToString("&") { "${it.first}=${java.net.URLEncoder.encode(it.second, Charsets.UTF_8)}" }
     return Json.parseToJsonElement(get("/rest/$method?$query").bodyAsText()).jsonObject["subsonic-response"]!!.jsonObject
 }
+
+/** Recreate the pre-measurement track layout before rewinding a fixture's schema version. */
+internal fun Db.Session.dropLoudnessColumns() {
+    execute("DROP INDEX loudness_pending")
+    for (column in listOf("measurement_key", "measured_track_gain", "measured_track_peak",
+        "measured_album_gain", "measured_album_peak", "loudness_blocks")) {
+        execute("ALTER TABLE track DROP COLUMN $column")
+    }
+}
