@@ -48,7 +48,7 @@ internal class LoudnessDecoder(
                 val file = checkNotNull(resolve(root, root.resolve(path)))
                 val before = Files.readAttributes(file, BasicFileAttributes::class.java)
                 check(before.size() == size && before.lastModifiedTime().toMillis() == mtime)
-                val measurement = measure(attempt, file, duration)
+                val measurement = measure(attempt, file, duration, before.size())
                 check(resolve(root, root.resolve(path)) == file)
                 val after = Files.readAttributes(file, BasicFileAttributes::class.java)
                 check(before.fileKey() == after.fileKey() && before.size() == after.size() &&
@@ -66,10 +66,24 @@ internal class LoudnessDecoder(
         }
     }
 
-    private fun measure(attempt: Attempt, file: Path, duration: Double): Measurement {
+    // The FLAC demuxer can send an ID3v1 trailer to the decoder as a corrupt audio frame.
+    // Limit the local input to bytes before a recognized trailer, retaining strict audio errors.
+    private fun input(file: Path, size: Long): List<String> {
+        if (size > 128 && file.fileName.toString().endsWith(".flac", ignoreCase = true)) {
+            val trailer = java.io.RandomAccessFile(file.toFile(), "r").use {
+                it.seek(size - 128)
+                it.read() == 'T'.code && it.read() == 'A'.code && it.read() == 'G'.code
+            }
+            if (trailer) return listOf("-protocol_whitelist", "subfile,file", "-format_whitelist", "flac",
+                "-f", "flac", "-end", (size - 128).toString(), "-i", "subfile:$file")
+        }
+        return AUDIO_INPUT_ARGS + listOf("-i", file.toString())
+    }
+
+    private fun measure(attempt: Attempt, file: Path, duration: Double, size: Long): Measurement {
         val command = listOf("nice", "-n", "19", config.ffmpeg, "-nostdin", "-hide_banner", "-nostats",
             "-loglevel", "level+info", "-xerror", "-err_detect", "explode", "-threads", "1", "-filter_threads", "1") +
-            AUDIO_INPUT_ARGS + listOf("-i", file.toString(), "-map", "0:a:0",
+            input(file, size) + listOf("-map", "0:a:0",
                 "-af", "ebur128=metadata=1:peak=true:framelog=verbose,ametadata=print:key=lavfi.r128.M",
                 "-f", "null", "-")
         val builder = ProcessBuilder(command).redirectErrorStream(true).apply {
@@ -91,7 +105,12 @@ internal class LoudnessDecoder(
                 when {
                     line.startsWith("[Parsed_ametadata_") && "lavfi.r128.M=" in line -> {
                         frames++
-                        val level = line.substringAfter("lavfi.r128.M=").toDouble()
+                        // ffmpeg may emit nan after a fade into digital silence. The interval
+                        // still counts toward decoded duration but supplies no gated energy.
+                        val value = line.substringAfter("lavfi.r128.M=")
+                        if (value == "nan" || value == "-nan" || value == "-inf") return@forEachLine
+                        val level = value.toDouble()
+                        check(level.isFinite())
                         if (level >= -70) blocks.merge((level * 10).roundToInt(), 1, Int::plus)
                     }
                     "[error] " in line || "[fatal] " in line || "[panic] " in line -> decodeError = true

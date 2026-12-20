@@ -16441,6 +16441,9 @@ the ordinary v1 track upserts and record each changed track’s source directly.
 can pick up the latest loudness fields without a fresh snapshot.
 
 The 30-minute attempt limit includes path resolution, decoding and the final file identity check.
+For FLAC with an ID3v1 trailer, ffmpeg reads a local byte range ending before that 128-byte tag.
+Undefined momentary levels during silence count toward duration but contribute no energy. A finite
+integrated loudness and peak are still required.
 ffmpeg errors, changes to the file and decoded output short by more than the greater of 250 ms
 and 2% of catalog duration leave the song pending. After the pass drains, the worker wakes for
 retries due after 10 seconds and one minute, plus up to 20% jitter. After three failures a later
@@ -16454,7 +16457,8 @@ scans and transcodes before resolving a file and again just before launch. Defer
 Work already admitted can overlap a new scan or transcode.
 
 - Tags are read with ffprobe, one process per changed file, with up to four running at a time.
-  ffprobe and ffmpeg accept only the file protocol and self-contained audio demuxers, excluding
+  ffprobe and ffmpeg accept only local files (including bounded FLAC ranges via the subfile protocol)
+  and self-contained audio demuxers, excluding
   playlists that could open additional files or network URLs.
 - The catalog holds:
   - Artists and albums, with album artists split on `;` (never on `/`).

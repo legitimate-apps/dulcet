@@ -24,6 +24,29 @@ class LoudnessDecoderTest {
         }
     }
 
+    @Test fun flacWithId3v1TrailerIsMeasuredWithoutChangingTheFile() = fixture { config, _, _ ->
+        val file = config.musicFolder.resolve("track.flac")
+        Files.write(file, "TAG".toByteArray() + ByteArray(125), java.nio.file.StandardOpenOption.APPEND)
+        val original = Files.readAllBytes(file)
+        LoudnessDecoder(config, { false }).use {
+            val result = it.decode("track.flac", 1.0, Files.size(file), Files.getLastModifiedTime(file).toMillis())
+            assertEquals(3.8, result.gain, 0.1)
+        }
+        assertContentEquals(original, Files.readAllBytes(file))
+    }
+
+    @Test fun undefinedMomentaryLevelInSilentTailDoesNotDiscardValidSummary() = fixture { config, size, mtime ->
+        val wrapper = config.dataFolder.resolve("ffmpeg")
+        Files.writeString(wrapper, """#!/bin/sh
+            "${config.ffmpeg}" "${'$'}@" || exit 1
+            echo '[Parsed_ametadata_1 @ 0x42] [info] lavfi.r128.M=nan' >&2
+        """)
+        check(wrapper.toFile().setExecutable(true))
+        LoudnessDecoder(config.copy(ffmpeg = wrapper.toString()), { false }).use {
+            assertEquals(3.8, it.decode("track.flac", 1.1, size, mtime).gain, 0.1)
+        }
+    }
+
     @Test fun reportedDecodeErrorOverridesSuccessfulExit() = fixture { config, size, mtime ->
         val wrapper = config.dataFolder.resolve("ffmpeg")
         Files.writeString(wrapper, """#!/bin/sh
