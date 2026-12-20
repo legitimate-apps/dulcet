@@ -19,6 +19,13 @@ object SeasonalAlbums {
     /** Songs that fit a holiday record and many others. */
     private val wintry = Regex("\\b(december|snow\\w*|winter\\w*|new year\\w*|bells?|star|merry|angels?|toy\\w*|peace|ave maria|gift\\w*|baby it'?s cold)\\b")
 
+    /** A song whose title alone says Christmas, wherever it is held. Stricter than [carol], which only has to be right for most of an album. */
+    private val christmasSong = Regex(
+        "\\b(christmas\\w*|xmas|x-mas|santa claus|jingle bells?|jingle bell rock|sleigh ride|silent night|o holy night|noel|rudolph the|frosty the|let it snow|winter wonderland|little drummer boy|" +
+            "mistletoe|joy to the world|away in a manger|hark!? the herald|o come|god rest ye|feliz navidad|deck the halls?|silver bells|auld lang)\\b",
+    )
+    fun isChristmasSong(title: String) = christmasSong.containsMatchIn(fold(title))
+
     fun isSeasonal(title: String, artist: String, genres: Collection<String>, songs: List<String>): Boolean {
         if (songs.isEmpty()) return false
         // A word the artist is named for says nothing about the season (Billie Holiday, Noel Gallagher).

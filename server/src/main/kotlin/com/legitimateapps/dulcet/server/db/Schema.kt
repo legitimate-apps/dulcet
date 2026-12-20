@@ -225,6 +225,8 @@ object Schema {
         CREATE VIEW IF NOT EXISTS atmos_track AS SELECT track_id FROM atmos_copy UNION ALL
             SELECT track_id FROM track_profile WHERE profile LIKE '%Dolby Atmos%';
         """.trimIndent(),
+        // Whether that album is a compilation, whose date says nothing about its songs; null until asked.
+        "ALTER TABLE album_first_release ADD COLUMN compilation INTEGER;",
     )
 
     private fun installJournal(s: Db.Session) = with(s) {

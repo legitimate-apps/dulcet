@@ -50,7 +50,7 @@ class HomeStorefrontTest {
         fun ids(user: User, shelf: String, now: Long, limit: Int = 20) = ctx.home.shelf(user.id, shelf, limit, now)!!.ids
     }
 
-    private fun world(block: suspend World.() -> Unit) = FixtureDiscoverUpstream().use { lb ->
+    internal fun world(block: suspend World.() -> Unit) = FixtureDiscoverUpstream().use { lb ->
         val root = Files.createTempDirectory("storefront")
         val ctx = ServerContext(
             Config(
@@ -214,11 +214,13 @@ class HomeStorefrontTest {
         val new = first.map { it.first } - setOf("Reissue", "Old year")
         assertEquals(new, ids(alice, "newReleases", now))
         assertEquals(new.map { "$it/1" }, ids(alice, "newSongs", now))
-        assertEquals((release - "No id").values.map { "/ws/2/release/$it" }.toSet(), lb.requests.map { it.path }.toSet(), "only editions in the window are asked about")
+        assertEquals((release - "No id").values.map { "/ws/2/release/$it" }.toSet(), lb.requests.map { it.path }.filter { it.startsWith("/ws/2/release/") }.toSet(), "only editions in the window are asked about one by one")
+        // The rest of the library is asked about in batches, for the decades of radio stations (§29.4.2).
+        assertTrue(lb.requests.any { it.path == "/ws/2/release-group" && mbid(150) in it.query["query"].orEmpty() }, "the older album goes in a batch")
         lb.requests.clear()
         ctx.db.write { execute("DELETE FROM discover_cache") }
         round()
-        assertEquals(setOf("Undated", "Lookup failed").map { "/ws/2/release/${release[it]}" }.toSet(), lb.requests.map { it.path }.toSet(), "a known date is kept for good")
+        assertEquals(setOf("Undated", "Lookup failed").map { "/ws/2/release/${release[it]}" }.toSet(), lb.requests.map { it.path }.filter { it.startsWith("/ws/2/release/") }.toSet(), "a known date is kept for good")
     }
 
     @Test fun `daily shelves keep one order for the day, another the next, and at most two songs an album`() = world {

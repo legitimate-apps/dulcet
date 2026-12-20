@@ -68,6 +68,21 @@ class MusicBrainzClient(private val http:PoliteHttp,private val cache:DiscoverCa
     suspend fun firstReleaseDate(releaseMbid:String):Cached<String?> = load("/ws/2/release/${canonicalMbid(releaseMbid)}",mapOf("inc" to "release-groups"),30*DiscoverCache.DAY) { root ->
         (root["release-group"] as? JsonObject ?: throw UpstreamUnavailable()).text("first-release-date")?.ifBlank { null }
     }
+    /** The same for up to [BATCH] releases in one request, with whether the album is a compilation; one MusicBrainz does not know is left out. */
+    suspend fun firstReleases(releaseMbids:List<String>):Map<String,FirstRelease> {
+        require(releaseMbids.size in 1..BATCH)
+        val wanted=releaseMbids.map(::canonicalMbid).toSortedSet()
+        return load("/ws/2/release-group",mapOf("query" to wanted.joinToString(" OR ","reid:(",")"),"limit" to "100")) { root ->
+            root.rows("release-groups").flatMap { element ->
+                val group=element.obj()
+                val compilation=(group["secondary-types"] as? JsonArray).orEmpty().any { (it as? JsonPrimitive)?.contentOrNull=="Compilation" }
+                val first=FirstRelease(group.text("first-release-date")?.ifBlank { null },compilation)
+                (group["releases"] as? JsonArray).orEmpty().mapNotNull { mbidOrNull((it as? JsonObject)?.text("id")) }.filter { it in wanted }.map { it to first }
+            }.toMap()
+        }.value
+    }
+    data class FirstRelease(val date:String?,val compilation:Boolean)
+    companion object { const val BATCH=50 }
     private fun item(root:JsonObject,kind:DiscoverKind):DiscoverItem {
         val id=canonicalMbid(root.requiredText("id")); val date=root.text("first-release-date")
         val ids=mutableMapOf(kind.registryKey to id)

@@ -92,7 +92,8 @@ class WishFulfilmentTest {
                 f.json("/ws/2/release/${recording(99)}","""{"id":"${recording(99)}","release-group":{"id":"$group"},"artist-credit":[{"name":"Artist"}],"media":[{"position":1,"track-count":1,"tracks":[{"position":1,"title":"Song 1","recording":{"id":"${recording(1)}","title":"Song 1"}}]}]}""")
                 editions(f,1);ctx.scanner.scan();ctx.wishFulfilment.drain()
                 assertEquals("fulfilled",ctx.wishlist.get(user.id,wish.id)!!.state)
-                ctx.musicBrainz.release(recording(99));assertEquals(2,f.requests.size)
+                // The release-group search is the library-wide first-release lookup (FirstReleases), not the wish's.
+                ctx.musicBrainz.release(recording(99));assertEquals(2,f.requests.count { it.path!="/ws/2/release-group" })
                 assertFalse(f.requests.any { it.path.endsWith(recording(98)) })
             } finally {ctx.close();ctx.db.close()}
         }
