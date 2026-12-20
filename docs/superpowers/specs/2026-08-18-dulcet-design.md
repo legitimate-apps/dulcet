@@ -8346,6 +8346,9 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-19 — Optional Dolby Atmos mixes (§29.4).** Dulcet Server attaches a mix to the existing
+song ID and journals availability changes. Clients opt into direct playback with `dulcetAtmos` v1.
+
 **2026-12-19 — Home and New repeat less and explain less on iPhone, iPad and Mac (§29.4.1).** A shelf whose items are all
 songs is drawn as rows with a + on Home too, so a cover on its own always opens what it shows. Hear the Rest is left out
 when the page has already shown every album on it; Heavy Rotation puts albums shown above it last. On New, the cards'
@@ -16447,6 +16450,20 @@ them.
   (`docs/dulcet-server/dulcet-library-extension.md`). The apps' split per account is My Library
   plus Browse. Browse is the whole catalog, which every server already offers. My Library is
   served by the extension where a server advertises it.
+
+#### Dolby Atmos (`dulcetAtmos` v1)
+
+The optional read-only `atmos-folder` holds alternate mixes outside the catalog. The audio stream's
+ffprobe profile must contain “Dolby Atmos”. Match artist, song work and version within eight seconds.
+Prefer the same album work, including standard and deluxe editions, then the higher bitrate.
+An unavailable folder retains its index. A successful empty scan clears it.
+
+Songs with a mix or an Atmos original carry `atmos: true` in /rest and `audio.atmos: true` in Dulcet
+API v1. Otherwise the field is absent. A change of mix publishes a track upsert. With `atmos: true`
+in the client profile, `getTranscodeDecision` returns `rendition: "atmos"` and the mix's `sourceStream`
+only when a direct play profile and the bitrate limit allow it. Otherwise normal negotiation applies.
+Request `rendition=atmos` on `stream` or `download` with the same song ID and permissions to receive
+the original mix bytes. An unavailable rendition returns error 70.
 
 ### 29.4.1 Listen Now
 

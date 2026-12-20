@@ -67,6 +67,7 @@ data class Config(
     val routes: List<ClientRoute> = emptyList(),
     val legacyOwnershipAnchors: List<String> = emptyList(),
     val discover: com.legitimateapps.dulcet.server.discover.DiscoverSettings = com.legitimateapps.dulcet.server.discover.DiscoverSettings(),
+    val atmosFolder: Path? = null,
     val integrations: com.legitimateapps.dulcet.server.integrations.IntegrationSettings = com.legitimateapps.dulcet.server.integrations.IntegrationSettings(),
 ) {
     internal val clientAddresses = com.legitimateapps.dulcet.server.auth.ClientAddresses(trustedProxies)
@@ -78,6 +79,7 @@ data class Config(
             val lrclibEnabled = value("lrclib", "on") != "off"
             return Config(
                 musicFolder = Paths.get(value("music", "./music")!!).toAbsolutePath().normalize(),
+                atmosFolder = value("atmos-folder")?.takeIf { it.isNotBlank() }?.let { Paths.get(it).toAbsolutePath().normalize() },
                 dataFolder = Paths.get(value("data", "./data")!!).toAbsolutePath().normalize(),
                 port = value("port", "4533")!!.toInt(),
                 bind = value("bind", "0.0.0.0")!!,
@@ -152,7 +154,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val discover = com.legitimateapps.dulcet.server.discover.DiscoverService(this)
     val apiWishlist = com.legitimateapps.dulcet.server.v1.ApiWishlist(this)
     val apiDiscover = com.legitimateapps.dulcet.server.v1.ApiDiscover(this)
-    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe),afterCatalogCommit={ delta -> wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare() })
+    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterCatalogCommit={ delta -> wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare() })
     override fun close() { integrations.close();wishFulfilment.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, integrations.takeIf { it.configured })
     val transcoder = Transcoder(config.ffmpeg)
@@ -166,6 +168,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         "transcodeOffset" to listOf(1),
         "transcoding" to listOf(1),
         "dulcetLibrary" to listOf(1),
+        "dulcetAtmos" to listOf(1),
         "dulcetHome" to listOf(1, 2),
     ) + (if(config.routes.isNotEmpty())mapOf("dulcetRoutes" to listOf(1)) else emptyMap()) + (if(config.discover.enabled)mapOf("dulcetDiscover" to listOf(1)) else emptyMap()) +
         (if(config.discover.wishlistEnabled)mapOf("dulcetWishlist" to listOf(1)) else emptyMap())

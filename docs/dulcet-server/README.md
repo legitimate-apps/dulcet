@@ -28,6 +28,7 @@ Each setting can be given as `--name=value` or in the environment as `DULCET_NAM
 | Setting | Default | Meaning |
 |---|---|---|
 | `music` | `./music` | Library root. The server only reads it. |
+| `atmos-folder` | unset | Optional read-only folder for Dolby Atmos mixes (`DULCET_ATMOS_FOLDER`). Keep it separate from `music`. Tag each mix with the song’s artist, title and album, then rescan. Compatible clients can request the mix on the existing song. |
 | `data` | `./data` | Database, key, artwork and transcode caches. |
 | `port`, `bind` | `4533`, `0.0.0.0` | Listening address. |
 | `ffmpeg`, `ffprobe` | on `PATH` | Tools for reading tags, artwork and transcoding. |

@@ -23,6 +23,7 @@ data class ProbedTags(
     val tags: Map<String, String>,
     /** Embedded lyrics by language ("xxx" when the tag carries none). */
     val lyrics: Map<String, String>,
+    val profile: String? = null,
 ) {
     fun tag(vararg keys: String): String? = keys.firstNotNullOfOrNull { tags[it]?.trim()?.takeIf(String::isNotEmpty) }
 }
@@ -107,6 +108,7 @@ class Probe(private val ffprobe: String) {
             formatName = format.str("format_name") ?: "",
             duration = duration,
             bitRateKbps = bitRate.toInt(),
+            profile = audio.str("profile"),
             codec = audio.str("codec_name"),
             sampleRate = audio.str("sample_rate")?.toIntOrNull(),
             channels = (audio["channels"] as? JsonPrimitive)?.intOrNull,
