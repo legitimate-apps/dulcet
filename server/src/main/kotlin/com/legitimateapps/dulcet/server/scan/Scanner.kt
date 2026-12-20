@@ -33,6 +33,7 @@ class Scanner(
     private val probe: Probe,
     private val clock: () -> Long = System::currentTimeMillis,
     private val atmosFolder: Path? = null,
+    private val afterLyricsScan: () -> Unit = {},
     private val afterCatalogCommit:(ScanDelta)->Unit = {},
 ) {
     init { db.write { execute("CREATE TABLE IF NOT EXISTS track_file_identity_v1(path TEXT PRIMARY KEY,identity TEXT NOT NULL)"); execute("CREATE TABLE IF NOT EXISTS wishlist_scan_pending(id TEXT PRIMARY KEY,scan_id TEXT NOT NULL,track_ids TEXT NOT NULL,album_ids TEXT NOT NULL,artist_ids TEXT NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0)") } }
@@ -171,6 +172,7 @@ class Scanner(
         if (!force && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
             if (files.any { previousIdentities[it.relative] != identities.getValue(it.relative) }) db.write { saveIdentities(emptySet()) }
             if (mixes != null && mixes.hasChanges) db.write { mixes.attach(this, clock()) }
+            afterLyricsScan()
             log.info("scan unchanged in {} ms: tracks={} tags_read=0 identities_adopted={}", clock()-started, unchanged, files.count { it.relative !in previousIdentities })
             return ScanResult(added = 0, updated = 0, removed = 0, unchanged = unchanged, failed = 0)
         }
@@ -408,6 +410,7 @@ class Scanner(
             execute("INSERT INTO meta(key, value) VALUES('folder_count', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", folderArt.size.toString())
             execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",FOLDER_ART_STAMP,artStamp)
         }
+        afterLyricsScan()
         delta?.let { runCatching { afterCatalogCommit(it) }.onFailure { log.warn("wish fulfilment wakeup deferred") } }
         val result = ScanResult(added = probed.count { existing[it.path] == null }, updated = probed.count { existing[it.path] != null }, removed = removed.size, unchanged = unchanged, failed = failed)
         log.info("scan work: tracks={} tags_read={} identities_adopted={}", files.size, changed.size, files.count { it.relative !in previousIdentities })

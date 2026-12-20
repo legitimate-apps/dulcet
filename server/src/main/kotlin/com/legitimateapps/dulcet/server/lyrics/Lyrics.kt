@@ -188,22 +188,22 @@ class LyricsService(
                 TrackRow(it.string("path"), it.stringOrNull("lyrics_sidecar"), it.stringOrNull("embedded_lyrics"), it.string("artist"), it.string("title"), it.string("album"), it.double("duration"))
             }
         } ?: return null
-        local(row).takeIf { it.isNotEmpty() }?.let { return it }
+        local(row.sidecar, row.embedded).takeIf { it.isNotEmpty() }?.let { return it }
         return remote(trackId, row)
     }
 
-    private fun local(row: TrackRow): List<LyricsText> {
+    internal fun local(sidecar: String?, embedded: String?, onReadFailure: () -> Unit = {}): List<LyricsText> {
         val result = ArrayList<LyricsText>()
-        row.sidecar?.let { relative ->
-            val file = com.legitimateapps.dulcet.server.musicFile(musicFolder, musicFolder.resolve(relative)) ?: return@let
-            val text = runCatching { Files.readString(file) }.getOrNull()
+        sidecar?.let { relative ->
+            val file = com.legitimateapps.dulcet.server.musicFile(musicFolder, musicFolder.resolve(relative)) ?: return@let onReadFailure()
+            val text = runCatching { Files.readString(file) }.onFailure { onReadFailure() }.getOrNull()
             if (text != null) {
                 val parsed = if (relative.lowercase().endsWith(".txt")) Lrc.parse(text, "xxx", "sidecar")?.let { it.copy(synced = false, lines = it.lines.map { line -> line.copy(startMillis = null) }) }
                 else Lrc.parse(text, "xxx", "sidecar")
                 parsed?.let(result::add)
             }
         }
-        row.embedded?.let { json ->
+        embedded?.let { json ->
             runCatching { Json.parseToJsonElement(json).jsonObject }.getOrNull()?.forEach { (language, value) ->
                 val text = value.jsonPrimitive.contentOrNull ?: return@forEach
                 Lrc.parse(text, language.lowercase(), "embedded")?.let(result::add)

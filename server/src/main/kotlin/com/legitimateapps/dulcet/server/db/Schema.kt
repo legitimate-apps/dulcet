@@ -240,6 +240,10 @@ object Schema {
             track_id TEXT PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE,
             attempts INTEGER NOT NULL, due INTEGER NOT NULL
         ) WITHOUT ROWID;""",
+        """
+        CREATE TABLE IF NOT EXISTS lyric_source(id INTEGER PRIMARY KEY, track_id TEXT NOT NULL UNIQUE, stamp TEXT NOT NULL);
+        CREATE VIRTUAL TABLE IF NOT EXISTS lyric_index USING fts5(words, lines UNINDEXED);
+        """.trimIndent(),
     )
 
     private fun installJournal(s: Db.Session) = with(s) {
