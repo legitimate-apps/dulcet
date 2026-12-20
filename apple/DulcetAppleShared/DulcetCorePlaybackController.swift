@@ -3448,7 +3448,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func fallBackToStereo(_ item: DulcetProviderItemID, attemptID: DulcetPlaybackAttemptID) {
         missingMixItems.insert(item)
         atmosAttempt = nil
-        let autoplay = pendingStarts[attemptID.rawValue]?.shouldAutoPlay ?? routePlaybackWanted
+        let autoplay = pendingStarts.removeValue(forKey: attemptID.rawValue)?.shouldAutoPlay ?? routePlaybackWanted
         Self.log.notice("atmos mix missing; playing stereo")
         _ = record(.failedBeforeStart(attemptID: attemptID, error: .transport), awaitingRouteRecovery: true)
         let transition = queueClient.retryCurrentForRouteRecovery(shouldAutoPlay: autoplay)
