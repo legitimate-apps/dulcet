@@ -104,6 +104,8 @@ CREATE TABLE cache_track (
   gone INTEGER NOT NULL DEFAULT 0 CHECK (gone IN (0, 1)),
   metadata_missing INTEGER NOT NULL DEFAULT 0 CHECK (metadata_missing IN (0, 1)),
   atmos INTEGER NOT NULL DEFAULT 0,
+  track_gain_db REAL,
+  track_peak REAL,
   PRIMARY KEY (server_id, raw_id),
   CHECK (metadata_missing = 1 OR title IS NOT NULL)
 );
@@ -309,9 +311,9 @@ INSERT INTO cache_track(
   normalized_album_title, artist_name, artist_raw_id, disc_number, track_number,
   duration_milliseconds, source_container, artwork_key, starred, starred_at, user_rating,
   play_count, played, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone,
-  metadata_missing, atmos
+  metadata_missing, atmos, track_gain_db, track_peak
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?);
 
 updateTrack:
 UPDATE cache_track SET
@@ -322,6 +324,7 @@ UPDATE cache_track SET
   normalized_album_title = :normalized_album_title, artist_name = :artist_name,
   artist_raw_id = :artist_raw_id, disc_number = :disc_number, track_number = :track_number,
   duration_milliseconds = :duration_milliseconds, source_container = :source_container, atmos = :atmos,
+  track_gain_db = :track_gain_db, track_peak = :track_peak,
   artwork_key = :artwork_key, starred = :starred, starred_at = :starred_at,
   user_rating = :user_rating, play_count = :play_count, played = :played,
   fetched_at_wall = :fetched_at_wall, fetched_epoch = :fetched_epoch, issue_seq = :issue_seq,

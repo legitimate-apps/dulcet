@@ -6442,6 +6442,62 @@
       }
     },
     {
+      "id": "playback.sound_check",
+      "title": "Sound Check evens out volume between songs",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#1214-sound-check",
+      "gates": [
+        "account:authenticated",
+        "protocol:subsonic-1.16.1"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Hosted Mac Playback settings inspected. SoundCheckEngineTests check the peak cap, bypass, time-zero mixes, simultaneous playback during a muted crossfade and a muted native queue advance with distinct item levels. Media-clock timing checks for long pauses but cannot establish sample continuity. DulcetCorePlaybackSystemTests check an offline cache start and preload replacement after a toggle and listen-level continuity across route recovery. Live Mac library playback remains unverified.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "sound-check-playback-proof",
+            "reason": "A platform test must play two tagged stereo songs, check each item’s level across a transition, then repeat with Sound Check off and verify bypass."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "OBSERVED 2026-12-20 on iPhone 11 Pro Max with a live server. Adjacent stereo tracks with gains of -8.95 and -3.39 dB started with mix levels 0.449262 (stream) and 0.852118 (local) after a manual skip. Repeating with Sound Check off logged bypass twice. The simulator retained the setting across relaunch. Automated device proof remains open.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "sound-check-playback-proof",
+            "reason": "A platform test must play two tagged stereo songs, check each item’s level across a transition, then repeat with Sound Check off and verify bypass."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "The shared Playback page toggled from Off to On in a hosted iPad Pro simulator view. Device playback remains unverified.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "sound-check-playback-proof",
+            "reason": "A platform test must play two tagged stereo songs, check each item’s level across a transition, then repeat with Sound Check off and verify bypass."
+          }
+        },
+        "tvos": {
+          "status": "partial",
+          "reason": "The hosted Playback page on an Apple TV simulator showed Sound Check off and accepted focus. Remote activation and playback remain unverified.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "sound-check-playback-proof",
+            "reason": "A platform test must play two tagged stereo songs, check each item’s level across a transition, then repeat with Sound Check off and verify bypass."
+          }
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Sound Check playback is currently scoped to Apple clients."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Sound Check playback is currently scoped to Apple clients."
+        }
+      }
+    },
+    {
       "id": "playback.dolby_atmos",
       "title": "Dolby Atmos: songs with a mix play in Atmos under Apple Music's Automatic, Always On and Off switch, with the Dolby Atmos mark",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#294-users-and-per-user-data",

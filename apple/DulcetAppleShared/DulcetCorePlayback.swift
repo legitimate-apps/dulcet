@@ -622,7 +622,9 @@ enum DulcetCoreLibraryTrackCopy {
             albumID: track.albumRawId.map {
                 DulcetProviderItemID(providerInstanceID: track.providerInstanceId, rawID: $0)
             },
-            hasAtmosMix: track.atmos
+            hasAtmosMix: track.atmos,
+            trackGainDb: track.trackGainDb?.doubleValue,
+            trackPeak: track.trackPeak?.doubleValue
         )
     }
 

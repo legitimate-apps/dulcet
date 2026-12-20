@@ -519,6 +519,8 @@
 "player.autoplay.inactive" = "AutoPlay is paused while Shuffle or Repeat is on.";
 "settings.crossfade.title" = "Crossfade";
 "settings.crossfade.off" = "Off";
+"settings.soundCheck" = "Sound Check";
+"settings.soundCheckFootnote" = "Evens out volume between songs.";
 "settings.dolbyAtmos.title" = "Dolby Atmos";
 "settings.dolbyAtmos.automatic" = "Automatic";
 "settings.dolbyAtmos.alwaysOn" = "Always On";

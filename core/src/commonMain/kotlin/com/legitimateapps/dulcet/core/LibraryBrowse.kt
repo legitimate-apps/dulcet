@@ -65,6 +65,8 @@ internal data class LibraryTrack(
     /** The track's album, when the server named it. */
     val albumRawId: String? = null,
     val atmos: Boolean = false,
+    val trackGainDb: Double? = null,
+    val trackPeak: Double? = null,
 )
 
 /**
@@ -677,6 +679,21 @@ internal fun parseAlbum(
     )
 }
 
+// Read one payload only. An album value cannot stand in for an unmeasured song.
+private fun JsonObject.finiteNumber(key: String): Double? =
+    (this[key] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() }
+
+internal fun JsonObject.songGainDb(): Double? {
+    val loudness = this["loudness"] as? JsonObject
+    val gain = if (loudness != null) loudness.finiteNumber("trackGainDb")
+    else (this["replayGain"] as? JsonObject)?.finiteNumber("trackGain")
+    return gain?.takeIf { it in -40.0..40.0 }
+}
+
+internal fun JsonObject.songPeak(): Double? =
+    ((this["loudness"] as? JsonObject) ?: (this["replayGain"] as? JsonObject))
+        ?.finiteNumber("trackPeak")?.takeIf { it > 0.0 && it <= 10.0 }
+
 // booleanOrNull also accepts quoted booleans. Only a JSON literal advertises a mix.
 internal fun JsonObject.hasAtmosMix(): Boolean = this["atmos"] == JsonPrimitive(true)
 
@@ -691,13 +708,15 @@ internal fun JsonObject.libraryTrack(providerInstanceId: String): LibraryTrack =
     duration = duration(),
     sourceContainer = libraryAudioContainer(),
     atmos = hasAtmosMix(),
+    trackGainDb = songGainDb(),
+    trackPeak = songPeak(),
     mediaSourceId = null,
     artworkKey = optionalOpaqueId("coverArt"),
     albumRawId = optionalOpaqueId("albumId"),
 )
 
-private fun JsonObject.libraryAudioContainer(): AudioContainer? {
-    string("suffix")?.lowercase()?.let { suffix ->
+private fun JsonObject.libraryAudioContainer(containerKey: String = "suffix"): AudioContainer? {
+    string(containerKey)?.lowercase()?.let { suffix ->
         when (suffix) {
             "mp3" -> return AudioContainer.Mp3
             "mp4", "m4a" -> return AudioContainer.Mp4
@@ -913,8 +932,49 @@ internal fun parseReaderSongsByGenre(body: String): List<CacheTrackRecord> {
     return container.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) }
 }
 
+// A Dulcet API v1 GET /tracks/{trackId} response is the track itself.
+private fun JsonObject.lookupV1Track(rawId: String): CacheTrackRecord? {
+    if (string("type") != "track" || string("id") != rawId || rawId.isBlank()) return null
+    val album = this["album"] as? JsonObject
+    val audio = this["audio"] as? JsonObject
+    val artists = (this["credits"] as? JsonArray)?.mapNotNull {
+        val credit = it as? JsonObject ?: return@mapNotNull null
+        if (credit.string("role") != "artist") return@mapNotNull null
+        val artist = credit["artist"] as? JsonObject
+        val name = credit.string("creditedAs") ?: artist?.string("name") ?: return@mapNotNull null
+        CacheCredit(CreditRole.Artist, name, artist?.string("id"))
+    }.orEmpty()
+    val state = this["userState"] as? JsonObject
+    val favorite = state?.string("favoritedAt")
+    return CacheTrackRecord(
+        rawId = rawId,
+        albumRawId = album?.string("id"),
+        title = string("title") ?: return null,
+        albumTitle = album?.string("title"),
+        credits = artists.ifEmpty {
+            listOfNotNull(string("artistDisplay")?.let { CacheCredit(CreditRole.Artist, it, null) })
+        },
+        discNumber = int("discNumber"),
+        trackNumber = int("trackNumber"),
+        durationMilliseconds = long("durationMs")?.takeIf { it >= 0 },
+        sourceContainer = audio?.libraryAudioContainer("container"),
+        atmos = audio?.hasAtmosMix() == true,
+        trackGainDb = songGainDb(),
+        trackPeak = songPeak(),
+        sourceSizeBytes = audio?.long("sizeBytes")?.takeIf { it >= 0 },
+        artworkKey = (this["artwork"] as? JsonObject)?.string("id"),
+        userState = CacheUserState(
+            starred = state?.let { favorite != null },
+            starredAt = favorite,
+            userRating = state.int("rating")?.takeIf { it in 0..10 }?.let { (it + 1) / 2 },
+            playCount = state?.long("playCount")?.takeIf { it >= 0 },
+            played = state?.string("lastPlayedAt"),
+        ),
+    )
+}
+
 /**
- * What `getSong` says about [rawId], for a download's own metadata (spec §16.13), or null when it
+ * What `getSong` or a Dulcet v1 track response says about [rawId], for a download's own metadata (spec §16.13), or null when it
  * has an invalid envelope or a mismatched song identity. Tolerant where the library's strict parsers are not: a download needs only
  * `stream`, so an untagged file or a server's empty field must never make this lookup fail. Each
  * field is kept when it reads and dropped when it does not; a blank `albumId` or `coverArt` is
@@ -922,8 +982,15 @@ internal fun parseReaderSongsByGenre(body: String): List<CacheTrackRecord> {
  * written as a song lookup, which never clears `gone`.
  */
 internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
-    val envelope = parseLibraryEnvelope(body)?.takeIf { it.status == "ok" } ?: return null
-    val song = envelope.payload["song"] as? JsonObject ?: return null
+    val root = try {
+        LIBRARY_JSON.parseToJsonElement(body) as? JsonObject ?: return null
+    } catch (_: IllegalArgumentException) {
+        return null
+    }
+    if ("subsonic-response" !in root) return root.lookupV1Track(rawId)
+    val payload = root["subsonic-response"] as? JsonObject ?: return null
+    if (payload.string("status") != "ok") return null
+    val song = payload["song"] as? JsonObject ?: return null
     if (song.string("id") != rawId) return null
     val title = song.string("title").orEmpty()
     fun lenientId(name: String): String? =
@@ -944,6 +1011,8 @@ internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
         durationMilliseconds = tolerant { song.optionalDuration() }?.inWholeMilliseconds,
         sourceContainer = tolerant { song.libraryAudioContainer() },
         atmos = song.hasAtmosMix(),
+        trackGainDb = song.songGainDb(),
+        trackPeak = song.songPeak(),
         sourceSizeBytes = song.long("size")?.takeIf { it >= 0 },
         artworkKey = lenientId("coverArt"),
         userState = tolerant { song.readerUserState(withPlays = true) } ?: CacheUserState(),
@@ -1016,6 +1085,8 @@ private fun JsonObject.readerTrack(albumRawId: String?): CacheTrackRecord = Cach
     durationMilliseconds = optionalDuration()?.inWholeMilliseconds,
     sourceContainer = libraryAudioContainer(),
     atmos = hasAtmosMix(),
+    trackGainDb = songGainDb(),
+    trackPeak = songPeak(),
     sourceSizeBytes = long("size")?.takeIf { it >= 0 },
     artworkKey = optionalOpaqueId("coverArt"),
     userState = readerUserState(withPlays = true),

@@ -2632,6 +2632,43 @@ Play Next and Add to Queue use the existing brief toast notice, claimed once aft
 an empty-player addition starts playback without an extra notice. TV queue editing uses named
 Move Up/Down and Remove actions in place of swipe gestures.
 
+### 12.14 Sound Check
+
+On iPhone, iPad, Mac and Apple TV, Settings places Sound Check beside Dolby Atmos. The switch
+defaults to off and belongs to the device. A change leaves the playing item alone and rebuilds
+the next preload unless the handoff has already begun. Capture the stereo level once per
+listening session, including bypass. Keep it across seeks, stalls and replacement attempts
+such as route recovery. A promoted preload brings its own session level.
+
+Use the song's gain in dB and linear peak from OpenSubsonic `replayGain.trackGain` and
+`replayGain.trackPeak`, or Dulcet API v1 `loudness.trackGainDb` and `loudness.trackPeak`.
+The song lookup decoder accepts a standalone v1 track. This does not implement v1 journal sync.
+Migration 17 adds nullable values to both song stores. Streams, cached files and downloads
+use the same metadata. Existing rows have no level until refreshed.
+
+For stereo, add 2 dB to the track gain (ReplayGain 2.0 reference −18 LUFS, target −16 LUFS).
+Accept gains from −40 through +40 dB and linear peaks above zero through 10. Ignore invalid
+fields independently. Limit the correction to −20…0 dB and cap it at −20 log₁₀(peak) dB
+when the peak is known. Install attenuation on the
+AVPlayerItem at time zero before insertion. Each side of a gapless transition or crossfade
+retains its own mix. Listener volume stays independent. Off, unknown gain and actual Atmos
+renditions bypass processing. A stereo fallback uses the song's level.
+
+Track discovery can delay initial attachment. If discovery is still pending at natural end,
+start the successor immediately at unity on the same asset with ordinary startup recovery.
+Retain unity for this listen. A late discovery result cannot alter the playing item.
+OBSERVED 2026-12-20 in SoundCheckEngineTests on macOS with muted two-second PCM fixtures:
+estimated startup took 95–103 ms with processing and 99–141 ms without (two trials each).
+Prepared queue advances had under 0.3 ms excess elapsed time in both modes. With discovery
+artificially delayed 60 seconds, the unity fallback added about 123 ms at the boundary in
+one trial. These are media-clock estimates. They do not establish sample-accurate continuity
+or bound startup over a network.
+
+[Apple Support](https://support.apple.com/en-gb/109331) describes song leveling.
+[Mastered for iTunes, p. 5](https://www.apple.com/tm/itunes/mastered-for-itunes/docs/mastered_for_itunes.pdf#page=5)
+also describes album leveling. Dulcet always uses track gain, including in an album.
+Matching Apple's target of −16 LUFS is ASSUMED. Neither source specifies that number.
+
 ---
 
 ## 13. Security
@@ -8355,6 +8392,12 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-20 — Sound Check recovery (§12.14).** Bound attenuation and metadata, preserve
+the level across attempts and start at unity if a preload misses the boundary.
+
+**2026-12-20 — Sound Check (§12.14).** Apple clients retain per-song loudness in both
+SQLite stores and optionally attenuate stereo items independently from the start.
 
 **2026-12-20 — Incremental Sound Check updates (§29.2).** Measurement batches publish ordinary
 track revisions to existing v1 cursors. Incomplete decodes stay pending and retry with backoff.

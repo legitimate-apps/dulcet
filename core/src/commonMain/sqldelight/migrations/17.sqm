@@ -1,0 +1,4 @@
+ALTER TABLE track ADD COLUMN track_gain_db REAL;
+ALTER TABLE track ADD COLUMN track_peak REAL;
+ALTER TABLE cache_track ADD COLUMN track_gain_db REAL;
+ALTER TABLE cache_track ADD COLUMN track_peak REAL;

@@ -236,6 +236,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
     /// Tracks only: whether the server has a Dolby Atmos mix of this song (spec §29.4). It says
     /// nothing about what is playing.
     public let hasAtmosMix: Bool
+    public let trackGainDb: Double?
+    public let trackPeak: Double?
 
     /// Returns nil for a kind outside the vocabulary: the core never publishes one, and an item
     /// that cannot be named is not drawn as some other kind.
@@ -273,11 +275,15 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         releaseTypes: [String] = [],
         discographyGroup: String? = nil,
         releaseDate: String? = nil,
-        hasAtmosMix: Bool = false
+        hasAtmosMix: Bool = false,
+        trackGainDb: Double? = nil,
+        trackPeak: Double? = nil
     ) {
         guard let itemKind = DulcetReaderItemKind(rawValue: kind) else { return nil }
         self.kind = itemKind
         self.hasAtmosMix = hasAtmosMix
+        self.trackGainDb = trackGainDb
+        self.trackPeak = trackPeak
         id = DulcetProviderItemID(providerInstanceID: providerInstanceID, rawID: rawID)
         self.title = title
         self.artistName = artistName
@@ -377,7 +383,9 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
             availability: availability,
             isFavorite: isFavourite == true,
             albumID: albumID,
-            hasAtmosMix: hasAtmosMix
+            hasAtmosMix: hasAtmosMix,
+            trackGainDb: trackGainDb,
+            trackPeak: trackPeak
         )
     }
 }
@@ -617,7 +625,9 @@ public struct DulcetReaderSearchRow: Identifiable, Sendable, Hashable {
         playability: String?,
         albumRawID: String? = nil,
         relevanceRank: Int? = nil,
-        hasAtmosMix: Bool = false
+        hasAtmosMix: Bool = false,
+        trackGainDb: Double? = nil,
+        trackPeak: Double? = nil
     ) {
         guard let resultKind = DulcetSearchResultKind(rawValue: kind) else { return nil }
         result = DulcetSearchResult(
@@ -640,7 +650,9 @@ public struct DulcetReaderSearchRow: Identifiable, Sendable, Hashable {
             trackNumber: trackNumber,
             sourceContainer: sourceContainer.flatMap(DulcetAudioContainer.init(coreName:)),
             albumID: albumRawID.map { DulcetProviderItemID(providerInstanceID: providerInstanceID, rawID: $0) },
-            hasAtmosMix: hasAtmosMix
+            hasAtmosMix: hasAtmosMix,
+            trackGainDb: trackGainDb,
+            trackPeak: trackPeak
         )
         self.source = source == "device" ? .device : .server
         isFavourite = favourite

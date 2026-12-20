@@ -531,6 +531,8 @@ enum DulcetStrings {
     static let autoplayPaused = text("player.autoplay.inactive", "AutoPlay is paused while Shuffle or Repeat is on.")
     static let crossfadeTitle = text("settings.crossfade.title", "Crossfade")
     static let crossfadeOff = text("settings.crossfade.off", "Off")
+    static let soundCheck = text("settings.soundCheck", "Sound Check")
+    static let soundCheckFootnote = text("settings.soundCheckFootnote", "Evens out volume between songs.")
     static let dolbyAtmos = text("settings.dolbyAtmos.title", "Dolby Atmos")
     static let dolbyAtmosAutomatic = text("settings.dolbyAtmos.automatic", "Automatic")
     static let dolbyAtmosAlwaysOn = text("settings.dolbyAtmos.alwaysOn", "Always On")

@@ -798,7 +798,9 @@ final class DulcetCoreServerSearch: DulcetServerSearching {
             trackNumber: result.trackNumber?.intValue,
             sourceContainer: result.sourceContainer.flatMap(DulcetAudioContainer.init(coreName:)),
             albumID: result.albumRawId.map { DulcetProviderItemID(providerInstanceID: result.providerInstanceId, rawID: $0) },
-            hasAtmosMix: result.atmos
+            hasAtmosMix: result.atmos,
+            trackGainDb: result.trackGainDb?.doubleValue,
+            trackPeak: result.trackPeak?.doubleValue
         )
     }
 
@@ -1240,7 +1242,9 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
                 playability: row.playability,
                 albumRawID: row.albumRawId,
                 relevanceRank: Int(row.relevanceRank),
-                hasAtmosMix: row.atmos
+                hasAtmosMix: row.atmos,
+                trackGainDb: row.trackGainDb?.doubleValue,
+                trackPeak: row.trackPeak?.doubleValue
             ) else { continue }
             if index == coreTop { top = rows.count }
             rows.append(copy)

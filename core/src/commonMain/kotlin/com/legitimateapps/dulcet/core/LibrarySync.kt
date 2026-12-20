@@ -562,6 +562,8 @@ internal fun parseEnumeratedTracks(
             duration = track.syncDuration(),
             sourceContainer = track.syncAudioContainer(),
             atmos = track.hasAtmosMix(),
+            trackGainDb = track.songGainDb(),
+            trackPeak = track.songPeak(),
             mediaSourceId = null,
             artworkKey = track.syncOptionalOpaqueId("coverArt"),
             albumRawId = track.syncOpaqueId("albumId"),
@@ -865,6 +867,9 @@ internal class LibrarySyncRepository(
                     "duration" to duration,
                     "container" to container,
                     // Preserve pre-Atmos keys so upgrading does not rewrite every stereo track.
+                    *(if (value.trackGainDb != null || value.trackPeak != null)
+                        arrayOf<Pair<String, Any?>>("trackGainDb" to value.trackGainDb, "trackPeak" to value.trackPeak)
+                    else emptyArray()),
                     *(if (value.atmos) arrayOf<Pair<String, Any?>>("atmos" to atmos) else emptyArray()),
                     "mediaSourceId" to value.mediaSourceId,
                     "artworkKey" to value.artworkKey,
@@ -873,7 +878,7 @@ internal class LibrarySyncRepository(
                 queries.insertTrackIfAbsent(
                     serverId, value.id.rawId, albumRawId, value.title, credit?.name,
                     credit?.id?.rawId, value.albumTitle, value.discNumber?.toLong(),
-                    value.trackNumber?.toLong(), duration, container, atmos, value.mediaSourceId,
+                    value.trackNumber?.toLong(), duration, container, atmos, value.trackGainDb, value.trackPeak, value.mediaSourceId,
                     value.artworkKey, key, generation,
                     normalizeSearchText(value.title), normalizeSearchText(value.albumTitle.orEmpty()),
                 )
@@ -1104,7 +1109,7 @@ internal class LibrarySyncRepository(
             }.executeAsList().groupBy { it.ownerKind to it.ownerRawId }
             val tracks = queries.selectTracksAtGeneration(serverId, generation) {
                     rawId, albumRawId, title, _, _, albumTitle, discNumber, trackNumber,
-                    durationMilliseconds, sourceContainer, atmos, mediaSourceId, artworkKey ->
+                    durationMilliseconds, sourceContainer, atmos, gain, peak, mediaSourceId, artworkKey ->
                 albumRawId to LibraryTrack(
                     id = ProviderItemId(serverId, rawId),
                     title = title,
@@ -1114,7 +1119,7 @@ internal class LibrarySyncRepository(
                     trackNumber = trackNumber?.toInt(),
                     duration = durationMilliseconds.milliseconds,
                     sourceContainer = sourceContainer?.let(::audioContainerFromWireName),
-                    atmos = atmos == 1L,
+                    atmos = atmos == 1L, trackGainDb = gain, trackPeak = peak,
                     mediaSourceId = mediaSourceId,
                     artworkKey = artworkKey,
                     albumRawId = albumRawId,
@@ -1216,6 +1221,7 @@ private fun contentKey(vararg fields: Pair<String, Any?>): String = buildJsonObj
             is String -> put(name, value)
             is Int -> put(name, value)
             is Long -> put(name, value)
+            is Double -> put(name, value)
             else -> error("Unsupported library content-key value")
         }
     }

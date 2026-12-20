@@ -31,10 +31,10 @@ public class LocalLibrarySearch internal constructor(private val store: DulcetDa
                     null, null, null, media, artwork)
             }.executeAsList()
             val tracks = queries.searchTracksAtGeneration(providerInstanceId, generation, normalized) {
-                    id, albumId, title, _, _, album, disc, track, duration, container, atmos, media, artwork ->
+                    id, albumId, title, _, _, album, disc, track, duration, container, atmos, gain, peak, media, artwork ->
                 SearchResultItem(ProviderItemId(providerInstanceId, id), SearchResultType.Track,
                     title, credits("track", id), album, null, duration.milliseconds,
-                    disc?.toInt(), track?.toInt(), container?.let(::audioContainerFromWireName), media, artwork, albumId, atmos = atmos == 1L)
+                    disc?.toInt(), track?.toInt(), container?.let(::audioContainerFromWireName), media, artwork, albumId, atmos = atmos == 1L, trackGainDb = gain, trackPeak = peak)
             }.executeAsList()
             rankResults(query.trim(), artists + albums + tracks)
         }
@@ -215,6 +215,7 @@ internal fun CacheTrackRecord.toSearchResult(providerInstanceId: String) = Searc
     trackNumber = trackNumber,
     sourceContainer = sourceContainer,
     atmos = atmos,
+    trackGainDb = trackGainDb, trackPeak = trackPeak,
     mediaSourceId = null,
     artworkKey = artworkKey,
     albumRawId = albumRawId,

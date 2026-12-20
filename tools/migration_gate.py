@@ -182,6 +182,8 @@ PIN_COVERAGE_SINCE_VERSION = 6
 # those rows as they were. A cache rebuilt on purpose goes through §11.5 and changes this map.
 COMPARED_CACHE_ROWS_SINCE_VERSION = {
     "cache_playlist": 7,
+    "track": 17,
+    "cache_track": 17,
     "my_library_item": 9,
     "my_library_state": 9,
     "library_depth_entry": 10,
@@ -1419,6 +1421,12 @@ def main() -> None:
     prove_negative_controls(fixtures[depth_version], depth_version, current, LIBRARY_DEPTH_NEGATIVE_CONTROLS)
     offline_version = PROTECTED_SINCE_VERSION["offline_media_retention"]
     prove_negative_controls(fixtures[offline_version], offline_version, current, OFFLINE_LIBRARY_NEGATIVE_CONTROLS)
+    loudness_controls = tuple(
+        (f"{table}_loudness_erased", f"UPDATE {table} SET track_gain_db = NULL, track_peak = NULL;",
+         (f"{table}: compared cache rows changed",))
+        for table in ("track", "cache_track")
+    )
+    prove_negative_controls(fixtures[18], 18, current, loudness_controls)
     context_controls = (("playlist_context_erased", "UPDATE scrobble_outbox SET playlist_raw_id = NULL;",
                          ("scrobble_outbox: protected rows changed",)),)
     prove_negative_controls(fixtures[current], current, current, context_controls)
@@ -1432,7 +1440,7 @@ def main() -> None:
     )
     prove_negative_controls(fixtures[current], current, current, queue_controls)
     control_count = (
-        len(context_controls) + len(queue_controls)
+        len(context_controls) + len(queue_controls) + len(loudness_controls)
         +         len(NEGATIVE_CONTROLS)
         + len(PIN_NEGATIVE_CONTROLS)
         + len(PROTECTED_PIN_NEGATIVE_CONTROLS)

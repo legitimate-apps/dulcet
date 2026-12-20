@@ -15,6 +15,26 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 class LibrarySyncTest {
+    @Test fun changingOnlyLoudnessReplacesCommittedValues() = runTest {
+        val store = DulcetDatabaseStore.open(createTestDriver())
+        try {
+            val repository = LibrarySyncRepository(store)
+            val engine = LibrarySyncEngine(repository)
+            val base = MutableSource()
+            for (gain in listOf(null, -8.5, -3.25, null)) {
+                val peak = gain?.let { 0.92 }
+                val source = object : LibrarySyncSource by base {
+                    override suspend fun trackPage(offset: Long, size: Int) =
+                        base.trackPage(offset, size).map { it.copy(track = it.track.copy(trackGainDb = gain, trackPeak = peak)) }
+                }
+                assertIs<LibrarySyncResult.Completed>(engine.synchronize(SERVER, source))
+                val song = repository.readCommittedLibrary(SERVER).library.albums.single().tracks.single()
+                assertEquals(gain, song.trackGainDb)
+                assertEquals(peak, LocalLibrarySearch(store).search(SERVER, "track").single().trackPeak)
+            }
+        } finally { store.close() }
+    }
+
     @Test fun onlySongsWithAMixAddAtmosToTheLegacyContentKey() = runTest {
         val store = DulcetDatabaseStore.open(createTestDriver())
         try {

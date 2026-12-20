@@ -271,6 +271,8 @@ public class AppleMyLibrarySong internal constructor(
     /** Downloaded on this device and not a member on the server. */
     public val deviceOnly: Boolean,
     public val atmos: Boolean = false,
+    public val trackGainDb: Double? = null,
+    public val trackPeak: Double? = null,
 )
 
 /**
@@ -337,6 +339,7 @@ internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = n
             song.record.rawId, song.record.title, song.record.albumRawId, song.record.albumTitle,
             credit?.name, credit?.artistRawId ?: reader?.cache?.artistLinkFor(credit), song.record.durationMilliseconds ?: -1L, song.record.artworkKey, song.pending, song.record.sourceContainer?.appleKind(),
             reader?.trackPlayability(song.record.rawId, downloaded)?.appleKind(), song.deviceOnly, atmos = song.record.atmos,
+            trackGainDb = song.record.trackGainDb, trackPeak = song.record.trackPeak,
         )
     },
     snapshot = this,

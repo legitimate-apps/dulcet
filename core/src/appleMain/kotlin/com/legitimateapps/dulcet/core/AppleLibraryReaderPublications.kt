@@ -98,6 +98,8 @@ public class AppleLibraryReaderItem internal constructor(
     /** An album only: the release date of this edition, as `YYYY-MM-DD` when the server knows the day. */
     public val releaseDate: String? = null,
     public val atmos: Boolean = false,
+    public val trackGainDb: Double? = null,
+    public val trackPeak: Double? = null,
 )
 
 /**
@@ -161,6 +163,8 @@ public class AppleLibrarySearchRow internal constructor(
     public val albumRawId: String? = null,
     public val relevanceRank: Int,
     public val atmos: Boolean = false,
+    public val trackGainDb: Double? = null,
+    public val trackPeak: Double? = null,
 )
 
 /**
@@ -393,7 +397,8 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
         artistName = artistName, artistRawId = artistRawId, albumTitle = albumTitle, albumRawId = albumRawId,
         year = null, genre = null, durationMilliseconds = durationMilliseconds, songCount = null,
         albumCount = null, discNumber = discNumber, trackNumber = trackNumber,
-        atmos = atmos, sourceContainer = sourceContainer?.appleKind(), artworkKey = artworkKey, owner = null,
+        atmos = atmos,
+        trackGainDb = trackGainDb, trackPeak = trackPeak, sourceContainer = sourceContainer?.appleKind(), artworkKey = artworkKey, owner = null,
         favourite = starred, rating = userRating, playCount = playCount,
         playability = playability.appleKind(), detailComplete = false, metadataMissing = metadataMissing,
     )
@@ -468,6 +473,7 @@ internal fun LibrarySearchRow.toApple(relevanceRank: Int = 0): AppleLibrarySearc
     trackNumber = item.trackNumber,
     sourceContainer = item.sourceContainer?.appleKind(),
     atmos = item.atmos,
+    trackGainDb = item.trackGainDb, trackPeak = item.trackPeak,
     mediaSourceId = item.mediaSourceId,
     artworkKey = item.artworkKey,
     source = source.appleKind(),
