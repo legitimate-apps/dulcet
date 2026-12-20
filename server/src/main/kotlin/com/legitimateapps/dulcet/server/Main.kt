@@ -157,8 +157,8 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val discover = com.legitimateapps.dulcet.server.discover.DiscoverService(this)
     val apiWishlist = com.legitimateapps.dulcet.server.v1.ApiWishlist(this)
     val apiDiscover = com.legitimateapps.dulcet.server.v1.ApiDiscover(this)
-    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare() })
-    override fun close() { loudness?.close(); integrations.close();wishFulfilment.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
+    val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare() })
+    override fun close() { lyricsSearch.close(); loudness?.close(); integrations.close();wishFulfilment.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, integrations.takeIf { it.configured })
     val transcoder = Transcoder(config.ffmpeg)
     private var loudness: com.legitimateapps.dulcet.server.media.Loudness? = null
@@ -168,6 +168,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     }
     val transcodeParams = TranscodeParams(java.security.MessageDigest.getInstance("SHA-256").digest(key + "transcodeParams".toByteArray()))
     val lyrics = LyricsService(db, config.musicFolder, lyricsProvider ?: config.lrclibUrl?.let { LrcLibProvider(it, USER_AGENT) })
+    internal val lyricsSearch = com.legitimateapps.dulcet.server.lyrics.LyricsSearch(db, config.musicFolder, lyrics)
 
     /** Advertised by getOpenSubsonicExtensions. */
     val extensions: Map<String, List<Int>> = linkedMapOf(
@@ -178,6 +179,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         "dulcetLibrary" to listOf(1),
         "dulcetAtmos" to listOf(1),
         "dulcetHome" to listOf(1, 2),
+        "dulcetLyricsSearch" to listOf(1),
         "dulcetRadio" to listOf(1),
     ) + (if(config.routes.isNotEmpty())mapOf("dulcetRoutes" to listOf(1)) else emptyMap()) + (if(config.discover.enabled)mapOf("dulcetDiscover" to listOf(1)) else emptyMap()) +
         (if(config.discover.wishlistEnabled)mapOf("dulcetWishlist" to listOf(1)) else emptyMap())
@@ -266,6 +268,7 @@ fun main(argv: Array<String>) {
         "scan" -> {
             val result = ctx.scanner.scan()
             kotlinx.coroutines.runBlocking { ctx.wishFulfilment.drain() }
+            ctx.lyricsSearch.awaitIdle()
             println("scan: $result")
         }
         "user" -> userCommand(ctx, positional.drop(1), options)
@@ -289,6 +292,7 @@ private fun serve(ctx: ServerContext) {
     if (ctx.users.count() == 0L) log.warn("no users yet: run `dulcet-server user add <name> <password> --admin` or set DULCET_ADMIN_USER and DULCET_ADMIN_PASSWORD")
     // Reserve the scan synchronously before any measurement can be admitted.
     if (ctx.config.scanOnStart) ctx.scanner.startOrJoin { launchBackground(it) }
+    ctx.lyricsSearch.request()
     ctx.startLoudness()
     // Fills the song popularity tables from answers already stored, without waiting for a scan to finish.
     ctx.artistPopularity.refreshLibrary()

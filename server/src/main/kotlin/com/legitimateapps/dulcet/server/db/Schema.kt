@@ -240,7 +240,30 @@ object Schema {
             track_id TEXT PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE,
             attempts INTEGER NOT NULL, due INTEGER NOT NULL
         ) WITHOUT ROWID;""",
+        """
+        CREATE TABLE IF NOT EXISTS lyric_source(id INTEGER PRIMARY KEY, track_id TEXT NOT NULL UNIQUE, stamp TEXT NOT NULL);
+        CREATE VIRTUAL TABLE IF NOT EXISTS lyric_index USING fts5(words, lines UNINDEXED);
+        """.trimIndent(),
+        // The former index cannot prove which track incarnation supplied its text.
+        "DELETE FROM lyric_index; DELETE FROM lyric_source;",
     )
+
+    private fun installLyrics(s: Db.Session) = with(s) {
+        // Retire text in the catalog transaction. The epoch also fences workers already reading files.
+        for ((name, event) in listOf(
+            "delete" to "DELETE", "change" to "UPDATE OF id, path, folder_id, lyrics_sidecar, embedded_lyrics",
+            "replace" to "INSERT",
+        )) {
+            val id = if (name == "replace") "NEW.id" else "OLD.id"
+            val condition = if (name == "replace") "WHEN EXISTS(SELECT 1 FROM lyric_source WHERE track_id=NEW.id)" else ""
+            execute("""CREATE TRIGGER IF NOT EXISTS lyric_$name AFTER $event ON track $condition BEGIN
+                DELETE FROM lyric_index WHERE rowid=(SELECT id FROM lyric_source WHERE track_id=$id);
+                DELETE FROM lyric_source WHERE track_id=$id;
+                INSERT INTO meta(key,value) VALUES('lyric_epoch',hex(randomblob(16)))
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+            END""")
+        }
+    }
 
     private fun installJournal(s: Db.Session) = with(s) {
         execute("CREATE TABLE IF NOT EXISTS api_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT,type TEXT NOT NULL,id TEXT NOT NULL,user_id TEXT,op TEXT NOT NULL,at INTEGER NOT NULL,reason TEXT,replaced_by TEXT,stamp TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))))")
@@ -305,6 +328,7 @@ object Schema {
                 migrations[version].split(";").map(String::trim).filter(String::isNotEmpty).forEach { execute(it) }
                 execute("PRAGMA user_version = ${version + 1}")
             }
+            installLyrics(this)
             installJournal(this)
         }
     }

@@ -56,6 +56,26 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
                 rows.forEach { add(it) }
             } }
         },
+        "searchDulcetLyrics" to { call ->
+            val user = call.user.id
+            val epoch = ctx.lyricsSearch.epoch()
+            val hits = ctx.lyricsSearch.find(call.required("query"),
+                call.param("count")?.let { it.toIntOrNull() ?: -1 } ?: 20,
+                call.param("offset")?.let { it.toIntOrNull() ?: -1 } ?: 0,
+                ctx.access.catalogPredicate(user, "track", "t"))
+            val songs = db.read {
+                if (epoch == ctx.lyricsSearch.epoch()) catalog.songsById(user, hits.keys.toList(), "song")
+                else emptyList()
+            }
+            withListens(ctx, songs)
+            ok { child("dulcetLyricsSearch") {
+                emptyList("song")
+                songs.forEach { song ->
+                    song["line"] = hits[song["id"] as String]
+                    add(song)
+                }
+            } }
+        },
         "getDulcetRadio" to { call ->
             val sections = ctx.radio.page(call.user.id)
             ok { child("dulcetRadio") {

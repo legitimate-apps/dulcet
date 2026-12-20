@@ -31,6 +31,8 @@ data class LyricsText(
     val source: String,
 )
 
+internal const val MAX_LYRIC_BYTES = 256 * 1024
+
 object Lrc {
     private val timestamp = Regex("""\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?]""")
     private val metadata = Regex("""^\[([a-zA-Z#]+):(.*)]\s*$""")
@@ -188,24 +190,28 @@ class LyricsService(
                 TrackRow(it.string("path"), it.stringOrNull("lyrics_sidecar"), it.stringOrNull("embedded_lyrics"), it.string("artist"), it.string("title"), it.string("album"), it.double("duration"))
             }
         } ?: return null
-        local(row).takeIf { it.isNotEmpty() }?.let { return it }
+        local(row.sidecar, row.embedded).takeIf { it.isNotEmpty() }?.let { return it }
         return remote(trackId, row)
     }
 
-    private fun local(row: TrackRow): List<LyricsText> {
+    internal fun local(sidecar: String?, embedded: String?, indexing: Boolean = false, onReadFailure: () -> Unit = {}): List<LyricsText> {
         val result = ArrayList<LyricsText>()
-        row.sidecar?.let { relative ->
-            val file = com.legitimateapps.dulcet.server.musicFile(musicFolder, musicFolder.resolve(relative)) ?: return@let
-            val text = runCatching { Files.readString(file) }.getOrNull()
+        sidecar?.let { relative ->
+            val file = com.legitimateapps.dulcet.server.musicFile(musicFolder, musicFolder.resolve(relative)) ?: return@let onReadFailure()
+            val text = runCatching {
+                if (!indexing) return@runCatching Files.readString(file)
+                val bytes = Files.newInputStream(file).use { it.readNBytes(MAX_LYRIC_BYTES + 1) }
+                if (bytes.size > MAX_LYRIC_BYTES) null else bytes.decodeToString(throwOnInvalidSequence = true)
+            }.onFailure { onReadFailure() }.getOrNull()
             if (text != null) {
                 val parsed = if (relative.lowercase().endsWith(".txt")) Lrc.parse(text, "xxx", "sidecar")?.let { it.copy(synced = false, lines = it.lines.map { line -> line.copy(startMillis = null) }) }
                 else Lrc.parse(text, "xxx", "sidecar")
                 parsed?.let(result::add)
             }
         }
-        row.embedded?.let { json ->
+        embedded?.takeIf { !indexing || it.length <= MAX_LYRIC_BYTES }?.let { json ->
             runCatching { Json.parseToJsonElement(json).jsonObject }.getOrNull()?.forEach { (language, value) ->
-                val text = value.jsonPrimitive.contentOrNull ?: return@forEach
+                val text = (value as? JsonPrimitive)?.contentOrNull ?: return@forEach
                 Lrc.parse(text, language.lowercase(), "embedded")?.let(result::add)
             }
         }
