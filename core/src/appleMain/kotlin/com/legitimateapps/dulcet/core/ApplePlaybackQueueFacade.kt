@@ -57,6 +57,8 @@ public class ApplePlaybackAutoplayTrackDto(
     public val sourceContainer: String?,
     public val artworkKey: String?,
     public val atmos: Boolean = false,
+    public val trackGainDb: Double? = null,
+    public val trackPeak: Double? = null,
 ) {
     // Keep the initializer exported to Swift before Atmos was added.
     public constructor(
@@ -88,6 +90,7 @@ public class ApplePlaybackAutoplayTrackDto(
         trackNumber = trackNumber.takeIf { it >= 0 },
         durationMilliseconds = durationMilliseconds.takeIf { it >= 0 },
         atmos = atmos,
+        trackGainDb = trackGainDb, trackPeak = trackPeak,
         sourceContainer = sourceContainer?.let { name -> AudioContainer.entries.firstOrNull { it.name == name } },
         artworkKey = artworkKey,
     )

@@ -8,6 +8,22 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SeenCacheStoreTest {
+    @Test fun loudnessSurvivesOfflineReadsAndClearsOnRefresh() = withSeenCache { store, _ ->
+        val cache = store.bind(BINDING)
+        for ((field, gain) in listOf(
+            ""","replayGain":{"trackGain":-7.25,"trackPeak":1.25,"albumGain":-5}""" to -7.25,
+            ""","loudness":{"trackGainDb":-4,"trackPeak":1.25}""" to -4.0,
+            ""","replayGain":{"albumGain":2,"trackGain":"NaN","trackPeak":-1}""" to null,
+        )) {
+            val song = """{"id":"song","title":"Atlas","albumId":"album","duration":30$field}"""
+            val record = assertNotNull(parseLookupSong("""{"subsonic-response":{"status":"ok","song":$song}}""", "song"))
+            cache.writeEntities(stamp(cache.issue()), CacheEntitySource.Detail, CacheEntities(tracks = listOf(record)))
+            val offline = assertNotNull(cache.track("song")).toItem(null, LibraryPlayability.Downloaded)
+            assertEquals(gain, offline.trackGainDb)
+            assertEquals(if (gain == null) null else 1.25, offline.trackPeak)
+        }
+    }
+
     private fun BoundSeenCache.writeSong(value: String?): CachedTrack {
         val song = parseReaderAllSongs(
             """{"subsonic-response":{"status":"ok","searchResult3":{"song":[${atmosSong(value)}]}}}""",

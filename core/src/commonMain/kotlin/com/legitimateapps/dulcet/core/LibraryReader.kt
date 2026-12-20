@@ -1750,6 +1750,8 @@ internal sealed interface LibraryItem {
         val playability: LibraryPlayability,
         val metadataMissing: Boolean,
         val atmos: Boolean = false,
+        val trackGainDb: Double? = null,
+        val trackPeak: Double? = null,
     ) : LibraryItem
 
     data class Playlist(

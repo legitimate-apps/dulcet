@@ -300,6 +300,8 @@ internal data class CacheTrackRecord(
     /** Source bytes observed live; used to reconcile retained media, never a stream length. */
     val sourceSizeBytes: Long? = null,
     val atmos: Boolean = false,
+    val trackGainDb: Double? = null,
+    val trackPeak: Double? = null,
 )
 
 internal data class CachePlaylistRecord(
@@ -707,6 +709,7 @@ internal class BoundSeenCache internal constructor(
                 track.sourceContainer?.cacheWireName(), track.artworkKey, state.starred.asFlag(),
                 state.starredAt, state.userRating?.toLong(), state.playCount, state.played,
                 stamp.fetchedAtWall, stamp.fetchedEpoch, stamp.issueSeq, now(), if (track.atmos) 1L else 0L,
+                track.trackGainDb, track.trackPeak,
             )
             rowCounts().tracks += 1
         } else {
@@ -724,6 +727,7 @@ internal class BoundSeenCache internal constructor(
                 duration_milliseconds = track.durationMilliseconds,
                 source_container = track.sourceContainer?.cacheWireName(),
                 atmos = if (track.atmos) 1L else 0L,
+                track_gain_db = track.trackGainDb, track_peak = track.trackPeak,
                 artwork_key = track.artworkKey,
                 starred = state.starred.asFlag(),
                 starred_at = state.starredAt,
@@ -1591,6 +1595,7 @@ internal class BoundSeenCache internal constructor(
                 durationMilliseconds = duration_milliseconds,
                 sourceContainer = source_container?.let(::audioContainerFromCacheWireName),
                 atmos = atmos == 1L,
+                trackGainDb = track_gain_db, trackPeak = track_peak,
                 artworkKey = artwork_key,
                 userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt(), play_count, played),
             )
@@ -1717,7 +1722,7 @@ internal fun backfillSeenCacheNormalization(database: DulcetDatabase) {
 
 private fun SelectListAlbumRows.asTable() = Cache_album(server_id, raw_id, title, normalized_title, artist_name, artist_raw_id, year, genre, duration_milliseconds, song_count, artwork_key, starred, starred_at, user_rating, play_count, played, detail_complete, detail_issue_seq, detail_fetched_epoch, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone)
 private fun SelectListArtistRows.asTable() = Cache_artist(server_id, raw_id, name, normalized_name, album_count, artwork_key, starred, starred_at, user_rating, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone)
-private fun SelectListTrackRows.asTable() = Cache_track(server_id, raw_id, album_raw_id, album_ordinal, title, normalized_title, album_title, normalized_album_title, artist_name, artist_raw_id, disc_number, track_number, duration_milliseconds, source_container, artwork_key, starred, starred_at, user_rating, play_count, played, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, metadata_missing, atmos)
+private fun SelectListTrackRows.asTable() = Cache_track(server_id, raw_id, album_raw_id, album_ordinal, title, normalized_title, album_title, normalized_album_title, artist_name, artist_raw_id, disc_number, track_number, duration_milliseconds, source_container, artwork_key, starred, starred_at, user_rating, play_count, played, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, metadata_missing, atmos, track_gain_db, track_peak)
 private fun SelectListPlaylistRows.asTable() = Cache_playlist(server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key, detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, comment, is_public, readonly)
 
 private fun Boolean.toLong(): Long = if (this) 1L else 0L

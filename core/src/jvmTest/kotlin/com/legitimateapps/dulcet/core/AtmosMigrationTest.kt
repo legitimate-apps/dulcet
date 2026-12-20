@@ -31,7 +31,7 @@ class AtmosMigrationTest {
             }
             val store = DulcetDriverFactory(path.toString()).openDulcetDatabase()
             try {
-                assertEquals(17L, store.metadata().schemaVersion)
+                assertEquals(DULCET_SCHEMA_VERSION, store.metadata().schemaVersion)
                 assertEquals(42L, store.metadata().committedGeneration)
                 for (id in ids) {
                     val result = LocalLibrarySearch(store).search("server", id).single()
@@ -45,7 +45,7 @@ class AtmosMigrationTest {
                     val after = sql.songs()
                     for ((table, rows) in before) {
                         assertTrue(rows.size >= 2)
-                        assertEquals(rows.map { it + ("atmos" to "0") }, after.getValue(table), table)
+                        assertEquals(rows.map { it + mapOf("atmos" to "0", "track_gain_db" to null, "track_peak" to null) }, after.getValue(table), table)
                     }
                 }
             }

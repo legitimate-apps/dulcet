@@ -65,6 +65,8 @@ CREATE TABLE track (
   normalized_title TEXT,
   normalized_album_title TEXT,
   atmos INTEGER NOT NULL DEFAULT 0,
+  track_gain_db REAL,
+  track_peak REAL,
   PRIMARY KEY (server_id, raw_id, valid_from_generation)
 );
 
@@ -278,11 +280,11 @@ WHERE server_id = :server_id AND raw_id = :raw_id
 insertTrackIfAbsent:
 INSERT INTO track(
   server_id, raw_id, album_raw_id, title, artist_name, artist_raw_id, album_title,
-  disc_number, track_number, duration_milliseconds, source_container, atmos, media_source_id,
+  disc_number, track_number, duration_milliseconds, source_container, atmos, track_gain_db, track_peak, media_source_id,
   artwork_key, content_key, valid_from_generation, valid_to_generation, normalized_title, normalized_album_title
 )
 SELECT :server_id, :raw_id, :album_raw_id, :title, :artist_name, :artist_raw_id,
-  :album_title, :disc_number, :track_number, :duration_milliseconds, :source_container, :atmos,
+  :album_title, :disc_number, :track_number, :duration_milliseconds, :source_container, :atmos, :track_gain_db, :track_peak,
   :media_source_id, :artwork_key, :content_key, :generation, NULL, :normalized_title, :normalized_album_title
 WHERE NOT EXISTS (
   SELECT 1 FROM track
@@ -510,7 +512,7 @@ ORDER BY title COLLATE NOCASE, raw_id;
 
 selectTracksAtGeneration:
 SELECT raw_id, album_raw_id, title, artist_name, artist_raw_id, album_title,
-  disc_number, track_number, duration_milliseconds, source_container, atmos, media_source_id,
+  disc_number, track_number, duration_milliseconds, source_container, atmos, track_gain_db, track_peak, media_source_id,
   artwork_key
 FROM track
 WHERE server_id = :server_id
@@ -820,7 +822,7 @@ ORDER BY title COLLATE NOCASE, raw_id;
 
 searchTracksAtGeneration:
 SELECT raw_id, album_raw_id, title, artist_name, artist_raw_id, album_title,
-  disc_number, track_number, duration_milliseconds, source_container, atmos, media_source_id,
+  disc_number, track_number, duration_milliseconds, source_container, atmos, track_gain_db, track_peak, media_source_id,
   artwork_key
 FROM track
 WHERE server_id = :server_id

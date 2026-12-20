@@ -65,6 +65,8 @@ internal data class LibraryTrack(
     /** The track's album, when the server named it. */
     val albumRawId: String? = null,
     val atmos: Boolean = false,
+    val trackGainDb: Double? = null,
+    val trackPeak: Double? = null,
 )
 
 /**
@@ -677,6 +679,20 @@ internal fun parseAlbum(
     )
 }
 
+// Read one payload only. An album value cannot stand in for an unmeasured song.
+private fun JsonObject.finiteNumber(key: String): Double? =
+    (this[key] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() }
+
+internal fun JsonObject.songGainDb(): Double? {
+    val loudness = this["loudness"] as? JsonObject
+    return if (loudness != null) loudness.finiteNumber("trackGainDb")
+    else (this["replayGain"] as? JsonObject)?.finiteNumber("trackGain")
+}
+
+internal fun JsonObject.songPeak(): Double? =
+    ((this["loudness"] as? JsonObject) ?: (this["replayGain"] as? JsonObject))
+        ?.finiteNumber("trackPeak")?.takeIf { it > 0.0 }
+
 // booleanOrNull also accepts quoted booleans. Only a JSON literal advertises a mix.
 internal fun JsonObject.hasAtmosMix(): Boolean = this["atmos"] == JsonPrimitive(true)
 
@@ -691,6 +707,8 @@ internal fun JsonObject.libraryTrack(providerInstanceId: String): LibraryTrack =
     duration = duration(),
     sourceContainer = libraryAudioContainer(),
     atmos = hasAtmosMix(),
+    trackGainDb = songGainDb(),
+    trackPeak = songPeak(),
     mediaSourceId = null,
     artworkKey = optionalOpaqueId("coverArt"),
     albumRawId = optionalOpaqueId("albumId"),
@@ -944,6 +962,8 @@ internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
         durationMilliseconds = tolerant { song.optionalDuration() }?.inWholeMilliseconds,
         sourceContainer = tolerant { song.libraryAudioContainer() },
         atmos = song.hasAtmosMix(),
+        trackGainDb = song.songGainDb(),
+        trackPeak = song.songPeak(),
         sourceSizeBytes = song.long("size")?.takeIf { it >= 0 },
         artworkKey = lenientId("coverArt"),
         userState = tolerant { song.readerUserState(withPlays = true) } ?: CacheUserState(),
@@ -1016,6 +1036,8 @@ private fun JsonObject.readerTrack(albumRawId: String?): CacheTrackRecord = Cach
     durationMilliseconds = optionalDuration()?.inWholeMilliseconds,
     sourceContainer = libraryAudioContainer(),
     atmos = hasAtmosMix(),
+    trackGainDb = songGainDb(),
+    trackPeak = songPeak(),
     sourceSizeBytes = long("size")?.takeIf { it >= 0 },
     artworkKey = optionalOpaqueId("coverArt"),
     userState = readerUserState(withPlays = true),
