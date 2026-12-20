@@ -6453,7 +6453,7 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "reason": "Hosted Mac Playback settings inspected. SoundCheckEngineTests check the peak cap, bypass, time-zero mixes, simultaneous playback during a muted crossfade and a real muted gapless transition. DulcetCorePlaybackSystemTests check an offline cache start and preload replacement after a toggle. Live Mac library playback remains unverified.",
+          "reason": "Hosted Mac Playback settings inspected. SoundCheckEngineTests check the peak cap, bypass, time-zero mixes, simultaneous playback during a muted crossfade and a muted native queue advance with distinct item levels. Media-clock timing checks for long pauses but cannot establish sample continuity. DulcetCorePlaybackSystemTests check an offline cache start and preload replacement after a toggle and listen-level continuity across route recovery. Live Mac library playback remains unverified.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "sound-check-playback-proof",
