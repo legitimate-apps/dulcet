@@ -556,6 +556,78 @@ class PlaybackQueueControllerTest {
         } finally { fixture.driver.close() }
     }
 
+    // §29.4: the stereo replacement of a song whose Atmos mix is gone (error 70 before it started).
+    @Test fun aSongWithoutItsMixPlaysInStereoFromTheSavedPositionInTheSameSession() {
+        val driver = createTestDriver()
+        try {
+            val database = DulcetDatabaseStore.open(driver).database
+            val positions = PersistentResumePositionStore(database)
+            var identity = 0
+            val controller = PlaybackQueueController(PersistentQueueStore(database), positions,
+                PlaybackIdentitySource { prefix -> "$prefix:${identity++}" })
+            val started = assertNotNull(controller.replaceAndStart(request(listOf("a", "b"))).startDirective)
+            controller.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(started.attemptId,
+                DomainError.Transport.Unreachable), awaitingRouteRecovery = true)
+            val retried = controller.retryCurrentWithoutMix(started.attemptId, 180.seconds, shouldAutoPlay = true)
+            val directive = assertNotNull(retried.startDirective)
+            assertEquals(started.queueEntryId, directive.queueEntryId)
+            assertEquals(started.playbackSessionId, directive.playbackSessionId, "the same listen goes on")
+            assertNotEquals(started.attemptId, directive.attemptId)
+            assertEquals(180.seconds, directive.resumePosition, "where the Atmos start was going to start")
+            assertEquals(true, directive.shouldAutoPlay)
+            // A route failure of the stereo start keeps that position too.
+            controller.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(directive.attemptId,
+                DomainError.Transport.Unreachable), awaitingRouteRecovery = true)
+            assertEquals(180.seconds, controller.retryCurrentForRouteRecovery(true).startDirective?.resumePosition)
+        } finally { driver.close() }
+    }
+
+    @Test fun aStereoReplacementOfAStartFromTheTopStartsFromTheTopWhateverWasSavedEarlier() {
+        val driver = createTestDriver()
+        try {
+            val database = DulcetDatabaseStore.open(driver).database
+            val positions = PersistentResumePositionStore(database)
+            var identity = 0
+            val controller = PlaybackQueueController(PersistentQueueStore(database), positions,
+                PlaybackIdentitySource { prefix -> "$prefix:${identity++}" })
+            positions.save(ProviderItemId(SERVER.value, "a"), 95.seconds)
+            val started = assertNotNull(controller.replaceAndStart(request(listOf("a", "b"))).startDirective)
+            controller.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(started.attemptId,
+                DomainError.Transport.Unreachable), awaitingRouteRecovery = true)
+            val directive = assertNotNull(controller.retryCurrentWithoutMix(started.attemptId, null, true).startDirective)
+            assertNull(directive.resumePosition, "the Atmos start was from the top, so is the stereo one")
+        } finally { driver.close() }
+    }
+
+    @Test fun aPauseDuringTheAtmosStartHoldsTheNextSongIfTheStereoStartFailsToo() {
+        val fixture = fixture()
+        try {
+            val controller = fixture.controller
+            val started = assertNotNull(controller.replaceAndStart(request(listOf("a", "b"))).startDirective)
+            controller.recordStartPauseRequested(started.playbackSessionId, started.attemptId)
+            controller.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(started.attemptId,
+                DomainError.Transport.Unreachable), awaitingRouteRecovery = true)
+            // The app passes the paused start's own intent, as it always has.
+            val stereo = assertNotNull(controller.retryCurrentWithoutMix(started.attemptId, null, false).startDirective)
+            assertEquals(false, stereo.shouldAutoPlay, "the listener paused")
+            val failed = controller.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(stereo.attemptId,
+                DomainError.Server.Known(70)))
+            val next = assertNotNull(failed.startDirective, "the song is gone: the queue moves on")
+            assertEquals("b", next.itemId.rawId)
+            assertEquals(false, next.shouldAutoPlay, "and stays paused")
+        } finally { fixture.driver.close() }
+    }
+
+    @Test fun aStereoReplacementIsOnlyForTheAttemptThatFailed() {
+        val fixture = fixture()
+        try {
+            val started = assertNotNull(fixture.controller.replaceAndStart(request(listOf("a", "b"))).startDirective)
+            fixture.controller.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(started.attemptId,
+                DomainError.Transport.Unreachable), awaitingRouteRecovery = true)
+            assertNull(fixture.controller.retryCurrentWithoutMix(AttemptId("attempt:other"), null, true).startDirective)
+        } finally { fixture.driver.close() }
+    }
+
     @Test fun automaticRouteRecoveryAtTheKnownEndDoesNotReplayAsAnotherListen() {
         val fixture = fixture()
         try {

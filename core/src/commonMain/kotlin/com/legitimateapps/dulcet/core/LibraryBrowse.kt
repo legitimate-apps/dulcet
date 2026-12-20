@@ -64,6 +64,7 @@ internal data class LibraryTrack(
     val artworkKey: String?,
     /** The track's album, when the server named it. */
     val albumRawId: String? = null,
+    val atmos: Boolean = false,
 )
 
 /**
@@ -676,6 +677,9 @@ internal fun parseAlbum(
     )
 }
 
+// booleanOrNull also accepts quoted booleans. Only a JSON literal advertises a mix.
+internal fun JsonObject.hasAtmosMix(): Boolean = this["atmos"] == JsonPrimitive(true)
+
 /** One OpenSubsonic `song` object as a track; a song without an id or title is malformed. */
 internal fun JsonObject.libraryTrack(providerInstanceId: String): LibraryTrack = LibraryTrack(
     id = ProviderItemId(providerInstanceId, requiredOpaqueId("id")),
@@ -686,6 +690,7 @@ internal fun JsonObject.libraryTrack(providerInstanceId: String): LibraryTrack =
     trackNumber = int("track"),
     duration = duration(),
     sourceContainer = libraryAudioContainer(),
+    atmos = hasAtmosMix(),
     mediaSourceId = null,
     artworkKey = optionalOpaqueId("coverArt"),
     albumRawId = optionalOpaqueId("albumId"),
@@ -938,6 +943,7 @@ internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
         trackNumber = song.int("track"),
         durationMilliseconds = tolerant { song.optionalDuration() }?.inWholeMilliseconds,
         sourceContainer = tolerant { song.libraryAudioContainer() },
+        atmos = song.hasAtmosMix(),
         sourceSizeBytes = song.long("size")?.takeIf { it >= 0 },
         artworkKey = lenientId("coverArt"),
         userState = tolerant { song.readerUserState(withPlays = true) } ?: CacheUserState(),
@@ -1009,6 +1015,7 @@ private fun JsonObject.readerTrack(albumRawId: String?): CacheTrackRecord = Cach
     trackNumber = int("track"),
     durationMilliseconds = optionalDuration()?.inWholeMilliseconds,
     sourceContainer = libraryAudioContainer(),
+    atmos = hasAtmosMix(),
     sourceSizeBytes = long("size")?.takeIf { it >= 0 },
     artworkKey = optionalOpaqueId("coverArt"),
     userState = readerUserState(withPlays = true),

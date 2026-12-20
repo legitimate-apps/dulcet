@@ -14,6 +14,35 @@ import kotlinx.coroutines.test.runTest
 
 /** Sleep-timer stop points, AutoPlay and crossfade policy in the core queue (§12.8, §12.13, §14.8). */
 class PlaybackListeningSessionTest {
+    private suspend fun candidateAtmos(value: String?): Boolean {
+        val transport = LibraryEndpointTransport { endpoint, _ ->
+            LibraryEndpointResponse(200, when (endpoint) {
+                "getSong" -> ok(""""song":${song("seed")}""")
+                "getSimilarSongs" -> ok(""""similarSongs":{"song":[${atmosSong(value)}]}""")
+                else -> error(endpoint)
+            }, "http://fixture.invalid/rest")
+        }
+        return AutoplayCandidateSource("server", transport).candidates("seed", emptySet(), 1).single().atmos
+    }
+
+    @Test fun autoplayReadsAtmosTrue() = runTest {
+        assertEquals(true, candidateAtmos("true"))
+    }
+
+    @Test fun autoplayDefaultsMissingAtmosToFalse() = runTest {
+        assertEquals(false, candidateAtmos(null))
+    }
+
+    @Test fun autoplayReadsAtmosFalse() = runTest {
+        assertEquals(false, candidateAtmos("false"))
+    }
+
+    @Test fun autoplayKeepsSongAndIgnoresNonBooleanAtmos() = runTest {
+        for (value in listOf("\"true\"", "1", "null", "{}", "[]")) {
+            assertEquals(false, candidateAtmos(value), value)
+        }
+    }
+
     // ---- Up Next: Play Next / Add to Queue around AutoPlay --------------------------------------
 
     @Test

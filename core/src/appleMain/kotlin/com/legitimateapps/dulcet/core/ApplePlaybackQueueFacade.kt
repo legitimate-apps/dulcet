@@ -56,7 +56,25 @@ public class ApplePlaybackAutoplayTrackDto(
     public val durationMilliseconds: Long,
     public val sourceContainer: String?,
     public val artworkKey: String?,
+    public val atmos: Boolean = false,
 ) {
+    // Keep the initializer exported to Swift before Atmos was added.
+    public constructor(
+        rawId: String,
+        title: String,
+        credits: List<ApplePlaybackQueueCreditDto>,
+        albumTitle: String?,
+        albumRawId: String?,
+        discNumber: Int,
+        trackNumber: Int,
+        durationMilliseconds: Long,
+        sourceContainer: String?,
+        artworkKey: String?,
+    ) : this(
+        rawId, title, credits, albumTitle, albumRawId, discNumber, trackNumber,
+        durationMilliseconds, sourceContainer, artworkKey, atmos = false,
+    )
+
     internal fun toCacheRecord(): CacheTrackRecord = CacheTrackRecord(
         rawId = rawId,
         albumRawId = albumRawId,
@@ -69,6 +87,7 @@ public class ApplePlaybackAutoplayTrackDto(
         discNumber = discNumber.takeIf { it >= 0 },
         trackNumber = trackNumber.takeIf { it >= 0 },
         durationMilliseconds = durationMilliseconds.takeIf { it >= 0 },
+        atmos = atmos,
         sourceContainer = sourceContainer?.let { name -> AudioContainer.entries.firstOrNull { it.name == name } },
         artworkKey = artworkKey,
     )
@@ -732,6 +751,19 @@ public class ApplePlaybackQueueClient private constructor(
     /** Route-recovery intent is captured by the native owner; paused work cannot autoplay. */
     public fun retryCurrentForRouteRecovery(shouldAutoPlay: Boolean): ApplePlaybackQueueTransitionDto = runClosed {
         controllerOrThrow().retryCurrentForRouteRecovery(shouldAutoPlay)
+    }
+
+    /** §29.4: the stereo replacement of a song whose mix is gone. A negative position is the top. */
+    public fun retryCurrentWithoutMix(
+        failedAttemptId: String,
+        resumePositionMilliseconds: Long,
+        shouldAutoPlay: Boolean,
+    ): ApplePlaybackQueueTransitionDto = runClosed {
+        controllerOrThrow().retryCurrentWithoutMix(
+            AttemptId(failedAttemptId),
+            resumePositionMilliseconds.takeIf { it > 0 }?.milliseconds,
+            shouldAutoPlay,
+        )
     }
 
     /** Only the selected current item may be probed; passive queue eligibility is unchanged. */

@@ -466,6 +466,31 @@ public class PlaybackWireClient private constructor(
         }
     }
 
+    /**
+     * The server's OpenSubsonic extensions (§10.3), for a gate that needs one: empty for a server
+     * without the endpoint (a 404), null when the read failed -- a failed envelope included, which
+     * says nothing about what the server offers, so the gate asks again next time.
+     */
+    internal suspend fun readOpenSubsonicExtensionsOrNull(): Map<String, Set<Int>>? = try {
+        val response = transport.get("getOpenSubsonicExtensions", emptyMap())
+        if (response.statusCode == 404) {
+            emptyMap()
+        } else if (response.statusCode !in 200..299) {
+            null
+        } else {
+            val envelope = parseLibraryEnvelope(response.body.decodeToString())
+            when {
+                envelope == null -> null
+                envelope.status != "ok" -> null
+                else -> envelope.payload["openSubsonicExtensions"].toExtensionMapOrNull()
+            }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        null
+    }
+
     fun close() {
         transport.close()
     }

@@ -56,6 +56,7 @@ public class AppleLibraryTrackDto internal constructor(
     public val mediaSourceId: String?,
     public val artworkKey: String?,
     public val albumRawId: String? = null,
+    public val atmos: Boolean = false,
 )
 
 /**
@@ -277,6 +278,7 @@ internal fun LibraryTrack.toAppleDto(): AppleLibraryTrackDto = AppleLibraryTrack
     trackNumber = trackNumber,
     durationMilliseconds = duration.inWholeMilliseconds,
     sourceContainer = sourceContainer?.name,
+    atmos = atmos,
     mediaSourceId = mediaSourceId,
     artworkKey = artworkKey,
     albumRawId = albumRawId,

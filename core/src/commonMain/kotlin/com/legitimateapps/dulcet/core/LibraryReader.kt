@@ -1749,6 +1749,7 @@ internal sealed interface LibraryItem {
         val playCount: Long?,
         val playability: LibraryPlayability,
         val metadataMissing: Boolean,
+        val atmos: Boolean = false,
     ) : LibraryItem
 
     data class Playlist(

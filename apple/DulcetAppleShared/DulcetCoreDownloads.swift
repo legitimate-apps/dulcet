@@ -897,7 +897,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         return DulcetOfflinePlaybackAsset(
             expectedContainer: container,
             exactByteLength: plan.exactByteLength,
-            resource: cachingResource(resource, track: track, expectedContainer: container, cacheRemoteResponses: false)
+            resource: cachingResource(resource, track: track, expectedContainer: container, cacheRemoteResponses: false),
+            isStreamCache: plan.isStreamCache
         )
     }
 

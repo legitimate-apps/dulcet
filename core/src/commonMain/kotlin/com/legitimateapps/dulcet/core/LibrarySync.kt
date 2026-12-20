@@ -561,6 +561,7 @@ internal fun parseEnumeratedTracks(
             trackNumber = track.syncInt("track"),
             duration = track.syncDuration(),
             sourceContainer = track.syncAudioContainer(),
+            atmos = track.hasAtmosMix(),
             mediaSourceId = null,
             artworkKey = track.syncOptionalOpaqueId("coverArt"),
             albumRawId = track.syncOpaqueId("albumId"),
@@ -852,6 +853,7 @@ internal class LibrarySyncRepository(
                 val credit = value.credits.firstOrNull()
                 val duration = value.duration.inWholeMilliseconds
                 val container = value.sourceContainer?.wireName()
+                val atmos = if (value.atmos) 1L else 0L
                 val key = contentKey(
                     "albumRawId" to albumRawId,
                     "title" to value.title,
@@ -862,6 +864,8 @@ internal class LibrarySyncRepository(
                     "track" to value.trackNumber,
                     "duration" to duration,
                     "container" to container,
+                    // Preserve pre-Atmos keys so upgrading does not rewrite every stereo track.
+                    *(if (value.atmos) arrayOf<Pair<String, Any?>>("atmos" to atmos) else emptyArray()),
                     "mediaSourceId" to value.mediaSourceId,
                     "artworkKey" to value.artworkKey,
                 )
@@ -869,7 +873,7 @@ internal class LibrarySyncRepository(
                 queries.insertTrackIfAbsent(
                     serverId, value.id.rawId, albumRawId, value.title, credit?.name,
                     credit?.id?.rawId, value.albumTitle, value.discNumber?.toLong(),
-                    value.trackNumber?.toLong(), duration, container, value.mediaSourceId,
+                    value.trackNumber?.toLong(), duration, container, atmos, value.mediaSourceId,
                     value.artworkKey, key, generation,
                     normalizeSearchText(value.title), normalizeSearchText(value.albumTitle.orEmpty()),
                 )
@@ -1100,7 +1104,7 @@ internal class LibrarySyncRepository(
             }.executeAsList().groupBy { it.ownerKind to it.ownerRawId }
             val tracks = queries.selectTracksAtGeneration(serverId, generation) {
                     rawId, albumRawId, title, _, _, albumTitle, discNumber, trackNumber,
-                    durationMilliseconds, sourceContainer, mediaSourceId, artworkKey ->
+                    durationMilliseconds, sourceContainer, atmos, mediaSourceId, artworkKey ->
                 albumRawId to LibraryTrack(
                     id = ProviderItemId(serverId, rawId),
                     title = title,
@@ -1110,6 +1114,7 @@ internal class LibrarySyncRepository(
                     trackNumber = trackNumber?.toInt(),
                     duration = durationMilliseconds.milliseconds,
                     sourceContainer = sourceContainer?.let(::audioContainerFromWireName),
+                    atmos = atmos == 1L,
                     mediaSourceId = mediaSourceId,
                     artworkKey = artworkKey,
                     albumRawId = albumRawId,

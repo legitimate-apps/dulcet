@@ -31,6 +31,8 @@ public class AppleRemotePlaybackPlanDto internal constructor(
     /** Whether the plan consumes a server transcode slot (§12.8). Direct play never does. */
     public val isTranscoded: Boolean get() = corePlan.isTranscoded()
     public val mediaTimeOffsetMilliseconds: Long get() = corePlan.resolutionRequest.legacyTimeOffset?.inWholeMilliseconds ?: 0
+    /** The plan asks for the song's Dolby Atmos mix (§29.4); it plays only once the server sent it. */
+    public val isAtmos: Boolean get() = corePlan.parameters["rendition"] == "atmos"
 
     override fun toString(): String = "AppleRemotePlaybackPlanDto(<redacted>)"
 }
@@ -90,6 +92,7 @@ public class ApplePlaybackWireClient(
 ) {
     private val scope: CoroutineScope = MainScope()
     private val wireClient = PlaybackWireClient(account)
+    private val atmosAdvertisement = AtmosAdvertisement { wireClient.readOpenSubsonicExtensionsOrNull() }
     private val requestClient = AuthenticatedEndpointClient(
         credentials = AuthenticatedEndpointCredentials(
             normalizedBaseUrl = account.normalizedBaseUrl,
@@ -117,6 +120,8 @@ public class ApplePlaybackWireClient(
         completion: (ApplePlaybackResolutionOutcomeDto) -> Unit,
     ): ApplePlaybackWireOperation = ApplePlaybackWireOperationImpl(scope) {
         val outcome = try {
+            // A song is asked for in Atmos only from a server that serves mixes (§29.4).
+            val request = atmosAdvertisement.gate(request)
             val resolved = if (confirmedPositionMilliseconds == null) wireClient.resolve(request)
                 else wireClient.resolveForRouteRecovery(request, confirmedPositionMilliseconds.milliseconds)
             when (val result = resolved) {

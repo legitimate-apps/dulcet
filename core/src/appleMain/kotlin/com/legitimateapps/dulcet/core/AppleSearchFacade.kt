@@ -52,6 +52,7 @@ public class AppleSearchResultItemDto internal constructor(
     public val mediaSourceId: String?,
     public val artworkKey: String?,
     public val albumRawId: String?,
+    public val atmos: Boolean = false,
 )
 
 public class AppleSearchPageDto internal constructor(
@@ -177,6 +178,7 @@ private fun SearchPage.toAppleDto(): AppleSearchPageDto = AppleSearchPageDto(
             discNumber = result.discNumber,
             trackNumber = result.trackNumber,
             sourceContainer = result.sourceContainer?.name,
+            atmos = result.atmos,
             mediaSourceId = result.mediaSourceId,
             artworkKey = result.artworkKey,
             albumRawId = result.albumRawId,

@@ -8346,6 +8346,13 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-20 — Dolby Atmos in the Apple apps (§29.4).** Settings has Apple Music's Dolby Atmos switch (Automatic, Always
+On, Off). Songs with a mix play it where the switch and the output allow and the server advertises `dulcetAtmos` v1; Now
+Playing and album pages show the "Dolby Atmos" mark. The Apple app, whose resource loader validates its own bytes, falls
+back to stereo itself on error 70. Automatic's output rules, and the Mac's channel-count rule, are ASSUMED to match Apple
+Music. The stream cache never keeps a response to a request for the mix (`rendition=atmos`), and keeps a cached
+stereo copy as the fallback until a mix asked for in its place is ready.
+
 **2026-12-19 — `dulcetRadio` version 1: stations made from the server's music (§29.4.2).** Apple Music's Radio tab is a
 page of stations a person taps and leaves on. Dulcet Server now offers the same from its own collection: `getDulcetRadio`
 returns the page (Made for You, Artist Stations, Stations by Genre, Stations by Decade, More Genres) and `getDulcetStation`
@@ -16488,6 +16495,39 @@ The client asks for Dolby Atmos only when the listener’s Atmos setting allows 
 marked for Atmos. On `stream` the streaming quality cap does not apply to the mix: the Atmos setting
 decides, which is taken to be Apple Music's behaviour (ASSUMED). If the mix returns error 70 at the
 start of playback, the client plays the same song once in stereo, and that stereo song keeps the cap.
+
+**Apple apps (iPhone, iPad, Mac, Apple TV).** Settings › Playback has **Dolby Atmos: Automatic / Always On /
+Off** beside Streaming Quality, stored on the device, Automatic by default, as Apple Music keeps it under
+Settings › Music › Audio. A song is asked for in Atmos when it is marked, the setting allows it, and the
+server advertises `dulcetAtmos` v1; the core reads the extensions once per playback client, the first time a
+request asks for Atmos, and a failed read plays that song in stereo and asks again next time. Always On asks
+for every marked song; Off for none. Automatic asks while the current output can render the mix: on iPhone,
+iPad and Apple TV, an output port with Spatial Audio enabled or an output of more than two channels (HDMI, an
+AirPlay receiver in surround); on the Mac, which has no public Spatial Audio state for an output, an output
+device of more than two channels, so the Mac's own speakers and headphones play stereo under Automatic. These
+rules are taken to be Apple Music's (ASSUMED). The audio session on iPhone, iPad and Apple TV declares
+multichannel content and leaves `allowedAudioSpatializationFormats` at its default. A change of setting or
+output never touches what is playing: it applies from the next song, and a preloaded next song decided the
+other way is decided again. The device profiles for playback and downloads list `eac3`.
+
+Now Playing shows the "Dolby Atmos" mark while the mix is what plays: the plan the client resolved names
+`rendition=atmos` and the engine has the item ready, so a stereo fallback or a refused mix never shows it.
+The More menu names the format "Dolby Atmos" then. An album page shows the mark when any of its songs has a
+mix. A download plays its file whatever the setting. The stream cache never keeps a response to a request
+for the mix (`rendition=atmos`); an original the server sends as it is, whatever its codec, is cached like
+any other. While the server is known to answer, a song asked for in Atmos streams the mix rather than play a
+cached copy, but the copy is kept until the mix is ready: when the server cannot be reached, its extension list
+cannot be read, or the Atmos start fails, the copy plays. A Try Again or a recovery that already knows the
+server is down plays the copy at once. On Apple the resource loader validates the bytes itself, so the stereo
+fallback is the app's: an Atmos attempt that fails before it starts with error 70 -- the current song's or
+the next song's preload -- marks the song as having no mix until the app restarts. The current song plays
+again in stereo in the same listen, from where the Atmos start was to start (its confirmed position, else the
+position it was started at), resolved like a route recovery so a capped stream starts there through the
+server's offset where the server has one; a Pause during the Atmos start holds, so if the stereo start fails
+too the next song opens paused. A preload is made again in stereo at once, charging the song no failure. A
+preload promoted before it is ready shows the mark only from its own Ready. (ASSUMED, not handled: on the
+Mac, a change of the same output device's channel layout reaches only the next fresh start, not a preload
+already decided.)
 
 ### 29.4.1 Listen Now
 

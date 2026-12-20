@@ -3852,6 +3852,8 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
     var hasHeldIdentityAnswer: Bool { lock.withLock { !heldIdentityResponses.isEmpty } }
     private var offlineStorage = false
     func setOffline(_ offline: Bool) { lock.withLock { offlineStorage = offline } }
+    /// Answers getOpenSubsonicExtensions with `dulcetAtmos` v1 (spec §29.4) and `transcodeOffset` v1.
+    var advertisesAtmos = false
 
     func holdIdentityAnswers() { lock.withLock { holdingIdentity = true } }
     func releaseIdentityAnswers() {
@@ -3963,6 +3965,14 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
         }
         if isOffline {
             connection.cancel()
+            return
+        }
+        if advertisesAtmos, path.contains("getOpenSubsonicExtensions") {
+            let body = Data(#"{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonic":true,"openSubsonicExtensions":[{"name":"dulcetAtmos","versions":[1]},{"name":"transcodeOffset","versions":[1]}]}}"#.utf8)
+            var response = Data("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
+            response.append(body)
+            let responseBytes = response
+            connection.send(content: responseBytes, completion: .contentProcessed { _ in connection.cancel() })
             return
         }
         let rangeHeader = request

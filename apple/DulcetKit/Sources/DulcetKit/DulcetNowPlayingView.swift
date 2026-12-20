@@ -1182,6 +1182,12 @@ struct DulcetNowPlayingView: View {
                     .accessibilityLabel(DulcetStrings.elapsedTime)
                     .accessibilityValue(displayedElapsed(seconds).dulcetDuration)
                 Spacer()
+                // Between the times, as Apple Music shows it, while the mix is what plays. The
+                // buffering cue takes the same place and wins while it shows.
+                if player.audioFormat.isDolbyAtmos, !(player.phase == .buffering && cueShown) {
+                    DulcetDolbyAtmosMark(pair: .primaryTextOnWindow)
+                    Spacer()
+                }
                 Text(displayedRemaining(seconds).map { DulcetStrings.remaining($0.dulcetDuration) } ?? DulcetStrings.readerTrackDurationUnknown)
                     .accessibilityLabel(DulcetStrings.remainingTime)
                     .accessibilityValue(displayedRemaining(seconds).dulcetDuration)

@@ -376,6 +376,13 @@ public final class DulcetPresentationStore {
     }
     /// The streaming-quality choice as saved; nil where the setting is not installed.
     public private(set) var streamingQuality: DulcetStreamingQualityPreference?
+    /// The device's Dolby Atmos setting (spec §29.4), installed by the production composition.
+    /// Without one the settings screen offers no choice.
+    @ObservationIgnored public var dolbyAtmosSetting: (any DulcetDolbyAtmosSetting)? {
+        didSet { dolbyAtmos = dolbyAtmosSetting?.mode }
+    }
+    /// The Dolby Atmos choice as saved; nil where the setting is not installed.
+    public private(set) var dolbyAtmos: DulcetDolbyAtmosMode?
     /// The device's AutoPlay and crossfade settings, installed by the production composition.
     /// Without one neither the AutoPlay toggle nor the crossfade choice is offered.
     @ObservationIgnored public var listeningSetting: (any DulcetListeningSetting)? {
@@ -650,6 +657,13 @@ public final class DulcetPresentationStore {
         guard let streamingQualitySetting else { return }
         streamingQualitySetting.setPreference(preference)
         streamingQuality = streamingQualitySetting.preference
+    }
+
+    /// Saves the Dolby Atmos choice. It applies from the next song; what is playing goes on.
+    public func setDolbyAtmos(_ mode: DulcetDolbyAtmosMode) {
+        guard let dolbyAtmosSetting else { return }
+        dolbyAtmosSetting.setMode(mode)
+        dolbyAtmos = dolbyAtmosSetting.mode
     }
 
     /// Turns AutoPlay on or off. Off removes the tracks it queued; what is playing goes on.

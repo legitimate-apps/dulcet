@@ -8,6 +8,39 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SeenCacheStoreTest {
+    private fun BoundSeenCache.writeSong(value: String?): CachedTrack {
+        val song = parseReaderAllSongs(
+            """{"subsonic-response":{"status":"ok","searchResult3":{"song":[${atmosSong(value)}]}}}""",
+        ).single()
+        val seq = issue()
+        writeEntities(stamp(seq), CacheEntitySource.Detail, CacheEntities(tracks = listOf(song)))
+        return assertNotNull(track(song.rawId)).also { assertEquals(seq, it.row.issueSeq) }
+    }
+
+    @Test fun seenCacheRestoresAtmos() = withSeenCache { store, _ ->
+        assertTrue(assertNotNull(store.bind(BINDING).writeSong("true").record).atmos)
+    }
+
+    @Test fun laterWriteWithoutAtmosClearsTheMix() = withSeenCache { store, _ ->
+        val cache = store.bind(BINDING)
+        val first = cache.writeSong("true")
+        assertTrue(assertNotNull(first.record).atmos)
+        val next = cache.writeSong(null)
+        assertTrue(next.row.issueSeq > first.row.issueSeq)
+        assertFalse(assertNotNull(next.record).atmos)
+    }
+
+    @Test fun readerTrackCarriesCachedAtmos() = withSeenCache { store, _ ->
+        val cached = store.bind(BINDING).writeSong("true")
+        assertTrue(cached.toItem(null, LibraryPlayability.Downloaded).atmos)
+    }
+
+    @Test fun seenCacheSearchCarriesAtmos() = withSeenCache { store, _ ->
+        val cache = store.bind(BINDING)
+        cache.writeSong("true")
+        assertTrue(SeenCacheSearch(cache).search("atlas").items.single().atmos)
+    }
+
     // ---- CONF-80: binding --------------------------------------------------------------------------
 
     @Test

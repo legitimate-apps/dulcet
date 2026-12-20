@@ -2893,7 +2893,8 @@ struct DulcetReaderTrackListPage: View {
                 year: item?.year,
                 originalReleaseDate: item?.originalReleaseDate,
                 trackCount: showCompleteAlbum == nil ? (item?.songCount ?? window.total) : item?.songCount,
-                downloadedCount: showCompleteAlbum == nil ? nil : window.total
+                downloadedCount: showCompleteAlbum == nil ? nil : window.total,
+                dolbyAtmos: window.items.contains(where: \.hasAtmosMix)
             )
         }
         var parts: [String] = []

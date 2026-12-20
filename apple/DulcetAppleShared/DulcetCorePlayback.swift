@@ -568,6 +568,31 @@ final class DulcetCoreListeningSettings: DulcetListeningSetting {
     }
 }
 
+/// The device's Dolby Atmos setting (spec §29.4), saved on this device: Automatic until the person
+/// chooses Always On or Off.
+@MainActor
+final class DulcetCoreDolbyAtmos: DulcetDolbyAtmosSetting {
+    static let defaultsKey = "dulcet.dolbyAtmos"
+
+    private let defaults: UserDefaults
+    /// Called after the person changes it.
+    var onChange: (@MainActor () -> Void)?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    var mode: DulcetDolbyAtmosMode {
+        DulcetDolbyAtmosMode(storedName: defaults.string(forKey: Self.defaultsKey))
+    }
+
+    func setMode(_ mode: DulcetDolbyAtmosMode) {
+        guard mode != self.mode else { return }
+        defaults.set(mode.rawValue, forKey: Self.defaultsKey)
+        onChange?()
+    }
+}
+
 /// A library track as the shells show it. Shared by the library browser and the playback
 /// controller (AutoPlay's answers), which the playback integration tests compile without the
 /// production composition.
@@ -596,7 +621,8 @@ enum DulcetCoreLibraryTrackCopy {
             ),
             albumID: track.albumRawId.map {
                 DulcetProviderItemID(providerInstanceID: track.providerInstanceId, rawID: $0)
-            }
+            },
+            hasAtmosMix: track.atmos
         )
     }
 
