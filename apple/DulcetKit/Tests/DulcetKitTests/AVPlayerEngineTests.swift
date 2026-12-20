@@ -14,6 +14,85 @@ import Network
 @MainActor
 struct SoundCheckEngineTests {
     @Test
+    func corruptValuesCannotSilenceOrBoostPlayback() {
+        func level(_ db: Double, _ peak: Double? = nil) -> Float? {
+            DulcetSoundCheck.gain(enabled: true, trackGainDb: db, trackPeak: peak, isAtmos: false)
+        }
+        for db in [-10000.0, -1000, -41, 41, 1000, .infinity, -.infinity] {
+            #expect(level(db) == nil)
+        }
+        for peak in [0.0, -1, 11, 1e100, .infinity, .nan] {
+            #expect(level(-8, peak) == level(-8))
+        }
+        #expect(level(-40) == 0.1)
+        #expect(level(40) == 1)
+        #expect(level(0, 10) == 0.1)
+    }
+
+    @Test(arguments: [0.0, 1.0])
+    func pendingMixCannotHoldNaturalEnd(fade: Double) async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let clock = ManualAVPlayerEngineClock()
+        let resource = SuspendedPlaybackResource()
+        let events = PlaybackEventRecorder()
+        let engine = DulcetAVPlayerEngine(player: player, clock: clock, usesAVFoundationMediaStack: true,
+            audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+        engine.setEventListener { events.append($0) }
+        defer {
+            engine.execute(.release(commandID: .init("cleanup"))) { _ in }
+            resource.resume(with: makePCMWave(duration: 4))
+        }
+        let first = plan()
+        var next = plan(resource: resource, session: "second", attempt: "second")
+        let listen = DulcetSoundCheckSession(stereoGain: 0.25)
+        next.soundCheckSession = listen
+        next.soundCheckGain = listen.stereoGain
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .setCrossfade(commandID: .init("fade"), attemptID: first.attemptID, duration: fade))
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        try await waitUntil("mix discovery must open the suspended resource", engine: engine) { resource.requestCount > 0 }
+        _ = await execute(engine, .play(commandID: .init("play")))
+        engine.reportCurrentItemEndedForTesting()
+        #expect(events.containsAdvance(old: first.attemptID, new: next.attemptID))
+        #expect(listen.stereoGain == nil)
+        #expect(player.currentItem != nil && player.currentItem?.audioMix == nil)
+        clock.advanceMonotonic(by: DulcetAVPlayerEngine.startupRecoveryVerdictBudget)
+        #expect(clock.fireScheduledDeadline())
+        #expect(events.snapshot.contains(.failedBeforeStart(attemptID: next.attemptID, error: .engine)))
+    }
+
+    @Test
+    func naturalEndStartsPlayableSuccessorWithoutWaitingForDiscovery() async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let events = PlaybackEventRecorder()
+        let engine = DulcetAVPlayerEngine(player: player, clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: true, discoverAudioTracks: { asset in
+                try await Task.sleep(for: .seconds(60))
+                return try await asset.loadTracks(withMediaType: .audio)
+            }, audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.setEventListener { events.append($0) }
+        let first = plan()
+        var next = plan(session: "second", attempt: "second")
+        next.soundCheckGain = 0.25
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("no outgoing progress", engine: engine) { player.currentTime().seconds > 0 }
+        let initial = ProcessInfo.processInfo.systemUptime - player.currentTime().seconds
+        let nextID = next.attemptID
+        try await waitUntil("discovery held a playable successor", engine: engine, timeout: 8) {
+            events.containsAdvance(old: first.attemptID, new: nextID) &&
+                player.currentTime().seconds > 0
+        }
+        let second = ProcessInfo.processInfo.systemUptime - player.currentTime().seconds
+        print("SOUND CHECK late fallback boundary_ms=\((second - initial - 2) * 1000)")
+        #expect(player.currentItem != nil && player.currentItem?.audioMix == nil)
+    }
+
+    @Test
     func targetPeakAndBypass() throws {
         func gain(_ db: Double?, peak: Double? = nil, enabled: Bool = true, atmos: Bool = false) -> Float? {
             DulcetSoundCheck.gain(enabled: enabled, trackGainDb: db, trackPeak: peak, isAtmos: atmos)
@@ -69,7 +148,37 @@ struct SoundCheckEngineTests {
     }
 
     @Test
-    func gaplessUsesIncomingMixFromTimeZero() async throws {
+    func compareMutedQueueTiming() async throws {
+        // Sample media clocks, not rendered samples. Compare against the same silent PCM
+        // without a mix. Subtract elapsed media time to reduce polling error at each end.
+        for mixed in [false, true, true, false] {
+            let player = AVQueuePlayer()
+            player.isMuted = true
+            let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+            defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+            var first = plan()
+            var next = plan(session: "next", attempt: "next")
+            if mixed { first.soundCheckGain = 0.25; next.soundCheckGain = 0.5 }
+            let start = ProcessInfo.processInfo.systemUptime
+            _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+            _ = await execute(engine, .play(commandID: .init("play")))
+            try await waitUntil("no first progress", engine: engine) { player.currentTime().seconds > 0 }
+            let initial = ProcessInfo.processInfo.systemUptime - player.currentTime().seconds
+            let original = try #require(player.currentItem)
+            _ = await execute(engine, .preloadNext(commandID: .init("preload"), plan: next))
+            try await waitUntil("no queued item", engine: engine) { player.items().count == 2 }
+            try await waitUntil("no advance", engine: engine) {
+                player.currentItem !== original && player.currentTime().seconds > 0
+            }
+            let second = ProcessInfo.processInfo.systemUptime - player.currentTime().seconds
+            let excess = second - initial - 2 // first fixture lasts exactly two seconds
+            print("SOUND CHECK timing mixed=\(mixed) start_ms=\((initial - start) * 1000) boundary_ms=\(excess * 1000)")
+            #expect(excess < 1, "a long pause cannot pass as a normal queue advance")
+        }
+    }
+
+    @Test
+    func nativeQueueAdvanceKeepsIncomingMixFromTimeZero() async throws {
         let player = AVQueuePlayer()
         player.isMuted = true
         player.volume = 0.75
@@ -5864,5 +5973,42 @@ private final class HeldSeekResultPlayer: AVQueuePlayer, @unchecked Sendable {
     nonisolated func finishFirst(success: Bool) {
         let callback = resultLock.withLock { pending.removeFirst() }
         callback(success)
+    }
+}
+
+@Suite(.serialized)
+struct SoundCheckDiscoveryFailureTests {
+    @Test
+    func thrownTransportBeforeItemErrorKeepsRecoveryClassification() async throws {
+        let engine = DulcetAVPlayerEngine(clock: ManualAVPlayerEngineClock(), usesAVFoundationMediaStack: true,
+            discoverAudioTracks: { _ in throw URLError(.networkConnectionLost) },
+            audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        var song = plan()
+        song.soundCheckGain = 0.5
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: song))
+        try await waitUntil("missing discovery failure", engine: engine) {
+            events.snapshot.contains { if case .failedBeforeStart = $0 { true } else { false } }
+        }
+        #expect(events.snapshot.contains(.failedBeforeStart(attemptID: song.attemptID, error: .transport)))
+    }
+
+    @Test
+    func loaderRefreshWinsOverTrackDiscoveryFailure() async throws {
+        let resource = FailingPlaybackResource(error: .authentication, refreshReason: .unauthorized)
+        let engine = DulcetAVPlayerEngine(systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        var song = plan(resource: resource)
+        song.soundCheckGain = 0.5
+        let id = song.attemptID
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: song))
+        try await waitUntil("missing loader refresh", engine: engine) {
+            events.snapshot.contains(.sourceRefreshRequired(attemptID: id, reason: .unauthorized))
+        }
+        #expect(!events.snapshot.contains { if case .failedBeforeStart = $0 { true } else { false } })
     }
 }

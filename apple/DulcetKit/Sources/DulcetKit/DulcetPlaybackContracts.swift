@@ -75,6 +75,7 @@ public struct DulcetPlaybackPlan: Sendable, CustomStringConvertible, CustomDebug
     /// `setNowPlayingArtwork` for the same session replaces it.
     public var artworkImageData: Data?
     public var soundCheckGain: Float? = nil
+    public var soundCheckSession: DulcetSoundCheckSession?
 
     public init(
         playbackSessionID: DulcetPlaybackSessionID,
@@ -394,4 +395,15 @@ public protocol DulcetApplePlaybackEngine: AnyObject, Sendable {
 
     /// Attaching a non-nil listener immediately publishes ObservationResynced when an attempt exists.
     func setEventListener(_ listener: DulcetPlaybackEventHandler?)
+}
+
+
+/// Shared by attempts in one listen. Only the late-preload fallback can retire the level.
+public final class DulcetSoundCheckSession: @unchecked Sendable {
+    private let lock = NSLock()
+    private var level: Float?
+
+    public init(stereoGain: Float?) { level = stereoGain }
+    public var stereoGain: Float? { lock.withLock { level } }
+    func bypass() { lock.withLock { level = nil } }
 }

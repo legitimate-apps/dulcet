@@ -3900,6 +3900,82 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentIndex, 0)
     }
 
+    func testSoundCheckRouteRecoveryRetainsLevelUntilNextSong() async throws {
+        let defaults = UserDefaults.standard
+        let key = DulcetSoundCheckSetting.key
+        let saved = defaults.object(forKey: key)
+        defer { defaults.set(saved, forKey: key) }
+        for enabled in [true, false] {
+            defaults.set(enabled, forKey: key)
+            let fixture = makeFixture(tracks: ["a", "b"], gains: ["a": -14, "b": -14])
+            let clock = VirtualRecoveryClock()
+            fixture.controller.routeRecoveryNow = { clock.now }
+            fixture.controller.routeRecoverySleep = { ms in
+                clock.advance(milliseconds: ms)
+                await Task.yield()
+            }
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            let initial = try XCTUnwrap(fixture.engine.commands.last { $0.kind == "prepare" })
+            XCTAssertEqual(initial.gain != nil, enabled)
+            fixture.emit(.ready(attemptID: first, duration: 180, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+
+            defaults.set(!enabled, forKey: key)
+            NotificationCenter.default.post(name: DulcetSoundCheckSetting.didChange, object: nil)
+            fixture.emit(.failedAfterPartial(attemptID: first, position: 42, error: .transport))
+            let restarted = try await fixture.waitForPrepare(rawID: "a", after: 1)
+            XCTAssertNotEqual(restarted, first)
+            let replacement = try XCTUnwrap(fixture.engine.commands.last { $0.kind == "prepare" })
+            XCTAssertEqual(replacement.session, initial.session)
+            XCTAssertEqual(replacement.gain, initial.gain)
+            fixture.emit(.ready(attemptID: restarted, duration: 180, seekability: .seekable))
+            await fixture.waitFor { fixture.engine.commands.last { $0.kind == "seek" }?.position == 42 }
+            XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 42)
+            fixture.emit(.playbackProgressBegan(attemptID: restarted, wallClock: Date(), mediaPosition: 43))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+            fixture.controller.send(.next)
+            _ = try await fixture.waitForPrepare(rawID: "b")
+            let next = try XCTUnwrap(fixture.engine.commands.last { $0.kind == "prepare" })
+            XCTAssertNotEqual(next.session, initial.session)
+            XCTAssertEqual(next.gain != nil, !enabled)
+        }
+    }
+
+    func testSoundCheckLatePreloadBypassSurvivesRouteRecovery() async throws {
+        let defaults = UserDefaults.standard
+        let key = DulcetSoundCheckSetting.key
+        let saved = defaults.object(forKey: key)
+        defer { defaults.set(saved, forKey: key) }
+        defaults.set(true, forKey: key)
+        let fixture = makeFixture(tracks: ["a", "b"], gains: ["b": -14])
+        let clock = VirtualRecoveryClock()
+        fixture.controller.routeRecoveryNow = { clock.now }
+        fixture.controller.routeRecoverySleep = { ms in
+            clock.advance(milliseconds: ms)
+            await Task.yield()
+        }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        let preload = try await fixture.waitForPreload(rawID: "b")
+        await fixture.waitFor { fixture.controller.preloadLog.contains("in-engine") }
+        let level = try XCTUnwrap(fixture.engine.commands.last { $0.kind == "preload" }?.soundCheck)
+        XCTAssertNotNil(level.stereoGain)
+        level.bypass() // Mix still opening when the outgoing track ends.
+        fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
+        fixture.emit(.advancedToPreloaded(oldAttemptID: first, newAttemptID: preload.attempt))
+        fixture.emit(.ready(attemptID: preload.attempt, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: preload.attempt, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.current.id.rawID == "b" }
+        fixture.emit(.failedAfterPartial(attemptID: preload.attempt, position: 42, error: .transport))
+        _ = try await fixture.waitForPrepare(rawID: "b")
+        let replacement = try XCTUnwrap(fixture.engine.commands.last { $0.kind == "prepare" })
+        XCTAssertNil(replacement.gain)
+    }
+
     func testSoundCheckOfflineStartAndPreloadUseTheirOwnLevels() async throws {
         let defaults = UserDefaults.standard
         let key = DulcetSoundCheckSetting.key
@@ -4284,6 +4360,7 @@ private struct RecordedCommand: Sendable {
     /// The cover the plan carried into the engine, for a prepare or a preload.
     var artwork: Data? = nil
     var gain: Float? = nil
+    var soundCheck: DulcetSoundCheckSession? = nil
 }
 
 /// Accepts every command; emits nothing on its own.
@@ -4364,7 +4441,8 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
         case let .preloadNext(commandID, plan):
             entry = .init(kind: "preload", attempt: plan.attemptID.rawValue,
                           session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
-                          container: plan.expectedContainer, artwork: plan.artworkImageData, gain: plan.soundCheckGain)
+                          container: plan.expectedContainer, artwork: plan.artworkImageData, gain: plan.soundCheckGain,
+                          soundCheck: plan.soundCheckSession)
             outcome = .accepted(commandID: commandID)
         case let .discardPreloaded(commandID, attemptID):
             entry = .init(kind: "discard", attempt: attemptID.rawValue, session: nil, title: nil)

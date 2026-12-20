@@ -57,6 +57,7 @@ private struct DulcetPreloadInFlight {
     let attemptID: String
     let sessionID: String
     let track: DulcetTrack
+    let soundCheck: DulcetSoundCheckSession
     var resolve: (any ApplePlaybackWireOperation)?
     var corePlan: AppleRemotePlaybackPlanDto?
     /// Whether it was asked for in Dolby Atmos (spec §29.4), so a change of the setting or the
@@ -383,6 +384,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         automaticPreloadFailuresByItem = [:]
         retryLimitReachedForCurrentTrack = false
         routePlaybackWanted = false
+        currentSoundCheck = nil
         mediaBindingGeneration &+= 1
         engine.setEventListener(nil)
         retireStart()
@@ -451,6 +453,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
         }
     }
+    // A retry changes attempt IDs. Keep the listen's original stereo level, including bypass.
+    private var currentSoundCheck: (sessionID: String, level: DulcetSoundCheckSession)?
     private var soundCheckChanges: AnyCancellable?
     private lazy var atmosOutput = DulcetAtmosOutputMonitor()
     /// The attempt whose plan asked for the mix, and whether the engine has it ready: the mark
@@ -1486,7 +1490,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         handsOverPlayback: Bool = false) {
         // A skip while playing (spec §14.1), or a new queue started with Play: the engine replaces
         // its item in one step and plays it as soon as it can, so the system never sees the old
-        // entry paused or the new one opening paused, and no main-actor hop sits before the sound.
+        // entry paused or the new one opening paused. For attenuation the engine loads tracks
+        // and installs the audio mix on the main actor before attaching the item.
         // Only from the top: a resumed start must not sound its first moments before the seek.
         let handOverPlaying = handsOverPlayback && shouldAutoPlay && directive.resumePositionMilliseconds <= 0
         routePlaybackWanted = shouldAutoPlay
@@ -1905,6 +1910,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if case let .advancedToPreloaded(_, newAttemptID) = event,
            let currentPreload = preload,
            currentPreload.attemptID == newAttemptID.rawValue {
+            currentSoundCheck = (currentPreload.sessionID, currentPreload.soundCheck)
             preloadLog.append("advanced")
             automaticPreloadFailuresByItem[currentPreload.track.id] = nil
             currentRemoteAttemptID = currentPreload.corePlan == nil ? nil : newAttemptID.rawValue
@@ -2380,7 +2386,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         var inFlight = DulcetPreloadInFlight(
             attemptID: directive.attemptId,
             sessionID: directive.playbackSessionId,
-            track: track
+            track: track,
+            soundCheck: newSoundCheckSession(for: track)
         )
         preloadLog.append("registered")
         let metadata = DulcetNowPlayingMetadata(
@@ -2480,7 +2487,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         var plan = plan
         if let preload, preload.attemptID == attemptID {
             plan = configuredPlan(plan, for: preload.track,
-                                  isAtmos: preload.localMix != nil || preload.corePlan?.isAtmos == true)
+                                  isAtmos: preload.localMix != nil || preload.corePlan?.isAtmos == true,
+                                  preloadedLevel: preload.soundCheck)
         }
         let carriesArtwork = preload.map { carriesSystemSizeArtwork(plan, for: $0.track) } ?? false
         let carriesFirstPaint = plan.artworkImageData != nil
@@ -2643,14 +2651,29 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         artworkOperations[sessionID] = operation
     }
 
+    private func newSoundCheckSession(for track: DulcetTrack) -> DulcetSoundCheckSession {
+        // Remember the stereo level even for a mix request, in case it falls back.
+        DulcetSoundCheckSession(stereoGain: DulcetSoundCheck.gain(
+            enabled: DulcetSoundCheckSetting.isEnabled, trackGainDb: track.trackGainDb,
+            trackPeak: track.trackPeak, isAtmos: false
+        ))
+    }
+
     /// Use the delivered rendition even when the original request asked for Atmos.
     /// The item needs its level whether or not artwork is already available.
-    private func configuredPlan(_ plan: DulcetPlaybackPlan, for track: DulcetTrack, isAtmos: Bool) -> DulcetPlaybackPlan {
+    private func configuredPlan(_ plan: DulcetPlaybackPlan, for track: DulcetTrack, isAtmos: Bool,
+                                preloadedLevel: DulcetSoundCheckSession? = nil) -> DulcetPlaybackPlan {
         var plan = plan
-        plan.soundCheckGain = DulcetSoundCheck.gain(
-            enabled: DulcetSoundCheckSetting.isEnabled, trackGainDb: track.trackGainDb,
-            trackPeak: track.trackPeak, isAtmos: isAtmos
-        )
+        let sessionID = plan.playbackSessionID.rawValue
+        if let preloadedLevel {
+            plan.soundCheckSession = preloadedLevel
+        } else {
+            if currentSoundCheck?.sessionID != sessionID {
+                currentSoundCheck = (sessionID, newSoundCheckSession(for: track))
+            }
+            plan.soundCheckSession = currentSoundCheck?.level
+        }
+        plan.soundCheckGain = isAtmos ? nil : plan.soundCheckSession?.stereoGain
         guard plan.artworkImageData == nil, let reference = track.artwork.remoteReference,
               let data = firstPaintArtwork(for: reference) else { return plan }
         plan.artworkImageData = data
