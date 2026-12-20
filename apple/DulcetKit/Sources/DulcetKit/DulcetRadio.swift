@@ -299,10 +299,13 @@ private struct DulcetRadioTile: View {
                     .frame(width: width, height: width)
                     .clipShape(RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous))
                     .overlay(alignment: .bottomTrailing) { badge.padding(DulcetSpacing.xs) }
-                Text(station.queueTitle)
-                    .font(.subheadline)
-                    .dulcetForeground(.primaryTextOnWindow)
-                    .lineLimit(textSize.isAccessibilitySize ? nil : 1)
+                // "Gorillaz Station" under "Gorillaz", as Music does; nothing under a name it would only repeat.
+                if station.queueTitle != station.title {
+                    Text(station.queueTitle)
+                        .font(.subheadline)
+                        .dulcetForeground(.primaryTextOnWindow)
+                        .lineLimit(textSize.isAccessibilitySize ? nil : 1)
+                }
             }
             .frame(width: width, alignment: .leading)
             .contentShape(Rectangle())
