@@ -899,14 +899,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
               plan.exactByteLength >= 0 else { return nil }
         if asksForAtmos, !plan.isStreamCache {
             let path = plan.filePath + ".atmos.m4a"
+            let localMix = DulcetLocalMix(file: URL(fileURLWithPath: path))
             let bytes = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
-            if DulcetMixDownload.useMix(asks: asksForAtmos, stored: bytes > 0),
+            if let localMix, DulcetMixDownload.useMix(asks: asksForAtmos, stored: bytes > 0),
                client?.validateMix(path: path, contentType: "application/octet-stream", length: bytes) == "audio" {
                 let mix = DulcetLocalFilePlaybackResource(fileURL: URL(fileURLWithPath: path), exactByteLength: bytes)
                 return .init(expectedContainer: .mp4, exactByteLength: bytes,
                     resource: cachingResource(mix, track: track, expectedContainer: .mp4, cacheRemoteResponses: false),
-                    isAtmos: true)
+                    localMix: localMix)
             }
+            localMix?.invalidate()
         }
         let resource = DulcetLocalFilePlaybackResource(
             fileURL: URL(fileURLWithPath: plan.filePath),
@@ -983,6 +985,8 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
 
     private func fillMixes() {
         guard canFill, let client, let account else { return }
+        let retryKey = "Dulcet.mixRetryAfter." + account.providerInstanceID
+        guard defaults.double(forKey: retryKey) <= Date().timeIntervalSince1970 else { return }
         guard mixTask == nil else { mixPending = true; return }
         let generation = mixGeneration
         mixTask = Task { @MainActor [weak self] in
@@ -1018,7 +1022,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                       let prepared, let url = URL(string: prepared.url),
                       client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration)
                 else { return }
-                guard client.reserveMixSpace(budget: diskBudgetBytes, bytes: unknownLengthReservationBytes) else { return }
+                // A repair can reuse the original path during the network suspension.
+                guard let original = try? files.attributesOfItem(atPath: row.stereoPath)[.systemFileNumber] as? NSNumber
+                else { continue }
                 var request = URLRequest(url: url)
                 request.setValue(prepared.hostHeader, forHTTPHeaderField: "Host")
                 request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
@@ -1032,23 +1038,39 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 do {
                     let (temporary, response) = try await session.download(for: request)
                     defer { try? files.removeItem(at: temporary) }
-                    guard canFill, generation == mixGeneration, let http = response as? HTTPURLResponse,
-                          client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration),
-                          files.fileExists(atPath: row.stereoPath),
-                          client.mixCandidates().contains(where: { $0.stereoPath == row.stereoPath && $0.marked == 1 })
-                    else { continue }
+                    guard canFill, generation == mixGeneration,
+                          client.isPreparedRequestCurrent(routeBaseUrl: prepared.routeBaseUrl, routeGeneration: prepared.routeGeneration)
+                    else { return }
+                    guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
                     let result = client.validateMix(path: temporary.path, contentType: http.mimeType,
                                                     length: http.expectedContentLength)
-                    if result == "missing" {
+                    let size = try files.attributesOfItem(atPath: temporary.path)[.size] as? NSNumber
+                    let action = DulcetMixResponse.action(status: http.statusCode, validation: result,
+                        declared: http.value(forHTTPHeaderField: "Content-Length"), bytes: size?.int64Value ?? 0,
+                        retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
+                    if case let .wait(delay) = action {
+                        defaults.set(Date().timeIntervalSince1970 + delay, forKey: retryKey)
+                        mixPending = false
+                        return
+                    }
+                    guard (try? files.attributesOfItem(atPath: row.stereoPath)[.systemFileNumber] as? NSNumber) == original,
+                          client.mixCandidates().contains(where: { $0.stereoPath == row.stereoPath && $0.marked == 1 })
+                    else { continue }
+                    if action == .missing {
                         refused = DulcetMixDownload.refusals(previous: refused, marked: marked, missing: row.rawId)
                         defaults.set(Array(refused), forKey: key)
-                    } else if result == "audio", http.statusCode == 200 {
-                        let size = try files.attributesOfItem(atPath: temporary.path)[.size] as? NSNumber
-                        guard let size, client.reserveMixSpace(budget: diskBudgetBytes, bytes: size.int64Value) else { continue }
+                    } else if let bytes = action.reservation {
+                        guard client.reserveMixSpace(budget: diskBudgetBytes, bytes: bytes) else { continue }
                         try files.moveItem(at: temporary, to: destination)
                         notifyDownloadStateChanged()
                     }
-                } catch { continue } // No URL-bearing errors leave the executor.
+                } catch {
+                    // Neither cancellation nor a stale binding may throttle a replacement pass.
+                    guard generation == mixGeneration, !Task.isCancelled else { return }
+                    defaults.set(Date().timeIntervalSince1970 + 60, forKey: retryKey)
+                    mixPending = false
+                    return
+                }
             }
         }
     }

@@ -85,3 +85,49 @@ extension DolbyAtmosTests {
         }
     }
 }
+
+extension DolbyAtmosTests {
+    func testDirectLocalDecoderFailureDeletesOnlyTheMixAndRetriesOnce() throws {
+        try checkLocalFailure(preloaded: false, error: .undecodable)
+    }
+
+    func testPreloadLocalFailureDeletesOnlyTheMixAndRetriesOnce() throws {
+        try checkLocalFailure(preloaded: true, error: .transport)
+    }
+
+    private func checkLocalFailure(preloaded: Bool, error: DulcetPlaybackFailure) throws {
+        let stereo = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let mix = stereo.appendingPathExtension("atmos.m4a")
+        defer { try? FileManager.default.removeItem(at: stereo); try? FileManager.default.removeItem(at: mix) }
+        try Data("stereo".utf8).write(to: stereo)
+        try Data("0000ftypM4A ".utf8).write(to: mix)
+        let id = DulcetPlaybackAttemptID("mix")
+        let failure = DulcetPlaybackEvent.failedBeforeStart(attemptID: id, error: error)
+        let local = try XCTUnwrap(DulcetLocalMix(file: mix))
+        XCTAssertNil(local.retryStereo(.ready(attemptID: id, duration: nil, seekability: .unknown), attempt: "mix", preloaded: preloaded))
+        XCTAssertNil(local.retryStereo(failure, attempt: "stale", preloaded: preloaded))
+        XCTAssertEqual(local.retryStereo(failure, attempt: "mix", preloaded: preloaded), preloaded ? .rebuild : .restart)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mix.path))
+        XCTAssertEqual(try Data(contentsOf: stereo), Data("stereo".utf8))
+        XCTAssertNil(local.retryStereo(failure, attempt: "stereo", preloaded: preloaded))
+    }
+
+    func testMixRejectsTruncationEvenWhenTransportReportsDeliveredLength() {
+        XCTAssertEqual(DulcetMixResponse.action(status: 200, validation: "audio", declared: "100", bytes: 12), .wait(60))
+    }
+
+    func testNoCachePressureUntilMixHasValidatedBytes() {
+        XCTAssertNil(DulcetMixResponse.action(status: 0, validation: "invalid").reservation)
+        XCTAssertEqual(DulcetMixResponse.action(status: 200, validation: "audio", declared: "25", bytes: 25).reservation, 25)
+    }
+
+    func testPassStopsOnTransportOrServerFailureAndOnly70IsPerSong() {
+        for status in [0, 403, 500, 503] {
+            XCTAssertEqual(DulcetMixResponse.action(status: status, validation: "invalid"), .wait(60))
+        }
+        XCTAssertEqual(DulcetMixResponse.action(status: 429, validation: "missing", retryAfter: "123"), .wait(123))
+        XCTAssertEqual(DulcetMixResponse.action(status: 503, validation: "invalid",
+            retryAfter: "Thu, 01 Jan 1970 00:02:00 GMT", now: Date(timeIntervalSince1970: 0)), .wait(120))
+        XCTAssertEqual(DulcetMixResponse.action(status: 200, validation: "missing"), .missing)
+    }
+}

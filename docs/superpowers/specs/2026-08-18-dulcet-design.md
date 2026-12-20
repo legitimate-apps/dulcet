@@ -3114,8 +3114,12 @@ after local queue correctness ships.
 **Apple Dolby Atmos supplement (§29.4).** The original owns an optional sibling file with suffix
 `.atmos.m4a`. Only the original determines completion, retention and the downloaded song count. The
 sibling contributes to stored bytes and the disk budget, survives orphan cleanup with its owner and
-is removed with it. Apple fetches supplements serially while active under the download network policy,
-recomputing missing work on relaunch. Validate the envelope and MP4 signature before promotion.
+is retired on removal, loss or replacement of the original. Apple fetches mixes serially while the app
+runs, including during background playback, under the download network policy. Mixes use an ephemeral
+session with no background transfer session or durable resume record. Missing work is recomputed on relaunch.
+Validate the envelope, MP4 signature and any declared exact length before reserving the measured size.
+Only validated files can displace stream cache. Transport failures, 429, 5xx and other errors except a
+per-song missing mix end the pass. A normal trigger can resume it after Retry-After or a default minute.
 
 The core owns **policy**: what to download, in what order, retry and backoff, disk budget, eviction,
 and reconciliation against a changed server item. The platform owns the **executor**: background
@@ -8351,6 +8355,10 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-20 — Repair of offline mixes (§14.5, §29.4).** A failed local mix start retries stereo.
+A repaired original cannot inherit its predecessor's mix. Fill checks delivered bytes before claiming
+cache space and waits after server or transport failures.
 
 **2026-12-20 — Offline Dolby Atmos on iPhone, iPad and Mac (§14.5, §29.4).** An independent download
 setting adds missing mixes to existing downloads. The playback setting selects between the local files.
@@ -16527,8 +16535,11 @@ mix.
 **Downloads (iPhone, iPad and Mac).** Download in Dolby Atmos (Download Dolby Atmos on Mac) starts off
 on each device and is independent of playback. When enabled, after library refresh and as originals
 finish, fill missing mixes for marked downloads from servers advertising `dulcetAtmos` v1 using
-`stream?id=X&rendition=atmos`. Remember error 70 for that account and song until the mark clears.
-Failure leaves stereo available. Disabling stops fetching and keeps completed mixes. Online or offline,
+`stream?id=X&rendition=atmos`. A fill remembers error 70 by provider instance and song. It clears that refusal
+only when an eligible pass observes the mark absent on a complete or stale download. A mark change
+outside that window can be missed, and replacement using the same provider instance can retain refusals.
+A failed fetch leaves stereo available. If a local mix fails before playback starts, discard the bad
+file and retry once in local stereo, including for preloads. A later fill can replace that mix. Disabling stops fetching and keeps completed mixes. Online or offline,
 use the playback decision above to choose a local mix when present, otherwise use local stereo.
 The Now Playing mark follows the ready local rendition. Apple TV has no download control.
 
@@ -16538,7 +16549,7 @@ any other. While the server is known to answer, a song asked for in Atmos stream
 cached copy, but the copy is kept until the mix is ready: when the server cannot be reached, its extension list
 cannot be read, or the Atmos start fails, the copy plays. A Try Again or a recovery that already knows the
 server is down plays the copy at once. On Apple the resource loader validates the bytes itself, so the stereo
-fallback is the app's: an Atmos attempt that fails before it starts with error 70 -- the current song's or
+fallback is the app's: a streamed Atmos attempt that fails before it starts with error 70 -- the current song's or
 the next song's preload -- marks the song as having no mix until the app restarts. The current song plays
 again in stereo in the same listen, from where the Atmos start was to start (its confirmed position, else the
 position it was started at), resolved like a route recovery so a capped stream starts there through the

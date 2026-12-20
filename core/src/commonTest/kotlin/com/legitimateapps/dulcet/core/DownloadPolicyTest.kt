@@ -340,8 +340,10 @@ class DownloadPolicyTest {
         assertEquals(DownloadState.Stale, stale?.state)
         assertIs<OfflinePlaybackPlanResult.Available>(fixture.engine.offlinePlaybackPlan(complete.identity))
 
+        FileSystem.SYSTEM.write(fixture.files.mixPath(partial)) { writeUtf8("obsolete") }
         val evicted = fixture.engine.evictAbandonedPartials(NOW + 31.days.inWholeMilliseconds)
         assertTrue(partial.downloadId in evicted)
+        assertFalse(fixture.files.exists(fixture.files.mixPath(partial)))
         assertFalse(complete.downloadId in evicted)
         assertNull(fixture.engine.record(partial.downloadId))
         assertEquals(DownloadState.Stale, fixture.engine.record(complete.downloadId)?.state)
@@ -807,6 +809,8 @@ class DownloadPolicyTest {
         assertIs<DownloadPromotionResult.Promoted>(
             fixture.engine.promote(row.downloadId, DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(MP3_BYTES.size.toLong()))),
         )
+        val mix = fixture.files.mixPath(row)
+        FileSystem.SYSTEM.write(mix) { writeUtf8("old recording") }
         FileSystem.SYSTEM.delete(fixture.root / row.fileRelativePath, mustExist = true)
 
         val relaunched = DownloadPolicyEngine(fixture.database.database, fixture.files)
@@ -814,6 +818,13 @@ class DownloadPolicyTest {
         assertEquals(setOf("vanished-on-relaunch"), result.missingFileRawIds)
         assertTrue(row.downloadId in result.interruptedRows)
         assertEquals(DownloadState.Interrupted, relaunched.record(row.downloadId)?.state)
+        assertFalse(fixture.files.exists(mix))
+        relaunched.prepareManualRetryIfNeeded(row.identity, NOW + 1)
+        FileSystem.SYSTEM.write(mix) { writeUtf8("late delivery") }
+        relaunched.writeCompletedTemporaryFile(row.downloadId, MP3_BYTES)
+        assertIs<DownloadPromotionResult.Promoted>(relaunched.promote(row.downloadId,
+            DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(MP3_BYTES.size.toLong()))))
+        assertFalse(fixture.files.exists(mix))
     }
 
     @Test

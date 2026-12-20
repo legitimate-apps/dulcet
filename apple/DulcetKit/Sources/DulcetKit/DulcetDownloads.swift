@@ -40,19 +40,20 @@ public struct DulcetOfflinePlaybackAsset: Sendable {
     /// A stream-cache recording, not a download the person asked for: never a response to a
     /// request for the Dolby Atmos mix (spec §29.4).
     public let isStreamCache: Bool
-    public let isAtmos: Bool
+    public let localMix: DulcetLocalMix?
+    public var isAtmos: Bool { localMix != nil }
 
     public init(
         expectedContainer: DulcetAudioContainer,
         exactByteLength: Int64,
         resource: any DulcetPlaybackResourceLoading,
-        isStreamCache: Bool = false, isAtmos: Bool = false
+        isStreamCache: Bool = false, localMix: DulcetLocalMix? = nil
     ) {
         precondition(exactByteLength >= 0)
         self.expectedContainer = expectedContainer
         self.exactByteLength = exactByteLength
         self.resource = resource
-        self.isAtmos = isAtmos
+        self.localMix = localMix
         self.isStreamCache = isStreamCache
     }
 }
@@ -238,7 +239,7 @@ private final class DulcetLocalFileLoadOperation: DulcetPlaybackResourceLoadOper
     }
 }
 
-/// The mix supplements a completed original. A refusal applies until the mark clears.
+/// The mix supplements a completed original. A fill clears a refusal only when it observes the mark clear.
 public enum DulcetMixDownload {
     public static func shouldFetch(enabled: Bool, marked: Bool, advertised: Bool, stored: Bool, refused: Bool) -> Bool {
         enabled && marked && advertised && !stored && !refused
@@ -251,4 +252,64 @@ public enum DulcetMixDownload {
     }
 
     public static func useMix(asks: Bool, stored: Bool) -> Bool { asks && stored }
+}
+
+public struct DulcetLocalMix: Sendable {
+    public enum Recovery: Sendable { case restart, rebuild }
+    private let file: URL
+    private let inode: UInt64
+
+    public init?(file: URL) {
+        guard file.path.hasSuffix(".atmos.m4a"), let inode = Self.identity(file) else { return nil }
+        self.file = file
+        self.inode = inode
+    }
+
+    private static func identity(_ file: URL) -> UInt64? {
+        (try? FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+    }
+
+    /// A late failure must not remove a replacement downloaded to the same path.
+    public func invalidate() {
+        if Self.identity(file) == inode { try? FileManager.default.removeItem(at: file) }
+    }
+
+    public func retryStereo(_ event: DulcetPlaybackEvent, attempt: String, preloaded: Bool) -> Recovery? {
+        guard case let .failedBeforeStart(id, _) = event, id.rawValue == attempt else { return nil }
+        invalidate()
+        return preloaded ? .rebuild : .restart
+    }
+}
+
+public enum DulcetMixResponse: Equatable, Sendable {
+    case keep(Int64), missing, wait(TimeInterval)
+
+    /// Only a validated response can put pressure on the stream cache.
+    public var reservation: Int64? {
+        guard case let .keep(bytes) = self else { return nil }
+        return bytes
+    }
+
+    public static func action(status: Int, validation: String, declared: String? = nil, bytes: Int64 = 0,
+                              retryAfter: String? = nil, now: Date = Date()) -> Self {
+        if status != 429, status < 500, validation == "missing" { return .missing }
+        if status == 200, validation == "audio", bytes > 0 {
+            if let declared, Int64(declared.trimmingCharacters(in: .whitespacesAndNewlines)) != bytes {
+                return .wait(delay(retryAfter, now: now))
+            }
+            return .keep(bytes)
+        }
+        return .wait(delay(retryAfter, now: now))
+    }
+
+    private static func delay(_ header: String?, now: Date) -> TimeInterval {
+        guard let value = header?.trimmingCharacters(in: .whitespacesAndNewlines) else { return 60 }
+        if let seconds = UInt64(value) { return max(1, TimeInterval(seconds)) }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss z"
+        guard let date = formatter.date(from: value) else { return 60 }
+        return max(1, date.timeIntervalSince(now))
+    }
 }

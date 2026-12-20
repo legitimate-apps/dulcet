@@ -371,6 +371,7 @@ internal class DownloadPolicyEngine(
         val missingFileRawIds = mutableSetOf<String>()
 
         rows.forEach { row ->
+            if (!files.destinationExists(row)) files.deleteMix(row)
             val currentCredentialGeneration = currentCredentialGenerations[row.identity.serverId]
             if (
                 currentCredentialGeneration != null &&
@@ -902,6 +903,7 @@ internal class DownloadPolicyEngine(
                 ABANDONED_PARTIAL_MAX_AGE.inWholeMilliseconds
             ) {
                 files.deleteTemporary(row)
+                files.deleteMix(row)
                 store.delete(row.downloadId)
                 evicted += row.downloadId
             }
@@ -1233,6 +1235,8 @@ internal class DownloadFileStore(
     }
 
     fun atomicPromote(row: DownloadRecord) {
+        // A repaired original may reuse the same download ID and path.
+        deleteMix(row)
         fileSystem.atomicMove(temporaryPath(row), destinationPath(row))
     }
 
@@ -1240,8 +1244,12 @@ internal class DownloadFileStore(
         fileSystem.delete(temporaryPath(row), mustExist = false)
     }
 
-    fun deleteDestination(row: DownloadRecord) {
+    fun deleteMix(row: DownloadRecord) {
         if (!row.identity.isTranscoded) fileSystem.delete(mixPath(row), mustExist = false)
+    }
+
+    fun deleteDestination(row: DownloadRecord) {
+        deleteMix(row)
         fileSystem.delete(destinationPath(row), mustExist = false)
     }
 
