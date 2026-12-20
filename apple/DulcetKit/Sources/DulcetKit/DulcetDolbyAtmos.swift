@@ -205,8 +205,7 @@ struct DulcetDolbyAtmosMark: View {
     }
 }
 
-/// The Dolby Atmos row of the playback settings, next to Streaming Quality as Apple Music keeps it
-/// beside Audio Quality: Automatic, Always On or Off.
+/// The Dolby Atmos row of the playback settings, next to Streaming Quality: Automatic, Always On or Off.
 struct DulcetDolbyAtmosSection: View {
     @Bindable var store: DulcetPresentationStore
     var inForm = false
@@ -271,12 +270,8 @@ struct DulcetDolbyAtmosSection: View {
                 Text(mode.label).tag(mode)
             }
         }
-#if os(iOS)
-        // Apple Music's own shape: the row names the choice and opens a list of the three.
-        .pickerStyle(.navigationLink)
-#else
+        // A menu like Streaming Quality and Crossfade on the same page.
         .pickerStyle(.menu)
-#endif
         .accessibilityIdentifier("dulcet.dolby-atmos-setting.mode")
 #endif
     }
