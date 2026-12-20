@@ -1887,7 +1887,8 @@ struct DulcetAlbumHeader: View {
         DulcetDetailHeader(
             title: album.title,
             titleIdentifier: "dulcet.album.title",
-            metadata: DulcetStrings.albumMetadata(year: album.year, trackCount: album.trackCount),
+            metadata: DulcetStrings.albumMetadata(year: album.year, trackCount: album.trackCount,
+                dolbyAtmos: album.tracks.contains(where: \.hasAtmosMix)),
             arrangement: layout,
             artworkSize: artworkSize
         ) { size in

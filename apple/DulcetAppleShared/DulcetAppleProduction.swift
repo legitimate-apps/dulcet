@@ -148,6 +148,9 @@ enum DulcetAppleProduction {
         // One set of listening settings: Settings and Up Next write it, playback reads it.
         let listening = DulcetCoreListeningSettings()
         playbackController.listeningSettings = listening
+        // One Dolby Atmos setting: Settings writes it, playback decides each song from it (§29.4).
+        let dolbyAtmos = DulcetCoreDolbyAtmos()
+        playbackController.dolbyAtmos = dolbyAtmos
         let connections = DulcetCoreConnectionsManager(databaseName: databaseName, credentialStore: credentialStore)
         _ = connections.restore()
         let reachability = DulcetNetworkReachability()
@@ -339,6 +342,7 @@ enum DulcetAppleProduction {
         store.connectionsManager = connections
         store.streamingQualitySetting = streamingQuality
         store.listeningSetting = listening
+        store.dolbyAtmosSetting = dolbyAtmos
         return store
     }
 }
@@ -793,7 +797,8 @@ final class DulcetCoreServerSearch: DulcetServerSearching {
             discNumber: result.discNumber?.intValue,
             trackNumber: result.trackNumber?.intValue,
             sourceContainer: result.sourceContainer.flatMap(DulcetAudioContainer.init(coreName:)),
-            albumID: result.albumRawId.map { DulcetProviderItemID(providerInstanceID: result.providerInstanceId, rawID: $0) }
+            albumID: result.albumRawId.map { DulcetProviderItemID(providerInstanceID: result.providerInstanceId, rawID: $0) },
+            hasAtmosMix: result.atmos
         )
     }
 
@@ -1234,7 +1239,8 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
                 rating: row.rating?.intValue,
                 playability: row.playability,
                 albumRawID: row.albumRawId,
-                relevanceRank: Int(row.relevanceRank)
+                relevanceRank: Int(row.relevanceRank),
+                hasAtmosMix: row.atmos
             ) else { continue }
             if index == coreTop { top = rows.count }
             rows.append(copy)

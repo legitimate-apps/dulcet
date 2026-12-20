@@ -526,6 +526,11 @@ enum DulcetStrings {
     static let autoplayPaused = text("player.autoplay.inactive", "AutoPlay is paused while Shuffle or Repeat is on.")
     static let crossfadeTitle = text("settings.crossfade.title", "Crossfade")
     static let crossfadeOff = text("settings.crossfade.off", "Off")
+    static let dolbyAtmos = text("settings.dolbyAtmos.title", "Dolby Atmos")
+    static let dolbyAtmosAutomatic = text("settings.dolbyAtmos.automatic", "Automatic")
+    static let dolbyAtmosAlwaysOn = text("settings.dolbyAtmos.alwaysOn", "Always On")
+    static let dolbyAtmosOff = text("settings.dolbyAtmos.off", "Off")
+    static let dolbyAtmosFootnote = text("settings.dolbyAtmos.footnote", "Plays songs that have a Dolby Atmos mix in Dolby Atmos. Automatic uses it when what you listen on plays Spatial Audio or surround sound; Always On uses it everywhere.")
     static let crossfadeFootnote = text("settings.crossfade.footnote", "Overlaps songs from different albums. Songs on the same album stay gapless.")
     static func crossfadeSeconds(_ seconds: Int) -> String {
         pluralized("settings.crossfade.seconds", fallback: "%d seconds", count: seconds)
@@ -597,7 +602,7 @@ enum DulcetStrings {
 
     static func albumMetadata(
         genre: String? = nil, year: Int?, originalReleaseDate: String? = nil, trackCount: Int?,
-        downloadedCount: Int? = nil
+        downloadedCount: Int? = nil, dolbyAtmos: Bool = false
     ) -> String? {
         let displayYear = DulcetReleaseDatePresentation.year(year, originalReleaseDate: originalReleaseDate)
         let songs: String?
@@ -614,6 +619,8 @@ enum DulcetStrings {
         let parts = [
             genre?.trimmingCharacters(in: .whitespacesAndNewlines),
             displayYear.map { identifierNumber($0) },
+            // After the year, as Apple Music's album line names it (§29.4).
+            dolbyAtmos ? Self.dolbyAtmos : nil,
             songs,
         ].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -1002,6 +1009,12 @@ public enum DulcetPlaybackStrings {
     public static let unknownAudioFormat = String(
         localized: "player.unknownAudioFormat",
         defaultValue: "Audio",
+        bundle: .module
+    )
+    /// The format the More menu names while a song's Dolby Atmos mix plays.
+    public static let dolbyAtmosCodec = String(
+        localized: "player.dolbyAtmosCodec",
+        defaultValue: "Dolby Atmos",
         bundle: .module
     )
 }

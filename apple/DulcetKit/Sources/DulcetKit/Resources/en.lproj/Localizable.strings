@@ -519,6 +519,12 @@
 "player.autoplay.inactive" = "AutoPlay is paused while Shuffle or Repeat is on.";
 "settings.crossfade.title" = "Crossfade";
 "settings.crossfade.off" = "Off";
+"settings.dolbyAtmos.title" = "Dolby Atmos";
+"settings.dolbyAtmos.automatic" = "Automatic";
+"settings.dolbyAtmos.alwaysOn" = "Always On";
+"settings.dolbyAtmos.off" = "Off";
+"settings.dolbyAtmos.footnote" = "Plays songs that have a Dolby Atmos mix in Dolby Atmos. Automatic uses it when what you listen on plays Spatial Audio or surround sound; Always On uses it everywhere.";
+"player.dolbyAtmosCodec" = "Dolby Atmos";
 "settings.crossfade.footnote" = "Overlaps songs from different albums. Songs on the same album stay gapless.";
 "queue.confirm.playNext" = "“%@” will play next";
 "queue.confirm.addToQueue" = "Added “%@” to Up Next";

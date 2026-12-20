@@ -58,6 +58,9 @@ private struct DulcetPreloadInFlight {
     let track: DulcetTrack
     var resolve: (any ApplePlaybackWireOperation)?
     var corePlan: AppleRemotePlaybackPlanDto?
+    /// Whether it was asked for in Dolby Atmos (spec §29.4), so a change of the setting or the
+    /// output can tell whether it still says what the next song should be.
+    var asksForAtmos = false
     var inEngine = false
     /// The current item has ended naturally and the core holds that end for this preload: the
     /// engine is handing over to it, and `AdvancedToPreloaded` is on its way.
@@ -421,6 +424,37 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             listeningSettings?.onChange = { [weak self] in self?.applyListeningPreference() }
             applyListeningPreference()
         }
+    }
+
+    /// The device's Dolby Atmos setting (spec §29.4). Each start decides from it and the output
+    /// at that moment; a change re-decides a preload decided the other way, never what is playing.
+    var dolbyAtmos: DulcetCoreDolbyAtmos? {
+        didSet {
+            dolbyAtmos?.onChange = { [weak self] in self?.atmosInputsChanged(reason: "atmos-setting") }
+            atmosOutput.setChangeHandler { [weak self] in
+                Task { @MainActor [weak self] in self?.atmosInputsChanged(reason: "atmos-route") }
+            }
+        }
+    }
+    private lazy var atmosOutput = DulcetAtmosOutputMonitor()
+    /// The attempt whose plan asked for the mix, and whether the engine has it ready: the mark
+    /// shows only then, so a stereo fallback or a refused mix never shows it.
+    private var atmosAttempt: (attemptID: String, item: DulcetProviderItemID, ready: Bool)?
+    /// Songs the server answered "no mix" for (error 70) since the app started: they play stereo.
+    private var missingMixItems: Set<DulcetProviderItemID> = []
+
+    private func asksForAtmos(_ track: DulcetTrack) -> Bool {
+        guard let dolbyAtmos, !missingMixItems.contains(track.id) else { return false }
+        return DulcetAtmosDecision.asksForAtmos(mode: dolbyAtmos.mode, output: atmosOutput.current,
+                                                songHasMix: track.hasAtmosMix)
+    }
+
+    private func atmosInputsChanged(reason: String) {
+        guard let preload, !preload.endHeld, asksForAtmos(preload.track) != preload.asksForAtmos else { return }
+        // The next song was decided for the old setting or output: decide it again. What plays
+        // now goes on as it is.
+        discardPreload(preload, reason: reason)
+        requestPreloadIfNeeded()
     }
 
     /// The quality the next resolve applies; Original where no setting is installed.
@@ -1444,11 +1478,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             && (serverAvailable || downloadController == nil || allowsUnavailableServerProbe)
             && wireClient != nil
         let requestedQuality = nextStreamingQuality
+        let atmos = asksForAtmos(track)
+        atmosAttempt = nil
         if let offline = downloadController?.offlinePlaybackAsset(
             for: track,
             preferredQualityWireName: requestedQuality.wireName,
             allowLowerQualityFallback: !canReachServer
-        ) {
+        ), !(atmos && canReachServer && offline.isStreamCache) {
+            // A download plays its file whatever the setting; a stream-cache recording is stereo,
+            // so a song asked for in Atmos streams the mix while the server can be reached.
             currentPlanIsTranscoded = false
             pendingStarts[directive.attemptId] = PendingStart(
                 shouldAutoPlay: shouldAutoPlay,
@@ -1540,7 +1578,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             supportsTranscodingExtension: false,
             deviceProfile: Self.deviceProfile,
             legacyPreference: LegacyPlaybackPreference(format: nil, maxBitRateKbps: nil),
-            legacyTimeOffset: nil
+            legacyTimeOffset: nil,
+            atmos: atmos
         ).withStreamingQuality(quality: requestedQuality)
         let wireSource = self.wireSource
         let identityAccess = accountIdentityAccess
@@ -1580,6 +1619,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 }
                 self.currentRemoteAttemptID = directive.attemptId
                 self.currentPlanIsTranscoded = corePlan.isTranscoded
+                self.atmosAttempt = corePlan.isAtmos ? (directive.attemptId, track.id, false) : nil
+                Self.startLog.notice("start stage resolved atmos=\(corePlan.isAtmos, privacy: .public) asked=\(atmos, privacy: .public)")
                 let plan = DulcetCorePlaybackPlanFactory.makePlan(
                     client: wireClient,
                     corePlan: corePlan,
@@ -1593,7 +1634,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     wrapResource: self.cacheWrapper(
                         for: track,
                         qualityWireName: requestedQuality.wireName,
-                        cacheRemoteResponses: corePlan.mediaTimeOffsetMilliseconds == 0
+                        // The stream cache keeps stereo recordings only: a cached mix would
+                        // play for a listener who turned Atmos off (§29.4).
+                        cacheRemoteResponses: corePlan.mediaTimeOffsetMilliseconds == 0 && !corePlan.isAtmos
                     )
                 )
                 Self.startLog.notice("start stage plan source=remote")
@@ -1713,6 +1756,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             _ = record(event) // Core still receives stale observations; native intent/seek do not.
             return
         }
+        if case .ready = event, atmosAttempt?.attemptID == event.attemptID.rawValue {
+            atmosAttempt?.ready = true
+        }
+        if let item = DulcetAtmosFallback.itemFallingBack(event, atmosAttempt: atmosAttempt.map { ($0.attemptID, $0.item) }) {
+            fallBackToStereo(item, attemptID: event.attemptID)
+            return
+        }
         if queueClient.snapshot().snapshot?.currentSession?.attemptId == event.attemptID.rawValue {
             switch event {
             case let .failedBeforeStart(_, error), let .failedAfterPartial(_, _, error):
@@ -1797,6 +1847,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             boundaryTransportRecoveryAttempt = currentPreload.endHeld ? newAttemptID.rawValue : nil
             routeRecoveryFailedAtMilliseconds = 0
             currentPlanIsTranscoded = currentPreload.corePlan?.isTranscoded ?? false
+            atmosAttempt = currentPreload.corePlan?.isAtmos == true
+                ? (newAttemptID.rawValue, currentPreload.track.id, true) : nil
             preload = nil
         }
         if case let .playbackProgressBegan(attemptID, _, mediaPosition) = event,
@@ -2039,7 +2091,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             trackNumber: Int32(clamping: track.trackNumber ?? -1),
             durationMilliseconds: track.duration?.playbackMilliseconds ?? -1,
             sourceContainer: track.sourceContainer?.coreContainer.name,
-            artworkKey: track.artwork.remoteReference?.artworkKey
+            artworkKey: track.artwork.remoteReference?.artworkKey,
+            atmos: track.hasAtmosMix
         )
     }
 
@@ -2248,11 +2301,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             albumTitle: track.albumTitle
         )
         let requestedQuality = nextStreamingQuality
+        let atmos = asksForAtmos(track)
+        inFlight.asksForAtmos = atmos
         if let offline = downloadController?.offlinePlaybackAsset(
             for: track,
             preferredQualityWireName: requestedQuality.wireName,
             allowLowerQualityFallback: !networkAvailable || !serverAvailable
-        ) {
+        ), !(atmos && networkAvailable && serverAvailable && offline.isStreamCache) {
             preload = inFlight
             deliverPreload(DulcetPlaybackPlan(
                 playbackSessionID: DulcetPlaybackSessionID(directive.playbackSessionId),
@@ -2275,7 +2330,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             supportsTranscodingExtension: false,
             deviceProfile: Self.deviceProfile,
             legacyPreference: LegacyPlaybackPreference(format: nil, maxBitRateKbps: nil),
-            legacyTimeOffset: nil
+            legacyTimeOffset: nil,
+            atmos: atmos
         ).withStreamingQuality(quality: requestedQuality)
         let wireSource = self.wireSource
         let identityAccess = accountIdentityAccess
@@ -2311,7 +2367,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     wrapResource: self.cacheWrapper(
                         for: track,
                         qualityWireName: requestedQuality.wireName,
-                        cacheRemoteResponses: corePlan.mediaTimeOffsetMilliseconds == 0
+                        cacheRemoteResponses: corePlan.mediaTimeOffsetMilliseconds == 0 && !corePlan.isAtmos
                     )
                 ))
             }
@@ -3009,9 +3065,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             outputName: DulcetPlaybackStrings.thisDevice,
             volume: 1,
             audioFormat: DulcetAudioFormat(
-                codec: current.sourceContainer?.displayName
-                    ?? DulcetPlaybackStrings.unknownAudioFormat,
-                sampleRateKilohertz: 0
+                codec: atmosPlaying(session.attemptId) ? DulcetPlaybackStrings.dolbyAtmosCodec
+                    : current.sourceContainer?.displayName ?? DulcetPlaybackStrings.unknownAudioFormat,
+                sampleRateKilohertz: 0,
+                isDolbyAtmos: atmosPlaying(session.attemptId)
             ),
             phase: phase,
             seekability: session.seekability.presentationSeekability,
@@ -3384,6 +3441,24 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
     }
 
+    /// The server has no mix of this song after all (error 70 before it started, spec §29.4): the
+    /// same song plays again in stereo, once, from where it was to start, as the core's own
+    /// stereo fallback does. The core is told of a route failure, which holds the queue where
+    /// it is instead of skipping the song as a missing one.
+    private func fallBackToStereo(_ item: DulcetProviderItemID, attemptID: DulcetPlaybackAttemptID) {
+        missingMixItems.insert(item)
+        atmosAttempt = nil
+        let autoplay = pendingStarts[attemptID.rawValue]?.shouldAutoPlay ?? routePlaybackWanted
+        Self.log.notice("atmos mix missing; playing stereo")
+        _ = record(.failedBeforeStart(attemptID: attemptID, error: .transport), awaitingRouteRecovery: true)
+        let transition = queueClient.retryCurrentForRouteRecovery(shouldAutoPlay: autoplay)
+        guard transition.errorKind == nil, let directive = transition.startDirective else {
+            publish(transition)
+            return
+        }
+        start(directive, allowsUnavailableServerProbe: true)
+    }
+
     private func publishUnavailable() {
         emitPresentation(.unavailable)
     }
@@ -3525,6 +3600,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         DulcetPlaybackFailure(coreKind: value).coreName
     }
 
+    private func atmosPlaying(_ attemptID: String) -> Bool {
+        atmosAttempt?.attemptID == attemptID && atmosAttempt?.ready == true
+    }
+
     private static let deviceProfile = PlaybackDeviceProfile(
         name: "Dulcet Apple",
         platform: {
@@ -3541,7 +3620,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         directPlayProfiles: [
             DirectPlayAudioProfile(
                 containers: [.mp3, .mp4, .wav, .flac, .ogg, .adtsaac],
-                audioCodecs: ["mp3", "aac", "alac", "flac", "opus", "vorbis", "pcm"],
+                // E-AC-3 is a Dolby Atmos mix's codec (§29.4): listed so no decision turns one into MP3.
+                audioCodecs: ["mp3", "aac", "alac", "flac", "opus", "vorbis", "pcm", "eac3"],
                 protocols: ["http"],
                 maxAudioChannels: 8
             ),
@@ -3765,7 +3845,8 @@ extension DulcetReaderItem {
             originalReleaseDate: item.originalReleaseDate,
             releaseTypes: item.releaseTypes.split(separator: ",").map(String.init),
             discographyGroup: item.discographyGroup,
-            releaseDate: item.releaseDate
+            releaseDate: item.releaseDate,
+            hasAtmosMix: item.atmos
         )
     }
 

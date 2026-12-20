@@ -6442,6 +6442,62 @@
       }
     },
     {
+      "id": "playback.dolby_atmos",
+      "title": "Dolby Atmos: songs with a mix play in Atmos under Apple Music's Automatic, Always On and Off switch, with the Dolby Atmos mark",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#294-users-and-per-user-data",
+      "gates": [
+        "account:authenticated",
+        "protocol:subsonic-1.16.1"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Core: AtmosAdvertisementTest (a request asks for the mix only from a server advertising dulcetAtmos v1, read once; a failed read plays stereo and asks again) and AtmosPlaybackWireTest in :core:jvmTest. DulcetKit: DolbyAtmosTests (Automatic, Always On and Off against the output and the song's mark; the error-70 stereo fallback rule). The Settings row and the Now Playing mark were drawn on macOS through DulcetKit's own hosting view (not committed); Automatic on the Mac asks for the mix only on an output of more than two channels (ASSUMED rule, spec 29.4). Not yet played on a Mac.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "atmos-app-ui-proof",
+            "reason": "A UI test on this platform must play a song with a mix from a disposable server offering dulcetAtmos v1 and observe the stream request carry rendition=atmos and Now Playing show the mark, then with the setting Off observe a request without rendition and no mark."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "Core: AtmosAdvertisementTest (a request asks for the mix only from a server advertising dulcetAtmos v1, read once; a failed read plays stereo and asks again) and AtmosPlaybackWireTest in :core:jvmTest. DulcetKit: DolbyAtmosTests (Automatic, Always On and Off against the output and the song's mark; the error-70 stereo fallback rule). OBSERVED 2026-12-20 on the cabled test iPhone 11 Pro Max (iOS 27.2.1, Release build of this branch, live Dulcet Server, agent test account): with Automatic, Espresso from Short n' Sweet resolved with atmos=true, the system's audio mixer ran ec+3 with 16 channels spatialized and MediaRemote reported the app's format as Dolby Atmos, active; Now Playing showed Dolby Atmos between the times and the album page's line read Pop, 2025, Dolby Atmos, 17 songs. With Off the same song resolved with atmos=false, played FLAC in stereo, and no Atmos decoder line appeared. Not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "atmos-app-ui-proof",
+            "reason": "A UI test on this platform must play a song with a mix from a disposable server offering dulcetAtmos v1 and observe the stream request carry rendition=atmos and Now Playing show the mark, then with the setting Off observe a request without rendition and no mark."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "Core: AtmosAdvertisementTest (a request asks for the mix only from a server advertising dulcetAtmos v1, read once; a failed read plays stereo and asks again) and AtmosPlaybackWireTest in :core:jvmTest. DulcetKit: DolbyAtmosTests (Automatic, Always On and Off against the output and the song's mark; the error-70 stereo fallback rule). The Settings row and the Now Playing mark were drawn on an iPad simulator through the hosting view; playback is the iPhone's controller. Not yet played on an iPad.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "atmos-app-ui-proof",
+            "reason": "A UI test on this platform must play a song with a mix from a disposable server offering dulcetAtmos v1 and observe the stream request carry rendition=atmos and Now Playing show the mark, then with the setting Off observe a request without rendition and no mark."
+          }
+        },
+        "tvos": {
+          "status": "partial",
+          "reason": "Core: AtmosAdvertisementTest (a request asks for the mix only from a server advertising dulcetAtmos v1, read once; a failed read plays stereo and asks again) and AtmosPlaybackWireTest in :core:jvmTest. DulcetKit: DolbyAtmosTests (Automatic, Always On and Off against the output and the song's mark; the error-70 stereo fallback rule). The Settings row and the Now Playing mark were drawn on an Apple TV simulator through the hosting view. Not yet played on an Apple TV.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "atmos-app-ui-proof",
+            "reason": "A UI test on this platform must play a song with a mix from a disposable server offering dulcetAtmos v1 and observe the stream request carry rendition=atmos and Now Playing show the mark, then with the setting Off observe a request without rendition and no mark."
+          }
+        },
+        "android": {
+          "status": "planned",
+          "reason": "The Android apps do not ask for Dolby Atmos yet (spec 29.4)."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "The Android apps do not ask for Dolby Atmos yet (spec 29.4)."
+        }
+      }
+    },
+    {
       "id": "home.tv_grid_actions",
       "title": "Remote-accessible TV full-grid item actions",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#2941-listen-now",

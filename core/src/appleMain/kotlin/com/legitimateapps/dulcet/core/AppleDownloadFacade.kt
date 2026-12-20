@@ -104,6 +104,8 @@ public class AppleDownloadResumeOutcomeDto internal constructor(
 /** Opaque wrapper around a core-owned, revalidated local playback plan. */
 public class AppleLocalPlaybackPlanDto internal constructor(
     internal val corePlan: LocalPlaybackPlan,
+    /** The file is the stream cache's recording, not a download the person asked for. */
+    public val isStreamCache: Boolean = false,
 ) {
     public val downloadIdentifier: String get() = corePlan.downloadId.value
     public val rawId: String get() = corePlan.identity.rawId
@@ -1035,7 +1037,7 @@ public class AppleDownloadClient(
         ) {
             is OfflinePlaybackPlanResult.Available -> when (policy.verifyOffline(result.plan)) {
                 OfflinePlaybackVerification.Valid -> AppleLocalPlaybackPlanOutcomeDto(
-                    AppleLocalPlaybackPlanDto(result.plan),
+                    AppleLocalPlaybackPlanDto(result.plan, isStreamCache = policy.isCacheOnly(result.plan.identity)),
                     unavailableKind = null,
                     errorKind = null,
                 )
@@ -1602,7 +1604,8 @@ private fun downloadDeviceProfile(): PlaybackDeviceProfile = PlaybackDeviceProfi
     directPlayProfiles = listOf(
         DirectPlayAudioProfile(
             containers = AudioContainer.entries,
-            audioCodecs = listOf("mp3", "aac", "flac", "vorbis", "pcm"),
+            // E-AC-3 is a Dolby Atmos mix's codec (§29.4): listed so no decision turns one into MP3.
+            audioCodecs = listOf("mp3", "aac", "flac", "vorbis", "pcm", "eac3"),
             maxAudioChannels = 8,
         ),
     ),

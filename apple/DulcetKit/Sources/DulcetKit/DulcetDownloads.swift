@@ -37,16 +37,20 @@ public struct DulcetOfflinePlaybackAsset: Sendable {
     public let expectedContainer: DulcetAudioContainer
     public let exactByteLength: Int64
     public let resource: any DulcetPlaybackResourceLoading
+    /// A stream-cache recording, not a download the person asked for: always the stereo song.
+    public let isStreamCache: Bool
 
     public init(
         expectedContainer: DulcetAudioContainer,
         exactByteLength: Int64,
-        resource: any DulcetPlaybackResourceLoading
+        resource: any DulcetPlaybackResourceLoading,
+        isStreamCache: Bool = false
     ) {
         precondition(exactByteLength >= 0)
         self.expectedContainer = expectedContainer
         self.exactByteLength = exactByteLength
         self.resource = resource
+        self.isStreamCache = isStreamCache
     }
 }
 

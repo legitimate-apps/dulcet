@@ -91,6 +91,10 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
     /// mixing option is supplied deliberately -- music takes focus from other audio (spec §12.9).
     private static func applyCategory(to session: AVAudioSession) throws {
         try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+        // Dolby Atmos mixes are multichannel (spec §29.4): say so, as the system asks of a Now
+        // Playing app that provides them, so it renders them spatially where it can.
+        // Never a reason to refuse playback: a session that cannot say it still plays stereo.
+        try? session.setSupportsMultichannelContent(true)
     }
 
     public func deactivate() {

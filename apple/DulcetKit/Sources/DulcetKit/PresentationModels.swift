@@ -389,6 +389,9 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
     /// The album this track belongs to, when the source that produced it knows. The reader's
     /// tracks carry it, so Go to Album needs no library held in memory to find it.
     public let albumID: DulcetProviderItemID?
+    /// Whether the server has a Dolby Atmos mix of this song (spec §29.4). It says nothing about
+    /// what is playing.
+    public let hasAtmosMix: Bool
 
     public init(
         id: DulcetProviderItemID,
@@ -404,7 +407,8 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
         availability: DulcetMediaAvailability = .playable,
         isFavorite: Bool = false,
         downloadState: DulcetDownloadState = .notDownloaded,
-        albumID: DulcetProviderItemID? = nil
+        albumID: DulcetProviderItemID? = nil,
+        hasAtmosMix: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -420,6 +424,7 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
         self.isFavorite = isFavorite
         self.downloadState = downloadState
         self.albumID = albumID
+        self.hasAtmosMix = hasAtmosMix
     }
 
     public var artistNames: [String] {
@@ -584,7 +589,8 @@ extension DulcetTrack {
             availability: availability,
             isFavorite: favorite,
             downloadState: downloadState,
-            albumID: albumID
+            albumID: albumID,
+            hasAtmosMix: hasAtmosMix
         )
     }
 
@@ -603,7 +609,8 @@ extension DulcetTrack {
             availability: availability,
             isFavorite: isFavorite,
             downloadState: state,
-            albumID: albumID
+            albumID: albumID,
+            hasAtmosMix: hasAtmosMix
         )
     }
 }
@@ -628,6 +635,9 @@ public struct DulcetSearchResult: Identifiable, Sendable, Hashable {
     public let sourceContainer: DulcetAudioContainer?
     public let mediaSourceID: String?
     public let artwork: DulcetArtwork
+    /// Whether the server has a Dolby Atmos mix of this song (spec §29.4). It says nothing about
+    /// what is playing.
+    public let hasAtmosMix: Bool
 
     public init(
         id: DulcetProviderItemID,
@@ -642,11 +652,13 @@ public struct DulcetSearchResult: Identifiable, Sendable, Hashable {
         discNumber: Int? = nil,
         trackNumber: Int? = nil,
         sourceContainer: DulcetAudioContainer? = nil,
-        albumID: DulcetProviderItemID? = nil
+        albumID: DulcetProviderItemID? = nil,
+        hasAtmosMix: Bool = false
     ) {
         self.id = id
         self.title = title
         self.kind = kind
+        self.hasAtmosMix = hasAtmosMix
         self.credits = credits
         self.albumTitle = albumTitle
         self.albumID = albumID
@@ -687,7 +699,8 @@ public struct DulcetSearchResult: Identifiable, Sendable, Hashable {
             sourceContainer: sourceContainer,
             mediaSourceID: mediaSourceID,
             artwork: artwork,
-            albumID: albumID
+            albumID: albumID,
+            hasAtmosMix: hasAtmosMix
         )
     }
 }
@@ -865,10 +878,14 @@ public struct DulcetLibraryFailure: Sendable, Hashable {
 public struct DulcetAudioFormat: Sendable, Hashable {
     public let codec: String
     public let sampleRateKilohertz: Double
+    /// The song's Dolby Atmos mix is what plays (spec §29.4): the plan the server accepted asked
+    /// for the mix, after any fallback to stereo. Never just the song having one.
+    public let isDolbyAtmos: Bool
 
-    public init(codec: String, sampleRateKilohertz: Double) {
+    public init(codec: String, sampleRateKilohertz: Double, isDolbyAtmos: Bool = false) {
         self.codec = codec
         self.sampleRateKilohertz = sampleRateKilohertz
+        self.isDolbyAtmos = isDolbyAtmos
     }
 }
 
