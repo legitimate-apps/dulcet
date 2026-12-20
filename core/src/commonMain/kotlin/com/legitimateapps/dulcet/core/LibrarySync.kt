@@ -864,7 +864,8 @@ internal class LibrarySyncRepository(
                     "track" to value.trackNumber,
                     "duration" to duration,
                     "container" to container,
-                    "atmos" to atmos,
+                    // Preserve pre-Atmos keys so upgrading does not rewrite every stereo track.
+                    *(if (value.atmos) arrayOf<Pair<String, Any?>>("atmos" to atmos) else emptyArray()),
                     "mediaSourceId" to value.mediaSourceId,
                     "artworkKey" to value.artworkKey,
                 )

@@ -15,6 +15,29 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 class LibrarySyncTest {
+    @Test fun onlySongsWithAMixAddAtmosToTheLegacyContentKey() = runTest {
+        val store = DulcetDatabaseStore.open(createTestDriver())
+        try {
+            val base = MutableSource(albumCount = 2)
+            val source = object : LibrarySyncSource by base {
+                override suspend fun trackPage(offset: Long, size: Int) =
+                    base.trackPage(offset, size).map { row ->
+                        row.copy(track = row.track.copy(atmos = row.track.id.rawId == "track-1"))
+                    }
+            }
+            val engine = LibrarySyncEngine(LibrarySyncRepository(store))
+            assertIs<LibrarySyncResult.Completed>(engine.synchronize(SERVER, source))
+            val keys = store.driver.strings("SELECT content_key FROM track ORDER BY raw_id")
+            assertEquals(2, keys.size)
+            assertTrue("\"atmos\"" !in keys[0])
+            assertEquals(
+                """{"albumRawId":"album-0","title":"track-0","artistName":null,"artistRawId":null,"albumTitle":"Album","disc":1,"track":1,"duration":30000,"container":"flac","mediaSourceId":null,"artworkKey":null}""",
+                keys[0],
+            )
+            assertTrue("\"atmos\":1" in keys[1])
+        } finally { store.close() }
+    }
+
     @Test fun committedTrackRestoresAtmos() = checkMixes(true)
 
     @Test fun gainingOnlyAtmosChangesTheCommittedTrack() = checkMixes(false, true)
