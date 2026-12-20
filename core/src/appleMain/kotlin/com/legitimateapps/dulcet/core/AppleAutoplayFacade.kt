@@ -61,6 +61,8 @@ public class AppleAutoplayClient(private val databaseName: String) {
         station: AppleQueueStationDto,
         heardRawIds: List<String>,
         count: Int,
+        /** The artist of the queue's last song, so a page does not open on them again. */
+        afterArtist: String?,
         completion: (AppleAutoplayOutcome) -> Unit,
     ): AppleLibraryBrowseOperation {
         val authorization = AppleLibraryReaderIdentityAuthorization.capture(databaseName, request.providerInstanceId)
@@ -81,7 +83,7 @@ public class AppleAutoplayClient(private val databaseName: String) {
             try {
                 val page = RadioSource(coreRequest.providerInstanceId, transport) {
                     if (authorization.currentToken() == null) throw AuthenticatedEndpointFailure(DomainError.Protocol.ServerIdentityChanged)
-                }.songs(station.toStation(), heardRawIds.toSet(), count)
+                }.songs(station.toStation(), heardRawIds.toSet(), count, afterArtist)
                 AppleAutoplayOutcome(page.songs.map(LibraryTrack::toAppleDto), null, returned = page.returned, session = page.session)
             } finally {
                 transport.close()

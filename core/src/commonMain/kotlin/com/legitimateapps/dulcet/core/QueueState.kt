@@ -413,12 +413,20 @@ internal class PersistentQueueStore(
      * Removes every entry after the current one in the order the listener sees. With no current
      * entry everything is upcoming. Entries already played keep their positions (§14.2).
      */
-    fun removeUpcoming(serverId: ServerId): QueueState {
+    fun removeUpcoming(serverId: ServerId): QueueState = removeUpcoming(serverId, endingStation = false)
+
+    /**
+     * [removeUpcoming] for a station's queue: the rows go, the station ends and the repeat mode from
+     * before it returns, all in one transaction.
+     */
+    fun clearUpcomingEndingStation(serverId: ServerId): QueueState = removeUpcoming(serverId, endingStation = true)
+
+    private fun removeUpcoming(serverId: ServerId, endingStation: Boolean): QueueState {
         val state = load(serverId)
         val keep = state.entries.take(state.currentIndex?.plus(1) ?: 0)
             .map(QueueEntry::queueEntryId)
             .toSet()
-        if (keep.size == state.entries.size) return state
+        if (keep.size == state.entries.size) return if (endingStation) endStation(serverId) else state
         val currentEntryId = state.currentIndex?.let(state.entries::get)?.queueEntryId
         val original = selectByOriginalPosition(serverId)
             .filter { it.entry.queueEntryId in keep }
@@ -430,7 +438,8 @@ internal class PersistentQueueStore(
         val rewritten = original.map { row ->
             row.copy(playbackPosition = playbackPositions.getValue(row.entry.queueEntryId))
         }
-        rewriteQueue(serverId, rewritten, currentEntryId, state.repeatMode, state.shuffleState)
+        val repeatMode = if (endingStation) repeatModeToCarry(serverId) else state.repeatMode
+        rewriteQueue(serverId, rewritten, currentEntryId, repeatMode, state.shuffleState, replacesStation = endingStation, station = null)
         return load(serverId)
     }
 

@@ -151,4 +151,51 @@ class RadioSourceTest {
         } }
         assertEquals(listOf("Big"), server.source().page().sections.single { it.id == "moreGenres" }.stations.map { it.title })
     }
+
+    @Test fun aFirstPageWithASongTwiceQueuesItOnceAndStillCountsEveryPlace() = runTest {
+        val server = Server { endpoint, _ -> when (endpoint) {
+            "getOpenSubsonicExtensions" -> """"openSubsonicExtensions":[{"name":"dulcetRadio","versions":[1]}]"""
+            "getDulcetStation" -> """"dulcetStation":{"id":"x:1","title":"Rock","session":"p","song":[${song(1, "A")},${song(2, "B")},${song(1, "A")}]}"""
+            else -> null
+        } }
+        val start = server.source().start(RadioStation("x:1", "Rock", "genre", StationSource.Server.storageValue), "Rock Station", 25)
+        assertEquals(listOf("s1", "s2"), start.songs.map { it.id.rawId })
+        assertEquals(3, start.station.nextOffset)
+        val created = server.source().start(RadioStation("ar-A", "A", "artist", StationSource.Artist.storageValue), "A Station", 25)
+        assertEquals(listOf("s1", "s2"), created.songs.map { it.id.rawId })
+        assertEquals(3, created.station.nextOffset)
+    }
+
+    @Test fun everyPlaceInTheSongListCountsTowardTheNextOffset() = runTest {
+        val server = Server { endpoint, _ -> when (endpoint) {
+            "getDulcetStation" -> """"dulcetStation":{"id":"x:1","song":[${song(1, "A")},null,"junk",${song(3, "B")}]}"""
+            else -> null
+        } }
+        val page = server.source().songs(station(StationSource.Server, "x:1"), emptySet(), 25)
+        assertEquals(listOf("s1", "s3"), page.songs.map { it.id.rawId })
+        assertEquals(4, page.returned)
+    }
+
+    @Test fun aPlainPageDoesNotOpenOnTheArtistThatEndedTheLastOne() = runTest {
+        val server = Server { _, _ -> """"randomSongs":{"song":[${song(1, "A")},${song(2, "B")},${song(3, "C")},${song(4, "A")}]}""" }
+        repeat(5) {
+            val page = server.source().songs(station(StationSource.Genre, "Rock"), emptySet(), 25, afterArtist = "A").songs
+            assertTrue(page.first().credits.first().name != "A", page.map { it.credits.first().name }.toString())
+        }
+    }
+
+    @Test fun anArtistStationNeverPlaysOneArtistTwiceRunningWhileAnotherIsLeft() = runTest {
+        val server = Server { endpoint, _ -> when (endpoint) {
+            "getArtist" -> """"artist":{"id":"ar-A","name":"A"}"""
+            "getTopSongs" -> """"topSongs":{"song":[${(1..3).joinToString { song(it, "A") }}]}"""
+            "getSimilarSongs2" -> """"similarSongs2":{"song":[${(10..30).joinToString { song(it, "B") }}]}"""
+            else -> null
+        } }
+        repeat(5) {
+            val names = server.source().songs(station(StationSource.Artist, "ar-A"), emptySet(), 25, afterArtist = "B").songs
+                .map { it.credits.first().name }
+            assertTrue(names.isNotEmpty())
+            assertTrue((listOf("B") + names).zipWithNext().none { (a, b) -> a == b }, names.toString())
+        }
+    }
 }

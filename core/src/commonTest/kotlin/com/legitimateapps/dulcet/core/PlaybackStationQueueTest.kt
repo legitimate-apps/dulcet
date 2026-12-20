@@ -140,6 +140,85 @@ class PlaybackStationQueueTest {
         assertNull(player.takeAutoplayRequest())
     }
 
+    @Test
+    fun aPageThatArrivesAfterTheListenerWentBackIsStillTaken() {
+        val player = Fixture().controller()
+        player.replaceAndStart(station(1..25))
+        repeat(15) { player.next() }
+        val ask = assertNotNull(player.takeAutoplayRequest(), "nine songs follow the sixteenth")
+        // Back a song while the server answers: ten follow again, so no page is wanted right now.
+        player.previous()
+        val after = player.appendStationPage(ask.key, items(26..50), returned = 25).snapshot
+        assertEquals(names(1..50), after.rawIds(), "the page asked for is the station's next part all the same")
+        assertEquals(50, assertNotNull(after.station).nextOffset)
+    }
+
+    @Test
+    fun aStationThatRanOutBeforeItCouldAskStartsTheNextPageWhenItArrives() {
+        val player = Fixture().controller()
+        val only = assertNotNull(player.replaceAndStart(station(1..1)).startDirective)
+        // Offline: nobody takes the request before the last song ends.
+        player.recordPlaybackEvent(PlaybackEngineEvent.Ready(only.attemptId, 180.seconds, PlaybackSeekability.Seekable))
+        player.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(only.attemptId, 180.seconds))
+        assertNull(player.snapshot().currentSession)
+        // Back online, the request goes out and its page starts playing.
+        val ask = assertNotNull(player.takeAutoplayRequest())
+        assertEquals("song-2", assertNotNull(player.appendStationPage(ask.key, items(2..26), returned = 25).startDirective).itemId.rawId)
+    }
+
+    @Test
+    fun aStationThatRanOutAndWasClearedStaysStopped() {
+        val player = Fixture().controller()
+        val only = assertNotNull(player.replaceAndStart(station(1..1)).startDirective)
+        player.recordPlaybackEvent(PlaybackEngineEvent.Ready(only.attemptId, 180.seconds, PlaybackSeekability.Seekable))
+        player.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(only.attemptId, 180.seconds))
+        player.clearUpcoming()
+        assertNull(player.takeAutoplayRequest(), "a cleared station asks for nothing more")
+    }
+
+    @Test
+    fun threeUnplayablePagesInARowEndAStation() {
+        val player = Fixture().controller()
+        player.replaceAndStart(station(1..1))
+        repeat(2) {
+            player.appendStationPage(assertNotNull(player.takeAutoplayRequest()).key, foreign(it * 25 + 1..it * 25 + 25), returned = 25)
+            assertNotNull(player.snapshot().station, "after ${it + 1} unplayable pages the station goes on")
+        }
+        player.appendStationPage(assertNotNull(player.takeAutoplayRequest()).key, foreign(51..75), returned = 25)
+        assertNull(player.snapshot().station, "the third ends it")
+    }
+
+    @Test
+    fun anotherAccountsStationStartsCountingUnplayablePagesAfresh() {
+        val fixture = Fixture()
+        val player = fixture.controller()
+        player.selectAccount(OTHER)
+        player.replaceAndStart(station(1..1, server = OTHER))
+        player.selectAccount(SERVER)
+        player.replaceAndStart(station(1..1))
+        repeat(2) { player.appendStationPage(assertNotNull(player.takeAutoplayRequest()).key, foreign(it * 25 + 1..it * 25 + 25), returned = 25) }
+        player.selectAccount(OTHER)
+        player.restoreCurrentPaused()
+        player.appendStationPage(assertNotNull(player.takeAutoplayRequest()).key, foreign(1..25), returned = 25)
+        assertNotNull(player.snapshot().station, "one unplayable page on this account is not three")
+    }
+
+    @Test
+    fun clearingUpNextLeavesTheClearedQueueAfterARelaunch() {
+        val fixture = Fixture()
+        val player = fixture.controller()
+        player.replaceAndStart(album(1..3))
+        player.cycleRepeatMode()
+        player.replaceAndStart(station(1..25))
+        player.clearUpcoming()
+        val relaunched = fixture.controller()
+        relaunched.restoreCurrentPaused()
+        val snapshot = relaunched.snapshot()
+        assertEquals(names(1..1), snapshot.rawIds())
+        assertNull(snapshot.station)
+        assertEquals(QueueRepeatMode.All, snapshot.repeatMode)
+    }
+
     private class Fixture {
         private val database = DulcetDatabaseStore.open(createTestDriver()).database
         private var identity = 0
@@ -155,8 +234,10 @@ class PlaybackStationQueueTest {
     private fun items(range: IntRange) = names(range).map { PlaybackQueueItem(ProviderItemId(SERVER, it), 180.seconds) }
     private fun PlaybackQueueSnapshot.rawIds() = entries.map { it.itemId.rawId }
 
-    private fun station(range: IntRange) = PlaybackQueueRequest(
-        items = items(range),
+    private fun foreign(range: IntRange) = names(range).map { PlaybackQueueItem(ProviderItemId("elsewhere", it), 180.seconds) }
+
+    private fun station(range: IntRange, server: String = SERVER) = PlaybackQueueRequest(
+        items = names(range).map { PlaybackQueueItem(ProviderItemId(server, it), 180.seconds) },
         sourceContext = QueueSourceContext(QueueSourceKind.Library, null, "Gorillaz Station"),
         startIndex = 0,
         shuffle = false,
@@ -170,5 +251,8 @@ class PlaybackStationQueueTest {
         shuffle = false,
     )
 
-    private companion object { const val SERVER = "server:station" }
+    private companion object {
+        const val SERVER = "server:station"
+        const val OTHER = "server:other"
+    }
 }

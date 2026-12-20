@@ -276,6 +276,7 @@ internal class PlaybackQueueController(
         takenAutoplayKey = null
         answeredAutoplayKey = null
         finishedAwaitingAutoplayKey = null
+        emptyStationPages = 0
         stopPoint = null
         endHeldForPreload = false
         travel = QueueTravel.Forward
@@ -474,11 +475,12 @@ internal class PlaybackQueueController(
      * starts after all of them. [session] is the order the server pinned for the next page, where it
      * sent one; the station keeps it, a relaunch included.
      *
-     * A song already in the queue is not added again, which also covers a page that overlaps the last
-     * one because the library changed in between. A page of nothing but songs already in the queue
-     * means the station has come round: every song has played, and it goes on from there. A page with
-     * no songs at all starts the station again in a new order, and a station with none left ends, so
-     * AutoPlay can carry on if it is on.
+     * A song already in the queue (played or still to come) is not added again, which also covers a
+     * page that overlaps the last one because the library changed in between. A page of nothing but
+     * songs already in the queue is taken whole, as the station coming round to the start of its order;
+     * this cannot tell that from a server repeating a page. A page with no songs at all starts the
+     * station again in a new order, and a station with none left ends, so AutoPlay can carry on if it
+     * is on. The answer is taken for the station's place even if the listener stepped back meanwhile.
      */
     fun appendStationPage(
         key: String,
@@ -502,7 +504,7 @@ internal class PlaybackQueueController(
         val taken = playable.filter { it.itemId.rawId !in present }
             .ifEmpty { playable.dropWhile { it.itemId == last } }
         emptyStationPages = if (taken.isEmpty()) emptyStationPages + 1 else 0
-        if (emptyStationPages > MAX_EMPTY_STATION_PAGES || (returned == 0 && station.nextOffset == 0)) {
+        if (emptyStationPages >= MAX_EMPTY_STATION_PAGES || (returned == 0 && station.nextOffset == 0)) {
             queues.endStation(serverId)
             autoplayGeneration++
             // Whatever AutoPlay finds next starts where the station's own next song would have.
@@ -530,8 +532,15 @@ internal class PlaybackQueueController(
         return editedTransition()
     }
 
+    /**
+     * Whether [key] is the outstanding request and still describes what this queue wants. A
+     * station's page is wanted for its place in the order whether or not the listener has since
+     * moved back from the low-water mark: turning it away would leave the request taken and never
+     * asked again.
+     */
     private fun QueueState.awaitsAnswer(key: String): Boolean =
-        key == takenAutoplayKey && key != retryableAutoplayKey && answeredAutoplayKey != key && autoplayKey() == key
+        key == takenAutoplayKey && key != retryableAutoplayKey && answeredAutoplayKey != key &&
+            (if (station != null) stationRequestKey() else autoplayKey()) == key
 
     /** Starts the entry after the one the queue finished on, when that finish was waiting for it. */
     private fun startAwaitedEntry(serverId: ServerId, awaited: Boolean): PlaybackQueueTransition? {
@@ -577,12 +586,21 @@ internal class PlaybackQueueController(
         val current = currentIndex ?: return null
         if (station != null) {
             if (entries.size - 1 - current >= STATION_LOW_WATER) return null
-            // The place in the order is the request: adding or removing songs does not change it.
-            return "$autoplayGeneration:station:${station.session}:${station.nextOffset}"
+            return stationRequestKey()
         }
         if (!autoplayIsActive()) return null
         if (entries.size - 1 - current >= AUTOPLAY_LOW_WATER) return null
         return "$autoplayGeneration:${entries.last().queueEntryId.value}"
+    }
+
+    /**
+     * A station's next page as a request: its place in the order. When to ask is [autoplayKey]'s
+     * low-water mark; which answer belongs is this.
+     */
+    private fun QueueState.stationRequestKey(): String? {
+        val station = station ?: return null
+        if (stopPoint == PlaybackStopPoint.EndOfQueue || currentIndex == null) return null
+        return "$autoplayGeneration:station:${station.session}:${station.nextOffset}"
     }
 
     private fun removeUpcomingAutoplay(serverId: ServerId) {
@@ -624,10 +642,12 @@ internal class PlaybackQueueController(
         skippedPastFailures.clear()
         // Cleared means nothing follows; a station would fill it again at once.
         if (queues.load(serverId).station != null) {
-            queues.endStation(serverId)
+            // Rows, station and repeat go together: a relaunch finds the old queue or the cleared one.
+            queues.clearUpcomingEndingStation(serverId)
             autoplayGeneration++
+        } else {
+            queues.removeUpcoming(serverId)
         }
-        queues.removeUpcoming(serverId)
         return editedTransition()
     }
 
@@ -1304,7 +1324,13 @@ internal class PlaybackQueueController(
         }
         // AutoPlay was asked for more and has not answered yet: its first entry starts on arrival.
         val outstanding = takenAutoplayKey?.takeIf { it != answeredAutoplayKey }
-        finishedAwaitingAutoplayKey = outstanding?.takeIf { state.autoplayKey() == it }
+        finishedAwaitingAutoplayKey = if (state.station != null) {
+            // A station never means to end: offline, its request may not have gone out yet, and
+            // its page starts playing whenever it arrives. Clear, replace or a new start cancel that.
+            state.autoplayKey()?.takeIf { it != answeredAutoplayKey }
+        } else {
+            outstanding?.takeIf { state.autoplayKey() == it }
+        }
         return finishQueue(terminalEffects)
     }
 

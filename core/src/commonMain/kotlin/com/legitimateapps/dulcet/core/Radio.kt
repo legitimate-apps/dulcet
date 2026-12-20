@@ -35,7 +35,8 @@ internal data class RadioSection(val id: String, val title: String, val stations
 internal data class RadioPage(val sections: List<RadioSection>)
 
 /**
- * Part of a station's order. [returned] counts every song the server sent, readable or not.
+ * Part of a station's order. [returned] counts every place in the song list the server sent,
+ * whatever is there; [songs] holds the readable ones, each once.
  * [session] is the order the server pinned, to be sent back with the next page; null where the
  * station has no order of its own.
  */
@@ -76,14 +77,14 @@ internal class RadioSource(
      * order. A plain one is drawn at random, and [heard] keeps the songs already queued out of it
      * until there are no others.
      */
-    suspend fun songs(station: QueueStation, heard: Set<String>, count: Int): StationPage = when (station.source) {
+    suspend fun songs(station: QueueStation, heard: Set<String>, count: Int, afterArtist: String? = null): StationPage = when (station.source) {
         StationSource.Server -> serverSongs(station, count)
-        StationSource.Genre -> randomSongs(mapOf("genre" to station.id), station, heard, count)
+        StationSource.Genre -> randomSongs(mapOf("genre" to station.id), heard, count, afterArtist)
         StationSource.Decade -> {
             val from = station.id.toIntOrNull()
-            if (from == null) StationPage(emptyList(), 0) else randomSongs(years(from), station, heard, count)
+            if (from == null) StationPage(emptyList(), 0) else randomSongs(years(from), heard, count, afterArtist)
         }
-        StationSource.Artist -> artistSongs(station.id, station, heard, count)
+        StationSource.Artist -> artistSongs(station.id, heard, count, afterArtist)
     }
 
     private suspend fun serverSongs(station: QueueStation, count: Int): StationPage {
@@ -92,8 +93,8 @@ internal class RadioSource(
             "offset" to "${station.nextOffset}", "size" to "${count.coerceIn(1, MAX_PAGE)}",
         )) ?: return StationPage(emptyList(), 0)
         val content = stationContent(body)
-        val songs = content.objects("song")
-        return StationPage(songs.tracks(), songs.size, content.text("session") ?: station.session)
+        return StationPage(content.objects("song").tracks().distinctBy { it.id }, content.places("song"),
+            content.text("session") ?: station.session)
     }
 
     private fun stationContent(body: String): JsonObject =
@@ -118,10 +119,9 @@ internal class RadioSource(
                 "artistId" to station.id, "session" to session, "offset" to "0", "size" to "${count.coerceIn(1, MAX_PAGE)}",
             ))
             val content = stationContent(body)
-            val songs = content.objects("song")
             val id = content.text("id") ?: throw LibraryRequestFailure(DomainError.Protocol.MalformedEnvelope)
-            return StationStart(songs.tracks(), QueueStation(
-                StationSource.Server, id, title, content.text("session") ?: session, songs.size,
+            return StationStart(content.objects("song").tracks().distinctBy { it.id }, QueueStation(
+                StationSource.Server, id, title, content.text("session") ?: session, content.places("song"),
             ))
         }
         val first = QueueStation(source, station.id, title, newStationSession(), 0)
@@ -197,7 +197,7 @@ internal class RadioSource(
     }
 
     private suspend fun randomSongs(
-        filter: Map<String, String>, station: QueueStation, heard: Set<String>, count: Int,
+        filter: Map<String, String>, heard: Set<String>, count: Int, afterArtist: String?,
     ): StationPage {
         val body = optional("getRandomSongs", filter + ("size" to "${count * RANDOM_FACTOR}"))
             ?: return StationPage(emptyList(), 0)
@@ -207,13 +207,13 @@ internal class RadioSource(
         // With others left, a page ends rather than play one artist twice running; the next page
         // draws again. A pool of one artist plays on.
         val strict = pool.mapTo(mutableSetOf()) { it.artistName }.size > 1
-        val page = spreadArtists(pool, after = null, stopWhenStuck = strict).take(count)
+        val page = spreadArtists(pool, after = afterArtist, stopWhenStuck = strict).take(count)
         return StationPage(page, page.size)
     }
 
     /** About one song in three by the artist, opening on one, and the rest by artists like them. */
     private suspend fun artistSongs(
-        artistId: String, station: QueueStation, heard: Set<String>, count: Int,
+        artistId: String, heard: Set<String>, count: Int, afterArtist: String?,
     ): StationPage {
         val artist = optional("getArtist", mapOf("id" to artistId))
             ?.let { parseLibraryEnvelope(it)?.payload?.get("artist") as? JsonObject }
@@ -239,7 +239,10 @@ internal class RadioSource(
         }
         val others = spreadArtists(othersLeft.ifEmpty { similar }.shuffled(), after = null)
         val theirs = ownLeft.ifEmpty { own }.shuffled()
-        val page = interleave(theirs, others, count)
+        // The mix, then spaced so no artist plays twice running while another is left; a page
+        // that would have to ends early, and the next one draws again.
+        val mixed = interleave(theirs, others, count)
+        val page = spreadArtists(mixed, after = afterArtist, stopWhenStuck = mixed.mapTo(mutableSetOf()) { it.artistName }.size > 1)
         return StationPage(page, page.size)
     }
 
@@ -355,6 +358,13 @@ private fun JsonObject.objects(name: String): List<JsonObject> = when (val value
     is JsonArray -> value.filterIsInstance<JsonObject>()
     is JsonObject -> listOf(value)
     else -> emptyList()
+}
+
+/** How many places the list [name] has, readable or not: a lone object is one. */
+private fun JsonObject.places(name: String): Int = when (val value = get(name)) {
+    is JsonArray -> value.size
+    is JsonObject -> 1
+    else -> 0
 }
 
 private fun JsonObject.text(name: String): String? =
