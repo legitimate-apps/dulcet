@@ -8413,6 +8413,11 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-20 — Server Sound Check recovery (§29).** Preserve FLAC timestamps, require
+an opening frame at zero, check CRCs and independently verify both frame ends and the
+cumulative sample count before accepting errors in the final half second. Reopen
+pending retries once, resume after I/O saturation and exclude scan and transcode waits from the attempt deadline.
+
 **2026-12-20 — Search by lyric on Apple platforms (§18.1).** The Apple reader can
 supplement name matches with playable song rows carrying the best matching line
 from servers advertising version 1 of `dulcetLyricsSearch`.
@@ -16515,15 +16520,42 @@ the ordinary v1 track upserts and record each changed track’s source directly.
 can pick up the latest loudness fields without a fresh snapshot.
 
 The 30-minute attempt limit includes path resolution, decoding and the final file identity check.
-For FLAC with an ID3v1 trailer, ffmpeg reads a local byte range ending before that 128-byte tag.
+Time waiting for a scan or listener transcode before any process launch is excluded.
+For native `.flac` files the server reads STREAMINFO after any leading ID3v2 tags and
+passes the entire file to ffmpeg, including any ID3v1 trailer. One strict ffmpeg decode
+uses `-copyts -xerror -err_detect crccheck+explode`. Before asetpts resets the timeline
+for the loudness filter, ashowinfo must report a first timestamp of zero, even on clips
+shorter than half a second. The worker sums the sample counts, including queued clean
+frames reported after a decoder diagnostic. Trailing junk therefore cannot remove an already decoded final frame.
+
+With a declared sample count, the decoded count must reach the final 0.5 seconds and must
+not exceed the total, even on a successful exit. A timestamp discontinuity before that
+boundary withholds the song. Within the tail the worker counts decoded samples in order,
+ignoring timestamp jumps. A FLAC decoder error (including a CRC failure) is tolerated only
+after that much clean audio. Without a declared total, any decoder error withholds the song.
+
+Only an otherwise recoverable failure launches ffprobe under the same attempt deadline.
+It reads through the file independently of the strict decoder. Each decoded frame's start
+plus its actual sample count must fit the declared total. A missing timestamp continues
+from the preceding frame end. Even if timestamps restart, the probe's cumulative sample
+count must be at least the strict decode's count and at most the declared total. Once
+both the frame end and cumulative count reach that total, the worker ignores a single
+final untimed FFmpeg 6 report only when its byte offset equals the file size and its
+sample count matches the preceding frame. The probe must succeed. Its audio never contributes
+to the measurement. All paths retain the catalog duration and file identity checks.
+
+Schema version 14 clears pending retry records once so the first pass can try those files
+immediately. Completed measurements and tags are unchanged.
+
 Undefined momentary levels during silence count toward duration but contribute no energy. A finite
 integrated loudness and peak are still required.
-ffmpeg errors, changes to the file and decoded output short by more than the greater of 250 ms
+Unrecovered ffmpeg errors, changes to the file and decoded output short by more than the greater of 250 ms
 and 2% of catalog duration leave the song pending. After the pass drains, the worker wakes for
 retries due after 10 seconds and one minute, plus up to 20% jitter. After three failures a later
 startup or catalog pass can retry after a six-hour cooldown with the same jitter. A blocked kernel
 call can outlive cancellation. At most eight isolated I/O tasks can remain occupied, and saturation
-stops further submissions without counting unattempted songs as failures.
+defers submissions without counting unattempted songs as failures. The coordinator checks
+for recovery after five seconds and resumes without needing another scan.
 
 `--loudness-workers` (`DULCET_LOUDNESS_WORKERS`) accepts 0 to 4, default 1, with 0 disabling analysis.
 The startup scan reserves its slot first. Workers run ffmpeg under `nice -n 19` and check for active

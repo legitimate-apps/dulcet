@@ -246,6 +246,8 @@ object Schema {
         """.trimIndent(),
         // The former index cannot prove which track incarnation supplied its text.
         "DELETE FROM lyric_index; DELETE FROM lyric_source;",
+        // Give pending files one fresh attempt with final-frame recovery.
+        "DELETE FROM loudness_retry;",
     )
 
     private fun installLyrics(s: Db.Session) = with(s) {
