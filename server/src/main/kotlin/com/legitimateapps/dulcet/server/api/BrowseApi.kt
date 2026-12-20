@@ -58,9 +58,15 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
         },
         "searchDulcetLyrics" to { call ->
             val user = call.user.id
-            val hits = ctx.lyricsSearch.find(call.required("query"), call.size("count", 20),
-                call.int("offset", 0).coerceAtLeast(0), ctx.access.catalogPredicate(user, "track", "t"))
-            val songs = catalog.songsById(user, hits.keys.toList(), "song")
+            val epoch = ctx.lyricsSearch.epoch()
+            val hits = ctx.lyricsSearch.find(call.required("query"),
+                call.param("count")?.let { it.toIntOrNull() ?: -1 } ?: 20,
+                call.param("offset")?.let { it.toIntOrNull() ?: -1 } ?: 0,
+                ctx.access.catalogPredicate(user, "track", "t"))
+            val songs = db.read {
+                if (epoch == ctx.lyricsSearch.epoch()) catalog.songsById(user, hits.keys.toList(), "song")
+                else emptyList()
+            }
             withListens(ctx, songs)
             ok { child("dulcetLyricsSearch") {
                 emptyList("song")

@@ -8393,6 +8393,9 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-20 — Lyric search limits and refresh (§29.5.1).** Catalog changes retire previous
+lyrics atomically. Bound query size, paging and indexed text. Standalone scans wait for indexing.
+
 **2026-12-20 — Search by lyric (§29.5).** `dulcetLyricsSearch` v1 returns visible songs and
 matching lines from local lyrics. The existing `search3` response is unchanged.
 
@@ -16448,7 +16451,8 @@ them.
   `similarSongs2` with normal `song` children. **OBSERVED:** `SimilarSongsTest` exercises the
   REST handlers with scanned disposable fixtures.
 - Advertised extensions: `formPost` 1, `songLyrics` 1 and 2, `transcodeOffset` 1, `transcoding` 1
-  and `dulcetLibrary` 1.
+  and `dulcetLibrary` 1. Dulcet also advertises `dulcetAtmos` 1, `dulcetHome` 1 and 2,
+  `dulcetRadio` 1 and `dulcetLyricsSearch` 1. Routes, Discover and Wishlist depend on configuration.
 - Authentication accepts token plus salt and plain or `enc:` passwords. Passwords are kept with
   AES-GCM under a key in the data folder, because token authentication needs the plaintext.
 - Client-address trust is opt-in: `trusted-proxies` / `DULCET_TRUSTED_PROXIES` is a comma-separated
@@ -16792,14 +16796,18 @@ Lyrics are served as `getLyricsBySongId` (songLyrics, with `kind: "main"` for v2
 #### 29.5.1 Search by lyric
 
 `dulcetLyricsSearch` version 1 (REST only) adds `searchDulcetLyrics`. It takes a required
-`query`, a `count` (default 20, maximum 500) and a zero-based `offset` (default 0).
+`query`, a `count` (default 20, range 1–100) and a zero-based `offset` (default 0, range 0–500).
+Invalid pages return no matches. Query limits are 1,024 raw characters, 512 normalized characters
+and 32 words. Form bodies are capped at 64 KiB.
 The response is `dulcetLyricsSearch.song[]`. Each entry is a `search3` song with one extra
 string field, `line`, containing the best matching lyric line without timing or formatting tags.
 Folder visibility applies before paging. An exact phrase precedes nearby words in any order,
 then words anywhere in the song, then approximate lines. Case, accents and punctuation are ignored.
 
 The server indexes local sidecars and embedded lyrics in the background on startup and after
-scans. Results can be partial during a build. Indexing and search never contact LRCLIB.
+scans. Results can be partial during a build. Standalone scans wait for the refresh.
+Catalog changes retire stale lyrics transactionally. Search skips sources above 256 KiB
+and bounds expanded text per song. Indexing and search never contact LRCLIB.
 
 ### 29.6 Importer
 

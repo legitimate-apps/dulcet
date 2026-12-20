@@ -268,6 +268,7 @@ fun main(argv: Array<String>) {
         "scan" -> {
             val result = ctx.scanner.scan()
             kotlinx.coroutines.runBlocking { ctx.wishFulfilment.drain() }
+            ctx.lyricsSearch.awaitIdle()
             println("scan: $result")
         }
         "user" -> userCommand(ctx, positional.drop(1), options)

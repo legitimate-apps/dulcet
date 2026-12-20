@@ -130,6 +130,11 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
 
     private suspend fun dispatch(call: ApplicationCall) {
         val method = call.parameters["method"].orEmpty().removeSuffix(".view")
+        val lyricSearch = method == "searchDulcetLyrics"
+        if (lyricSearch && call.request.queryString().length > 65536) {
+            call.respond(io.ktor.http.HttpStatusCode.PayloadTooLarge)
+            return
+        }
         val directory = method == "getDulcetConnections"
         if (directory) {
             call.response.headers.append("Cache-Control", "private, no-store")
@@ -154,7 +159,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         if (call.request.httpMethod == HttpMethod.Post) {
             val type = call.request.contentType()
             if (type.match(ContentType.Application.FormUrlEncoded)) {
-                val text = if (directory) {
+                val text = if (directory || lyricSearch) {
                     if ((call.request.headers["Content-Length"]?.toLongOrNull() ?: 0) > 65536) {
                         call.respond(io.ktor.http.HttpStatusCode.PayloadTooLarge); return
                     }
@@ -169,7 +174,10 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
                 } else call.receiveText()
                 merge(text)
             }
-            else body = call.receiveText()
+            else if (lyricSearch) {
+                call.respond(io.ktor.http.HttpStatusCode.UnsupportedMediaType)
+                return
+            } else body = call.receiveText()
         }
         val format = when (merged["f"]?.firstOrNull()) {
             "json" -> Format.JSON
