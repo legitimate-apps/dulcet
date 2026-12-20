@@ -418,7 +418,7 @@ private struct DulcetRadioTile: View {
         Text(station.title)
             .font(.system(size: DulcetRadioMetrics.nameSize(station.title, preferred: nameSize,
                                                             width: width - 2 * DulcetSpacing.sm), weight: .bold))
-            .foregroundStyle(.white)
+            .dulcetForeground(.primaryTextOnArtworkTint)
             .lineLimit(2)
             .minimumScaleFactor(0.5)
             .multilineTextAlignment(.leading)
@@ -434,7 +434,7 @@ private struct DulcetRadioTile: View {
         } else if let playing {
             Image(systemName: playing.isPlaying ? "waveform" : "pause.fill")
                 .font(.footnote.weight(.bold))
-                .foregroundStyle(.white)
+                .dulcetForeground(.labelOnAccentFill)
                 .symbolEffect(.variableColor.iterative, isActive: playing.isPlaying)
                 .frame(width: DulcetRadioMetrics.badgeSize, height: DulcetRadioMetrics.badgeSize)
                 .background(Color.dulcetAccent, in: Circle())
@@ -457,7 +457,7 @@ struct DulcetRadioArt: View {
             .overlay(alignment: .topTrailing) {
                 Image(systemName: symbol)
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .dulcetForeground(.secondaryTextOnArtworkTint)
                     .padding(DulcetSpacing.sm)
                     .accessibilityHidden(true)
             }
@@ -519,7 +519,7 @@ private struct DulcetRadioList: View {
                                 // Apple's rows end in a chevron; a playing station shows it plays.
                                 Image(systemName: playing?.isPlaying == true ? "waveform" : "chevron.forward")
                                     .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(playing == nil ? Color.secondary : Color.dulcetAccent)
+                                    .dulcetForeground(playing == nil ? .secondaryTextOnControl : .accentIconOnWindow)
                                     .symbolEffect(.variableColor.iterative, isActive: playing?.isPlaying == true)
                             }
                         }
