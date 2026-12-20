@@ -8369,8 +8369,8 @@ and Library sits beside the account button and still shrinks on scrolling.
 **2026-12-19 — Radio in the apps: a station is a queue that grows (§29.11).** iPhone, iPad and Mac gain a Radio tab
 between New and Library; Apple TV and Android keep theirs. A tap on a station plays it. The queue keeps the station with
 it (schema 16: source, id, title, the server's pinned `session` and the next `offset`), asks for the next page with fewer
-than ten songs left, adds a page's songs at the end without moving or repeating any already queued, and carries on after a
-relaunch. Shuffle and Repeat do not apply while a station plays; the repeat mode it replaced returns with the next queue.
+than ten songs left, adds a page's songs at the end without moving any already queued, drops those it already holds
+unless the page holds nothing else (the station has come round and goes on from there), and carries on after a relaunch. Shuffle and Repeat do not apply while a station plays; the repeat mode it replaced returns with the next queue.
 Create Station asks `getDulcetStation?artistId=` on a server that offers `dulcetRadio`. A server without it gets the same
 page from `getGenres`, `getRandomSongs` and `getAlbumList2`, and artist stations from `getTopSongs` and
 `getSimilarSongs2`, leaving out songs the queue already holds.
@@ -16834,15 +16834,21 @@ names of `you`, `unheard` and `rest` as they are.
 A station is a queue (`QueueStation`, stored on `queue_state`): its source (`server` for `dulcetRadio`'s own ids, else
 `genre`, `decade` or `artist`), id, title, `session` and next `offset`. The first page is 25 songs. The queue asks for the
 next 25 through the AutoPlay request path when fewer than ten follow the current song; one page is asked for at a time,
-keyed on the station's place, so adding or removing songs does not ask again. A page's songs already in the queue are
+keyed on the station's place: the answer is taken for that place even if the listener has since stepped back above the
+ten-song mark, so it is never asked for twice and never lost. A station that runs out before its request could go out
+(offline) starts the page's first song when it arrives, unless it was cleared or replaced. A page's songs already in the queue are
 dropped (a rescan can shift the server's order); a page of only those means the order came round and is taken whole. The
-next `offset` counts every song the server sent, readable here or not, and the reply's `session` replaces the one sent.
+next `offset` counts every place in the song list the server sent, readable here or not; a song sent twice is queued once.
+The reply's `session` replaces the one sent.
 An empty page at the start ends the station, later one starts a fresh session at offset 0, and three pages in a row with
-nothing playable end it; AutoPlay then carries on if it is on. Clear Up Next ends the station. Plain stations draw
+nothing playable end it (the third does); AutoPlay then carries on if it is on. Clear Up Next ends the station, restores
+the repeat mode and removes the upcoming songs in one transaction. A station's first page plays only if the listener chose
+nothing else while it loaded, and a station is known by its source and id together. Plain stations draw
 `getRandomSongs` three times over and leave out songs already queued until none are left; a page ends rather than play
-one artist twice running while others are in the draw (OBSERVED on a real library: a Big Beat station played seven songs
-by one artist in a row before this rule); an artist's opens on one of
-theirs and is about one song in three by them, the rest from `getSimilarSongs2`, topped up by AutoPlay's own search.
+one artist twice running while others are in the draw, counting the artist of the song the queue ends on (OBSERVED on a
+real library: a Big Beat station played seven songs by one artist in a row before this rule); an artist's opens on one of
+theirs and is about one song in three by them, the rest from `getSimilarSongs2`, topped up by AutoPlay's own search, spaced
+by the same rule.
 
 ## 30. Dulcet API
 
