@@ -2632,6 +2632,28 @@ Play Next and Add to Queue use the existing brief toast notice, claimed once aft
 an empty-player addition starts playback without an extra notice. TV queue editing uses named
 Move Up/Down and Remove actions in place of swipe gestures.
 
+### 12.14 Sound Check
+
+On iPhone, iPad, Mac and Apple TV, Settings places Sound Check beside Dolby Atmos. The switch
+defaults to off and belongs to the device. A change leaves the playing item alone and rebuilds
+the next preload unless the handoff has already begun.
+
+Use the song's gain in dB and linear peak from OpenSubsonic `replayGain.trackGain` and
+`replayGain.trackPeak`, or Dulcet API v1 `loudness.trackGainDb` and `loudness.trackPeak`.
+Migration 17 adds nullable values to both song stores. Streams, cached files and downloads
+use the same metadata. Existing rows have no level until refreshed.
+
+For stereo, add 2 dB to the track gain (ReplayGain 2.0 reference −18 LUFS, target −16 LUFS).
+Cap at 0 dB and, for a positive peak, at −20 log₁₀(peak) dB. Install attenuation on the
+AVPlayerItem at time zero before insertion. Each side of a gapless transition or crossfade
+retains its own mix. Listener volume stays independent. Off, unknown gain and actual Atmos
+renditions bypass processing. A stereo fallback uses the song's level.
+
+[Apple Support](https://support.apple.com/en-gb/109331) describes song leveling.
+[Mastered for iTunes, p. 5](https://www.apple.com/tm/itunes/mastered-for-itunes/docs/mastered_for_itunes.pdf#page=5)
+also describes album leveling. Dulcet always uses track gain, including in an album.
+Matching Apple's target of −16 LUFS is ASSUMED. Neither source specifies that number.
+
 ---
 
 ## 13. Security
@@ -8355,6 +8377,9 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-20 — Sound Check (§12.14).** Apple clients retain per-song loudness in both
+SQLite stores and optionally attenuate stereo items independently from the start.
 
 **2026-12-20 — Incremental Sound Check updates (§29.2).** Measurement batches publish ordinary
 track revisions to existing v1 cursors. Incomplete decodes stay pending and retry with backoff.
