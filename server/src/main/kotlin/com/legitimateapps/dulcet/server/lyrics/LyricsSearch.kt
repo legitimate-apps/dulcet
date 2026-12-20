@@ -11,6 +11,7 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import kotlin.concurrent.thread
 
+private val displayWord = Regex("""[\p{L}\p{N}][\p{L}\p{N}\p{M}'’]*""")
 private val tags = Regex("""<[^<>]*>|\[[^\[\]]*]""")
 private val separators = Regex("""[^\p{L}\p{N}]+""")
 private val apostrophes = Regex("['’]")
@@ -137,7 +138,7 @@ internal class LyricsSearch(private val db: Db, private val root: Path, private 
         true
     }
 
-    private data class Hit(val id: String, val lines: String, val stamp: String)
+    private data class Hit(val id: String, val lines: String, val stamp: String, val listeners: Long)
 
     fun find(raw: String, count: Int, offset: Int, visible: String): Map<String, String> {
         if (count !in 1..100 || offset !in 0..500 || raw.length > 1024) return emptyMap()
@@ -145,111 +146,154 @@ internal class LyricsSearch(private val db: Db, private val root: Path, private 
         if (phrase.isEmpty() || phrase.length > 512) return emptyMap()
         val terms = phrase.split(' ')
         if (terms.size > 32) return emptyMap()
-        val distinct = terms.distinct()
         val exact = "\"$phrase\""
-        fun near(tokens: List<String>) = "NEAR(" + tokens.joinToString(" ") { "\"$it\"" } + ", 8)"
-        val nearby = near(distinct)
-        val all = distinct.joinToString(" AND ") { "\"$it\"" }
-        val tiers = mutableListOf(exact)
-        if (terms.size > 1) {
-            tiers += "$nearby NOT $exact"
-            tiers += "($all) NOT $nearby"
-        }
         val hits = linkedMapOf<String, String>()
         val stamps = mutableMapOf<String, String>()
-        var skip = offset
-        // Read through each tier just once, leaving skipped lyric bodies in SQLite.
-        fun candidates(match: String, limit: Int) = db.read {
-            query("""SELECT s.track_id, f.lines, s.stamp FROM lyric_index(?) f
+        // The pool and tie order are independent of the requested page. Preserve exact
+        // matches separately so a common fragment cannot evict them.
+        fun candidates(match: String, limit: Int = POOL) = db.read {
+            query("""SELECT s.track_id, f.lines, s.stamp, coalesce(p.listeners,0) AS listeners FROM lyric_index(?) f
                 JOIN lyric_source s ON s.id=f.rowid JOIN track t ON t.id=s.track_id
-                WHERE $visible ORDER BY f.rowid LIMIT ?""", match, limit + skip) {
-                if (skip > 0) {
-                    skip--
-                    null
-                } else Hit(it.string("track_id"), it.string("lines"), it.string("stamp"))
-            }.filterNotNull()
-        }
-        fun currentHits(): Map<String, String> {
-            if (hits.isEmpty()) return hits
-            val sources = db.read {
-                query("""SELECT s.track_id, s.stamp, t.lyrics_sidecar FROM lyric_source s
-                    JOIN track t ON t.id=s.track_id WHERE $visible AND s.track_id IN
-                    (${hits.keys.joinToString(",") { "?" }})""", *hits.keys.toTypedArray()) {
-                    it.string("track_id") to (it.string("stamp") to it.stringOrNull("lyrics_sidecar"))
-                }.toMap()
-            }
-            return hits.filterKeys { id ->
-                val (stamp, path) = sources[id] ?: return@filterKeys false
-                stamp == stamps[id] && (stamp.isEmpty() || stamp.substringBefore(':') == identity(path))
+                LEFT JOIN track_popularity p ON p.track_id=t.id
+                WHERE $visible ORDER BY f.rowid LIMIT ?""", match, limit) {
+                Hit(it.string("track_id"), it.string("lines"), it.string("stamp"), it.long("listeners"))
             }
         }
-        for (match in tiers) {
-            for (hit in candidates(match, count - hits.size)) {
-                hits[hit.id] = bestLine(hit.lines, phrase, distinct).text
-                stamps[hit.id] = hit.stamp
-            }
-            if (hits.size == count) return currentHits()
+        fun rank(pool: List<Hit>) = pool.mapNotNull { hit ->
+            bestLine(hit.lines, terms)?.let { hit to it }
         }
 
-        // Keep the number of NEAR expressions bounded even for long sentences.
-        if (distinct.size >= 2 && skip < 256) {
-            val anchors = distinct.sortedByDescending { it.length }.take(7)
-            val fuzzySkip = skip
-            skip = 0
-            val pool = linkedMapOf<String, Hit>()
-            fun collect(expression: String) {
-                candidates("($expression) NOT ($all)", 256 - pool.size).forEach { pool[it.id] = it }
+        val ranked = rank(candidates(exact)).toMutableList()
+        if (terms.size > 1 && ranked.count { it.second.score == EXACT } < count + offset) {
+            val alternatives = fragments(terms)
+            val pool = candidates("(${alternatives.joinToString(" OR ")}) NOT $exact")
+            // A common fragment can fill the pool before a rarer fragment
+            // contributes even one hit. On overflow reserve a share for
+            // each possible edit position, then fill unused slots in order.
+            val reserved = if (pool.size < POOL) emptyList() else alternatives.flatMap {
+                candidates("($it) NOT $exact", POOL / alternatives.size)
             }
-            // Prefer matching stems before considering a lone (possibly common) intact word.
-            if (anchors.size <= 4 && anchors.all { it.length >= 3 }) {
-                val stems = anchors.joinToString(" ") { "\"${it.take(3)}\"*" }
-                collect("NEAR($stems, 8)")
-            }
-            val groups = mutableListOf<String>()
-            for (i in anchors.indices) {
-                if (anchors.size < 5) groups += near(anchors.filterIndexed { k, _ -> k != i })
-                else for (j in 0 until i) groups += near(anchors.filterIndexed { k, _ -> k != i && k != j })
-            }
-            collect(groups.joinToString(" OR "))
-            val minimum = distinct.size * 2 - if (distinct.size >= 4) 3 else 2
-            pool.values.map { it.id to bestLine(it.lines, phrase, distinct, fuzzy = true) }
-                .filter { it.second.score >= minimum }
-                .sortedByDescending { it.second.score }.drop(fuzzySkip).take(count - hits.size)
-                .forEach { (id, line) ->
-                    hits[id] = line.text
-                    stamps[id] = pool.getValue(id).stamp
-                }
+            ranked += rank((reserved + pool).distinctBy { it.id }.take(POOL))
         }
-        return currentHits()
+        for ((hit, line) in ranked.sortedWith(
+            compareByDescending<Pair<Hit, Match>> { it.second.score }.thenByDescending { it.second.occurrences }
+                .thenByDescending { it.first.listeners }
+        ).drop(offset).take(count)) {
+            hits[hit.id] = line.text
+            stamps[hit.id] = hit.stamp
+        }
+        if (hits.isEmpty()) return hits
+        val sources = db.read {
+            query("""SELECT s.track_id, s.stamp, t.lyrics_sidecar FROM lyric_source s
+                JOIN track t ON t.id=s.track_id WHERE $visible AND s.track_id IN
+                (${hits.keys.joinToString(",") { "?" }})""", *hits.keys.toTypedArray()) {
+                it.string("track_id") to (it.string("stamp") to it.stringOrNull("lyrics_sidecar"))
+            }.toMap()
+        }
+        return hits.filterKeys { id ->
+            val (stamp, path) = sources[id] ?: return@filterKeys false
+            stamp == stamps[id] && (stamp.isEmpty() || stamp.substringBefore(':') == identity(path))
+        }
     }
 
-    private data class Match(val text: String, val score: Int)
-
-    private fun bestLine(lines: String, phrase: String, terms: List<String>, fuzzy: Boolean = false): Match {
-        var best = ""
-        var score = -1
-        for (line in lines.lineSequence()) {
-            val normalized = words(line)
-            if (" $phrase " in " $normalized ") return Match(line, Int.MAX_VALUE)
-            val tokens = normalized.split(' ')
-            var points = 0
-            for (term in terms) {
-                points += when {
-                    term in tokens -> 2
-                    fuzzy && term.length >= 3 && tokens.any { oneEdit(term, it) } -> 1
-                    else -> 0
-                }
-            }
-            if (fuzzy && terms.size <= tokens.size && (0..tokens.size - terms.size).any { start ->
-                    terms.indices.all { oneEdit(terms[it], tokens[start + it]) }
-                }) points += 2
-            else if (fuzzy && terms.size <= 3 && points <= (terms.size - 1) * 2) continue
-            if (points > score) {
-                score = points
-                best = line
+    // Removing the damaged word leaves two intact phrases. A gap of two
+    // also covers a missing word beside the removed one. Bound FTS work
+    // on long queries, then check every word against the original lines.
+    private fun fragments(terms: List<String>): Set<String> {
+        val window = terms.take(6)
+        fun quote(tokens: List<String>) = tokens.joinToString(" ", "\"", "\"")
+        val groups = linkedSetOf(quote(window.drop(1)), quote(window.dropLast(1)))
+        if (window.size == 3) {
+            // Keep a middle typo within one word. For a gap, require
+            // the other two words to be adjacent.
+            groups += "NEAR(${quote(window.take(1))} ${quote(window.drop(2))}, 1)"
+            for (i in 1..2) groups += "NEAR(${quote(window.take(i))} ${quote(window.drop(i))}, 1)"
+        } else {
+            for (i in 1 until window.lastIndex) {
+                groups += "NEAR(${quote(window.take(i))} ${quote(window.drop(i + 1))}, 2)"
             }
         }
-        return Match(best, score)
+        if (terms.size == 2 && terms.all { it.length >= 4 }) {
+            groups += terms.joinToString(" ", "NEAR(", ", 0)") { "\"${it.take(3)}\"*" }
+        }
+        return groups
+    }
+
+    private companion object {
+        const val POOL = 600
+        const val EXACT = 4
+        const val TYPO = 3
+        const val MISSING = 2
+        const val EXTRA = 1
+    }
+
+    private data class Match(val text: String, val score: Int, val occurrences: Int)
+    private data class Span(val start: Int, val end: Int, val score: Int)
+
+    private fun bestLine(lines: String, terms: List<String>): Match? {
+        val text = lines.split('\n')
+        val tokens = mutableListOf<String>()
+        val lineOf = mutableListOf<Int>()
+        for ((i, line) in text.withIndex()) {
+            val normalized = words(line)
+            if (normalized.isEmpty()) continue
+            for (token in normalized.split(' ')) {
+                tokens.add(token)
+                lineOf.add(i)
+            }
+        }
+        val n = terms.size
+        var best: Span? = null
+        var occurrences = 0
+        for (start in tokens.indices) {
+            fun accept(length: Int, score: Int) {
+                val end = start + length - 1
+                // One word per line, plus one possible omitted lyric word.
+                if (lineOf[end] - lineOf[start] > n) return
+                if (score == best?.score) occurrences++
+                if (score > (best?.score ?: 0)) {
+                    occurrences = 1
+                    best = Span(start, end, score)
+                }
+            }
+            // A single edit must explain the first mismatch. The rest must be exact.
+            fun tail(q: Int, t: Int) = start + t + n - q <= tokens.size &&
+                (q until n).all { terms[it] == tokens[start + t + it - q] }
+            val i = terms.indices.firstOrNull { start + it >= tokens.size || terms[it] != tokens[start + it] }
+            if (i == null) {
+                accept(n, EXACT)
+                continue
+            }
+            if (n == 1) continue
+            if (start + i < tokens.size && oneEdit(terms[i], tokens[start + i]) && tail(i + 1, i + 1)) {
+                accept(n, TYPO)
+            }
+            if (n >= 3 && i > 0 && tail(i, i + 1)) accept(n + 1, MISSING)
+            if (n >= 4 && tail(i + 1, i)) accept(n - 1, EXTRA)
+            if (n == 2 && terms.all { it.length >= 4 } && start + 1 < tokens.size &&
+                terms.indices.all {
+                    tokens[start + it].startsWith(terms[it].take(3)) && oneEdit(terms[it], tokens[start + it])
+                }) accept(2, 1)
+        }
+        val span = best ?: return null
+        val first = lineOf[span.start]
+        val line = text.subList(first, lineOf[span.end] + 1).joinToString(" ")
+        val base = lineOf.indexOf(first)
+        return Match(excerpt(line, span.start - base, span.end - base), span.score, occurrences)
+    }
+
+    private fun excerpt(line: String, first: Int, last: Int): String {
+        if (line.length <= 100) return line
+        val tokens = displayWord.findAll(line).toList()
+        val left = tokens.getOrNull(first)?.range?.first ?: 0
+        val right = tokens.getOrNull(last)?.range?.last ?: left
+        val width = maxOf(98, right - left + 1)
+        var start = ((left + right + 1 - width) / 2).coerceIn(0, line.length - width)
+        var end = start + width
+        while (start > 0 && start < left && !line[start - 1].isWhitespace()) start++
+        while (end < line.length && end > start && !line[end].isWhitespace() && end > right + 1) end--
+        return (if (start > 0) "…" else "") + line.substring(start, end).trim() +
+            (if (end < line.length) "…" else "")
     }
 
     private fun oneEdit(a: String, b: String): Boolean {

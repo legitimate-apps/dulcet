@@ -8413,6 +8413,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-20 — Search across short lyric lines (§29.5.1).** Bound the passage by
+query length and join all matched lines in the excerpt.
+
+**2026-12-20 — Rank lyric phrases before paging (§29.5.1).** Require ordered local
+matches, tolerate a typo or one word of difference and quote the matching passage.
+
 **2026-12-20 — Server Sound Check recovery (§29).** Preserve FLAC timestamps, require
 an opening frame at zero, check CRCs and independently verify both frame ends and the
 cumulative sample count before accepting errors in the final half second. Reopen
@@ -16857,8 +16863,22 @@ Invalid pages return no matches. Query limits are 1,024 raw characters, 512 norm
 and 32 words. Form bodies are capped at 64 KiB.
 The response is `dulcetLyricsSearch.song[]`. Each entry is a `search3` song with one extra
 string field, `line`, containing the best matching lyric line without timing or formatting tags.
-Folder visibility applies before paging. An exact phrase precedes nearby words in any order,
-then words anywhere in the song, then approximate lines. Case, accents and punctuation are ignored.
+Folder visibility and ranking apply before paging. Case, accents and punctuation are ignored.
+The server compares words in order across adjacent lyric lines. A passage may span
+up to the number of query words plus one line, allowing one word per line and
+one omitted lyric word. Line breaks do not reset the edit allowance. The server ranks
+an exact phrase first, then a single character insertion, deletion, substitution or
+adjacent transposition in one word, then a missing word inside a query of at least
+three words, then an extra word in a query of at least four words. All remaining
+words must match exactly. A two-word query can also match two one-edit variants
+when both query words have at least four characters and share their first three
+characters with the respective lyric words. A single word must match exactly.
+Repeated words count separately. Within a quality tier, more occurrences of the
+best match win. Listener count breaks remaining ties, followed by stable index order.
+
+The returned `line` joins matching adjacent lines with a space. Excerpts over 100
+characters are trimmed around the match at word boundaries with an ellipsis at
+each cut. A longer match can exceed that length to keep the phrase intact.
 
 The server indexes local sidecars and embedded lyrics in the background on startup and after
 scans. Results can be partial during a build. Standalone scans wait for the refresh.
