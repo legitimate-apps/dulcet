@@ -3474,11 +3474,11 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         return server
     }
 
-    private func streamCacheCopy() throws -> StreamCacheCopyDownloads {
+    private func streamCacheCopy(only rawIDs: Set<String>? = nil) throws -> StreamCacheCopyDownloads {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("atmos-cache-\(UUID().uuidString).wav")
         try Data([0, 1, 2, 3]).write(to: file)
         addTeardownBlock { try? FileManager.default.removeItem(at: file) }
-        return StreamCacheCopyDownloads(file: file)
+        return StreamCacheCopyDownloads(file: file, only: rawIDs)
     }
 
     private func prepared(_ attempt: DulcetPlaybackAttemptID, in fixture: Fixture) -> RecordedCommand? {
@@ -3561,6 +3561,77 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.ready(attemptID: next.attempt, duration: 120, seekability: .seekable))
         await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.audioFormat.isDolbyAtmos == true }
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.isDolbyAtmos, true)
+    }
+
+    /// A preload is a guess about the next song: its failure falls back for that song only and
+    /// says nothing about the server. B's Atmos preload fails on the network while A plays, B
+    /// plays its cached copy, and C -- which the device does not have -- is still streamed.
+    func testAFailedAtmosPreloadFallsBackForThatSongOnlyAndLeavesTheServerAvailable() async throws {
+        let server = try atmosServer()
+        let fixture = makeFixture(tracks: ["a", "b", "c", "d"], downloadController: try streamCacheCopy(only: ["b"]),
+                                  atmos: true, serverURL: server.baseURL.absoluteString)
+        fixture.controller.dolbyAtmos = atmosSetting(.alwaysOn)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        let atmos = try await fixture.waitForPreload(rawID: "b")
+        XCTAssertEqual(prepared(atmos.attempt, in: fixture)?.container, .mp4)
+        fixture.emit(.failedBeforeStart(attemptID: atmos.attempt, error: .transport))
+        let copy = try await fixture.waitForPreload(rawID: "b", after: 1)
+        XCTAssertEqual(prepared(copy.attempt, in: fixture)?.container, .wav, "B plays the device's copy")
+        fixture.emit(.advancedToPreloaded(oldAttemptID: first, newAttemptID: copy.attempt))
+        await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.attemptId == copy.attempt.rawValue }
+        fixture.emit(.ready(attemptID: copy.attempt, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: copy.attempt, wallClock: Date(), mediaPosition: 1))
+        let next = try await fixture.waitForPreload(rawID: "c")
+        XCTAssertEqual(prepared(next.attempt, in: fixture)?.container, .mp4, "C streams from the server")
+        XCTAssertFalse(fixture.engine.commands.contains { $0.title == "Track d" }, "C is not skipped")
+    }
+
+    /// A capped, non-seekable stereo replacement asks the server for the saved position through
+    /// the stream's time offset, and its clock reads from there.
+    func testACappedStereoReplacementStartsAtTheSavedPositionThroughTheServerOffset() async throws {
+        let server = try atmosServer()
+        let seed = makeFixture(tracks: ["a"], sourceContainer: .flac, atmos: true)
+        seed.controller.replaceQueueAndPlay(seed.intent(startIndex: 0))
+        let outgoing = try await seed.waitForPrepare(rawID: "a")
+        seed.emit(.ready(attemptID: outgoing, duration: 120, seekability: .seekable))
+        seed.emit(.playbackProgressBegan(attemptID: outgoing, wallClock: Date(), mediaPosition: 90))
+        seed.emit(.paused(attemptID: outgoing, position: 90))
+        await seed.waitFor { seed.queue.snapshot().snapshot?.currentSession?.phase == "Paused" }
+
+        let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
+        let engine = RecordingCommandEngine()
+        let controller = DulcetCorePlaybackController(queueClient: queue, engine: engine, catalog: seed.tracks)
+        defer { controller.disconnect(); queue.close() }
+        let qualitySuite = "atmos-capped-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: qualitySuite))
+        defer { defaults.removePersistentDomain(forName: qualitySuite) }
+        let quality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        quality.setNetwork(.metered)
+        quality.setPreference(DulcetStreamingQualityPreference(unmetered: .original, metered: .kbps96))
+        controller.streamingQuality = quality
+        controller.dolbyAtmos = atmosSetting(.alwaysOn)
+        controller.configure(account: atmosAccount(server.baseURL.absoluteString))
+        controller.restorePersistedQueue(with: seed.tracks, catalogCoverage: .wholeLibrary)
+        await seed.waitFor { engine.count("prepare") == 1 }
+        let atmos = try XCTUnwrap(engine.commands.last { $0.kind == "prepare" })
+        XCTAssertEqual(atmos.container, .mp4, "the cap does not apply to the mix")
+        let reads = server.requestPaths.filter { $0.contains("getOpenSubsonicExtensions") }.count
+        XCTAssertTrue(engine.emit(.failedBeforeStart(attemptID: .init(try XCTUnwrap(atmos.attempt)), error: .server(code: 70))))
+        await seed.waitFor { engine.count("prepare") == 2 }
+        let stereo = try XCTUnwrap(engine.commands.last { $0.kind == "prepare" })
+        XCTAssertEqual(stereo.container, .mp3, "a capped stereo stream")
+        XCTAssertGreaterThan(server.requestPaths.filter { $0.contains("getOpenSubsonicExtensions") }.count, reads,
+            "the offset path asks whether the server offers transcodeOffset")
+        let attempt = DulcetPlaybackAttemptID(try XCTUnwrap(stereo.attempt))
+        XCTAssertTrue(engine.emit(.ready(attemptID: attempt, duration: 30, seekability: .seekable)))
+        XCTAssertTrue(engine.emit(.playbackProgressBegan(attemptID: attempt, wallClock: Date(), mediaPosition: 1)))
+        await seed.waitFor { queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 91_000 }
+        XCTAssertEqual(queue.snapshot().snapshot?.currentSession?.positionMilliseconds, 91_000,
+            "the stream starts at 90 s, so its first second is 91 s")
+        XCTAssertEqual(engine.count("seek"), 0, "no seek into a transcode")
     }
 
     /// Error 70 on the next song's preload: remembered at once, and the preload is made again in
@@ -4023,13 +4094,15 @@ private final class CacheBackedLocalDownloads: DulcetDownloadControlling {
 private final class StreamCacheCopyDownloads: DulcetDownloadControlling {
     let downloadsEnabled = true
     private let file: URL
-    init(file: URL) { self.file = file }
+    private let rawIDs: Set<String>?
+    init(file: URL, only rawIDs: Set<String>? = nil) { self.file = file; self.rawIDs = rawIDs }
     func setStatusHandler(_ handler: @escaping @MainActor (DulcetProviderItemID, DulcetDownloadState) -> Void) {}
     func configure(account: DulcetPlaybackAccount) {}
     func requestDownload(_ track: DulcetTrack) { XCTFail("This proof plays a cached recording") }
     func status(for id: DulcetProviderItemID) -> DulcetDownloadState { .notDownloaded }
     func offlinePlaybackAsset(for track: DulcetTrack) -> DulcetOfflinePlaybackAsset? {
-        DulcetOfflinePlaybackAsset(expectedContainer: .wav, exactByteLength: 4,
+        if let rawIDs, !rawIDs.contains(track.id.rawID) { return nil }
+        return DulcetOfflinePlaybackAsset(expectedContainer: .wav, exactByteLength: 4,
             resource: DulcetLocalFilePlaybackResource(fileURL: file, exactByteLength: 4), isStreamCache: true)
     }
     func removeAccountData() async -> Bool { false }

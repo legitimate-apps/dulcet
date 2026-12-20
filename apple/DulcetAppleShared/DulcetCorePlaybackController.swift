@@ -2247,9 +2247,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
            error == .server(code: 70) || preload.heldCache {
             // No mix after all, or the mix failed while the device has the song: decide this
             // preload again now, in stereo, charging the song nothing (§29.4).
+            // A preload is a guess about the next song: its failure says nothing about the server
+            // for the rest of the queue, so availability is left to real starts and reachability.
             if error == .server(code: 70) { missingMixItems.insert(preload.track.id) }
             else { stereoOnceItems.insert(preload.track.id) }
-            if error == .transport || error == .tlsUntrusted { setServerAvailable(false) }
             discardPreload(preload, reason: "atmos-stereo")
             if !preload.endHeld { requestPreloadIfNeeded() }
             return true
@@ -2407,8 +2408,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                       current.attemptID == directive.attemptId else { return }
                 self.preload?.resolve = nil
                 // The mix did not come while the device has the song: preload the copy instead.
+                // For this song only: server availability is not changed by a preload.
                 if current.heldCache, outcome.errorKind != "cancelled", outcome.plan?.isAtmos != true {
-                    if outcome.errorKind == "transport" || outcome.errorKind == "tlsUntrusted" { self.setServerAvailable(false) }
                     self.stereoOnceItems.insert(current.track.id)
                     self.discardPreload(current, reason: "atmos-cache")
                     if !current.endHeld { self.requestPreloadIfNeeded() }
