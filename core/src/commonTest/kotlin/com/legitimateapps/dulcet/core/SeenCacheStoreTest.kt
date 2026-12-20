@@ -8,11 +8,59 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SeenCacheStoreTest {
+    @Test fun extremeLoudnessValuesAreIndependentlyDiscarded() {
+        fun decode(gain: String, peak: String): CacheTrackRecord {
+            val song = """{"id":"s","title":"Song","replayGain":{"trackGain":$gain,"trackPeak":$peak}}"""
+            return assertNotNull(parseLookupSong("""{"subsonic-response":{"status":"ok","song":$song}}""", "s"))
+        }
+        for (bad in listOf("-1000", "\"-1000\"", "1e100", "\"1e100\"", "-40.1", "40.1")) {
+            val song = decode(bad, "1.25")
+            assertNull(song.trackGainDb)
+            assertEquals(1.25, song.trackPeak)
+        }
+        for (bad in listOf("0", "-1", "10.1", "1e100", "\"1e100\"")) {
+            val song = decode("-8", bad)
+            assertEquals(-8.0, song.trackGainDb)
+            assertNull(song.trackPeak)
+        }
+        assertEquals(-40.0, decode("-40", "1").trackGainDb)
+        assertEquals(10.0, decode("40", "10").trackPeak)
+    }
+
+    @Test fun dulcetV1TrackRetainsLoudnessOffline() = withSeenCache { store, _ ->
+        // GET /tracks/{trackId}, docs/dulcet-api/openapi.yaml
+        val body = """{
+            "id":"trk_4f1","type":"track","title":"Blue Hour","sortTitle":"Blue Hour",
+            "album":{"id":"alb_7d","title":"Night Lines"},
+            "credits":[{"artist":{"id":"art_2b","name":"Example Quartet"},"role":"artist","creditedAs":"Example Quartet"}],
+            "artistDisplay":"Example Quartet","discNumber":1,"trackNumber":3,"durationMs":284000,
+            "genres":[{"id":"gen_jazz","name":"Jazz"}],"releaseDate":"2024-03-15",
+            "audio":{"codec":"flac","container":"flac","bitrate":912000,"sampleRate":44100,
+                     "bitDepth":16,"channels":2,"sizeBytes":32374000,"lossless":true},
+            "loudness":{"trackGainDb":-6.2,"trackPeak":0.98,"albumGainDb":-5.9,"albumPeak":0.99},
+            "lyrics":{"available":true,"synced":true},"artwork":{"id":"img_a81c"},
+            "externalIds":{"isrc":"USXXX2600001"},"addedAt":"2026-09-01T12:00:00Z",
+            "userState":{"favoritedAt":"2026-09-30T20:11:00Z","rating":10,"playCount":7,
+                         "lastPlayedAt":"2026-10-11T18:00:00Z","libraryAddedAt":null},
+            "revision":"r_10431"
+        }"""
+        assertNull(parseLookupSong(body, "other"))
+        assertNull(parseLookupSong(body.replace("\"track\"", "\"album\""), "trk_4f1"))
+        val record = assertNotNull(parseLookupSong(body, "trk_4f1"))
+        assertEquals("alb_7d", record.albumRawId)
+        assertEquals(284000L, record.durationMilliseconds)
+        assertEquals(AudioContainer.Flac, record.sourceContainer)
+        val cache = store.bind(BINDING)
+        cache.writeEntities(stamp(cache.issue()), CacheEntitySource.Detail, CacheEntities(tracks = listOf(record)))
+        val offline = assertNotNull(cache.track("trk_4f1")).toItem(null, LibraryPlayability.Downloaded)
+        assertEquals(-6.2, offline.trackGainDb)
+        assertEquals(0.98, offline.trackPeak)
+    }
+
     @Test fun loudnessSurvivesOfflineReadsAndClearsOnRefresh() = withSeenCache { store, _ ->
         val cache = store.bind(BINDING)
         for ((field, gain) in listOf(
             ""","replayGain":{"trackGain":-7.25,"trackPeak":1.25,"albumGain":-5}""" to -7.25,
-            ""","loudness":{"trackGainDb":-4,"trackPeak":1.25}""" to -4.0,
             ""","replayGain":{"albumGain":2,"trackGain":"NaN","trackPeak":-1}""" to null,
         )) {
             val song = """{"id":"song","title":"Atlas","albumId":"album","duration":30$field}"""
