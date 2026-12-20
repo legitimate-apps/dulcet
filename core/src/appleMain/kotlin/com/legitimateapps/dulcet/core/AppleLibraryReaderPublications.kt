@@ -162,6 +162,7 @@ public class AppleLibrarySearchRow internal constructor(
     public val playability: String?,
     public val albumRawId: String? = null,
     public val relevanceRank: Int,
+    public val lyricLine: String? = null,
     public val atmos: Boolean = false,
     public val trackGainDb: Double? = null,
     public val trackPeak: Double? = null,
@@ -444,7 +445,9 @@ internal fun LibrarySearchPublication.toApple(): AppleLibrarySearchPublication {
     }
     // Keep the reader's stable publication order for its consumers. The mixed Apple search list
     // can opt into relevance across device and server results, including server-only matches.
-    val rankById = rankResultsStably(query.trim(), rows.map(LibrarySearchRow::item))
+    val ordinary = rows.takeWhile { !it.lyricOnly }
+    val rankById = (rankResultsStably(query.trim(), ordinary.map(LibrarySearchRow::item)) +
+        rows.drop(ordinary.size).map(LibrarySearchRow::item))
         .mapIndexed { index, item -> item.id to index }
         .toMap()
     return AppleLibrarySearchPublication(
@@ -482,6 +485,7 @@ internal fun LibrarySearchRow.toApple(relevanceRank: Int = 0): AppleLibrarySearc
     playability = playability?.appleKind(),
     albumRawId = item.albumRawId,
     relevanceRank = relevanceRank,
+    lyricLine = lyricLine,
 )
 
 internal fun MutationOutcome.toApple(): AppleLibraryFavouriteOutcome {

@@ -633,6 +633,7 @@ public enum DulcetSearchResultKind: String, Sendable, Hashable {
 
 public struct DulcetSearchResult: Identifiable, Sendable, Hashable {
     public let id: DulcetProviderItemID
+    public let lyricLine: String?
     public let title: String
     public let kind: DulcetSearchResultKind
     public let credits: [DulcetCredit]
@@ -667,10 +668,12 @@ public struct DulcetSearchResult: Identifiable, Sendable, Hashable {
         albumID: DulcetProviderItemID? = nil,
         hasAtmosMix: Bool = false,
         trackGainDb: Double? = nil,
-        trackPeak: Double? = nil
+        trackPeak: Double? = nil,
+        lyricLine: String? = nil
     ) {
         self.id = id
         self.title = title
+        self.lyricLine = kind == .track ? lyricLine : nil
         self.kind = kind
         self.hasAtmosMix = hasAtmosMix
         self.trackGainDb = trackGainDb
