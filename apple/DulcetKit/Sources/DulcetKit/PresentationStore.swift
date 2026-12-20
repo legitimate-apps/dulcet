@@ -414,6 +414,9 @@ public final class DulcetPresentationStore {
         #endif
         (source as? any DulcetOfflineLibraryControlling)?.setAutomaticDownloadsEnabled(enabled)
     }
+    public func setDownloadAtmos(_ enabled: Bool) {
+        (source as? any DulcetOfflineLibraryControlling)?.setDownloadAtmos(enabled)
+    }
     public func setAutomaticDownloadsOnCellular(_ enabled: Bool) {
         (source as? any DulcetOfflineLibraryControlling)?.setAutomaticDownloadsOnCellular(enabled)
     }

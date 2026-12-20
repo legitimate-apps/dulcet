@@ -21,6 +21,36 @@ import kotlin.time.Duration.Companion.seconds
 
 class DownloadPolicyTest {
     @Test
+    fun missingMixEnvelopeLeavesCompleteStereoAndRemovalOwnsBothFiles() = withFixture { fixture ->
+        val engine = fixture.engine
+        engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        val row = engine.enqueue(request())
+        assertIs<DownloadScheduleResult.Start>(engine.schedule(scheduleContext()))
+        engine.writeCompletedTemporaryFile(row.downloadId, MP3_BYTES)
+        assertIs<DownloadPromotionResult.Promoted>(engine.promote(row.downloadId,
+            DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(MP3_BYTES.size.toLong()))))
+        val files = fixture.files
+        val error = """{"subsonic-response":{"status":"failed","error":{"code":70,"message":"not found"}}}"""
+        files.writeTemporary(row, error.encodeToByteArray())
+        val result = validateDownloadFile(files, files.temporaryPath(row), AudioContainer.Mp4, "audio/mp4", null)
+        assertEquals(70, assertIs<PlaybackStreamValidationResult.Failure>(result.result).envelopeCode)
+        assertEquals(DownloadState.Complete, engine.record(row.downloadId)?.state)
+        assertContentEquals(MP3_BYTES, files.readOrNull(files.destinationPath(row)))
+        val prefix = byteArrayOf(0, 0, 0, 16) + "ftypM4A ".encodeToByteArray()
+        FileSystem.SYSTEM.write(files.mixPath(row)) { write(prefix) }
+        assertEquals(prefix.size.toLong(), files.mixBytes(row))
+        val fullBudget = MP3_BYTES.size.toLong() + prefix.size
+        assertFalse(engine.reserveMediaSpace(SERVER_ID, fullBudget, 1L))
+        assertTrue(engine.reserveMediaSpace(SERVER_ID, fullBudget + 1, 1L))
+        assertIs<PlaybackStreamValidationResult.Audio>(validateDownloadFile(
+            files, files.mixPath(row), AudioContainer.Mp4, "application/octet-stream",
+            PlaybackContentLength.Exact(files.mixBytes(row))).result)
+        engine.remove(row.identity)
+        assertFalse(files.destinationExists(row))
+        assertFalse(files.exists(files.mixPath(row)))
+    }
+
+    @Test
     fun reconciliationIsMandatoryAndCompositeIdentityKeepsProfilesSeparate() = withFixture { fixture ->
         assertFailsWith<IllegalStateException> { fixture.engine.enqueue(request()) }
         fixture.engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
@@ -310,8 +340,10 @@ class DownloadPolicyTest {
         assertEquals(DownloadState.Stale, stale?.state)
         assertIs<OfflinePlaybackPlanResult.Available>(fixture.engine.offlinePlaybackPlan(complete.identity))
 
+        FileSystem.SYSTEM.write(fixture.files.mixPath(partial)) { writeUtf8("obsolete") }
         val evicted = fixture.engine.evictAbandonedPartials(NOW + 31.days.inWholeMilliseconds)
         assertTrue(partial.downloadId in evicted)
+        assertFalse(fixture.files.exists(fixture.files.mixPath(partial)))
         assertFalse(complete.downloadId in evicted)
         assertNull(fixture.engine.record(partial.downloadId))
         assertEquals(DownloadState.Stale, fixture.engine.record(complete.downloadId)?.state)
@@ -777,6 +809,8 @@ class DownloadPolicyTest {
         assertIs<DownloadPromotionResult.Promoted>(
             fixture.engine.promote(row.downloadId, DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(MP3_BYTES.size.toLong()))),
         )
+        val mix = fixture.files.mixPath(row)
+        FileSystem.SYSTEM.write(mix) { writeUtf8("old recording") }
         FileSystem.SYSTEM.delete(fixture.root / row.fileRelativePath, mustExist = true)
 
         val relaunched = DownloadPolicyEngine(fixture.database.database, fixture.files)
@@ -784,6 +818,13 @@ class DownloadPolicyTest {
         assertEquals(setOf("vanished-on-relaunch"), result.missingFileRawIds)
         assertTrue(row.downloadId in result.interruptedRows)
         assertEquals(DownloadState.Interrupted, relaunched.record(row.downloadId)?.state)
+        assertFalse(fixture.files.exists(mix))
+        relaunched.prepareManualRetryIfNeeded(row.identity, NOW + 1)
+        FileSystem.SYSTEM.write(mix) { writeUtf8("late delivery") }
+        relaunched.writeCompletedTemporaryFile(row.downloadId, MP3_BYTES)
+        assertIs<DownloadPromotionResult.Promoted>(relaunched.promote(row.downloadId,
+            DownloadResponseMetadata("audio/mpeg", PlaybackContentLength.Exact(MP3_BYTES.size.toLong()))))
+        assertFalse(fixture.files.exists(mix))
     }
 
     @Test

@@ -371,6 +371,7 @@ internal class DownloadPolicyEngine(
         val missingFileRawIds = mutableSetOf<String>()
 
         rows.forEach { row ->
+            if (!files.destinationExists(row)) files.deleteMix(row)
             val currentCredentialGeneration = currentCredentialGenerations[row.identity.serverId]
             if (
                 currentCredentialGeneration != null &&
@@ -460,6 +461,24 @@ internal class DownloadPolicyEngine(
         }
     }
 
+    /** Supplements and originals can reclaim the same unprotected cache before waiting for space. */
+    internal fun reserveMediaSpace(
+        serverId: String,
+        budget: Long,
+        reservation: Long,
+        rows: List<DownloadRecord> = records(serverId),
+    ): Boolean {
+        fun available(items: List<DownloadRecord>): Long {
+            val used = items.filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
+                .sumOf { it.fileSizeBytes + files.mixBytes(it) }
+            return (budget - used).coerceAtLeast(0)
+        }
+        val remaining = available(rows)
+        if (reservation <= remaining) return true
+        cachePressureHandler?.invoke(serverId, reservation - remaining)
+        return reservation <= available(records(serverId))
+    }
+
     fun schedule(context: DownloadSchedulingContext): DownloadScheduleResult = schedule(context, { true }, { false })
 
     internal fun schedule(
@@ -503,20 +522,11 @@ internal class DownloadPolicyEngine(
             DownloadScheduleResult.NothingQueued
         }
 
-        var usedBytes = rows
-            .filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
-            .sumOf(DownloadRecord::fileSizeBytes)
         val reservation = eligible.exactByteLength
             ?: eligible.serverSnapshot.sizeBytes
             ?: context.unknownLengthReservationBytes
-        var remainingBytes = (context.diskBudgetBytes - usedBytes).coerceAtLeast(0)
-        if (reservation > remainingBytes) {
-            cachePressureHandler?.invoke(context.serverId, reservation - remainingBytes)
-            usedBytes = store.forServer(context.serverId)
-                .filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
-                .sumOf(DownloadRecord::fileSizeBytes)
-            remainingBytes = (context.diskBudgetBytes - usedBytes).coerceAtLeast(0)
-            if (reservation > remainingBytes) return DownloadScheduleResult.DiskBudgetExceeded
+        if (!reserveMediaSpace(context.serverId, context.diskBudgetBytes, reservation, rows)) {
+            return DownloadScheduleResult.DiskBudgetExceeded
         }
         if (
             eligible.identity.isTranscoded &&
@@ -893,6 +903,7 @@ internal class DownloadPolicyEngine(
                 ABANDONED_PARTIAL_MAX_AGE.inWholeMilliseconds
             ) {
                 files.deleteTemporary(row)
+                files.deleteMix(row)
                 store.delete(row.downloadId)
                 evicted += row.downloadId
             }
@@ -1182,6 +1193,11 @@ internal class DownloadFileStore(
     fun temporaryPath(row: DownloadRecord): Path = temporaryRoot / "${row.downloadId.value}.partial"
     fun destinationPath(row: DownloadRecord): Path = root / row.fileRelativePath
     fun temporaryExists(row: DownloadRecord): Boolean = fileSystem.exists(temporaryPath(row))
+    fun mixPath(row: DownloadRecord): Path = root / "${row.fileRelativePath}.atmos.m4a"
+
+    fun mixBytes(row: DownloadRecord): Long =
+        if (row.identity.isTranscoded) 0L else lengthOrNull(mixPath(row)) ?: 0L
+
     fun destinationExists(row: DownloadRecord): Boolean = fileSystem.exists(destinationPath(row))
 
     fun destinationMatchesMetadata(row: DownloadRecord): Boolean {
@@ -1219,6 +1235,8 @@ internal class DownloadFileStore(
     }
 
     fun atomicPromote(row: DownloadRecord) {
+        // A repaired original may reuse the same download ID and path.
+        deleteMix(row)
         fileSystem.atomicMove(temporaryPath(row), destinationPath(row))
     }
 
@@ -1226,7 +1244,12 @@ internal class DownloadFileStore(
         fileSystem.delete(temporaryPath(row), mustExist = false)
     }
 
+    fun deleteMix(row: DownloadRecord) {
+        if (!row.identity.isTranscoded) fileSystem.delete(mixPath(row), mustExist = false)
+    }
+
     fun deleteDestination(row: DownloadRecord) {
+        deleteMix(row)
         fileSystem.delete(destinationPath(row), mustExist = false)
     }
 
@@ -1242,7 +1265,7 @@ internal class DownloadFileStore(
      */
     fun deleteUnnamed(listed: List<Path>, named: List<Pair<DownloadId, String>>): Int {
         val kept = named.flatMapTo(mutableSetOf()) { (id, relativePath) ->
-            listOf(root / relativePath, temporaryRoot / "${id.value}.partial")
+            listOf(root / relativePath, root / "$relativePath.atmos.m4a", temporaryRoot / "${id.value}.partial")
         }
         val unnamed = listed.filter { it !in kept }
         unnamed.forEach { fileSystem.delete(it, mustExist = false) }
@@ -1422,7 +1445,7 @@ private fun downloadRecord(
 )
 
 /** A validation of a file on disk, with the length it was measured at. */
-private class DownloadFileValidation(val result: PlaybackStreamValidationResult, val fileLength: Long)
+internal class DownloadFileValidation(val result: PlaybackStreamValidationResult, val fileLength: Long)
 
 /**
  * Validates the file at [path] from a bounded prefix plus its on-disk length: the envelope and
@@ -1430,7 +1453,7 @@ private class DownloadFileValidation(val result: PlaybackStreamValidationResult,
  * as an ID3v2 tag needs, up to [DOWNLOAD_VALIDATION_CEILING_BYTES]), and the declared exact length is
  * compared with the length on disk. Memory stays bounded however large the file is.
  */
-private fun validateDownloadFile(
+internal fun validateDownloadFile(
     files: DownloadFileStore,
     path: Path,
     container: AudioContainer,

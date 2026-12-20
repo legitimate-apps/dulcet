@@ -61,6 +61,7 @@ private struct DulcetPreloadInFlight {
     /// Whether it was asked for in Dolby Atmos (spec §29.4), so a change of the setting or the
     /// output can tell whether it still says what the next song should be.
     var asksForAtmos = false
+    var localMix: DulcetLocalMix?
     /// The engine reported it ready: the Dolby Atmos mark may show once it is promoted.
     var ready = false
     /// A stream-cache copy was held back for its Atmos request: if the mix does not come, the
@@ -444,7 +445,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private lazy var atmosOutput = DulcetAtmosOutputMonitor()
     /// The attempt whose plan asked for the mix, and whether the engine has it ready: the mark
     /// shows only then, so a stereo fallback or a refused mix never shows it.
-    private var atmosAttempt: (attemptID: String, item: DulcetProviderItemID, ready: Bool)?
+    private var atmosAttempt: (attemptID: String, item: DulcetProviderItemID, ready: Bool, localMix: DulcetLocalMix?)?
     /// Songs the server answered "no mix" for (error 70) since the app started, on the current
     /// song or the next one's preload: they play stereo.
     private var missingMixItems: Set<DulcetProviderItemID> = []
@@ -1500,14 +1501,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let offline = downloadController?.offlinePlaybackAsset(
             for: track,
             preferredQualityWireName: requestedQuality.wireName,
-            allowLowerQualityFallback: !canReachServer
+            allowLowerQualityFallback: !canReachServer, asksForAtmos: atmos
         )
-        // A download plays its file whatever the setting. A stream-cache recording is stereo, so a
+        // A stream-cache recording is stereo, so a
         // song asked for in Atmos streams the mix -- but only while the server is known to answer,
         // and the copy is kept until the mix is ready: an unreachable server, a failed extension
         // read or a failed start plays the copy (§29.4).
         let holdsCacheForAtmos = atmos && canReachServer && serverAvailable && offline?.isStreamCache == true
         if let offline, !holdsCacheForAtmos {
+            if offline.isAtmos { atmosAttempt = (directive.attemptId, track.id, false, offline.localMix) }
             currentPlanIsTranscoded = false
             pendingStarts[directive.attemptId] = PendingStart(
                 shouldAutoPlay: shouldAutoPlay,
@@ -1529,7 +1531,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     albumTitle: track.albumTitle
                 )
             )
-            Self.startLog.notice("start stage plan source=local")
+            Self.startLog.notice("start stage plan source=local atmos=\(offline.isAtmos, privacy: .public) asked=\(atmos, privacy: .public)")
             if staged {
                 prepare(plan, for: track)
             } else if handOverPlaying {
@@ -1658,7 +1660,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 }
                 self.currentRemoteAttemptID = directive.attemptId
                 self.currentPlanIsTranscoded = corePlan.isTranscoded
-                self.atmosAttempt = corePlan.isAtmos ? (directive.attemptId, track.id, false) : nil
+                self.atmosAttempt = corePlan.isAtmos ? (directive.attemptId, track.id, false, nil) : nil
                 Self.startLog.notice("start stage resolved atmos=\(corePlan.isAtmos, privacy: .public) asked=\(atmos, privacy: .public)")
                 let plan = DulcetCorePlaybackPlanFactory.makePlan(
                     client: wireClient,
@@ -1806,6 +1808,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             fallBackToStereo(held.item, attemptID: event.attemptID, mixIsMissing: error == .server(code: 70))
             return
         }
+        if let attempt = atmosAttempt,
+           attempt.localMix?.retryStereo(event, attempt: attempt.attemptID, preloaded: false) == .restart {
+            fallBackToStereo(attempt.item, attemptID: event.attemptID, mixIsMissing: false)
+            return
+        }
         if let item = DulcetAtmosFallback.itemFallingBack(event, atmosAttempt: atmosAttempt.map { ($0.attemptID, $0.item) }) {
             fallBackToStereo(item, attemptID: event.attemptID, mixIsMissing: true)
             return
@@ -1895,8 +1902,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             routeRecoveryFailedAtMilliseconds = 0
             currentPlanIsTranscoded = currentPreload.corePlan?.isTranscoded ?? false
             // Promoted before its own Ready, the mark waits for that Ready (§29.4).
-            atmosAttempt = currentPreload.corePlan?.isAtmos == true
-                ? (newAttemptID.rawValue, currentPreload.track.id, currentPreload.ready) : nil
+            atmosAttempt = currentPreload.localMix != nil || currentPreload.corePlan?.isAtmos == true
+                ? (newAttemptID.rawValue, currentPreload.track.id, currentPreload.ready, currentPreload.localMix) : nil
             atmosHeldCache = currentPreload.heldCache && !currentPreload.ready
                 ? (newAttemptID.rawValue, currentPreload.track.id) : nil
             preload = nil
@@ -2243,6 +2250,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             if self.preload?.attemptID == preload.attemptID { self.preload?.ready = true }
             return false
         }
+        if preload.localMix?.retryStereo(event, attempt: preload.attemptID, preloaded: true) == .rebuild {
+            stereoOnceItems.insert(preload.track.id)
+            discardPreload(preload, reason: "local-atmos-stereo")
+            if !preload.endHeld { requestPreloadIfNeeded() }
+            return true
+        }
         if case let .failedBeforeStart(_, error) = event, preload.corePlan?.isAtmos == true,
            error == .server(code: 70) || preload.heldCache {
             // No mix after all, or the mix failed while the device has the song: decide this
@@ -2370,10 +2383,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let offline = downloadController?.offlinePlaybackAsset(
             for: track,
             preferredQualityWireName: requestedQuality.wireName,
-            allowLowerQualityFallback: !networkAvailable || !serverAvailable
+            allowLowerQualityFallback: !networkAvailable || !serverAvailable, asksForAtmos: atmos
         )
         inFlight.heldCache = atmos && networkAvailable && serverAvailable && offline?.isStreamCache == true
         if let offline, !inFlight.heldCache {
+            inFlight.localMix = offline.localMix
             preload = inFlight
             deliverPreload(DulcetPlaybackPlan(
                 playbackSessionID: DulcetPlaybackSessionID(directive.playbackSessionId),
@@ -3517,7 +3531,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     /// The Atmos start did not come through (spec §29.4): the server has no mix after all (error
-    /// 70), or it failed while a stream-cache copy was held back. The same song plays again in
+    /// 70), a local mix failed, or a stream-cache copy was held back. The same song plays again in
     /// stereo -- the copy when there is one -- in the same listen, from where the Atmos start was
     /// to start; a Pause during that start holds. The core is told of a route failure, which keeps
     /// the queue on this song instead of skipping it as a missing one.

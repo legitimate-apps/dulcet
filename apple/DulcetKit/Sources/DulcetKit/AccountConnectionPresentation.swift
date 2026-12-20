@@ -3837,6 +3837,10 @@ extension DulcetAccountDataSource: DulcetOfflineLibraryControlling {
         (downloadController as? any DulcetOfflineLibraryControlling)?.setAutomaticDownloadsEnabled(enabled)
         downloadStateChangeHandler?()
     }
+    public func setDownloadAtmos(_ enabled: Bool) {
+        (downloadController as? any DulcetOfflineLibraryControlling)?.setDownloadAtmos(enabled)
+        downloadStateChangeHandler?()
+    }
     public func setAutomaticDownloadsOnCellular(_ enabled: Bool) {
         (downloadController as? any DulcetOfflineLibraryControlling)?.setAutomaticDownloadsOnCellular(enabled)
         downloadStateChangeHandler?()

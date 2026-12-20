@@ -714,3 +714,6 @@
 "discover.wishlistClearFilters" = "Clear Filters";
 "album.downloadedCountOfTotal" = "%1$@ of %2$@ downloaded";
 "album.downloadedCount" = "%@ downloaded";
+
+"offline.downloadAtmos.mac" = "Download Dolby Atmos";
+"offline.downloadAtmos" = "Download in Dolby Atmos";
