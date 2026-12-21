@@ -1624,6 +1624,30 @@ struct PlaybackTransferStorageTests {
 @Suite(.serialized)
 struct ProgressivePlaybackResourceTests {
     @Test
+    func firstPacketFollowedBySilenceReportsWeakOpening() async throws {
+        let server = try HeldExactMediaServer(prefixCount: 1024)
+        defer { server.stop() }
+        let capture = ProgressiveCapture()
+        let resource = DulcetURLSessionPlaybackResource(expectedContainer: .mp3,
+            authorizer: ProgressiveAuthorizer(url: server.url), validator: ProgressiveValidator(),
+            redirectEvaluator: ProgressiveRedirectEvaluator(), sessionConfiguration: .ephemeral,
+            throughputSample: { speed, length in
+                #expect(speed > 0 && speed < 256)
+                #expect(length == 131_072)
+                capture.receive(Data([1]))
+            })
+        let operation = resource.load(.init(range: .init(start: 0, endInclusive: 131_071),
+            requiresAudioSignature: true)) { _ in }
+        defer { operation.cancel() }
+        try #require(await waitFor { server.prefixSent })
+        try await Task.sleep(for: .seconds(1))
+        #expect(capture.byteCount == 0)
+        #expect(await waitFor { capture.byteCount == 1 })
+        #expect(server.requestCount == 1)
+    }
+
+
+    @Test
     func exactFramedMediaPublishesValidatedBytesBeforeEndOfBody() async throws {
         let server = try HeldExactMediaServer()
         defer { server.stop() }
@@ -2019,12 +2043,29 @@ extension PlaybackResourceLoadingTests {
     }
 }
 
+private extension PlaybackTransfer {
+    mutating func measure(_ bytes: Int, now: TimeInterval) -> Double? {
+        measure(bytes, now: .init(uptime: now, wall: now))
+    }
+}
+
 extension PlaybackResourceLoadingTests {
+    @Test(arguments: [60.0, 100.0])
+    func steadySlowPayloadStillMeasures(kbps: Double) {
+        var transfer = PlaybackTransfer(completion: { _, _, _ in }, cancellation: {}, receive: nil)
+        #expect(transfer.measure(1024, now: 0) == nil)
+        var result: Double?
+        for packet in 1...31 {
+            result = transfer.measure(1024, now: Double(packet) * 8.192 / kbps)
+        }
+        #expect(abs((result ?? 0) - kbps) < 0.01)
+    }
+
     @Test
     func prefetchAndSuspendedWindowsNeverReportSpeed() {
         var transfer = PlaybackTransfer(completion: { _, _, _ in }, cancellation: {}, receive: nil)
         #expect(transfer.measure(1024, now: 1) == nil)
-        #expect(transfer.measure(31 * 1024, now: 32) == nil)
+        #expect(transfer.measure(31 * 1024, now: .init(uptime: 1.1, wall: 32)) == nil)
         transfer.measuresSpeed = false
         #expect(transfer.measure(32 * 1024, now: 32.1) == nil)
         #expect(transfer.measure(32 * 1024, now: 32.2) == nil)
@@ -2088,7 +2129,11 @@ extension PlaybackResourceLoadingTests {
         configuration.protocolClasses = [ScriptedPlaybackURLProtocol.self]
         let log = ScriptedRequestLog()
         ScriptedPlaybackURLProtocol.install { request in
-            let index = log.record(request)
+            let call = log.record(request)
+            if call == 1 || call == 3 {
+                return .response(status: 429, headers: ["Retry-After": "1"], body: Data("busy".utf8))
+            }
+            let index = call / 2
             let lower = index == 1 ? 0 : 450_000
             let length = index == 1 ? 32_768 : 65_536
             if index > 1 { #expect(request.value(forHTTPHeaderField: "If-Range") == "\"same\"") }
@@ -2100,7 +2145,8 @@ extension PlaybackResourceLoadingTests {
         let resource = DulcetURLSessionPlaybackResource(
             expectedContainer: .mp3, authorizer: FixedPlaybackAuthorizer(url: URL(string: "https://source.invalid/stream")!),
             validator: AutomaticRangeValidator(), redirectEvaluator: CredentialStrippingRedirectEvaluator(),
-            sessionConfiguration: configuration, streamsWholeResponses: true, automaticMP3: true)
+            sessionConfiguration: configuration, streamsWholeResponses: true, automaticMP3: true, transportRetry: .playback)
+        let started = ContinuousClock.now
         let wrapped = DulcetCachingPlaybackResource(source: resource, observe: { _, _, _ in })
         for (start, end, expected) in [(0, 1, 2), (0, 262_143, 32_768), (450_000, 899_999, 65_536)] {
             let holder = PlaybackOperationHolder()
@@ -2117,7 +2163,8 @@ extension PlaybackResourceLoadingTests {
             #expect(info.supportsByteRanges)
             #expect(info.contentLength == 900_000)
         }
-        #expect(log.observed == ["bytes=0-32767", "bytes=450000-515535"])
+        #expect(log.observed == ["bytes=0-32767", "bytes=0-32767", "bytes=450000-515535", "bytes=450000-515535"])
+        #expect(started.duration(to: .now) >= .seconds(2))
     }
 }
 

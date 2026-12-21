@@ -297,21 +297,24 @@ public enum DulcetMixResponse: Equatable, Sendable {
         if status != 429, status < 500, validation == "missing" { return .missing }
         if status == 200, validation == "audio", bytes > 0 {
             if let declared, Int64(declared.trimmingCharacters(in: .whitespacesAndNewlines)) != bytes {
-                return .wait(delay(retryAfter, now: now))
+                return .wait(TimeInterval.retryDelay(retryAfter, now: now, fallback: 60))
             }
             return .keep(bytes)
         }
-        return .wait(delay(retryAfter, now: now))
+        return .wait(TimeInterval.retryDelay(retryAfter, now: now, fallback: 60))
     }
 
-    private static func delay(_ header: String?, now: Date) -> TimeInterval {
-        guard let value = header?.trimmingCharacters(in: .whitespacesAndNewlines) else { return 60 }
+}
+
+extension TimeInterval {
+    static func retryDelay(_ header: String?, now: Date, fallback: TimeInterval) -> TimeInterval {
+        guard let value = header?.trimmingCharacters(in: .whitespacesAndNewlines) else { return fallback }
         if let seconds = UInt64(value) { return max(1, TimeInterval(seconds)) }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss z"
-        guard let date = formatter.date(from: value) else { return 60 }
+        guard let date = formatter.date(from: value) else { return fallback }
         return max(1, date.timeIntervalSince(now))
     }
 }

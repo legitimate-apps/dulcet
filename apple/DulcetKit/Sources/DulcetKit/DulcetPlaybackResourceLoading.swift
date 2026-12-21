@@ -316,6 +316,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private var rangeIdentity: RangeIdentity?
     private var openingBuffer: ProgressivePlaybackBuffer?
     private var corrected = false
+    private var openingWindowPending = true
 
     private struct RangeIdentity: Equatable {
         let tag: String?
@@ -543,7 +544,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         }
         // A whole progressive representation cannot be asked for again from where it broke; the
         // engine owns that next attempt (a new remainder at the confirmed position).
-        guard progressive == nil, transportRetry.budget > 0 else {
+        guard transportRetry.budget > 0 else {
             return loadOnce(request, progressive: progressive, networkLoss: nil, completion: resultHandler)
         }
         let retryID = UUID()
@@ -559,7 +560,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         lock.lock()
         activeRetries[retryID] = retrying
         lock.unlock()
-        attempt(request, retrying: retrying)
+        attempt(request, progressive: progressive, retrying: retrying)
         return retrying
     }
 
@@ -594,15 +595,25 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     /// One read of `request` inside `retrying`. A network loss of a resource that has delivered
     /// before is asked again after the policy's next delay, through a fresh authorization -- so a
     /// route that changed meanwhile is the one asked -- and with the same range.
-    private func attempt(_ request: DulcetPlaybackResourceLoadRequest, retrying: RetryingPlaybackLoadOperation) {
+    private func attempt(_ request: DulcetPlaybackResourceLoadRequest, progressive: ProgressivePlaybackBuffer?,
+                         retrying: RetryingPlaybackLoadOperation) {
         guard let (generation, isRetryAttempt) = retrying.beginAttempt(restart: { [weak self, weak retrying] in
             guard let retrying else { return }
             guard let self else { retrying.finish(.cancelled); return }
-            self.attempt(request, retrying: retrying)
+            self.attempt(request, progressive: progressive, retrying: retrying)
         }) else { return }
         let inner = loadOnce(
             request,
-            progressive: nil,
+            progressive: progressive,
+            busy: { [weak self, weak retrying] delay in
+                guard let retrying else { return }
+                // A topology change cannot shorten the server's Retry-After.
+                _ = retrying.schedule(after: delay, generation: generation, wakeable: false) { [weak self, weak retrying] in
+                    guard let retrying else { return }
+                    guard let self else { retrying.finish(.cancelled); return }
+                    self.attempt(request, progressive: progressive, retrying: retrying)
+                }
+            },
             isRetryAttempt: isRetryAttempt,
             onProgress: { [weak retrying] in
                 retrying?.noteProgress(generation: generation)
@@ -623,7 +634,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     let scheduled = retrying.schedule(after: delay, generation: generation) { [weak self, weak retrying] in
                         guard let retrying else { return }
                         guard let self else { retrying.finish(.cancelled); return }
-                        self.attempt(request, retrying: retrying)
+                        self.attempt(request, progressive: progressive, retrying: retrying)
                     }
                     // `schedule` refuses only when cancelled or superseded in the window after
                     // `nextDelay`; returning `true` keeps it from setting `terminalFailure`.
@@ -643,6 +654,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private func loadOnce(
         _ request: DulcetPlaybackResourceLoadRequest,
         progressive: ProgressivePlaybackBuffer?,
+        busy: (@Sendable (TimeInterval) -> Void)? = nil,
         isRetryAttempt: Bool = false,
         onProgress: (@Sendable () -> Void)? = nil,
         networkLoss: (@Sendable () -> Bool)?,
@@ -679,7 +691,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     // (``DulcetPlaybackTransportRetryPolicy``) once the route has heard of it, and
                     // nothing is retired: the same bytes are read again, from whichever admitted
                     // route is current then.
-                    let ridesOut = networkLoss != nil && DulcetPlaybackTransportRetryPolicy.isNetworkLoss(error) &&
+                    let ridesOut = progressive == nil && networkLoss != nil && DulcetPlaybackTransportRetryPolicy.isNetworkLoss(error) &&
                         self.map { resource in resource.lock.withLock { resource.hasDelivered } } == true
                     // Otherwise retire authorization before route failure feedback can select
                     // another base. The engine owns the next attempt, including its Range or time
@@ -732,7 +744,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 let task = self.sessionForLoading().dataTask(with: mediaRequest)
                 if prefetch { task.priority = URLSessionTask.lowPriority }
                 self.setTaskCompletion(taskIdentifier: task.taskIdentifier, prefetch: prefetch, receive: progressive.map { buffer in
-                    { @Sendable data, response in buffer.append(data, response: response) }
+                    { @Sendable data, response in
+                        // A busy reply is never part of the audio representation.
+                        if (response as? HTTPURLResponse)?.statusCode != 429 { buffer.append(data, response: response) }
+                    }
                 }, bodySnapshot: progressive.map { buffer in
                     { @Sendable in buffer.snapshot() }
                 }, progress: onProgress, cancellation: {
@@ -772,6 +787,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     }
                     guard let http = response as? HTTPURLResponse else {
                         completion(.failed(error: .transport, refreshReason: nil))
+                        return
+                    }
+                    if http.statusCode == 429, let busy, !self.lock.withLock({ self.isPrefetch }) {
+                        busy(TimeInterval.retryDelay(http.value(forHTTPHeaderField: "Retry-After"), now: Date(), fallback: 1))
                         return
                     }
                     guard http.statusCode != 206 || Self.resourceTotalLength(in: http) != nil else {
@@ -856,6 +875,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         let session = initializedSession
         initializedSession = nil
         let transfers = Array(transfersByTask.values)
+        let retries = Array(activeRetries.values)
         transfersByTask.removeAll()
         redirectsByTask.removeAll()
         routeBasesByTask.removeAll()
@@ -864,6 +884,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         // Never construct a session from deinit: its delegate must be a living object. The
         // proxy also lets an already used resource release without a session/delegate cycle.
         session?.invalidateAndCancel()
+        for retry in retries { retry.cancel() }
         for transfer in transfers { transfer.cancellation() }
     }
 
@@ -928,8 +949,29 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     fileprivate func append(_ data: Data, taskIdentifier: Int) {
         lock.lock()
         if transfersByTask[taskIdentifier] != nil { receivedBytes &+= UInt64(data.count) }
-        let sample = throughputSample == nil || corrected ? nil :
-            transfersByTask[taskIdentifier]?.measure(data.count, now: Date.timeIntervalSinceReferenceDate)
+        let http = transfersByTask[taskIdentifier]?.response as? HTTPURLResponse
+        let measuring = throughputSample != nil && !corrected && transfersByTask[taskIdentifier]?.measuresSpeed == true &&
+            (http?.statusCode == 200 || http?.statusCode == 206)
+        let sample = measuring ? transfersByTask[taskIdentifier]?.measure(data.count) : nil
+        if measuring && openingWindowPending {
+            if sample != nil || data.count >= 32 * 1024 {
+                openingWindowPending = false
+            } else if transfersByTask[taskIdentifier]?.body.isEmpty == true, !streamsWholeResponses,
+                      let http, let total = Self.resourceTotalLength(in: http), total > 32 * 1024 {
+                let started = PlaybackTransfer.Timestamp()
+                DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [weak self] in
+                    guard let self, started.elapsed(to: .init()) != nil else { return }
+                    let expired = self.lock.withLock {
+                        guard self.openingWindowPending, !self.corrected,
+                              self.transfersByTask[taskIdentifier]?.measuresSpeed == true else { return false }
+                        self.openingWindowPending = false
+                        return true
+                    }
+                    // Less than 32 KiB in two seconds, even if callbacks stopped.
+                    if expired { self.throughputSample?(32 * 1024 * 0.008 / 2, total) }
+                }
+            }
+        }
         transfersByTask[taskIdentifier]?.retain(data)
         let receive = transfersByTask[taskIdentifier]?.receive
         let response = transfersByTask[taskIdentifier]?.response
@@ -995,17 +1037,31 @@ struct PlaybackTransfer {
 
     // Measure payload only. A single coalesced callback has no observable transfer
     // interval. Ignore it instead of classifying a burst as an infinitely fast link.
-    private var sampleStart: TimeInterval?
+    struct Timestamp {
+        let uptime: TimeInterval
+        let wall: TimeInterval
+
+        init(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime, wall: TimeInterval = Date.timeIntervalSinceReferenceDate) {
+            self.uptime = uptime
+            self.wall = wall
+        }
+
+        func elapsed(to end: Timestamp) -> TimeInterval? {
+            let delta = end.uptime - uptime
+            // Uptime stops during sleep. Also discard wall-clock adjustments.
+            return delta >= 0 && abs(end.wall - wall - delta) < 0.25 ? delta : nil
+        }
+    }
+
+    private var sampleStart: Timestamp?
     private var sampleBytes = 0
     private var windowTarget = 32 * 1024
 
     var measuresSpeed = true
 
-    mutating func measure(_ bytes: Int, now: TimeInterval) -> Double? {
+    mutating func measure(_ bytes: Int, now: Timestamp = .init()) -> Double? {
         guard measuresSpeed else { return nil }
-        // Wall time includes suspension. A 32 KiB window spanning two seconds
-        // cannot distinguish a suspended process from missing network progress.
-        if let start = sampleStart, now < start || now - start > 2 {
+        if let start = sampleStart, start.elapsed(to: now) == nil {
             sampleStart = nil
             sampleBytes = 0
             windowTarget = 32 * 1024
@@ -1019,8 +1075,8 @@ struct PlaybackTransfer {
             }
             return nil
         }
-        guard sampleBytes >= windowTarget, now > start else { return nil }
-        let kbps = Double(sampleBytes) * 0.008 / (now - start)
+        guard sampleBytes >= windowTarget, let elapsed = start.elapsed(to: now), elapsed > 0 else { return nil }
+        let kbps = Double(sampleBytes) * 0.008 / elapsed
         sampleStart = now
         sampleBytes = 0
         windowTarget = 32 * 1024
@@ -1290,6 +1346,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     func schedule(
         after delay: TimeInterval,
         generation: UInt64,
+        wakeable: Bool = true,
         _ work: @escaping @Sendable () -> Void
     ) -> Bool {
         lock.lock()
@@ -1306,7 +1363,7 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
             if proceeds { work() }
         }
         pending = item
-        retryWork = work
+        retryWork = wakeable ? work : nil
         inner = nil
         lock.unlock()
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay, execute: item)

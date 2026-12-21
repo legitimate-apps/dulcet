@@ -42,7 +42,7 @@ internal data class SourceIdentity(val size: Long, val modified: java.nio.file.a
     }
 }
 
-internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
+internal class Mp3Cache(private val transcoder: Transcoder, private val shardLimit: Long = 64L * 1024 * 1024) : AutoCloseable {
     // One inode holds both the sparse audio and a readiness byte per block after
     // the audio extent. Every request pins that same handle through its last read.
     private class Entry(val file: RandomAccessFile) {
@@ -50,62 +50,102 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
         val pending = mutableMapOf<Long, CompletableDeferred<ByteArray>>()
     }
     private companion object {
+        val shards = mutableMapOf<Path, Shard>()
         val entries = mutableMapOf<Path, Entry>()
     }
     // Bound outstanding responses that can need another encode after sending headers.
-    // One admission is reserved for a new song, even under scattered range requests.
+    // Reserve two admissions for concurrent foreground listeners.
     private var streaming = 0
     private var closed = false
     override fun close() = synchronized(entries) { closed = true }
 
-    // A stable shard lock closes the cross-process open-before-lock race with
-    // unlink. Never hold it while waiting for an encode or sending the response.
-    private inline fun <T> withShardLock(path: Path, action: () -> T): T {
-        Files.createDirectories(path.parent)
-        return FileChannel.open(path.parent.resolve(".owner"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-            .use { channel -> channel.lock().use { action() } }
+    // All formats pin the directory from the first lookup through the last response byte.
+    // Shared locks across processes. Only an idle directory can be trimmed.
+    private class Shard(val channel: FileChannel) { var users = 0 }
+
+    fun pin(directory: Path): AutoCloseable = synchronized(shards) {
+        val shard = shards.getOrPut(directory) {
+            Files.createDirectories(directory)
+            val channel = FileChannel.open(directory.resolve(".owner"), StandardOpenOption.CREATE,
+                StandardOpenOption.READ, StandardOpenOption.WRITE)
+            try {
+                channel.lock(0, Long.MAX_VALUE, true)
+                Shard(channel)
+            } catch (e: Exception) {
+                channel.close()
+                throw e
+            }
+        }
+        shard.users++
+        AutoCloseable {
+            synchronized(shards) {
+                if (--shard.users == 0) {
+                    shards.remove(directory)
+                    shard.channel.close()
+                    trim(directory)
+                }
+            }
+        }
+    }
+
+    // 256 hash directories, 16 GiB total. Count logical sizes, including sparse blocks.
+    private fun trim(directory: Path) {
+        try {
+            FileChannel.open(directory.resolve(".owner"), StandardOpenOption.WRITE).use { channel ->
+                channel.tryLock() ?: return
+                val files = directory.toFile().listFiles()?.filter { it.isFile && it.name != ".owner" } ?: return
+                files.filter { it.length() == 0L }.forEach { it.delete() }
+                var total = files.sumOf { it.length() }
+                if (total <= shardLimit) return
+                for (file in files.sortedBy { it.lastModified() }) {
+                    val size = file.length()
+                    if (file.delete()) total -= size
+                    if (total <= shardLimit) break
+                }
+            }
+        } catch (_: IOException) {
+            // Retry on the next close without failing the response.
+        }
     }
 
     private fun acquire(path: Path): Entry = synchronized(entries) {
         check(!closed)
         entries.getOrPut(path) {
-            withShardLock(path) {
-                val file = RandomAccessFile(path.toFile(), "rw")
-                try {
-                    if (file.channel.tryLock() == null) throw TranscodeBusyException()
-                    Entry(file)
-                } catch (e: Exception) {
-                    file.close()
-                    if (e is java.nio.channels.OverlappingFileLockException) throw TranscodeBusyException()
-                    throw e
-                }
+            val file = RandomAccessFile(path.toFile(), "rw")
+            try {
+                if (file.channel.tryLock() == null) throw TranscodeBusyException()
+                Entry(file)
+            } catch (e: Exception) {
+                file.close()
+                if (e is java.nio.channels.OverlappingFileLockException) throw TranscodeBusyException()
+                throw e
             }
         }.also { it.users++ }
-    }
-
-    /** Evict both the audio and its completion map, only while exclusively owned. */
-    fun evict(path: Path): Boolean = synchronized(entries) {
-        if (path in entries) return false
-        withShardLock(path) {
-            if (!Files.exists(path)) return false
-            FileChannel.open(path, StandardOpenOption.WRITE).use { channel ->
-                val lock = channel.tryLock() ?: return false
-                lock.use { Files.deleteIfExists(path) }
-            }
-        }
     }
 
     inner class File(
         val source: Path, val path: Path, val layout: Mp3Layout,
         private val identity: SourceIdentity = SourceIdentity.read(source),
-        private val encoder: Transcoder.EncoderBuild? = null
     ) : AutoCloseable {
         private val entry = acquire(path)
 
         private var admitted = false
+        private var foreground = false
 
-        fun admitStream(opening: Boolean) = synchronized(entries) {
-            if (streaming >= (if (opening) 16 else 15)) throw TranscodeBusyException()
+        fun admitIfNeeded(start: Long, end: Long, foreground: Boolean) {
+            val first = start / layout.block
+            val last = end / layout.block
+            if (first == last) return
+            val ready = synchronized(entry) {
+                entry.file.seek(layout.length + first)
+                (first..last).all { entry.file.read() == 1 }
+            }
+            if (!ready) admitStream(foreground)
+        }
+
+        fun admitStream(foreground: Boolean) = synchronized(entries) {
+            if (streaming >= (if (foreground) 16 else 14)) throw TranscodeBusyException()
+            this.foreground = foreground
             streaming++
             admitted = true
         }
@@ -114,22 +154,17 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
             if (admitted) streaming--
             if (--entry.users == 0) {
                 entries.remove(path)
-                // Denied or failed admission must not accumulate empty cache entries.
-                try {
-                    if (entry.file.length() == 0L) withShardLock(path) { Files.deleteIfExists(path) }
-                } finally {
-                    entry.file.close()
-                }
+                entry.file.close()
             }
         }
 
         // Headers have already been committed. Only admitted requests may wait for
         // another block, and only while the request coroutine is still alive.
         suspend fun continuation(position: Long): ByteArray {
-            check(admitted)
+            if (!admitted) return block(position, foreground = false)
             while (true) {
                 try {
-                    return block(position, opening = false)
+                    return block(position, foreground)
                 } catch (_: TranscodeBusyException) {
                     delay(25)
                 }
@@ -138,13 +173,11 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
 
         private fun verifySource() {
             if (SourceIdentity.read(source) != identity) throw IOException("Source changed during stream")
-            if (encoder != null && SourceIdentity.read(encoder.executable) != encoder.identity)
-                throw IOException("Encoder changed during stream")
         }
 
         // Only the request that wins admission encodes, in its own coroutine.
         // Cancellation can leave at most this block running. Followers share its result.
-        suspend fun block(position: Long, opening: Boolean): ByteArray {
+        suspend fun block(position: Long, foreground: Boolean): ByteArray {
             currentCoroutineContext().ensureActive()
             verifySource()
             val number = position / layout.block
@@ -152,39 +185,48 @@ internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
             val size = minOf(layout.length - base, layout.block.toLong()).toInt()
             val mark = layout.length + number
             val mine = CompletableDeferred<ByteArray>()
-            val existing = synchronized(entry) {
-                val file = entry.file
-                file.seek(mark)
-                if (file.read() == 1) {
-                    file.seek(base)
-                    return ByteArray(size).also { file.readFully(it) }
+            var retryAdmission = foreground
+            while (true) {
+                val existing = synchronized(entry) {
+                    val file = entry.file
+                    file.seek(mark)
+                    if (file.read() == 1) {
+                        file.seek(base)
+                        return ByteArray(size).also { file.readFully(it) }
+                    }
+                    entry.pending.putIfAbsent(number, mine)
+                } ?: break
+                try {
+                    return existing.await()
+                } catch (busy: TranscodeBusyException) {
+                    // A rejected prefetch cannot deny a foreground follower its own slot.
+                    if (!retryAdmission) throw busy
+                    retryAdmission = false
                 }
-                entry.pending.putIfAbsent(number, mine)
             }
-            if (existing != null) return existing.await()
             try {
-                val bytes = encode(number, size, opening)
+                val bytes = encode(number, size, foreground)
                 verifySource()
                 synchronized(entry) {
                     entry.file.seek(base)
                     entry.file.write(bytes)
                     entry.file.seek(mark)
                     entry.file.write(1)
+                    entry.pending.remove(number)
                 }
                 mine.complete(bytes)
                 return bytes
             } catch (error: Throwable) {
+                synchronized(entry) { entry.pending.remove(number) }
                 mine.completeExceptionally(error)
                 throw error
-            } finally {
-                synchronized(entry) { entry.pending.remove(number) }
             }
         }
 
-        private fun encode(number: Long, size: Int, opening: Boolean): ByteArray {
+        private fun encode(number: Long, size: Int, foreground: Boolean): ByteArray {
             val skip = if (number == 0L) 0 else 25
             val frames = skip + size / layout.frame + 2
-            val process = transcoder.mp3Block(source, layout.rate, maxOf(0L, number * 3000 - 600), frames, opening)
+            val process = transcoder.mp3Block(source, layout.rate, maxOf(0L, number * 3000 - 600), frames, foreground)
             try {
                 // Drain the priming and lookahead frames before checking the exit code.
                 val output = process.inputStream.use { it.readNBytes((frames + 8) * layout.frame + 1) }

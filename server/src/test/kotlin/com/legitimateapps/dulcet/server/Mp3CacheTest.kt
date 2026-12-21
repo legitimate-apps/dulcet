@@ -10,6 +10,66 @@ import kotlin.test.*
 import kotlinx.coroutines.*
 
 class Mp3CacheTest {
+    @Test fun oneDamagedFrameDoesNotLoseTheSong() = runBlocking {
+        val root = createTempDirectory("mp3-frame")
+        val source = root.resolve("source.flac")
+        Fixtures.track(source, seconds = 10.0)
+        RandomAccessFile(source.toFile(), "rw").use {
+            val offset = it.length() / 5
+            it.seek(offset)
+            val byte = it.read()
+            it.seek(offset)
+            it.write(byte xor 64)
+        }
+        Mp3Cache(Transcoder(Fixtures.ffmpeg)).use { cache ->
+            val file = cache.File(source, root.resolve("damaged.mp3"), Mp3Layout(256, 10.0))
+            val bytes = file.use { read(it) }
+            assertEquals(file.layout.length, bytes.size.toLong())
+            val pcm = run("-i", Files.write(root.resolve("check.mp3"), bytes).toString(), "-f", "s16le", "-")
+            assertTrue(pcm.takeLast(48000).any { it != 0.toByte() })
+        }
+        root.toFile().deleteRecursively()
+        Unit
+    }
+
+    @Test fun secondForegroundWaitsForTheFirst() = runBlocking {
+        val root = createTempDirectory("mp3-wait")
+        val encoder = Transcoder(Fixtures.ffmpeg)
+        val source = root.resolve("long.flac")
+        Fixtures.track(source, seconds = 120.0)
+        val live = mutableListOf<Process>()
+        try {
+            repeat(4) { live += encoder.mp3Block(source, 320, 0, 5000, foreground = it == 3) }
+            launch(Dispatchers.IO) { delay(100); live[3].destroyForcibly() }
+            val second = encoder.mp3Block(source, 256, 0, 2, foreground = true)
+            second.inputStream.readBytes()
+            assertEquals(0, second.waitFor())
+        } finally {
+            live.forEach { it.destroyForcibly(); it.waitFor() }
+            root.toFile().deleteRecursively()
+        }
+        Unit
+    }
+
+    @Test fun trimWaitsForTheLastReaderAndDropsOldestFirst() {
+        val root = createTempDirectory("mp3-trim")
+        val cache = Mp3Cache(Transcoder(Fixtures.ffmpeg), shardLimit = 256)
+        val old = Files.write(root.resolve("old.mp3"), ByteArray(150))
+        Files.setLastModifiedTime(old, java.nio.file.attribute.FileTime.fromMillis(1))
+        val first = cache.pin(root)
+        val second = cache.pin(root)
+        val newer = Files.write(root.resolve("new.blocks"), ByteArray(200))
+        val empty = Files.createFile(root.resolve("failed.blocks"))
+        first.close()
+        assertTrue(Files.exists(old))
+        assertTrue(Files.exists(empty))
+        second.close()
+        assertFalse(Files.exists(old))
+        assertFalse(Files.exists(empty))
+        assertEquals(200L, Files.size(newer))
+        root.toFile().deleteRecursively()
+    }
+
     @Test fun evictedDataCannotLeaveAReadyHole() = runBlocking {
         val root = createTempDirectory("mp3-hole")
         val source = root.resolve("source.flac")
@@ -17,7 +77,6 @@ class Mp3CacheTest {
         Mp3Cache(Transcoder(Fixtures.ffmpeg)).use { cache ->
             val file = cache.File(source, root.resolve("cached.mp3"), Mp3Layout(256, 7.0))
             val expected = read(file)
-            assertFalse(cache.evict(file.path))
             Files.delete(file.path)
             // An out-of-order writer re-created the path after eviction of the old file.
             RandomAccessFile(file.path.toFile(), "rw").use { it.setLength(expected.size.toLong()) }
@@ -38,19 +97,29 @@ class Mp3CacheTest {
         Mp3Cache(Transcoder(Fixtures.ffmpeg)).use { cache ->
             val layout = Mp3Layout(256, 7.0)
             val path = root.resolve("entry")
-            val streams = List(15) { cache.File(source, path, layout).also { it.admitStream(false) } }
+            val streams = List(14) { cache.File(source, path, layout).also { it.admitStream(false) } }
             cache.File(source, path, layout).use { next ->
                 assertFailsWith<com.legitimateapps.dulcet.server.media.TranscodeBusyException> { next.admitStream(false) }
                 next.admitStream(true)
+                val warm = cache.File(source, root.resolve("warm"), layout)
+                warm.use {
+                    read(it)
+                    cache.File(source, path, layout).use { second ->
+                        second.admitStream(true)
+                        assertFailsWith<com.legitimateapps.dulcet.server.media.TranscodeBusyException> {
+                            cache.File(source, path, layout).use { extra -> extra.admitStream(true) }
+                        }
+                        it.admitIfNeeded(0, layout.length - 1, foreground = false)
+                        assertTrue(it.continuation(layout.block.toLong()).isNotEmpty())
+                    }
+                }
                 next.block(0, true)
                 val time = Files.getLastModifiedTime(source)
                 Files.write(source, byteArrayOf(0), java.nio.file.StandardOpenOption.APPEND)
                 Files.setLastModifiedTime(source, time)
                 assertFailsWith<java.io.IOException> { next.continuation(layout.block.toLong()) }
             }
-            assertFalse(cache.evict(path))
             streams.forEach { it.close() }
-            assertTrue(cache.evict(path))
         }
         root.toFile().deleteRecursively()
         Unit
@@ -127,7 +196,7 @@ class Mp3CacheTest {
             assertEquals(short.layout.length, short.use { read(it) }.size.toLong())
             RandomAccessFile(input.toFile(), "rw").use { it.setLength(it.length() * 4 / 5) }
             cache.File(input, root.resolve("damaged.mp3"), Mp3Layout(256, 5.0)).use { damaged ->
-                assertFailsWith<java.io.IOException> { damaged.block(damaged.layout.block.toLong(), false) }
+                assertEquals(damaged.layout.length, read(damaged).size.toLong())
             }
             // A cleanly decoded file shorter than its catalog duration may pad only at the end.
             Files.delete(input)
@@ -159,7 +228,7 @@ exec '${Fixtures.ffmpeg}' "$@"
         val encoder = Transcoder(script.toString())
         val live = mutableListOf<Process>()
         try {
-            repeat(3) { live += encoder.mp3Block(root.resolve("hold"), 256, 0, 1, opening = false) }
+            repeat(3) { live += encoder.mp3Block(root.resolve("hold"), 256, 0, 1, foreground = false) }
             Mp3Cache(encoder).use { cache ->
                 val file = cache.File(input, root.resolve("test.mp3"), Mp3Layout(256, 1.0))
                 assertFailsWith<com.legitimateapps.dulcet.server.media.TranscodeBusyException> {
@@ -195,9 +264,8 @@ exec '${Fixtures.ffmpeg}' "$@"
             assertContentEquals(all, read(file))
             assertEquals(3, Files.readAllLines(calls).size)
             assertTrue(all[0] == 0xff.toByte())
-            assertFalse(cache.evict(file.path))
             file.close()
-            assertTrue(cache.evict(file.path))
+            Files.delete(file.path)
             cache.File(input, file.path, file.layout).use { reopened ->
                 reopened.block(file.layout.length - 1, true)
                 assertContentEquals(all, read(reopened))

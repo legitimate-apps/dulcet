@@ -1744,6 +1744,39 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         return fixture
     }
 
+    func testAutomaticFailedMP3FallsBackOnceInTheSameListen() async throws {
+        for progressed in [false, true] {
+            let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac)
+            let suite = "quality-" + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000)
+            let mp3 = try await fixture.waitForPrepare(rawID: "a", after: 1)
+            if progressed {
+                fixture.emit(.ready(attemptID: mp3, duration: 120, seekability: .seekable))
+                fixture.emit(.playbackProgressBegan(attemptID: mp3, wallClock: Date(), mediaPosition: 0))
+                fixture.emit(.failedAfterPartial(attemptID: mp3, position: 40, error: .transport))
+            } else {
+                fixture.emit(.failedBeforeStart(attemptID: mp3, error: .server(code: 0)))
+            }
+            let fallback = try await fixture.waitForPrepare(rawID: "a", after: 2)
+            XCTAssertEqual(fixture.session(ofPrepare: first), fixture.session(ofPrepare: fallback))
+            XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .flac)
+            fixture.controller.mediaSample(fallback.rawValue, kbps: 780, total: 30_000_000)
+            if progressed {
+                fixture.emit(.ready(attemptID: fallback, duration: 120, seekability: .seekable))
+                await fixture.waitFor { fixture.engine.commands.last { $0.kind == "seek" }?.position == 40 }
+                XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 40)
+            }
+            fixture.emit(.failedBeforeStart(attemptID: fallback, error: .server(code: 0)))
+            await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+            XCTAssertEqual(fixture.engine.count("prepare"), 3)
+        }
+    }
+
     func testAutomaticEmptyOpeningKeepsFailureAndRetriesLighter() async throws {
         let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac)
         let suite = "quality-" + UUID().uuidString

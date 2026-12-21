@@ -1,7 +1,7 @@
 package com.legitimateapps.dulcet.server.media
 
 import java.nio.file.Path
-import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -62,35 +62,31 @@ class Transcoder(private val ffmpeg: String) {
     private val slots = Semaphore(4, true)
     private val background = Semaphore(3)
 
-    internal data class EncoderBuild(val executable: Path, val identity: SourceIdentity, val version: String)
-    private var build: EncoderBuild? = null
+    private var build: String? = null
 
     // A silent frame carries LAME's identifier. Include it with ffmpeg and
-    // libavcodec versions. Re-probe only after the executable changes.
+    // libavcodec versions. Probe once per server instance.
     @Synchronized
-    internal fun mp3Version(prefetch: Boolean): EncoderBuild {
-        val executable = if ('/' in ffmpeg) Path.of(ffmpeg) else System.getenv("PATH").split(java.io.File.pathSeparator)
-            .map { Path.of(it, ffmpeg) }.first { Files.isExecutable(it) }
-        val identity = SourceIdentity.read(executable)
-        build?.let { if (it.executable == executable && it.identity == identity) return it }
+    internal fun mp3Version(prefetch: Boolean): String {
+        build?.let { return it }
         val probe = admitted(listOf(ffmpeg, "-nostdin", "-f", "lavfi", "-i", "anullsrc=r=48000",
-            "-c:a", "libmp3lame", "-frames:a", "1", "-f", "mp3", "-"), opening = !prefetch, probe = true)
+            "-c:a", "libmp3lame", "-frames:a", "1", "-f", "mp3", "-"), foreground = !prefetch, probe = true)
         val output = probe.inputStream.use { it.readBytes() }.decodeToString()
         check(probe.waitFor() == 0)
         val version = output.substringBefore("Input #") + Regex("LAME[0-9.]+").find(output)?.value.orEmpty()
-        return EncoderBuild(executable, identity, version).also { build = it }
+        return version.also { build = it }
     }
 
-    internal fun mp3Block(source: Path, rate: Int, startMillis: Long, frames: Int, opening: Boolean): Process {
+    internal fun mp3Block(source: Path, rate: Int, startMillis: Long, frames: Int, foreground: Boolean): Process {
         // The resampler can consume a one-sample clip without emitting anything.
         // Complete an existing final input frame only. Empty input remains empty.
         val tiny = if (frames <= 4) listOf("-af", "asetnsamples=n=128:p=1") else emptyList()
         val seek = if (startMillis > 0) listOf("-ss", "${startMillis}ms") else emptyList()
-        val command = listOf(ffmpeg, "-nostdin", "-xerror", "-loglevel", "error") + seek +
+        val command = listOf(ffmpeg, "-nostdin", "-loglevel", "error") + seek +
             AUDIO_INPUT_ARGS + listOf("-i", source.toString(), "-map", "0:a:0", "-vn", "-sn", "-dn") + tiny +
             listOf("-ar", "48000", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "${rate}k", "-reservoir", "0",
                 "-write_xing", "0", "-id3v2_version", "0", "-frames:a", frames.toString(), "-f", "mp3", "-")
-        return admitted(command, opening)
+        return admitted(command, foreground)
     }
 
     val active: Boolean get() = slots.availablePermits() < 4
@@ -103,12 +99,12 @@ class Transcoder(private val ffmpeg: String) {
             addAll(format.ffmpegArgs(bitrateKbps, channels))
             add("-")
         }
-        return admitted(command, opening = !prefetch)
+        return admitted(command, foreground = !prefetch)
     }
 
-    private fun admitted(command: List<String>, opening: Boolean, probe: Boolean = false): Process {
-        if (!opening && !background.tryAcquire()) throw TranscodeBusyException()
-        val admitted = slots.tryAcquire()
+    private fun admitted(command: List<String>, foreground: Boolean, probe: Boolean = false): Process {
+        if (!foreground && !background.tryAcquire()) throw TranscodeBusyException()
+        val admitted = if (foreground) slots.tryAcquire(500, TimeUnit.MILLISECONDS) else slots.tryAcquire()
         try {
             if (!admitted) throw TranscodeBusyException()
             val builder = ProcessBuilder(command)
@@ -116,12 +112,12 @@ class Transcoder(private val ffmpeg: String) {
             return builder.start().also { process ->
                 process.onExit().whenComplete { _, _ ->
                     slots.release()
-                    if (!opening) background.release()
+                    if (!foreground) background.release()
                 }
             }
         } catch (error: Throwable) {
             if (admitted) slots.release()
-            if (!opening) background.release()
+            if (!foreground) background.release()
             throw error
         }
     }

@@ -1842,7 +1842,10 @@ default. The preference is:
   preferences, including explicit Original, are preserved. Android and core default to Original.
 - **Automatic on Apple.** Estimate payload speed inside the first 32 KiB of a media read, excluding
   the wait for the first packet. Exclude low-priority and preload transfers. Drop interrupted
-  windows on pause or path change and discard windows spanning more than two seconds. Keep the
+  windows on pause or path change and when elapsed wall time and uptime differ by at least
+  250 ms. Keep measuring slow transfers. If the first original payload is still short of
+  a window two seconds after bytes start arriving, use 131 kb/s as an upper bound for
+  the opening decision. A request with no bytes retains normal recovery. Keep the
   median of the last three current-item windows for 30 seconds, forgetting it on a path change.
   Compare against the source's exact byte length divided by catalog duration. With no estimate
   or no known source rate, open the original. For a source above 256 kb/s and less than 1.3 times
@@ -1850,7 +1853,10 @@ default. The preference is:
   metadata request. One correction may replace the opening attempt in the same listening session
   before the decoder is ready. A transport failure before measurement keeps the normal failure
   and retry policy. On retry, respect the 256 kb/s source cutoff, using the usual getSong
-  check if the source rate is unknown. Never switch during playback. Record delivered format
+  check if the source rate is unknown. A speed change never switches a playing song.
+  If the Automatic MP3 fails, retry the original once in the same listen at its saved
+  position and keep that choice for the listen. On a foreground 429, wait Retry-After
+  and ask for the same bytes again. Record delivered format
   and range support before handing bytes to the decoder. The controller decides seekability
   for both the app and remote controls. Prefer downloads. An online
   original request excludes lighter cache entries. Cache only complete validated representations
@@ -8559,6 +8565,19 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-21 — Damaged audio, slow links and encoder contention (§12.5)**
+
+Allow FFmpeg to decode past a damaged frame. Require successful exit, nonempty aligned
+frames and a complete interior block. Probe the encoder version once per Transcoder.
+Each foreground request can wait 500 ms for an encoder at any byte offset. Prefetch
+fails fast when busy. Fully cached responses need no encoding admission.
+
+Dulcet Server trims cache/transcode in its 256 hash directories when the last user
+of a directory releases it. Remove oldest writes first above 64 MiB per directory,
+counting logical file size. This targets 16 GiB across idle directories. Active files
+can exceed that budget. An untouched directory from an earlier build is trimmed
+on its next use.
+
 **2026-12-21 — Automatic streaming review (§12.5, §12.8)**
 
 **OBSERVED** in Mp3CacheTest and RestTest, a pinned cache file owns both data and
@@ -8588,8 +8607,8 @@ short final block with complete silent frames. Omit metadata headers and disable
 
 Readers share each three-second block. A distant range starts at its block with 600 ms
 of discarded preroll where available. On disconnect, finish only work already requested.
-Prefetch requests marked with `Purpose: prefetch` or `Sec-Purpose: prefetch` and continuation
-blocks and scattered ranges share three of four encoder slots. Reserve the fourth for openings.
+Prefetch requests marked with `Purpose: prefetch` or `Sec-Purpose: prefetch` share
+three of four encoder slots. Reserve the fourth for foreground requests at any offset.
 Unmarked reads are indistinguishable from foreground requests. This changes neither
 `transcodeOffset` nor negotiated `getTranscodeStream`, downloads or Dulcet API v1.
 

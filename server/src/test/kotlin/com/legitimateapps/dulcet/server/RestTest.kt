@@ -331,14 +331,14 @@ class RestTest {
         // Do not drain stdout. A full pipe holds each process in its slot.
         val live = mutableListOf<Process>()
         try {
-            repeat(3) { live += ctx.transcoder.mp3Block(source, 320, 0, 5000, opening = false) }
+            repeat(3) { live += ctx.transcoder.mp3Block(source, 320, 0, 5000, foreground = false) }
             for (purpose in listOf("Purpose", "Sec-Purpose")) {
                 val busy = client.get(url) { header(purpose, "prefetch"); header("Range", "bytes=0-1") }
                 assertEquals(HttpStatusCode.TooManyRequests, busy.status)
                 assertEquals("1", busy.headers["Retry-After"])
                 for (key in listOf("ETag", "Accept-Ranges", "Content-Range")) assertNull(busy.headers[key])
             }
-            assertEquals(HttpStatusCode.TooManyRequests, client.get(url) { header("Range", "bytes=100-101") }.status)
+            assertEquals(HttpStatusCode.PartialContent, client.get(url) { header("Range", "bytes=100-101") }.status)
             assertEquals(HttpStatusCode.PartialContent, client.get(url) { header("Range", "bytes=0-1") }.status)
         } finally {
             live.forEach { it.destroyForcibly(); it.waitFor() }

@@ -575,7 +575,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
            measuredQuality(read.track, speed: speed) == .kbps256,
            isCurrentStart(attempt), let pending = pendingStarts[attempt],
            let session = queueClient.snapshot().snapshot?.currentSession,
-           !progressingSessions.contains(session.playbackSessionId) {
+           !progressingSessions.contains(session.playbackSessionId),
+           committedQuality?.session != session.playbackSessionId {
             // Reuse the same-session replacement used for a missing mix. The old
             // attempt never reaches the failure surface or earns listening time.
             automaticRetrySession = session.playbackSessionId
@@ -1815,6 +1816,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     // the identity check above already drops it; this keeps that true should a
                     // withdrawal ever arrive for a directive that is still current.
                     guard outcome.errorKind != "cancelled" else { return }
+                    if self.fallBackToOriginal(.failedBeforeStart(attemptID: .init(directive.attemptId), error: .transport)) { return }
                     if outcome.errorKind == "transport" || outcome.errorKind == "tlsUntrusted" { self.setServerAvailable(false) }
                     if playHeldCache() { return }
                     self.recordStartFailure(
@@ -1979,8 +1981,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             case .ready, .playbackProgressBegan:
                 read.committed = true
                 committedQuality = (session.playbackSessionId, read.quality, read.hasRanges)
-            case .failedBeforeStart(_, .transport):
-                noteOpeningTransportFailure(read.attempt)
+            case .failedBeforeStart, .failedAfterPartial:
+                if fallBackToOriginal(event) { return }
+                if case .failedBeforeStart(_, .transport) = event { noteOpeningTransportFailure(read.attempt) }
             case .buffering:
                 if let next = preload, !next.endHeld, next.qualityRead != nil {
                     discardPreload(next, reason: "buffering")
@@ -3612,6 +3615,26 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// A start that failed before the engine had it. Its transition can already be a skip past
     /// that entry (spec §12.12), which starts the next one; otherwise the failure is presented.
     /// The recursion through `start` is bounded by the core's chain guard.
+    /// The lighter representation failed. Pin Original for this listen, including
+    /// subsequent route retries, so another slow read cannot select the failed MP3.
+    private func fallBackToOriginal(_ failure: DulcetPlaybackEvent) -> Bool {
+        let attempt = failure.attemptID.rawValue
+        guard let read = currentRead, read.attempt == attempt, read.quality == .kbps256,
+              let session = queueClient.snapshot().snapshot?.currentSession,
+              session.attemptId == attempt else { return false }
+        let pending = pendingStarts[attempt]
+        _ = record(failure, awaitingRouteRecovery: true)
+        let retry = queueClient.retryCurrentWithoutMix(failedAttemptId: attempt,
+            resumePositionMilliseconds: pending?.resumePositionMilliseconds ?? -1,
+            shouldAutoPlay: pending?.shouldAutoPlay ?? routePlaybackWanted)
+        guard let directive = retry.startDirective else { publish(retry); return true }
+        committedQuality = (session.playbackSessionId, .original, false)
+        read.resource?.cancelForQualityCorrection()
+        execute(.stop(commandID: commandID("original-fallback")))
+        start(directive, allowsUnavailableServerProbe: true)
+        return true
+    }
+
     private func noteOpeningTransportFailure(_ attempt: String) {
         guard nextStreamingQuality == .automatic,
               let session = queueClient.snapshot().snapshot?.currentSession, session.attemptId == attempt,

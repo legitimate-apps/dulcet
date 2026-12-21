@@ -91,43 +91,46 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             media.duration > 0 && media.duration <= Int.MAX_VALUE) {
             withContext(Dispatchers.IO) {
                 val layout = Mp3Layout(bitrate, media.duration)
-                val opening = !prefetch && call.ktor.request.headers[HttpHeaders.Range]?.startsWith("bytes=0-") != false
-                val encoder = ctx.transcoder.mp3Version(prefetch = !opening)
+                val encoder = ctx.transcoder.mp3Version(prefetch)
                 val key = digest("$stamp|$encoder")
                 val tag = "cbr2-$key-${layout.length}"
                 val path = cacheRoot.resolve(key.take(2)).resolve("$tag.blocks")
-                ctx.mp3Cache.File(media.path, path, layout, identity, encoder).use { serveMp3(call, it, "\"$tag\"", prefetch) }
+                ctx.mp3Cache.pin(path.parent).use {
+                    ctx.mp3Cache.File(media.path, path, layout, identity).use { serveMp3(call, it, "\"$tag\"", prefetch) }
+                }
             }
             return
         }
         val key = digest(stamp)
         val cached = cacheRoot.resolve(key.take(2)).resolve("$key.${format.suffix}")
-        if (!Files.isRegularFile(cached) && call.ktor.request.headers[HttpHeaders.Range] != null) {
-            withContext(Dispatchers.IO) {
-                Files.createDirectories(cached.parent)
-                val temporary = Files.createTempFile(cached.parent, key, ".part")
-                var process: Process? = null
-                try {
-                    process = ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch)
-                    Files.newOutputStream(temporary).use { out -> process.inputStream.copyTo(out) }
-                    if (process.waitFor() == 0) Files.move(temporary, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-                } finally {
-                    process?.destroyForcibly()
-                    Files.deleteIfExists(temporary)
+        withContext(Dispatchers.IO) { ctx.mp3Cache.pin(cached.parent) }.use {
+            if (!Files.isRegularFile(cached) && call.ktor.request.headers[HttpHeaders.Range] != null) {
+                withContext(Dispatchers.IO) {
+                    Files.createDirectories(cached.parent)
+                    val temporary = Files.createTempFile(cached.parent, key, ".part")
+                    var process: Process? = null
+                    try {
+                        process = ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch)
+                        Files.newOutputStream(temporary).use { out -> process.inputStream.copyTo(out) }
+                        if (process.waitFor() == 0) Files.move(temporary, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                    } finally {
+                        process?.destroyForcibly()
+                        Files.deleteIfExists(temporary)
+                    }
                 }
             }
+            if (Files.isRegularFile(cached)) {
+                serveFile(call, cached, type)
+                return
+            }
+            withContext(Dispatchers.IO) { Files.createDirectories(cached.parent) }
+            val temporary = withContext(Dispatchers.IO) { Files.createTempFile(cached.parent, key, ".part") }
+            val process = try {
+                withContext(Dispatchers.IO) { ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch) }
+            } catch (error: Exception) { Files.deleteIfExists(temporary); throw error }
+            try { call.ktor.respond(ProcessContent(process, type, temporary, cached)) }
+            catch (error: Exception) { process.destroyForcibly(); Files.deleteIfExists(temporary); throw error }
         }
-        if (Files.isRegularFile(cached)) {
-            serveFile(call, cached, type)
-            return
-        }
-        withContext(Dispatchers.IO) { Files.createDirectories(cached.parent) }
-        val temporary = withContext(Dispatchers.IO) { Files.createTempFile(cached.parent, key, ".part") }
-        val process = try {
-            withContext(Dispatchers.IO) { ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch) }
-        } catch (error: Exception) { Files.deleteIfExists(temporary); throw error }
-        try { call.ktor.respond(ProcessContent(process, type, temporary, cached)) }
-        catch (error: Exception) { process.destroyForcibly(); Files.deleteIfExists(temporary); throw error }
     }
 
     return mapOf(
@@ -343,9 +346,8 @@ private suspend fun serveMp3(call: Call, file: Mp3Cache.File, tag: String, prefe
     val start = range?.first ?: 0L
     val end = range?.last ?: length - 1
     // Acquire before committing response headers so a saturated encoder can still return 429.
-    val opening = !prefetch && start == 0L
-    if (start / file.layout.block != end / file.layout.block) file.admitStream(opening)
-    val first = file.block(start, opening)
+    file.admitIfNeeded(start, end, foreground = !prefetch)
+    val first = file.block(start, foreground = !prefetch)
     call.ktor.response.headers.append(HttpHeaders.ETag, tag)
     call.ktor.response.headers.append(HttpHeaders.AcceptRanges, "bytes")
     if (range != null) call.ktor.response.headers.append(HttpHeaders.ContentRange, "bytes $start-$end/$length")
