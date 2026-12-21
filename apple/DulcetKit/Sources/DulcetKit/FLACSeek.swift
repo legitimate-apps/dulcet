@@ -363,7 +363,17 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     private func read(_ request: DulcetPlaybackResourceLoadRequest) async throws -> DulcetPlaybackResourceLoadOutcome {
         // Install the shared decision before the first suspension. No later
         // malformed packet can change this asset's byte coordinates.
-        if opening == nil { opening = Task { try await decide() } }
+        if opening == nil {
+            // Only the shared task can retire itself. A cancelled waiter
+            // must neither cancel another read nor clear a newer attempt.
+            opening = Task {
+                do { return try await decide() }
+                catch {
+                    opening = nil
+                    throw error
+                }
+            }
+        }
         let decision = try await opening?.value
         try Task.checkCancellation()
         guard let idx = decision else {
@@ -407,26 +417,32 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
                             }
                         }
                     } else {
-                        // A bad frame CRC must not discard the rest of a song.
-                        // Prefer a matching CRC. Otherwise preserve damaged bytes
-                        // up to the next plausible header, at most one slot.
-                        var advance = 1
+                        // A convincing header can be verbatim PCM. Search the
+                        // entire possible frame before using any recovery hint.
+                        var hint: (offset: Int, frame: Int)?
                         while j < raw.count {
                             if raw[j] == 255, let next = idx.header(raw, at: j), next > n {
-                                if next == n+1, FLACIndex.crc(raw[i..<j], width: 16, polynomial: 0x8005) == 0 { break }
-                                // After damage, validate the candidate against
-                                // its own successor before resynchronizing.
-                                if next == idx.frames-1 { advance = next-n; break }
+                                if next == n+1, FLACIndex.crc(raw[i..<j], width: 16, polynomial: 0x8005) == 0 {
+                                    hint = nil
+                                    break
+                                }
+                                if hint == nil { hint = (j, next) }
+                            }
+                            if j-i >= pitch && hint != nil { break }
+                            j += 1
+                        }
+                        var advance = 1
+                        if let hint {
+                            // A partial block cannot rule out a healthy boundary.
+                            if !eof && i + pitch + 16 > raw.count { break }
+                            j = hint.offset
+                            advance = hint.frame-n
+                            if hint.frame != idx.frames-1 {
                                 if let verified = idx.find(Array(raw[j...]), offset: j), verified.frame > n {
                                     j = verified.offset
                                     advance = verified.frame-n
-                                    break
-                                }
-                                if !eof && i > 0 { j = raw.count; break }
-                                advance = next-n
-                                break
+                                } else if !eof && i > 0 { break }
                             }
-                            j += 1
                         }
                         if j >= raw.count-16 && !eof && i > 0 { break }
                         if advance > 1 {

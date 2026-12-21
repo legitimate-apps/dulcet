@@ -6702,3 +6702,66 @@ private final class DelayedFLACRead: DulcetPlaybackResourceLoading, @unchecked S
     #expect(truncated.prefix(length/2) == intact.prefix(length/2))
 }
 #endif
+
+#if os(macOS)
+private func flacWithEmbeddedFinalHeader() -> Data {
+    func header(_ number: UInt8) -> [UInt8] {
+        let bytes: [UInt8] = [255, 248, 201, 8, number]
+        return bytes + [UInt8(FLACIndex.crc(bytes, width: 8, polynomial: 7))]
+    }
+    var file = Data([102, 76, 97, 67, 128, 0, 0, 34, 16, 0, 16, 0]) + Data(count: 6)
+    let format = (UInt64(44100) << 44) | (UInt64(15) << 36) | UInt64(4096 * 30)
+    file += withUnsafeBytes(of: format.bigEndian) { Data($0) }
+    file += Data(count: 16)
+    for n in UInt8(0)..<30 {
+        var frame = header(n) + [2] + Array(repeating: n, count: 8192)
+        // Verbatim PCM can contain a valid final header, without a frame CRC before it.
+        if n == 3 { frame.replaceSubrange(101..<107, with: header(29)) }
+        let crc = FLACIndex.crc(frame, width: 16, polynomial: 0x8005)
+        file += Data(frame + [UInt8(crc >> 8), UInt8(truncatingIfNeeded: crc)])
+    }
+    return file
+}
+
+private func openingBytes(_ view: PaddedFLAC, count: Int) async -> Data? {
+    let reply = await withCheckedContinuation { c in
+        _ = view.load(.init(range: .init(start: 0, endInclusive: Int64(count-1)),
+                            requiresAudioSignature: true)) { c.resume(returning: $0) }
+    }
+    guard case let .loaded(data, _) = reply else { return nil }
+    return data
+}
+
+@Test func embeddedFinalFLACHeaderCannotCutHealthyFrame() async throws {
+    let bytes = flacWithEmbeddedFinalHeader()
+    let index = try #require(FLACIndex(Array(bytes), length: bytes.count))
+    let view = PaddedFLAC(InMemoryPlaybackResource(data: bytes))
+    let data = try #require(await openingBytes(view, count: 42 + 4 * index.pitch))
+    let actual = data.dropFirst(42 + 3 * index.pitch).prefix(8201)
+    let expected = bytes.dropFirst(42 + 3 * 8201).prefix(8201)
+    #expect(actual.elementsEqual(expected))
+}
+
+private final class CancelFirstFLACRead: DulcetPlaybackResourceLoading, @unchecked Sendable {
+    let description = "cancel first read"
+    private let lock = NSLock()
+    private var first = true
+    private let source = InMemoryPlaybackResource(data: flacWithEmbeddedFinalHeader())
+
+    func load(_ request: DulcetPlaybackResourceLoadRequest,
+              completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void)
+        -> any DulcetPlaybackResourceLoadOperation {
+        if lock.withLock({ defer { first = false }; return first }) {
+            completion(.cancelled)
+            return InMemoryPlaybackOperation()
+        }
+        return source.load(request, completion: completion)
+    }
+}
+
+@Test func cancelledFLACOpeningAllowsAnotherAttempt() async {
+    let view = PaddedFLAC(CancelFirstFLACRead())
+    #expect(await openingBytes(view, count: 42) == nil)
+    #expect(await openingBytes(view, count: 42)?.count == 42)
+}
+#endif
