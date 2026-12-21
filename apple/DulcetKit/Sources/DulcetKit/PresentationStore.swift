@@ -669,6 +669,13 @@ public final class DulcetPresentationStore {
         dolbyAtmos = dolbyAtmosSetting.mode
     }
 
+    /// Dolby Atmos on or off from Now Playing: the song that plays changes with it, in place.
+    public func switchDolbyAtmos(on: Bool) {
+        guard let dolbyAtmosSetting else { return }
+        dolbyAtmosSetting.switchPlaying(on: on)
+        dolbyAtmos = dolbyAtmosSetting.mode
+    }
+
     /// Turns AutoPlay on or off. Off removes the tracks it queued; what is playing goes on.
     public func setAutoplay(_ enabled: Bool) {
         guard let listeningSetting, var preference = listening else { return }
