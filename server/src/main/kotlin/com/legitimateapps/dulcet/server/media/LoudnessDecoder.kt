@@ -11,6 +11,9 @@ import kotlin.math.roundToInt
 
 internal data class Measurement(val gain: Double, val peak: Double, val histogram: String)
 
+/** How FFmpeg names the FLAC decoder in front of an error: itself, or the audio stream it decodes. */
+private val FLAC_ERROR_SOURCES = listOf("[flac @", "[dec:flac @", "[aist#0:0/flac @")
+
 internal class LoudnessDecoder(
     private val config: Config,
     private val busy: () -> Boolean,
@@ -163,7 +166,9 @@ internal class LoudnessDecoder(
                     }
                     "[error] " in line || "[fatal] " in line || "[panic] " in line -> {
                         decodeError = true
-                        if ("[flac @" in line || "[dec:flac @" in line) flacError = true
+                        // The decoder's own message can land inside an ashowinfo line and lose the
+                        // name in front. The stream reports the same failure on lines of its own.
+                        if (FLAC_ERROR_SOURCES.any { it in line }) flacError = true
                     }
                     line.startsWith("I:") && line.endsWith(" LUFS") ->
                         integrated = line.substringAfter(':').substringBefore(" LUFS").trim().toDouble()
