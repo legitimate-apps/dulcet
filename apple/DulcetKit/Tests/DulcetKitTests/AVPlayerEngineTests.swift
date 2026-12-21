@@ -6411,7 +6411,10 @@ private func writeVariableFLAC(_ url: URL, seconds: Int = 36) throws {
     // Measure the retained item after AVQueuePlayer removes it. Delivery of
     // the end notification can lag the media clock under concurrent tests.
     try #require(monitor.ended != nil)
-    #expect(abs(item.currentTime().seconds - 36) < 0.25)
+    // The item clock runs on for a buffer or two: 36.00 or 36.05 on a desk Mac, 0.107 off on a
+    // hosted one. A misplaced ending is off by seconds.
+    let end = item.currentTime().seconds
+    #expect(abs(end - 36) < 0.25, "ended at \(end)")
     if !downloaded {
         // A seek can leave a hole. Deliver all original ranges through the
         // adapter in order and verify cache coverage including overlaps.
