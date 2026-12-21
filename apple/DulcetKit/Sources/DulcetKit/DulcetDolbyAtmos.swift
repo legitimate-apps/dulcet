@@ -279,8 +279,8 @@ struct DulcetDolbyAtmosMark: View {
 }
 
 #if !os(tvOS)
-/// The mark as a switch: a song with a mix says between the times which of the two plays, and a tap
-/// offers the other. Settings keeps Automatic and Always On.
+/// The mark as a switch: a song with a mix says between the times which of the two plays, and its
+/// menu changes it. Settings keeps Automatic and Always On.
 struct DulcetDolbyAtmosSwitch: View {
     @Environment(DulcetPresentationStore.self) private var store
     let playsMix: Bool
@@ -303,10 +303,12 @@ struct DulcetDolbyAtmosSwitch: View {
             .font(.caption)
             .lineLimit(1)
             .fixedSize()
-            // A finger's height without a taller row.
-            .padding(.vertical, DulcetSpacing.md)
+            // A finger's height without a taller row; more below, as the scrubber is right above.
+            .padding(.top, DulcetSpacing.xs)
+            .padding(.bottom, DulcetSpacing.lg)
             .contentShape(Rectangle())
-            .padding(.vertical, -DulcetSpacing.md)
+            .padding(.top, -DulcetSpacing.xs)
+            .padding(.bottom, -DulcetSpacing.lg)
         }
         .buttonStyle(.plain)
         .menuIndicator(.hidden)

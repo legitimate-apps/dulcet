@@ -16954,10 +16954,10 @@ output never touches what is playing: it applies from the next song, and a prelo
 other way is decided again. The switch in Now Playing is the exception, below. The device profiles for playback and downloads list `eac3`.
 
 On iPhone, iPad and Mac the mark is also the switch. A song with a mix says between the times which of the two
-plays, Dolby Atmos or Stereo, and its menu offers the other. Stereo sets the setting to Off; Dolby Atmos sets
+plays, Dolby Atmos or Stereo, and its menu changes it. Stereo sets the setting to Off; Dolby Atmos sets
 it to Automatic where that plays the mix and to Always On elsewhere. The song that plays changes at once, in
-the same listen, from the same position, playing or paused as it was; during a jump it changes when the jump
-has landed. Apple TV shows the mark and keeps the choice in Settings.
+the same listen, from the same position, playing or paused as it was. A song that is opening, jumping or
+recovering its connection changes as soon as that is over. Apple TV shows the mark and keeps the choice in Settings.
 
 Now Playing shows the "Dolby Atmos" mark while the mix is what plays: the plan the client resolved names
 `rendition=atmos` and the engine has the item ready, so a stereo fallback or a refused mix never shows it.
