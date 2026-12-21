@@ -19,6 +19,8 @@ import java.nio.file.Files
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertContentEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -318,6 +320,34 @@ class RestTest {
         val art = client.get("/rest/getCoverArt?$auth&id=al-$albumId&size=64")
         assertEquals(HttpStatusCode.OK, art.status)
         assertTrue(art.headers["Content-Type"]!!.startsWith("image/"), "an album without art gets a placeholder image")
+    }
+
+    @Test
+    fun mp3RangesAndFullResponsesHaveOneExactRepresentation() = testApplication {
+        application { dulcetModule(ctx) }
+        val args = "u=alice&p=alice-pw&v=1.16.1&c=t&id=${songIds[0]}"
+        val url = "/rest/stream?$args&format=mp3&maxBitRate=256"
+        val prefix = client.get(url) { header("Range", "bytes=0-1") }
+        val tag = assertNotNull(prefix.headers["ETag"])
+        assertEquals(HttpStatusCode.PartialContent, prefix.status)
+        val whole = client.get(url)
+        val bytes = whole.bodyAsBytes()
+        assertEquals(HttpStatusCode.OK, whole.status)
+        assertEquals(tag, whole.headers["ETag"])
+        assertEquals(bytes.size.toString(), whole.headers["Content-Length"])
+        assertEquals("bytes 0-1/${bytes.size}", prefix.headers["Content-Range"])
+        assertContentEquals(bytes.copyOf(2), prefix.bodyAsBytes())
+        val tail = client.get(url) { header("Range", "bytes=-1031"); header("If-Range", tag) }
+        assertEquals(tag, tail.headers["ETag"])
+        assertContentEquals(bytes.takeLast(1031).toByteArray(), tail.bodyAsBytes())
+        val stale = client.get(url) { header("Range", "bytes=5-7"); header("If-Range", "\"stale\"") }
+        assertEquals(HttpStatusCode.OK, stale.status)
+        assertContentEquals(bytes, stale.bodyAsBytes())
+        val beyond = client.get(url) { header("Range", "bytes=${bytes.size}-") }
+        assertEquals(HttpStatusCode.RequestedRangeNotSatisfiable, beyond.status)
+        assertEquals("bytes */${bytes.size}", beyond.headers["Content-Range"])
+        assertNull(client.get("$url&timeOffset=1").headers["ETag"])
+        assertContentEquals(client.get("/rest/stream?$args").bodyAsBytes(), client.get("/rest/download?$args").bodyAsBytes())
     }
 
     @Test

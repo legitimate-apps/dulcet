@@ -1799,14 +1799,14 @@ replacement transfer authorized against the current server identity. See
 
 **The Apple playback loader is a second client with its own
 session** (`DulcetURLSessionPlaybackResource`), and it sends the plan's request, which never carries
-`estimateContentLength`: a cold transcode answers it with a complete chunked 200 and a cached one
+`estimateContentLength`: on Navidrome a cold transcode answers it with a complete chunked 200 and a cached one
 with 206 and an exact total. It reads each chunk through its delegate and, when a 200 body that
 declared a length ends in the -1005 after at least one byte, hands what arrived to the core
 validator, which treats every declared length as exact and refuses the short body; refused, with no
 byte, or on a 200 that declared no length, the load stays the lost connection. For a chunked 200,
 the session's strict transport is what reports a body whose zero chunk never arrived as that
 -1005 (§28, 2026-10-24). A close-delimited body has no framing to check, so a drop there still
-reads as its end. A cold transcode
+reads as its end. A cold Navidrome transcode
 answers the loader's first ranged read with 200 and the whole representation, which the loader
 accepts as the resource only from byte 0 and only at the length the validator measured (§28,
 2026-10-02). `TranscodeDecision.LegacyHint` records that we are on this path so the UI never claims a
@@ -1874,7 +1874,9 @@ default. The preference is:
   current item has ended and the core holds that end for the preload, the preload is not discarded.
   At that point it is the item starting; discarding it would resume the held end and prepare the
   same track again. It plays at the quality it was resolved at, and the item after it at the new one.
-- **What a transcoded stream costs.** A stream the server really transcodes is not served by byte
+- **What a transcoded stream costs.** Dulcet Server can serve cold CBR MP3 by exact byte
+  range (§28, 2026-12-21). The Apple controller still suppresses interactive seeking on
+  remote transcode plans. On the reference Navidrome server a transcode is not served by byte
   range on its first, cold play, and declares no length then:
   - Android reports it `NotSeekable`. A pending resume position is not applied to it, and Previous
     goes to the previous track rather than restarting it.
@@ -8529,6 +8531,23 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-21 — Dulcet Server serves exact MP3 ranges during encoding (§12.5)**
+
+**OBSERVED** in the server's Mp3CacheTest and RestTest. Ordinary `stream` with a supported
+MPEG-1 constant bitrate, positive catalog duration and no time offset can serve a cold
+200 or single-range 206 immediately from the same representation. Its strong ETag, byte
+count and ranges are stable as the cache fills. No estimate flag is needed. At 48 kHz,
+each 1152-sample frame occupies three bytes per kb/s. Round the duration to samples,
+round up to whole frames and add one flush frame. End on that boundary, filling a short
+decode with complete silent frames. Omit metadata headers and disable the bit reservoir.
+
+Readers share each three-second block. A distant range starts at its block with 600 ms
+of discarded preroll where available. On disconnect, finish only work already requested.
+Prefetch requests marked with `Purpose: prefetch` or `Sec-Purpose: prefetch` and continuation
+blocks can use three of four encoder slots. Opening a queued block promotes that same job.
+Unmarked reads are indistinguishable from foreground requests. This changes neither
+`transcodeOffset` nor negotiated `getTranscodeStream`, downloads or Dulcet API v1.
 
 **2026-12-21 — a person's Play may ask a server that last failed to answer (§12.12, §14.1)** One failed
 opening read marks the server unavailable, and on an unchanged network path nothing asked it again. The
