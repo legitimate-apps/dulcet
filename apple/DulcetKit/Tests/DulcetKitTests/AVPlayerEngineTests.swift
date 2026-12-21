@@ -227,6 +227,60 @@ struct SoundCheckEngineTests {
     }
 
     #if !os(tvOS)
+    enum RefreshScenario: CaseIterable, Sendable {
+        case call, callWithReplacement, nativeAdvance, crossfade
+    }
+
+    @Test(arguments: RefreshScenario.allCases)
+    func refreshWithEQOff(_ scenario: RefreshScenario) async throws {
+        let session = RecordingAudioSession()
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: player, audioSession: session, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        engine.selectEQ("")
+        let first = plan()
+        let next = plan(session: "next", attempt: "next")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("no start", engine: engine) { player.currentTime().seconds > 0.25 }
+        let asset = try #require(player.currentItem?.asset as? AVURLAsset)
+        let loader = try #require(asset.resourceLoader.delegate as? DulcetAVAssetResourceLoaderDelegate)
+        let resumesManually = scenario == .nativeAdvance || scenario == .crossfade
+        if resumesManually {
+            if scenario == .crossfade {
+                _ = await execute(engine, .setCrossfade(commandID: .init("fade"), attemptID: first.attemptID, duration: 0.5))
+            }
+            _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        } else {
+            session.publish(.interruptionBegan)
+            try await requireEngineQueueDrain(engine)
+        }
+        loader.failureHandler(first.attemptID, .authentication, .unauthorized)
+        try await requireEngineQueueDrain(engine)
+        try #require(events.snapshot.contains(.sourceRefreshRequired(attemptID: first.attemptID, reason: .unauthorized)))
+        if resumesManually {
+            _ = await execute(engine, .play(commandID: .init("again")))
+            try await waitUntil("no advance after Play", engine: engine, timeout: 5) {
+                events.containsAdvance(old: first.attemptID, new: next.attemptID)
+            }
+        } else {
+            var resumedAttempt = first.attemptID
+            if scenario == .callWithReplacement {
+                let replacement = plan(session: "session", attempt: "replacement")
+                let result = await execute(engine, .replaceCurrent(commandID: .init("replace"), plan: replacement))
+                try #require(result == .accepted(commandID: .init("replace")))
+                resumedAttempt = replacement.attemptID
+            }
+            session.publish(.interruptionEnded(systemAllowsResume: true))
+            try await requireEngineQueueDrain(engine)
+            #expect(events.snapshot.contains(.interruptionEnded(attemptID: resumedAttempt, shouldResume: true)))
+            try await waitUntil("no resume after call", engine: engine, timeout: 3) { player.rate > 0 }
+        }
+    }
+
     @Test(arguments: [DulcetPlaybackSourceRefreshReason.unauthorized, .expired])
     func lateSourceRefreshSilencesScheduledSuccessor(_ reason: DulcetPlaybackSourceRefreshReason) async throws {
         let outgoing = AVQueuePlayer()

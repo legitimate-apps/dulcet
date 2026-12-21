@@ -73,7 +73,7 @@ struct DulcetEQRow: View {
         Button { showingEQ = true } label: {
             HStack {
                 LabeledContent(DulcetStrings.equalizer, value: DulcetEQ.label(selection))
-                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").dulcetForeground(.secondaryTextOnWindow)
             }
             .contentShape(Rectangle())
         }
@@ -108,9 +108,9 @@ struct DulcetEQPage: View {
                         NotificationCenter.default.post(name: DulcetEQ.changed, object: name)
                     } label: {
                         HStack {
-                            Text(verbatim: DulcetEQ.label(name)).foregroundStyle(.primary)
+                            Text(verbatim: DulcetEQ.label(name)).dulcetForeground(.primaryTextOnWindow)
                             Spacer()
-                            if selected { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                            if selected { Image(systemName: "checkmark").dulcetForeground(.accentIconOnWindow) }
                         }
                         .contentShape(Rectangle())
                     }
