@@ -227,17 +227,20 @@ struct SoundCheckEngineTests {
     }
 
     #if !os(tvOS)
-    @Test
-    func equalizedQueuePrerollsWithoutOverlap() async throws {
+    @Test(arguments: [false, true])
+    func equalizedQueuePrerollsWithoutOverlap(delayedPromotion: Bool) async throws {
+        let queue = DispatchQueue(label: "test.eq.handoff")
+        let controls = RecordingSystemMediaControls()
         let outgoing = AVQueuePlayer()
         let incoming = AVQueuePlayer()
+        outgoing.volume = 0.625
         outgoing.isMuted = true
         incoming.isMuted = true
         let engine = DulcetAVPlayerEngine(player: outgoing, clock: ManualAVPlayerEngineClock(),
             usesAVFoundationMediaStack: true, makeCrossfadePlayer: { item in
                 incoming.insert(item, after: nil)
                 return incoming
-            }, audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+            }, audioSession: RecordingAudioSession(), systemMediaControls: controls, queue: queue)
         defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
         engine.selectEQ("Dance")
         _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan()))
@@ -250,12 +253,39 @@ struct SoundCheckEngineTests {
         let queued = try #require(incoming.currentItem)
         #expect(queued.audioMix?.inputParameters.first?.audioTapProcessor != nil)
         engine.selectEQ("Rock")
+        var observedPosition = 0.0
+        if delayedPromotion {
+            try await waitUntil("no scheduled start", engine: engine) {
+                outgoing.currentTime().seconds >= 1.8 && incoming.rate > 0
+            }
+            // Leave AVFoundation running while the engine cannot process the end notification.
+            let began = ProcessInfo.processInfo.systemUptime
+            queue.async { Thread.sleep(forTimeInterval: 0.5) }
+            var wrongGain: Float?
+            while ProcessInfo.processInfo.systemUptime - began < 0.45 {
+                let position = incoming.currentTime().seconds
+                if outgoing.currentItem == nil && position > 0 {
+                    if incoming.volume != 0.625 { wrongGain = incoming.volume }
+                    observedPosition = position
+                }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            print("EQ delayed position=\(observedPosition) gain=\(incoming.volume)")
+            #expect(observedPosition > 0.15)
+            #expect(wrongGain == nil)
+        }
         try await waitUntil("no promotion", engine: engine) {
             engine.currentPlayerIdentityForTesting() == ObjectIdentifier(incoming) &&
                 incoming.volume > 0 && incoming.currentTime().seconds > 0
         }
         let excess = ProcessInfo.processInfo.systemUptime - incoming.currentTime().seconds - start - 2
         print("EQ queue boundary_ms=\(excess * 1000)")
+        if delayedPromotion {
+            let first = try #require(controls.publications.first { $0.sessionID == next.playbackSessionID })
+            print("EQ first published position=\(first.position)")
+            #expect(first.position >= observedPosition)
+            #expect(first.position <= incoming.currentTime().seconds + 0.01)
+        }
         #expect(incoming.currentItem === queued)
         #expect(engine.crossfadeStateForTesting() == nil)
         #expect(abs(excess) < 0.05)

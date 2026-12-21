@@ -1,5 +1,6 @@
 #if !os(tvOS)
 import AVFoundation
+import Accelerate
 import DulcetDSP
 import Testing
 @testable import DulcetKit
@@ -43,6 +44,11 @@ struct EqualizerTests {
         for index in 1...count {
             #expect(abs(EQScale(leveled, index) - min(1, 2 * EQScale(plain, index))) < 0.000001)
             _ = process(silence, index)
+            if index == Int32(DulcetEQ.index("Flat")) {
+                let reference: [Float] = [-1, -0.999, -0.0, 0, 0.999, 1, 1.1]
+                #expect(process(reference, index).map(\.bitPattern) == reference.map(\.bitPattern))
+                continue
+            }
             var impulse = silence
             impulse[0] = 1
             let response = process(impulse, index)
@@ -56,26 +62,33 @@ struct EqualizerTests {
 
     @Test
     func limiterLinksStereoAndReleasesInOneTenthSecond() throws {
-        let render = try #require(EQPrepare(44100, 2, 1, DulcetEQ.values, Int32(DulcetEQ.presets.count)))
-        defer { EQDestroy(render) }
-        var samples = [Float](repeating: 0.25, count: 2 * 9000)
-        let peak = 2 * 3000
-        samples[peak + 1] = -2
-        samples.withUnsafeMutableBytes { bytes in
-            let buffer = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress)
-            var list = AudioBufferList(mNumberBuffers: 1, mBuffers: buffer)
-            EQProcess(render, Int32(DulcetEQ.index("Flat")), &list, 9000)
+        // Compare identical filtered signals at two levels, with only the
+        // louder right channel driving the limiter.
+        func render(_ level: Float) throws -> [Float] {
+            let index = Int32(DulcetEQ.index("Rock"))
+            let dsp = try #require(EQPrepare(44100, 2, 1, DulcetEQ.values, Int32(DulcetEQ.presets.count)))
+            defer { EQDestroy(dsp) }
+            var samples = [Float](repeating: level / 16, count: 2 * 9000)
+            samples[6001] = -4 * level
+            samples.withUnsafeMutableBytes { bytes in
+                let buffer = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress)
+                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: buffer)
+                EQProcess(dsp, index, &list, 9000)
+            }
+            return samples
         }
-        #expect(samples[peak - 1] == 0.25)
-        #expect(abs(samples[peak + 1] + 0.9885531) < 0.000001)
-        #expect(samples[peak] == -samples[peak + 1] / 8)
-        #expect(samples[peak + 4410] < 0.25)
-        #expect(samples[peak + 8820] == 0.25)
+        let samples = try render(1)
+        let reference = try render(0.125).map { $0 * 8 }
+        let gain = samples[6001] / reference[6001]
+        #expect(samples[5999] == reference[5999])
+        #expect(abs(samples[6001] + 0.9885531) < 0.000001)
+        #expect(abs(samples[6000] / reference[6000] - gain) < 0.000001)
+        #expect(abs(samples[10410] / reference[10410] - (1 + gain) / 2) < 0.00001)
+        #expect(samples[14820] == reference[14820])
     }
 
-    @Test
-    func fullScaleBandCenters() throws {
-        let rate = 44100
+    @Test(arguments: [44100, 48000, 96000])
+    func fullScaleBandCenters(rate: Int) throws {
         let render = try #require(EQPrepare(Double(rate), 1, 1, DulcetEQ.values, Int32(DulcetEQ.presets.count)))
         defer { EQDestroy(render) }
         let frequencies = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
@@ -91,16 +104,17 @@ struct EqualizerTests {
                     var list = AudioBufferList(mNumberBuffers: 1, mBuffers: buffer)
                     EQProcess(render, index, &list, Int32(rate))
                 }
-                var power = 0.0
-                var peak: Float = 0
-                for (n, sample) in samples.enumerated() {
-                    peak = max(peak, abs(sample))
-                    if n >= rate / 2 { power += Double(sample) * Double(sample) }
+                // Discard the first half second for the preset ramp and filter settling.
+                let peak = vDSP.maximumMagnitude(samples)
+                let rms = samples.withUnsafeBufferPointer { buffer -> Float in
+                    var value: Float = 0
+                    vDSP_rmsqv(buffer.baseAddress! + rate / 2, 1, &value, vDSP_Length(rate / 2))
+                    return value
                 }
-                let amplitude = sqrt(power * 4 / Double(rate))
+                let amplitude = Double(rms) * sqrt(2.0)
                 let measured = 20 * log10(amplitude / EQScale(render, index))
                 #expect(peak <= 1)
-                #expect(abs(measured - preset.bands[band]) < 0.5, "\(preset.name) at \(hz) Hz")
+                #expect(abs(measured - preset.bands[band]) < 0.1, "\(preset.name) at \(hz) Hz")
             }
         }
     }

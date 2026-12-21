@@ -151,6 +151,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         var prerollToken: UUID?
         var isPrerolled = false
         var scheduledStart: CMTime?
+        var rewinding = false
 
         init(player: AVQueuePlayer, context: PlayerItemContext) {
             self.player = player
@@ -195,7 +196,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         return state
     }
-    /// Read-only decoder/ownership evidence. Preparing never requests playback or emits progress.
+    /// Read-only decoder/ownership evidence. A tapped successor can be scheduled before promotion.
     func preparedCrossfadeStateForTesting() -> (playerIdentity: ObjectIdentifier,
         itemIdentity: ObjectIdentifier, assetIdentity: ObjectIdentifier,
         isReady: Bool, rate: Float, position: Double)? {
@@ -1477,6 +1478,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// the current one alone: its failure is not the current item's.
     private func stopPresentingAsPlaying(afterFailureOf context: PlayerItemContext) {
         guard context === current else { return }
+        cancelScheduledStart()
         interruptionWasPlaying = false
         endOverlap()
         context.playRequested = false
@@ -1563,7 +1565,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         incomingPlayer.actionAtItemEnd = .advance
         let prepared = PreparedCrossfadeIncoming(player: incomingPlayer, context: incoming)
         preparedCrossfadeIncoming = prepared
-        installCrossfadeTimeObserver()
+        if crossfadeDuration == 0 { installCrossfadeTimeObserver() }
         prepared.statusObserver = incomingPlayer.observe(\.status, options: [.initial, .new]) {
             [weak self] _, _ in self?.enqueue { $0.prerollPreparedIncomingIfReady() }
         }
@@ -1572,7 +1574,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     private func prerollPreparedIncomingIfReady() {
         guard let prepared = preparedCrossfadeIncoming,
-              !prepared.isPrerolled, prepared.prerollToken == nil,
+              !prepared.rewinding, !prepared.isPrerolled, prepared.prerollToken == nil,
               prepared.player.status == .readyToPlay,
               prepared.context.item.status == .readyToPlay,
               !prepared.context.failureEmitted, !prepared.context.waitingForRefresh else { return }
@@ -1593,6 +1595,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     private func discardPreparedIncomingPlayer() {
         guard let prepared = preparedCrossfadeIncoming else { return }
+        if prepared.scheduledStart != nil { prepared.player.volume = 0 }
         preparedCrossfadeIncoming = nil
         prepared.statusObserver?.invalidate()
         prepared.player.cancelPendingPrerolls()
@@ -1637,6 +1640,11 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             outgoingPlayer.pause()
             outgoingPlayer.removeAllItems()
         }
+        // The host clock keeps running while the engine queue is busy. Seed
+        // the new session before its first Now Playing publication.
+        if prepared.scheduledStart != nil, let elapsed = finiteSeconds(player.currentTime()) {
+            incoming.lastSampledPosition = elapsed
+        }
         promotePreloaded(outgoing: outgoing, incoming: incoming, retainingTail: retainingTail)
         observePlayer()
         if prepared.scheduledStart != nil {
@@ -1649,17 +1657,28 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     private func cancelScheduledStart() {
         guard let prepared = preparedCrossfadeIncoming, prepared.scheduledStart != nil else { return }
-        prepared.scheduledStart = nil
         prepared.player.volume = 0
+        prepared.scheduledStart = nil
+        prepared.isPrerolled = false
+        prepared.prerollToken = nil
+        prepared.rewinding = true
         prepared.player.pause()
         prepared.player.automaticallyWaitsToMinimizeStalling = true
-        prepared.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+        prepared.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) {
+            [weak self, weak prepared] finished in
+            guard let prepared else { return }
+            self?.enqueue { engine in
+                guard engine.preparedCrossfadeIncoming === prepared else { return }
+                prepared.rewinding = false
+                if finished { engine.prerollPreparedIncomingIfReady() }
+            }
+        }
     }
 
     // Preroll alone still leaves the tap's output buffer latency at natural
     // end. Give AVPlayer a host-clock deadline while the outgoing item runs.
     private func scheduleAtNaturalEnd(_ context: PlayerItemContext, position: Double) {
-        guard let prepared = preparedCrossfadeIncoming, prepared.isPrerolled,
+        guard !context.buffering, let prepared = preparedCrossfadeIncoming, prepared.isPrerolled,
               !prepared.context.failureEmitted, !prepared.context.waitingForRefresh,
               let duration = context.duration, player.timeControlStatus == .playing,
               player.currentItem === context.item, player.rate > 0 else { return }
@@ -1670,12 +1689,14 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         if let start = prepared.scheduledStart {
             guard abs((target - start).seconds) > 0.05 else { return }
             cancelScheduledStart()
+            return
         }
         prepared.player.automaticallyWaitsToMinimizeStalling = false
         prepared.scheduledStart = target
+        // Arm gain before the clock. Waiting for promotion can mute the
+        // opening if the engine queue is delayed past the deadline.
+        applyFadeVolumes()
         prepared.player.setRate(desiredRate, time: .zero, atHostTime: target)
-        // Keep the prepared player silent until promotion. A stalled,
-        // interrupted or cancelled outgoing song cannot leak its successor.
     }
 
     /// Keep the existing outgoing decoder running, and reuse the already-prerolled incoming
@@ -1759,6 +1780,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func writeFadeVolumes() {
         let gains = intendedGains
         player.volume = gains.current
+        if let prepared = preparedCrossfadeIncoming, prepared.scheduledStart != nil {
+            prepared.player.volume = masterVolume
+        }
         if let tail = overlap, let gain = gains.tail { tail.player.volume = gain }
     }
 
@@ -1769,6 +1793,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     private var fadeVolumesApplied: Bool {
         let gains = intendedGains
+        if let prepared = preparedCrossfadeIncoming, prepared.scheduledStart != nil,
+           prepared.player.volume != masterVolume { return false }
         return player.volume == gains.current && overlap?.player.volume == gains.tail
     }
 
@@ -1857,7 +1883,6 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         #endif
         switch player.timeControlStatus {
         case .waitingToPlayAtSpecifiedRate:
-            cancelScheduledStart()
             beginBuffering(current)
         case .playing:
             // Claim the entry again when the player actually starts, after any activation /
@@ -1957,6 +1982,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     private func beginBuffering(_ context: PlayerItemContext) {
         guard current === context, !context.buffering else { return }
+        cancelScheduledStart()
         context.buffering = true
         emit(
             .buffering(

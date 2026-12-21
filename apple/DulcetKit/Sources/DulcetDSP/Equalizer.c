@@ -127,7 +127,9 @@ void EQProcess(EQRender *r,int selection,AudioBufferList *buffers,int frames) {
             r->remaining=r->length;
             memset(r->delay[1],0,sizeof(r->delay[1]));
         }
-        if (!r->remaining && !r->current) return;
+        // Off and Flat have no filter. Once the transition finishes,
+        // leave every input bit untouched, including full-scale peaks.
+        if (!r->remaining && !r->curves[r->current].filter) return;
         int n=MIN(block,frames-offset);
         if (r->remaining) n=MIN(n,r->remaining);
         float *samples[maxChannels];
@@ -173,7 +175,7 @@ void EQProcess(EQRender *r,int selection,AudioBufferList *buffers,int frames) {
         }
         if (r->remaining && !(r->remaining-=n)) {
             r->current=r->next;
-            if (!r->current) r->limiterGain=1;
+            if (!r->curves[r->current].filter) r->limiterGain=1;
             memcpy(r->delay[0],r->delay[1],sizeof(r->delay[0]));
         }
         offset+=n;

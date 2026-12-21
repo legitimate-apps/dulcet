@@ -2691,18 +2691,26 @@ peak above unity plus 0.35 dB for Dance or 0.25 dB for R&B. Credit any attenuati
 already applied by Sound Check and never boost the input. After filtering, use the
 largest absolute sample across channels to set one linked gain. Limit immediately
 at −0.1 dBFS with no lookahead. Release linearly to unity in 100 ms.
-Blend two filter outputs over 50 ms on a change. A return to Off leaves the tap in
-bypass for this item to avoid rebuilding the decoder.
+Blend two filter outputs over 50 ms on a change. Once selected, Flat passes samples
+through bit for bit, bypassing EQ trim and limiting. Sound Check stays independent.
+A return to Off leaves the tap in bypass for this item to avoid rebuilding the decoder.
 
 OBSERVED on macOS on 2026-12-20, muted live insertion on a 44.1 kHz stereo tone stalled
 the media clock 278–289 ms across two runs. This one interruption on initial activation
 is accepted to keep the unprocessed path intact. Subsequent preset changes use the existing tap.
 The native queue between tapped PCM fixtures added about 240 ms. Prepare a second
 decoder for a tapped boundary even at zero crossfade. Schedule time zero against the
-host clock during the last 800 ms, keeping the decoder silent until natural end.
-Cancel scheduled playback on a pause, seek, rate change or buffer wait.
+host clock during the last 800 ms. Arm the incoming player's master gain before
+scheduling its start so a delayed engine queue cannot mute the opening. Publish
+the incoming player's actual elapsed time at promotion. A stall in the final window
+combined with delayed cancellation may briefly overlap the songs. On a pause,
+seek, rate change or buffer wait, silence the scheduled player before cancellation.
+Wait for its rewind and a fresh preroll before scheduling again.
 OBSERVED in SoundCheckEngineTests on macOS, the scheduled PCM handoff measured
-0.16 ms early on the media clocks. This does not establish sample continuity.
+0.15 ms early on the media clocks. With the engine queue held for 500 ms from
+200 ms before the boundary, the scheduled player retained 0.625 gain throughout
+the observed opening and first published 319 ms elapsed. The fixture was muted.
+This does not establish sample continuity.
 An optimized offline render at 44.1, 48 and 96 kHz measured all 660 band centers
 within 0.10 dB after subtracting input trim, including limiter action. EqualizerTests also exercises
 full-scale transients at 44.1 kHz by aligning the signs of impulse contributions.
@@ -8477,6 +8485,9 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-20 — Scheduled EQ handoff (§12.15).** Arm gain at scheduling, publish elapsed
+time at promotion, and invalidate readiness during rewind. Flat bypasses the limiter.
 
 **2026-12-20 — EQ volume and names (§12.15).** Match iPhone preset labels and order,
 use combined response peaks with a linked transient limiter, and retain the untouched
