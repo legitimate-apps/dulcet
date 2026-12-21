@@ -115,12 +115,12 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
         client: AppleArtworkFetchClient = AppleArtworkFetchClient(),
         cache: DulcetArtworkDiskCache = DulcetArtworkDiskCache(),
         databaseName: String = "dulcet.db",
-        gate: DulcetArtworkFetchGate = DulcetArtworkFetchGate()
+        gate: DulcetArtworkFetchGate? = nil
     ) {
         self.databaseName = databaseName
         self.client = client
         self.cache = cache
-        self.artworkFetchGate = gate
+        self.artworkFetchGate = gate ?? DulcetArtworkFetchGate()
     }
 
     func fetch(

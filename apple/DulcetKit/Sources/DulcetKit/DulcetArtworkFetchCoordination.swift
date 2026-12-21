@@ -339,11 +339,12 @@ public final class DulcetArtworkFetchPipeline {
 
     public init(
         cache: DulcetArtworkDiskCache,
-        gate: DulcetArtworkFetchGate = DulcetArtworkFetchGate(),
+        gate: DulcetArtworkFetchGate? = nil,
         reconcileCacheBudget: (@MainActor (String) -> Void)? = nil,
         startRemoteFetch: @escaping RemoteStarter
     ) {
         self.cache = cache
+        let gate = gate ?? DulcetArtworkFetchGate()
         self.gate = gate
         self.coalescer = DulcetArtworkFetchCoalescer(gate: gate)
         self.reconcileCacheBudget = reconcileCacheBudget
