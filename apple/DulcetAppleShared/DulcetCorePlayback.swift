@@ -130,6 +130,12 @@ final class DulcetQualityRead {
         openingTime += 1 / kbps
         return openingWindows / openingTime
     }
+
+    /// A pause or a new network path: what came before says nothing about the link now.
+    func forgetOpening() {
+        openingWindows = 0
+        openingTime = 0
+    }
 }
 
 /// Copies the exported Kotlin plan classes into DulcetKit value types at the Objective-C boundary.

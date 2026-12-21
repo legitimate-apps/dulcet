@@ -2066,6 +2066,27 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         let retry = try await fixture.waitForPrepare(rawID: "a", after: 2)
         XCTAssertEqual(fixture.session(ofPrepare: original), fixture.session(ofPrepare: retry))
         XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .mp3)
+        // The MP3 itself is broken, and the original then meets a dropout of its own.
+        fixture.emit(.failedBeforeStart(attemptID: retry, error: .undecodable))
+        let back = try await fixture.waitForPrepare(rawID: "a", after: 3)
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .flac)
+        fixture.emit(.failedBeforeStart(attemptID: back, error: .transport))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed)
+    }
+
+    func testAutomaticLateWindowDoesNotRestartAFailedOpening() async throws {
+        for error in [DulcetPlaybackFailure.undecodable, .transport] {
+            let fixture = try await automaticFixture(tracks: ["a"])
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let opening = try await fixture.waitForPrepare(rawID: "a")
+            fixture.controller.mediaSample(opening.rawValue, kbps: 10_000, total: 30_000_000)
+            fixture.emit(.failedBeforeStart(attemptID: opening, error: error))
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Failed" }
+            for _ in 0..<4 { fixture.controller.mediaSample(opening.rawValue, kbps: 200, total: 30_000_000) }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(fixture.engine.count("prepare"), 1, "\(error)")
+        }
     }
 
     func testAutomaticDefersCompetingPreloadUntilTheBoundaryWindow() async throws {
@@ -4741,7 +4762,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         // 3. Failure releases the gate.
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         XCTAssertTrue(gate.isHolding)
-        let attemptFail = try await fixture.waitForPrepare(rawID: "a")
+        let attemptFail = try await fixture.waitForPrepare(rawID: "a", after: 1)
         fixture.emit(.failedBeforeStart(attemptID: attemptFail, error: .engine))
         await fixture.waitFor { !gate.isHolding }
         XCTAssertFalse(gate.isHolding, "opening failure must release the artwork gate")
@@ -4749,7 +4770,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         // 4. Stop/disconnect releases the gate.
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         XCTAssertTrue(gate.isHolding)
-        _ = try await fixture.waitForPrepare(rawID: "a")
+        _ = try await fixture.waitForPrepare(rawID: "a", after: 2)
         fixture.controller.disconnect()
         XCTAssertFalse(gate.isHolding, "disconnect/stop must release the artwork gate")
     }
@@ -4771,7 +4792,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
 
         // A stale attemptReplaced for an earlier opening also releases if that opening is still held.
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
-        let secondRemote = try await fixture.waitForPrepare(rawID: "remote")
+        let secondRemote = try await fixture.waitForPrepare(rawID: "remote", after: 2)
         XCTAssertTrue(gate.isHolding)
         fixture.emit(.attemptReplaced(oldAttemptID: secondRemote, newAttemptID: remoteAttempt))
         await fixture.waitFor { !gate.isHolding }

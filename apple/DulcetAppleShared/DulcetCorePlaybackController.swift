@@ -540,6 +540,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func invalidateMeasurements() {
         measurementStart = clock.now
         windows.removeAll()
+        currentRead?.forgetOpening()
         currentResource?.discardMeasurementWindows()
     }
     private var cachedFormat: (attempt: String, codec: String)?
@@ -617,13 +618,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
               measuredQuality(read.track, speed: speed) == .kbps256,
               let session = queueClient.snapshot().snapshot?.currentSession, session.attemptId == read.attempt,
               originalOnlySession != session.playbackSessionId,
+              // A late window of an attempt that failed must not start it again.
+              session.phase != Self.failedPhase, session.phase != Self.stoppedPhase,
+              heldRouteFailureAttempt != read.attempt, routeRecoveryTask == nil, networkAvailable,
               // A jump knows its target before the core does.
               pendingSeek == nil, unreportedJump?.attemptID != read.attempt else { return false }
         let pending = pendingStarts[read.attempt]
         if read.committed {
-            guard session.phase == Self.bufferingPhase, pending == nil, routePlaybackWanted,
-                  networkAvailable, serverAvailable, routeRecoveryTask == nil, routeRecoveryBegan == nil,
-                  heldRouteFailureAttempt == nil, preload?.endHeld != true else { return false }
+            guard session.phase == Self.bufferingPhase, pending == nil, routePlaybackWanted, serverAvailable,
+                  routeRecoveryBegan == nil, heldRouteFailureAttempt == nil,
+                  preload?.endHeld != true else { return false }
             committedQuality = (session.playbackSessionId, .kbps256)
         } else {
             guard isCurrentStart(read.attempt), pending != nil,
@@ -640,7 +644,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             shouldAutoPlay: pending?.shouldAutoPlay ?? routePlaybackWanted)
         guard let directive = transition.startDirective else { publish(transition); return true }
         execute(.stop(commandID: commandID("quality-correction")))
-        start(directive, allowsUnavailableServerProbe: true, preservingRouteRecovery: true,
+        start(directive, allowsUnavailableServerProbe: true, preservingRouteRecovery: !read.committed,
               continuingAtBoundary: read.committed)
         return true
     }
@@ -3276,10 +3280,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // Keep the start open through a decoder rebuild. Pause and Play still edit its
         // intent, and neither should start the decoder before it reaches the saved position.
         pendingStarts[attemptID.rawValue]?.restoringPosition = true
+        unreportedJump = (attemptID.rawValue, pending.resumePositionMilliseconds)
         execute(.seek(
             commandID: commandID("restore-position"),
             position: TimeInterval(pending.resumePositionMilliseconds) / 1_000
-        )) { _ in finish() }
+        )) { [weak self] outcome in
+            if case .rejected = outcome { self?.unreportedJump = nil }
+            finish()
+        }
     }
 
     private func effectiveSeekability(_ seekability: DulcetPlaybackSeekability,
@@ -3740,7 +3748,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         committedQuality = (session.playbackSessionId, .original)
         originalOnlySession = session.playbackSessionId
         execute(.stop(commandID: commandID("original-fallback")))
-        start(directive, allowsUnavailableServerProbe: true)
+        start(directive, allowsUnavailableServerProbe: true,
+              continuingAtBoundary: progressingSessions.contains(session.playbackSessionId))
         return true
     }
 
