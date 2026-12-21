@@ -113,13 +113,23 @@ final class DulcetQualityRead {
     let delivery = DulcetPlaybackDelivery()
     var hasRanges: Bool { delivery.information?.supportsByteRanges == true }
     var committed = false
-    var measured = false
+    var stalled = false
+    private var openingWindows = 0.0
+    private var openingTime = 0.0
     var sample: (@Sendable (Double, Int64) -> Void)?
 
     init(attempt: String, track: DulcetTrack, quality: StreamingQuality) {
         self.attempt = attempt
         self.track = track
         self.quality = quality
+    }
+
+    /// The link as the whole opening has seen it. A single window can be data the system had held
+    /// back and then delivered at once, which says nothing about the link.
+    func openingSpeed(adding kbps: Double) -> Double {
+        openingWindows += 1
+        openingTime += 1 / kbps
+        return openingWindows / openingTime
     }
 }
 
