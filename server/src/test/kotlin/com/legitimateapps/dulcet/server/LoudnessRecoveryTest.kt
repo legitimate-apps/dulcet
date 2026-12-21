@@ -236,6 +236,27 @@ class LoudnessRecoveryTest {
         }
     }
 
+    // FFmpeg 6 decodes and filters on two threads. A decoder message written between the parts of an
+    // ashowinfo line joins that line without the "[flac @" that names its source.
+    @Test fun decoderMessageInsideAnotherLogLineStillCountsAsTheDecoders() = audio {
+        val data = generate("anoisesrc=r=44100:seed=1", 40)
+        val frame = packets().last { it.first() < 44100 * 39.7 }
+        val corrupt = data.clone().apply { fill(0, frame.last() + 12, frame.last() + 100) }
+        assertContains(strict(corrupt, true), "CRC error")
+        val wrapper = config.dataFolder.resolve("ffmpeg")
+        Files.writeString(wrapper, """#!/bin/sh
+            { "${config.ffmpeg}" "${'$'}@" 2>&1; echo ${'$'}? > '${config.dataFolder}/exit'; } |
+                sed -E 's/^\[flac @ [^]]*\] \[error\] //; s/\[dec:flac @ [^]]*\] //'
+            exit "${'$'}(cat '${config.dataFolder}/exit')"
+        """.trimIndent())
+        check(wrapper.toFile().setExecutable(true))
+        val expected = measure(data.copyOf(frame.last()), 40.0)
+        Files.write(file, corrupt)
+        LoudnessDecoder(config.copy(ffmpeg = wrapper.toString()), { false }).use {
+            assertEquals(expected, it.decode("song.flac", 40.0, Files.size(file), Files.getLastModifiedTime(file).toMillis()))
+        }
+    }
+
     @Test fun renamedContainerCannotUseFlacRecovery() = audio {
         tool(config.ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=duration=3", "-f", "wav", file.toString())
         val wav = Files.readAllBytes(file)
