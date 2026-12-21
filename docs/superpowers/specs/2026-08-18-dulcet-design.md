@@ -1928,25 +1928,29 @@ A `ServerOffset` seek re-resolves the plan and produces `AttemptReplaced` **with
 
 **Apple FLAC playback.** Keep default timing and seek in place. For a
 range-readable fixed-block stream with a known sample count, expose a 42-byte
-FLAC header containing only STREAMINFO. Clear the frame-size fields and MD5.
-Present frame n at 42 + n × P, with original audio followed by zero padding.
-P is the reported maximum frame size plus 16 bytes, or a conservative verbatim
-bound if the maximum is absent. This applies equally to original files from
-both server protocols, downloads and whole-cache hits.
+FLAC header containing only STREAMINFO. Present frame n at 42 + n × P.
+P = max(declared maximum, verbatim bound) + 16 bytes. Advertise a maximum
+of max(4 × P, 64 KiB) so the decoder can scan past missing headers. This
+changes neither the slot size nor the number of virtual frames.
+Clear the minimum frame size and MD5. Fill spare slot bytes with zeros.
+All opening requests share one decision based on STREAMINFO and the first
+frame. Unsupported or unseekable inputs use original bytes throughout.
 
 Continue sequential reads from the previous frame. For jumps and tail reads,
 verify seek-table hints or narrow the byte interval by frame number.
-Check header CRC, consecutive frame numbers and frame CRC before serving
-audio. Reset the repeated-range allowance for each accepted FLAC seek.
-Only the decoder sees the translated representation. Cache writes, hashes,
-downloads and Sound Check use original bytes and lengths.
+Format, frame number and both CRCs are a boundary heuristic. Deliberately
+constructed subframe data can imitate a boundary. On damage, retain real
+bytes up to the slot limit and search for the next valid frame. Never change
+representations or synthesize audio. A decoder can still stop on bad data.
+Exclude trailing ID3v1 and APE tags. Limit source blocks to 8 MiB per reader.
 
-Use the original representation for unsupported or unseekable inputs.
-If the declared maximum proves false after publication, the asset's byte
-coordinates cannot change. Retire it and reopen the original once on the
-same player. Never truncate a frame to fit. Finish outstanding loader
-requests before removing or abandoning a decoder, including a prepared
-successor or fading tail. Native buffering, retries and restoration apply.
+Both server protocols, downloads and whole-cache hits share this path.
+Reset the repeated-range allowance for every accepted FLAC seek. Only the
+decoder sees translated bytes. Refill skipped metadata during sequential
+playback so cache writes, hashes, downloads and Sound Check keep original
+bytes and lengths. Close admission and finish outstanding requests through
+decoder removal, including a prepared successor or fading tail. Only admit
+a replacement after detach. Native buffering, retries and restoration apply.
 
 ### 12.8 Gapless and preload
 

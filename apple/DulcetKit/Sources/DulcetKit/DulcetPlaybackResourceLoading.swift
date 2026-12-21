@@ -1447,7 +1447,8 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         super.init()
     }
 
-    func uses(_ view: PaddedFLAC) -> Bool { (resource as? PaddedFLAC) === view }
+    // Only after detach. Old replies no longer own a context.
+    func admitNewDecoder() { replies.withLock { retired = false } }
 
     // A media-service removal RPC may be waiting for our reply. Drain on
     // the engine queue before touching the player. Cancelling the underlying
@@ -1455,9 +1456,9 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     private let replies = NSRecursiveLock()
     private var retired = false
 
-    func drain(retiring: Bool = true) {
+    func drain() {
         replies.lock()
-        retired = retired || retiring
+        retired = true
         let pending = lock.withLock {
             defer { contexts.removeAll() }
             return Array(contexts.values)

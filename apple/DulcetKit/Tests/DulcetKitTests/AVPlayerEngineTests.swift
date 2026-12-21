@@ -6374,7 +6374,7 @@ private func writeVariableFLAC(_ url: URL, seconds: Int = 36) throws {
     let witness = FLACCacheWitness(count: bytes.count)
     let cachedURL = url.appendingPathExtension("cache")
     defer { try? FileManager.default.removeItem(at: cachedURL) }
-    let cache = DulcetCachingPlaybackResource(source: source) { request, data, info in
+    let cache = DulcetCachingPlaybackResource(source: DelayedFLACRead(source)) { request, data, info in
         let offset = Int(request.range.start)
         #expect(info.contentLength == bytes.count)
         #expect(data == bytes.dropFirst(offset).prefix(data.count))
@@ -6405,12 +6405,12 @@ private func writeVariableFLAC(_ url: URL, seconds: Int = 36) throws {
     if !downloaded {
         // A seek can leave a hole. Deliver all original ranges through the
         // adapter in order and verify cache coverage including overlaps.
-        let view = PaddedFLAC(cache)
+        var view: PaddedFLAC? = PaddedFLAC(cache)
         var at: Int64 = 0
         while true {
             let start = at
             let response = await withCheckedContinuation { c in
-                _ = view.load(.init(range: .init(start: start, endInclusive: start+131071),
+                _ = view!.load(.init(range: .init(start: start, endInclusive: start+131071),
                                     requiresAudioSignature: start == 0)) { c.resume(returning: $0) }
             }
             guard case let .loaded(data, info) = response, !data.isEmpty else {
@@ -6420,10 +6420,10 @@ private func writeVariableFLAC(_ url: URL, seconds: Int = 36) throws {
             at += Int64(data.count)
             if at == info.contentLength { break }
         }
+        view = nil
         #expect(at != bytes.count)
         try await waitUntil("original metadata cached", engine: engine, timeout: 2) { witness.complete }
         try witness.verify(against: bytes, at: cachedURL)
-        withExtendedLifetime(view) {}
     }
     #expect(try Data(contentsOf: url) == bytes)
 }
@@ -6592,7 +6592,7 @@ private final class RemovalWitness: AVQueuePlayer, @unchecked Sendable {
 #endif
 
 #if os(macOS)
-@Test func oversizedFLACFrameFallsBackWithoutPublishingTruncatedAudio() async throws {
+@Test func understatedFLACFrameSizeKeepsOneAsset() async throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
     defer { try? FileManager.default.removeItem(at: url) }
     try writeVariableFLAC(url)
@@ -6608,13 +6608,97 @@ private final class RemovalWitness: AVQueuePlayer, @unchecked Sendable {
     _ = await execute(engine, .prepare(commandID: .init("open"), plan: plan(resource: resource, expectedContainer: .flac)))
     let original = try #require(engine.currentAssetIdentityForTesting())
     try await waitUntil("initial readiness", engine: engine, timeout: 5) { events.containsReady(seekability: .seekable) }
-    if engine.currentAssetIdentityForTesting() == original {
-        engine.execute(.seek(commandID: .init("late"), position: 30)) { _ in }
-    }
-    try await waitUntil("native fallback", engine: engine, timeout: 5) {
-        engine.currentAssetIdentityForTesting() != original
-    }
+    _ = await execute(engine, .seek(commandID: .init("late"), position: 30))
+    #expect(engine.currentAssetIdentityForTesting() == original)
     #expect(engine.currentPlayerRateForTesting() == 0)
-    #expect(!events.snapshot.contains { if case .failedBeforeStart = $0 { true } else { false } })
+    #expect(events.snapshot.filter { if case .ready = $0 { true } else { false } }.count == 1)
+}
+#endif
+
+
+#if os(macOS)
+private final class DelayedFLACRead: DulcetPlaybackResourceLoading, @unchecked Sendable {
+    let description = "delayed FLAC"
+    private let source: InMemoryPlaybackResource
+    init(_ source: InMemoryPlaybackResource) { self.source = source }
+    private final class Delay: DulcetPlaybackResourceLoadOperation {
+        init(task: Task<Void, Never>) { self.task = task }
+        let task: Task<Void, Never>
+        func cancel() { task.cancel() }
+    }
+    func load(_ request: DulcetPlaybackResourceLoadRequest,
+              completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void)
+        -> any DulcetPlaybackResourceLoadOperation {
+        guard request.range.start == 8192 else { return source.load(request, completion: completion) }
+        return Delay(task: Task { [source] in
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { _ = source.load(request, completion: completion) }
+        })
+    }
+}
+
+@Test func concurrentFLACOpenAndTaggedTailShareOneLength() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try writeVariableFLAC(url)
+    var data = try Data(contentsOf: url)
+    let end = data.count
+    data += Data(count: 262144)
+    data += Data("APETAGEX".utf8) + Data(count: 4) + Data([32, 0, 4, 0]) + Data(count: 16)
+    data += Data("TAG".utf8) + Data(count: 125)
+    #expect(PaddedFLAC.audioEnd(Array(data), from: 42) == end)
+    let tailBytes = Array(data.suffix(160))
+    #expect(PaddedFLAC.audioEnd(Array(data.prefix(end+32)), from: 42,
+                                footer: tailBytes, length: data.count) == end)
+    let index = try #require(FLACIndex(Array(data), length: data.count))
+    let length = 42 + index.pitch * index.frames
+    let view = PaddedFLAC(DelayedFLACRead(InMemoryPlaybackResource(data: data)))
+    @Sendable func read(_ at: Int) async -> Int {
+        let reply = await withCheckedContinuation { c in
+            _ = view.load(.init(range: .init(start: Int64(at), endInclusive: Int64(at+41)),
+                                requiresAudioSignature: at == 0)) { c.resume(returning: $0) }
+        }
+        guard case let .loaded(_, info) = reply else { return -1 }
+        return Int(info.contentLength)
+    }
+    async let head = read(0)
+    async let tail = read(length-42)
+    let lengths = await [head, tail, read(0)]
+    #expect(lengths == [length, length, length])
+}
+#endif
+
+#if os(macOS)
+@Test func damagedFLACPreservesLaterSlotsAndTruncatedReadsTerminate() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try writeVariableFLAC(url)
+    let source = try Data(contentsOf: url)
+    let index = try #require(FLACIndex(Array(source), length: source.count))
+    let length = 42 + index.pitch * index.frames
+    func readToEnd(_ data: Data) async throws -> Data {
+        let view = PaddedFLAC(InMemoryPlaybackResource(data: data))
+        var output = Data()
+        while output.count < length {
+            let at = Int64(output.count)
+            let response = await withCheckedContinuation { c in
+                _ = view.load(.init(range: .init(start: at, endInclusive: at+131071),
+                                    requiresAudioSignature: at == 0)) { c.resume(returning: $0) }
+            }
+            guard case let .loaded(block, info) = response, !block.isEmpty,
+                  info.contentLength == length else { throw URLError(.cannotDecodeRawData) }
+            output.append(block)
+        }
+        return output
+    }
+    let intact = try await readToEnd(source)
+    var damaged = source
+    let mid = source.count / 2
+    damaged.resetBytes(in: mid..<(mid+20000))
+    let recovered = try await readToEnd(damaged)
+    #expect(recovered.suffix(index.pitch * 8) == intact.suffix(index.pitch * 8))
+    let truncated = try await readToEnd(source.dropLast(20000))
+    #expect(truncated.count == length)
+    #expect(truncated.prefix(length/2) == intact.prefix(length/2))
 }
 #endif

@@ -109,7 +109,8 @@ struct FLACIndex: Sendable {
         return frame
     }
 
-    // Require a complete CRC-16 protected frame and its consecutive successor.
+    // A strong heuristic, not a subframe parse. Encoded samples can deliberately
+    // reproduce a valid frame CRC followed by the expected CRC-8 header.
     func find(_ b: [UInt8], offset: Int) -> Point? {
         var prior: (Int,Int)?
         for i in b.indices where b[i] == 255 {
@@ -132,12 +133,19 @@ struct FLACIndex: Sendable {
     var frames: Int { (samples + block - 1) / block }
     var pitch: Int {
         let maxSize = Int(stream[7]) << 16 | Int(stream[8]) << 8 | Int(stream[9])
-        return maxSize > 0 ? maxSize + 16 : verbatim
+        return max(maxSize, verbatim) + 16
     }
-    var verbatim: Int { (block * channels * (bits + 1) + 7) / 8 + channels * 2 + 32 }
+    // Stereo side channels can take one extra bit per sample.
+    var verbatim: Int {
+        (block * (channels * bits + (channels == 2 ? 1 : 0)) + 7) / 8 + channels + 16
+    }
     var prefix: Data {
         var info = stream
-        for i in 4..<10 { info[i] = 0 }
+        // Apple also uses this bound to scan for the next sync. Allow
+        // several missing headers without changing the actual frame stride.
+        let scan = max(65536, 4 * pitch)
+        info[4...8] = [0, 0, 0, UInt8(scan >> 16), UInt8(truncatingIfNeeded: scan >> 8)]
+        info[9] = UInt8(truncatingIfNeeded: scan)
         for i in 18..<34 { info[i] = 0 }
         return Data([102,76,97,67,128,0,0,34] + info)
     }
@@ -191,21 +199,15 @@ private final class FLACProbe: @unchecked Sendable {
 actor PaddedFLAC: DulcetPlaybackResourceLoading {
     nonisolated let description = "FLAC frame reader"
     private let source: any DulcetPlaybackResourceLoading
-    private var index: FLACIndex?
-    private var bypass = false
+    private var opening: Task<FLACIndex?, Error>?
+    private var head: DulcetPlaybackResourceLoadOutcome?
     private var offsets = [Int:Int]()
     private var blocks: [(start: Int, bytes: [UInt8])] = []
-
-    private let incompatible: (@Sendable (PaddedFLAC) -> Void)?
     private var contiguousEnd = 0
-    private var metadataRead: Task<Void, Never>?
-    private var published = false
-    private var abandoned = false
+    private var metadataStarted = false
+    private var trailerStarted = false
 
-    init(_ source: any DulcetPlaybackResourceLoading, incompatible: (@Sendable (PaddedFLAC) -> Void)? = nil) {
-        self.source = source
-        self.incompatible = incompatible
-    }
+    init(_ source: any DulcetPlaybackResourceLoading) { self.source = source }
 
     private final class Read: DulcetPlaybackResourceLoadOperation {
         let task: Task<Void, Never>
@@ -225,7 +227,6 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         -> any DulcetPlaybackResourceLoadOperation {
         Read(Task {
             do { completion(try await read(request)) }
-            catch is InvalidFrame { return }
             catch let failure as Failure { completion(failure.outcome) }
             catch { completion(.cancelled) }
         })
@@ -255,7 +256,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
                 let (data, info) = try await fetch(at, end-at)
                 guard info.contentLength == idx.length, data.count <= end-at else { throw Failure() }
                 blocks.append((at, Array(data)))
-                if blocks.count > 32 { blocks.remove(at: 1) }
+                while blocks.reduce(0, { $0 + $1.bytes.count }) > 8 * 1024 * 1024 { blocks.removeFirst() }
                 result += data
                 at += data.count
             }
@@ -264,23 +265,28 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         // but let a complete sequential listen promote an original file.
         // A tail probe or a jump over a hole must never start a refill.
         if start <= max(idx.audio, contiguousEnd) { contiguousEnd = max(contiguousEnd, end) }
-        if contiguousEnd == idx.length, idx.audio > 8192, metadataRead == nil,
+        if contiguousEnd >= min(idx.length, idx.audio + 524288), idx.audio > 8192, !metadataStarted,
            source is DulcetCachingPlaybackResource {
-            metadataRead = Task(priority: .utility) { [source] in
-                var at = 8192
-                while at < idx.audio, !Task.isCancelled {
-                    let range = DulcetPlaybackByteRange(start: Int64(at),
-                        endInclusive: Int64(min(idx.audio, at + 262144)-1))
-                    guard case let .loaded(data, _) = await FLACProbe().read(source, range),
-                          !data.isEmpty else { return }
-                    at += data.count
-                }
-            }
+            metadataStarted = true
+            refill(8192..<idx.audio)
         }
         return result
     }
 
-    deinit { metadataRead?.cancel() }
+    // A short track may hand off immediately after the last audio byte.
+    // Retain only the original resource until the skipped metadata arrives.
+    private func refill(_ gap: Range<Int>) {
+        Task(priority: .utility) { [source] in
+            var at = gap.lowerBound
+            while at < gap.upperBound, !Task.isCancelled {
+                let range = DulcetPlaybackByteRange(start: Int64(at),
+                    endInclusive: Int64(min(gap.upperBound, at + 262144)-1))
+                guard case let .loaded(data, _) = await FLACProbe().read(source, range),
+                      !data.isEmpty else { return }
+                at += data.count
+            }
+        }
+    }
 
     private func locate(_ frame: Int, _ idx: FLACIndex) async throws -> FLACIndex.Point {
         if let offset = offsets[frame] { return .init(frame: frame, offset: offset) }
@@ -315,74 +321,55 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         return low
     }
 
-    private struct InvalidFrame: Error {}
-
-    private func read(_ request: DulcetPlaybackResourceLoadRequest) async throws -> DulcetPlaybackResourceLoadOutcome {
-        guard !abandoned else { return .cancelled }
+    private func decide() async throws -> FLACIndex? {
+        let (data, info) = try await fetch(0, 8192)
+        head = .loaded(data: data, contentInformation: info)
+        let raw = Array(data)
+        // Reject unsupported STREAMINFO before following any metadata.
+        guard info.supportsByteRanges, raw.count >= 42 else { return nil }
+        var stream = Array(raw.prefix(42))
+        stream[4] |= 128
+        guard let format = FLACIndex(stream, length: Int(info.contentLength)),
+              format.pitch <= 262144, format.frames <= 2_000_000 else { return nil }
+        var extra = [Int:[UInt8]]()
         do {
-            let result = try await translate(request)
-            try Task.checkCancellation()
-            published = true
-            return result
-        } catch is InvalidFrame {
-            try Task.checkCancellation()
-            // Before publishing the virtual length we can pass through
-            // directly. Afterwards changing the byte coordinates in place
-            // would splice unrelated audio into an existing decoder.
-            if !published {
-                bypass = true
-                return await FLACProbe().read(source, request.range)
+            var at = 4
+            for _ in 0..<64 {
+                guard at+4 <= info.contentLength else { break }
+                let h: [UInt8]
+                if at+4 <= raw.count { h = Array(raw[at..<at+4]) }
+                else {
+                    h = Array(try await fetch(at, 4).0)
+                    guard h.count == 4 else { break }
+                    extra[at] = h
+                }
+                if h[0] >= 128 { break }
+                at += 4 + Int(h[1])*65536 + Int(h[2])*256 + Int(h[3])
             }
-            guard let incompatible else { throw Failure() }
-            if !abandoned {
-                abandoned = true
-                incompatible(self)
-            }
-            // The owner drains this request before retiring the bad asset.
-            throw InvalidFrame()
         }
+        guard let idx = FLACIndex(raw, length: Int(info.contentLength), extra: extra) else { return nil }
+        blocks = [(0, raw)]
+        if idx.audio + 16 <= raw.count, idx.header(raw, at: idx.audio) != 0 { return nil }
+        let first = try await bytes(idx.audio, min(max(131072,2*idx.pitch + 32), idx.length-idx.audio), idx)
+        guard idx.header(first, at: 0) == 0,
+              idx.frames == 1 || idx.find(first, offset: idx.audio)?.frame == 0 else {
+            return nil
+        }
+        offsets[0] = idx.audio
+        head = nil
+        return idx
     }
 
-    private func translate(_ request: DulcetPlaybackResourceLoadRequest) async throws -> DulcetPlaybackResourceLoadOutcome {
-        if bypass { return await FLACProbe().read(source, request.range) }
-        if index == nil {
-            let (data, info) = try await fetch(0, 8192)
-            let raw = Array(data)
-            var extra = [Int:[UInt8]]()
-            if info.supportsByteRanges && raw.starts(with: [102,76,97,67]) {
-                var at = 4
-                for _ in 0..<64 {
-                    guard at+4 <= info.contentLength else { break }
-                    let h: [UInt8]
-                    if at+4 <= raw.count { h = Array(raw[at..<at+4]) }
-                    else {
-                        h = Array(try await fetch(at, 4).0)
-                        guard h.count == 4 else { break }
-                        extra[at] = h
-                    }
-                    if h[0] >= 128 { break }
-                    at += 4 + Int(h[1])*65536 + Int(h[2])*256 + Int(h[3])
-                }
-            }
-            guard info.supportsByteRanges, let idx = FLACIndex(raw, length: Int(info.contentLength), extra: extra),
-                  idx.pitch <= 262144, idx.frames <= 2_000_000,
-                  idx.length - idx.audio <= idx.frames * idx.pitch else {
-                bypass = true
-                if request.range.start == 0 { return .loaded(data: data, contentInformation: info) }
-                return await FLACProbe().read(source, request.range)
-            }
-            blocks = [(0, raw)]
-            let first = try await bytes(idx.audio, min(max(131072,2*idx.pitch + 32), idx.length-idx.audio), idx)
-            guard idx.header(first, at: 0) == 0,
-                  idx.frames == 1 || idx.find(first, offset: idx.audio)?.frame == 0 else {
-                bypass = true
-                if request.range.start == 0 { return .loaded(data: data, contentInformation: info) }
-                return await FLACProbe().read(source, request.range)
-            }
-            index = idx
-            offsets[0] = idx.audio
+    private func read(_ request: DulcetPlaybackResourceLoadRequest) async throws -> DulcetPlaybackResourceLoadOutcome {
+        // Install the shared decision before the first suspension. No later
+        // malformed packet can change this asset's byte coordinates.
+        if opening == nil { opening = Task { try await decide() } }
+        let decision = try await opening?.value
+        try Task.checkCancellation()
+        guard let idx = decision else {
+            if request.range.start == 0, let head { return head }
+            return await FLACProbe().read(source, request.range)
         }
-        guard let idx = index else { throw Failure() }
         let pitch = idx.pitch, length = 42 + pitch * idx.frames
         let a = Int(request.range.start)
         guard a < length else { throw Failure() }
@@ -395,27 +382,59 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         if end > 42 {
             let target = max(0, a-42)/pitch
             var point = try await locate(target, idx)
-            while point.frame < idx.frames {
+            while point.frame < idx.frames && point.offset < idx.length {
                 let count = max(131072, 2*pitch+32)
                 let raw = try await bytes(point.offset, count, idx)
                 var i = 0
                 while i < raw.count {
                     let n = point.frame
-                    guard idx.header(raw, at: i) == n else { throw InvalidFrame() }
                     let last = n == idx.frames-1
-                    var j = i+8
-                    if last { j = idx.length-point.offset }
-                    else {
+                    let eof = point.offset + raw.count == idx.length
+                    var j = i + 1
+                    if last {
+                        j = idx.length - point.offset
+                        if j > raw.count && i > 0 { break }
+                        if eof {
+                            j = Self.audioEnd(raw, from: i)
+                        } else {
+                            // APE artwork can exceed a complete read block.
+                            let footer = try await bytes(idx.length-160, 160, idx)
+                            j = Self.audioEnd(raw, from: i, footer: footer, length: j)
+                            if !trailerStarted, contiguousEnd >= point.offset + raw.count,
+                               contiguousEnd < idx.length-160, source is DulcetCachingPlaybackResource {
+                                trailerStarted = true
+                                refill(contiguousEnd..<(idx.length-160))
+                            }
+                        }
+                    } else {
+                        // A bad frame CRC must not discard the rest of a song.
+                        // Prefer a matching CRC. Otherwise preserve damaged bytes
+                        // up to the next plausible header, at most one slot.
+                        var advance = 1
                         while j < raw.count {
-                            if raw[j] == 255, idx.header(raw, at: j) == n+1,
-                               FLACIndex.crc(raw[i..<j], width: 16, polynomial: 0x8005) == 0 { break }
+                            if raw[j] == 255, let next = idx.header(raw, at: j), next > n {
+                                if next == n+1, FLACIndex.crc(raw[i..<j], width: 16, polynomial: 0x8005) == 0 { break }
+                                // After damage, validate the candidate against
+                                // its own successor before resynchronizing.
+                                if next == idx.frames-1 { advance = next-n; break }
+                                if let verified = idx.find(Array(raw[j...]), offset: j), verified.frame > n {
+                                    j = verified.offset
+                                    advance = verified.frame-n
+                                    break
+                                }
+                                if !eof && i > 0 { j = raw.count; break }
+                                advance = next-n
+                                break
+                            }
                             j += 1
                         }
-                        if j >= raw.count-16 && point.offset+raw.count < idx.length { break }
-                        guard j < raw.count else { throw InvalidFrame() }
+                        if j >= raw.count-16 && !eof && i > 0 { break }
+                        if advance > 1 {
+                            // Partition a run of damaged slots deterministically
+                            // so arbitrary reads meet the same surviving frame.
+                            j = i + max(1, (j-i)/advance)
+                        }
                     }
-                    guard j <= raw.count, j-i <= pitch, j > i,
-                          !last || FLACIndex.crc(raw[i..<j], width: 16, polynomial: 0x8005) == 0 else { throw InvalidFrame() }
                     let v = 42+n*pitch
                     if n >= target {
                         let lo = max(0,a-v), hi = min(pitch,end-v)
@@ -430,10 +449,34 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
                     if v+pitch >= end { break }
                 }
                 if !output.isEmpty && point.frame > target { break }
-                guard i > 0 else { throw InvalidFrame() }
+                guard i > 0, point.offset+i < idx.length else { break }
                 point = .init(frame: point.frame, offset: point.offset+i)
             }
         }
+        // Physical EOF can precede the declared sample count on a truncated
+        // file. Complete the requested slot padding without another source
+        // read or a synthetic audio frame.
+        if output.isEmpty { output = Data(count: end-a) }
         return .loaded(data: output, contentInformation: .init(contentLength: Int64(length), supportsByteRanges: true, container: .flac))
+    }
+
+    static func audioEnd(_ bytes: [UInt8], from start: Int,
+                         footer: [UInt8]? = nil, length: Int? = nil) -> Int {
+        let tail = footer ?? bytes
+        var end = length ?? bytes.count
+        var at = tail.count
+        if end-start >= 128, tail[(at-128)...].starts(with: "TAG".utf8) {
+            at -= 128
+            end -= 128
+        }
+        if end-start >= 32, tail[(at-32)...].starts(with: "APETAGEX".utf8) {
+            let size = tail[(at-20)..<(at-16)].reversed().reduce(0) { $0*256 + Int($1) }
+            if size >= 32 && size <= end-start {
+                end -= size
+                if end <= bytes.count, end-start >= 32,
+                   bytes[(end-32)...].starts(with: "APETAGEX".utf8) { end -= 32 }
+            }
+        }
+        return min(end, bytes.count)
     }
 }
