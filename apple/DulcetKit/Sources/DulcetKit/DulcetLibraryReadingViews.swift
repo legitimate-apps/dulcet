@@ -952,7 +952,7 @@ struct DulcetReaderTile: View {
 
     private var offersLibraryQuickAction: Bool {
 #if os(iOS)
-        showsLibraryQuickAction && store.myLibraryAvailable
+        showsLibraryQuickAction && store.libraryIsPicked
 #else
         false
 #endif
@@ -2097,6 +2097,7 @@ extension DulcetAlbumListType {
 
 /// The screen for one section, at the root of the Library stack.
 struct DulcetReaderSectionView: View {
+    @Environment(DulcetPresentationStore.self) private var store
     let section: DulcetLibrarySection
 
     var body: some View {
@@ -2107,7 +2108,7 @@ struct DulcetReaderSectionView: View {
 #if os(tvOS)
             DulcetReaderSimpleListView(query: .artists, title: section.title)
 #else
-            DulcetReaderSimpleListView(query: .artists, title: DulcetStrings.serverArtists)
+            DulcetReaderSimpleListView(query: .artists, title: store.libraryShowsEverything ? section.title : DulcetStrings.serverArtists)
 #endif
         case .genres: DulcetReaderSimpleListView(query: .genres, title: section.title)
         case .playlists: DulcetPlaylistsView()
@@ -2315,7 +2316,7 @@ struct DulcetReaderAlbumsView: View {
 #if os(tvOS)
         DulcetStrings.readerAlbums
 #else
-        store.myLibraryAvailable ? DulcetStrings.serverAlbums : DulcetStrings.readerAlbums
+        store.libraryIsPicked ? DulcetStrings.serverAlbums : DulcetStrings.readerAlbums
 #endif
     }
 
@@ -2838,7 +2839,7 @@ struct DulcetReaderTrackListPage: View {
     private func pageToolbar(_ window: DulcetLibraryWindow?) -> some ToolbarContent {
         if let item = window?.header {
 #if os(iOS)
-            if kind == .album, !openedFromDownloaded, store.myLibraryAvailable, let target = item.favouriteTarget {
+            if kind == .album, !openedFromDownloaded, store.libraryIsPicked, let target = item.favouriteTarget {
                 ToolbarItem(placement: .primaryAction) {
                     DulcetMyLibraryButton(target: target, style: .glyph, itemTitle: item.displayTitle)
                 }

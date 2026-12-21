@@ -20,13 +20,15 @@ public struct DulcetMyLibrarySnapshot: Sendable {
     /// How many songs of each album are saved, by the album's id. `songs` also lists music that is only
     /// downloaded here, so counting it would call a downloaded album saved whole.
     public var savedSongCounts: [String: Int]
+    /// The person has their Library show all the music on the server. What they added stays in
+    /// `albums`, `artists` and `songs`, and shows again when they turn this off.
     public var showsEverything: Bool
+    /// The server keeps that choice.
     public var canChooseShows: Bool
 
     public init(availability: DulcetMyLibraryAvailability = .unknown, syncState: String = "never",
                 error: DulcetReaderErrorKind? = nil, lastReadAt: Date? = nil,
-                albums: [DulcetReaderItem] = [], artists: [DulcetReaderItem] = [], songs: [DulcetReaderItem] = [],
-                savedSongCounts: [String: Int] = [:],
+                albums: [DulcetReaderItem] = [], artists: [DulcetReaderItem] = [], songs: [DulcetReaderItem] = [], savedSongCounts: [String: Int] = [:],
                 showsEverything: Bool = false, canChooseShows: Bool = false) {
         self.availability = availability; self.syncState = syncState
         self.error = error; self.lastReadAt = lastReadAt
@@ -46,6 +48,7 @@ public protocol DulcetMyLibraryReading: AnyObject {
     func myLibraryTrackHasOnlyAlbumMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> Bool
     func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool) -> Bool
     func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool, albumRawID: String?) -> Bool
+    /// Answers false when the server did not take it.
     func setMyLibraryShowsEverything(_ value: Bool, completion: @escaping @MainActor (Bool) -> Void)
 }
 
@@ -55,11 +58,9 @@ public extension DulcetMyLibraryReading {
         myLibraryMembership(target)
     }
     func myLibraryTrackHasOnlyAlbumMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> Bool { false }
+    func setMyLibraryShowsEverything(_ value: Bool, completion: @escaping @MainActor (Bool) -> Void) { completion(false) }
     func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool, albumRawID: String?) -> Bool {
         setMyLibraryMembership(target, added: added)
-    }
-    func setMyLibraryShowsEverything(_ value: Bool, completion: @escaping @MainActor (Bool) -> Void) {
-        completion(false)
     }
 }
 
@@ -72,6 +73,15 @@ public extension DulcetLibrarySession {
     func myLibraryTrackHasOnlyAlbumMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> Bool {
         guard target.kind == .track, account?.providerInstanceID == target.id.providerInstanceID else { return false }
         return (reader as? any DulcetMyLibraryReading)?.myLibraryTrackHasOnlyAlbumMembership(target, albumRawID: albumRawID) ?? false
+    }
+
+    /// Whether the Library holds the whole server or what the person added.
+    func setMyLibraryShowsEverything(_ value: Bool, completion: @escaping @MainActor (Bool) -> Void) {
+        guard myLibrary.canChooseShows, let library = reader as? any DulcetMyLibraryReading else { completion(false); return }
+        library.setMyLibraryShowsEverything(value) { [weak self] accepted in
+            if !accepted { self?.post(DulcetStrings.readerChangeNotRecorded) }
+            completion(accepted)
+        }
     }
 
     @discardableResult

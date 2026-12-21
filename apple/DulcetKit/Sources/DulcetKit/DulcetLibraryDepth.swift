@@ -161,7 +161,7 @@ struct DulcetLibraryDepthHome: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
             DulcetPinnedLibraryItems()
-            DulcetReaderHomeLink(title: store.myLibraryAvailable ? DulcetStrings.libraryServerSongs : DulcetStrings.librarySongs, symbolName: "music.note", identifier: "dulcet.library.songs") {
+            DulcetReaderHomeLink(title: store.libraryIsPicked ? DulcetStrings.libraryServerSongs : DulcetStrings.librarySongs, symbolName: "music.note", identifier: "dulcet.library.songs") {
                 store.pushReaderPage(.songs)
             }
             if store.downloadsEnabled {
@@ -169,7 +169,7 @@ struct DulcetLibraryDepthHome: View {
                     store.pushReaderPage(.downloaded)
                 }
             }
-            Button(store.myLibraryAvailable ? DulcetStrings.libraryShuffleServer : DulcetStrings.libraryShuffleAll, systemImage: "shuffle") {
+            Button(store.libraryIsPicked ? DulcetStrings.libraryShuffleServer : DulcetStrings.libraryShuffleAll, systemImage: "shuffle") {
                 store.librarySession?.shuffleLibrarySongs(using: store)
             }
             .buttonStyle(.dulcetProminent)
@@ -361,7 +361,7 @@ struct DulcetLibraryCategoryControls: View {
 struct DulcetLibrarySongsPage: View {
     @Environment(DulcetPresentationStore.self) private var store
     let downloaded: Bool
-    private var title: String { downloaded ? DulcetStrings.libraryDownloaded : store.myLibraryAvailable ? DulcetStrings.libraryServerSongs : DulcetStrings.librarySongs }
+    private var title: String { downloaded ? DulcetStrings.libraryDownloaded : store.libraryIsPicked ? DulcetStrings.libraryServerSongs : DulcetStrings.librarySongs }
 
     private var scrollsStatus: Bool {
 #if os(macOS)

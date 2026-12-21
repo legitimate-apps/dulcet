@@ -301,6 +301,10 @@ public final class DulcetPresentationStore {
         if selectedDestination == .browse { selectDestination(.library) }
     }
     public var myLibraryAvailable: Bool { librarySession?.myLibrary.availability == .available }
+    /// The Library is all the music on the server: nothing to add, nothing apart from it.
+    public var libraryShowsEverything: Bool { myLibraryAvailable && librarySession?.myLibrary.showsEverything == true }
+    /// The Library holds what the person added, so the server's music is named and added apart.
+    public var libraryIsPicked: Bool { myLibraryAvailable && !libraryShowsEverything }
     /// Whether Search keeps its own stack of reader pages, as a phone's tab does: a result opens
     /// inside Search, Back returns to the same results, and the pages stay when the person goes
     /// to another tab and comes back. Set by the shell that gives each tab its own stack (the
