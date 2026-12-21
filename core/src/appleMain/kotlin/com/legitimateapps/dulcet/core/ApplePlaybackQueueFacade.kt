@@ -843,9 +843,12 @@ public class ApplePlaybackQueueClient private constructor(
         runClosed { controllerOrThrow().recordStartPauseRequested(PlaybackSessionId(playbackSessionId), AttemptId(attemptId)) }
 
     /** `none`, `seek`, `move` or `replay`; media facts alone do not establish a live attempt. */
-    public fun previousAction(playbackSessionId: String, restartPending: Boolean): String = try {
+    public fun previousAction(playbackSessionId: String, pendingPositionMilliseconds: Long): String = try {
         if (initializationErrorKind != null) "none" else when (
-            controllerOrThrow().previousAction(PlaybackSessionId(playbackSessionId), restartPending)
+            controllerOrThrow().previousAction(
+                PlaybackSessionId(playbackSessionId),
+                pendingPositionMilliseconds.takeIf { it >= 0 }?.milliseconds,
+            )
         ) {
             PlaybackPreviousAction.None -> "none"
             PlaybackPreviousAction.Seek -> "seek"

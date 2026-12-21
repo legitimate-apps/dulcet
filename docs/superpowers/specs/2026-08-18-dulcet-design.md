@@ -1412,6 +1412,8 @@ Relationships: a `QueueEntry` may have many sessions over time (repeat-one, repl
 or more attempts (initial resolve, refresh after expiry, retry after failure, re-resolve for a
 server-offset seek). **Every engine event carries its `AttemptId`; the core maps it to a session.**
 
+Apple playback currently uses `/rest` and needs a refresh path for the current song before switching to Dulcet API signed media URLs.
+
 **Transition table (normative):**
 
 | transition | session | attempt | scrobble accumulator |
@@ -1926,6 +1928,11 @@ diagnostic; a repeated mismatch for a given container is a candidate quirk (§17
 A `ServerOffset` seek re-resolves the plan and produces `AttemptReplaced` **within the same session**
 (§12.1), not `SeekCompleted`.
 
+On Apple, a committed scrub or restart sets the displayed position and the position used
+by Previous immediately. Hold the system clock there until the matching command returns.
+Only confirmed positions count toward listening time. A rejection restores the observed
+position, and an older command cannot clear a newer target.
+
 **Apple FLAC playback.** Keep default timing and seek in place. For a
 range-readable fixed-block stream with a known sample count, expose a 42-byte
 FLAC header containing only STREAMINFO. Present frame n at 42 + n × P.
@@ -2051,7 +2058,14 @@ Listing route and interruption events is not a policy. The normative policy:
   hint or a later Play -- activates the session first; if the activation is refused (another app
   holds the audio) the queue stays paused and the Play is rejected rather than reporting playback
   that is silent. A **media services reset** declares the category again at once and activates the
-  session again before the next Play. On iOS and tvOS 27 the session also observes the life-cycle
+  session again before the next Play. Replace the current and prepared decoders together,
+  retaining the attempt, play intent and confirmed position where seeking is supported.
+  Carry a pending seek to the replacement, including a saved position being restored.
+  A reset between Ready and the restore command still owes that position.
+  Use the latest play intent when it completes. Neither decoder repeats Ready under the
+  same attempt. A later session notification alone cannot fail a healthy replacement.
+  A second decoder reset in the same attempt fails it.
+  On iOS and tvOS 27 the session also observes the life-cycle
   pair Apple added (`didBecomeInactiveNotification` from the system with an interruption context,
   then `resumptionRecommendationNotification`), which arrives even when the legacy interruption end
   does not; each half of an interruption reaches the engine once and in order, whichever family
@@ -2093,8 +2107,12 @@ Listing route and interruption events is not a policy. The normative policy:
 - **A silent stall (Apple)** -- playback asked for at a positive rate, no read in flight, and the
   position not moving for 15 s -- is first nudged by asking the player to play again; if the
   position still stands 15 s later, the song fails as a network loss after partial playback and
-  route recovery restarts it at the confirmed position without a tap. A pause (rate zero, the
-  system's or the person's) and a seek in progress are never treated as a stall.
+  route recovery restarts it at the confirmed position without a tap. During a seek,
+  keep sampling. An advancing clock at the destination can confirm the seek only
+  when the old timeline could not have produced those samples. Otherwise wait for
+  the native result or the stall verdict. New bytes restart the watch. Without progress or completion
+  the same two intervals apply, but never nudge a paused player. An ordinary pause
+  outside a seek is never a stall.
 - **Android:** `AudioAttributes` usage `MEDIA` / content type `MUSIC`, with
   `setAudioAttributes(attrs, handleAudioFocus = true)` so Media3 owns focus. Transient loss ducks or
   pauses per the system's request; **permanent loss pauses and does not auto-resume.**
@@ -8511,6 +8529,9 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-21 — Apple playback recovery (§12.7, §12.9).** Hold the pending seek
+across player surfaces and rebuild decoders once after a media service reset.
 
 **2026-12-21 — Constant-stride Apple FLAC playback (§12.7).** Serve verified
 original frames at uniform virtual offsets for native seeks. Drain loading

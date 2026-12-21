@@ -137,11 +137,13 @@ public protocol DulcetPlaybackResourceLoading: DulcetPlaybackResource {
     ) -> any DulcetPlaybackResourceLoadOperation
     func wakeTransportRetries(topologyChanged: Bool)
     func beginPlaybackSeek()
+    var receivedPlaybackBytes: UInt64 { get }
 }
 
 public extension DulcetPlaybackResourceLoading {
     func wakeTransportRetries(topologyChanged: Bool) {}
     func beginPlaybackSeek() {}
+    var receivedPlaybackBytes: UInt64 { 0 }
 }
 
 /// A single captured stream may publish validated bytes before its terminal framing check.
@@ -470,13 +472,16 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         return retrying
     }
 
-    /// Wakes any byte-range read waiting out a network loss (and, on a network topology change,
-    /// cancels a stalled in-flight read that has not received bytes yet so it moves to the new path
-    /// immediately instead of waiting out a stale socket timeout).
+    private var receivedBytes: UInt64 = 0
+    public var receivedPlaybackBytes: UInt64 { lock.withLock { receivedBytes } }
+
     public func beginPlaybackSeek() {
         lock.withLock { rangeRequestInstants.removeAll() }
     }
 
+    /// Wakes any byte-range read waiting out a network loss (and, on a network topology change,
+    /// cancels a stalled in-flight read that has not received bytes yet so it moves to the new path
+    /// immediately instead of waiting out a stale socket timeout).
     public func wakeTransportRetries(topologyChanged: Bool) {
         lock.lock()
         let operations = Array(activeRetries.values)
@@ -787,6 +792,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
 
     fileprivate func append(_ data: Data, taskIdentifier: Int) {
         lock.lock()
+        if transfersByTask[taskIdentifier] != nil { receivedBytes &+= UInt64(data.count) }
         transfersByTask[taskIdentifier]?.retain(data)
         let receive = transfersByTask[taskIdentifier]?.receive
         let response = transfersByTask[taskIdentifier]?.response

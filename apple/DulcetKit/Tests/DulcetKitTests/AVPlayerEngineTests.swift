@@ -2525,7 +2525,8 @@ struct AVPlayerEngineTests {
     func failedSeeksKeepTheLastObservedPositionIncludingAfterSupersession() async throws {
         let player = HeldSeekResultPlayer()
         let clock = ManualAVPlayerEngineClock()
-        let engine = DulcetAVPlayerEngine(player: player, clock: clock, usesAVFoundationMediaStack: false, systemMediaControls: RecordingSystemMediaControls())
+        let controls = RecordingSystemMediaControls()
+        let engine = DulcetAVPlayerEngine(player: player, clock: clock, usesAVFoundationMediaStack: false, systemMediaControls: controls)
         let events = PlaybackEventRecorder()
         engine.setEventListener { events.append($0) }
         defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
@@ -2537,8 +2538,11 @@ struct AVPlayerEngineTests {
         for index in 0..<2 {
             let seek = Task { await execute(engine, .seek(commandID: .init("failed-\(index)"), position: 0)) }
             try await waitUntil("seek completion was not held", engine: engine) { player.pendingCount == 1 }
+            #expect(controls.transports.last?.1 == 0)
+            #expect(controls.transports.last?.2 == 0)
             player.finishFirst(success: false)
             #expect(await seek.value == .rejected(commandID: .init("failed-\(index)"), reason: .failed(.engine)))
+            #expect(controls.transports.last?.1 == 10)
         }
         let failures = events.snapshot.compactMap { event -> Double? in
             if case let .seekFailed(_, from, _) = event { return from }; return nil
@@ -2550,6 +2554,7 @@ struct AVPlayerEngineTests {
         try await waitUntil("winner seek was not held", engine: engine) { player.pendingCount == 2 }
         player.finishFirst(success: false)
         #expect(await stale.value == .rejected(commandID: .init("stale"), reason: .invalidState))
+        #expect(controls.transports.last?.1 == 5)
         player.finishFirst(success: true)
         #expect(await winner.value == .completed(commandID: .init("winner"), result: .withoutData))
         let last = Task { await execute(engine, .seek(commandID: .init("last"), position: 0)) }
@@ -5436,6 +5441,9 @@ private final class PlaybackSystemOrderingRecorder: @unchecked Sendable {
 }
 
 private final class InMemoryPlaybackResource: DulcetPlaybackResourceLoading, @unchecked Sendable {
+    private var bytes: UInt64 = 0
+    var receivedPlaybackBytes: UInt64 { lock.withLock { bytes } }
+    func noteDelivery() { lock.withLock { bytes += 1 } }
     private let data: Data
     private let lock = NSLock()
     private var storage: [DulcetPlaybackResourceLoadRequest] = []
@@ -6765,5 +6773,257 @@ private final class CancelFirstFLACRead: DulcetPlaybackResourceLoading, @uncheck
     let view = PaddedFLAC(CancelFirstFLACRead())
     #expect(await openingBytes(view, count: 42) == nil)
     #expect(await openingBytes(view, count: 42)?.count == 42)
+}
+#endif
+
+#if os(macOS)
+@Test(arguments: [true, false])
+@MainActor func mediaServiceDeathRebuildsBothDecodersOnce(playing: Bool) async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try writeVariableFLAC(url)
+    let session = RecordingAudioSession()
+    let events = PlaybackEventRecorder()
+    let player = AVQueuePlayer()
+    player.isMuted = true
+    let engine = DulcetAVPlayerEngine(player: player, audioSession: session, systemMediaControls: RecordingSystemMediaControls())
+    defer { engine.execute(.release(commandID: .init("end"))) { _ in } }
+    engine.setEventListener { events.append($0) }
+    let first = plan(resource: InMemoryPlaybackResource(data: try Data(contentsOf: url)), expectedContainer: .flac)
+    _ = await execute(engine, .prepare(commandID: .init("open"), plan: first))
+    try await waitUntil("ready", engine: engine) { events.containsReady(seekability: .seekable) }
+    _ = await execute(engine, .seek(commandID: .init("jump"), position: 24))
+    if playing { _ = await execute(engine, .play(commandID: .init("go"))) }
+    let next = plan(session: "next", attempt: "next")
+    _ = await execute(engine, .setCrossfade(commandID: .init("fade"), attemptID: first.attemptID, duration: 1))
+    _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+    try await waitUntil("prepared", engine: engine) { engine.preparedCrossfadeStateForTesting()?.isReady == true }
+    let old = engine.decoderItemsForTesting()
+    try #require(old.count == 2)
+    func crash(_ item: AVPlayerItem) {
+        NotificationCenter.default.post(name: .AVPlayerItemFailedToPlayToEndTime, object: item,
+            userInfo: [AVPlayerItemFailedToPlayToEndTimeErrorKey: NSError(domain: AVFoundationErrorDomain, code: -11819)])
+    }
+    if playing { session.publish(.mediaServicesReset) }
+    crash(old[playing ? 0 : 1])
+    crash(old[playing ? 1 : 0])
+    if !playing { session.publish(.mediaServicesReset) }
+    session.publish(.mediaServicesReset)
+    try await waitUntil("recovered", engine: engine, timeout: 6) {
+        let items = engine.decoderItemsForTesting()
+        return items.count == 2 && items[0] !== old[0] && items[1] !== old[1] &&
+            items[0].currentTime().seconds >= (playing ? 24.05 : 23.99) &&
+            engine.preparedCrossfadeStateForTesting()?.isReady == true
+    }
+    let replacements = engine.decoderItemsForTesting()
+    let activations = session.activationCount
+    session.publish(.mediaServicesReset)
+    // Reading the items on the engine queue fences delivery of the late report.
+    #expect(engine.decoderItemsForTesting() == replacements)
+    #expect(session.activationCount == activations + (playing ? 1 : 0))
+    for attempt in [first.attemptID, next.attemptID] {
+        #expect(events.snapshot.filter { $0 == .preparing(attemptID: attempt) }.count == 1)
+        #expect(events.snapshot.filter {
+            if case let .ready(id, _, _) = $0 { return id == attempt }
+            return false
+        }.count == 1)
+    }
+    #expect((engine.currentPlayerRateForTesting() > 0) == playing)
+    #expect(!events.snapshot.contains { if case .failedAfterPartial = $0 { true }
+        else if case .failedBeforeStart = $0 { true } else { false } })
+    crash(try #require(engine.decoderItemsForTesting().first))
+    try await waitUntil("repeat crash capped", engine: engine) {
+        events.snapshot.contains { if case .failedAfterPartial = $0 { true }
+            else if case .failedBeforeStart = $0 { true } else { false } }
+    }
+}
+#endif
+
+#if os(macOS)
+@Test
+func mediaServiceDeathDuringOverlapKeepsTheFollowingFade() async throws {
+    let session = RecordingAudioSession()
+    let fixture = try await CrossfadeFixture.start(warmTransport: true, crossfadeDuration: 4) {
+        DulcetAVPlayerEngine(player: $0, audioSession: session, systemMediaControls: $1)
+    }
+    let engine = fixture.engine
+    defer {
+        engine.execute(.release(commandID: .init("cleanup"))) { _ in }
+        try? FileManager.default.removeItem(at: fixture.localURL)
+    }
+    _ = try await waitForCrossfadeState("no first overlap", engine: engine,
+                                         events: fixture.events, window: fixture.observationWindow) {
+        $0.incomingVolume > 0.05
+    }
+    let third = plan(session: "third", attempt: "third")
+    _ = await execute(engine, .setCrossfade(commandID: .init("fade"), attemptID: fixture.next.attemptID, duration: 2))
+    _ = await execute(engine, .preloadNext(commandID: .init("third"), plan: third))
+    let old = try #require(engine.decoderItemsForTesting().first)
+    try #require(engine.crossfadeStateForTesting() != nil)
+    session.publish(.mediaServicesReset)
+    try await waitUntil("reset left the original overlap in place", engine: engine, timeout: 3) {
+        let items = engine.decoderItemsForTesting()
+        return items.count == 2 && items[0] !== old && engine.crossfadeStateForTesting() == nil
+    }
+    try await waitUntil("replacement did not overlap the next song", engine: engine, timeout: 15) {
+        engine.crossfadeStateForTesting() != nil &&
+            fixture.events.snapshot.contains(.advancedToPreloaded(
+                oldAttemptID: fixture.next.attemptID, newAttemptID: third.attemptID))
+    }
+}
+#endif
+
+@Test(arguments: [true, false])
+func seekWithoutCallbackUsesClockOrStallWatchdog(advances: Bool) async throws {
+    let player = HeldSeekResultPlayer()
+    let clock = ManualAVPlayerEngineClock()
+    let controls = RecordingSystemMediaControls()
+    let events = PlaybackEventRecorder()
+    let engine = DulcetAVPlayerEngine(player: player, clock: clock, usesAVFoundationMediaStack: false,
+                                      systemMediaControls: controls)
+    engine.setEventListener { events.append($0) }
+    defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+    let source = InMemoryPlaybackResource(data: makePCMWave(duration: 2))
+    let song = plan(resource: source)
+    _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: song))
+    engine.reportCurrentItemReadyForTesting(duration: 120, seekability: .seekable)
+    _ = await execute(engine, .play(commandID: .init("play")))
+    func sample(_ second: UInt64, _ position: Double) {
+        clock.tick(isPlaying: true, mediaPosition: position, monotonicUptimeNanoseconds: second * 1_000_000_000)
+    }
+    sample(1, 50)
+    let task = Task { await execute(engine, .seek(commandID: .init("jump"), position: 10)) }
+    try await waitUntil("held native seek", engine: engine) { player.pendingCount == 1 }
+    sample(2, 50)
+    sample(3, 50.5)
+    #expect(controls.transports.last?.1 == 10)
+    if advances {
+        sample(4, 10)
+        sample(5, 10.5)
+        #expect(controls.transports.last?.1 == 10.5)
+        #expect(controls.transports.last?.2 == 1)
+    } else {
+        source.noteDelivery()
+        sample(17, 50.5)
+        sample(32, 50.5)
+        #expect(!events.snapshot.contains { if case .failedAfterPartial = $0 { true } else { false } })
+        sample(47, 50.5)
+        #expect(events.snapshot.contains(.failedAfterPartial(attemptID: song.attemptID, position: 50, error: .transport)))
+        #expect(controls.transports.last?.1 == 50)
+    }
+    // A late native result cannot reverse either decision.
+    player.finishFirst(success: !advances)
+    let outcome = await task.value
+    #expect(outcome == (advances ? .completed(commandID: .init("jump"), result: .withoutData)
+                                : .rejected(commandID: .init("jump"), reason: .failed(.transport))))
+    #expect(events.snapshot.filter { if case .seekCompleted = $0 { true } else { false } }.count == (advances ? 1 : 0))
+}
+
+@Test(arguments: [49.9, 50.1])
+func oldPlaybackCannotConfirmShortSeek(target: Double) async throws {
+    let events = PlaybackEventRecorder()
+    let player = HeldSeekResultPlayer()
+    let clock = ManualAVPlayerEngineClock()
+    let controls = RecordingSystemMediaControls()
+    let engine = DulcetAVPlayerEngine(player: player, clock: clock, usesAVFoundationMediaStack: false,
+                                      systemMediaControls: controls)
+    engine.setEventListener { events.append($0) }
+    defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+    _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan()))
+    engine.reportCurrentItemReadyForTesting(duration: 120, seekability: .seekable)
+    _ = await execute(engine, .play(commandID: .init("play")))
+    clock.tick(isPlaying: true, mediaPosition: 50, monotonicUptimeNanoseconds: 1_000_000_000)
+    clock.advanceMonotonic(by: 1)
+    let first = Task { await execute(engine, .seek(commandID: .init("first"), position: 109)) }
+    try await waitUntil("first held seek", engine: engine) { player.pendingCount == 1 }
+    let last = Task { await execute(engine, .seek(commandID: .init("last"), position: target)) }
+    try await waitUntil("replacement held seek", engine: engine) { player.pendingCount == 2 }
+    clock.tick(isPlaying: true, mediaPosition: 109.1, monotonicUptimeNanoseconds: 1_500_000_000)
+    clock.tick(isPlaying: true, mediaPosition: 109.6, monotonicUptimeNanoseconds: 2_000_000_000)
+    #expect(controls.transports.last?.1 == target)
+    clock.tick(isPlaying: true, mediaPosition: 51.5, monotonicUptimeNanoseconds: 2_500_000_000)
+    clock.tick(isPlaying: true, mediaPosition: 52, monotonicUptimeNanoseconds: 3_000_000_000)
+    #expect(controls.transports.last?.1 == target)
+    player.finishFirst(success: true)
+    player.finishFirst(success: false)
+    #expect(await first.value == .rejected(commandID: .init("first"), reason: .invalidState))
+    #expect(await last.value == .rejected(commandID: .init("last"), reason: .failed(.engine)))
+    #expect(events.snapshot.contains(.seekFailed(attemptID: .init("attempt"), from: 50, to: target)))
+    #expect(controls.transports.last?.1 == 50)
+}
+
+#if os(macOS)
+@Test @MainActor func serviceResetCarriesPendingSeek() async throws {
+    let player = HeldSeekResultPlayer()
+    player.isMuted = true
+    let session = RecordingAudioSession()
+    let events = PlaybackEventRecorder()
+    let engine = DulcetAVPlayerEngine(player: player, audioSession: session, systemMediaControls: RecordingSystemMediaControls())
+    engine.setEventListener { events.append($0) }
+    defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+    _ = await execute(engine, .prepare(commandID: .init("open"), plan: plan()))
+    try await waitUntil("ready", engine: engine) { events.containsReady(seekability: .seekable) }
+    let seek = Task { await execute(engine, .seek(commandID: .init("restore"), position: 1)) }
+    try await waitUntil("pending restore", engine: engine) { player.pendingCount == 1 }
+    session.publish(.mediaServicesReset)
+    _ = await execute(engine, .pause(commandID: .init("pause")))
+    try await waitUntil("replacement restored to one second", engine: engine, timeout: 5) {
+        (engine.decoderItemsForTesting().first?.currentTime().seconds ?? 0) >= 0.99
+    }
+    player.finishFirst(success: false)
+    #expect(await seek.value == .completed(commandID: .init("restore"), result: .withoutData))
+    #expect(engine.currentPlayerRateForTesting() == 0)
+}
+#endif
+
+#if os(macOS)
+@Test @MainActor func resetBetweenReadyAndRestoreKeepsTheDestination() async throws {
+    let session = RecordingAudioSession()
+    let events = PlaybackEventRecorder()
+    let engine = DulcetAVPlayerEngine(audioSession: session, systemMediaControls: RecordingSystemMediaControls())
+    defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+    engine.setEventListener { [weak engine] event in
+        events.append(event)
+        guard case .ready(_, _, .seekable) = event else { return }
+        // Queue both operations before the replacement can report its own readiness.
+        session.publish(.mediaServicesReset)
+        engine?.execute(.seek(commandID: .init("restore"), position: 1)) { result in
+            #expect(result == .completed(commandID: .init("restore"), result: .withoutData))
+        }
+    }
+    _ = await execute(engine, .prepare(commandID: .init("open"), plan: plan()))
+    try await waitUntil("restore lost between Ready and replacement", engine: engine, timeout: 5) {
+        events.snapshot.contains(.seekCompleted(attemptID: .init("attempt"), from: 0, to: 1))
+    }
+    #expect(events.snapshot.filter { if case .seekCompleted = $0 { true } else { false } }.count == 1)
+    #expect(engine.currentPlayerRateForTesting() == 0)
+    #expect((engine.decoderItemsForTesting().first?.currentTime().seconds ?? 0) >= 0.99)
+}
+#endif
+
+#if os(macOS)
+@Test @MainActor func keptRestoreFallsBackWhenReplacementHasNoRanges() async throws {
+    let session = RecordingAudioSession()
+    let events = PlaybackEventRecorder()
+    let engine = DulcetAVPlayerEngine(audioSession: session, systemMediaControls: RecordingSystemMediaControls())
+    defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+    engine.setEventListener { events.append($0) }
+    _ = await execute(engine, .prepare(commandID: .init("open"), plan: plan(resource: SuspendedPlaybackResource())))
+    engine.reportCurrentItemReadyForTesting(duration: nil, seekability: .unknown)
+    session.publish(.mediaServicesReset)
+    let restore = DispatchGroup()
+    restore.enter()
+    engine.execute(.seek(commandID: .init("restore"), position: 1)) { [weak engine] result in
+        #expect(result == .rejected(commandID: .init("restore"), reason: .invalidState))
+        restore.leave()
+        engine?.execute(.play(commandID: .init("start"))) { _ in }
+    }
+    engine.execute(.pause(commandID: .init("barrier"))) { _ in
+        #expect(restore.wait(timeout: .now()) == .timedOut)
+    }
+    engine.reportCurrentItemReadyForTesting(duration: nil, seekability: .unknown)
+    try await waitUntil("play from zero", engine: engine) {
+        events.snapshot.contains(.resumed(attemptID: .init("attempt"), position: 0))
+    }
 }
 #endif
