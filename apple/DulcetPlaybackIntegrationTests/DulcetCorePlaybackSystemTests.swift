@@ -4229,6 +4229,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Paused" }
             }
 
+            var shown: [Duration] = []
+            fixture.controller.setPresentationHandler { shown.append($0.nowPlaying?.elapsed ?? .zero) }
             setting.switchPlaying(on: false)
             XCTAssertEqual(setting.mode, .off)
             let stereo = try await fixture.waitForPrepare(rawID: "a", after: 1)
@@ -4243,6 +4245,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             XCTAssertEqual(plays, playing, "it goes on as it was")
             fixture.emit(.seekCompleted(attemptID: stereo, from: 0, to: 40))
             await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 40_000 }
+            XCTAssertFalse(shown.isEmpty)
+            XCTAssertEqual(shown.filter { $0 != .seconds(40) }, [], "the time row stays where it was")
 
             setting.switchPlaying(on: true)
             let again = try await fixture.waitForPrepare(rawID: "a", after: 2)
@@ -4344,6 +4348,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.playbackProgressBegan(attemptID: mix, wallClock: Date(), mediaPosition: 0))
         play(fixture, mix, 0...90)
         await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 90_000 }
+        var shown: [Duration] = []
+        fixture.controller.setPresentationHandler { shown.append($0.nowPlaying?.elapsed ?? .zero) }
         setting.switchPlaying(on: false)
         let stereo = try await fixture.waitForPrepare(rawID: "a", after: 1)
         fixture.emit(.ready(attemptID: stereo, duration: 30, seekability: .notSeekable))
@@ -4351,6 +4357,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.positionChanged(attemptID: stereo, mediaPosition: 1, monotonicTime: .init(uptimeNanoseconds: 200_000_000_000)))
         await fixture.waitFor { (fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds ?? 0) >= 91_000 }
         XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds, 91_000)
+        XCTAssertEqual(shown.filter { $0 < .seconds(90) }, [], "the time row never drops back")
     }
 
     /// A preload is a guess about the next song: its failure falls back for that song only and

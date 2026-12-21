@@ -1661,6 +1661,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         preservingRouteRecovery: Bool = false, presentsPausedSelection: Bool = false,
         continuingAtBoundary: Bool = false, handsOverPlayback: Bool = false) {
         attemptAwaitingLocalMedia = nil
+        startsAt = directive.flatMap { $0.resumePositionMilliseconds > 0 ? ($0.attemptId, $0.resumePositionMilliseconds) : nil }
         guard let directive else {
             artworkFetchGate?.endAll()
             publish(queueClient.snapshot())
@@ -2216,7 +2217,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         let transition = record(event, awaitingRouteRecovery: recovering)
         switch event {
+        case let .playbackProgressBegan(attemptID, _, _):
+            if startsAt?.attemptID == attemptID.rawValue { startsAt = nil }
         case let .seekCompleted(attemptID, _, position):
+            if startsAt?.attemptID == attemptID.rawValue { startsAt = nil }
             if let jump = unreportedJump, jump.attemptID == attemptID.rawValue,
                abs(position.playbackMilliseconds - jump.target) < 500 { unreportedJump = nil }
         case let .seekFailed(attemptID, _, _):
@@ -3661,6 +3665,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// same entry rather than dropping to 0:00 (OBSERVED on an iPhone simulator, 2026-12-06).
     private func presentedElapsed(_ session: ApplePlaybackCoreSessionDto) -> Duration {
         if let target = pendingTarget(for: session) { return .milliseconds(target) }
+        if let startsAt = unreportedStart(of: session) { return startsAt }
         let reported = Duration.milliseconds(max(0, session.positionMilliseconds))
         guard heldRouteFailureAttempt != nil, session.positionMilliseconds <= 0,
               let previous = currentPresentation.nowPlaying,
@@ -3669,6 +3674,15 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return reported
         }
         return .milliseconds(routeRecoveryFailedAtMilliseconds)
+    }
+
+    /// Where an attempt that begins inside its song begins, until it has reported a position itself.
+    /// Without it the time row drops to 0:00 and comes back while a song restarts in place.
+    private var startsAt: (attemptID: String, milliseconds: Int64)?
+
+    private func unreportedStart(of session: ApplePlaybackCoreSessionDto?) -> Duration? {
+        guard let session, let startsAt, startsAt.attemptID == session.attemptId, session.positionMilliseconds <= 0 else { return nil }
+        return .milliseconds(startsAt.milliseconds)
     }
 
     /// Entry identities aligned with the tracks the catalog can speak for. An entry the catalog
@@ -3744,7 +3758,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 currentIndex: currentEntryIndex ?? index,
                 sourceDisplayName: snapshot.entries[index].sourceDisplayName,
                 source: Self.source(of: snapshot.entries[index]),
-                elapsed: Self.restartPosition(of: snapshot.currentSession),
+                elapsed: unreportedStart(of: snapshot.currentSession) ?? Self.restartPosition(of: snapshot.currentSession),
                 isPlaying: false,
                 outputName: DulcetPlaybackStrings.thisDevice,
                 volume: 1,
