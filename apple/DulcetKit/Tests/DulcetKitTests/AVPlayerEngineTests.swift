@@ -62,8 +62,10 @@ struct SoundCheckEngineTests {
         #expect(events.snapshot.contains(.failedBeforeStart(attemptID: next.attemptID, error: .engine)))
     }
 
-    @Test
-    func naturalEndStartsPlayableSuccessorWithoutWaitingForDiscovery() async throws {
+    /// A hosted simulator twice left the queue empty after this handover: the player's own advance
+    /// past the ended song took the one just put in its place.
+    @Test(arguments: [false, true])
+    func naturalEndStartsPlayableSuccessorWithoutWaitingForDiscovery(playerDropsIt: Bool) async throws {
         let player = AVQueuePlayer()
         player.isMuted = true
         let events = PlaybackEventRecorder()
@@ -83,7 +85,15 @@ struct SoundCheckEngineTests {
         try await waitUntil("no outgoing progress", engine: engine) { player.currentTime().seconds > 0 }
         let initial = ProcessInfo.processInfo.systemUptime - player.currentTime().seconds
         let nextID = next.attemptID
-        try await waitUntil("discovery held a playable successor", engine: engine, timeout: 8) {
+        if playerDropsIt {
+            try await waitUntil("no handover", engine: engine, timeout: 60) {
+                events.containsAdvance(old: first.attemptID, new: nextID)
+            }
+            player.removeAllItems()
+        }
+        try await waitUntil("discovery held a playable successor", engine: engine, timeout: 8, mediaState: {
+            "items=\(player.items().map(\.status.rawValue)) control=\(player.timeControlStatus.rawValue) events=\(events.snapshot)"
+        }) {
             events.containsAdvance(old: first.attemptID, new: nextID) &&
                 player.currentTime().seconds > 0
         }

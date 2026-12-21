@@ -1470,6 +1470,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             incoming.cloneItem()
             observe(incoming)
             player.insert(incoming.item, after: nil)
+            incoming.queueRestoresLeft = 3
             promotePreloaded(outgoing: context, incoming: incoming, retainingTail: false)
             if incoming.playRequested { playWhenRestored() }
             return
@@ -1665,6 +1666,25 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func currentItemChanged() {
+        // The player's own advance past an ended song can take the one just put in its place.
+        // It can do so again while the song is being put back, hence more than one try.
+        if let current, current.queueRestoresLeft > 0, player.currentItem == nil, player.items().isEmpty,
+           !current.progressBegan, !current.endEmitted, !current.failureEmitted, !current.waitingForRefresh,
+           current.item.status != .failed {
+            current.queueRestoresLeft -= 1
+            Self.log.notice("queue dropped the song that took over")
+            // Never the same item: the player may still hold it, and then inserting it raises.
+            current.invalidate()
+            current.cloneItem()
+            observe(current)
+            player.insert(current.item, after: nil)
+            if current.playRequested {
+                requestStartupPlayback(current)
+                playWhenRestored()
+            }
+            updateStartupRecovery(current)
+            return
+        }
         guard let outgoing = current, let incoming = preloaded else { return }
         if player.currentItem == nil, preparedCrossfadeIncoming?.context === incoming,
            !incoming.failureEmitted, !incoming.waitingForRefresh {
@@ -2887,6 +2907,7 @@ private final class PlayerItemContext: @unchecked Sendable {
         (plan.resource as? any DulcetPlaybackResourceLoading)?.receivedPlaybackBytes ?? 0
     }
     var rebuilding = false
+    var queueRestoresLeft = 0
     var recoveredReset = false
     var previousSeekability: DulcetPlaybackSeekability?
     var seekGeneration: UInt64 = 0
