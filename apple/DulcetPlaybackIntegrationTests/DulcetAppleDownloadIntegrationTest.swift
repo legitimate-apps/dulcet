@@ -3854,6 +3854,7 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
     func setOffline(_ offline: Bool) { lock.withLock { offlineStorage = offline } }
     /// Answers getOpenSubsonicExtensions with `dulcetAtmos` v1 (spec §29.4) and `transcodeOffset` v1.
     var advertisesAtmos = false
+    var mp3RangeVersion = 1
 
     func holdIdentityAnswers() { lock.withLock { holdingIdentity = true } }
     func releaseIdentityAnswers() {
@@ -3968,7 +3969,7 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
             return
         }
         if advertisesAtmos, path.contains("getOpenSubsonicExtensions") {
-            let body = Data(#"{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonic":true,"openSubsonicExtensions":[{"name":"dulcetAtmos","versions":[1]},{"name":"transcodeOffset","versions":[1]}]}}"#.utf8)
+            let body = Data(#"{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonic":true,"openSubsonicExtensions":[{"name":"dulcetAtmos","versions":[1]},{"name":"dulcetMp3Ranges","versions":[\#(mp3RangeVersion)]},{"name":"transcodeOffset","versions":[1]}]}}"#.utf8)
             var response = Data("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
             response.append(body)
             let responseBytes = response

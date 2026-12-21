@@ -9,7 +9,7 @@ import kotlinx.coroutines.sync.withLock
  * only where the server advertises `dulcetAtmos` v1. A song's `atmos` mark says the server has a
  * mix; this says the server is one that serves mixes, so no other server is ever sent `rendition`.
  *
- * The extensions are read once, the first time a request asks for Atmos, and the answer is kept
+ * Automatic and Atmos share one discovery result. A successful answer is kept
  * for the life of the client. A failed read is not an answer: that request plays in stereo and the
  * next one asks again.
  */
@@ -18,20 +18,22 @@ internal class AtmosAdvertisement(
     private val readExtensions: suspend () -> Map<String, Set<Int>>?,
 ) {
     private val lock = Mutex()
-    private var advertised: Boolean? = null
+    private var extensions: Map<String, Set<Int>>? = null
+
+    suspend fun discover(): Map<String, Set<Int>>? = lock.withLock {
+        extensions ?: try {
+            readExtensions()?.also { extensions = it }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     suspend fun gate(request: PlaybackResolveRequest): PlaybackResolveRequest {
         if (!request.atmos) return request
-        val known = lock.withLock {
-            advertised ?: try {
-                readExtensions()?.let { DULCET_ATMOS_VERSION in it[DULCET_ATMOS_EXTENSION].orEmpty() }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                null
-            }?.also { advertised = it }
-        }
-        return if (known == true) request else request.copy(atmos = false)
+        val versions = discover()?.get(DULCET_ATMOS_EXTENSION).orEmpty()
+        return if (DULCET_ATMOS_VERSION in versions) request else request.copy(atmos = false)
     }
 
     companion object {

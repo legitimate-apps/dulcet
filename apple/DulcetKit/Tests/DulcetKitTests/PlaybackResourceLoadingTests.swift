@@ -482,6 +482,47 @@ private func ridingResource(
 
 /// Serialized with the rest of the suite: they share the scripted protocol's one handler.
 extension PlaybackResourceLoadingTests {
+    @Test(arguments: [false, true])
+    func pausedBusyReadWaitsForPlayOrRetirement(retire: Bool) async throws {
+        let log = ScriptedRequestLog()
+        let resource = ridingResource(log: log) { number in
+            if number > 2 { return partialAnswer() }
+            return .response(status: 429, headers: ["Retry-After": "1"], body: Data())
+        }
+        guard case .loaded = await load(resource) else { Issue.record("opening failed"); return }
+        async let pending = load(resource)
+        for _ in 0..<200 where log.observed.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(100))
+        resource.setPlaybackPaused(true)
+        resource.wakeTransportRetries(topologyChanged: true)
+        try await Task.sleep(for: .milliseconds(1050))
+        #expect(log.observed.count == 2)
+        if retire {
+            resource.cancelPlayback()
+            guard case .cancelled = await pending else { Issue.record("retirement did not cancel"); return }
+        } else {
+            resource.setPlaybackPaused(false)
+            guard case .loaded = await pending else { Issue.record("Play did not resume"); return }
+            #expect(log.observed.count == 3)
+        }
+    }
+
+    @Test
+    func busyResponsesSpendTheSameTransportBudget() async {
+        let log = ScriptedRequestLog()
+        let resource = ridingResource(policy: .init(delays: [1], budget: 1.5), log: log) { number in
+            if number > 3 { return partialAnswer() }
+            return .response(status: 429, headers: ["Retry-After": "1"], body: Data())
+        }
+        guard case .loaded = await load(resource) else { Issue.record("opening failed"); return }
+        let result = await load(resource)
+        #expect(log.observed.count == 3)
+        guard case .failed(.serverBusy, _) = result else {
+            Issue.record("Repeated busy replies outlived the budget")
+            return
+        }
+    }
+
     @Test
     func aNetworkLossOfAPlayingResourceIsAskedAgainWithTheSameRangeUntilItAnswers() async throws {
         let log = ScriptedRequestLog()
@@ -768,7 +809,10 @@ private final class TotalLengthValidator: DulcetPlaybackResponseValidating, @unc
     private let expected: Int64
     private var observations = 0
 
-    init(expected: Int64) {
+    private let container: DulcetAudioContainer?
+
+    init(expected: Int64, container: DulcetAudioContainer? = nil) {
+        self.container = container
         self.expected = expected
     }
 
@@ -789,7 +833,7 @@ private final class TotalLengthValidator: DulcetPlaybackResponseValidating, @unc
         lock.unlock()
         #expect(response.contentLength == expected)
         return .accepted(
-            contentInformation: .init(contentLength: expected, supportsByteRanges: true)
+            contentInformation: .init(contentLength: expected, supportsByteRanges: true, container: container)
         )
     }
 }
@@ -2028,16 +2072,20 @@ extension PlaybackResourceLoadingTests {
             }
             let resource = DulcetURLSessionPlaybackResource(
                 expectedContainer: .mp3, authorizer: FixedPlaybackAuthorizer(url: URL(string: "https://source.invalid/stream")!),
-                validator: TotalLengthValidator(expected: 960), redirectEvaluator: CredentialStrippingRedirectEvaluator(),
+                validator: TotalLengthValidator(expected: 960, container: .mp3), redirectEvaluator: CredentialStrippingRedirectEvaluator(),
                 sessionConfiguration: configuration, streamsWholeResponses: true, automaticMP3: true, isPrefetch: true)
             let first = await load(resource)
-            guard case let .loaded(_, info) = first else { Issue.record("Missing first bytes"); continue }
-            #expect(info.supportsByteRanges == (tag == "\"v1\""))
-            if info.supportsByteRanges {
+            if tag == "\"v1\"" {
+                guard case let .loaded(_, info) = first else { Issue.record("Missing first bytes"); continue }
+                #expect(info.supportsByteRanges)
                 resource.promoteFromPrefetch()
-                guard case .failed(.protocolViolation, _) = await load(resource) else {
+                guard case .failed(.undecodable, _) = await load(resource) else {
                     Issue.record("Changed ETag must not reach the decoder"); continue
                 }
+            } else if case .failed(.undecodable, _) = first {
+                continue
+            } else {
+                Issue.record("Automatic must reject missing range proof")
             }
         }
     }
@@ -2108,7 +2156,7 @@ extension PlaybackResourceLoadingTests {
             holder.operation = resource.load(.init(range: .init(start: 0, endInclusive: 262_143),
                 requiresAudioSignature: true)) { capture.record($0) }
         }
-        resource.cancelForQualityCorrection()
+        resource.cancelPlayback()
         for _ in 0..<100 {
             if capture.count > 0 { break }
             try? await Task.sleep(for: .milliseconds(10))

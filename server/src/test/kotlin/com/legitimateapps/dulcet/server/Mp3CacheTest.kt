@@ -51,23 +51,46 @@ class Mp3CacheTest {
         Unit
     }
 
-    @Test fun trimWaitsForTheLastReaderAndDropsOldestFirst() {
-        val root = createTempDirectory("mp3-trim")
-        val cache = Mp3Cache(Transcoder(Fixtures.ffmpeg), shardLimit = 256)
-        val old = Files.write(root.resolve("old.mp3"), ByteArray(150))
-        Files.setLastModifiedTime(old, java.nio.file.attribute.FileTime.fromMillis(1))
-        val first = cache.pin(root)
-        val second = cache.pin(root)
-        val newer = Files.write(root.resolve("new.blocks"), ByteArray(200))
-        val empty = Files.createFile(root.resolve("failed.blocks"))
-        first.close()
-        assertTrue(Files.exists(old))
-        assertTrue(Files.exists(empty))
-        second.close()
-        assertFalse(Files.exists(old))
-        assertFalse(Files.exists(empty))
-        assertEquals(200L, Files.size(newer))
+    @Test fun longTrackSurvivesRangeClose() {
+        val root = createTempDirectory("mp3-long")
+        val cache = Mp3Cache(Transcoder(Fixtures.ffmpeg))
+        val path = root.resolve("long.blocks")
+        val source = Files.createFile(root.resolve("source"))
+        RandomAccessFile(path.toFile(), "rw").use { it.setLength(80L * 1024 * 1024) }
+        cache.File(source, path, Mp3Layout(256, 3600.0)).close()
+        assertTrue(Files.exists(path))
+        cache.sweep(root)
+        assertTrue(Files.exists(path))
         root.toFile().deleteRecursively()
+    }
+
+    @Test fun sweepUsesGlobalLastAccessAndSkipsOpenFiles() = runBlocking {
+        val root = createTempDirectory("mp3-sweep")
+        val cache = Mp3Cache(Transcoder(Fixtures.ffmpeg))
+        fun cached(name: String, age: Long): java.nio.file.Path {
+            val path = root.resolve(name)
+            Files.createDirectories(path.parent)
+            Files.write(path, ByteArray(100))
+            Files.setAttribute(path, "lastAccessTime", java.nio.file.attribute.FileTime.fromMillis(age * 1000))
+            return path
+        }
+        val recent = cached("01/recent.aac", 9)
+        val older = cached("02/older.mp3", 2)
+        val playing = cached("03/playing.blocks", 1)
+        val streaming = cached("04/streaming.opus", 1)
+        val source = Files.createTempFile("source", ".flac")
+        cache.File(source, playing, Mp3Layout(256, 10.0)).use {
+            assertTrue(cache.serveCached(streaming) {
+                cache.sweep(root, 300)
+                assertFalse(Files.exists(older))
+                for (path in listOf(recent, playing, streaming)) assertTrue(Files.exists(path))
+            })
+        }
+        cache.sweep(root, 0)
+        for (path in listOf(recent, playing, streaming)) assertFalse(Files.exists(path))
+        Files.delete(source)
+        root.toFile().deleteRecursively()
+        Unit
     }
 
     @Test fun evictedDataCannotLeaveAReadyHole() = runBlocking {

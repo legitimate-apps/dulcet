@@ -27,6 +27,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -95,38 +97,33 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 val key = digest("$stamp|$encoder")
                 val tag = "cbr2-$key-${layout.length}"
                 val path = cacheRoot.resolve(key.take(2)).resolve("$tag.blocks")
-                ctx.mp3Cache.pin(path.parent).use {
-                    ctx.mp3Cache.File(media.path, path, layout, identity).use { serveMp3(call, it, "\"$tag\"", prefetch) }
-                }
+                Files.createDirectories(path.parent)
+                ctx.mp3Cache.File(media.path, path, layout, identity).use { serveMp3(call, it, "\"$tag\"", prefetch) }
             }
             return
         }
         val key = digest(stamp)
         val cached = cacheRoot.resolve(key.take(2)).resolve("$key.${format.suffix}")
-        withContext(Dispatchers.IO) { ctx.mp3Cache.pin(cached.parent) }.use {
-            if (!Files.isRegularFile(cached) && call.ktor.request.headers[HttpHeaders.Range] != null) {
-                withContext(Dispatchers.IO) {
-                    Files.createDirectories(cached.parent)
-                    val temporary = Files.createTempFile(cached.parent, key, ".part")
-                    var process: Process? = null
-                    try {
-                        process = ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch)
-                        Files.newOutputStream(temporary).use { out -> process.inputStream.copyTo(out) }
-                        if (process.waitFor() == 0) Files.move(temporary, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-                    } finally {
-                        process?.destroyForcibly()
-                        Files.deleteIfExists(temporary)
-                    }
+        withContext(Dispatchers.IO) {
+            suspend fun serveReady() = ctx.mp3Cache.serveCached(cached) { serveFile(call, cached, type, cached = it) }
+            if (serveReady()) return@withContext
+            Files.createDirectories(cached.parent)
+            if (call.ktor.request.headers[HttpHeaders.Range] != null) {
+                val temporary = Files.createTempFile(cached.parent, key, ".part")
+                var process: Process? = null
+                try {
+                    process = ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch)
+                    Files.newOutputStream(temporary).use { out -> process.inputStream.copyTo(out) }
+                    if (process.waitFor() == 0) Files.move(temporary, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                } finally {
+                    process?.destroyForcibly()
+                    Files.deleteIfExists(temporary)
                 }
+                if (serveReady()) return@withContext
             }
-            if (Files.isRegularFile(cached)) {
-                serveFile(call, cached, type)
-                return
-            }
-            withContext(Dispatchers.IO) { Files.createDirectories(cached.parent) }
-            val temporary = withContext(Dispatchers.IO) { Files.createTempFile(cached.parent, key, ".part") }
+            val temporary = Files.createTempFile(cached.parent, key, ".part")
             val process = try {
-                withContext(Dispatchers.IO) { ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch) }
+                ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch)
             } catch (error: Exception) { Files.deleteIfExists(temporary); throw error }
             try { call.ktor.respond(ProcessContent(process, type, temporary, cached)) }
             catch (error: Exception) { process.destroyForcibly(); Files.deleteIfExists(temporary); throw error }
@@ -372,21 +369,21 @@ private suspend fun serveMp3(call: Call, file: Mp3Cache.File, tag: String, prefe
 }
 
 /** Serves a file with single-range support: 200 with the whole file, 206 for a range, 416 when unsatisfiable. */
-private suspend fun serveFile(call: Call, path: Path, type: ContentType, attachment: Boolean = false) {
-    val length = withContext(Dispatchers.IO) { Files.size(path) }
+private suspend fun serveFile(call: Call, path: Path, type: ContentType, attachment: Boolean = false, cached: FileChannel? = null) {
+    val length = cached?.size() ?: withContext(Dispatchers.IO) { Files.size(path) }
     val range = call.ktor.request.headers[HttpHeaders.Range]?.let { parseRange(it, length) }
     val extra = ArrayList<Pair<String, String>>()
     extra.add(HttpHeaders.AcceptRanges to "bytes")
     if (attachment) extra.add(HttpHeaders.ContentDisposition to "attachment; filename=\"${path.fileName.toString().replace("\"", "")}\"")
     when {
-        range == null -> call.ktor.respond(FileContent(path, 0, length, type, HttpStatusCode.OK, extra))
+        range == null -> call.ktor.respond(FileContent(path, 0, length, type, HttpStatusCode.OK, extra, cached))
         range.first < 0 -> {
             call.ktor.response.headers.append(HttpHeaders.ContentRange, "bytes */$length")
             call.ktor.respond(HttpStatusCode.RequestedRangeNotSatisfiable, "")
         }
         else -> {
             extra.add(HttpHeaders.ContentRange to "bytes ${range.first}-${range.last}/$length")
-            call.ktor.respond(FileContent(path, range.first, range.last - range.first + 1, type, HttpStatusCode.PartialContent, extra))
+            call.ktor.respond(FileContent(path, range.first, range.last - range.first + 1, type, HttpStatusCode.PartialContent, extra, cached))
         }
     }
 }
@@ -419,23 +416,25 @@ private class FileContent(
     override val contentType: ContentType,
     override val status: HttpStatusCode,
     extra: List<Pair<String, String>>,
+    private val cached: FileChannel?,
 ) : OutgoingContent.WriteChannelContent() {
     override val contentLength: Long = length
     override val headers: Headers = headersOf(*extra.map { it.first to listOf(it.second) }.toTypedArray())
 
     override suspend fun writeTo(channel: ByteWriteChannel) {
         withContext(Dispatchers.IO) {
-            RandomAccessFile(path.toFile(), "r").use { file ->
-                file.seek(start)
+            suspend fun copy(file: FileChannel) {
                 val buffer = ByteArray(64 * 1024)
                 var remaining = length
                 while (remaining > 0) {
-                    val read = file.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                    val count = minOf(buffer.size.toLong(), remaining).toInt()
+                    val read = file.read(ByteBuffer.wrap(buffer, 0, count), start + length - remaining)
                     if (read < 0) break
                     channel.writeFully(buffer, 0, read)
                     remaining -= read
                 }
             }
+            if (cached != null) copy(cached) else RandomAccessFile(path.toFile(), "r").use { copy(it.channel) }
         }
     }
 }

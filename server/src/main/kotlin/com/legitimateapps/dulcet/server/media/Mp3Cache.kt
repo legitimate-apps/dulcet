@@ -42,7 +42,7 @@ internal data class SourceIdentity(val size: Long, val modified: java.nio.file.a
     }
 }
 
-internal class Mp3Cache(private val transcoder: Transcoder, private val shardLimit: Long = 64L * 1024 * 1024) : AutoCloseable {
+internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
     // One inode holds both the sparse audio and a readiness byte per block after
     // the audio extent. Every request pins that same handle through its last read.
     private class Entry(val file: RandomAccessFile) {
@@ -50,7 +50,6 @@ internal class Mp3Cache(private val transcoder: Transcoder, private val shardLim
         val pending = mutableMapOf<Long, CompletableDeferred<ByteArray>>()
     }
     private companion object {
-        val shards = mutableMapOf<Path, Shard>()
         val entries = mutableMapOf<Path, Entry>()
     }
     // Bound outstanding responses that can need another encode after sending headers.
@@ -59,61 +58,51 @@ internal class Mp3Cache(private val transcoder: Transcoder, private val shardLim
     private var closed = false
     override fun close() = synchronized(entries) { closed = true }
 
-    // All formats pin the directory from the first lookup through the last response byte.
-    // Shared locks across processes. Only an idle directory can be trimmed.
-    private class Shard(val channel: FileChannel) { var users = 0 }
-
-    fun pin(directory: Path): AutoCloseable = synchronized(shards) {
-        val shard = shards.getOrPut(directory) {
-            Files.createDirectories(directory)
-            val channel = FileChannel.open(directory.resolve(".owner"), StandardOpenOption.CREATE,
-                StandardOpenOption.READ, StandardOpenOption.WRITE)
-            try {
-                channel.lock(0, Long.MAX_VALUE, true)
-                Shard(channel)
-            } catch (e: Exception) {
-                channel.close()
-                throw e
-            }
+    // Directory traversal and ordering are maintenance work only. Temporary outputs
+    // are still being encoded and become eligible only after their atomic rename.
+    fun sweep(root: Path, limit: Long = 16L * 1024 * 1024 * 1024) {
+        if (!Files.isDirectory(root)) return
+        val files = Files.walk(root, 2).use { paths ->
+            paths.iterator().asSequence().filter { it.fileName.toString() != ".owner" && !it.fileName.toString().endsWith(".part") }
+                .mapNotNull { path ->
+                    val attrs = try {
+                        Files.readAttributes(path, BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    } catch (_: IOException) { return@mapNotNull null }
+                    if (attrs.isRegularFile) path to attrs else null
+                }.sortedBy { it.second.lastAccessTime() }.toList()
         }
-        shard.users++
-        AutoCloseable {
-            synchronized(shards) {
-                if (--shard.users == 0) {
-                    shards.remove(directory)
-                    shard.channel.close()
-                    trim(directory)
+        var bytes = files.sumOf { it.second.size() }
+        for ((path, attrs) in files) {
+            if (bytes <= limit) break
+            synchronized(entries) {
+                if (path in entries) return@synchronized
+                try {
+                    FileChannel.open(path, StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { channel ->
+                        channel.tryLock() ?: return@use
+                        // Another request may have read or replaced it during the walk.
+                        val current = Files.readAttributes(path, BasicFileAttributes::class.java)
+                        if (current.fileKey() == attrs.fileKey() && current.lastAccessTime() == attrs.lastAccessTime()
+                            && Files.deleteIfExists(path)) bytes -= attrs.size()
+                    }
+                } catch (_: IOException) {
+                    // A disappearing or unwritable entry need not stop the sweep.
                 }
             }
         }
     }
 
-    // 256 hash directories, 16 GiB total. Count logical sizes, including sparse blocks.
-    private fun trim(directory: Path) {
-        try {
-            FileChannel.open(directory.resolve(".owner"), StandardOpenOption.WRITE).use { channel ->
-                channel.tryLock() ?: return
-                val files = directory.toFile().listFiles()?.filter { it.isFile && it.name != ".owner" } ?: return
-                files.filter { it.length() == 0L }.forEach { it.delete() }
-                var total = files.sumOf { it.length() }
-                if (total <= shardLimit) return
-                for (file in files.sortedBy { it.lastModified() }) {
-                    val size = file.length()
-                    if (file.delete()) total -= size
-                    if (total <= shardLimit) break
-                }
-            }
-        } catch (_: IOException) {
-            // Retry on the next close without failing the response.
-        }
+    suspend fun serveCached(path: Path, send: suspend (FileChannel) -> Unit): Boolean {
+        val entry = try { acquire(path, readOnly = true) } catch (_: java.io.FileNotFoundException) { return false }
+        try { send(entry.file.channel) } finally { release(path, entry) }
+        return true
     }
 
-    private fun acquire(path: Path): Entry = synchronized(entries) {
+    private fun acquire(path: Path, readOnly: Boolean = false): Entry = synchronized(entries) {
         check(!closed)
         entries.getOrPut(path) {
-            val file = RandomAccessFile(path.toFile(), "rw")
+            val file = RandomAccessFile(path.toFile(), if (readOnly) "r" else "rw")
             try {
-                if (file.channel.tryLock() == null) throw TranscodeBusyException()
+                if (file.channel.tryLock(0, Long.MAX_VALUE, readOnly) == null || !Files.exists(path)) throw TranscodeBusyException()
                 Entry(file)
             } catch (e: Exception) {
                 file.close()
@@ -121,6 +110,13 @@ internal class Mp3Cache(private val transcoder: Transcoder, private val shardLim
                 throw e
             }
         }.also { it.users++ }
+    }
+
+    private fun release(path: Path, entry: Entry) = synchronized(entries) {
+        if (--entry.users == 0) {
+            entries.remove(path)
+            entry.file.close()
+        }
     }
 
     inner class File(
@@ -152,10 +148,7 @@ internal class Mp3Cache(private val transcoder: Transcoder, private val shardLim
 
         override fun close() = synchronized(entries) {
             if (admitted) streaming--
-            if (--entry.users == 0) {
-                entries.remove(path)
-                entry.file.close()
-            }
+            release(path, entry)
         }
 
         // Headers have already been committed. Only admitted requests may wait for

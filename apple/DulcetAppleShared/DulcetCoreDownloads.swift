@@ -1441,9 +1441,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             if let identifier = client.beginStreamingCacheForQuality(
                 rawId: track.id.rawID,
                 container: container.coreContainer,
-                qualityWireName: container == .mp3 && information.exceedsMP3Cap(qualityWireName, track: track)
-                    ? StreamingQuality.original.wireName
-                    : Self.cacheQuality(requested: qualityWireName, expected: expectedContainer, actual: container),
+                qualityWireName: Self.cacheQuality(requested: qualityWireName, expected: expectedContainer, actual: container),
                 totalLength: information.contentLength,
                 durationMilliseconds: track.duration?.downloadMilliseconds ?? -1,
                 rangeStart: request.range.start,

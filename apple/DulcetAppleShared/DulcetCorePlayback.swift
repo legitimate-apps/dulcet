@@ -104,32 +104,14 @@ final class DulcetCorePlaybackWireSource: @unchecked Sendable {
     }
 }
 
-extension DulcetPlaybackContentInformation {
-    /// Container alone cannot distinguish the original MP3 from a capped MP3.
-    /// Use the entire representation (including VBR), allowing one second of
-    /// catalog rounding and the final encoder frame. Never infer from a range size.
-    func exceedsMP3Cap(_ requested: String, track: DulcetTrack) -> Bool {
-        guard track.sourceContainer == .mp3, let cap = Int(requested),
-              let duration = track.duration, duration > .zero else { return false }
-        let parts = duration.components
-        let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
-        return Double(contentLength) > Double(cap) * 125 * (seconds + 1.05)
-    }
-}
-
 /// Per-attempt observations. Never keep the transport alive after the player releases it.
 @MainActor
 final class DulcetQualityRead {
     let attempt: String
     let track: DulcetTrack
     let quality: StreamingQuality
-    weak var resource: DulcetURLSessionPlaybackResource?
     let delivery = DulcetPlaybackDelivery()
     var hasRanges: Bool { delivery.information?.supportsByteRanges == true }
-    var deliveredMP3Cap: Bool {
-        guard let info = delivery.information, info.container == .mp3 else { return false }
-        return !info.exceedsMP3Cap(quality.wireName, track: track)
-    }
     var committed = false
     var measured = false
     var sample: (@Sendable (Double, Int64) -> Void)?
@@ -151,6 +133,7 @@ enum DulcetCorePlaybackPlanFactory {
         fixtureRequestOrigin: String? = nil,
         qualityRead: DulcetQualityRead? = nil,
         prefetch: Bool = false,
+        onResource: (DulcetURLSessionPlaybackResource) -> Void = { _ in },
         wrapResource: (@MainActor (any DulcetPlaybackResourceLoading, DulcetAudioContainer) -> any DulcetPlaybackResourceLoading)? = nil
     ) -> DulcetPlaybackPlan {
         let deliveryProtocol: DulcetPlaybackDeliveryProtocol = switch corePlan.deliveryProtocol {
@@ -178,7 +161,7 @@ enum DulcetCorePlaybackPlanFactory {
             sample: qualityRead?.sample,
             delivery: qualityRead?.delivery
         )
-        qualityRead?.resource = resource.sessionResource
+        onResource(resource.sessionResource)
         return DulcetPlaybackPlan(
             playbackSessionID: DulcetPlaybackSessionID(corePlan.playbackSessionId),
             attemptID: DulcetPlaybackAttemptID(corePlan.attemptId),

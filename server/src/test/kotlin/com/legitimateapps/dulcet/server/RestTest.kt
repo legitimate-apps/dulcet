@@ -58,6 +58,9 @@ class RestTest {
         assertEquals(42, client.rest("ping", "alice", "alice-pw", "apiKey" to "k").code())
         val extensions = client.get("/rest/getOpenSubsonicExtensions?f=json").bodyAsText()
         assertTrue("\"dulcetLibrary\"" in extensions && "\"status\":\"ok\"" in extensions, "extensions are open: $extensions")
+        val ranges = client.rest("getOpenSubsonicExtensions", "alice", "alice-pw")["openSubsonicExtensions"]!!
+            .jsonArray.single { it.jsonObject["name"]!!.jsonPrimitive.content == "dulcetMp3Ranges" }
+        assertEquals("[1]", ranges.jsonObject["versions"].toString())
         val xml = client.get("/rest/ping?u=alice&p=wrong&v=1&c=t").bodyAsText()
         assertTrue(xml.startsWith("<?xml") && "code=\"40\"" in xml, xml)
         val unknown = client.get("/rest/noSuchMethod?u=alice&p=alice-pw&v=1&c=t")

@@ -180,6 +180,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         "transcoding" to listOf(1),
         "dulcetLibrary" to listOf(1),
         "dulcetAtmos" to listOf(1),
+        "dulcetMp3Ranges" to listOf(1),
         "dulcetHome" to listOf(1, 2),
         "dulcetLyricsSearch" to listOf(1),
         "dulcetRadio" to listOf(1),
@@ -292,6 +293,11 @@ private fun serve(ctx: ServerContext) {
         log.info("created admin user from DULCET_ADMIN_USER")
     }
     if (ctx.users.count() == 0L) log.warn("no users yet: run `dulcet-server user add <name> <password> --admin` or set DULCET_ADMIN_USER and DULCET_ADMIN_PASSWORD")
+    fun sweepTranscodes() {
+        runCatching { ctx.mp3Cache.sweep(ctx.config.dataFolder.resolve("cache/transcode")) }
+            .onFailure { log.warn("transcode sweep failed: {}", it.toString()) }
+    }
+    sweepTranscodes()
     // Reserve the scan synchronously before any measurement can be admitted.
     if (ctx.config.scanOnStart) ctx.scanner.startOrJoin { launchBackground(it) }
     ctx.lyricsSearch.request()
@@ -306,6 +312,7 @@ private fun serve(ctx: ServerContext) {
             while (true) {
                 Thread.sleep(ctx.config.watchSeconds * 1000)
                 runCatching { ctx.scanner.scan(force = false) }.onFailure { log.warn("periodic scan failed: {}", it.toString()) }
+                sweepTranscodes()
             }
         }, "rescan").apply { isDaemon = true }.start()
     }

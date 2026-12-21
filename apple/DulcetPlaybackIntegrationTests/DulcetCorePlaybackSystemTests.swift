@@ -328,7 +328,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     }
 
     func testAutomaticOpeningCorrectionRestoresTheSavedPositionByRange() async throws {
-        let seed = makeFixture(tracks: ["a"])
+        let url = try atmosServer().baseURL.absoluteString
+        let seed = makeFixture(tracks: ["a"], serverURL: url)
         seed.controller.replaceQueueAndPlay(seed.intent(startIndex: 0))
         let outgoing = try await seed.waitForPrepare(rawID: "a")
         seed.emit(.ready(attemptID: outgoing, duration: 120, seekability: .seekable))
@@ -340,11 +341,12 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         let engine = RecordingCommandEngine()
         let controller = DulcetCorePlaybackController(queueClient: queue, engine: engine, catalog: seed.tracks)
         defer { controller.disconnect(); queue.close() }
-        controller.configure(account: account(provider))
+        controller.configure(account: atmosAccount(url))
         let suite = "quality-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        await seed.waitFor { controller.nextStreamingQuality == .automatic }
         controller.restorePersistedQueue(with: seed.tracks, catalogCoverage: .wholeLibrary)
         await seed.waitFor { engine.count("prepare") == 1 }
         let first = try XCTUnwrap(controller.currentRead)
@@ -1746,11 +1748,13 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
 
     func testAutomaticFailedMP3FallsBackOnceInTheSameListen() async throws {
         for progressed in [false, true] {
-            let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac)
+            let fixture = makeFixture(tracks: ["a", "b"], sourceContainer: .flac, serverURL: try atmosServer().baseURL.absoluteString)
             let suite = "quality-" + UUID().uuidString
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
             defer { defaults.removePersistentDomain(forName: suite) }
             fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+            await fixture.waitFor { fixture.controller.nextStreamingQuality == .automatic }
+            XCTAssertNil(fixture.queue.configureOfflineDelivery().errorKind)
             fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
             let first = try await fixture.waitForPrepare(rawID: "a")
             fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000)
@@ -1758,7 +1762,12 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             if progressed {
                 fixture.emit(.ready(attemptID: mp3, duration: 120, seekability: .seekable))
                 fixture.emit(.playbackProgressBegan(attemptID: mp3, wallClock: Date(), mediaPosition: 0))
-                fixture.emit(.failedAfterPartial(attemptID: mp3, position: 40, error: .transport))
+                for second in 0...70 {
+                    fixture.emit(.positionChanged(attemptID: mp3, mediaPosition: Double(second),
+                        monotonicTime: .init(uptimeNanoseconds: UInt64(second) * 1_000_000_000)))
+                }
+                await fixture.waitFor { fixture.queue.deliveryReport().submittedPlaysPersisted == 1 }
+                fixture.emit(.failedAfterPartial(attemptID: mp3, position: 70, error: .undecodable))
             } else {
                 fixture.emit(.failedBeforeStart(attemptID: mp3, error: .server(code: 0)))
             }
@@ -1768,21 +1777,35 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             fixture.controller.mediaSample(fallback.rawValue, kbps: 780, total: 30_000_000)
             if progressed {
                 fixture.emit(.ready(attemptID: fallback, duration: 120, seekability: .seekable))
-                await fixture.waitFor { fixture.engine.commands.last { $0.kind == "seek" }?.position == 40 }
-                XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 40)
+                await fixture.waitFor { fixture.engine.commands.last { $0.kind == "seek" }?.position == 70 }
+                XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 70)
             }
-            fixture.emit(.failedBeforeStart(attemptID: fallback, error: .server(code: 0)))
-            await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+            XCTAssertEqual(fixture.queue.deliveryReport().submittedPlaysPersisted, progressed ? 1 : 0)
             XCTAssertEqual(fixture.engine.count("prepare"), 3)
         }
     }
 
+    func testAutomaticWithoutAnAdvertisementPlaysOriginal() async throws {
+        let server = try atmosServer()
+        server.mp3RangeVersion = 2 // A name alone cannot establish v1 support.
+        let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac, serverURL: server.baseURL.absoluteString)
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        await fixture.waitFor { server.requestPaths.contains { $0.contains("getOpenSubsonicExtensions") } }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        XCTAssertNil(fixture.controller.currentRead)
+        fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000)
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.attemptId, first.rawValue)
+    }
+
     func testAutomaticEmptyOpeningKeepsFailureAndRetriesLighter() async throws {
-        let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac)
+        let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac, serverURL: try atmosServer().baseURL.absoluteString)
         let suite = "quality-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        await fixture.waitFor { fixture.controller.nextStreamingQuality == .automatic }
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         let first = try await fixture.waitForPrepare(rawID: "a")
         fixture.emit(.failedBeforeStart(attemptID: first, error: .transport))
@@ -1795,11 +1818,12 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     }
 
     func testAutomaticRetryDoesNotRaiseALowSource() async throws {
-        let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac)
+        let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac, serverURL: try atmosServer().baseURL.absoluteString)
         let suite = "quality-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        await fixture.waitFor { fixture.controller.nextStreamingQuality == .automatic }
         fixture.controller.noteSourceRate(256, for: fixture.tracks[0].id)
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         let first = try await fixture.waitForPrepare(rawID: "a")
@@ -1811,11 +1835,12 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     }
 
     func testAutomaticProofIsVisibleAtTheEarliestReady() async throws {
-        let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac)
+        let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac, serverURL: try atmosServer().baseURL.absoluteString)
         let suite = "quality-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        await fixture.waitFor { fixture.controller.nextStreamingQuality == .automatic }
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         let first = try await fixture.waitForPrepare(rawID: "a")
         fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000)
@@ -1830,11 +1855,12 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     }
 
     func testAutomaticCorrectionKeepsTheListenAndLocksAtReady() async throws {
-        let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac)
+        let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac, serverURL: try atmosServer().baseURL.absoluteString)
         let suite = "quality-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        await fixture.waitFor { fixture.controller.nextStreamingQuality == .automatic }
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         let first = try await fixture.waitForPrepare(rawID: "a")
         XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .flac)
@@ -1862,11 +1888,12 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     }
 
     func testAutomaticDefersCompetingPreloadUntilTheBoundaryWindow() async throws {
-        let fixture = makeFixture(tracks: ["a", "b"], sourceContainer: .flac)
+        let fixture = makeFixture(tracks: ["a", "b"], sourceContainer: .flac, serverURL: try atmosServer().baseURL.absoluteString)
         let suite = "quality-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        await fixture.waitFor { fixture.controller.nextStreamingQuality == .automatic }
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         let first = try await fixture.waitForPrepare(rawID: "a")
         fixture.controller.mediaSample(first.rawValue, kbps: 1500, total: 13_500_000)
@@ -1881,11 +1908,12 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     }
 
     func testAutomaticRechoosesPreloadWithoutTouchingPlayingItem() async throws {
-        let fixture = makeFixture(tracks: ["a", "b"], sourceContainer: .flac)
+        let fixture = makeFixture(tracks: ["a", "b"], sourceContainer: .flac, serverURL: try atmosServer().baseURL.absoluteString)
         let suite = "quality-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        await fixture.waitFor { fixture.controller.nextStreamingQuality == .automatic }
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         let first = try await fixture.waitForPrepare(rawID: "a")
         fixture.controller.mediaSample(first.rawValue, kbps: 10000, total: 30_000_000)
@@ -1930,14 +1958,24 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
-    func testIgnoredMP3HintRetainsOriginalIdentity() {
-        let track = makeFixture(tracks: ["a"], sourceContainer: .mp3).intent(startIndex: 0).tracks[0]
-        let read = DulcetQualityRead(attempt: "ignored", track: track, quality: .kbps256)
-        let original = DulcetPlaybackContentInformation(contentLength: 4_800_000, supportsByteRanges: true, container: .mp3)
-        read.delivery.record(original)
-        XCTAssertTrue(original.exceedsMP3Cap("256", track: track))
-        XCTAssertFalse(read.deliveredMP3Cap)
-        XCTAssertTrue(read.hasRanges)
+    func testConnectionFailuresDoNotReplaceAutomaticMP3WithOriginal() async throws {
+        for failure in [DulcetPlaybackFailure.transport, .tlsUntrusted, .authentication] {
+            let fixture = makeFixture(tracks: ["a", "b"], sourceContainer: .flac,
+                serverURL: try atmosServer().baseURL.absoluteString)
+            let defaults = UserDefaults(suiteName: UUID().uuidString)!
+            fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+            await fixture.waitFor { fixture.controller.nextStreamingQuality == .automatic }
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000)
+            let mp3 = try await fixture.waitForPrepare(rawID: "a", after: 1)
+            fixture.emit(.failedBeforeStart(attemptID: mp3, error: failure))
+            await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+            XCTAssertEqual(fixture.engine.count("prepare"), 2)
+            fixture.controller.send(.retry)
+            _ = try await fixture.waitForPrepare(rawID: "a", after: 2)
+            XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .mp3)
+        }
     }
 
     func testAutomaticCacheIdentityFollowsDeliveredContainer() {
