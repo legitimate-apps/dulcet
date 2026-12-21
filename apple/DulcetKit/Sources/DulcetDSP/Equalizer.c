@@ -4,7 +4,7 @@
 #include <math.h>
 #include <stdbool.h>
 
-enum { bands = 10, block = 512, maxChannels = 8 };
+enum { bands = 10, rowSize = bands + 1, block = 512, maxChannels = 8 };
 static const double centers[] = {32,64,125,250,500,1000,2000,4000,8000,16000};
 typedef struct {
     vDSP_biquad_SetupD filter;
@@ -15,8 +15,23 @@ struct EQRender {
     int channels, count, current, next, length, remaining;
     double delay[2][maxChannels][2*bands+2];
     double source[block], dry[block], wet[block];
+    double limiterGain, releaseStep;
+    int releaseFrames;
     Curve curves[];
 };
+
+// Evaluate the fitted cascade on the unit circle. Bracket the largest
+// peak on a logarithmic grid and refine it between adjacent frequencies.
+static double responsePower(const double *c, double w) {
+    double x = cos(w), y = sin(w), power = 1;
+    for (int k=0; k<bands; k++) {
+        const double *p = c+5*k;
+        double nr=(p[0]+p[2])*x+p[1], ni=(p[0]-p[2])*y;
+        double dr=(1+p[4])*x+p[3], di=(1-p[4])*y;
+        power *= (nr*nr+ni*ni)/(dr*dr+di*di);
+    }
+    return power;
+}
 
 // RBJ peaking sections. Fit the cascade, since neighboring skirts contribute
 // to the requested gain at each center. Omit centers above Nyquist.
@@ -38,30 +53,28 @@ static void design(double rate, const double *target, double *c) {
             if (alpha == 0) { p[0]=1; memset(p+1,0,4*sizeof(double)); }
         }
         for (int j=0; j<bands && omega[j]<M_PI; j++) {
-            double x = cos(omega[j]), y = sin(omega[j]), power = 1;
-            for (int k=0; k<bands; k++) {
-                double *p = c+5*k;
-                double nr=(p[0]+p[2])*x+p[1], ni=(p[0]-p[2])*y;
-                double dr=(1+p[4])*x+p[3], di=(1-p[4])*y;
-                power *= (nr*nr+ni*ni)/(dr*dr+di*di);
-            }
+            double power = responsePower(c,omega[j]);
             gain[j] += 0.8*(target[j]-10*log10(power));
         }
     }
 }
 
-// A frequency peak bounds steady sines only. Sum the absolute impulse
-// response to bound arbitrary bounded samples too. Include a tail margin.
-static double headroom(vDSP_biquad_SetupD filter, double rate, double level) {
-    double delay[2*bands+2]={0}, input[block]={1}, output[block], sum=0;
-    for (int n=0; n<rate*0.5; n+=block) {
-        vDSP_biquadD(filter,delay,input,1,output,1,block);
-        input[0]=0;
-        double partial;
-        vDSP_svemgD(output,1,&partial,block);
-        sum+=partial;
+static double headroom(const double *c, double rate, double level, double extraDB) {
+    const double ratio = exp2(1.0/48);
+    double peak = 1, center = 0;
+    for (double w=2*M_PI*8/rate; w<M_PI; w*=ratio) {
+        double power = responsePower(c,w);
+        if (power > peak) { peak=power; center=w; }
     }
-    return fmin(1, 1/(level*sum*1.00001));
+    double lo=center/ratio, hi=fmin(M_PI,center*ratio);
+    for (int i=0; center && i<24; i++) {
+        double a=(2*lo+hi)/3, b=(lo+2*hi)/3;
+        double left=responsePower(c,a), right=responsePower(c,b);
+        peak=fmax(peak,fmax(left,right));
+        if (left<right) lo=a;
+        else hi=b;
+    }
+    return fmin(1, pow(10,-extraDB/20)/(level*sqrt(peak)));
 }
 
 EQRender *EQPrepare(double rate, int channels, float level, const double *values, int count) {
@@ -71,10 +84,12 @@ EQRender *EQPrepare(double rate, int channels, float level, const double *values
     r->channels=channels;
     r->length=round(rate*0.05);
     r->count=count;
+    r->limiterGain=1;
+    r->releaseFrames=round(rate*0.1);
     r->curves[0].scale=1;
     for (int j=1;j<=count;j++) {
         double c[5*bands];
-        const double *target=values+(j-1)*bands;
+        const double *target=values+(j-1)*rowSize;
         Curve *curve=&r->curves[j];
         bool flat=true;
         for (int k=0;k<bands;k++) flat &= target[k]==0;
@@ -82,7 +97,7 @@ EQRender *EQPrepare(double rate, int channels, float level, const double *values
         design(rate,target,c);
         curve->filter=vDSP_biquad_CreateSetupD(c,bands);
         if (!curve->filter) { EQDestroy(r); return NULL; }
-        curve->scale=headroom(curve->filter,rate,level);
+        curve->scale=headroom(c,rate,level,target[bands]);
     }
     return r;
 }
@@ -115,6 +130,8 @@ void EQProcess(EQRender *r,int selection,AudioBufferList *buffers,int frames) {
         if (!r->remaining && !r->current) return;
         int n=MIN(block,frames-offset);
         if (r->remaining) n=MIN(n,r->remaining);
+        float *samples[maxChannels];
+        int strides[maxChannels];
         int channel=0;
         for (int b=0;b<buffers->mNumberBuffers;b++) {
             AudioBuffer buffer=buffers->mBuffers[b];
@@ -122,6 +139,8 @@ void EQProcess(EQRender *r,int selection,AudioBufferList *buffers,int frames) {
             if (!buffer.mData || buffer.mDataByteSize/sizeof(float)<frames*stride) return;
             for (int k=0;k<stride && channel<r->channels;k++,channel++) {
                 float *data=(float *)buffer.mData+offset*stride+k;
+                samples[channel]=data;
+                strides[channel]=stride;
                 vDSP_vspdp(data,stride,r->source,1,n);
                 processChannel(r->curves[r->current],r->delay[0][channel],r->source,r->dry,n);
                 if (r->remaining) {
@@ -134,8 +153,27 @@ void EQProcess(EQRender *r,int selection,AudioBufferList *buffers,int frames) {
                 vDSP_vdpsp(r->dry,1,data,stride,n);
             }
         }
+        // One envelope across all channels. Catch the current sample
+        // immediately, then return linearly to exact unity in 100 ms.
+        const double ceiling=0.9885530946569389; // -0.1 dBFS
+        for (int i=0; i<n; i++) {
+            double peak=0;
+            for (int k=0; k<channel; k++)
+                peak=fmax(peak,fabs(samples[k][i*strides[k]]));
+            double gain=fmin(1,r->limiterGain+r->releaseStep);
+            if (peak*gain>ceiling) {
+                gain=ceiling/peak;
+                r->releaseStep=(1-gain)/r->releaseFrames;
+            }
+            r->limiterGain=gain;
+            if (gain<1) {
+                for (int k=0; k<channel; k++)
+                    samples[k][i*strides[k]]*=gain;
+            }
+        }
         if (r->remaining && !(r->remaining-=n)) {
             r->current=r->next;
+            if (!r->current) r->limiterGain=1;
             memcpy(r->delay[0],r->delay[1],sizeof(r->delay[0]));
         }
         offset+=n;
@@ -187,12 +225,13 @@ static void process(MTAudioProcessingTapRef tap,CMItemCount frames,MTAudioProces
         memset(r->delay,0,sizeof(r->delay));
         r->remaining=0;
         r->current=selection;
+        r->limiterGain=1;
     }
     EQProcess(r,selection,buffers,(int)*written);
 }
 
 MTAudioProcessingTapRef EQTap(const double *values,int count,float level,int initial) {
-    size_t size=count*bands*sizeof(double);
+    size_t size=count*rowSize*sizeof(double);
     Tap *t=calloc(1,sizeof(Tap)+size);
     if (!t) return NULL;
     t->count=count;

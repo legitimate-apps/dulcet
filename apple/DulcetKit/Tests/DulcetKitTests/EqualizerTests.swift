@@ -11,6 +11,9 @@ struct EqualizerTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         #expect(DulcetEQ.saved(in: defaults) == 0)
+        #expect(DulcetEQ.label("Increase Treble") == "Treble Booster")
+        #expect(DulcetEQ.label("Hip-Hop") == "Hip Hop")
+        #expect(DulcetEQ.presets.suffix(3).map(\.name) == ["Treble Booster", "Treble Reducer", "Vocal Booster"])
         defaults.set("Jazz", forKey: DulcetEQ.key)
         let reopened = try #require(UserDefaults(suiteName: suite))
         let index = DulcetEQ.saved(in: reopened)
@@ -46,9 +49,28 @@ struct EqualizerTests {
             // Align every impulse contribution at the last sample.
             let worst = response.reversed().map { $0 < 0 ? Float(-1) : Float(1) }
             let result = process(worst, index)
-            #expect(result.allSatisfy { abs($0) <= 1 })
-            #expect((result.last ?? 0) > 0.999)
+            #expect(result.allSatisfy { abs($0) <= 0.988554 })
+            #expect(abs((result.last ?? 0) - 0.9885531) < 0.000001)
         }
+    }
+
+    @Test
+    func limiterLinksStereoAndReleasesInOneTenthSecond() throws {
+        let render = try #require(EQPrepare(44100, 2, 1, DulcetEQ.values, Int32(DulcetEQ.presets.count)))
+        defer { EQDestroy(render) }
+        var samples = [Float](repeating: 0.25, count: 2 * 9000)
+        let peak = 2 * 3000
+        samples[peak + 1] = -2
+        samples.withUnsafeMutableBytes { bytes in
+            let buffer = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress)
+            var list = AudioBufferList(mNumberBuffers: 1, mBuffers: buffer)
+            EQProcess(render, Int32(DulcetEQ.index("Flat")), &list, 9000)
+        }
+        #expect(samples[peak - 1] == 0.25)
+        #expect(abs(samples[peak + 1] + 0.9885531) < 0.000001)
+        #expect(samples[peak] == -samples[peak + 1] / 8)
+        #expect(samples[peak + 4410] < 0.25)
+        #expect(samples[peak + 8820] == 0.25)
     }
 
     @Test

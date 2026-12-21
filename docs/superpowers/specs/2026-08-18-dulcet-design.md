@@ -2673,7 +2673,10 @@ Matching Apple's target of −16 LUFS is ASSUMED. Neither source specifies that 
 ### 12.15 Equalizer
 
 On iPhone, iPad and Mac, Playback settings show EQ with the device’s selected name.
-Off comes first, followed by 22 alphabetical presets. Check the current selection.
+Use the iPhone order and check the selection. Off, Acoustic, Classical, Dance, Deep,
+Electronic, Flat, Hip Hop, Increase Bass, Jazz, Latin, Loudness, Lounge, Piano, Pop,
+R&B, Reduce Bass, Rock, Small Speakers, Spoken Word, Treble Booster, Treble Reducer,
+Vocal Booster. Previously saved names resolve to the same curves.
 Apple TV has neither the control nor the tap. Persist the name independently of the account.
 
 Streams, downloads and preloads share the delivered rendition decision. Skip Dolby Atmos
@@ -2683,14 +2686,17 @@ channels. Object rendering through a mix is unverified, so preserve the native p
 
 Use the same AVAudioMix as Sound Check. Newly opened songs with both options off have
 no mix. Each tap prepares ten octave-wide peaking sections per channel, correcting for
-overlap at the band centers. Bound sample peaks by the sum of absolute impulse samples
-over half a second plus a margin, crediting attenuation already applied by Sound Check.
-The maximum steady sine gain alone cannot bound every transient. No limiter.
+overlap at the band centers. Reduce the input by the combined steady-state
+peak above unity plus 0.35 dB for Dance or 0.25 dB for R&B. Credit any attenuation
+already applied by Sound Check and never boost the input. After filtering, use the
+largest absolute sample across channels to set one linked gain. Limit immediately
+at −0.1 dBFS with no lookahead. Release linearly to unity in 100 ms.
 Blend two filter outputs over 50 ms on a change. A return to Off leaves the tap in
 bypass for this item to avoid rebuilding the decoder.
 
 OBSERVED on macOS on 2026-12-20, muted live insertion on a 44.1 kHz stereo tone stalled
-the media clock 278–289 ms across two runs. Subsequent preset changes used the existing tap.
+the media clock 278–289 ms across two runs. This one interruption on initial activation
+is accepted to keep the unprocessed path intact. Subsequent preset changes use the existing tap.
 The native queue between tapped PCM fixtures added about 240 ms. Prepare a second
 decoder for a tapped boundary even at zero crossfade. Schedule time zero against the
 host clock during the last 800 ms, keeping the decoder silent until natural end.
@@ -2698,11 +2704,28 @@ Cancel scheduled playback on a pause, seek, rate change or buffer wait.
 OBSERVED in SoundCheckEngineTests on macOS, the scheduled PCM handoff measured
 0.16 ms early on the media clocks. This does not establish sample continuity.
 An optimized offline render at 44.1, 48 and 96 kHz measured all 660 band centers
-within 0.001 dB after accounting for input attenuation. EqualizerTests also exercises
+within 0.10 dB after subtracting input trim, including limiter action. EqualizerTests also exercises
 full-scale transients at 44.1 kHz by aligning the signs of impulse contributions.
 If track discovery misses the boundary, the existing §12.14 unity recovery applies to
-both settings for that listen. Uninterrupted first activation and audible continuity
-on device remain unverified.
+both settings for that listen. Audible continuity on device remains unverified.
+
+OBSERVED 2026-12-20 on 20 different stereo FLAC recordings from 2018–2026.
+Use 30 seconds from the middle of each at 44.1 kHz, Sound Check off. Mean integrated
+loudness was −8.20 LUFS with EQ off. Count all frames below unity limiter gain,
+including release, across 600 seconds per preset. Average the paired differences
+in FFmpeg ebur128 integrated loudness. The thresholds apply to the pooled sample
+share and the single deepest cut. Individual excerpts can exceed 1% activity.
+
+| Preset | Trim (dB) | Limited | Deepest cut (dB) | Change (LU) |
+| --- | ---: | ---: | ---: | ---: |
+| Rock | 5.02 | 0.368% | 0.73 | −3.15 |
+| R&B | 7.19 | 0.959% | 1.49 | −4.21 |
+| Dance | 6.90 | 0.970% | 1.27 | −3.21 |
+| Increase Bass | 5.52 | 0.033% | 0.15 | −3.41 |
+| Treble Booster | 5.51 | 0.201% | 0.37 | −4.59 |
+
+The smallest passing trims at 0.01 dB resolution included the two extra reductions
+above. With 0.01 dB less, R&B reached 1.025% and Dance reached 1.034%.
 
 ---
 
@@ -8454,6 +8477,10 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-20 — EQ volume and names (§12.15).** Match iPhone preset labels and order,
+use combined response peaks with a linked transient limiter, and retain the untouched
+Off path despite the one-time interruption on first activation.
 
 **2026-12-20 — Equalizer (§12.15).** Add device presets beside Sound Check on iPhone,
 iPad and Mac. Keep Atmos renditions out of the processing path.

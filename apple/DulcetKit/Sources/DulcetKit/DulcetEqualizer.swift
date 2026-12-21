@@ -13,10 +13,8 @@ enum DulcetEQ {
         ("Deep", [4.95, 3.55, 1.75, 1.0, 2.85, 2.5, 1.45, -2.15, -3.55, -4.6]),
         ("Electronic", [4.25, 3.8, 1.2, 0.0, -2.15, 2.25, 0.85, 1.25, 3.95, 4.8]),
         ("Flat", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-        ("Hip-Hop", [5.0, 4.25, 1.5, 3.0, -1.0, -1.0, 1.5, -0.5, 2.0, 3.0]),
+        ("Hip Hop", [5.0, 4.25, 1.5, 3.0, -1.0, -1.0, 1.5, -0.5, 2.0, 3.0]),
         ("Increase Bass", [5.5, 4.25, 3.5, 2.5, 1.25, 0.0, 0.0, 0.0, 0.0, 0.0]),
-        ("Increase Treble", [0.0, 0.0, 0.0, 0.0, 0.0, 1.25, 2.5, 3.5, 4.25, 5.5]),
-        ("Increase Vocals", [-1.5, -3.0, -3.0, 1.5, 3.75, 3.75, 3.0, 1.5, 0.0, -1.5]),
         ("Jazz", [4.0, 3.0, 1.5, 2.25, -1.5, -1.5, 0.0, 1.5, 3.0, 3.75]),
         ("Latin", [4.5, 3.0, 0.0, 0.0, -1.5, -1.5, -1.5, 0.0, 3.0, 4.5]),
         ("Loudness", [6.0, 4.0, 0.0, 0.0, -2.0, 0.0, -1.0, -5.0, 5.0, 1.0]),
@@ -25,15 +23,33 @@ enum DulcetEQ {
         ("Pop", [-1.5, -1.0, 0.0, 2.0, 4.0, 4.0, 2.0, 0.0, -1.0, -1.5]),
         ("R&B", [2.62, 6.92, 5.65, 1.33, -2.19, -1.5, 2.32, 2.65, 3.0, 3.75]),
         ("Reduce Bass", [-5.5, -4.25, -3.5, -2.5, -1.25, 0.0, 0.0, 0.0, 0.0, 0.0]),
-        ("Reduce Treble", [0.0, 0.0, 0.0, 0.0, 0.0, -1.25, -2.5, -3.5, -4.25, -5.5]),
         ("Rock", [5.0, 4.0, 3.0, 1.5, -0.5, -1.0, 0.5, 2.5, 3.5, 4.5]),
         ("Small Speakers", [5.5, 4.25, 3.5, 2.5, 1.25, 0.0, -1.25, -2.5, -3.5, -4.25]),
         ("Spoken Word", [-3.46, -0.47, 0.0, 0.69, 3.46, 4.61, 4.84, 4.28, 2.54, 0.0]),
+        ("Treble Booster", [0.0, 0.0, 0.0, 0.0, 0.0, 1.25, 2.5, 3.5, 4.25, 5.5]),
+        ("Treble Reducer", [0.0, 0.0, 0.0, 0.0, 0.0, -1.25, -2.5, -3.5, -4.25, -5.5]),
+        ("Vocal Booster", [-1.5, -3.0, -3.0, 1.5, 3.75, 3.75, 3.0, 1.5, 0.0, -1.5]),
     ]
-    static let values = presets.flatMap(\.bands)
+
+    // Each DSP row ends with the additional trim measured on music (§12.15).
+    static let values = presets.flatMap { preset -> [Double] in
+        let trim: Double = switch preset.name {
+        case "Dance": 0.35
+        case "R&B": 0.25
+        default: 0
+        }
+        return preset.bands + [trim]
+    }
+
+    private static let previousNames = [
+        "Hip-Hop": "Hip Hop",
+        "Increase Treble": "Treble Booster",
+        "Reduce Treble": "Treble Reducer",
+        "Increase Vocals": "Vocal Booster",
+    ]
 
     static func index(_ name: String) -> Int {
-        presets.firstIndex { $0.name == name }.map { $0 + 1 } ?? 0
+        presets.firstIndex { $0.name == (previousNames[name] ?? name) }.map { $0 + 1 } ?? 0
     }
 
     static func saved(in defaults: UserDefaults = .standard) -> Int {
@@ -41,7 +57,8 @@ enum DulcetEQ {
     }
 
     static func label(_ name: String) -> String {
-        index(name) == 0 ? DulcetStrings.controlOff : name
+        let selected = index(name)
+        return selected == 0 ? DulcetStrings.controlOff : presets[selected - 1].name
     }
 }
 

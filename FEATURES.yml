@@ -6452,11 +6452,11 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "reason": "Hosted Settings views inspected. EqualizerTests exercise the renderer and saved preference. SoundCheckEngineTests exercise AVQueuePlayer transitions, mixed levels, live changes and Atmos bypass on muted fixtures. First insertion stalled the media clock.",
+          "reason": "Hosted Settings views inspected. EqualizerTests exercise the renderer and saved preference. SoundCheckEngineTests exercise AVQueuePlayer transitions, mixed levels, live changes and Atmos bypass on muted fixtures. First insertion stalled the media clock as accepted in §12.15. Offline stereo music renders measured linked limiting and loudness across five presets.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "equalizer-playback-proof",
-            "reason": "Verify selection and relaunch in Settings, listen for continuous first activation and preset changes on streamed and downloaded songs, check queue and crossfade transitions with Sound Check and confirm Atmos bypass on this platform."
+            "reason": "Verify selection and relaunch in Settings, check the one-time activation delay and listen for continuous subsequent changes on streamed and downloaded songs, check queue and crossfade transitions with Sound Check and confirm Atmos bypass on this platform."
           }
         },
         "ios": {
@@ -6465,7 +6465,7 @@
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "equalizer-playback-proof",
-            "reason": "Verify selection and relaunch in Settings, listen for continuous first activation and preset changes on streamed and downloaded songs, check queue and crossfade transitions with Sound Check and confirm Atmos bypass on this platform."
+            "reason": "Verify selection and relaunch in Settings, check the one-time activation delay and listen for continuous subsequent changes on streamed and downloaded songs, check queue and crossfade transitions with Sound Check and confirm Atmos bypass on this platform."
           }
         },
         "ipados": {
@@ -6474,7 +6474,7 @@
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "equalizer-playback-proof",
-            "reason": "Verify selection and relaunch in Settings, listen for continuous first activation and preset changes on streamed and downloaded songs, check queue and crossfade transitions with Sound Check and confirm Atmos bypass on this platform."
+            "reason": "Verify selection and relaunch in Settings, check the one-time activation delay and listen for continuous subsequent changes on streamed and downloaded songs, check queue and crossfade transitions with Sound Check and confirm Atmos bypass on this platform."
           }
         },
         "tvos": {
