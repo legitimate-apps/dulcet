@@ -654,6 +654,29 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private let libraryBrowser: (any DulcetLibraryBrowsing)?
     private let artworkFetcher: (any DulcetArtworkFetching)?
     private let artworkMemoryCache = DulcetArtworkMemoryCache()
+    private let coverLoadCoalescer = DulcetArtworkFetchCoalescer<CoverLoadKey, DulcetArtworkFetchOutcome>()
+    private struct CoverLoadKey: Hashable {
+        let generation: Int
+        let serverID: String
+        let artworkKey: String
+        let sizeBucket: DulcetArtworkSizeBucket
+        let cachedOnly: Bool
+        let excludedSizeBuckets: Set<DulcetArtworkSizeBucket>
+    }
+    @MainActor
+    private final class CoverLoadState {
+        var cancelled = false
+        var fetchOperation: (any DulcetArtworkFetchOperation)?
+        var decodeTask: Task<Void, Never>?
+        func cancel() {
+            guard !cancelled else { return }
+            cancelled = true
+            fetchOperation?.cancel()
+            fetchOperation = nil
+            decodeTask?.cancel()
+            decodeTask = nil
+        }
+    }
     private var ownerArtworkKeys: [DulcetArtworkOwner: String] = [:]
     /// The cover made for each album without one, by album id, and whether a better one could still
     /// be made (the artist's photo or the album's own words were out of reach).
@@ -3396,6 +3419,7 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
     /// Ends every picture being fetched or made for the account as it was. Nobody is left waiting.
     private func retireArtworkWork() {
         artworkGeneration += 1
+        coverLoadCoalescer.drop { _ in true }
         let jobs = madeCoverJobs
         madeCoverJobs = []
         for job in jobs {
@@ -3581,35 +3605,54 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
             return nil
         }
         let requestGeneration = artworkGeneration
-        return artworkFetcher.fetch(artworkRequest(reference, sizeBucket: sizeBucket, localOnly: localOnly, excluding: rejected)) { [weak self] outcome in
-            guard let self, self.acceptsArtwork(reference, generation: requestGeneration) else { return }
-            let accepted: DulcetArtworkCacheKey
-            switch outcome {
-            case .loaded:
-                accepted = key
-            case let .loadedFromOtherSize(_, bucket):
-                accepted = DulcetArtworkCacheKey(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: bucket)
-            case .unavailable, .failed:
-                completion(rejected.isEmpty ? self.artworkMemoryCache.alternate(for: key) ?? outcome : outcome)
-                return
-            case .cancelled:
-                completion(.cancelled)
-                return
-            }
-            guard let data = outcome.imageData else { return }
-            // Decoded off the main actor, then admitted and delivered only if the account is
-            // still the one that asked: it may have changed while the picture was decoding.
-            Task { @MainActor [weak self] in
-                let image = await DulcetArtworkMemoryCache.decodeOffMain(data,
-                    maximumPixelSize: accepted.sizeBucket.rawValue)
-                guard let self, self.acceptsArtwork(reference, generation: requestGeneration) else { return }
-                if let image {
-                    self.artworkMemoryCache.insert(data, image: image, for: accepted)
-                    if Self.isSongPicture(image) { self.realPictureArrived(accepted) }
+        let request = artworkRequest(reference, sizeBucket: sizeBucket, localOnly: localOnly, excluding: rejected)
+        let loadKey = CoverLoadKey(
+            generation: requestGeneration,
+            serverID: server,
+            artworkKey: id,
+            sizeBucket: sizeBucket,
+            cachedOnly: request.cachedOnly,
+            excludedSizeBuckets: request.excludedSizeBuckets
+        )
+        return coverLoadCoalescer.request(key: loadKey, waitsForGate: false, start: { [weak self] finish in
+            let state = CoverLoadState()
+            let operation = artworkFetcher.fetch(request) { [weak self] outcome in
+                guard !state.cancelled, let self, self.acceptsArtwork(reference, generation: requestGeneration) else { return }
+                let accepted: DulcetArtworkCacheKey
+                switch outcome {
+                case .loaded:
+                    accepted = key
+                case let .loadedFromOtherSize(_, bucket):
+                    accepted = DulcetArtworkCacheKey(serverID: key.serverID, artworkKey: key.artworkKey, sizeBucket: bucket)
+                case .unavailable, .failed:
+                    finish(rejected.isEmpty ? self.artworkMemoryCache.alternate(for: key) ?? outcome : outcome)
+                    return
+                case .cancelled:
+                    finish(.cancelled)
+                    return
                 }
-                completion(outcome)
+                guard let data = outcome.imageData else { return }
+                // Decoded off the main actor, then admitted and delivered only if the account is
+                // still the one that asked: it may have changed while the picture was decoding.
+                state.decodeTask = Task { @MainActor [weak self] in
+                    let image = await DulcetArtworkMemoryCache.decodeOffMain(data,
+                        maximumPixelSize: accepted.sizeBucket.rawValue)
+                    guard !Task.isCancelled, !state.cancelled, let self,
+                          self.acceptsArtwork(reference, generation: requestGeneration) else { return }
+                    if let image {
+                        self.artworkMemoryCache.insert(data, image: image, for: accepted)
+                        if Self.isSongPicture(image) { self.realPictureArrived(accepted) }
+                    }
+                    finish(outcome)
+                }
             }
-        }
+            if state.cancelled {
+                operation.cancel()
+            } else {
+                state.fetchOperation = operation
+            }
+            return { state.cancel() }
+        }, completion: completion)
     }
 
     private func acceptsArtwork(_ reference: DulcetArtworkReference, generation: Int) -> Bool {

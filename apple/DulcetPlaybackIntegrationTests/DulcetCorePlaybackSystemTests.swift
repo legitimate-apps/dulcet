@@ -4534,12 +4534,76 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
+    func testPlaybackControllerHoldsArtworkGateWhileOpeningAndReleasesOnReadyFailedStoppedReplacedAndStall() async throws {
+        let gate = DulcetArtworkFetchGate { _, _ in {} }
+        let fixture = makeFixture(tracks: ["a", "b"], artworkFetchGate: gate)
+
+        // 1. Opening holds the gate; ready releases it.
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        XCTAssertTrue(gate.isHolding, "starting a song must hold the artwork gate")
+        let attemptA = try await fixture.waitForPrepare(rawID: "a")
+        XCTAssertTrue(gate.isHolding)
+        fixture.emit(.ready(attemptID: attemptA, duration: 120, seekability: .seekable))
+        await fixture.waitFor { !gate.isHolding }
+        XCTAssertFalse(gate.isHolding, "ready must release the artwork gate")
+
+        // 2. Mid-song stall holds the gate; bufferingEnded releases it.
+        fixture.emit(.playbackProgressBegan(attemptID: attemptA, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .progressing }
+        fixture.emit(.buffering(attemptID: attemptA, position: 5))
+        await fixture.waitFor { gate.isHolding }
+        XCTAssertTrue(gate.isHolding, "stalling for data must hold the artwork gate")
+        fixture.emit(.bufferingEnded(attemptID: attemptA, position: 5))
+        await fixture.waitFor { !gate.isHolding }
+        XCTAssertFalse(gate.isHolding, "bufferingEnded must release the artwork gate")
+
+        // 3. Failure releases the gate.
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        XCTAssertTrue(gate.isHolding)
+        let attemptFail = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.failedBeforeStart(attemptID: attemptFail, error: .engine))
+        await fixture.waitFor { !gate.isHolding }
+        XCTAssertFalse(gate.isHolding, "opening failure must release the artwork gate")
+
+        // 4. Stop/disconnect releases the gate.
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        XCTAssertTrue(gate.isHolding)
+        _ = try await fixture.waitForPrepare(rawID: "a")
+        fixture.controller.disconnect()
+        XCTAssertFalse(gate.isHolding, "disconnect/stop must release the artwork gate")
+    }
+
+    func testPlaybackControllerReleasesArtworkGateWhenOpeningIsReplacedOrLocal() async throws {
+        let downloads = try CacheBackedLocalDownloads(account: account(provider))
+        defer { downloads.close() }
+        try downloads.cache("local")
+        let gate = DulcetArtworkFetchGate { _, _ in {} }
+        let fixture = makeFixture(tracks: ["remote", "local"], downloadController: downloads, artworkFetchGate: gate)
+
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        XCTAssertTrue(gate.isHolding)
+        let remoteAttempt = try await fixture.waitForPrepare(rawID: "remote")
+
+        // Replacing with an already-local song releases the gate immediately.
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 1))
+        XCTAssertFalse(gate.isHolding, "local playback does not need the network link")
+
+        // A stale attemptReplaced for an earlier opening also releases if that opening is still held.
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let secondRemote = try await fixture.waitForPrepare(rawID: "remote")
+        XCTAssertTrue(gate.isHolding)
+        fixture.emit(.attemptReplaced(oldAttemptID: secondRemote, newAttemptID: remoteAttempt))
+        await fixture.waitFor { !gate.isHolding }
+        XCTAssertFalse(gate.isHolding)
+    }
+
     private func makeFixture(
         tracks rawIDs: [String],
         artwork: Data? = nil,
         recordStatuses: Bool = false,
         sourceContainer: DulcetAudioContainer = .mp3,
         downloadController: (any DulcetDownloadControlling)? = nil,
+        artworkFetchGate: DulcetArtworkFetchGate? = nil,
         duration: Duration? = .seconds(120),
         databaseName: String = ":memory:",
         unreadRawID: String? = nil,
@@ -4574,6 +4638,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             catalog: tracks.filter { $0.id.rawID != unreadRawID },
             downloadController: downloadController,
             artworkFetcher: artwork == nil ? nil : fetcher,
+            artworkFetchGate: artworkFetchGate,
             identityDatabaseName: databaseName
         )
         if configuresAccount { controller.configure(account: serverURL.map { atmosAccount($0) } ?? account(provider)) }
