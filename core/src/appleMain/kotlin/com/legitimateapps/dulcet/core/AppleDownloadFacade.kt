@@ -109,6 +109,7 @@ public class AppleLocalPlaybackPlanDto internal constructor(
     public val isStreamCache: Boolean = false,
 ) {
     public val downloadIdentifier: String get() = corePlan.downloadId.value
+    public val cachedQuality: String? get() = parseStreamCacheQuality(corePlan.identity.transcodeProfile)?.wireName
     public val rawId: String get() = corePlan.identity.rawId
     public val expectedContainer: String get() = corePlan.container.name
     public val exactByteLength: Long get() = corePlan.exactByteLength

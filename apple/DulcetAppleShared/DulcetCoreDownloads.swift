@@ -918,7 +918,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             expectedContainer: container,
             exactByteLength: plan.exactByteLength,
             resource: cachingResource(resource, track: track, expectedContainer: container, cacheRemoteResponses: false),
-            isStreamCache: plan.isStreamCache
+            isStreamCache: plan.isStreamCache, cachedQuality: plan.cachedQuality
         )
     }
 
@@ -1419,6 +1419,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func updatePlaybackProtection() {
         client?.protectPlaybackItems(rawIds: Array(Set(protectedPlayback.values)))
     }
+    static func cacheQuality(requested: String, expected: DulcetAudioContainer, actual: DulcetAudioContainer) -> String {
+        // The server can ignore the legacy hint and deliver the source.
+        actual == expected ? requested : StreamingQuality.original.wireName
+    }
+
     private func cacheValidatedBytes(token: UUID, track: DulcetTrack, expectedContainer: DulcetAudioContainer,
                                      qualityWireName: String,
                                      request: DulcetPlaybackResourceLoadRequest, data: Data,
@@ -1436,7 +1441,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             if let identifier = client.beginStreamingCacheForQuality(
                 rawId: track.id.rawID,
                 container: container.coreContainer,
-                qualityWireName: qualityWireName,
+                qualityWireName: Self.cacheQuality(requested: qualityWireName, expected: expectedContainer, actual: container),
                 totalLength: information.contentLength,
                 durationMilliseconds: track.duration?.downloadMilliseconds ?? -1,
                 rangeStart: request.range.start,

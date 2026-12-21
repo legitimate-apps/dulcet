@@ -104,6 +104,28 @@ final class DulcetCorePlaybackWireSource: @unchecked Sendable {
     }
 }
 
+/// Per-attempt observations. Never keep the transport alive after the player releases it.
+@MainActor
+final class DulcetQualityRead {
+    let attempt: String
+    let track: DulcetTrack
+    let quality: StreamingQuality
+    weak var resource: DulcetURLSessionPlaybackResource?
+    var mediaBytes: DulcetMediaByteCounter?
+    var hasRanges = false
+    var delivered: DulcetAudioContainer?
+    var committed = false
+    var measured = false
+    var sample: (@Sendable (Double, Int64) -> Void)?
+    var proof: (@Sendable (Bool, DulcetAudioContainer?) -> Void)?
+
+    init(attempt: String, track: DulcetTrack, quality: StreamingQuality) {
+        self.attempt = attempt
+        self.track = track
+        self.quality = quality
+    }
+}
+
 /// Copies the exported Kotlin plan classes into DulcetKit value types at the Objective-C boundary.
 enum DulcetCorePlaybackPlanFactory {
     @MainActor static func makePlan(
@@ -112,6 +134,8 @@ enum DulcetCorePlaybackPlanFactory {
         metadata: DulcetNowPlayingMetadata,
         retaining source: DulcetCorePlaybackWireSource? = nil,
         fixtureRequestOrigin: String? = nil,
+        qualityRead: DulcetQualityRead? = nil,
+        prefetch: Bool = false,
         wrapResource: (@MainActor (any DulcetPlaybackResourceLoading, DulcetAudioContainer) -> any DulcetPlaybackResourceLoading)? = nil
     ) -> DulcetPlaybackPlan {
         let deliveryProtocol: DulcetPlaybackDeliveryProtocol = switch corePlan.deliveryProtocol {
@@ -133,8 +157,14 @@ enum DulcetCorePlaybackPlanFactory {
             plan: corePlan,
             expectedContainer: expectedContainer,
             source: source ?? DulcetCorePlaybackWireSource(client: client),
-            fixtureRequestOrigin: fixtureRequestOrigin
+            fixtureRequestOrigin: fixtureRequestOrigin,
+            mediaBytes: qualityRead?.mediaBytes,
+            automaticMP3: qualityRead?.quality == .kbps256 && corePlan.isTranscoded,
+            prefetch: prefetch,
+            sample: qualityRead?.sample,
+            proof: qualityRead?.proof
         )
+        qualityRead?.resource = resource.sessionResource
         return DulcetPlaybackPlan(
             playbackSessionID: DulcetPlaybackSessionID(corePlan.playbackSessionId),
             attemptID: DulcetPlaybackAttemptID(corePlan.attemptId),
@@ -149,14 +179,19 @@ enum DulcetCorePlaybackPlanFactory {
 private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourceLoading,
     @unchecked Sendable {
     private let source: DulcetCorePlaybackWireSource
-    private let sessionResource: DulcetURLSessionPlaybackResource
+    let sessionResource: DulcetURLSessionPlaybackResource
 
     init(
         client: ApplePlaybackWireClient,
         plan: AppleRemotePlaybackPlanDto,
         expectedContainer: DulcetAudioContainer,
         source: DulcetCorePlaybackWireSource,
-        fixtureRequestOrigin: String?
+        fixtureRequestOrigin: String?,
+        mediaBytes: DulcetMediaByteCounter?,
+        automaticMP3: Bool,
+        prefetch: Bool,
+        sample: (@Sendable (Double, Int64) -> Void)?,
+        proof: (@Sendable (Bool, DulcetAudioContainer?) -> Void)?
     ) {
         self.source = source
         // The collaborators never retain this resource: otherwise resource -> session ->
@@ -168,6 +203,11 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
             validator: context,
             redirectEvaluator: context,
             streamsWholeResponses: plan.isTranscoded,
+            mediaBytes: mediaBytes,
+            automaticMP3: automaticMP3,
+            isPrefetch: prefetch,
+            throughputSample: sample,
+            rangeProof: proof,
             // A short network loss mid-song is ridden out from the buffer (spec §12.9).
             transportRetry: .playback
         )
@@ -460,7 +500,7 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
     static let defaultsKey = "dulcet.streamingQuality"
 
     private let policy = StreamingQualityPolicy(
-        preference: StreamingQualityPreference(unmetered: .original, metered: .original)
+        preference: StreamingQualityPreference(unmetered: .automatic, metered: .automatic)
     )
     private let defaults: UserDefaults
     /// Sendable, so the nonisolated deinit may cancel it.
@@ -468,11 +508,16 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
     private var previousPath: NWPath?
     /// Called when the quality the next resolve would use has changed.
     var onQualityChange: (@MainActor () -> Void)?
+    /// A network can change without changing cost class. Forget the old throughput in either case.
+    var onPathChange: (@MainActor () -> Void)?
 
     init(defaults: UserDefaults = .standard, monitorsNetwork: Bool = true) {
         self.defaults = defaults
         monitor = monitorsNetwork ? NWPathMonitor() : nil
-        _ = policy.restore(stored: defaults.string(forKey: Self.defaultsKey))
+        // A saved Original is explicit, including when only the other field was changed.
+        if let stored = defaults.string(forKey: Self.defaultsKey) {
+            _ = policy.restore(stored: stored)
+        }
         startMonitoring()
     }
 
@@ -511,13 +556,15 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
         monitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
                 guard let self else { return }
-                if self.previousPath != path {
-                    self.previousPath = path
-                    ConnectionNetworkEvents.shared.topologyChanged()
-                }
-                if path.status == .satisfied {
-                    self.setNetwork(path.isExpensive || path.isConstrained ? .metered : .unmetered)
-                }
+                guard self.previousPath != path else { return }
+                let changed = self.previousPath != nil
+                self.previousPath = path
+                let qualityChanged = path.status == .satisfied && self.policy.setNetwork(
+                    network: path.isExpensive || path.isConstrained ? .metered : .unmetered)
+                if changed { self.onPathChange?() }
+                // Path invalidation already re-prepares Automatic with an empty history.
+                if qualityChanged && !(changed && self.currentQuality == .automatic) { self.onQualityChange?() }
+                ConnectionNetworkEvents.shared.topologyChanged()
             }
         }
         monitor.start(queue: .main)
@@ -529,6 +576,7 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
 
     static func core(_ quality: DulcetStreamingQuality) -> StreamingQuality {
         switch quality {
+        case .automatic: .automatic
         case .original: .original
         case .kbps320: .kbps320
         case .kbps256: .kbps256

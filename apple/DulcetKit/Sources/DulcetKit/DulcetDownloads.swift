@@ -39,6 +39,7 @@ public struct DulcetOfflinePlaybackAsset: Sendable {
     public let resource: any DulcetPlaybackResourceLoading
     /// A stream-cache recording, not a download the person asked for: never a response to a
     /// request for the Dolby Atmos mix (spec §29.4).
+    public let cachedQuality: String?
     public let isStreamCache: Bool
     public let localMix: DulcetLocalMix?
     public var isAtmos: Bool { localMix != nil }
@@ -47,13 +48,14 @@ public struct DulcetOfflinePlaybackAsset: Sendable {
         expectedContainer: DulcetAudioContainer,
         exactByteLength: Int64,
         resource: any DulcetPlaybackResourceLoading,
-        isStreamCache: Bool = false, localMix: DulcetLocalMix? = nil
+        isStreamCache: Bool = false, cachedQuality: String? = nil, localMix: DulcetLocalMix? = nil
     ) {
         precondition(exactByteLength >= 0)
         self.expectedContainer = expectedContainer
         self.exactByteLength = exactByteLength
         self.resource = resource
         self.localMix = localMix
+        self.cachedQuality = cachedQuality
         self.isStreamCache = isStreamCache
     }
 }

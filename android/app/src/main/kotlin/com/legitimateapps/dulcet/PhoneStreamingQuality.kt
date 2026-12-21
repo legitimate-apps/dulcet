@@ -90,9 +90,9 @@ private fun QualityRow(
         ChoiceDialog(
             title = title,
             note = stringResource(R.string.settings_quality_dialog_note),
-            choices = StreamingQuality.entries.map { SettingChoice("$tag.${it.wireName}", it.label(context)) },
+            choices = StreamingQualitySettings.choices.map { SettingChoice("$tag.${it.wireName}", it.label(context)) },
             selected = "$tag.${selected.wireName}",
-            onChoose = { index -> open = false; choose(StreamingQuality.entries[index]) },
+            onChoose = { index -> open = false; choose(StreamingQualitySettings.choices[index]) },
             onDismiss = { open = false },
         )
     }

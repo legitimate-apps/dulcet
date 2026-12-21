@@ -28,7 +28,7 @@ func aStreamingQualityChoiceIsSavedThroughTheInstalledSettingAndShown() {
     store.streamingQualitySetting = setting
     #expect(store.streamingQuality == .init(unmetered: .original, metered: .kbps192))
 
-    let chosen = DulcetStreamingQualityPreference(unmetered: .original, metered: .kbps128)
+    let chosen = DulcetStreamingQualityPreference(unmetered: .automatic, metered: .kbps128)
     store.setStreamingQuality(chosen)
     #expect(setting.saved == [chosen])
     #expect(store.streamingQuality == chosen)
@@ -36,6 +36,6 @@ func aStreamingQualityChoiceIsSavedThroughTheInstalledSettingAndShown() {
 
 @Test
 func streamingQualityRawValuesAreTheCoresStoredNamesAndCapsInKbps() {
-    #expect(DulcetStreamingQuality.allCases.map(\.rawValue) == ["original", "320", "256", "192", "128", "96"])
-    #expect(DulcetStreamingQuality.allCases.map(\.maxBitRateKbps) == [nil, 320, 256, 192, 128, 96])
+    #expect(DulcetStreamingQuality.allCases.map(\.rawValue) == ["automatic", "original", "320", "256", "192", "128", "96"])
+    #expect(DulcetStreamingQuality.allCases.map(\.maxBitRateKbps) == [nil, nil, 320, 256, 192, 128, 96])
 }

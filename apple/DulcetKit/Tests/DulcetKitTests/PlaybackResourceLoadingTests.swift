@@ -1983,3 +1983,153 @@ private final class HeldExactMediaServer: @unchecked Sendable {
 }
 
 private final class ProgressiveFixtureBundleToken: NSObject {}
+
+extension PlaybackResourceLoadingTests {
+    @Test
+    func automaticMP3RequiresStableExactRangeIdentity() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ScriptedPlaybackURLProtocol.self]
+        for tag in ["\"v1\"", "W/\"v1\"", "", "invalid"] {
+            let log = ScriptedRequestLog()
+            ScriptedPlaybackURLProtocol.install { request in
+                let number = log.record(request)
+                #expect(request.value(forHTTPHeaderField: "Purpose") == (number == 1 ? "prefetch" : nil))
+                if number > 1 {
+                    #expect(request.value(forHTTPHeaderField: "If-Range") == "\"v1\"")
+                }
+                return .response(status: 206, headers: [
+                    "Content-Type": "audio/mpeg", "Content-Range": "bytes 0-2/960", "Content-Length": "3",
+                    "ETag": number == 1 ? tag : "\"v2\"", "Accept-Ranges": "bytes"
+                ], body: Data("ID3".utf8))
+            }
+            let resource = DulcetURLSessionPlaybackResource(
+                expectedContainer: .mp3, authorizer: FixedPlaybackAuthorizer(url: URL(string: "https://source.invalid/stream")!),
+                validator: TotalLengthValidator(expected: 960), redirectEvaluator: CredentialStrippingRedirectEvaluator(),
+                sessionConfiguration: configuration, streamsWholeResponses: true, automaticMP3: true, isPrefetch: true)
+            let first = await load(resource)
+            guard case let .loaded(_, info) = first else { Issue.record("Missing first bytes"); continue }
+            #expect(info.supportsByteRanges == (tag == "\"v1\""))
+            if info.supportsByteRanges {
+                resource.promoteFromPrefetch()
+                guard case .failed(.protocolViolation, _) = await load(resource) else {
+                    Issue.record("Changed ETag must not reach the decoder"); continue
+                }
+            }
+        }
+    }
+}
+
+extension PlaybackResourceLoadingTests {
+    @Test
+    func preloadTrafficCountsTowardTheSharedLinkRate() {
+        let counter = DulcetMediaByteCounter()
+        var transfer = PlaybackTransfer(completion: { _, _, _ in }, cancellation: {}, receive: nil)
+        #expect(transfer.measure(1024, now: 1, sharedTotal: counter.add(1024)) == nil)
+        _ = counter.add(31 * 1024)
+        #expect(transfer.measure(31 * 1024, now: 1.5, sharedTotal: counter.add(31 * 1024)) == 1015.808)
+    }
+
+    @Test
+    func payloadRateStartsInsideTheFirstReadAndIgnoresCoalescedBursts() {
+        var transfer = PlaybackTransfer(completion: { _, _, _ in }, cancellation: {}, receive: nil)
+        #expect(transfer.measure(1024, now: 5) == nil)
+        #expect(transfer.measure(30 * 1024, now: 5.3) == nil)
+        #expect(transfer.measure(1024, now: 5.5) == 507.904)
+        #expect(transfer.measure(32 * 1024, now: 6) == 524.288)
+        var burst = PlaybackTransfer(completion: { _, _, _ in }, cancellation: {}, receive: nil)
+        #expect(burst.measure(64 * 1024, now: 1) == nil)
+        #expect(burst.measure(16 * 1024, now: 1) == nil)
+    }
+
+    @Test
+    func automaticMP3BoundsOpeningAndSeekWindows() {
+        func range(_ start: Int64, _ end: Int64) -> DulcetPlaybackByteRange {
+            DulcetURLSessionPlaybackResource.boundedMP3Request(
+                .init(range: .init(start: start, endInclusive: end), requiresAudioSignature: start == 0)
+            ).range
+        }
+        #expect(range(0, 262_143) == .init(start: 0, endInclusive: 32_767))
+        #expect(range(262_144, 1_310_719) == .init(start: 262_144, endInclusive: 327_679))
+        #expect(range(1_000, 1_010) == .init(start: 1_000, endInclusive: 1_010))
+    }
+
+    @Test
+    func automaticMP3OpeningCorrectionCancelsTransportWithoutFailure() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ScriptedPlaybackURLProtocol.self]
+        let capture = ResourceRetirementCapture()
+        let holder = PlaybackOperationHolder()
+        let resource = makeURLSessionResource(validator: AcceptingPlaybackValidator(),
+            configuration: configuration, transportRetry: .playback)
+        await withCheckedContinuation { (started: CheckedContinuation<Void, Never>) in
+            ScriptedPlaybackURLProtocol.install { _ in .held { started.resume() } }
+            holder.operation = resource.load(.init(range: .init(start: 0, endInclusive: 262_143),
+                requiresAudioSignature: true)) { capture.record($0) }
+        }
+        resource.cancelForQualityCorrection()
+        for _ in 0..<100 {
+            if capture.count > 0 { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(capture.count == 1)
+        #expect(capture.cancelled)
+        guard case .cancelled = await load(resource) else {
+            Issue.record("A retired asset must not restart its original read")
+            return
+        }
+    }
+}
+
+extension PlaybackResourceLoadingTests {
+    @Test
+    func automaticMP3ReusesTheHeaderAndChecksEachSeekThroughTheCacheWrapper() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ScriptedPlaybackURLProtocol.self]
+        let log = ScriptedRequestLog()
+        ScriptedPlaybackURLProtocol.install { request in
+            let index = log.record(request)
+            let lower = index == 1 ? 0 : 450_000
+            let length = index == 1 ? 32_768 : 65_536
+            if index > 1 { #expect(request.value(forHTTPHeaderField: "If-Range") == "\"same\"") }
+            return .response(status: 206, headers: [
+                "Content-Type": "audio/mpeg", "Content-Length": String(length), "ETag": "\"same\"",
+                "Content-Range": "bytes \(lower)-\(lower + length - 1)/900000"
+            ], body: Data(repeating: 31, count: length))
+        }
+        let resource = DulcetURLSessionPlaybackResource(
+            expectedContainer: .mp3, authorizer: FixedPlaybackAuthorizer(url: URL(string: "https://source.invalid/stream")!),
+            validator: AutomaticRangeValidator(), redirectEvaluator: CredentialStrippingRedirectEvaluator(),
+            sessionConfiguration: configuration, streamsWholeResponses: true, automaticMP3: true)
+        let wrapped = DulcetCachingPlaybackResource(source: resource, observe: { _, _, _ in })
+        for (start, end, expected) in [(0, 1, 2), (0, 262_143, 32_768), (450_000, 899_999, 65_536)] {
+            let holder = PlaybackOperationHolder()
+            let capture = ProgressiveCapture()
+            let outcome: DulcetPlaybackResourceLoadOutcome = await withCheckedContinuation { continuation in
+                holder.operation = wrapped.loadProgressively(.init(
+                    range: .init(start: Int64(start), endInclusive: Int64(end)), requiresAudioSignature: start == 0
+                ), receive: { data, _ in capture.receive(data) }, completion: { outcome in
+                    withExtendedLifetime(holder) { continuation.resume(returning: outcome) }
+                })
+            }
+            guard case let .loaded(_, info) = outcome else { Issue.record("Range failed"); return }
+            #expect(capture.byteCount == expected)
+            #expect(info.supportsByteRanges)
+            #expect(info.contentLength == 900_000)
+        }
+        #expect(log.observed == ["bytes=0-32767", "bytes=450000-515535"])
+    }
+}
+
+private final class AutomaticRangeValidator: DulcetPlaybackResponsePrefixValidating {
+    func validatePrefix(response: DulcetPlaybackHTTPResponse) -> DulcetPlaybackResponseValidation {
+        .rejected(error: .protocolViolation, refreshReason: nil)
+    }
+    func validate(response: DulcetPlaybackHTTPResponse, expectedContainer: DulcetAudioContainer,
+                  requestedRange: DulcetPlaybackByteRange, requiresAudioSignature: Bool) -> DulcetPlaybackResponseValidation {
+        #expect(response.statusCode == 206)
+        #expect(response.contentLength == 900_000)
+        #expect(response.body.count == requestedRange.length)
+        #expect(requiresAudioSignature == (requestedRange.start == 0))
+        return .accepted(contentInformation: .init(contentLength: 900_000, supportsByteRanges: true, container: .mp3))
+    }
+}

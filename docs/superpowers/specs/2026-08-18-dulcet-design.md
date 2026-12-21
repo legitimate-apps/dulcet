@@ -1837,8 +1837,22 @@ default. The preference is:
 
 - **Two choices:** one for an unmetered network and one for a metered one. Each is *Original* or a
   cap of 320, 256, 192, 128 or 96 kbps.
-- **Default:** *Original* on both, so a person who never opens the setting streams exactly what they
-  streamed before it existed.
+  Apple also offers *Automatic* first in both lists.
+- **Default.** Apple uses *Automatic* on both networks when there is no saved choice. Existing
+  preferences, including explicit Original, are preserved. Android and core default to Original.
+- **Automatic on Apple.** Estimate payload speed inside the first 32 KiB of a media read, excluding
+  the wait for the first packet. Count concurrent playback and preload bytes together. Keep the
+  median of the last three current-item windows for 30 seconds, forgetting it on a path change.
+  Compare against the source's exact byte length divided by catalog duration. With no estimate
+  or no known source rate, open the original. For a source above 256 kb/s and less than 1.3 times
+  its bitrate available, request MP3 at 256 kb/s using the ordinary legacy hints. This adds no
+  metadata request. One correction may replace the opening attempt in the same listening session
+  before the decoder is ready. A transport failure before measurement keeps the normal failure
+  and retry policy and requests the lighter version on retry. Never switch during playback.
+  Prepare the next item by the same rule and replace it before handover on a clear change
+  (three consecutive current-item samples or a new network path). Prefer downloads. An online
+  original request excludes lighter cache entries. Cache only complete validated representations
+  under the delivered quality. Atmos keeps its own selection rules (§29.4).
 - **Held per device, not per account.** The network belongs to the device, and there is one active
   account; signing out leaves it. It is stored in one encoded form
   (`unmetered=original;metered=192`) on both platforms. An unknown or unreadable value falls back to
@@ -1875,17 +1889,19 @@ default. The preference is:
   At that point it is the item starting; discarding it would resume the held end and prepare the
   same track again. It plays at the quality it was resolved at, and the item after it at the new one.
 - **What a transcoded stream costs.** Dulcet Server can serve cold CBR MP3 by exact byte
-  range (§28, 2026-12-21). The Apple controller still suppresses interactive seeking on
-  remote transcode plans. On the reference Navidrome server a transcode is not served by byte
-  range on its first, cold play, and declares no length then:
+  range (§28, 2026-12-21). Apple enables interactive native seeks on an Automatic MP3
+  only with a validated 206, exact total and strong ETag. Send If-Range and reject changes
+  to the tag, total or container. All other remote transcodes remain nonseekable.
+  On the reference Navidrome server a cold transcode has neither ranges nor a declared
+  length on its first play.
   - Android reports it `NotSeekable`. A pending resume position is not applied to it, and Previous
     goes to the previous track rather than restarting it.
-  - Apple follows AVFoundation's seekable ranges.
+  - Apple reports it as nonseekable even if AVFoundation reports a buffered interval.
 
   User-initiated server-offset seeking remains unavailable. Phase-2 automatic route recovery
-  uses advertised legacy `transcodeOffset:1` to resolve a new remainder at the confirmed position;
-  it does not make the seek control available on a cold transcode. The settings footnote concerns
-  that interactive seek control. A source already within the cap is not transcoded
+  resumes verified Automatic MP3 by range and otherwise uses advertised legacy
+  `transcodeOffset:1` to resolve a new remainder at the confirmed position. That remainder
+  does not support interactive seeking. A source already within the cap is not transcoded
   (above), so the cost falls only on songs a cap actually shrinks.
 - **A cap makes preloads transcoded.** A preload under a cap is a transcode, and it counts against
   the §12.8 budget. The first `Server.Busy` attributable to a preload stops transcoded preloads, and
@@ -1962,6 +1978,12 @@ decoder removal, including a prepared successor or fading tail. Only admit
 a replacement after detach. Native buffering, retries and restoration apply.
 
 ### 12.8 Gapless and preload
+
+On Apple, an Automatic stream with less than three times its playing bitrate available
+defers the next preload until 18 seconds remain. That allows six seconds of preparation
+before the longest crossfade. Use the current item's position so a seek can bring the
+boundary forward. Low task priority alone let two active decoders split the link and
+stall a 900 kb/s original at 1,500 kb/s. Discard a competing automatic preload on buffering.
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
@@ -8531,6 +8553,16 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-21 — Apple chooses streaming quality when a song opens (§12.5)**
+
+Automatic is the Apple default for an unsaved device. It can replace an opening original
+once with MP3 256 in the same session. It can re-prepare a successor before handover.
+**OBSERVED** with generated FLAC on macOS through the production loader and controller.
+At 780 kb/s and 100 ms the 300-second MP3 streams began advancing within 2.5 seconds and
+resumed within two seconds of a jump to 285 seconds. The controller tests cover saved
+preferences, a single submitted play and replacement of a stale preload. Physical radio
+behavior and audible transition quality remain **ASSUMED**.
 
 **2026-12-21 — Dulcet Server serves exact MP3 ranges during encoding (§12.5)**
 

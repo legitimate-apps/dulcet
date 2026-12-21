@@ -196,7 +196,6 @@ import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
 import com.legitimateapps.dulcet.playback.rememberPlaybackController
 import com.legitimateapps.dulcet.search.SearchAccount
-import com.legitimateapps.dulcet.core.StreamingQuality
 import com.legitimateapps.dulcet.playback.StreamingQualitySettings
 import com.legitimateapps.dulcet.playback.label
 import com.legitimateapps.dulcet.shared.R as SharedR
@@ -764,7 +763,7 @@ private fun TvStreamingQuality(defaultFocus: Boolean = false) {
             tag = "quality.$which", surfaceTag = "quality.$which.menu",
             title = stringResource(
                 if (unmetered) SharedR.string.streaming_quality_unmetered else R.string.tv_metered_networks),
-            choices = StreamingQuality.entries,
+            choices = StreamingQualitySettings.choices,
             choiceTag = { it.wireName },
             choiceLabel = { it.label(context) },
             selected = if (unmetered) preference.unmetered else preference.metered,
