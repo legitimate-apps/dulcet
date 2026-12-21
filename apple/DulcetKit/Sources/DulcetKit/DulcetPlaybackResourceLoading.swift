@@ -42,6 +42,20 @@ public struct DulcetPlaybackContentInformation: Equatable, Sendable {
     }
 }
 
+/// The first accepted response belongs to the attempt. Publish it synchronously
+/// before any byte reaches the decoder, even when the server answers with a 200.
+public final class DulcetPlaybackDelivery: @unchecked Sendable {
+    private let lock = NSLock()
+    private var first: DulcetPlaybackContentInformation?
+
+    public init() {}
+    public var information: DulcetPlaybackContentInformation? { lock.withLock { first } }
+
+    public func record(_ information: DulcetPlaybackContentInformation) {
+        lock.withLock { if first == nil { first = information } }
+    }
+}
+
 public enum DulcetPlaybackResourceLoadOutcome: Sendable {
     case loaded(data: Data, contentInformation: DulcetPlaybackContentInformation)
     case failed(error: DulcetPlaybackFailure, refreshReason: DulcetPlaybackSourceRefreshReason?)
@@ -285,23 +299,6 @@ public protocol DulcetPlaybackScopedRedirectEvaluating: DulcetPlaybackRedirectEv
     ) -> DulcetPlaybackRedirectDecision
 }
 
-/// Shared only by one controller's automatic reads. A concurrent preload consumes
-/// some of the same link. Count its bytes within the foreground window (and vice
-/// versa) so two equal shares of a fast connection do not look like two slow links.
-public final class DulcetMediaByteCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var total: UInt64 = 0
-
-    public init() {}
-
-    func add(_ bytes: Int) -> UInt64 {
-        lock.withLock {
-            total &+= UInt64(bytes)
-            return total
-        }
-    }
-}
-
 /// Performs the bytes request which the resource loader is currently satisfying.
 /// Request construction and response validation remain delegated to the core-owned collaborators.
 public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressivePlaybackResourceLoading,
@@ -312,11 +309,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private let redirectEvaluator: any DulcetPlaybackRedirectEvaluating
     private let sessionConfiguration: URLSessionConfiguration
     private let streamsWholeResponses: Bool
-    private let mediaBytes: DulcetMediaByteCounter?
     private let automaticMP3: Bool
     private var isPrefetch: Bool
     private let throughputSample: (@Sendable (Double, Int64) -> Void)?
-    private let rangeProof: (@Sendable (Bool, DulcetAudioContainer?) -> Void)?
+    private let delivery: DulcetPlaybackDelivery?
     private var rangeIdentity: RangeIdentity?
     private var openingBuffer: ProgressivePlaybackBuffer?
     private var corrected = false
@@ -379,11 +375,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         redirectEvaluator: any DulcetPlaybackRedirectEvaluating,
         sessionConfiguration: URLSessionConfiguration = .ephemeral,
         streamsWholeResponses: Bool = false,
-        mediaBytes: DulcetMediaByteCounter? = nil,
         automaticMP3: Bool = false,
         isPrefetch: Bool = false,
         throughputSample: (@Sendable (Double, Int64) -> Void)? = nil,
-        rangeProof: (@Sendable (Bool, DulcetAudioContainer?) -> Void)? = nil,
+        delivery: DulcetPlaybackDelivery? = nil,
         transportRetry: DulcetPlaybackTransportRetryPolicy = .none,
         monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
@@ -393,11 +388,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         self.redirectEvaluator = redirectEvaluator
         self.sessionConfiguration = sessionConfiguration
         self.streamsWholeResponses = streamsWholeResponses
-        self.mediaBytes = mediaBytes
         self.automaticMP3 = automaticMP3
         self.isPrefetch = isPrefetch
         self.throughputSample = throughputSample
-        self.rangeProof = rangeProof
+        self.delivery = delivery
         self.transportRetry = transportRetry
         self.monotonicNow = monotonicNow
         super.init()
@@ -410,6 +404,13 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void
     ) -> any DulcetPlaybackResourceLoadOperation {
         load(request, progressive: nil, completion: completion)
+    }
+
+    /// A transfer spanning a pause or route change is not a speed observation.
+    public func discardMeasurementWindows() {
+        lock.withLock {
+            for key in Array(transfersByTask.keys) { transfersByTask[key]?.measuresSpeed = false }
+        }
     }
 
     public func promoteFromPrefetch() {
@@ -474,9 +475,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
             validatePrefix: { [weak self] response in
                 let verdict = prefixValidator.validatePrefix(response: response)
                 if case let .accepted(info) = verdict, self?.automaticMP3 == true {
-                    self?.rangeProof?(false, info.container)
-                    return .accepted(contentInformation: .init(contentLength: info.contentLength,
-                        supportsByteRanges: false, container: info.container))
+                    let accepted = DulcetPlaybackContentInformation(contentLength: info.contentLength,
+                        supportsByteRanges: false, container: info.container)
+                    self?.delivery?.record(accepted)
+                    return .accepted(contentInformation: accepted)
                 }
                 return verdict
             },
@@ -572,6 +574,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     /// cancels a stalled in-flight read that has not received bytes yet so it moves to the new path
     /// immediately instead of waiting out a stale socket timeout).
     public func wakeTransportRetries(topologyChanged: Bool) {
+        if topologyChanged { discardMeasurementWindows() }
         lock.lock()
         let operations = Array(activeRetries.values)
         let session = initializedSession
@@ -728,7 +731,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 mediaRequest.allowsConstrainedNetworkAccess = mediaRequest.allowsConstrainedNetworkAccess && self.sessionConfiguration.allowsConstrainedNetworkAccess
                 let task = self.sessionForLoading().dataTask(with: mediaRequest)
                 if prefetch { task.priority = URLSessionTask.lowPriority }
-                self.setTaskCompletion(taskIdentifier: task.taskIdentifier, receive: progressive.map { buffer in
+                self.setTaskCompletion(taskIdentifier: task.taskIdentifier, prefetch: prefetch, receive: progressive.map { buffer in
                     { @Sendable data, response in buffer.append(data, response: response) }
                 }, bodySnapshot: progressive.map { buffer in
                     { @Sendable in buffer.snapshot() }
@@ -822,9 +825,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                         }
                         let proven = http.statusCode == 206 && identity.tag != nil &&
                             identity.length == Self.resourceTotalLength(in: http)
-                        self.rangeProof?(proven, identity.container)
-                        completion(.loaded(data: body, contentInformation: .init(contentLength: identity.length,
-                            supportsByteRanges: proven, container: identity.container)))
+                        let accepted = DulcetPlaybackContentInformation(contentLength: identity.length,
+                            supportsByteRanges: proven, container: identity.container)
+                        self.delivery?.record(accepted)
+                        completion(.loaded(data: body, contentInformation: accepted))
                     case let .rejected(rejection, refreshReason):
                         if endedShort {
                             failTransport(Self.closedFailure(for: error), error)
@@ -898,7 +902,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     }
 
     private func setTaskCompletion(
-        taskIdentifier: Int,
+        taskIdentifier: Int, prefetch: Bool,
         receive: (@Sendable (Data, URLResponse?) -> Void)? = nil,
         bodySnapshot: (@Sendable () -> Data)? = nil,
         progress: (@Sendable () -> Void)? = nil,
@@ -908,6 +912,8 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         lock.lock()
         transfersByTask[taskIdentifier] = PlaybackTransfer(completion: completion, cancellation: cancellation,
             receive: receive, bodySnapshot: bodySnapshot, progress: progress)
+        // A promoted item may still have a low-priority task in flight.
+        transfersByTask[taskIdentifier]?.measuresSpeed = !prefetch
         lock.unlock()
     }
 
@@ -923,8 +929,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         lock.lock()
         if transfersByTask[taskIdentifier] != nil { receivedBytes &+= UInt64(data.count) }
         let sample = throughputSample == nil || corrected ? nil :
-            transfersByTask[taskIdentifier]?.measure(data.count, now: ProcessInfo.processInfo.systemUptime,
-                sharedTotal: mediaBytes?.add(data.count))
+            transfersByTask[taskIdentifier]?.measure(data.count, now: Date.timeIntervalSinceReferenceDate)
         transfersByTask[taskIdentifier]?.retain(data)
         let receive = transfersByTask[taskIdentifier]?.receive
         let response = transfersByTask[taskIdentifier]?.response
@@ -994,24 +999,28 @@ struct PlaybackTransfer {
     private var sampleBytes = 0
     private var windowTarget = 32 * 1024
 
-    private var windowStartBytes: UInt64?
+    var measuresSpeed = true
 
-    mutating func measure(_ bytes: Int, now: TimeInterval, sharedTotal: UInt64? = nil) -> Double? {
+    mutating func measure(_ bytes: Int, now: TimeInterval) -> Double? {
+        guard measuresSpeed else { return nil }
+        // Wall time includes suspension. A 32 KiB window spanning two seconds
+        // cannot distinguish a suspended process from missing network progress.
+        if let start = sampleStart, now < start || now - start > 2 {
+            sampleStart = nil
+            sampleBytes = 0
+            windowTarget = 32 * 1024
+        }
         sampleBytes += bytes
         guard let start = sampleStart else {
             if sampleBytes >= 1024 {
                 sampleStart = now
-                windowStartBytes = sharedTotal
                 windowTarget = max(16 * 1024, windowTarget - sampleBytes)
                 sampleBytes = 0
             }
             return nil
         }
         guard sampleBytes >= windowTarget, now > start else { return nil }
-        var payload = UInt64(sampleBytes)
-        if let sharedTotal, let windowStartBytes { payload = sharedTotal &- windowStartBytes }
-        windowStartBytes = sharedTotal
-        let kbps = Double(payload) * 0.008 / (now - start)
+        let kbps = Double(sampleBytes) * 0.008 / (now - start)
         sampleStart = now
         sampleBytes = 0
         windowTarget = 32 * 1024

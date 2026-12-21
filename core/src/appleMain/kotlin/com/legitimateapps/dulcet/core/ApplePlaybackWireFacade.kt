@@ -103,6 +103,15 @@ public class ApplePlaybackWireClient(
         operationName = "playback.apple-resource",
     )
 
+    /** A background successor has no opening payload yet. Read its catalog rate
+     * before choosing a representation, without measuring the prefetch itself. */
+    public fun startSourceBitRate(
+        rawId: String,
+        completion: (Int) -> Unit,
+    ): ApplePlaybackWireOperation = ApplePlaybackWireOperationImpl(scope) {
+        completion(wireClient.sourceBitRateKbps(rawId) ?: 0)
+    }
+
     public fun startResolve(
         request: PlaybackResolveRequest,
         completion: (ApplePlaybackResolutionOutcomeDto) -> Unit,

@@ -1,12 +1,11 @@
 package com.legitimateapps.dulcet.server.media
 
 import java.nio.file.Path
+import java.nio.file.Files
 import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.selects.select
+import java.util.concurrent.Semaphore
 
 /** One output format the server can encode to: the container, the codec and its MIME type. */
 data class OutputFormat(val name: String, val container: String, val codec: String, val contentType: String, val suffix: String) {
@@ -60,33 +59,42 @@ data class OutputFormat(val name: String, val container: String, val codec: Stri
 class TranscodeBusyException : Exception("Transcode capacity reached")
 
 class Transcoder(private val ffmpeg: String) {
-    private val slots = java.util.concurrent.Semaphore(4, true)
-    // Only three of four slots may be held by speculative reads and continuations.
-    private val continuations = Channel<Unit>(3).apply { repeat(3) { trySend(Unit) } }
+    private val slots = Semaphore(4, true)
+    private val background = Semaphore(3)
 
-    internal suspend fun mp3Block(source: Path, rate: Int, startMillis: Long, frames: Int, promoted: Deferred<Unit>): Process {
-        val command = listOf(ffmpeg, "-nostdin", "-loglevel", "error", "-ss", "${startMillis}ms") +
-            AUDIO_INPUT_ARGS + listOf("-i", source.toString(), "-map", "0:a:0", "-vn", "-sn", "-dn",
-                "-ar", "48000", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "${rate}k", "-reservoir", "0",
+    internal data class EncoderBuild(val executable: Path, val identity: SourceIdentity, val version: String)
+    private var build: EncoderBuild? = null
+
+    // A silent frame carries LAME's identifier. Include it with ffmpeg and
+    // libavcodec versions. Re-probe only after the executable changes.
+    @Synchronized
+    internal fun mp3Version(prefetch: Boolean): EncoderBuild {
+        val executable = if ('/' in ffmpeg) Path.of(ffmpeg) else System.getenv("PATH").split(java.io.File.pathSeparator)
+            .map { Path.of(it, ffmpeg) }.first { Files.isExecutable(it) }
+        val identity = SourceIdentity.read(executable)
+        build?.let { if (it.executable == executable && it.identity == identity) return it }
+        val probe = admitted(listOf(ffmpeg, "-nostdin", "-f", "lavfi", "-i", "anullsrc=r=48000",
+            "-c:a", "libmp3lame", "-frames:a", "1", "-f", "mp3", "-"), opening = !prefetch, probe = true)
+        val output = probe.inputStream.use { it.readBytes() }.decodeToString()
+        check(probe.waitFor() == 0)
+        val version = output.substringBefore("Input #") + Regex("LAME[0-9.]+").find(output)?.value.orEmpty()
+        return EncoderBuild(executable, identity, version).also { build = it }
+    }
+
+    internal fun mp3Block(source: Path, rate: Int, startMillis: Long, frames: Int, opening: Boolean): Process {
+        // The resampler can consume a one-sample clip without emitting anything.
+        // Complete an existing final input frame only. Empty input remains empty.
+        val tiny = if (frames <= 4) listOf("-af", "asetnsamples=n=128:p=1") else emptyList()
+        val seek = if (startMillis > 0) listOf("-ss", "${startMillis}ms") else emptyList()
+        val command = listOf(ffmpeg, "-nostdin", "-xerror", "-loglevel", "error") + seek +
+            AUDIO_INPUT_ARGS + listOf("-i", source.toString(), "-map", "0:a:0", "-vn", "-sn", "-dn") + tiny +
+            listOf("-ar", "48000", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "${rate}k", "-reservoir", "0",
                 "-write_xing", "0", "-id3v2_version", "0", "-frames:a", frames.toString(), "-f", "mp3", "-")
-        // Play can join a prefetch that has not obtained its background permit yet.
-        val opening = select<Boolean> {
-            promoted.onAwait { true }
-            continuations.onReceive { false }
-        }
-        try {
-            if (opening) {
-                if (!slots.tryAcquire(500, java.util.concurrent.TimeUnit.MILLISECONDS)) throw TranscodeBusyException()
-            } else slots.acquire()
-            return launch(command).also { if (!opening) it.onExit().whenComplete { _, _ -> continuations.trySend(Unit) } }
-        } catch (error: Throwable) {
-            if (!opening) continuations.trySend(Unit)
-            throw error
-        }
+        return admitted(command, opening)
     }
 
     val active: Boolean get() = slots.availablePermits() < 4
-    fun start(source: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?, offsetSeconds: Int): Process {
+    fun start(source: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?, offsetSeconds: Int, prefetch: Boolean = false): Process {
         val command = buildList {
             add(ffmpeg); add("-hide_banner"); add("-loglevel"); add("error"); add("-nostdin")
             if (offsetSeconds > 0) { add("-ss"); add(offsetSeconds.toString()) }
@@ -95,16 +103,27 @@ class Transcoder(private val ffmpeg: String) {
             addAll(format.ffmpegArgs(bitrateKbps, channels))
             add("-")
         }
-        if (!slots.tryAcquire()) throw TranscodeBusyException()
-        return launch(command)
+        return admitted(command, opening = !prefetch)
     }
 
-    private fun launch(command: List<String>): Process {
-        return try {
-            ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start().also { process ->
-                process.onExit().whenComplete { _, _ -> slots.release() }
+    private fun admitted(command: List<String>, opening: Boolean, probe: Boolean = false): Process {
+        if (!opening && !background.tryAcquire()) throw TranscodeBusyException()
+        val admitted = slots.tryAcquire()
+        try {
+            if (!admitted) throw TranscodeBusyException()
+            val builder = ProcessBuilder(command)
+            if (probe) builder.redirectErrorStream(true) else builder.redirectError(ProcessBuilder.Redirect.DISCARD)
+            return builder.start().also { process ->
+                process.onExit().whenComplete { _, _ ->
+                    slots.release()
+                    if (!opening) background.release()
+                }
             }
-        } catch (error: Exception) { slots.release(); throw error }
+        } catch (error: Throwable) {
+            if (admitted) slots.release()
+            if (!opening) background.release()
+            throw error
+        }
     }
 }
 

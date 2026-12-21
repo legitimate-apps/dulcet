@@ -2021,12 +2021,13 @@ extension PlaybackResourceLoadingTests {
 
 extension PlaybackResourceLoadingTests {
     @Test
-    func preloadTrafficCountsTowardTheSharedLinkRate() {
-        let counter = DulcetMediaByteCounter()
+    func prefetchAndSuspendedWindowsNeverReportSpeed() {
         var transfer = PlaybackTransfer(completion: { _, _, _ in }, cancellation: {}, receive: nil)
-        #expect(transfer.measure(1024, now: 1, sharedTotal: counter.add(1024)) == nil)
-        _ = counter.add(31 * 1024)
-        #expect(transfer.measure(31 * 1024, now: 1.5, sharedTotal: counter.add(31 * 1024)) == 1015.808)
+        #expect(transfer.measure(1024, now: 1) == nil)
+        #expect(transfer.measure(31 * 1024, now: 32) == nil)
+        transfer.measuresSpeed = false
+        #expect(transfer.measure(32 * 1024, now: 32.1) == nil)
+        #expect(transfer.measure(32 * 1024, now: 32.2) == nil)
     }
 
     @Test

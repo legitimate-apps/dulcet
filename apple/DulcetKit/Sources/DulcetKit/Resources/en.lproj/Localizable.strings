@@ -182,7 +182,7 @@
 "settings.streamingQuality.limitedFootnote" = "Limited means a personal hotspot or Low Data Mode. Changes apply to the next song.";
 "settings.streamingQuality.footnote" = "Changes apply to the next song. Downloads keep the original quality.";
 "settings.streamingQuality.automatic" = "Automatic";
-"settings.streamingQuality.automaticFootnote" = "Plays the original when your connection can keep up, and a lighter version when it can't.";
+"settings.streamingQuality.automaticFootnote" = "Automatic plays the original when your connection can keep up, and a lighter version when it can't.";
 "settings.streamingQuality.original" = "Original";
 "settings.streamingQuality.kbps" = "%@ kbps";
 "account.remove.confirm.title" = "Sign Out of This Server?";

@@ -323,6 +323,29 @@ class RestTest {
     }
 
     @Test
+    fun busyPreloadsHaveNoMediaHeadersAndCannotStealTheOpeningSlot() = testApplication {
+        application { dulcetModule(ctx) }
+        val url = "/rest/stream?u=alice&p=alice-pw&v=1.16.1&c=t&id=${songIds[0]}&format=mp3&maxBitRate=256"
+        val source = ctx.config.dataFolder.resolve("long.flac")
+        Fixtures.track(source, seconds = 120.0)
+        // Do not drain stdout. A full pipe holds each process in its slot.
+        val live = mutableListOf<Process>()
+        try {
+            repeat(3) { live += ctx.transcoder.mp3Block(source, 320, 0, 5000, opening = false) }
+            for (purpose in listOf("Purpose", "Sec-Purpose")) {
+                val busy = client.get(url) { header(purpose, "prefetch"); header("Range", "bytes=0-1") }
+                assertEquals(HttpStatusCode.TooManyRequests, busy.status)
+                assertEquals("1", busy.headers["Retry-After"])
+                for (key in listOf("ETag", "Accept-Ranges", "Content-Range")) assertNull(busy.headers[key])
+            }
+            assertEquals(HttpStatusCode.TooManyRequests, client.get(url) { header("Range", "bytes=100-101") }.status)
+            assertEquals(HttpStatusCode.PartialContent, client.get(url) { header("Range", "bytes=0-1") }.status)
+        } finally {
+            live.forEach { it.destroyForcibly(); it.waitFor() }
+        }
+    }
+
+    @Test
     fun mp3RangesAndFullResponsesHaveOneExactRepresentation() = testApplication {
         application { dulcetModule(ctx) }
         val args = "u=alice&p=alice-pw&v=1.16.1&c=t&id=${songIds[0]}"

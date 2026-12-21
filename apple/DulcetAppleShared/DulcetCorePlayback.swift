@@ -104,6 +104,19 @@ final class DulcetCorePlaybackWireSource: @unchecked Sendable {
     }
 }
 
+extension DulcetPlaybackContentInformation {
+    /// Container alone cannot distinguish the original MP3 from a capped MP3.
+    /// Use the entire representation (including VBR), allowing one second of
+    /// catalog rounding and the final encoder frame. Never infer from a range size.
+    func exceedsMP3Cap(_ requested: String, track: DulcetTrack) -> Bool {
+        guard track.sourceContainer == .mp3, let cap = Int(requested),
+              let duration = track.duration, duration > .zero else { return false }
+        let parts = duration.components
+        let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+        return Double(contentLength) > Double(cap) * 125 * (seconds + 1.05)
+    }
+}
+
 /// Per-attempt observations. Never keep the transport alive after the player releases it.
 @MainActor
 final class DulcetQualityRead {
@@ -111,13 +124,15 @@ final class DulcetQualityRead {
     let track: DulcetTrack
     let quality: StreamingQuality
     weak var resource: DulcetURLSessionPlaybackResource?
-    var mediaBytes: DulcetMediaByteCounter?
-    var hasRanges = false
-    var delivered: DulcetAudioContainer?
+    let delivery = DulcetPlaybackDelivery()
+    var hasRanges: Bool { delivery.information?.supportsByteRanges == true }
+    var deliveredMP3Cap: Bool {
+        guard let info = delivery.information, info.container == .mp3 else { return false }
+        return !info.exceedsMP3Cap(quality.wireName, track: track)
+    }
     var committed = false
     var measured = false
     var sample: (@Sendable (Double, Int64) -> Void)?
-    var proof: (@Sendable (Bool, DulcetAudioContainer?) -> Void)?
 
     init(attempt: String, track: DulcetTrack, quality: StreamingQuality) {
         self.attempt = attempt
@@ -158,11 +173,10 @@ enum DulcetCorePlaybackPlanFactory {
             expectedContainer: expectedContainer,
             source: source ?? DulcetCorePlaybackWireSource(client: client),
             fixtureRequestOrigin: fixtureRequestOrigin,
-            mediaBytes: qualityRead?.mediaBytes,
             automaticMP3: qualityRead?.quality == .kbps256 && corePlan.isTranscoded,
             prefetch: prefetch,
             sample: qualityRead?.sample,
-            proof: qualityRead?.proof
+            delivery: qualityRead?.delivery
         )
         qualityRead?.resource = resource.sessionResource
         return DulcetPlaybackPlan(
@@ -187,11 +201,10 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
         expectedContainer: DulcetAudioContainer,
         source: DulcetCorePlaybackWireSource,
         fixtureRequestOrigin: String?,
-        mediaBytes: DulcetMediaByteCounter?,
         automaticMP3: Bool,
         prefetch: Bool,
         sample: (@Sendable (Double, Int64) -> Void)?,
-        proof: (@Sendable (Bool, DulcetAudioContainer?) -> Void)?
+        delivery: DulcetPlaybackDelivery?
     ) {
         self.source = source
         // The collaborators never retain this resource: otherwise resource -> session ->
@@ -203,11 +216,10 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
             validator: context,
             redirectEvaluator: context,
             streamsWholeResponses: plan.isTranscoded,
-            mediaBytes: mediaBytes,
             automaticMP3: automaticMP3,
             isPrefetch: prefetch,
             throughputSample: sample,
-            rangeProof: proof,
+            delivery: delivery,
             // A short network loss mid-song is ridden out from the buffer (spec §12.9).
             transportRetry: .playback
         )
@@ -562,8 +574,7 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
                 let qualityChanged = path.status == .satisfied && self.policy.setNetwork(
                     network: path.isExpensive || path.isConstrained ? .metered : .unmetered)
                 if changed { self.onPathChange?() }
-                // Path invalidation already re-prepares Automatic with an empty history.
-                if qualityChanged && !(changed && self.currentQuality == .automatic) { self.onQualityChange?() }
+                if qualityChanged { self.onQualityChange?() }
                 ConnectionNetworkEvents.shared.topologyChanged()
             }
         }

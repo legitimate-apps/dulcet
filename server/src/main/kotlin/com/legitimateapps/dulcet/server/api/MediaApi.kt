@@ -4,6 +4,7 @@ import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.fold
 import com.legitimateapps.dulcet.server.lyrics.LyricsText
 import com.legitimateapps.dulcet.server.media.OutputFormat
+import com.legitimateapps.dulcet.server.media.SourceIdentity
 import com.legitimateapps.dulcet.server.media.Mp3Cache
 import com.legitimateapps.dulcet.server.media.Mp3Layout
 import io.ktor.http.ContentType
@@ -74,21 +75,32 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
      */
     suspend fun transcode(call: Call, media: Media, format: OutputFormat, bitrate: Int, channels: Int?, offset: Int, legacy: Boolean = false) {
         val type = ContentType.parse(format.contentType)
+        val prefetch = listOf("Purpose", "Sec-Purpose").any {
+            call.ktor.request.headers[it]?.contains("prefetch", ignoreCase = true) == true
+        }
         if (offset > 0) {
-            val process = withContext(Dispatchers.IO) { ctx.transcoder.start(media.path, format, bitrate, channels, offset) }
+            val process = withContext(Dispatchers.IO) { ctx.transcoder.start(media.path, format, bitrate, channels, offset, prefetch) }
             call.ktor.respond(ProcessContent(process, type, null, null))
             return
         }
-        val stamp = "${media.path}|${withContext(Dispatchers.IO) { Files.getLastModifiedTime(media.path).toMillis() }}|${format.name}|$bitrate|${channels ?: 0}"
-        val key = java.security.MessageDigest.getInstance("SHA-256").digest(stamp.toByteArray()).take(16).joinToString("") { "%02x".format(it) }
+        val identity = withContext(Dispatchers.IO) { SourceIdentity.read(media.path) }
+        val stamp = "${media.path}|$identity|${format.name}|$bitrate|${channels ?: 0}"
+        fun digest(value: String) = java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+            .take(16).joinToString("") { "%02x".format(it) }
         if (legacy && format == OutputFormat.MP3 && channels == null && bitrate in Mp3Layout.rates &&
             media.duration > 0 && media.duration <= Int.MAX_VALUE) {
-            val layout = Mp3Layout(bitrate, media.duration)
-            val tag = "cbr1-$key-${layout.length}"
-            val path = cacheRoot.resolve(key.take(2)).resolve("$tag.mp3")
-            serveMp3(call, ctx.mp3Cache.File(media.path, path, layout), "\"$tag\"")
+            withContext(Dispatchers.IO) {
+                val layout = Mp3Layout(bitrate, media.duration)
+                val opening = !prefetch && call.ktor.request.headers[HttpHeaders.Range]?.startsWith("bytes=0-") != false
+                val encoder = ctx.transcoder.mp3Version(prefetch = !opening)
+                val key = digest("$stamp|$encoder")
+                val tag = "cbr2-$key-${layout.length}"
+                val path = cacheRoot.resolve(key.take(2)).resolve("$tag.blocks")
+                ctx.mp3Cache.File(media.path, path, layout, identity, encoder).use { serveMp3(call, it, "\"$tag\"", prefetch) }
+            }
             return
         }
+        val key = digest(stamp)
         val cached = cacheRoot.resolve(key.take(2)).resolve("$key.${format.suffix}")
         if (!Files.isRegularFile(cached) && call.ktor.request.headers[HttpHeaders.Range] != null) {
             withContext(Dispatchers.IO) {
@@ -96,7 +108,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 val temporary = Files.createTempFile(cached.parent, key, ".part")
                 var process: Process? = null
                 try {
-                    process = ctx.transcoder.start(media.path, format, bitrate, channels, 0)
+                    process = ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch)
                     Files.newOutputStream(temporary).use { out -> process.inputStream.copyTo(out) }
                     if (process.waitFor() == 0) Files.move(temporary, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
                 } finally {
@@ -112,7 +124,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         withContext(Dispatchers.IO) { Files.createDirectories(cached.parent) }
         val temporary = withContext(Dispatchers.IO) { Files.createTempFile(cached.parent, key, ".part") }
         val process = try {
-            withContext(Dispatchers.IO) { ctx.transcoder.start(media.path, format, bitrate, channels, 0) }
+            withContext(Dispatchers.IO) { ctx.transcoder.start(media.path, format, bitrate, channels, 0, prefetch) }
         } catch (error: Exception) { Files.deleteIfExists(temporary); throw error }
         try { call.ktor.respond(ProcessContent(process, type, temporary, cached)) }
         catch (error: Exception) { process.destroyForcibly(); Files.deleteIfExists(temporary); throw error }
@@ -318,13 +330,11 @@ private fun containerOf(suffix: String): String = when (suffix.lowercase()) {
     else -> suffix.lowercase()
 }
 
-private suspend fun serveMp3(call: Call, file: Mp3Cache.File, tag: String) {
+private suspend fun serveMp3(call: Call, file: Mp3Cache.File, tag: String, prefetch: Boolean) {
     val length = file.layout.length
     val headers = call.ktor.request.headers
     val range = headers[HttpHeaders.Range]?.takeIf { (headers[HttpHeaders.IfRange] ?: tag) == tag }
         ?.let { parseRange(it, length) }
-    call.ktor.response.headers.append(HttpHeaders.ETag, tag)
-    call.ktor.response.headers.append(HttpHeaders.AcceptRanges, "bytes")
     if (range != null && range.first < 0) {
         call.ktor.response.headers.append(HttpHeaders.ContentRange, "bytes */$length")
         call.ktor.respond(HttpStatusCode.RequestedRangeNotSatisfiable, "")
@@ -333,8 +343,11 @@ private suspend fun serveMp3(call: Call, file: Mp3Cache.File, tag: String) {
     val start = range?.first ?: 0L
     val end = range?.last ?: length - 1
     // Acquire before committing response headers so a saturated encoder can still return 429.
-    val prefetch = listOf("Purpose", "Sec-Purpose").any { headers[it]?.contains("prefetch", ignoreCase = true) == true }
-    withContext(Dispatchers.IO) { file.available(start, opening = !prefetch) }
+    val opening = !prefetch && start == 0L
+    if (start / file.layout.block != end / file.layout.block) file.admitStream(opening)
+    val first = file.block(start, opening)
+    call.ktor.response.headers.append(HttpHeaders.ETag, tag)
+    call.ktor.response.headers.append(HttpHeaders.AcceptRanges, "bytes")
     if (range != null) call.ktor.response.headers.append(HttpHeaders.ContentRange, "bytes $start-$end/$length")
     call.ktor.respond(object : OutgoingContent.WriteChannelContent() {
         override val contentType = ContentType.parse("audio/mpeg")
@@ -342,18 +355,14 @@ private suspend fun serveMp3(call: Call, file: Mp3Cache.File, tag: String) {
         override val status = if (range == null) HttpStatusCode.OK else HttpStatusCode.PartialContent
         override suspend fun writeTo(channel: ByteWriteChannel) {
             withContext(Dispatchers.IO) {
-                RandomAccessFile(file.path.toFile(), "r").use { input ->
-                    input.seek(start)
-                    val buffer = ByteArray(32768)
-                    var position = start
-                    while (position <= end) {
-                        val ready = file.available(position, opening = false)
-                        val count = minOf(minOf(ready, buffer.size).toLong(), end - position + 1).toInt()
-                        input.readFully(buffer, 0, count)
-                        channel.writeFully(buffer, 0, count)
-                        channel.flush()
-                        position += count
-                    }
+                var position = start
+                while (position <= end) {
+                    val bytes = if (position == start) first else file.continuation(position)
+                    val offset = (position % file.layout.block).toInt()
+                    val count = minOf((bytes.size - offset).toLong(), end - position + 1).toInt()
+                    channel.writeFully(bytes, offset, offset + count)
+                    channel.flush()
+                    position += count
                 }
             }
         }

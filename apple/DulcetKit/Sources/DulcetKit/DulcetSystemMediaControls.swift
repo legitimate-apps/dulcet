@@ -22,6 +22,9 @@ public enum DulcetRemotePlaybackCommand: Equatable, Sendable {
 }
 
 public struct DulcetRemoteCommandCapabilities: Equatable, Sendable {
+    /// Granted by the controller for one attempt, never inherited by a
+    /// replacement in the same session or by a preloaded successor.
+    public let seekableAttempt: DulcetPlaybackAttemptID?
     public let allowsNext: Bool
     public let allowsPrevious: Bool
     public let allowsRating: Bool
@@ -29,12 +32,14 @@ public struct DulcetRemoteCommandCapabilities: Equatable, Sendable {
     public let isFavourite: Bool
 
     public init(
+        seekableAttempt: DulcetPlaybackAttemptID? = nil,
         allowsNext: Bool = false,
         allowsPrevious: Bool = false,
         allowsRating: Bool = false,
         allowsFavourite: Bool = false,
         isFavourite: Bool = false
     ) {
+        self.seekableAttempt = seekableAttempt
         self.allowsNext = allowsNext
         self.allowsPrevious = allowsPrevious
         self.allowsRating = allowsRating

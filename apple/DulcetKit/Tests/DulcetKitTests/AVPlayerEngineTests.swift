@@ -2565,6 +2565,23 @@ struct AVPlayerEngineTests {
     }
 
     @Test @MainActor
+    func bufferedDecoderRangesCannotAuthorizeSystemSeeking() async {
+        let controls = RecordingSystemMediaControls()
+        let router = RecordingRemoteCommandRouter()
+        let engine = DulcetAVPlayerEngine(
+            clock: ManualAVPlayerEngineClock(), usesAVFoundationMediaStack: false,
+            systemMediaControls: controls, remoteCommandRouter: router
+        )
+        let item = plan()
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: item))
+        engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
+        #expect(controls.publications.last?.seekability != .seekable)
+        #expect(!controls.send(.seek(sessionID: item.playbackSessionID, position: 12)))
+        #expect(router.commands.isEmpty)
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    @Test @MainActor
     func aMainThreadRemoteCommandCallsTheCoreRouterOutsideTheEngineQueue() async {
         let controls = RecordingSystemMediaControls()
         let queue = DispatchQueue(label: "dulcet.tests.remote-reentry")
@@ -4348,6 +4365,7 @@ struct AVPlayerEngineTests {
         let mediaControls = RecordingSystemMediaControls()
         let router = RecordingRemoteCommandRouter()
         let capabilities = DulcetRemoteCommandCapabilities(
+            seekableAttempt: .init("current-attempt"),
             allowsNext: true,
             allowsPrevious: true,
             allowsRating: true,

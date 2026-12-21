@@ -1841,16 +1841,18 @@ default. The preference is:
 - **Default.** Apple uses *Automatic* on both networks when there is no saved choice. Existing
   preferences, including explicit Original, are preserved. Android and core default to Original.
 - **Automatic on Apple.** Estimate payload speed inside the first 32 KiB of a media read, excluding
-  the wait for the first packet. Count concurrent playback and preload bytes together. Keep the
+  the wait for the first packet. Exclude low-priority and preload transfers. Drop interrupted
+  windows on pause or path change and discard windows spanning more than two seconds. Keep the
   median of the last three current-item windows for 30 seconds, forgetting it on a path change.
   Compare against the source's exact byte length divided by catalog duration. With no estimate
   or no known source rate, open the original. For a source above 256 kb/s and less than 1.3 times
-  its bitrate available, request MP3 at 256 kb/s using the ordinary legacy hints. This adds no
+  its bitrate available, request MP3 at 256 kb/s using the ordinary legacy hints. Opening the original adds no
   metadata request. One correction may replace the opening attempt in the same listening session
   before the decoder is ready. A transport failure before measurement keeps the normal failure
-  and retry policy and requests the lighter version on retry. Never switch during playback.
-  Prepare the next item by the same rule and replace it before handover on a clear change
-  (three consecutive current-item samples or a new network path). Prefer downloads. An online
+  and retry policy. On retry, respect the 256 kb/s source cutoff, using the usual getSong
+  check if the source rate is unknown. Never switch during playback. Record delivered format
+  and range support before handing bytes to the decoder. The controller decides seekability
+  for both the app and remote controls. Prefer downloads. An online
   original request excludes lighter cache entries. Cache only complete validated representations
   under the delivered quality. Atmos keeps its own selection rules (§29.4).
 - **Held per device, not per account.** The network belongs to the device, and there is one active
@@ -1984,6 +1986,9 @@ defers the next preload until 18 seconds remain. That allows six seconds of prep
 before the longest crossfade. Use the current item's position so a seek can bring the
 boundary forward. Low task priority alone let two active decoders split the link and
 stall a 900 kb/s original at 1,500 kb/s. Discard a competing automatic preload on buffering.
+For a remote successor with unknown bitrate, ask getSong in the background before opening
+it. Apply §12.5 once. Change that choice at most once before handover, only if three fresh
+foreground windows since preparation all select the other quality.
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
@@ -8554,6 +8559,13 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-21 — Automatic streaming review (§12.5, §12.8)**
+
+**OBSERVED** in Mp3CacheTest and RestTest, a pinned cache file owns both data and
+readiness. Failed and empty blocks stay unreadable. Busy prefetch requests receive 429
+and Retry-After. Apple controller and engine tests exercise immediate Ready, restored
+positions, remote seek permission and the single change of a prepared song.
+
 **2026-12-21 — Apple chooses streaming quality when a song opens (§12.5)**
 
 Automatic is the Apple default for an unsaved device. It can replace an opening original
@@ -8571,13 +8583,13 @@ MPEG-1 constant bitrate, positive catalog duration and no time offset can serve 
 200 or single-range 206 immediately from the same representation. Its strong ETag, byte
 count and ranges are stable as the cache fills. No estimate flag is needed. At 48 kHz,
 each 1152-sample frame occupies three bytes per kb/s. Round the duration to samples,
-round up to whole frames and add one flush frame. End on that boundary, filling a short
-decode with complete silent frames. Omit metadata headers and disable the bit reservoir.
+round up to whole frames and add one flush frame. End on that boundary, padding only a clean, nonempty
+short final block with complete silent frames. Omit metadata headers and disable the bit reservoir.
 
 Readers share each three-second block. A distant range starts at its block with 600 ms
 of discarded preroll where available. On disconnect, finish only work already requested.
 Prefetch requests marked with `Purpose: prefetch` or `Sec-Purpose: prefetch` and continuation
-blocks can use three of four encoder slots. Opening a queued block promotes that same job.
+blocks and scattered ranges share three of four encoder slots. Reserve the fourth for openings.
 Unmarked reads are indistinguishable from foreground requests. This changes neither
 `transcodeOffset` nor negotiated `getTranscodeStream`, downloads or Dulcet API v1.
 

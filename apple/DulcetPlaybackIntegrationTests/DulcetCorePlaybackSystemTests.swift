@@ -327,6 +327,37 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                        "A failure before first audio must keep the resumed start's recovery baseline")
     }
 
+    func testAutomaticOpeningCorrectionRestoresTheSavedPositionByRange() async throws {
+        let seed = makeFixture(tracks: ["a"])
+        seed.controller.replaceQueueAndPlay(seed.intent(startIndex: 0))
+        let outgoing = try await seed.waitForPrepare(rawID: "a")
+        seed.emit(.ready(attemptID: outgoing, duration: 120, seekability: .seekable))
+        seed.emit(.playbackProgressBegan(attemptID: outgoing, wallClock: Date(), mediaPosition: 90))
+        seed.emit(.paused(attemptID: outgoing, position: 90))
+        await seed.waitFor { seed.queue.snapshot().snapshot?.currentSession?.phase == "Paused" }
+
+        let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
+        let engine = RecordingCommandEngine()
+        let controller = DulcetCorePlaybackController(queueClient: queue, engine: engine, catalog: seed.tracks)
+        defer { controller.disconnect(); queue.close() }
+        controller.configure(account: account(provider))
+        let suite = "quality-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        controller.restorePersistedQueue(with: seed.tracks, catalogCoverage: .wholeLibrary)
+        await seed.waitFor { engine.count("prepare") == 1 }
+        let first = try XCTUnwrap(controller.currentRead)
+        controller.mediaSample(first.attempt, kbps: 780, total: 30_000_000)
+        await seed.waitFor { engine.count("prepare") == 2 }
+        let corrected = try XCTUnwrap(controller.currentRead)
+        XCTAssertNotEqual(first.attempt, corrected.attempt)
+        corrected.delivery.record(.init(contentLength: 3_840_000, supportsByteRanges: true, container: .mp3))
+        controller.receiveEngineEvent(.ready(attemptID: .init(corrected.attempt), duration: 120, seekability: .seekable))
+        await seed.waitFor { engine.commands.last { $0.kind == "seek" }?.position == 90 }
+        XCTAssertEqual(engine.commands.last { $0.kind == "seek" }?.position, 90)
+    }
+
     /// A relaunch presents every persisted AutoPlay row, not only the ones the device cache can
     /// still name (OBSERVED on an iPhone, 2026-12-08: seven AutoPlay rows before the kill, one
     /// after). The core keeps all four rows; the catalog starts with just the current track and
@@ -1730,6 +1761,41 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .mp3)
     }
 
+    func testAutomaticRetryDoesNotRaiseALowSource() async throws {
+        let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac)
+        let suite = "quality-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        fixture.controller.noteSourceRate(256, for: fixture.tracks[0].id)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.failedBeforeStart(attemptID: first, error: .transport))
+        await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+        fixture.controller.send(.retry)
+        _ = try await fixture.waitForPrepare(rawID: "a", after: 1)
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .flac)
+    }
+
+    func testAutomaticProofIsVisibleAtTheEarliestReady() async throws {
+        let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac)
+        let suite = "quality-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        fixture.controller.streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000)
+        let corrected = try await fixture.waitForPrepare(rawID: "a", after: 1)
+        let read = try XCTUnwrap(fixture.controller.currentRead)
+        // Deliberately no suspension between accepting the response and observing Ready.
+        read.delivery.record(.init(contentLength: 3_840_000, supportsByteRanges: true, container: .mp3))
+        fixture.controller.receiveEngineEvent(.ready(attemptID: corrected, duration: 120, seekability: .seekable))
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec, "MP3 256 kb/s")
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.seekability, .seekable)
+        XCTAssertEqual(fixture.engine.remoteCapabilities.last?.1.seekableAttempt, corrected)
+    }
+
     func testAutomaticCorrectionKeepsTheListenAndLocksAtReady() async throws {
         let fixture = makeFixture(tracks: ["a"], sourceContainer: .flac)
         let suite = "quality-" + UUID().uuidString
@@ -1759,6 +1825,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.engine.count("prepare"), 2)
         XCTAssertEqual(fixture.queue.deliveryReport().submittedPlaysPersisted, 1)
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.seekability, .notSeekable)
+        XCTAssertNil(fixture.engine.remoteCapabilities.last?.1.seekableAttempt)
     }
 
     func testAutomaticDefersCompetingPreloadUntilTheBoundaryWindow() async throws {
@@ -1792,11 +1859,20 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
         let original = try await fixture.waitForPreload(rawID: "b")
-        fixture.controller.mediaSample(original.attempt.rawValue, kbps: 10000, total: 30_000_000)
-        for _ in 0..<3 { fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000) }
         fixture.emit(.positionChanged(attemptID: first, mediaPosition: 105, monotonicTime: .init(uptimeNanoseconds: 105_000_000_000)))
+        await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 105_000 }
+        fixture.controller.noteSourceRate(2000, for: fixture.tracks[1].id)
+        fixture.controller.mediaSample(original.attempt.rawValue, kbps: 400, total: 1_000_000)
+        fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000, observed: .now.advanced(by: .seconds(-31)))
+        for _ in 0..<2 { fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.engine.count("preload"), 1, "a preload is never a foreground window")
+        fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000)
         await fixture.waitFor { fixture.engine.count("preload") == 2 }
         XCTAssertEqual(fixture.engine.commands.last { $0.kind == "preload" }?.container, .mp3)
+        for _ in 0..<4 { fixture.controller.mediaSample(first.rawValue, kbps: 10000, total: 30_000_000) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.engine.count("preload"), 2, "no third choice")
         XCTAssertEqual(fixture.engine.count("prepare"), 1)
     }
 
@@ -1819,6 +1895,16 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec, codec)
             XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.seekability, .seekable)
         }
+    }
+
+    func testIgnoredMP3HintRetainsOriginalIdentity() {
+        let track = makeFixture(tracks: ["a"], sourceContainer: .mp3).intent(startIndex: 0).tracks[0]
+        let read = DulcetQualityRead(attempt: "ignored", track: track, quality: .kbps256)
+        let original = DulcetPlaybackContentInformation(contentLength: 4_800_000, supportsByteRanges: true, container: .mp3)
+        read.delivery.record(original)
+        XCTAssertTrue(original.exceedsMP3Cap("256", track: track))
+        XCTAssertFalse(read.deliveredMP3Cap)
+        XCTAssertTrue(read.hasRanges)
     }
 
     func testAutomaticCacheIdentityFollowsDeliveredContainer() {

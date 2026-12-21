@@ -411,7 +411,7 @@ enum DulcetStrings {
     static let streamingQualityLimitedFootnote = text("settings.streamingQuality.limitedFootnote", "Limited means a personal hotspot or Low Data Mode. Changes apply to the next song.")
     static let streamingQualityFootnote = text("settings.streamingQuality.footnote", "Changes apply to the next song. Downloads keep the original quality.")
     static let streamingQualityAutomatic = text("settings.streamingQuality.automatic", "Automatic")
-    static let streamingQualityAutomaticFootnote = text("settings.streamingQuality.automaticFootnote", "Plays the original when your connection can keep up, and a lighter version when it can't.")
+    static let streamingQualityAutomaticFootnote = text("settings.streamingQuality.automaticFootnote", "Automatic plays the original when your connection can keep up, and a lighter version when it can't.")
     static let streamingQualityOriginal = text("settings.streamingQuality.original", "Original")
     static func streamingQualityKbps(_ kbps: Int) -> String {
         formatted("settings.streamingQuality.kbps", "%@ kbps", String(kbps))

@@ -2446,7 +2446,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             rate: current?.plan.playbackSessionID == plan.playbackSessionID && (current?.isSeeking == true
                 || (current?.buffering == true && current?.progressBegan == true)) ? 0 : Double(desiredRate),
             isPlaying: isPlaying,
-            seekability: seekability,
+            seekability: remoteCommandRouter == nil ? seekability :
+                (remoteCommandCapabilities.seekableAttempt == plan.attemptID ? .seekable : .notSeekable),
             remoteCapabilities: remoteCommandCapabilities,
             artworkImageData: artworkBySession[plan.playbackSessionID]
         ))
@@ -2490,6 +2491,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             guard !released else { return }
             if let remoteCommandRouter,
                current?.plan.playbackSessionID == command.sessionID || pendingPausedSelection?.state.sessionID == command.sessionID {
+                if case .seek = command {
+                    guard let current, remoteCommandCapabilities.seekableAttempt == current.plan.attemptID else { return }
+                }
                 router = remoteCommandRouter
                 return
             }
