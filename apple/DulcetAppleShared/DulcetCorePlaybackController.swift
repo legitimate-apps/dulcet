@@ -521,16 +521,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         windows.filter { $0.instant.duration(to: clock.now) < .seconds(30) }
     }
 
-    private var recentSpeed: Int32 { Self.median(freshWindows.map(\.speed)) }
-
-    /// For a song about to open. The last reading of a few minutes ago beats opening the original
-    /// blind on a slow link; a new network path clears it, and every read renews it.
-    private var rememberedSpeed: Int32 {
-        Self.median(windows.filter { $0.instant.duration(to: clock.now) < .seconds(300) }.map(\.speed))
-    }
-
-    private static func median(_ speeds: [Int32]) -> Int32 {
-        speeds.isEmpty ? 0 : speeds.sorted()[speeds.count / 2]
+    private var recentSpeed: Int32 {
+        let rates = freshWindows.map(\.speed).sorted()
+        return rates.isEmpty ? 0 : rates[rates.count / 2]
     }
 
     private static func wholeSpeed(_ kbps: Double) -> Int32 { Int32(min(Double(Int32.max), max(1, kbps.rounded()))) }
@@ -599,7 +592,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         windows = Array((windows + [(observed, speed)]).suffix(3))
         if !read.committed {
             if continueLighter(read, speed: Self.wholeSpeed(read.openingSpeed(adding: kbps))) { return }
-        } else if read.stalled, continueLighter(read, speed: steadySpeed) {
+        } else if continueLighter(read, speed: steadySpeed) {
             return
         }
         guard let next = preload, !next.endHeld, next.qualityRead != nil,
@@ -616,15 +609,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     /// The link cannot carry the original: go on as MP3 in the same listen, from the same place.
+    /// Only a window of data that just arrived asks, so a link that is gone stays with route
+    /// recovery, and a song that is ready changes only while the core has it waiting for data:
+    /// not while it plays, is paused or has failed.
     private func continueLighter(_ read: DulcetQualityRead, speed: Int32) -> Bool {
         guard read.quality == .original, nextStreamingQuality == .automatic,
               measuredQuality(read.track, speed: speed) == .kbps256,
               let session = queueClient.snapshot().snapshot?.currentSession, session.attemptId == read.attempt,
               originalOnlySession != session.playbackSessionId,
-              // A jump still under way knows its target; the core does not yet.
-              pendingSeek == nil, preload?.endHeld != true else { return false }
+              // A jump knows its target before the core does.
+              pendingSeek == nil, unreportedJump?.attemptID != read.attempt else { return false }
         let pending = pendingStarts[read.attempt]
         if read.committed {
+            guard session.phase == Self.bufferingPhase, pending == nil, routePlaybackWanted,
+                  networkAvailable, serverAvailable, routeRecoveryTask == nil, routeRecoveryBegan == nil,
+                  heldRouteFailureAttempt == nil, preload?.endHeld != true else { return false }
             committedQuality = (session.playbackSessionId, .kbps256)
         } else {
             guard isCurrentStart(read.attempt), pending != nil,
@@ -632,16 +631,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                   committedQuality?.session != session.playbackSessionId else { return false }
             automaticRetrySession = session.playbackSessionId
         }
-        Self.log.notice("quality lighter speed=\(speed, privacy: .public) rate=\(self.sourceRates[read.track.id] ?? 0, privacy: .public) playing=\(read.committed, privacy: .public)")
-        // Reuse the same-session replacement used for a missing mix. The old
-        // attempt never reaches the failure surface or earns listening time.
+        Self.log.notice("quality lighter speed=\(speed, privacy: .public) rate=\(self.sourceRates[read.track.id] ?? 0, privacy: .public) ready=\(read.committed, privacy: .public)")
+        // Reuse the same-session replacement used for a missing mix. The old attempt never
+        // reaches the failure surface, and the listen keeps the time already heard.
         _ = record(.failedBeforeStart(attemptID: .init(read.attempt), error: .transport), awaitingRouteRecovery: true)
         let transition = queueClient.retryCurrentWithoutMix(failedAttemptId: read.attempt,
             resumePositionMilliseconds: pending?.resumePositionMilliseconds ?? -1,
             shouldAutoPlay: pending?.shouldAutoPlay ?? routePlaybackWanted)
         guard let directive = transition.startDirective else { publish(transition); return true }
         execute(.stop(commandID: commandID("quality-correction")))
-        start(directive, allowsUnavailableServerProbe: true, preservingRouteRecovery: true)
+        start(directive, allowsUnavailableServerProbe: true, preservingRouteRecovery: true,
+              continuingAtBoundary: read.committed)
         return true
     }
 
@@ -1739,8 +1739,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         } else {
             let retry = automaticRetrySession == directive.playbackSessionId
             requestedQuality = retry && (sourceRates[track.id] ?? Int32.max) > 256 ? .kbps256
-                : StreamingQuality.automatic.resolved(sourceKbps: sourceRates[track.id] ?? track.assumedSourceKbps,
-                                                      speedKbps: rememberedSpeed)
+                : measuredQuality(track)
         }
         if automatic { currentRead = automaticRead(track, attempt: directive.attemptId, quality: requestedQuality) }
         stereoOnceItems.remove(track.id)
@@ -2078,14 +2077,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 if fallBackToOriginal(read.attempt, error: error.coreName) { return }
                 if case .failedBeforeStart(_, .transport) = event { noteOpeningTransportFailure(read.attempt) }
             case .buffering:
-                read.stalled = true
-                if read.committed, continueLighter(read, speed: steadySpeed) { return }
                 if let next = preload, !next.endHeld, next.qualityRead != nil {
                     discardPreload(next, reason: "buffering")
                 }
-            case .bufferingEnded:
-                read.stalled = false
-                requestPreloadIfNeeded()
+            case .bufferingEnded: requestPreloadIfNeeded()
             default: break
             }
         }
@@ -2158,6 +2153,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             Self.log.notice("engine failure kind=\(recoveryError.coreName, privacy: .public) recovering=\(recovering, privacy: .public) wanted=\(self.routePlaybackWanted, privacy: .public) afterProgress=\(failedAfterProgress, privacy: .public)")
         }
         let transition = record(event, awaitingRouteRecovery: recovering)
+        switch event {
+        case let .seekCompleted(attemptID, _, position):
+            if let jump = unreportedJump, jump.attemptID == attemptID.rawValue,
+               abs(position.playbackMilliseconds - jump.target) < 500 { unreportedJump = nil }
+        case let .seekFailed(attemptID, _, _):
+            if unreportedJump?.attemptID == attemptID.rawValue { unreportedJump = nil }
+        default: break
+        }
         if recovering, let recoveryError {
             if case let .failedAfterPartial(attemptID, position, _) = event {
                 routeRecoveryFailedAtMilliseconds = absoluteMediaMilliseconds(position, attemptID: attemptID)
@@ -4136,16 +4139,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     // The drag preview ends synchronously. Keep its target through queued samples and
     // metadata updates without crediting unconfirmed time to the listen.
     private var pendingSeek: (attemptID: String, commandID: DulcetPlaybackCommandID, target: Int64)?
+    /// The last jump until the engine has reported where it landed. That report and the command's
+    /// outcome reach the main actor separately, so the outcome alone does not prove the core has it.
+    private var unreportedJump: (attemptID: String, target: Int64)?
 
     private func seek(to position: Duration, session: ApplePlaybackCoreSessionDto) {
         let command = commandID("seek")
         pendingSeek = (session.attemptId, command, position.playbackMilliseconds)
+        unreportedJump = (session.attemptId, position.playbackMilliseconds)
         publish(queueClient.snapshot())
         // The engine emits the position result first. Only the command outcome identifies
         // which drag ended when two consecutive seeks have the same destination.
-        execute(.seek(commandID: command, position: position.playbackTimeInterval)) { [weak self] _ in
+        execute(.seek(commandID: command, position: position.playbackTimeInterval)) { [weak self] outcome in
             guard let self, pendingSeek?.commandID == command else { return }
             pendingSeek = nil
+            if case .rejected = outcome { unreportedJump = nil }
             publish(queueClient.snapshot())
         }
     }
@@ -4182,6 +4190,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The wire name of `PlaybackAttemptPhase.Stopped`: a stop, or a natural end (the core tells
     /// them apart). Named from the enum as `failedPhase` is. (A teardown leaves no session.)
     private static let stoppedPhase = "Stopped"
+    /// The wire name of `PlaybackAttemptPhase.Buffering`: ready or playing, and waiting for data.
+    private static let bufferingPhase = "Buffering"
 
     private static let defaultBusyBackoff: TimeInterval = 5
     private static let minimumBusyBackoff: TimeInterval = 1
@@ -4293,17 +4303,6 @@ private extension DulcetAudioContainer {
         case .flac: "FLAC"
         case .ogg: "Ogg"
         case .adtsAAC: "AAC"
-        }
-    }
-}
-
-private extension DulcetTrack {
-    /// Before a song has opened once its rate is unknown. A lossless file of ordinary size is the
-    /// guess that lets a link already known to be slow start it as MP3.
-    var assumedSourceKbps: Int32 {
-        switch sourceContainer {
-        case .flac, .wav: 800
-        default: 0
         }
     }
 }

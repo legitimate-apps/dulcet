@@ -1936,15 +1936,17 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 40_000 }
         for _ in 0..<3 { fixture.controller.mediaSample(original.rawValue, kbps: 780, total: 30_000_000) }
         XCTAssertEqual(fixture.engine.count("prepare"), 1, "a song that plays is left alone")
-        fixture.emit(.buffering(attemptID: original, position: 40))
+        fixture.emit(.buffering(attemptID: original, position: 40.5))
+        await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Buffering" }
+        fixture.controller.mediaSample(original.rawValue, kbps: 780, total: 30_000_000)
         let lighter = try await fixture.waitForPrepare(rawID: "a", after: 1)
         XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .mp3)
         XCTAssertEqual(fixture.session(ofPrepare: original), fixture.session(ofPrepare: lighter))
         try XCTUnwrap(fixture.controller.currentRead).delivery.record(
             .init(contentLength: 3_840_000, supportsByteRanges: true, container: .mp3))
         fixture.emit(.ready(attemptID: lighter, duration: 120, seekability: .seekable))
-        await fixture.waitFor { fixture.engine.commands.last { $0.kind == "seek" }?.position == 40 }
-        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 40)
+        await fixture.waitFor { fixture.engine.count("seek") == 1 }
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 40.5, "where it stopped, not the last sample")
         XCTAssertEqual(fixture.queue.deliveryReport().submittedPlaysPersisted, 0)
         fixture.emit(.playbackProgressBegan(attemptID: lighter, wallClock: Date(), mediaPosition: 40))
         play(fixture, lighter, 40...70)
@@ -2015,22 +2017,55 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.engine.commands.filter { $0.kind == "seek" }.map(\.position), [80, 80], "the jump, then the MP3 at its target")
     }
 
-    func testAutomaticRemembersASlowLinkForTheNextTap() async throws {
-        for (age, container) in [(120, DulcetAudioContainer.mp3), (400, .flac)] {
-            let fixture = try await automaticFixture(tracks: ["a", "b"])
+    func testAutomaticLeavesASongThatIsNotWaitingForData() async throws {
+        enum Case: CaseIterable { case playing, paused, failed, offline }
+        for what in Case.allCases {
+            let fixture = try await automaticFixture(tracks: ["a"])
             fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
-            let first = try await fixture.waitForPrepare(rawID: "a")
-            fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
-            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 0))
-            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
-            for _ in 0..<3 {
-                fixture.controller.mediaSample(first.rawValue, kbps: 780, total: 30_000_000,
-                    observed: .now.advanced(by: .seconds(-age)))
+            let original = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.ready(attemptID: original, duration: 120, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: original, wallClock: Date(), mediaPosition: 0))
+            play(fixture, original, 0...10)
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 10_000 }
+            if what != .playing {
+                fixture.emit(.buffering(attemptID: original, position: 10))
+                await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Buffering" }
             }
-            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 1))
-            _ = try await fixture.waitForPrepare(rawID: "b")
-            XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, container, "\(age) s ago")
+            switch what {
+            case .playing: break
+            case .paused:
+                fixture.controller.send(.pause)
+                fixture.emit(.paused(attemptID: original, position: 10))
+                await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Paused" }
+            case .failed:
+                fixture.emit(.failedAfterPartial(attemptID: original, position: 10, error: .undecodable))
+                await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Failed" }
+            case .offline: fixture.controller.setNetworkAvailable(false)
+            }
+            let before = fixture.engine.count("prepare")
+            for _ in 0..<4 { fixture.controller.mediaSample(original.rawValue, kbps: 780, total: 30_000_000) }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(fixture.engine.count("prepare"), before, "\(what)")
         }
+    }
+
+    func testAutomaticLighterCopyThatMeetsADropoutIsRetriedNotFailed() async throws {
+        let fixture = try await automaticFixture(tracks: ["a"])
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let original = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: original, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: original, wallClock: Date(), mediaPosition: 0))
+        play(fixture, original, 0...10)
+        fixture.emit(.buffering(attemptID: original, position: 10))
+        await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Buffering" }
+        for _ in 0..<3 { fixture.controller.mediaSample(original.rawValue, kbps: 780, total: 30_000_000) }
+        let lighter = try await fixture.waitForPrepare(rawID: "a", after: 1)
+        fixture.emit(.failedBeforeStart(attemptID: lighter, error: .transport))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed)
+        let retry = try await fixture.waitForPrepare(rawID: "a", after: 2)
+        XCTAssertEqual(fixture.session(ofPrepare: original), fixture.session(ofPrepare: retry))
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .mp3)
     }
 
     func testAutomaticDefersCompetingPreloadUntilTheBoundaryWindow() async throws {

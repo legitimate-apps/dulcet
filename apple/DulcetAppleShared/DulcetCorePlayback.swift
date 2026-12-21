@@ -113,7 +113,6 @@ final class DulcetQualityRead {
     let delivery = DulcetPlaybackDelivery()
     var hasRanges: Bool { delivery.information?.supportsByteRanges == true }
     var committed = false
-    var stalled = false
     private var openingWindows = 0.0
     private var openingTime = 0.0
     var sample: (@Sendable (Double, Int64) -> Void)?
