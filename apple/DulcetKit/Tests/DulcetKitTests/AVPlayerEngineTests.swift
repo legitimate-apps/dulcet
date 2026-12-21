@@ -377,13 +377,15 @@ struct SoundCheckEngineTests {
             }
             let elapsed = incoming.currentTime().seconds
             print("EQ overdue handoff elapsed=\(elapsed) outgoingRate=\(outgoing.rate)")
-            #expect(elapsed > 0 && elapsed <= 0.3)
+            // Handed over 270 ms after the deadline, plus what a busy host adds (0.304 s was seen).
+            // Without the guard the outgoing song would hold it for its remaining four seconds.
+            #expect(elapsed > 0 && elapsed <= 1)
             #expect(outgoing.rate == 0)
             #expect(outgoing.currentItem == nil)
             #expect(incoming.rate > 0 && incoming.volume == 0.5)
             #expect(events.containsAdvance(old: first.attemptID, new: next.attemptID))
             let publication = try #require(controls.publications.first { $0.sessionID == next.playbackSessionID })
-            #expect(publication.position > 0 && publication.position <= 0.3)
+            #expect(publication.position > 0 && publication.position <= 1)
         }
     }
 
