@@ -1223,19 +1223,19 @@ internal class BoundSeenCache internal constructor(
         tracks = queries.countSearchableTracks(serverId).executeAsOne(),
     )
 
-    /** Rows matching an already-normalized query; ranking belongs to the search layer. */
-    fun searchArtists(normalizedQuery: String): List<CachedArtist> =
-        queries.searchCachedArtists(serverId, normalizedQuery).executeAsList().map { it.toCached() }
+    /** Candidates only. The search layer checks the original names before ranking. */
+    fun searchArtists(needle: NameQuery): List<CachedArtist> =
+        queries.searchCachedArtists(serverId, needle.anchor, needle.text, needle.pattern, needle.compact).executeAsList().map { it.toCached() }
 
-    fun searchAlbums(normalizedQuery: String, checkCurrent: () -> Unit): List<CachedAlbum> =
-        queries.searchCachedAlbums(serverId, normalizedQuery).executeAsList().chunked(256).flatMap { batch ->
+    fun searchAlbums(needle: NameQuery, checkCurrent: () -> Unit): List<CachedAlbum> =
+        queries.searchCachedAlbums(serverId, needle.anchor, needle.text, needle.pattern, needle.compact).executeAsList().chunked(256).flatMap { batch ->
             checkCurrent()
             val credits = searchCredits("album", batch.map { it.raw_id })
             batch.map { it.toCached(credits[it.raw_id].orEmpty()) }
         }
 
-    fun searchTracks(normalizedQuery: String, checkCurrent: () -> Unit): List<CachedTrack> =
-        queries.searchCachedTracks(serverId, normalizedQuery).executeAsList().chunked(256).flatMap { batch ->
+    fun searchTracks(needle: NameQuery, checkCurrent: () -> Unit): List<CachedTrack> =
+        queries.searchCachedTracks(serverId, needle.anchor, needle.text, needle.pattern, needle.compact).executeAsList().chunked(256).flatMap { batch ->
             checkCurrent()
             val credits = searchCredits("track", batch.map { it.raw_id })
             batch.map { it.toCached(credits[it.raw_id].orEmpty()) }

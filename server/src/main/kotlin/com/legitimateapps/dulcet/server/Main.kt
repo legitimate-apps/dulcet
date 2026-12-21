@@ -6,6 +6,7 @@ import com.legitimateapps.dulcet.server.api.RestApi
 import com.legitimateapps.dulcet.server.api.browseHandlers
 import com.legitimateapps.dulcet.server.api.launchBackground
 import com.legitimateapps.dulcet.server.api.mediaHandlers
+import com.legitimateapps.dulcet.server.api.prepareNameSearch
 import com.legitimateapps.dulcet.server.api.userDataHandlers
 import com.legitimateapps.dulcet.server.auth.PasswordVault
 import com.legitimateapps.dulcet.server.auth.Users
@@ -297,6 +298,7 @@ private fun serve(ctx: ServerContext) {
     // Fills the song popularity tables from answers already stored, without waiting for a scan to finish.
     ctx.artistPopularity.refreshLibrary()
     ctx.firstReleases.refresh()
+    launchBackground { ctx.db.read { prepareNameSearch() } }
     launchBackground { ctx.home.prepare(); ctx.radio.prepare() }
     if (ctx.config.watchSeconds > 0) {
         Thread({

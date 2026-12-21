@@ -14,6 +14,19 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 class SearchTest {
+    @Test fun punctuationAndJoinedNamesCanLead() {
+        fun row(title: String, type: SearchResultType) = LibrarySearchRow(
+            item(ProviderItemId(PROVIDER_INSTANCE_ID, title), type, title), SearchResultSource.Server, null, null)
+        val rows = listOf(row("Veos Ray Live", SearchResultType.Track), row("Véo’s Ray", SearchResultType.Album),
+            row("Zet/Quo", SearchResultType.Artist))
+        assertEquals(1, topResultIndex("veos ray", rows))
+        assertEquals(2, topResultIndex("zetquo", rows))
+        assertNull(topResultIndex("zetqu", rows))
+        for (mark in "'’‘‛ʼʻ`´′.") assertEquals("veos", nameSearchKey("Véo${mark}s"))
+        assertEquals("pizo and kso", nameSearchKey(" P!zo—& K\$o! "))
+        assertEquals("÷", nameSearchKey("÷"))
+    }
+
     private suspend fun searchAtmos(value: String?): Boolean {
         val result = ServerSearch(SearchEndpointTransport {
             success(envelope("""{"song":[${atmosSong(value)}]}"""))

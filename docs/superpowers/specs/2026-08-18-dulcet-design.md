@@ -5475,8 +5475,15 @@ every result carries a scope — `serverAndDevice`, `deviceWhileServerPending`, 
 
 - **Debounce 250 ms**; a new keystroke cancels the in-flight server request.
 - **Minimum query length 2** for the server query; local search runs from the first character.
-- **Normalization** is shared by both sides: Unicode NFKD, case folding, diacritic stripping, with the
-  normalized form stored in an index column.
+- **Name search** on Dulcet Server and in the reader removes spacing acute accents before
+  decomposition. After compatibility decomposition, case folding and accent removal, delete
+  apostrophe variants (U+0027, U+2018, U+2019, U+201B, U+02BC, U+02BB, U+0060, U+2032)
+  and full stops. Expand `&` to a separate “and”, read `$` next to a letter as “s” and
+  `!` between letters as “i”. Separate other non-alphanumeric characters with spaces,
+  collapse whitespace and trim. Use the original fold for names made entirely of symbols.
+  Server search also accepts joined spellings of hyphenated and slash-separated names.
+  The reader ignores spaces for equality only. Existing folded columns still serve sorting,
+  identity and credit lookups. Device search verifies candidates against original names.
 - ⚠️ **The local ranker's contract is "same-shaped, not same-result", and revision 2 got this wrong**
   by claiming local matching "approximates the server's". **OBSERVED** (navidrome.org Subsonic API
   compatibility): `search2`/`search3` *"Doesn't support Lucene queries, **only simple auto complete
@@ -8412,6 +8419,10 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-20 — Punctuation in name search (§18.1).** Match alternate spellings in
+catalog and cached results and give exact names the same Top Result priority across
+spellings. Preserve the letter index, recording identity and existing cache order.
 
 **2026-12-20 — Search across short lyric lines (§29.5.1).** Bound the passage by
 query length and join all matched lines in the excerpt.

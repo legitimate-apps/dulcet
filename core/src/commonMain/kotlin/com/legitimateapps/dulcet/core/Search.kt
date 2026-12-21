@@ -1015,7 +1015,7 @@ private fun parseResults(
 }
 
 internal fun rankResults(query: String, results: List<SearchResultItem>): List<SearchResultItem> {
-    val normalizedQuery = normalizeSearchText(query)
+    val normalizedQuery = nameSearchKey(query)
     return results.withIndex().sortedWith(
         compareBy<IndexedValue<SearchResultItem>>(
             { matchRank(normalizedQuery, it.value) },
@@ -1032,7 +1032,7 @@ internal fun rankResults(query: String, results: List<SearchResultItem>): List<S
  * and a keystroke that keeps a row keeps it in the same place relative to the rows it kept too.
  */
 internal fun rankResultsStably(query: String, results: List<SearchResultItem>): List<SearchResultItem> {
-    val normalizedQuery = normalizeSearchText(query)
+    val normalizedQuery = nameSearchKey(query)
     data class Ranked(val item: SearchResultItem, val match: Int, val type: Int, val title: String)
     return results.map {
         Ranked(it, matchRank(normalizedQuery, it), typeRank(it.type), normalizeSearchText(it.title))
@@ -1072,7 +1072,7 @@ private fun matchRank(query: String, result: SearchResultItem): Int {
  * only starts a later word or sits inside one (`matchRank` above 5) leads nothing.
  */
 internal fun topResultIndex(query: String, rows: List<LibrarySearchRow>): Int? {
-    val normalizedQuery = normalizeSearchText(query.trim())
+    val normalizedQuery = nameSearchKey(query.trim())
     if (normalizedQuery.isEmpty()) return null
     data class Candidate(val index: Int, val row: LibrarySearchRow) {
         val title = normalizeSearchText(row.item.title)
@@ -1126,9 +1126,9 @@ private fun leadRank(type: SearchResultType): Int = when (type) {
 }
 
 private fun matchTier(query: String, candidate: String): Int {
-    val value = normalizeSearchText(candidate)
+    val value = nameSearchKey(candidate)
     return when {
-        value == query -> 0
+        value.sameName(query) -> 0
         value.startsWith(query) -> 1
         value.hasWordStartingWith(query) -> 2
         value.contains(query) -> 3

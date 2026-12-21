@@ -12,6 +12,22 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class LibraryDepthTest {
+    @Test fun existingFoldedCacheKeepsSortAndLetterWhileSearchIgnoresPunctuation() = withSeenCache { store, _ ->
+        store.bind(binding)
+        // Seed the previous writer's keys directly so a change to today's writer cannot mask a regression.
+        store.driverForTest().execute(null, """
+            INSERT INTO cache_track(server_id, raw_id, title, normalized_title, normalized_album_title, issue_seq, last_access_wall)
+            VALUES ('${binding.serverId}', 'A''zo', 'A''zo', 'a''zo', '', 1, 1),
+                   ('${binding.serverId}', 'Aba', 'Aba', 'aba', '', 1, 1),
+                   ('${binding.serverId}', 'Zet/Quo', 'Zet/Quo', 'zet/quo', '', 1, 1)
+        """.trimIndent(), 0)
+        val rebound = store.bind(binding)
+        assertEquals(listOf("A'zo", "Aba", "Zet/Quo"), rebound.localTracks().map { it.rawId })
+        assertEquals("#", catalogIndexLetter("'Azo", false))
+        assertEquals(listOf("A'zo"), SeenCacheSearch(rebound).search("azo").items.map { it.title })
+        assertEquals(listOf("Zet/Quo"), SeenCacheSearch(rebound).search("zetquo").items.map { it.title })
+    }
+
     private val binding = ReaderEnv.BINDING
     private fun stamp(cache: BoundSeenCache) = CacheWriteStamp(cache.issue(), cache.now(), null)
     private fun body(payload: String) = LibraryEndpointResponse(200, """{"subsonic-response":{"status":"ok",$payload}}""", "<redacted>")

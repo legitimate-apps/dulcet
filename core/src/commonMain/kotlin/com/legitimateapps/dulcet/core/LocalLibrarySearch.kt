@@ -10,9 +10,10 @@ import kotlin.time.Duration.Companion.milliseconds
  */
 public class LocalLibrarySearch internal constructor(private val store: DulcetDatabaseStore) {
     public fun search(providerInstanceId: String, query: String): List<SearchResultItem> {
-        val normalized = normalizeSearchText(query.trim())
+        val normalized = nameSearchKey(query.trim())
         if (normalized.isEmpty()) return emptyList()
         return store.database.transactionWithResult {
+            val needle = NameQuery(normalized)
             val generation = store.metadata().committedGeneration
             val queries = store.database.libraryQueries
             fun credits(kind: String, rawId: String): List<Credit> =
@@ -20,23 +21,23 @@ public class LocalLibrarySearch internal constructor(private val store: DulcetDa
                     Credit(if (role == "artist") CreditRole.Artist else CreditRole.AlbumArtist,
                         name, id?.let { ProviderItemId(providerInstanceId, it) })
                 }.executeAsList()
-            val artists = queries.searchArtistsAtGeneration(providerInstanceId, generation, normalized) { id, name, media ->
+            val artists = queries.searchArtistsAtGeneration(providerInstanceId, generation, needle.anchor, needle.text, needle.pattern, needle.compact) { id, name, media ->
                 SearchResultItem(ProviderItemId(providerInstanceId, id), SearchResultType.Artist,
                     name, emptyList(), null, null, null, null, null, null, media, null)
             }.executeAsList()
-            val albums = queries.searchAlbumsAtGeneration(providerInstanceId, generation, normalized) {
+            val albums = queries.searchAlbumsAtGeneration(providerInstanceId, generation, needle.anchor, needle.text, needle.pattern, needle.compact) {
                     id, title, _, _, year, duration, media, artwork ->
                 SearchResultItem(ProviderItemId(providerInstanceId, id), SearchResultType.Album,
                     title, credits("album", id), null, year?.toInt(), duration.milliseconds,
                     null, null, null, media, artwork)
             }.executeAsList()
-            val tracks = queries.searchTracksAtGeneration(providerInstanceId, generation, normalized) {
+            val tracks = queries.searchTracksAtGeneration(providerInstanceId, generation, needle.anchor, needle.text, needle.pattern, needle.compact) {
                     id, albumId, title, _, _, album, disc, track, duration, container, atmos, gain, peak, media, artwork ->
                 SearchResultItem(ProviderItemId(providerInstanceId, id), SearchResultType.Track,
                     title, credits("track", id), album, null, duration.milliseconds,
                     disc?.toInt(), track?.toInt(), container?.let(::audioContainerFromWireName), media, artwork, albumId, atmos = atmos == 1L, trackGainDb = gain, trackPeak = peak)
             }.executeAsList()
-            rankResults(query.trim(), artists + albums + tracks)
+            rankResults(query.trim(), (artists + albums + tracks).filter { it.matchesName(normalized) })
         }
     }
 }
@@ -78,21 +79,28 @@ internal class SeenCacheSearch(
 
     fun search(query: String, checkCurrent: () -> Unit = {}): Matches {
         val trimmed = query.trim()
-        val normalized = normalizeSearchText(trimmed)
+        val normalized = nameSearchKey(trimmed)
         if (normalized.isEmpty()) return Matches(emptyList(), emptyMap())
+        val needle = NameQuery(normalized)
         val provider = cache.serverId
         val userStates = mutableMapOf<CacheListMember, CacheUserState>()
-        val artists = cache.searchArtists(normalized).map {
+        val artists = cache.searchArtists(needle).filter { normalized.matchesField(it.record.name) }.map {
             userStates[CacheListMember(CacheItemKind.Artist, it.record.rawId)] = it.record.userState
             it.record.toSearchResult(provider)
         }
         checkCurrent()
-        val albums = cache.searchAlbums(normalized, checkCurrent).map {
+        val albums = cache.searchAlbums(needle, checkCurrent).filter { cached ->
+            normalized.matchesField(cached.record.title) || cached.record.credits.any { normalized.matchesField(it.name) }
+        }.map {
             userStates[CacheListMember(CacheItemKind.Album, it.record.rawId)] = it.record.userState
             it.record.toSearchResult(provider)
         }
         checkCurrent()
-        val matches = cache.searchTracks(normalized, checkCurrent)
+        val matches = cache.searchTracks(needle, checkCurrent).filter { cached ->
+            val track = cached.record ?: return@filter false
+            normalized.matchesField(track.title) || normalized.matchesField(track.albumTitle) ||
+                track.credits.any { normalized.matchesField(it.name) }
+        }
         val downloaded = if (matches.isEmpty()) {
             emptySet()
         } else {
@@ -116,8 +124,7 @@ internal class SeenCacheSearch(
         val kept = mutableListOf<CachedTrack>()
         val rows = mutableListOf<SearchResultItem?>()
         val indexesByRecording = HashMap<RecordingKey, MutableList<Int>>()
-        fun keep(cached: CachedTrack, track: SearchResultItem?) {
-            val recording = track?.let { RecordingKey.of(it) }
+        fun keep(cached: CachedTrack, track: SearchResultItem?, recording: RecordingKey?) {
             if (recording != null) indexesByRecording.getOrPut(recording) { mutableListOf() } += kept.size
             kept += cached
             rows += track
@@ -134,7 +141,7 @@ internal class SeenCacheSearch(
             }
             when (if (at == null) null else preferred(kept[at], cached, downloaded)) {
                 // Equally recent, neither downloaded: neither is "the one" yet, so both stand.
-                null, Preference.Neither -> keep(cached, track)
+                null, Preference.Neither -> keep(cached, track, recording)
                 Preference.Candidate -> {
                     kept[at!!] = cached
                     rows[at] = track
@@ -223,4 +230,13 @@ internal fun CacheTrackRecord.toSearchResult(providerInstanceId: String) = Searc
 
 private fun List<CacheCredit>.toSearchCredits(providerInstanceId: String): List<Credit> = map { credit ->
     Credit(credit.role, credit.name, credit.artistRawId?.let { ProviderItemId(providerInstanceId, it) })
+}
+
+private fun SearchResultItem.matchesName(query: String): Boolean =
+    query.matchesField(title) || query.matchesField(albumTitle) || credits.any { query.matchesField(it.name) }
+
+private fun String.matchesField(field: String?): Boolean {
+    if (field == null) return false
+    val key = nameSearchKey(field)
+    return this in key || key.sameName(this)
 }
