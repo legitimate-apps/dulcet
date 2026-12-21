@@ -1723,14 +1723,23 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         super.init()
     }
 
-    // Only after detach. Old replies no longer own a context.
-    func admitNewDecoder() { replies.withLock { retired = false } }
+    // Only after detach. Old replies no longer own a context. Answers whether a read was refused
+    // since the last decoder: AVFoundation then fails the opening of that whole asset, for every
+    // item made from it, so the next decoder needs its own.
+    func admitNewDecoder() -> Bool {
+        replies.withLock {
+            defer { refusedRead = false }
+            retired = false
+            return refusedRead
+        }
+    }
 
     // A media-service removal RPC may be waiting for our reply. Drain on
     // the engine queue before touching the player. Cancelling the underlying
     // transfer alone does not finish AVFoundation's loading request.
     private let replies = NSRecursiveLock()
     private var retired = false
+    private var refusedRead = false
 
     func drain() {
         replies.lock()
@@ -1739,6 +1748,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
             defer { contexts.removeAll() }
             return Array(contexts.values)
         }
+        if !pending.isEmpty { refusedRead = true }
         for context in pending {
             context.loadingRequest.finishLoading(with: URLError(.cancelled))
             traceHandler?(.cancelled(requestID: context.requestID))
@@ -1776,6 +1786,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         )
         replies.lock()
         if retired {
+            refusedRead = true
             replies.unlock()
             loadingRequest.finishLoading(with: URLError(.cancelled))
             return true

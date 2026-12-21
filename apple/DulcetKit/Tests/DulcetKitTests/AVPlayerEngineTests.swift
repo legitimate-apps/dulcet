@@ -514,6 +514,56 @@ struct AVPlayerGainTests {
 
 @Suite(.serialized)
 struct AVPlayerCrossfadeTests {
+    /// A drained read answers AVFoundation with an error, which ends the opening of the whole
+    /// asset. A takeover before the next song has opened must not leave it on that asset.
+    @Test(arguments: ["crossfade", "end", "replacement"])
+    func aTakeoverWhileTheNextSongOpensKeepsItPlayable(takeover: String) async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let events = PlaybackEventRecorder()
+        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.setEventListener { events.append($0) }
+        let first = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: takeover == "end" ? 2 : 20)))
+        let opening = SuspendedPlaybackResource()
+        var next = plan(resource: opening, session: "second", attempt: "second")
+        // Sound Check resolves the mix before the item joins the queue, so its discovery is what is open.
+        if takeover != "crossfade" { next.soundCheckGain = 0.25 }
+        let nextID = next.attemptID
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("the next song never asked for its first bytes", engine: engine, timeout: 60) {
+            opening.requestCount > 0
+        }
+        switch takeover {
+        case "crossfade":
+            _ = await execute(engine, .setCrossfade(commandID: .init("fade"), attemptID: first.attemptID, duration: 2))
+        case "replacement":
+            _ = await execute(engine, .replaceCurrent(commandID: .init("replace"), plan: plan(
+                resource: InMemoryPlaybackResource(data: makePCMWave(duration: 20)), attempt: "replacement")))
+        default:
+            try await waitUntil("the first song never handed over", engine: engine, timeout: 60) {
+                events.containsAdvance(old: first.attemptID, new: nextID)
+            }
+        }
+        opening.resume(with: makePCMWave(duration: 6))
+        try await waitUntil("the next song did not survive the takeover", engine: engine, timeout: 30,
+                            mediaState: { "items=\(player.items().map(\.status.rawValue)) events=\(events.snapshot)" }) {
+            switch takeover {
+            case "crossfade": engine.preparedCrossfadeStateForTesting()?.isReady == true
+            case "replacement": player.items().count == 2 && player.items().last?.audioMix != nil
+            default: player.currentTime().seconds > 0
+            }
+        }
+        #expect(!events.snapshot.contains {
+            switch $0 {
+            case let .failedBeforeStart(id, _), let .failedAfterPartial(id, _, _): id == nextID
+            default: false
+            }
+        })
+    }
+
     @Test
     func itemNotificationObserversLeaveWithDiscardedAndStoppedItems() async throws {
         let engine = DulcetAVPlayerEngine(systemMediaControls: RecordingSystemMediaControls())
@@ -1813,9 +1863,10 @@ private struct CrossfadeFixture {
         let prepared = try #require(engine.preparedCrossfadeStateForTesting())
         try #require(prepared.rate == 0 && abs(prepared.position) < 0.05,
                      "Preparation must not start or consume the incoming track")
-        let queuedAssetIdentity = await MainActor.run { ObjectIdentifier(discardedQueuedIncoming.asset) }
-        try #require(prepared.assetIdentity == queuedAssetIdentity,
-                     "Preparation must reuse the queued asset and its loader")
+        // A read cut off by the takeover gives the item a fresh asset, one step below the queued one.
+        let queuedURL = try #require(await MainActor.run { (discardedQueuedIncoming.asset as? AVURLAsset)?.url })
+        try #require(prepared.loaderURL?.absoluteString.hasPrefix(queuedURL.absoluteString) == true,
+                     "Preparation must keep the queued item's loader")
         try #require(!events.containsProgressBegan && !events.snapshot.contains {
             if case .advancedToPreloaded = $0 { true } else { false }
         }, "Paused preparation must not report listening progress or a queue boundary")

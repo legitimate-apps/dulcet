@@ -207,13 +207,14 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// Read-only decoder/ownership evidence. A tapped successor can be scheduled before promotion.
     func preparedCrossfadeStateForTesting() -> (playerIdentity: ObjectIdentifier,
         itemIdentity: ObjectIdentifier, assetIdentity: ObjectIdentifier,
-        isReady: Bool, rate: Float, position: Double)? {
-        var state: (ObjectIdentifier, ObjectIdentifier, ObjectIdentifier, Bool, Float, Double)?
+        isReady: Bool, rate: Float, position: Double, loaderURL: URL?)? {
+        var state: (ObjectIdentifier, ObjectIdentifier, ObjectIdentifier, Bool, Float, Double, URL?)?
         performOnQueueSynchronously { [self] in
             guard let prepared = preparedCrossfadeIncoming else { return }
             state = (ObjectIdentifier(prepared.player), ObjectIdentifier(prepared.context.item),
                      ObjectIdentifier(prepared.context.item.asset), prepared.isPrerolled,
-                     prepared.player.rate, CMTimeGetSeconds(prepared.player.currentTime()))
+                     prepared.player.rate, CMTimeGetSeconds(prepared.player.currentTime()),
+                     (prepared.context.item.asset as? AVURLAsset)?.url)
         }
         return state
     }
@@ -839,19 +840,22 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         seedArtwork(from: plan)
         if usesAVFoundationMediaStack {
             player.removeAllItems()
+            let discovering = preloaded?.loadingMix != nil
             if let next = preloaded {
-                if next.loadingMix == nil {
-                    next.invalidate()
-                    next.cloneItem()
-                    observe(next)
-                    #if !os(tvOS)
-                    updateEQ(next)
-                    #endif
-                } else {
-                    next.loader.admitNewDecoder()
-                }
+                next.invalidate()
+                next.cloneItem()
+                observe(next)
+                #if !os(tvOS)
+                if !discovering { updateEQ(next) }
+                #endif
             }
             attachWhenMixed(context)
+            // The old discovery may have been reading for the asset just replaced. Until here it
+            // kept the next song out of the queue the current one had not joined yet.
+            if discovering, let next = preloaded {
+                next.loadingMix = nil
+                attachWhenMixed(next)
+            }
         }
         if usesAVFoundationMediaStack { installCrossfadeTimeObserver() }
         emit(.preparing(attemptID: plan.attemptID))
@@ -948,7 +952,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             // The loader enqueues its failure before finishing the AVFoundation request.
             // A refresh or terminal decision already made there takes precedence.
             self?.enqueue { [volume] engine in
-                guard context.loadingMix != nil, engine.isActive(context), !context.failureEmitted, !context.waitingForRefresh else { return }
+                guard context.item === item, context.loadingMix != nil, engine.isActive(context),
+                      !context.failureEmitted, !context.waitingForRefresh else { return }
                 context.loadingMix = nil
                 if reset { engine.resetMediaServices(); return }
                 guard mixed else {
@@ -1454,7 +1459,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         if current === context, let incoming = preloaded, incoming.loadingMix != nil,
            !incoming.failureEmitted, !incoming.waitingForRefresh {
             // Never hold an ended queue for track discovery. A completion already on the
-            // main actor can only touch the discarded item. Reuse its asset and loader.
+            // main actor can only touch the discarded item. Reuse its loader.
             context.loader.drain()
             incoming.loader.drain()
             incoming.invalidate()
@@ -1717,8 +1722,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         #endif
     }
 
-    /// When an item was already attached to the native queue, reuse its asset and resource
-    /// loader (the clone previously made at the boundary). There is no second plan or fetcher.
+    /// When an item was already attached to the native queue, reuse its resource loader, and its
+    /// asset unless a read was cut off. There is no second plan or fetcher.
     private func prepareCrossfadeIncomingIfNeeded() {
         guard usesAVFoundationMediaStack, needsPreparedDecoder,
               preparedCrossfadeIncoming == nil, let current, current.loadingMix == nil,
@@ -2913,7 +2918,15 @@ private final class PlayerItemContext: @unchecked Sendable {
     }
 
     func cloneItem() {
-        loader.admitNewDecoder()
+        if loader.admitNewDecoder(), let opened = item.asset as? AVURLAsset {
+            let asset = AVURLAsset(url: opened.url.appendingPathComponent(UUID().uuidString))
+            asset.resourceLoader.setDelegate(loader, queue: opened.resourceLoader.delegateQueue)
+            let fresh = AVPlayerItem(asset: asset)
+            // The mix names its track by ID, which the same bytes give again.
+            fresh.audioMix = mixedVolume == nil ? nil : item.audioMix
+            item = fresh
+            return
+        }
         // AVPlayerItem's NSCopying implementation keeps the asset and the installed audio mix.
         if mixedVolume != nil, let copy = item.copy() as? AVPlayerItem { item = copy }
         else { item = AVPlayerItem(asset: item.asset) }
