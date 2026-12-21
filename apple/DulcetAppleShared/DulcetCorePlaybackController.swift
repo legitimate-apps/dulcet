@@ -399,6 +399,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         routePlaybackWanted = false
         currentSoundCheck = nil
         pendingSeek = nil
+        unreportedJump = nil
+        atmosSwitchSession = nil
         mediaBindingGeneration &+= 1
         engine.setEventListener(nil)
         retireStart()
@@ -464,7 +466,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     /// The device's Dolby Atmos setting (spec §29.4). Each start decides from it and the output
-    /// at that moment; a change re-decides a preload decided the other way, never what is playing.
+    /// at that moment; a change re-decides a preload decided the other way. Only the switch in Now
+    /// Playing changes what is playing.
     var dolbyAtmos: DulcetCoreDolbyAtmos? {
         didSet {
             dolbyAtmos?.onChange = { [weak self] in self?.atmosInputsChanged(reason: "atmos-setting") }
@@ -508,44 +511,58 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         requestPreloadIfNeeded()
     }
 
-    /// A switch made while a jump is on its way: the song changes once the jump has landed.
-    private var switchesAtmosAfterJump = false
+    /// The listen whose switch in Now Playing was used, until the song has followed it.
+    private var atmosSwitchSession: String?
 
-    /// On or Off in Now Playing. Unlike the setting's own change, the song that plays follows at
-    /// once: the same listen, from the same place, playing or paused as it was.
+    /// On or Off in Now Playing. Unlike the setting's own change, the song that plays follows: the
+    /// same listen, from the same place, playing or paused as it was.
     private func switchAtmos(on: Bool) {
         guard let dolbyAtmos else { return }
-        if on, let session = queueClient.snapshot().snapshot?.currentSession {
+        let session = queueClient.snapshot().snapshot?.currentSession
+        if on, let session {
             // Asked for by hand: ask the server again even if it had no mix the last time.
             missingMixItems.remove(.init(providerInstanceID: session.providerInstanceId, rawID: session.rawId))
         }
         dolbyAtmos.setMode(.switched(on: on, output: atmosOutput.current))
-        applyAtmosToCurrent()
+        atmosSwitchSession = session?.playbackSessionId
+        settleAtmosSwitch()
     }
 
-    private func applyAtmosToCurrent() {
-        guard let session = queueClient.snapshot().snapshot?.currentSession,
+    /// Changes the song once it stands still: not while it opens, jumps, hands over or recovers.
+    /// Each of those ends in an event or an outcome that asks again. A song that failed or ended
+    /// starts by the new setting when it is played again.
+    private func settleAtmosSwitch() {
+        guard let wanted = atmosSwitchSession else { return }
+        guard let session = queueClient.snapshot().snapshot?.currentSession, session.playbackSessionId == wanted,
               session.phase != Self.failedPhase, session.phase != Self.stoppedPhase,
-              // Recovery starts the song again itself, and asks by the new setting then.
-              routeRecoveryTask == nil, heldRouteFailureAttempt == nil, preload?.endHeld != true,
-              let track = catalog[.init(providerInstanceID: session.providerInstanceId, rawID: session.rawId)],
-              asksForAtmos(track) != (atmosAttempt?.attemptID == session.attemptId) else { return }
-        guard pendingSeek == nil, unreportedJump?.attemptID != session.attemptId else {
-            switchesAtmosAfterJump = true
+              let track = catalog[.init(providerInstanceID: session.providerInstanceId, rawID: session.rawId)] else {
+            atmosSwitchSession = nil
             return
         }
-        let pending = pendingStarts[session.attemptId]
-        let progressed = progressingSessions.contains(session.playbackSessionId)
-        let plays = pending?.shouldAutoPlay ?? routePlaybackWanted
-        Self.log.notice("atmos switched on=\(self.asksForAtmos(track), privacy: .public) playing=\(plays, privacy: .public)")
+        guard pendingStarts[session.attemptId] == nil, attemptAwaitingLocalMedia != session.attemptId,
+              pendingSeek == nil, unreportedJump?.attemptID != session.attemptId,
+              routeRecoveryTask == nil, heldRouteFailureAttempt == nil, preload?.endHeld != true else { return }
+        atmosSwitchSession = nil
+        let mix = asksForAtmos(track)
+        guard mix != atmosPlaying(session.attemptId) else { return }
+        Self.log.notice("atmos switched mix=\(mix, privacy: .public) playing=\(self.routePlaybackWanted, privacy: .public)")
         atmosAttempt = nil
         atmosHeldCache = nil
         _ = record(.failedBeforeStart(attemptID: .init(session.attemptId), error: .transport), awaitingRouteRecovery: true)
         let transition = queueClient.retryCurrentWithoutMix(failedAttemptId: session.attemptId,
-            resumePositionMilliseconds: pending?.resumePositionMilliseconds ?? -1, shouldAutoPlay: plays)
+            resumePositionMilliseconds: -1, shouldAutoPlay: routePlaybackWanted)
         guard transition.errorKind == nil, let directive = transition.startDirective else { publish(transition); return }
+        // A capped stereo stream starts at the position itself: it cannot jump there.
+        if !mix { stereoReplacementAttempt = directive.attemptId }
         execute(.stop(commandID: commandID("atmos-switch")))
-        start(directive, allowsUnavailableServerProbe: true, continuingAtBoundary: progressed)
+        start(directive, allowsUnavailableServerProbe: true,
+              continuingAtBoundary: progressingSessions.contains(session.playbackSessionId))
+    }
+
+    /// After the event or outcome at hand has been dealt with.
+    private func settleAtmosSwitchNext() {
+        guard atmosSwitchSession != nil else { return }
+        Task { [weak self] in self?.settleAtmosSwitch() }
     }
 
     private(set) var currentRead: DulcetQualityRead?
@@ -2206,10 +2223,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             if unreportedJump?.attemptID == attemptID.rawValue { unreportedJump = nil }
         default: break
         }
-        if switchesAtmosAfterJump, unreportedJump == nil {
-            switchesAtmosAfterJump = false
-            Task { [weak self] in self?.applyAtmosToCurrent() }
-        }
+        settleAtmosSwitchNext()
         if recovering, let recoveryError {
             if case let .failedAfterPartial(attemptID, position, _) = event {
                 routeRecoveryFailedAtMilliseconds = absoluteMediaMilliseconds(position, attemptID: attemptID)
@@ -3308,6 +3322,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard let pending = pendingStarts[attemptID.rawValue], !pending.restoringPosition else { return }
         Self.startLog.notice("start stage ready autoplay=\(pending.shouldAutoPlay, privacy: .public) engineAutoplays=\(pending.engineAutoplays, privacy: .public)")
         let finish: @MainActor () -> Void = { [weak self] in
+            defer { self?.settleAtmosSwitchNext() }
             guard let self, pendingStarts.removeValue(forKey: attemptID.rawValue)?.shouldAutoPlay == true,
                   let session = queueClient.snapshot().snapshot?.currentSession,
                   session.attemptId == attemptID.rawValue,
@@ -3325,13 +3340,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // Keep the start open through a decoder rebuild. Pause and Play still edit its
         // intent, and neither should start the decoder before it reaches the saved position.
         pendingStarts[attemptID.rawValue]?.restoringPosition = true
-        unreportedJump = (attemptID.rawValue, pending.resumePositionMilliseconds)
+        let command = commandID("restore-position")
+        unreportedJump = (attemptID.rawValue, command, pending.resumePositionMilliseconds)
         execute(.seek(
-            commandID: commandID("restore-position"),
+            commandID: command,
             position: TimeInterval(pending.resumePositionMilliseconds) / 1_000
         )) { [weak self] outcome in
             // A newer jump may have replaced this one.
-            if case .rejected = outcome, self?.unreportedJump?.target == pending.resumePositionMilliseconds { self?.unreportedJump = nil }
+            if case .rejected = outcome, self?.unreportedJump?.commandID == command { self?.unreportedJump = nil }
             finish()
         }
     }
@@ -4196,20 +4212,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var pendingSeek: (attemptID: String, commandID: DulcetPlaybackCommandID, target: Int64)?
     /// The last jump until the engine has reported where it landed. That report and the command's
     /// outcome reach the main actor separately, so the outcome alone does not prove the core has it.
-    private var unreportedJump: (attemptID: String, target: Int64)?
+    private var unreportedJump: (attemptID: String, commandID: DulcetPlaybackCommandID, target: Int64)?
 
     private func seek(to position: Duration, session: ApplePlaybackCoreSessionDto) {
         let command = commandID("seek")
         pendingSeek = (session.attemptId, command, position.playbackMilliseconds)
-        unreportedJump = (session.attemptId, position.playbackMilliseconds)
+        unreportedJump = (session.attemptId, command, position.playbackMilliseconds)
         publish(queueClient.snapshot())
         // The engine emits the position result first. Only the command outcome identifies
         // which drag ended when two consecutive seeks have the same destination.
         execute(.seek(commandID: command, position: position.playbackTimeInterval)) { [weak self] outcome in
             guard let self, pendingSeek?.commandID == command else { return }
             pendingSeek = nil
-            if case .rejected = outcome { unreportedJump = nil }
+            if case .rejected = outcome, unreportedJump?.commandID == command { unreportedJump = nil }
             publish(queueClient.snapshot())
+            settleAtmosSwitchNext()
         }
     }
 

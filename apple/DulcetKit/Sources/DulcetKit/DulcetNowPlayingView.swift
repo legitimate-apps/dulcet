@@ -1192,7 +1192,9 @@ struct DulcetNowPlayingView: View {
                         Spacer()
                     }
 #else
-                    if player.audioFormat.isDolbyAtmos || (player.current.hasAtmosMix && store.dolbyAtmos != nil) {
+                    // A song that is still opening does not say yet which of the two it plays.
+                    if player.audioFormat.isDolbyAtmos || (player.current.hasAtmosMix && store.dolbyAtmos != nil
+                        && (player.progressBegan || player.phase == .paused)) {
                         DulcetDolbyAtmosSwitch(playsMix: player.audioFormat.isDolbyAtmos)
                         Spacer()
                     }
