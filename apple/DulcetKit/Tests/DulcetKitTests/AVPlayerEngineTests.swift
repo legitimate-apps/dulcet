@@ -323,6 +323,71 @@ struct SoundCheckEngineTests {
     }
 
     @Test(arguments: [false, true])
+    func scheduledStartWithOutgoingItemStillAttached(nativePause: Bool) async throws {
+        let outgoing = AVQueuePlayer()
+        let incoming = AVQueuePlayer()
+        outgoing.isMuted = true
+        incoming.isMuted = true
+        let controls = RecordingSystemMediaControls()
+        let engine = DulcetAVPlayerEngine(player: outgoing, clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: true, makeCrossfadePlayer: { item in
+                incoming.insert(item, after: nil)
+                return incoming
+            }, audioSession: RecordingAudioSession(), systemMediaControls: controls)
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        engine.selectEQ("Acoustic")
+        let first = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: nativePause ? 2 : 6)))
+        let next = plan(session: "next", attempt: "next")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("no start", engine: engine) { outgoing.currentTime().seconds > 0 }
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        try await waitUntil("no preroll", engine: engine) { engine.preparedCrossfadeStateForTesting()?.isReady == true }
+        if !nativePause {
+            // Reproduce the clock/audio mismatch after an inaccurate FLAC seek.
+            // Only the reported duration is short. Both decoders keep real time.
+            engine.reportCurrentItemDurationForTesting(2, seekability: .seekable)
+        }
+        try await waitUntil("no scheduled start", engine: engine, timeout: 3) {
+            outgoing.currentTime().seconds >= 1.8 && incoming.rate > 0
+        }
+        try #require(incoming.rate > 0)
+        _ = await execute(engine, .setVolume(commandID: .init("gain"), volume: 0.375))
+        #expect(incoming.volume == 0.375)
+        if nativePause {
+            outgoing.pause()
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(engine.currentPlayerIdentityForTesting() == ObjectIdentifier(outgoing))
+            #expect(incoming.rate == 0)
+            #expect(incoming.volume == 0)
+            #expect(incoming.currentTime().seconds < 0.01)
+        } else {
+            try await waitUntil("successor never started", engine: engine, timeout: 1) {
+                incoming.currentTime().seconds > 0.05
+            }
+            // The decoder still runs during the grace period, but only the
+            // successor should have gain, even if the listener changes volume.
+            #expect(outgoing.rate > 0 && outgoing.volume == 0)
+            _ = await execute(engine, .setVolume(commandID: .init("adjust"), volume: 0.5))
+            #expect(outgoing.volume == 0 && incoming.volume == 0.5)
+            try await waitUntil("no handoff despite scheduled playback", engine: engine, timeout: 1) {
+                engine.currentPlayerIdentityForTesting() == ObjectIdentifier(incoming)
+            }
+            let elapsed = incoming.currentTime().seconds
+            print("EQ overdue handoff elapsed=\(elapsed) outgoingRate=\(outgoing.rate)")
+            #expect(elapsed > 0 && elapsed <= 0.3)
+            #expect(outgoing.rate == 0)
+            #expect(outgoing.currentItem == nil)
+            #expect(incoming.rate > 0 && incoming.volume == 0.5)
+            #expect(events.containsAdvance(old: first.attemptID, new: next.attemptID))
+            let publication = try #require(controls.publications.first { $0.sessionID == next.playbackSessionID })
+            #expect(publication.position > 0 && publication.position <= 0.3)
+        }
+    }
+
+    @Test(arguments: [false, true])
     func equalizedQueuePrerollsWithoutOverlap(delayedPromotion: Bool) async throws {
         let queue = DispatchQueue(label: "test.eq.handoff")
         let controls = RecordingSystemMediaControls()

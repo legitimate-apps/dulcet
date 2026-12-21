@@ -151,6 +151,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         var prerollToken: UUID?
         var isPrerolled = false
         var scheduledStart: CMTime?
+        var silencingOverrun = false
         var rewinding = false
 
         init(player: AVQueuePlayer, context: PlayerItemContext) {
@@ -1597,6 +1598,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         guard let prepared = preparedCrossfadeIncoming else { return }
         if prepared.scheduledStart != nil { prepared.player.volume = 0 }
         preparedCrossfadeIncoming = nil
+        if prepared.silencingOverrun { applyFadeVolumes() }
         prepared.statusObserver?.invalidate()
         prepared.player.cancelPendingPrerolls()
         prepared.player.pause()
@@ -1664,6 +1666,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         guard let prepared = preparedCrossfadeIncoming, prepared.scheduledStart != nil else { return }
         prepared.player.volume = 0
         prepared.scheduledStart = nil
+        if prepared.silencingOverrun {
+            prepared.silencingOverrun = false
+            applyFadeVolumes()
+        }
         prepared.isPrerolled = false
         prepared.prerollToken = nil
         prepared.rewinding = true
@@ -1703,6 +1709,25 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         // opening if the engine queue is delayed past the deadline.
         applyFadeVolumes()
         prepared.player.setRate(desiredRate, time: .zero, atHostTime: target)
+
+        // After an inaccurate seek the decoder can outlive its reported duration.
+        // Silence only the overrun when the incoming clock starts. Leave
+        // the outgoing timeline running so its normal end can still win.
+        let deadline = DispatchTime.now() + max(0, (target - CMClockGetTime(CMClockGetHostTimeClock())).seconds)
+        queue.asyncAfter(deadline: deadline) { [weak self, weak context, weak prepared] in
+            guard let self, let context, let prepared,
+                  self.current === context, self.preparedCrossfadeIncoming === prepared,
+                  prepared.scheduledStart == target, self.player.currentItem === context.item else { return }
+            prepared.silencingOverrun = true
+            self.applyFadeVolumes()
+        }
+        // Reserve 30 ms of the 300 ms budget for dispatch and publication.
+        queue.asyncAfter(deadline: deadline + .milliseconds(270)) { [weak self, weak context, weak prepared] in
+            guard let self, let context, let prepared,
+                  self.current === context, self.preparedCrossfadeIncoming === prepared,
+                  prepared.scheduledStart == target else { return }
+            self.promotePreparedIncoming(outgoing: context, incoming: prepared.context, retainingTail: false)
+        }
     }
 
     /// Keep the existing outgoing decoder running, and reuse the already-prerolled incoming
@@ -1793,6 +1818,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private var intendedGains: (current: Float, tail: Float?) {
+        if preparedCrossfadeIncoming?.silencingOverrun == true { return (0, nil) }
         let fraction = overlap?.fraction ?? 1
         return (masterVolume * fraction, overlap.map { _ in masterVolume * (1 - fraction) })
     }
@@ -1914,6 +1940,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 )
             }
         case .paused:
+            // Native pause keeps the outgoing item. Natural advance empties the queue.
+            if preparedCrossfadeIncoming?.scheduledStart != nil, player.currentItem === current.item {
+                cancelScheduledStart()
+            }
             if current.progressBegan && !current.pausedAfterProgress && !current.buffering {
                 current.pausedAfterProgress = true
                 emit(
