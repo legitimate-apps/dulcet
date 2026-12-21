@@ -4208,6 +4208,92 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.isDolbyAtmos, true)
     }
 
+    /// The switch in Now Playing: the song changes between the mix and stereo where it is, in the
+    /// same listen, and the setting follows for the songs after it.
+    func testSwitchingAtmosInNowPlayingChangesTheSongInPlace() async throws {
+        for playing in [true, false] {
+            let server = try atmosServer()
+            let fixture = makeFixture(tracks: ["a"], atmos: true, serverURL: server.baseURL.absoluteString)
+            let setting = atmosSetting(.alwaysOn)
+            fixture.controller.dolbyAtmos = setting
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let mix = try await fixture.waitForPrepare(rawID: "a")
+            XCTAssertEqual(prepared(mix, in: fixture)?.container, .mp4)
+            fixture.emit(.ready(attemptID: mix, duration: 120, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: mix, wallClock: Date(), mediaPosition: 0))
+            play(fixture, mix, 0...40)
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 40_000 }
+            if !playing {
+                fixture.controller.send(.pause)
+                fixture.emit(.paused(attemptID: mix, position: 40))
+                await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.phase == "Paused" }
+            }
+
+            setting.switchPlaying(on: false)
+            XCTAssertEqual(setting.mode, .off)
+            let stereo = try await fixture.waitForPrepare(rawID: "a", after: 1)
+            XCTAssertNotEqual(prepared(stereo, in: fixture)?.container, .mp4)
+            XCTAssertEqual(fixture.session(ofPrepare: mix), fixture.session(ofPrepare: stereo), "one listen")
+            fixture.emit(.ready(attemptID: stereo, duration: 120, seekability: .seekable))
+            await fixture.waitFor { fixture.engine.commands.contains { $0.kind == "seek" } }
+            XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 40)
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.audioFormat.isDolbyAtmos == false }
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.isDolbyAtmos, false)
+            let plays = fixture.engine.commands.drop { $0.attempt != stereo.rawValue }.contains { $0.kind == "play" }
+            XCTAssertEqual(plays, playing, "it goes on as it was")
+            fixture.emit(.seekCompleted(attemptID: stereo, from: 0, to: 40))
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 40_000 }
+
+            setting.switchPlaying(on: true)
+            let again = try await fixture.waitForPrepare(rawID: "a", after: 2)
+            XCTAssertEqual(prepared(again, in: fixture)?.container, .mp4)
+            XCTAssertEqual(fixture.session(ofPrepare: mix), fixture.session(ofPrepare: again))
+        }
+    }
+
+    /// The setting itself, and a song without a mix, leave what plays alone.
+    func testOnlyTheSwitchInNowPlayingChangesTheSongThatPlays() async throws {
+        for hasMix in [true, false] {
+            let server = try atmosServer()
+            let fixture = makeFixture(tracks: ["a"], atmos: hasMix, serverURL: server.baseURL.absoluteString)
+            let setting = atmosSetting(.alwaysOn)
+            fixture.controller.dolbyAtmos = setting
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 0))
+            if hasMix { setting.setMode(.off) } else { setting.switchPlaying(on: false) }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(fixture.engine.count("prepare"), 1)
+            XCTAssertEqual(setting.mode, .off)
+        }
+    }
+
+    func testAnAtmosSwitchDuringAJumpWaitsForTheJump() async throws {
+        let server = try atmosServer()
+        let fixture = makeFixture(tracks: ["a"], atmos: true, serverURL: server.baseURL.absoluteString)
+        let setting = atmosSetting(.alwaysOn)
+        fixture.controller.dolbyAtmos = setting
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let mix = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: mix, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: mix, wallClock: Date(), mediaPosition: 0))
+        play(fixture, mix, 0...10)
+        await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 10_000 }
+        fixture.engine.holdSeekCompletions = true
+        fixture.controller.send(.seek(.seconds(80)))
+        await fixture.waitFor { fixture.engine.count("seek") == 1 }
+        setting.switchPlaying(on: false)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(fixture.engine.count("prepare"), 1)
+        fixture.emit(.seekCompleted(attemptID: mix, from: 10, to: 80))
+        let stereo = try await fixture.waitForPrepare(rawID: "a", after: 1)
+        fixture.engine.holdSeekCompletions = false
+        fixture.emit(.ready(attemptID: stereo, duration: 120, seekability: .seekable))
+        await fixture.waitFor { fixture.engine.count("seek") == 2 }
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 80)
+    }
+
     /// A preload is a guess about the next song: its failure falls back for that song only and
     /// says nothing about the server. B's Atmos preload fails on the network while A plays, B
     /// plays its cached copy, and C -- which the device does not have -- is still streamed.

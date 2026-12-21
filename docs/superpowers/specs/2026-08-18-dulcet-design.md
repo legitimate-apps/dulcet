@@ -8569,6 +8569,10 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-21 — Dolby Atmos is switched where the song plays (§29.4).** The mark in Now Playing on iPhone, iPad
+and Mac becomes a menu, Dolby Atmos or Stereo, on every song with a mix, and the song changes in place within
+its listen. Automatic on a Mac follows Apple's list of outputs instead of the channel count alone.
+
 **2026-12-21 — Per-user Library shows everything (`dulcetLibrary` v2, §29.9, §30)**
 
 A user can choose whether their Library shows only what they added (`added`, default) or
@@ -16940,12 +16944,20 @@ server advertises `dulcetAtmos` v1; the playback client shares its extension loo
 Automatic streaming. A failed lookup plays that song in stereo and asks again next time. Always On asks
 for every marked song; Off for none. Automatic asks while the current output can render the mix: on iPhone,
 iPad and Apple TV, an output port with Spatial Audio enabled or an output of more than two channels (HDMI, an
-AirPlay receiver in surround); on the Mac, which has no public Spatial Audio state for an output, an output
-device of more than two channels, so the Mac's own speakers and headphones play stereo under Automatic. These
-rules are taken to be Apple Music's (ASSUMED). The audio session on iPhone, iPad and Apple TV declares
+AirPlay receiver in surround); on the Mac, which has no public Spatial Audio state for an output, the
+speakers of a MacBook or iMac, Apple's and Beats' Bluetooth headphones, or an output device of more than two
+channels. The Mac's list is the one Apple gives for Apple Music (OBSERVED support.apple.com/109354,
+2026-12-21), without its model years; wired headphones and other speakers play stereo there until Always On.
+The rules for the other devices are taken to be Apple Music's (ASSUMED). The audio session on iPhone, iPad and Apple TV declares
 multichannel content and leaves `allowedAudioSpatializationFormats` at its default. A change of setting or
 output never touches what is playing: it applies from the next song, and a preloaded next song decided the
-other way is decided again. The device profiles for playback and downloads list `eac3`.
+other way is decided again. The switch in Now Playing is the exception, below. The device profiles for playback and downloads list `eac3`.
+
+On iPhone, iPad and Mac the mark is also the switch. A song with a mix says between the times which of the two
+plays, Dolby Atmos or Stereo, and its menu offers the other. Stereo sets the setting to Off; Dolby Atmos sets
+it to Automatic where that plays the mix and to Always On elsewhere. The song that plays changes at once, in
+the same listen, from the same position, playing or paused as it was; during a jump it changes when the jump
+has landed. Apple TV shows the mark and keeps the choice in Settings.
 
 Now Playing shows the "Dolby Atmos" mark while the mix is what plays: the plan the client resolved names
 `rendition=atmos` and the engine has the item ready, so a stereo fallback or a refused mix never shows it.
