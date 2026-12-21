@@ -212,6 +212,9 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: Exception) {
+            // Range readers routinely disconnect on seek. A committed binary reply cannot
+            // become a second, XML response (and the peer may already have gone away).
+            if (call.response.isCommitted) throw error
             // Never echo the request (its query carries credentials); the method name is enough.
             log.error("{} failed: {}", method, error.toString())
             Envelope.error(0, "Internal server error")

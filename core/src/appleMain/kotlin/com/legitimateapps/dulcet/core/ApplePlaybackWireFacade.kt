@@ -93,6 +93,23 @@ public class ApplePlaybackWireClient(
     private val scope: CoroutineScope = MainScope()
     private val wireClient = PlaybackWireClient(account)
     private val atmosAdvertisement = AtmosAdvertisement { wireClient.readOpenSubsonicExtensionsOrNull() }
+    private var discovery: Job? = null
+    private var mp3Ranges: Boolean? = null
+
+    /** Begin at account configuration. Playback never waits on discovery. */
+    public fun discoverAutomaticQuality() {
+        if (mp3Ranges != null || discovery?.isActive == true) return
+        discovery = scope.launch {
+            mp3Ranges = atmosAdvertisement.discover()?.let { 1 in it["dulcetMp3Ranges"].orEmpty() }
+        }
+    }
+
+    public val supportsAutomaticQuality: Boolean get() = mp3Ranges == true
+
+    public fun isTrackFailure(errorKind: String): Boolean =
+        runCatching { playbackFailureOwner(errorKind.toClosedPlaybackDomainError()) == PlaybackFailureOwner.Track }
+            .getOrDefault(false)
+
     private val requestClient = AuthenticatedEndpointClient(
         credentials = AuthenticatedEndpointCredentials(
             normalizedBaseUrl = account.normalizedBaseUrl,
@@ -102,6 +119,15 @@ public class ApplePlaybackWireClient(
         ),
         operationName = "playback.apple-resource",
     )
+
+    /** A background successor has no opening payload yet. Read its catalog rate
+     * before choosing a representation, without measuring the prefetch itself. */
+    public fun startSourceBitRate(
+        rawId: String,
+        completion: (Int) -> Unit,
+    ): ApplePlaybackWireOperation = ApplePlaybackWireOperationImpl(scope) {
+        completion(wireClient.sourceBitRateKbps(rawId) ?: 0)
+    }
 
     public fun startResolve(
         request: PlaybackResolveRequest,
@@ -447,6 +473,7 @@ public class ApplePlaybackWireClient(
         get() = wireClient.transcodeBudget.maximumConcurrentTranscodes
 
     public fun close() {
+        discovery?.cancel()
         requestClient.close()
         wireClient.close()
     }

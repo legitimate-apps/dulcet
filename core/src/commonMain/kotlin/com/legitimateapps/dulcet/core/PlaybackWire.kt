@@ -690,7 +690,7 @@ public class PlaybackWireClient private constructor(
         return request.copy(legacyPreference = LegacyPlaybackPreference(format = null, maxBitRateKbps = null))
     }
 
-    private suspend fun sourceBitRateKbps(rawId: String): Int? = try {
+    internal suspend fun sourceBitRateKbps(rawId: String): Int? = try {
         val response = transport.get(SONG_ENDPOINT, linkedMapOf("id" to rawId))
         val envelope = parseLibraryEnvelope(response.body.decodeToString())
         val song = envelope?.takeIf { response.statusCode in 200..299 && it.status == "ok" }

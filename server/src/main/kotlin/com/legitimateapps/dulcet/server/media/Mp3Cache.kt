@@ -1,0 +1,245 @@
+package com.legitimateapps.dulcet.server.media
+
+import java.io.RandomAccessFile
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
+import java.nio.file.Files
+import java.nio.file.Path
+import java.io.IOException
+import java.nio.file.attribute.BasicFileAttributes
+import kotlin.math.ceil
+import kotlin.math.roundToLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
+
+/** MPEG-1 Layer III at 48 kHz: 1152 samples = 24 ms, exactly 3 bytes per kb/s.
+ * Reserve one flush frame for LAME. The representation is defined in whole frames even
+ * if the demuxer's duration was rounded or a damaged input ends early. */
+internal class Mp3Layout(val rate: Int, duration: Double) {
+    private val index = rates.indexOf(rate) + 1
+    val frame = rate * 3
+    val block = 125 * frame // three seconds
+    val length = (ceil((duration * 48000).roundToLong() / 1152.0).toLong() + 1) * frame
+    // MPEG-1, layer III, no CRC, 48 kHz, stereo. Zero side info means zero granule data.
+    val silence = ByteArray(frame).apply {
+        this[0] = 0xff.toByte()
+        this[1] = 0xfb.toByte()
+        this[2] = ((index shl 4) or 4).toByte()
+    }
+
+    companion object {
+        val rates = listOf(32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
+    }
+}
+
+internal data class SourceIdentity(val size: Long, val modified: java.nio.file.attribute.FileTime) {
+    companion object {
+        fun read(path: Path) = Files.readAttributes(path, BasicFileAttributes::class.java).let {
+            SourceIdentity(it.size(), it.lastModifiedTime())
+        }
+    }
+}
+
+internal class Mp3Cache(private val transcoder: Transcoder) : AutoCloseable {
+    // One inode holds both the sparse audio and a readiness byte per block after
+    // the audio extent. Every request pins that same handle through its last read.
+    private class Entry(val file: RandomAccessFile) {
+        var users = 0
+        val pending = mutableMapOf<Long, CompletableDeferred<ByteArray>>()
+    }
+    private companion object {
+        val entries = mutableMapOf<Path, Entry>()
+    }
+    // Bound outstanding responses that can need another encode after sending headers.
+    // Reserve two admissions for concurrent foreground listeners.
+    private var streaming = 0
+    private var closed = false
+    override fun close() = synchronized(entries) { closed = true }
+
+    // Directory traversal and ordering are maintenance work only. Temporary outputs
+    // are still being encoded and become eligible only after their atomic rename.
+    fun sweep(root: Path, limit: Long = 16L * 1024 * 1024 * 1024) {
+        if (!Files.isDirectory(root)) return
+        val files = Files.walk(root, 2).use { paths ->
+            paths.iterator().asSequence().filter { it.fileName.toString() != ".owner" && !it.fileName.toString().endsWith(".part") }
+                .mapNotNull { path ->
+                    val attrs = try {
+                        Files.readAttributes(path, BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    } catch (_: IOException) { return@mapNotNull null }
+                    if (attrs.isRegularFile) path to attrs else null
+                }.sortedBy { it.second.lastAccessTime() }.toList()
+        }
+        var bytes = files.sumOf { it.second.size() }
+        for ((path, attrs) in files) {
+            if (bytes <= limit) break
+            synchronized(entries) {
+                if (path in entries) return@synchronized
+                try {
+                    FileChannel.open(path, StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { channel ->
+                        channel.tryLock() ?: return@use
+                        // Another request may have read or replaced it during the walk.
+                        val current = Files.readAttributes(path, BasicFileAttributes::class.java)
+                        if (current.fileKey() == attrs.fileKey() && current.lastAccessTime() == attrs.lastAccessTime()
+                            && Files.deleteIfExists(path)) bytes -= attrs.size()
+                    }
+                } catch (_: IOException) {
+                    // A disappearing or unwritable entry need not stop the sweep.
+                }
+            }
+        }
+    }
+
+    suspend fun serveCached(path: Path, send: suspend (FileChannel) -> Unit): Boolean {
+        val entry = try { acquire(path, readOnly = true) } catch (_: java.io.FileNotFoundException) { return false }
+        try { send(entry.file.channel) } finally { release(path, entry) }
+        return true
+    }
+
+    private fun acquire(path: Path, readOnly: Boolean = false): Entry = synchronized(entries) {
+        check(!closed)
+        entries.getOrPut(path) {
+            val file = RandomAccessFile(path.toFile(), if (readOnly) "r" else "rw")
+            try {
+                if (file.channel.tryLock(0, Long.MAX_VALUE, readOnly) == null || !Files.exists(path)) throw TranscodeBusyException()
+                Entry(file)
+            } catch (e: Exception) {
+                file.close()
+                if (e is java.nio.channels.OverlappingFileLockException) throw TranscodeBusyException()
+                throw e
+            }
+        }.also { it.users++ }
+    }
+
+    private fun release(path: Path, entry: Entry) = synchronized(entries) {
+        if (--entry.users == 0) {
+            entries.remove(path)
+            entry.file.close()
+        }
+    }
+
+    inner class File(
+        val source: Path, val path: Path, val layout: Mp3Layout,
+        private val identity: SourceIdentity = SourceIdentity.read(source),
+    ) : AutoCloseable {
+        private val entry = acquire(path)
+
+        private var admitted = false
+        private var foreground = false
+
+        fun admitIfNeeded(start: Long, end: Long, foreground: Boolean) {
+            val first = start / layout.block
+            val last = end / layout.block
+            if (first == last) return
+            val ready = synchronized(entry) {
+                entry.file.seek(layout.length + first)
+                (first..last).all { entry.file.read() == 1 }
+            }
+            if (!ready) admitStream(foreground)
+        }
+
+        fun admitStream(foreground: Boolean) = synchronized(entries) {
+            if (streaming >= (if (foreground) 16 else 14)) throw TranscodeBusyException()
+            this.foreground = foreground
+            streaming++
+            admitted = true
+        }
+
+        override fun close() = synchronized(entries) {
+            if (admitted) streaming--
+            release(path, entry)
+        }
+
+        // Headers have already been committed. Only admitted requests may wait for
+        // another block, and only while the request coroutine is still alive.
+        suspend fun continuation(position: Long): ByteArray {
+            if (!admitted) return block(position, foreground = false)
+            while (true) {
+                try {
+                    return block(position, foreground)
+                } catch (_: TranscodeBusyException) {
+                    delay(25)
+                }
+            }
+        }
+
+        private fun verifySource() {
+            if (SourceIdentity.read(source) != identity) throw IOException("Source changed during stream")
+        }
+
+        // Only the request that wins admission encodes, in its own coroutine.
+        // Cancellation can leave at most this block running. Followers share its result.
+        suspend fun block(position: Long, foreground: Boolean): ByteArray {
+            currentCoroutineContext().ensureActive()
+            verifySource()
+            val number = position / layout.block
+            val base = number * layout.block
+            val size = minOf(layout.length - base, layout.block.toLong()).toInt()
+            val mark = layout.length + number
+            val mine = CompletableDeferred<ByteArray>()
+            var retryAdmission = foreground
+            while (true) {
+                val existing = synchronized(entry) {
+                    val file = entry.file
+                    file.seek(mark)
+                    if (file.read() == 1) {
+                        file.seek(base)
+                        return ByteArray(size).also { file.readFully(it) }
+                    }
+                    entry.pending.putIfAbsent(number, mine)
+                } ?: break
+                try {
+                    return existing.await()
+                } catch (busy: TranscodeBusyException) {
+                    // A rejected prefetch cannot deny a foreground follower its own slot.
+                    if (!retryAdmission) throw busy
+                    retryAdmission = false
+                }
+            }
+            try {
+                val bytes = encode(number, size, foreground)
+                verifySource()
+                synchronized(entry) {
+                    entry.file.seek(base)
+                    entry.file.write(bytes)
+                    entry.file.seek(mark)
+                    entry.file.write(1)
+                    entry.pending.remove(number)
+                }
+                mine.complete(bytes)
+                return bytes
+            } catch (error: Throwable) {
+                synchronized(entry) { entry.pending.remove(number) }
+                mine.completeExceptionally(error)
+                throw error
+            }
+        }
+
+        private fun encode(number: Long, size: Int, foreground: Boolean): ByteArray {
+            val skip = if (number == 0L) 0 else 25
+            val frames = skip + size / layout.frame + 2
+            val process = transcoder.mp3Block(source, layout.rate, maxOf(0L, number * 3000 - 600), frames, foreground)
+            try {
+                // Drain the priming and lookahead frames before checking the exit code.
+                val output = process.inputStream.use { it.readNBytes((frames + 8) * layout.frame + 1) }
+                val start = skip * layout.frame
+                if (process.waitFor() != 0 || output.size <= start || output.size % layout.frame != 0)
+                    throw IOException("Failed or empty MP3 block")
+                for (i in output.indices step layout.frame) {
+                    if ((0..2).any { output[i + it] != layout.silence[it] })
+                        throw IOException("Invalid MP3 frame")
+                }
+                val count = minOf(output.size - start, size)
+                if (count < size && (number + 1) * layout.block < layout.length)
+                    throw IOException("Short interior MP3 block")
+                return ByteArray(size).also { bytes ->
+                    output.copyInto(bytes, 0, start, start + count)
+                    for (i in count until size step layout.frame) layout.silence.copyInto(bytes, i)
+                }
+            } finally {
+                process.destroyForcibly()
+            }
+        }
+    }
+}

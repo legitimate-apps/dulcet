@@ -1799,14 +1799,14 @@ replacement transfer authorized against the current server identity. See
 
 **The Apple playback loader is a second client with its own
 session** (`DulcetURLSessionPlaybackResource`), and it sends the plan's request, which never carries
-`estimateContentLength`: a cold transcode answers it with a complete chunked 200 and a cached one
+`estimateContentLength`: on Navidrome a cold transcode answers it with a complete chunked 200 and a cached one
 with 206 and an exact total. It reads each chunk through its delegate and, when a 200 body that
 declared a length ends in the -1005 after at least one byte, hands what arrived to the core
 validator, which treats every declared length as exact and refuses the short body; refused, with no
 byte, or on a 200 that declared no length, the load stays the lost connection. For a chunked 200,
 the session's strict transport is what reports a body whose zero chunk never arrived as that
 -1005 (§28, 2026-10-24). A close-delimited body has no framing to check, so a drop there still
-reads as its end. A cold transcode
+reads as its end. A cold Navidrome transcode
 answers the loader's first ranged read with 200 and the whole representation, which the loader
 accepts as the resource only from byte 0 and only at the length the validator measured (§28,
 2026-10-02). `TranscodeDecision.LegacyHint` records that we are on this path so the UI never claims a
@@ -1837,8 +1837,34 @@ default. The preference is:
 
 - **Two choices:** one for an unmetered network and one for a metered one. Each is *Original* or a
   cap of 320, 256, 192, 128 or 96 kbps.
-- **Default:** *Original* on both, so a person who never opens the setting streams exactly what they
-  streamed before it existed.
+  Apple also offers *Automatic* first in both lists.
+- **Default.** Apple uses *Automatic* on both networks when there is no saved choice. Existing
+  preferences, including explicit Original, are preserved. Android and core default to Original.
+- **Automatic on Apple.** Use Original unless the current playback client has discovered
+  `dulcetMp3Ranges` version 1 (§29.4). Discovery runs in the background when Automatic
+  is configured. A missing, pending or failed answer leaves Original in effect. Explicit
+  choices keep their behavior on every server. On an advertising server, estimate payload speed inside the first 32 KiB of a media read, excluding
+  the wait for the first packet. Exclude low-priority and preload transfers. Drop interrupted
+  windows on pause or path change and when elapsed wall time and uptime differ by at least
+  250 ms. Keep measuring slow transfers. If the first original payload is still short of
+  a window two seconds after bytes start arriving, use 131 kb/s as an upper bound for
+  the opening decision. A request with no bytes retains normal recovery. Keep the
+  median of the last three current-item windows for 30 seconds, forgetting it on a path change.
+  Compare against the source's exact byte length divided by catalog duration. With no estimate
+  or no known source rate, open the original. For a source above 256 kb/s and less than 1.3 times
+  its bitrate available, request MP3 at 256 kb/s using the ordinary legacy hints. Opening the original adds no
+  metadata request. One correction may replace the opening attempt in the same listening session
+  before the decoder is ready. A transport failure before measurement keeps the normal failure
+  and retry policy. On retry, respect the 256 kb/s source cutoff, using the usual getSong
+  check if the source rate is unknown. A speed change never switches a playing song.
+  Only a track-owned failure of the Automatic MP3 retries the original, once in the same
+  listen at the saved position. Connection and account failures retain normal recovery.
+  A foreground 429 waits Retry-After, capped at ten seconds per wait within the transport
+  retry budget. Pause stops polling until Play. Skip, stop and sign-out cancel the wait. Record delivered format
+  and range support before handing bytes to the decoder. The controller decides seekability
+  for both the app and remote controls. Prefer downloads. An online
+  original request excludes lighter cache entries. Cache only complete validated representations
+  under the delivered quality. Atmos keeps its own selection rules (§29.4).
 - **Held per device, not per account.** The network belongs to the device, and there is one active
   account; signing out leaves it. It is stored in one encoded form
   (`unmetered=original;metered=192`) on both platforms. An unknown or unreadable value falls back to
@@ -1874,16 +1900,20 @@ default. The preference is:
   current item has ended and the core holds that end for the preload, the preload is not discarded.
   At that point it is the item starting; discarding it would resume the held end and prepare the
   same track again. It plays at the quality it was resolved at, and the item after it at the new one.
-- **What a transcoded stream costs.** A stream the server really transcodes is not served by byte
-  range on its first, cold play, and declares no length then:
+- **What a transcoded stream costs.** Dulcet Server can serve cold CBR MP3 by exact byte
+  range (§28, 2026-12-21). Apple accepts an Automatic MP3 only with a
+  validated 206, exact total and strong ETag. Send If-Range and reject changes
+  to the tag, total or container. All other remote transcodes remain nonseekable.
+  On the reference Navidrome server a cold transcode has neither ranges nor a declared
+  length on its first play.
   - Android reports it `NotSeekable`. A pending resume position is not applied to it, and Previous
     goes to the previous track rather than restarting it.
-  - Apple follows AVFoundation's seekable ranges.
+  - Apple reports it as nonseekable even if AVFoundation reports a buffered interval.
 
   User-initiated server-offset seeking remains unavailable. Phase-2 automatic route recovery
-  uses advertised legacy `transcodeOffset:1` to resolve a new remainder at the confirmed position;
-  it does not make the seek control available on a cold transcode. The settings footnote concerns
-  that interactive seek control. A source already within the cap is not transcoded
+  resumes Automatic MP3 by range. Explicit caps may use advertised legacy
+  `transcodeOffset:1` to resolve a new remainder at the confirmed position. That remainder
+  does not support interactive seeking. A source already within the cap is not transcoded
   (above), so the cost falls only on songs a cap actually shrinks.
 - **A cap makes preloads transcoded.** A preload under a cap is a transcode, and it counts against
   the §12.8 budget. The first `Server.Busy` attributable to a preload stops transcoded preloads, and
@@ -1960,6 +1990,15 @@ decoder removal, including a prepared successor or fading tail. Only admit
 a replacement after detach. Native buffering, retries and restoration apply.
 
 ### 12.8 Gapless and preload
+
+On Apple, an Automatic stream with less than three times its playing bitrate available
+defers the next preload until 18 seconds remain. That allows six seconds of preparation
+before the longest crossfade. Use the current item's position so a seek can bring the
+boundary forward. Low task priority alone let two active decoders split the link and
+stall a 900 kb/s original at 1,500 kb/s. Discard a competing automatic preload on buffering.
+For a remote successor with unknown bitrate, ask getSong in the background before opening
+it. Apply §12.5 once. Change that choice at most once before handover, only if three fresh
+foreground windows since preparation all select the other quality.
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
@@ -8529,6 +8568,57 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-21 — Advertised Automatic MP3 and cache maintenance (§12.5, §29.4)**
+
+Apple requires `dulcetMp3Ranges` v1 before requesting an Automatic transcode. A track
+failure replaces the representation within the listen. A busy response spends the existing
+transport budget. **OBSERVED** in controller, loader and REST tests.
+Dulcet Server sweeps `cache/transcode` at startup and after each periodic library rescan.
+Above 16 GiB total logical size it removes least recently accessed closed files first,
+using filesystem access times. Open files and temporary writes are protected. Usage may
+exceed the target between sweeps. With periodic rescans disabled, only startup sweeps run.
+
+**2026-12-21 — Damaged audio, slow links and encoder contention (§12.5)**
+
+Allow FFmpeg to decode past a damaged frame. Require successful exit, nonempty aligned
+frames and a complete interior block. Probe the encoder version once per Transcoder.
+Each foreground request can wait 500 ms for an encoder at any byte offset. Prefetch
+fails fast when busy. Fully cached responses need no encoding admission.
+
+**2026-12-21 — Automatic streaming review (§12.5, §12.8)**
+
+**OBSERVED** in Mp3CacheTest and RestTest, a pinned cache file owns both data and
+readiness. Failed and empty blocks stay unreadable. Busy prefetch requests receive 429
+and Retry-After. Apple controller and engine tests exercise immediate Ready, restored
+positions, remote seek permission and the single change of a prepared song.
+
+**2026-12-21 — Apple chooses streaming quality when a song opens (§12.5)**
+
+Automatic is the Apple default for an unsaved device. It can replace an opening original
+once with MP3 256 in the same session. It can re-prepare a successor before handover.
+**OBSERVED** with generated FLAC on macOS through the production loader and controller.
+At 780 kb/s and 100 ms the 300-second MP3 streams began advancing within 2.5 seconds and
+resumed within two seconds of a jump to 285 seconds. The controller tests cover saved
+preferences, a single submitted play and replacement of a stale preload. Physical radio
+behavior and audible transition quality remain **ASSUMED**.
+
+**2026-12-21 — Dulcet Server serves exact MP3 ranges during encoding (§12.5)**
+
+**OBSERVED** in the server's Mp3CacheTest and RestTest. Ordinary `stream` with a supported
+MPEG-1 constant bitrate, positive catalog duration and no time offset can serve a cold
+200 or single-range 206 immediately from the same representation. Its strong ETag, byte
+count and ranges are stable as the cache fills. No estimate flag is needed. At 48 kHz,
+each 1152-sample frame occupies three bytes per kb/s. Round the duration to samples,
+round up to whole frames and add one flush frame. End on that boundary, padding only a clean, nonempty
+short final block with complete silent frames. Omit metadata headers and disable the bit reservoir.
+
+Readers share each three-second block. A distant range starts at its block with 600 ms
+of discarded preroll where available. On disconnect, finish only work already requested.
+Prefetch requests marked with `Purpose: prefetch` or `Sec-Purpose: prefetch` share
+three of four encoder slots. Reserve the fourth for foreground requests at any offset.
+Unmarked reads are indistinguishable from foreground requests. This changes neither
+`transcodeOffset` nor negotiated `getTranscodeStream`, downloads or Dulcet API v1.
 
 **2026-12-21 — a person's Play may ask a server that last failed to answer (§12.12, §14.1)** One failed
 opening read marks the server unavailable, and on an unchanged network path nothing asked it again. The
@@ -16637,6 +16727,7 @@ them.
   REST handlers with scanned disposable fixtures.
 - Advertised extensions: `formPost` 1, `songLyrics` 1 and 2, `transcodeOffset` 1, `transcoding` 1
   and `dulcetLibrary` 1. Dulcet also advertises `dulcetAtmos` 1, `dulcetHome` 1 and 2,
+  `dulcetMp3Ranges` 1,
   `dulcetRadio` 1 and `dulcetLyricsSearch` 1. Routes, Discover and Wishlist depend on configuration.
 - Authentication accepts token plus salt and plain or `enc:` passwords. Passwords are kept with
   AES-GCM under a key in the data folder, because token authentication needs the plaintext.
@@ -16798,6 +16889,14 @@ Work already admitted can overlap a new scan or transcode.
   plus Browse. Browse is the whole catalog, which every server already offers. My Library is
   served by the extension where a server advertises it.
 
+#### Automatic streaming (`dulcetMp3Ranges` v1)
+
+An authenticated `getOpenSubsonicExtensions` response listing
+`{"name":"dulcetMp3Ranges","versions":[1]}` promises exact byte ranges on the ordinary
+`stream` request with `format=mp3`, `maxBitRate=256` and no time offset. A cold or warm
+single-range response carries HTTP 206, the exact total in Content-Range and a strong
+ETag stable across requests for that representation. No new stream parameter is required.
+
 #### Dolby Atmos (`dulcetAtmos` v1)
 
 The optional read-only `atmos-folder` holds alternate mixes outside the catalog. The audio stream's
@@ -16820,8 +16919,8 @@ start of playback, the client plays the same song once in stereo, and that stere
 **Apple apps (iPhone, iPad, Mac, Apple TV).** Settings › Playback has **Dolby Atmos: Automatic / Always On /
 Off** beside Streaming Quality, stored on the device, Automatic by default, as Apple Music keeps it under
 Settings › Music › Audio. A song is asked for in Atmos when it is marked, the setting allows it, and the
-server advertises `dulcetAtmos` v1; the core reads the extensions once per playback client, the first time a
-request asks for Atmos, and a failed read plays that song in stereo and asks again next time. Always On asks
+server advertises `dulcetAtmos` v1; the playback client shares its extension lookup with
+Automatic streaming. A failed lookup plays that song in stereo and asks again next time. Always On asks
 for every marked song; Off for none. Automatic asks while the current output can render the mix: on iPhone,
 iPad and Apple TV, an output port with Spatial Audio enabled or an output of more than two channels (HDMI, an
 AirPlay receiver in surround); on the Mac, which has no public Spatial Audio state for an output, an output

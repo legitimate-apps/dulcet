@@ -9,7 +9,7 @@ import kotlin.concurrent.Volatile
  * Never applied to a download, which is always the original file (spec §14.5).
  */
 public enum class StreamingQuality(
-    /** The cap in kilobits per second; null for the original. */
+    /** The cap in kilobits per second; null for the original or an unresolved preference. */
     public val maxBitRateKbps: Int?,
     /** The stable name a preference is stored under. Never renamed: a stored value must decode. */
     public val wireName: String,
@@ -20,7 +20,20 @@ public enum class StreamingQuality(
     Kbps192(192, "192"),
     Kbps128(128, "128"),
     Kbps96(96, "96"),
+    Automatic(null, "automatic"),
     ;
+
+    /**
+     * Resolve before selecting a cache key or wire hint. An unknown measurement opens the
+     * original, whose first bytes can then correct this choice. Allow 30% headroom for
+     * variable-rate peaks and measurement error. Never up-encode an already smaller source.
+     */
+    public fun resolved(sourceKbps: Int, speedKbps: Int): StreamingQuality {
+        if (this != Automatic) return this
+        return if (sourceKbps > 256 && speedKbps > 0 && speedKbps * 10L < sourceKbps * 13L) {
+            Kbps256
+        } else Original
+    }
 
     public companion object {
         /** Null for a name this build does not know, so a caller keeps its own default. */
@@ -64,8 +77,7 @@ public data class StreamingQualityPreference(
         private const val METERED_KEY = "metered"
 
         /**
-         * Original on both. Choosing nothing changes nothing: until the person picks a cap, every
-         * stream is what it was before the setting existed.
+         * Original on both for core and Android. Apple supplies Automatic on a fresh device.
          */
         public val Default: StreamingQualityPreference =
             StreamingQualityPreference(StreamingQuality.Original, StreamingQuality.Original)

@@ -74,6 +74,7 @@
 "player.queue" = "Queue";
 "player.playingOn" = "Playing on";
 "player.thisDevice" = "This Device";
+"player.automaticMP3" = "MP3 256 kb/s";
 "player.unknownAudioFormat" = "Audio";
 "player.playingOnOutput" = "Playing on %@";
 "player.playingFrom" = "Playing from %@";
@@ -180,6 +181,8 @@
 "settings.streamingQuality.limitedNetworks" = "On Limited Networks";
 "settings.streamingQuality.limitedFootnote" = "Limited means a personal hotspot or Low Data Mode. Changes apply to the next song.";
 "settings.streamingQuality.footnote" = "Changes apply to the next song. Downloads keep the original quality.";
+"settings.streamingQuality.automatic" = "Automatic";
+"settings.streamingQuality.automaticFootnote" = "Automatic plays the original when your connection can keep up, and a lighter version when it can't.";
 "settings.streamingQuality.original" = "Original";
 "settings.streamingQuality.kbps" = "%@ kbps";
 "account.remove.confirm.title" = "Sign Out of This Server?";

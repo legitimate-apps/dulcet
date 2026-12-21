@@ -17,6 +17,30 @@ import kotlin.test.assertTrue
 /** Spec §12.5: one streaming-quality preference, two encodings, never two settings. */
 class StreamingQualityTest {
     @Test
+    fun onlyAutomaticCanSelectTheLighterStreamWithLessThanThirtyPercentHeadroom() {
+        val automatic = StreamingQuality.Automatic
+        assertEquals(StreamingQuality.Original, automatic.resolved(2000, 2600))
+        assertEquals(StreamingQuality.Kbps256, automatic.resolved(2000, 2599))
+        assertEquals(StreamingQuality.Original, automatic.resolved(256, 100))
+        assertEquals(StreamingQuality.Kbps256, automatic.resolved(257, 100))
+        assertEquals(StreamingQuality.Original, automatic.resolved(2000, 0))
+        assertEquals(StreamingQuality.Original, automatic.resolved(0, 780))
+        assertEquals(StreamingQuality.Original, automatic.resolved(900, Int.MAX_VALUE))
+        for (quality in StreamingQuality.entries - automatic) {
+            assertEquals(quality, quality.resolved(2000, 780))
+            assertEquals(quality, quality.resolved(900, 10000))
+        }
+    }
+
+    @Test
+    fun anAutomaticChoiceIsDistinctFromStoredOriginalAndCaps() {
+        val preference = StreamingQualityPreference.decode("unmetered=automatic;metered=original")
+        assertEquals("unmetered=automatic;metered=original", preference.encoded())
+        assertEquals("unmetered=original;metered=256",
+            StreamingQualityPreference.decode("unmetered=original;metered=256").encoded())
+    }
+
+    @Test
     fun aCapReachesTheLegacyStreamAsMaxBitRateWithTheProfilesTranscodingFormat() = runTest {
         val transport = QualityRecordingTransport()
         val plan = assertIs<PlaybackResolutionResult.Resolved>(

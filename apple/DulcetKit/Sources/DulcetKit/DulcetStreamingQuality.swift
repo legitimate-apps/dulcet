@@ -7,6 +7,7 @@ import AppKit
 /// How much of the original a stream may carry (spec §12.5). The raw values are the core's stored
 /// names for the same choices, so a value written on one platform reads the same on another.
 public enum DulcetStreamingQuality: String, CaseIterable, Sendable, Hashable, Identifiable {
+    case automatic
     case original
     case kbps320 = "320"
     case kbps256 = "256"
@@ -16,10 +17,11 @@ public enum DulcetStreamingQuality: String, CaseIterable, Sendable, Hashable, Id
 
     public var id: String { rawValue }
 
-    /// The cap in kilobits per second; nil for the original.
-    public var maxBitRateKbps: Int? { self == .original ? nil : Int(rawValue) }
+    /// The cap in kilobits per second; nil for the original or an unresolved automatic choice.
+    public var maxBitRateKbps: Int? { Int(rawValue) }
 
     var label: String {
+        if self == .automatic { return DulcetStrings.streamingQualityAutomatic }
         guard let kbps = maxBitRateKbps else { return DulcetStrings.streamingQualityOriginal }
         return DulcetStrings.streamingQualityKbps(kbps)
     }
@@ -56,15 +58,17 @@ struct DulcetStreamingQualitySection: View {
 #if os(macOS) || os(tvOS)
     private let unmeteredTitle = DulcetStrings.streamingQualityStandardNetworks
     private let meteredTitle = DulcetStrings.streamingQualityLimitedNetworks
-    private let footnote = DulcetStrings.streamingQualityLimitedFootnote
+    private let fixedFootnote = DulcetStrings.streamingQualityLimitedFootnote
 #else
     private let unmeteredTitle = DulcetStrings.streamingQualityUnmetered
     private let meteredTitle = DulcetStrings.streamingQualityMetered
-    private let footnote = DulcetStrings.streamingQualityFootnote
+    private let fixedFootnote = DulcetStrings.streamingQualityFootnote
 #endif
 
     var body: some View {
         if let preference = store.streamingQuality {
+            let footnote = preference.unmetered == .automatic || preference.metered == .automatic
+                ? DulcetStrings.streamingQualityAutomaticFootnote : fixedFootnote
 #if os(tvOS)
             DulcetTVFormSection(title: DulcetStrings.streamingQualityTitle, footnote: footnote) {
                 choices(preference)

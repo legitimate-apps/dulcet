@@ -31,6 +31,9 @@ public class StreamingQualitySettings private constructor(
     }
 
     public companion object {
+        /** Android offers only fixed choices until it supplies an opening throughput measurement. */
+        public val choices: List<StreamingQuality> = StreamingQuality.entries.filterNot { it == StreamingQuality.Automatic }
+
         private const val PREFERENCES_NAME = "dulcet.streaming-quality"
         private const val KEY = "preference"
         private var instance: StreamingQualitySettings? = null

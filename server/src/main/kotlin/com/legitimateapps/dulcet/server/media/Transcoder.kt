@@ -1,9 +1,11 @@
 package com.legitimateapps.dulcet.server.media
 
 import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import java.util.concurrent.Semaphore
 
 /** One output format the server can encode to: the container, the codec and its MIME type. */
 data class OutputFormat(val name: String, val container: String, val codec: String, val contentType: String, val suffix: String) {
@@ -57,9 +59,38 @@ data class OutputFormat(val name: String, val container: String, val codec: Stri
 class TranscodeBusyException : Exception("Transcode capacity reached")
 
 class Transcoder(private val ffmpeg: String) {
-    private val slots = java.util.concurrent.Semaphore(4)
+    private val slots = Semaphore(4, true)
+    private val background = Semaphore(3)
+
+    private var build: String? = null
+
+    // A silent frame carries LAME's identifier. Include it with ffmpeg and
+    // libavcodec versions. Probe once per server instance.
+    @Synchronized
+    internal fun mp3Version(prefetch: Boolean): String {
+        build?.let { return it }
+        val probe = admitted(listOf(ffmpeg, "-nostdin", "-f", "lavfi", "-i", "anullsrc=r=48000",
+            "-c:a", "libmp3lame", "-frames:a", "1", "-f", "mp3", "-"), foreground = !prefetch, probe = true)
+        val output = probe.inputStream.use { it.readBytes() }.decodeToString()
+        check(probe.waitFor() == 0)
+        val version = output.substringBefore("Input #") + Regex("LAME[0-9.]+").find(output)?.value.orEmpty()
+        return version.also { build = it }
+    }
+
+    internal fun mp3Block(source: Path, rate: Int, startMillis: Long, frames: Int, foreground: Boolean): Process {
+        // The resampler can consume a one-sample clip without emitting anything.
+        // Complete an existing final input frame only. Empty input remains empty.
+        val tiny = if (frames <= 4) listOf("-af", "asetnsamples=n=128:p=1") else emptyList()
+        val seek = if (startMillis > 0) listOf("-ss", "${startMillis}ms") else emptyList()
+        val command = listOf(ffmpeg, "-nostdin", "-loglevel", "error") + seek +
+            AUDIO_INPUT_ARGS + listOf("-i", source.toString(), "-map", "0:a:0", "-vn", "-sn", "-dn") + tiny +
+            listOf("-ar", "48000", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "${rate}k", "-reservoir", "0",
+                "-write_xing", "0", "-id3v2_version", "0", "-frames:a", frames.toString(), "-f", "mp3", "-")
+        return admitted(command, foreground)
+    }
+
     val active: Boolean get() = slots.availablePermits() < 4
-    fun start(source: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?, offsetSeconds: Int): Process {
+    fun start(source: Path, format: OutputFormat, bitrateKbps: Int, channels: Int?, offsetSeconds: Int, prefetch: Boolean = false): Process {
         val command = buildList {
             add(ffmpeg); add("-hide_banner"); add("-loglevel"); add("error"); add("-nostdin")
             if (offsetSeconds > 0) { add("-ss"); add(offsetSeconds.toString()) }
@@ -68,12 +99,27 @@ class Transcoder(private val ffmpeg: String) {
             addAll(format.ffmpegArgs(bitrateKbps, channels))
             add("-")
         }
-        if (!slots.tryAcquire()) throw TranscodeBusyException()
-        return try {
-            ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start().also { process ->
-                process.onExit().whenComplete { _, _ -> slots.release() }
+        return admitted(command, foreground = !prefetch)
+    }
+
+    private fun admitted(command: List<String>, foreground: Boolean, probe: Boolean = false): Process {
+        if (!foreground && !background.tryAcquire()) throw TranscodeBusyException()
+        val admitted = if (foreground) slots.tryAcquire(500, TimeUnit.MILLISECONDS) else slots.tryAcquire()
+        try {
+            if (!admitted) throw TranscodeBusyException()
+            val builder = ProcessBuilder(command)
+            if (probe) builder.redirectErrorStream(true) else builder.redirectError(ProcessBuilder.Redirect.DISCARD)
+            return builder.start().also { process ->
+                process.onExit().whenComplete { _, _ ->
+                    slots.release()
+                    if (!foreground) background.release()
+                }
             }
-        } catch (error: Exception) { slots.release(); throw error }
+        } catch (error: Throwable) {
+            if (admitted) slots.release()
+            if (!foreground) background.release()
+            throw error
+        }
     }
 }
 

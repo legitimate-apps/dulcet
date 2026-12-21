@@ -159,9 +159,10 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val apiWishlist = com.legitimateapps.dulcet.server.v1.ApiWishlist(this)
     val apiDiscover = com.legitimateapps.dulcet.server.v1.ApiDiscover(this)
     val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare() })
-    override fun close() { lyricsSearch.close(); loudness?.close(); integrations.close();wishFulfilment.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
+    override fun close() { mp3Cache.close(); lyricsSearch.close(); loudness?.close(); integrations.close();wishFulfilment.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, integrations.takeIf { it.configured })
     val transcoder = Transcoder(config.ffmpeg)
+    internal val mp3Cache = com.legitimateapps.dulcet.server.media.Mp3Cache(transcoder)
     private var loudness: com.legitimateapps.dulcet.server.media.Loudness? = null
     fun startLoudness() {
         loudness = com.legitimateapps.dulcet.server.media.Loudness(db, config) { scanner.isScanning || transcoder.active }
@@ -179,6 +180,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         "transcoding" to listOf(1),
         "dulcetLibrary" to listOf(1),
         "dulcetAtmos" to listOf(1),
+        "dulcetMp3Ranges" to listOf(1),
         "dulcetHome" to listOf(1, 2),
         "dulcetLyricsSearch" to listOf(1),
         "dulcetRadio" to listOf(1),
@@ -291,6 +293,11 @@ private fun serve(ctx: ServerContext) {
         log.info("created admin user from DULCET_ADMIN_USER")
     }
     if (ctx.users.count() == 0L) log.warn("no users yet: run `dulcet-server user add <name> <password> --admin` or set DULCET_ADMIN_USER and DULCET_ADMIN_PASSWORD")
+    fun sweepTranscodes() {
+        runCatching { ctx.mp3Cache.sweep(ctx.config.dataFolder.resolve("cache/transcode")) }
+            .onFailure { log.warn("transcode sweep failed: {}", it.toString()) }
+    }
+    sweepTranscodes()
     // Reserve the scan synchronously before any measurement can be admitted.
     if (ctx.config.scanOnStart) ctx.scanner.startOrJoin { launchBackground(it) }
     ctx.lyricsSearch.request()
@@ -305,6 +312,7 @@ private fun serve(ctx: ServerContext) {
             while (true) {
                 Thread.sleep(ctx.config.watchSeconds * 1000)
                 runCatching { ctx.scanner.scan(force = false) }.onFailure { log.warn("periodic scan failed: {}", it.toString()) }
+                sweepTranscodes()
             }
         }, "rescan").apply { isDaemon = true }.start()
     }

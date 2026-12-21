@@ -41,6 +41,7 @@ class PhoneStreamingQualityTest {
         compose.onNodeWithTag("quality.section").assertIsDisplayed()
         compose.onNodeWithTag("quality.unmetered").assertTextContains("Original")
         compose.onNodeWithTag("quality.metered").performClick()
+        compose.onNodeWithTag("quality.metered.automatic").assertDoesNotExist()
         compose.onNodeWithTag("quality.metered.128").performClick()
         compose.waitForIdle()
 

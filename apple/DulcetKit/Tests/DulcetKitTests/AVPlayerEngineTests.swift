@@ -62,8 +62,45 @@ struct SoundCheckEngineTests {
         #expect(events.snapshot.contains(.failedBeforeStart(attemptID: next.attemptID, error: .engine)))
     }
 
+    /// The player reports an empty queue while the insertion is pending and again after a song that
+    /// ended before its first progress sample. Neither is a dropped song, which would be put in again.
     @Test
-    func naturalEndStartsPlayableSuccessorWithoutWaitingForDiscovery() async throws {
+    func aVeryShortSongThatTookOverPlaysOnce() async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let events = PlaybackEventRecorder()
+        let engine = DulcetAVPlayerEngine(player: player, clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: true, discoverAudioTracks: { asset in
+                try await Task.sleep(for: .seconds(60))
+                return try await asset.loadTracks(withMediaType: .audio)
+            }, audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.setEventListener { events.append($0) }
+        let first = plan()
+        var next = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 0.3)),
+                        session: "second", attempt: "second")
+        next.soundCheckGain = 0.25
+        let nextID = next.attemptID
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("the short song never took over", engine: engine, timeout: 60) {
+            events.containsAdvance(old: first.attemptID, new: nextID)
+        }
+        try await waitUntil("the short song never ended", engine: engine, timeout: 60) {
+            #expect(player.items().count <= 1)
+            return events.snapshot.contains { if case .endedNaturally(nextID, _) = $0 { true } else { false } }
+        }
+        try await Task.sleep(for: .milliseconds(1500))
+        try await requireEngineQueueDrain(engine)
+        #expect(player.items().isEmpty)
+        #expect(events.snapshot.filter { if case .endedNaturally(nextID, _) = $0 { true } else { false } }.count == 1)
+    }
+
+    /// A hosted simulator twice left the queue empty after this handover: the player's own advance
+    /// past the ended song took the one just put in its place.
+    @Test(arguments: [false, true])
+    func naturalEndStartsPlayableSuccessorWithoutWaitingForDiscovery(playerDropsIt: Bool) async throws {
         let player = AVQueuePlayer()
         player.isMuted = true
         let events = PlaybackEventRecorder()
@@ -83,7 +120,15 @@ struct SoundCheckEngineTests {
         try await waitUntil("no outgoing progress", engine: engine) { player.currentTime().seconds > 0 }
         let initial = ProcessInfo.processInfo.systemUptime - player.currentTime().seconds
         let nextID = next.attemptID
-        try await waitUntil("discovery held a playable successor", engine: engine, timeout: 8) {
+        if playerDropsIt {
+            try await waitUntil("no handover", engine: engine, timeout: 60) {
+                events.containsAdvance(old: first.attemptID, new: nextID) && !player.items().isEmpty
+            }
+            player.removeAllItems()
+        }
+        try await waitUntil("discovery held a playable successor", engine: engine, timeout: 8, mediaState: {
+            "items=\(player.items().map(\.status.rawValue)) control=\(player.timeControlStatus.rawValue) events=\(events.snapshot)"
+        }) {
             events.containsAdvance(old: first.attemptID, new: nextID) &&
                 player.currentTime().seconds > 0
         }
@@ -514,6 +559,119 @@ struct AVPlayerGainTests {
 
 @Suite(.serialized)
 struct AVPlayerCrossfadeTests {
+    /// The owner decides what follows a song that never opened. The next one must not start by itself.
+    @Test
+    func aNextSongDoesNotStartOverOneThatFailedToOpen() async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let events = PlaybackEventRecorder()
+        let engine = DulcetAVPlayerEngine(player: player, clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: true, discoverAudioTracks: { asset in
+                let tracks = try await asset.loadTracks(withMediaType: .audio)
+                guard try await asset.load(.duration).seconds > 3 else { return tracks }
+                return []
+            }, audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.setEventListener { events.append($0) }
+        var first = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 6)))
+        first.soundCheckGain = 0.25
+        let held = SuspendedPlaybackResource()
+        var next = plan(resource: held, session: "second", attempt: "second")
+        next.soundCheckGain = 0.25
+        let firstID = first.attemptID
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("the first song did not fail to open", engine: engine) {
+            events.snapshot.contains { if case .failedBeforeStart(firstID, _) = $0 { true } else { false } }
+        }
+        held.resume(with: makePCMWave(duration: 1))
+        try await Task.sleep(for: .seconds(2))
+        #expect(player.items().isEmpty)
+        #expect(!events.containsAdvance(old: firstID, new: next.attemptID))
+    }
+
+    #if !os(tvOS)
+    /// Its address has to be renewed first; only the owner can bring it back.
+    @Test
+    func aNextSongWaitingForANewAddressStaysOutOfTheQueue() async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let events = PlaybackEventRecorder()
+        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.setEventListener { events.append($0) }
+        engine.selectEQ("Pop")
+        let next = plan(resource: FailingPlaybackResource(error: .transport, refreshReason: .expired),
+                        session: "second", attempt: "second")
+        let nextID = next.attemptID
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan()))
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        try await waitUntil("the next song's address did not expire", engine: engine) {
+            events.snapshot.contains { if case .sourceRefreshRequired(nextID, _) = $0 { true } else { false } }
+        }
+        engine.selectEQ("")
+        _ = await execute(engine, .replaceCurrent(commandID: .init("replace"), plan: plan(attempt: "replacement")))
+        try await waitUntil("the replacement never joined the queue", engine: engine) { !player.items().isEmpty }
+        try await requireEngineQueueDrain(engine)
+        #expect(player.items().count == 1)
+    }
+    #endif
+
+    /// A drained read answers AVFoundation with an error, which ends the opening of the whole
+    /// asset. A takeover before the next song has opened must not leave it on that asset.
+    @Test(arguments: ["crossfade", "end", "replacement"])
+    func aTakeoverWhileTheNextSongOpensKeepsItPlayable(takeover: String) async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let events = PlaybackEventRecorder()
+        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.setEventListener { events.append($0) }
+        let first = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: takeover == "end" ? 2 : 20)))
+        let opening = SuspendedPlaybackResource()
+        var next = plan(resource: opening, session: "second", attempt: "second")
+        // Sound Check resolves the mix before the item joins the queue, so its discovery is what is open.
+        if takeover != "crossfade" { next.soundCheckGain = 0.25 }
+        let nextID = next.attemptID
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        // A queued item reads only once the queue plays. A discovery reads at once, and must, or a
+        // slow host could end the short first song before there is an opening to interrupt.
+        if takeover == "crossfade" { _ = await execute(engine, .play(commandID: .init("play"))) }
+        try await waitUntil("the next song never asked for its first bytes", engine: engine, timeout: 60) {
+            opening.requestCount > 0
+        }
+        if takeover != "crossfade" { _ = await execute(engine, .play(commandID: .init("play"))) }
+        switch takeover {
+        case "crossfade":
+            _ = await execute(engine, .setCrossfade(commandID: .init("fade"), attemptID: first.attemptID, duration: 2))
+        case "replacement":
+            _ = await execute(engine, .replaceCurrent(commandID: .init("replace"), plan: plan(
+                resource: InMemoryPlaybackResource(data: makePCMWave(duration: 20)), attempt: "replacement")))
+        default:
+            try await waitUntil("the first song never handed over", engine: engine, timeout: 60) {
+                events.containsAdvance(old: first.attemptID, new: nextID)
+            }
+        }
+        opening.resume(with: makePCMWave(duration: 6))
+        try await waitUntil("the next song did not survive the takeover", engine: engine, timeout: 30,
+                            mediaState: { "items=\(player.items().map(\.status.rawValue)) events=\(events.snapshot)" }) {
+            switch takeover {
+            case "crossfade": engine.preparedCrossfadeStateForTesting()?.isReady == true
+            case "replacement": player.items().count == 2 && player.items().last?.audioMix != nil
+                && player.currentItem?.audioMix == nil
+            default: player.currentTime().seconds > 0
+            }
+        }
+        #expect(!events.snapshot.contains {
+            switch $0 {
+            case let .failedBeforeStart(id, _), let .failedAfterPartial(id, _, _): id == nextID
+            default: false
+            }
+        })
+    }
+
     @Test
     func itemNotificationObserversLeaveWithDiscardedAndStoppedItems() async throws {
         let engine = DulcetAVPlayerEngine(systemMediaControls: RecordingSystemMediaControls())
@@ -1813,9 +1971,10 @@ private struct CrossfadeFixture {
         let prepared = try #require(engine.preparedCrossfadeStateForTesting())
         try #require(prepared.rate == 0 && abs(prepared.position) < 0.05,
                      "Preparation must not start or consume the incoming track")
-        let queuedAssetIdentity = await MainActor.run { ObjectIdentifier(discardedQueuedIncoming.asset) }
-        try #require(prepared.assetIdentity == queuedAssetIdentity,
-                     "Preparation must reuse the queued asset and its loader")
+        // A read cut off by the takeover gives the item a fresh asset, one step below the queued one.
+        let queuedURL = try #require(await MainActor.run { (discardedQueuedIncoming.asset as? AVURLAsset)?.url })
+        try #require(prepared.loaderURL?.absoluteString.hasPrefix(queuedURL.absoluteString) == true,
+                     "Preparation must keep the queued item's loader")
         try #require(!events.containsProgressBegan && !events.snapshot.contains {
             if case .advancedToPreloaded = $0 { true } else { false }
         }, "Paused preparation must not report listening progress or a queue boundary")
@@ -2562,6 +2721,23 @@ struct AVPlayerEngineTests {
         player.finishFirst(success: false)
         _ = await last.value
         #expect(events.snapshot.contains { if case let .seekFailed(_, from, _) = $0 { return from == 5 }; return false })
+    }
+
+    @Test @MainActor
+    func bufferedDecoderRangesCannotAuthorizeSystemSeeking() async {
+        let controls = RecordingSystemMediaControls()
+        let router = RecordingRemoteCommandRouter()
+        let engine = DulcetAVPlayerEngine(
+            clock: ManualAVPlayerEngineClock(), usesAVFoundationMediaStack: false,
+            systemMediaControls: controls, remoteCommandRouter: router
+        )
+        let item = plan()
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: item))
+        engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
+        #expect(controls.publications.last?.seekability != .seekable)
+        #expect(!controls.send(.seek(sessionID: item.playbackSessionID, position: 12)))
+        #expect(router.commands.isEmpty)
+        _ = await execute(engine, .release(commandID: .init("release")))
     }
 
     @Test @MainActor
@@ -4348,6 +4524,7 @@ struct AVPlayerEngineTests {
         let mediaControls = RecordingSystemMediaControls()
         let router = RecordingRemoteCommandRouter()
         let capabilities = DulcetRemoteCommandCapabilities(
+            seekableAttempt: .init("current-attempt"),
             allowsNext: true,
             allowsPrevious: true,
             allowsRating: true,
