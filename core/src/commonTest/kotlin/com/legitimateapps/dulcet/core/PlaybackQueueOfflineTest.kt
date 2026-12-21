@@ -25,6 +25,52 @@ class PlaybackQueueOfflineTest {
     }
 
     @Test
+    fun aPersonsPlayMayAskAServerThatLastFailedAndKeepsTheWholeQueue() = withQueue { queue, available ->
+        available += "saved"
+        val ids = listOf("remote-a", "remote-b", "saved")
+        val played = queue.replaceAndStart(request(ids, start = 1), allowUnavailable = true)
+        assertEquals("remote-b", played.startDirective?.itemId?.rawId)
+        assertEquals(ids, played.snapshot.entries.map { it.itemId.rawId })
+
+        val row = played.snapshot.entries.first()
+        assertNull(queue.jumpTo(row.queueEntryId).startDirective)
+        assertEquals("remote-a", queue.jumpTo(row.queueEntryId, allowUnavailable = true).startDirective?.itemId?.rawId)
+        // Only that action asks: what follows it stays with what can play now.
+        assertEquals("saved", queue.next().startDirective?.itemId?.rawId)
+
+        val shuffled = queue.replaceAndStart(request(ids, shuffle = true), allowUnavailable = true)
+        assertEquals("saved", shuffled.startDirective?.itemId?.rawId, "Shuffle opens with a song that can play now")
+        assertEquals(0, shuffled.snapshot.currentIndex)
+        assertEquals(ids.toSet(), shuffled.snapshot.entries.map { it.itemId.rawId }.toSet())
+        val restored = queue.setShuffle(false).snapshot
+        assertEquals(ids, restored.entries.map { it.itemId.rawId })
+        assertEquals("saved", restored.entries[assertNotNull(restored.currentIndex)].itemId.rawId)
+    }
+
+    @Test
+    fun aChosenSongTheServerCannotGiveStaysInsteadOfStartingAnother() = withQueue { queue, available ->
+        available += "saved"
+        val unreachable = DomainError.Transport.Unreachable
+        val chosen = assertNotNull(
+            queue.replaceAndStart(request(listOf("remote", "saved")), allowUnavailable = true).startDirective)
+        val failed = queue.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(chosen.attemptId, unreachable))
+        assertNull(failed.startDirective)
+        assertEquals(0, failed.snapshot.currentIndex)
+        assertEquals(true, failed.snapshot.canSkipPastCurrent, "Skip still leads to the saved song")
+        val retried = assertNotNull(queue.retryCurrent(allowUnavailableCurrent = true).startDirective)
+        assertNull(queue.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(retried.attemptId, unreachable)).startDirective)
+        assertEquals("saved", queue.next().startDirective?.itemId?.rawId)
+
+        // Once the server gives the chosen song, losing it later goes on with what can play.
+        val heard = assertNotNull(
+            queue.replaceAndStart(request(listOf("remote", "saved")), allowUnavailable = true).startDirective)
+        queue.recordPlaybackEvent(PlaybackEngineEvent.PlaybackProgressBegan(heard.attemptId, PlaybackWallClockTime(1), 0.seconds))
+        val lost = queue.recordPlaybackEvent(
+            PlaybackEngineEvent.FailedAfterPartial(heard.attemptId, 40.seconds, unreachable))
+        assertEquals("saved", lost.startDirective?.itemId?.rawId)
+    }
+
+    @Test
     fun selectingTheSecondOccurrenceOfADuplicateRetainsItsQueuePositionAfterFiltering() = withQueue { queue, available ->
         available += "duplicate"
         val started = queue.replaceAndStart(request(listOf("remote", "duplicate", "duplicate"), start = 2))

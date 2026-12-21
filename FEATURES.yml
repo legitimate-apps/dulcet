@@ -3612,6 +3612,24 @@
           "status": "shipped",
           "evidence": [
             {
+              "observes": "Releasing playback while the source withholds FLAC bytes returns within one second.",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/releaseAnswersWithheldFLACBeforeRemovingItem"
+            },
+            {
+              "observes": "With EQ and gain, a backward seek cancels the imminent handoff. The same prepared player then takes over once with gapless or crossfaded playback.",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/equalizedFLACSeekPreservesPreparedBoundary"
+            },
+            {
+              "observes": "A paused seek on generated variable-bitrate FLAC keeps one item, plays to its natural end on time and exposes only original bytes to the cache.",
+              "workflow": "apple-ci",
+              "job": "apple-ci",
+              "test": "DulcetKitTests/variableBitrateFLACEndsOnTime"
+            },
+            {
               "conformance": "CONF-11",
               "workflow": "apple-ci",
               "job": "apple-ci",

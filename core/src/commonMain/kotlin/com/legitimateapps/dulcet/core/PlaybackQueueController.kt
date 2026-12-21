@@ -223,6 +223,8 @@ internal class PlaybackQueueController(
      * or an edit made it stale -- nothing else will ever advance the queue, so the discard itself
      * must start the next entry.
      */
+    /** The attempt a person's Play sent to a server that last failed to answer (§12.12). */
+    private var askedUnavailableAttempt: AttemptId? = null
     private var endHeldForPreload = false
 
     /** How the current entry was reached; an automatic skip keeps going the same way (§12.12). */
@@ -292,13 +294,19 @@ internal class PlaybackQueueController(
         )
     }
 
-    fun replaceAndStart(request: PlaybackQueueRequest): PlaybackQueueTransition {
-        val playable = request.items.filter { canPlayItem(it.itemId) }
+    /**
+     * [allowUnavailable] is for a person's own Play while the device has a network but the server
+     * last failed to answer. That failure may be old, so the queue keeps every item and the
+     * selected one may ask the server. Passive continuation still reads [canPlayItem].
+     */
+    fun replaceAndStart(request: PlaybackQueueRequest, allowUnavailable: Boolean = false): PlaybackQueueTransition {
+        val playable = if (allowUnavailable) request.items else request.items.filter { canPlayItem(it.itemId) }
         if (playable.isEmpty()) return emptyTransition()
         val selectedOriginalIndex = request.startIndex ?: 0
         val selectedItem = request.items[selectedOriginalIndex]
-        // Selecting an unavailable row does not silently start a different song.
-        if (!request.shuffle && !canPlayItem(selectedItem.itemId)) return emptyTransition()
+        // Selecting an unavailable row does not silently start a different song: it asks the
+        // server for that song when [allowUnavailable] says it may, and starts nothing otherwise.
+        if (!request.shuffle && !allowUnavailable && !canPlayItem(selectedItem.itemId)) return emptyTransition()
         skippedPastFailures.clear()
         val serverId = ServerId(request.items.first().itemId.providerInstanceId)
         val repeatMode = if (request.station == null) queues.repeatModeToCarry(serverId) else QueueRepeatMode.Off
@@ -326,14 +334,17 @@ internal class PlaybackQueueController(
         )
         queues.activate(serverId)
         val ordered = if (request.shuffle) {
-            queues.enableShuffle(serverId, shuffleRandom)
+            val shuffled = queues.enableShuffle(serverId, shuffleRandom)
+            // Shuffle names no song, so one that can play now opens it rather than a probe.
+            val ready = shuffled.entries.indexOfFirst { canPlayItem(it.providerItemId) }
+            if (ready > 0) queues.move(serverId, shuffled.entries[ready].queueEntryId, 0) else shuffled
         } else {
             queues.load(serverId)
         }
-        val currentIndex = if (request.shuffle) {
-            0
-        } else {
-            request.items.take(selectedOriginalIndex).count { canPlayItem(it.itemId) }
+        val currentIndex = when {
+            request.shuffle -> 0
+            allowUnavailable -> selectedOriginalIndex
+            else -> request.items.take(selectedOriginalIndex).count { canPlayItem(it.itemId) }
         }
         val selected = if (request.shuffle) {
             ordered.entries[currentIndex]
@@ -343,7 +354,7 @@ internal class PlaybackQueueController(
         val persisted = ordered.entries.indexOfFirst { it.queueEntryId == selected.queueEntryId }
         check(persisted >= 0)
         queues.setCurrentIndex(serverId, persisted)
-        return beginSession(selected, replacingQueue = true)
+        return beginSession(selected, replacingQueue = true, allowUnavailableCurrent = allowUnavailable)
     }
 
     /**
@@ -351,11 +362,11 @@ internal class PlaybackQueueController(
      * Later" appends them. Both follow §14.2 while shuffled. Adding never starts playback and never
      * touches the current session: a queue edit is not a session boundary (§12.1).
      */
-    fun enqueue(insertion: PlaybackQueueInsertion): PlaybackQueueTransition {
+    fun enqueue(insertion: PlaybackQueueInsertion, allowUnavailable: Boolean = false): PlaybackQueueTransition {
         val serverId = ServerId(insertion.items.first().itemId.providerInstanceId)
         require(queues.activeServerId() == serverId) { "No active queue for this account" }
         skippedPastFailures.clear()
-        val entries = insertion.items.filter { canPlayItem(it.itemId) }.map { item ->
+        val entries = insertion.items.filter { allowUnavailable || canPlayItem(it.itemId) }.map { item ->
             QueueEntry(
                 queueEntryId = nextQueueEntryId(),
                 providerItemId = item.itemId,
@@ -736,13 +747,13 @@ internal class PlaybackQueueController(
      * queue (a tap on a row an edit just removed) changes nothing rather than throwing; a platform
      * facade that must report it as a refusal checks the returned snapshot.
      */
-    fun jumpTo(queueEntryId: QueueEntryId): PlaybackQueueTransition {
+    fun jumpTo(queueEntryId: QueueEntryId, allowUnavailable: Boolean = false): PlaybackQueueTransition {
         val serverId = queues.activeServerId() ?: return emptyTransition()
         val state = queues.load(serverId)
         val index = state.entries.indexOfFirst { it.queueEntryId == queueEntryId }
         if (index < 0) return emptyTransition()
         skippedPastFailures.clear()
-        return startAt(state, index)
+        return startAt(state, index, allowUnavailableCurrent = allowUnavailable)
     }
 
     /**
@@ -775,6 +786,7 @@ internal class PlaybackQueueController(
         val attemptId = AttemptId(identities.next("attempt"))
         val retry = playback.retryAfterFailure(attemptId)
         check(retry is PlaybackTransitionResult.Applied)
+        if (askedUnavailableAttempt == failed.attemptId) askedUnavailableAttempt = attemptId
         return PlaybackQueueTransition(
             snapshot = snapshot(),
             startDirective = PlaybackQueueStartDirective(
@@ -981,16 +993,16 @@ internal class PlaybackQueueController(
      * Terminal attempts retain media facts but have no engine target. Like Android after it
      * drops its active plan, Previous can still move back, but cannot restart the first entry.
      * A natural end held for preload is terminal too: never seek its outgoing item. A pending
-     * restart affects this decision only; the observed position waits for SeekCompleted.
+     * seek affects this decision only; the observed position waits for SeekCompleted.
      */
-    fun previousAction(playbackSessionId: PlaybackSessionId, restartPending: Boolean = false): PlaybackPreviousAction {
+    fun previousAction(playbackSessionId: PlaybackSessionId, pendingPosition: Duration? = null): PlaybackPreviousAction {
         if (!acceptsCommand(playbackSessionId)) return PlaybackPreviousAction.None
         val session = playback.currentSession ?: return PlaybackPreviousAction.None
         val state = snapshot()
         val hasPrevious = (state.currentIndex ?: -1) > 0 || state.repeatMode == QueueRepeatMode.All
         if (!hasLiveAttempt()) return if (hasPrevious) PlaybackPreviousAction.Move else PlaybackPreviousAction.None
         val attempt = session.currentAttempt
-        val position = if (restartPending) Duration.ZERO else attempt.position ?: Duration.ZERO
+        val position = pendingPosition ?: attempt.position ?: Duration.ZERO
         return when {
             attempt.seekability == PlaybackSeekability.Seekable &&
                 (position > 3_000.milliseconds || !hasPrevious) -> PlaybackPreviousAction.Seek
@@ -1059,6 +1071,8 @@ internal class PlaybackQueueController(
                 event is PlaybackEngineEvent.SeekCompleted)) routeRecoveryCheckpoint = null
         if (event is PlaybackEngineEvent.PlaybackProgressBegan && forCurrentAttempt) {
             failureChain.clear()
+            // The server gave the chosen song, so a later loss is an ordinary one.
+            askedUnavailableAttempt = null
         }
         if (forCurrentAttempt && event.attemptId == pausedStartAttempt &&
             (event is PlaybackEngineEvent.PlaybackProgressBegan || event is PlaybackEngineEvent.Resumed)
@@ -1118,8 +1132,12 @@ internal class PlaybackQueueController(
         if (playback.currentSession?.queueEntryId != failed.queueEntryId) return stop
         // A request can be the first observation that this account went offline while the OS
         // still has a network. The owner updates eligibility before delivering Unreachable.
-        // Continue over local files without charging absent remote songs as corrupt tracks.
-        if (error == DomainError.Transport.Unreachable && !canPlayItem(failed.providerItemId)) {
+        // Continue over local files without charging absent remote songs as corrupt tracks. A song
+        // the person chose while the server was already away stays, with its failure: starting a
+        // different one would answer their tap with a song they did not pick.
+        if (error == DomainError.Transport.Unreachable && attemptId != askedUnavailableAttempt &&
+            !canPlayItem(failed.providerItemId)
+        ) {
             val target = state.otherEntryIndex(travel) ?: return stop
             val paused = attemptId == pausedStartAttempt
             val continued = startAt(state, target, effects, travel = travel)
@@ -1446,6 +1464,7 @@ internal class PlaybackQueueController(
         endHeldForPreload = false
         finishedAwaitingAutoplayKey = null
         val start = newStart(entry)
+        askedUnavailableAttempt = start.attemptId.takeIf { !canPlayItem(entry.providerItemId) }
         val coreTransition = when {
             playback.currentSession == null -> playback.startPlaying(start)
             replacingQueue -> playback.replaceQueue(start)

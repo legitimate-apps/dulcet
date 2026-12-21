@@ -3807,6 +3807,34 @@ func aLockedHandoffRevalidatesTheReaderWithBoundedRetriesWhilePlaybackWantsIt() 
 }
 
 @Test @MainActor
+func playbackGivingUpOnTheServerAsksItAgainOnAnUnchangedPath() throws {
+    let factory = RecordingReaderFactory()
+    let reachability = ManualReachability()
+    let delays = ManualDelays()
+    let session = DulcetLibrarySession(factory: factory, reachability: reachability, delays: delays)
+    session.wantsPlaybackConnectionRecovery = { false }
+    var availability: [Bool] = []
+    session.onServerConnectionChanged = { availability.append($0) }
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    let up = DulcetReaderConnection(epochKnown: true, serverReportsNoEpoch: false,
+                                    discardedPendingChanges: 0, errorKind: nil)
+    reachability.report(reachable: true)
+    reader.answerConnections(up)
+    let before = reader.events.filter { $0 == "reconnect" }.count
+    session.checkConnectionAfterPlaybackFailure()
+    delays.advance(by: .seconds(1))
+    #expect(reader.events.filter { $0 == "reconnect" }.count == before + 1)
+    availability.removeAll()
+    reader.answerConnections(up)
+    #expect(availability == [true])
+    session.setForeground(false)
+    session.checkConnectionAfterPlaybackFailure()
+    delays.advance(by: .seconds(5))
+    #expect(reader.events.filter { $0 == "reconnect" }.count == before + 1, "A locked phone has nobody to answer")
+}
+
+@Test @MainActor
 func aPauseDiscardsTheOldBackgroundRecoveryBudget() throws {
     let factory = RecordingReaderFactory()
     let reachability = ManualReachability()

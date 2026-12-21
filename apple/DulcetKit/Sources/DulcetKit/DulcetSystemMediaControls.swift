@@ -195,6 +195,7 @@ public final class DulcetPlatformSystemMediaControls: DulcetSystemMediaControlli
            anchor.sessionID == sessionID,
            anchor.isPlaying == isPlaying,
            anchor.rate == effectiveRate,
+           effectiveRate != 0 || anchor.position == position,
            abs(anchor.position + (now - anchor.uptime) * effectiveRate - position)
             < Self.extrapolationTolerance {
             lock.unlock()

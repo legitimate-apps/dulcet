@@ -812,6 +812,13 @@ public final class DulcetLibrarySession {
         scheduleRecoveryRetry()
     }
 
+    /// Playback gave up on a server the library last heard from. One answer settles whether it is
+    /// gone; without it, playback would stay on device files until the network path changed.
+    public func checkConnectionAfterPlaybackFailure() {
+        guard foreground else { return }
+        scheduleRecoveryRetry()
+    }
+
     /// A screen's read got no answer. The first failures ask for a reconnect at once, because the
     /// server may have gone. A screen that fails again after each answered reconnect has a fault of
     /// its own, and every reconnect re-reads every screen, so that screen then asks ever less often.

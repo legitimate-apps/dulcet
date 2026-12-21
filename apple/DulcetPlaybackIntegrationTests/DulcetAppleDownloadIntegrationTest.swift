@@ -1654,7 +1654,7 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertNil(queue.replaceAndStart(request: ApplePlaybackQueueRequestDto(
             items: [ApplePlaybackQueueItemDto(providerInstanceId: "loopback-provider", rawId: "saved-song", durationMilliseconds: 120_000)],
             sourceKind: "playlist", sourceRawId: "saved-playlist", sourceDisplayName: "Saved playlist",
-            startIndex: 0, shuffle: false)).errorKind)
+            startIndex: 0, shuffle: false), allowUnavailable: false).errorKind)
         controller.rejectServerIdentity()
         controller.rejectServerIdentity()
         controller.setNetworkAvailable(true)
@@ -2180,7 +2180,7 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
             XCTAssertNil(queue.replaceAndStart(request: ApplePlaybackQueueRequestDto(
                 items: [ApplePlaybackQueueItemDto(providerInstanceId: id, rawId: "same-raw-id", durationMilliseconds: 1000)],
                 sourceKind: "album", sourceRawId: "album-\(id)", sourceDisplayName: id,
-                startIndex: 0, shuffle: false)).errorKind)
+                startIndex: 0, shuffle: false), allowUnavailable: false).errorKind)
         }
         let databaseFile = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
             .appendingPathComponent("Library/Application Support/databases").appendingPathComponent(databaseName)
@@ -2272,7 +2272,7 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertNil(saved.replaceAndStart(request: ApplePlaybackQueueRequestDto(
             items: [ApplePlaybackQueueItemDto(providerInstanceId: providerInstanceID, rawId: "offline-restore", durationMilliseconds: 1000)],
             sourceKind: "album", sourceRawId: "album-offline", sourceDisplayName: "Offline",
-            startIndex: 0, shuffle: false)).errorKind)
+            startIndex: 0, shuffle: false), allowUnavailable: false).errorKind)
         saved.close()
 
         // The relaunch: a new download store and player over the same database, with no server.
@@ -2336,7 +2336,7 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertNil(seed.replaceAndStart(request: ApplePlaybackQueueRequestDto(
             items: [ApplePlaybackQueueItemDto(providerInstanceId: providerInstanceID, rawId: "remote-restore", durationMilliseconds: 1000)],
             sourceKind: "album", sourceRawId: "remote-album", sourceDisplayName: "Remote album",
-            startIndex: 0, shuffle: false)).errorKind)
+            startIndex: 0, shuffle: false), allowUnavailable: false).errorKind)
         seed.close()
         let queue = ApplePlaybackQueueClient(databaseName: databaseName)
         defer { queue.close() }
@@ -2441,7 +2441,7 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         XCTAssertNil(saved.replaceAndStart(request: ApplePlaybackQueueRequestDto(
             items: [ApplePlaybackQueueItemDto(providerInstanceId: providerInstanceID, rawId: "unsettled", durationMilliseconds: 1000)],
             sourceKind: "album", sourceRawId: "album-unsettled", sourceDisplayName: "Unsettled",
-            startIndex: 0, shuffle: false)).errorKind)
+            startIndex: 0, shuffle: false), allowUnavailable: false).errorKind)
         saved.close()
         let track = DulcetTrack(id: .init(providerInstanceID: providerInstanceID, rawID: "unsettled"),
             title: "Unsettled", credits: [], albumTitle: nil, duration: .seconds(1),

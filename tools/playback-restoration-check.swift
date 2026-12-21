@@ -36,7 +36,7 @@ import Foundation
                 },
                 sourceKind: "library", sourceRawId: nil, sourceDisplayName: "Fixture",
                 startIndex: 1, shuffle: false
-            ))
+            ), allowUnavailable: false)
             check(started.errorKind == nil, "seed succeeded")
             check(started.startDirective?.rawId == "missing", "missing item was selected")
             let retainedIDs = started.snapshot?.entries.map(\.queueEntryId)

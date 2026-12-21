@@ -188,6 +188,9 @@ enum DulcetAppleProduction {
         playbackController.onPlaybackTransportRecovery = { [weak librarySession] in
             librarySession?.retryConnectionForPlayback()
         }
+        playbackController.onPlaybackGaveUpOnServer = { [weak librarySession] in
+            librarySession?.checkConnectionAfterPlaybackFailure()
+        }
         reachability.onPlaybackPathChange = { [weak playbackController] reachable, changed in
             if reachable && changed {
                 playbackController?.notifyNetworkTopologyChanged()

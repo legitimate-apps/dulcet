@@ -181,6 +181,9 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
         sessionResource.load(request, completion: completion)
     }
 
+    var receivedPlaybackBytes: UInt64 { sessionResource.receivedPlaybackBytes }
+    func beginPlaybackSeek() { sessionResource.beginPlaybackSeek() }
+
     func wakeTransportRetries(topologyChanged: Bool) {
         sessionResource.wakeTransportRetries(topologyChanged: topologyChanged)
     }

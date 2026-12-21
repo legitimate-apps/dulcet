@@ -1365,6 +1365,9 @@ for alias, methods in (
         "testDurationlessReaderPlayAdvancesMediaTimeWithoutSubmittingAnUnknownPlay",
     )),
     ("DulcetKitTests", (
+        "variableBitrateFLACEndsOnTime",
+        "equalizedFLACSeekPreservesPreparedBoundary",
+        "releaseAnswersWithheldFLACBeforeRemovingItem",
         "serverReplacementAsksWithCountAndCancelKeepsAccountUnchanged",
         "learnedLegacyServerIdentityRequiresConsentAndSavedMetadataCannotReplaceIt",
         "detectedServerReplacementQuarantinesDownloadsBeforeNegotiationAndCancelKeepsMedia",

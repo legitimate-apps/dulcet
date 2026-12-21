@@ -9,6 +9,30 @@ import XCTest
 final class DulcetPlaybackIntegrationTests: XCTestCase {
     private var resolveOperation: (any ApplePlaybackWireOperation)?
 
+    func testProductionPlanForwardsThirteenSeekGenerations() async throws {
+        let server = try ProductionPathLoopbackServer(audio: navidromeReferenceMP3Fixture())
+        defer { server.stop() }
+        let account = PlaybackEndpointAccount(providerInstanceId: "loopback-provider",
+            normalizedBaseUrl: server.baseURL.absoluteString, username: "loopback-user",
+            password: "loopback-password", allowLocalHttp: true)
+        let client = ApplePlaybackWireClient(account: account)
+        defer { client.close() }
+        let corePlan = try await resolvePlan(client: client)
+        let plan = DulcetCorePlaybackPlanFactory.makePlan(client: client, corePlan: corePlan,
+            metadata: .init(title: "Range guard"))
+        let resource = try XCTUnwrap(plan.resource as? any DulcetPlaybackResourceLoading)
+        for _ in 1...13 {
+            resource.beginPlaybackSeek()
+            var operation: (any DulcetPlaybackResourceLoadOperation)?
+            let outcome: DulcetPlaybackResourceLoadOutcome = await withCheckedContinuation { continuation in
+                operation = resource.load(.init(range: .init(start: 73, endInclusive: 99),
+                    requiresAudioSignature: false)) { continuation.resume(returning: $0) }
+            }
+            withExtendedLifetime(operation) {}
+            guard case .loaded = outcome else { XCTFail("The actual resource request must load: \(outcome)"); return }
+        }
+    }
+
     func testProductionPlaybackOmitsFixtureOriginUnlessExplicitlyInjected() async throws {
         let server = try ProductionPathLoopbackServer(audio: navidromeReferenceMP3Fixture())
         defer { server.stop() }
