@@ -555,7 +555,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         let insertion = fixture.queue.enqueue(insertion: ApplePlaybackQueueInsertionDto(
             items: [ApplePlaybackQueueItemDto(providerInstanceId: provider, rawId: "x", durationMilliseconds: 120_000)],
             sourceKind: "search", sourceRawId: nil, sourceDisplayName: "Search", mode: "playNext"
-        ))
+        ), allowUnavailable: false)
         XCTAssertNil(insertion.errorKind)
         return (fixture, first)
     }
@@ -1934,7 +1934,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 durationMilliseconds: 120_000
             )],
             sourceKind: "search", sourceRawId: nil, sourceDisplayName: "Search", mode: "playNext"
-        ))
+        ), allowUnavailable: false)
         fixture.controller.publish(inserted)
         XCTAssertEqual(fixture.queue.snapshot().snapshot?.entries.map(\.rawId), ["a", "hidden", "b", "c", "d"])
         let presented = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying?.queueEntries)
@@ -3761,6 +3761,35 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                        "A deliberate retry still belongs to the interrupted listen")
     }
 
+    func testANewSongAfterAFailedStartAsksTheServerAgain() async throws {
+        let downloads = EmptyLocalDownloads()
+        let fixture = makeFixture(tracks: ["a", "b"], downloadController: downloads)
+        var checks = 0
+        fixture.controller.onPlaybackGaveUpOnServer = { checks += 1 }
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.failedBeforeStart(attemptID: first, error: .transport))
+        await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+        XCTAssertEqual(checks, 1, "Nothing else asks the server again while the network path stays up")
+
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 1))
+        let second = try await fixture.waitForPrepare(rawID: "b", after: 1)
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.entries.count, 2)
+        XCTAssertEqual(downloads.acceptsLowerQuality.first, false)
+        XCTAssertEqual(downloads.acceptsLowerQuality.last, true, "Any copy on the device comes before asking")
+        fixture.emit(.failedBeforeStart(attemptID: second, error: .transport))
+        await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+
+        let row = try XCTUnwrap(fixture.queue.snapshot().snapshot?.entries.first)
+        XCTAssertTrue(fixture.controller.edit(.jump(DulcetQueueEntryID(row.queueEntryId))))
+        _ = try await fixture.waitForPrepare(rawID: "a", after: 2)
+
+        fixture.controller.setNetworkAvailable(false)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 1))
+        await Task.yield()
+        XCTAssertEqual(fixture.engine.count("prepare"), 3, "Without a network there is no server to ask")
+    }
+
     func testExplicitRetryCannotBypassOSOfflineAndWorksWhenNetworkReturns() async throws {
         let fixture = makeFixture(tracks: ["a"], downloadController: EmptyLocalDownloads())
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
@@ -4222,6 +4251,13 @@ private final class EmptyLocalDownloads: DulcetDownloadControlling {
     func requestDownload(_ track: DulcetTrack) { XCTFail("This proof does not request a download") }
     func status(for id: DulcetProviderItemID) -> DulcetDownloadState { .notDownloaded }
     func offlinePlaybackAsset(for track: DulcetTrack) -> DulcetOfflinePlaybackAsset? { nil }
+    /// Whether each start would have taken a copy of a lower quality than the one asked for.
+    private(set) var acceptsLowerQuality: [Bool] = []
+    func offlinePlaybackAsset(for track: DulcetTrack, preferredQualityWireName: String,
+                              allowLowerQualityFallback: Bool, asksForAtmos: Bool) -> DulcetOfflinePlaybackAsset? {
+        acceptsLowerQuality.append(allowLowerQualityFallback)
+        return nil
+    }
     func removeAccountData() async -> Bool { false }
     func disconnect() {}
 }

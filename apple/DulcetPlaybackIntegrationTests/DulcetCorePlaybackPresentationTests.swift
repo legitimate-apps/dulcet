@@ -62,7 +62,7 @@ final class DulcetCorePlaybackPresentationTests: XCTestCase {
             sourceDisplayName: "Failure album",
             startIndex: 0,
             shuffle: false
-        ))
+        ), allowUnavailable: false)
         XCTAssertNil(started.errorKind)
         let session = try XCTUnwrap(started.snapshot?.currentSession)
         let attemptID = DulcetPlaybackAttemptID(session.attemptId)
@@ -152,7 +152,7 @@ final class DulcetCorePlaybackPresentationTests: XCTestCase {
             sourceDisplayName: "Stop album",
             startIndex: 0,
             shuffle: false
-        ))
+        ), allowUnavailable: false)
         XCTAssertNil(started.errorKind)
         let session = try XCTUnwrap(started.snapshot?.currentSession)
         let attemptID = DulcetPlaybackAttemptID(session.attemptId)
@@ -214,7 +214,7 @@ final class DulcetCorePlaybackPresentationTests: XCTestCase {
             sourceDisplayName: "Phase album",
             startIndex: 0,
             shuffle: false
-        ))
+        ), allowUnavailable: false)
         XCTAssertNil(started.errorKind)
         let attemptID = try XCTUnwrap(started.startDirective?.attemptId)
         XCTAssertNil(queue.recordReady(
@@ -267,7 +267,7 @@ final class DulcetCorePlaybackPresentationTests: XCTestCase {
             sourceDisplayName: "Failure fixture",
             startIndex: 0,
             shuffle: false
-        ))
+        ), allowUnavailable: false)
         XCTAssertNil(started.errorKind)
         let attemptID = try XCTUnwrap(started.startDirective?.attemptId)
         let ready = queue.recordReady(

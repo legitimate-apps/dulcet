@@ -535,6 +535,7 @@ public class ApplePlaybackQueueClient private constructor(
 
     public fun replaceAndStart(
         request: ApplePlaybackQueueRequestDto,
+        allowUnavailable: Boolean = false,
     ): ApplePlaybackQueueTransitionDto = runClosed {
         val first = request.items.firstOrNull()
             ?: throw IllegalArgumentException("A playback queue cannot be empty")
@@ -556,6 +557,7 @@ public class ApplePlaybackQueueClient private constructor(
                 shuffle = request.shuffle,
                 station = request.station?.toStation(),
             ),
+            allowUnavailable = allowUnavailable,
         )
     }
 
@@ -564,13 +566,17 @@ public class ApplePlaybackQueueClient private constructor(
         request: ApplePlaybackQueueRequestDto,
         account: PlaybackEndpointAccount?,
         tracks: List<ApplePlaybackAutoplayTrackDto>,
+        allowUnavailable: Boolean = false,
     ): ApplePlaybackQueueTransitionDto {
-        val transition = replaceAndStart(request)
+        val transition = replaceAndStart(request, allowUnavailable)
         if (account != null && tracks.isNotEmpty()) rememberQueuedAutoplayTracks(account, tracks)
         return transition
     }
 
-    public fun enqueue(insertion: ApplePlaybackQueueInsertionDto): ApplePlaybackQueueTransitionDto =
+    public fun enqueue(
+        insertion: ApplePlaybackQueueInsertionDto,
+        allowUnavailable: Boolean = false,
+    ): ApplePlaybackQueueTransitionDto =
         runClosed {
             val first = insertion.items.firstOrNull()
                 ?: throw IllegalArgumentException("Nothing to add")
@@ -709,9 +715,9 @@ public class ApplePlaybackQueueClient private constructor(
         controllerOrThrow().clearUpcoming()
     }
 
-    public fun jumpTo(queueEntryId: String): ApplePlaybackQueueTransitionDto = runClosed {
+    public fun jumpTo(queueEntryId: String, allowUnavailable: Boolean = false): ApplePlaybackQueueTransitionDto = runClosed {
         val entry = QueueEntryId(queueEntryId)
-        val transition = controllerOrThrow().jumpTo(entry)
+        val transition = controllerOrThrow().jumpTo(entry, allowUnavailable)
         // The controller treats a vanished entry as a no-op; this facade's contract reports it as a
         // closed input refusal, like removeEntry and moveEntry, so Swift can tell the two apart.
         require(transition.snapshot.entries.any { it.queueEntryId == entry }) { "Unknown queue entry" }

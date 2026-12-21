@@ -8486,6 +8486,18 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-21 — a person's Play may ask a server that last failed to answer (§12.12, §14.1)** One failed
+opening read marks the server unavailable, and on an unchanged network path nothing asked it again. The
+queue then offered device files only, so on a weak connection every later tap was dropped without a word
+(OBSERVED on an iPhone with a 780 kb/s link: seven taps in three minutes). While the device has a network,
+Play on a song, album, playlist or station, an Up Next tap, Play Next and Play Later now keep every item,
+and the selected one may ask the server, as Try Again already could. A copy on the device, of any quality,
+still comes before that request. If the server does not answer, the chosen song stays with its failure and
+Skip; no other song starts in its place. Shuffle opens with a song that can play now when there is one.
+Passive continuation, preload and Next still use device files until the server answers. Whenever playback
+gives up on the server, the library reader also checks the connection, while the app is in the foreground.
+Apple only; Android's explicit Play is unchanged.
+
 **2026-12-20 — Scheduled EQ handoff (§12.15).** Arm gain at scheduling, publish elapsed
 time at promotion, and invalidate readiness during rewind. Flat bypasses the limiter.
 
