@@ -62,6 +62,41 @@ struct SoundCheckEngineTests {
         #expect(events.snapshot.contains(.failedBeforeStart(attemptID: next.attemptID, error: .engine)))
     }
 
+    /// The player reports an empty queue while the insertion is pending and again after a song that
+    /// ended before its first progress sample. Neither is a dropped song, which would be put in again.
+    @Test
+    func aVeryShortSongThatTookOverPlaysOnce() async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let events = PlaybackEventRecorder()
+        let engine = DulcetAVPlayerEngine(player: player, clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: true, discoverAudioTracks: { asset in
+                try await Task.sleep(for: .seconds(60))
+                return try await asset.loadTracks(withMediaType: .audio)
+            }, audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.setEventListener { events.append($0) }
+        let first = plan()
+        var next = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 0.3)),
+                        session: "second", attempt: "second")
+        next.soundCheckGain = 0.25
+        let nextID = next.attemptID
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("the short song never took over", engine: engine, timeout: 60) {
+            events.containsAdvance(old: first.attemptID, new: nextID)
+        }
+        try await waitUntil("the short song never ended", engine: engine, timeout: 60) {
+            #expect(player.items().count <= 1)
+            return events.snapshot.contains { if case .endedNaturally(nextID, _) = $0 { true } else { false } }
+        }
+        try await Task.sleep(for: .milliseconds(1500))
+        try await requireEngineQueueDrain(engine)
+        #expect(player.items().isEmpty)
+        #expect(events.snapshot.filter { if case .endedNaturally(nextID, _) = $0 { true } else { false } }.count == 1)
+    }
+
     /// A hosted simulator twice left the queue empty after this handover: the player's own advance
     /// past the ended song took the one just put in its place.
     @Test(arguments: [false, true])
@@ -87,7 +122,7 @@ struct SoundCheckEngineTests {
         let nextID = next.attemptID
         if playerDropsIt {
             try await waitUntil("no handover", engine: engine, timeout: 60) {
-                events.containsAdvance(old: first.attemptID, new: nextID)
+                events.containsAdvance(old: first.attemptID, new: nextID) && !player.items().isEmpty
             }
             player.removeAllItems()
         }

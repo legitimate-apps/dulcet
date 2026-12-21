@@ -1470,9 +1470,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             incoming.cloneItem()
             observe(incoming)
             player.insert(incoming.item, after: nil)
-            incoming.queueRestoresLeft = 3
             promotePreloaded(outgoing: context, incoming: incoming, retainingTail: false)
             if incoming.playRequested { playWhenRestored() }
+            confirmTakeover(incoming)
             return
         }
         if current === context, let incoming = preloaded,
@@ -1484,6 +1484,32 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         if current === context, preloaded == nil {
             scheduleAudioSessionDeactivationAfterGrace()
+        }
+    }
+
+    /// The player finishes its own advance past an ended song after reporting the end, and can take
+    /// the song just put in its place with it: an empty queue and silence. Look only once it has
+    /// settled. Until then it also reports an empty queue while the insertion is still pending, and
+    /// a second item would play the song twice.
+    private func confirmTakeover(_ context: PlayerItemContext, triesLeft: Int = 3) {
+        guard triesLeft > 0 else { return }
+        queue.asyncAfter(deadline: .now() + 1) { [weak self, weak context, item = context.item] in
+            guard let self, let context, self.current === context, context.item === item,
+                  self.player.items().isEmpty, !context.progressBegan, !context.endEmitted,
+                  !context.failureEmitted, !context.waitingForRefresh, item.status != .failed,
+                  // An item that ended keeps its last position, a dropped one stands at zero.
+                  !(item.currentTime().seconds > 0) else { return }
+            Self.log.notice("queue dropped the song that took over")
+            context.invalidate()
+            context.cloneItem()
+            self.observe(context)
+            self.player.insert(context.item, after: nil)
+            if context.playRequested {
+                self.requestStartupPlayback(context)
+                self.playWhenRestored()
+            }
+            self.updateStartupRecovery(context)
+            self.confirmTakeover(context, triesLeft: triesLeft - 1)
         }
     }
 
@@ -1666,25 +1692,6 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func currentItemChanged() {
-        // The player's own advance past an ended song can take the one just put in its place.
-        // It can do so again while the song is being put back, hence more than one try.
-        if let current, current.queueRestoresLeft > 0, player.currentItem == nil, player.items().isEmpty,
-           !current.progressBegan, !current.endEmitted, !current.failureEmitted, !current.waitingForRefresh,
-           current.item.status != .failed {
-            current.queueRestoresLeft -= 1
-            Self.log.notice("queue dropped the song that took over")
-            // Never the same item: the player may still hold it, and then inserting it raises.
-            current.invalidate()
-            current.cloneItem()
-            observe(current)
-            player.insert(current.item, after: nil)
-            if current.playRequested {
-                requestStartupPlayback(current)
-                playWhenRestored()
-            }
-            updateStartupRecovery(current)
-            return
-        }
         guard let outgoing = current, let incoming = preloaded else { return }
         if player.currentItem == nil, preparedCrossfadeIncoming?.context === incoming,
            !incoming.failureEmitted, !incoming.waitingForRefresh {
@@ -2907,7 +2914,6 @@ private final class PlayerItemContext: @unchecked Sendable {
         (plan.resource as? any DulcetPlaybackResourceLoading)?.receivedPlaybackBytes ?? 0
     }
     var rebuilding = false
-    var queueRestoresLeft = 0
     var recoveredReset = false
     var previousSeekability: DulcetPlaybackSeekability?
     var seekGeneration: UInt64 = 0
