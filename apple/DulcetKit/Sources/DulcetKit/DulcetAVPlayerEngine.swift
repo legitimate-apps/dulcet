@@ -1,6 +1,9 @@
 import AVFoundation
 import Foundation
 import OSLog
+#if !os(tvOS)
+import DulcetDSP
+#endif
 
 /// The server's ReplayGain reference is -18 LUFS. Aim at -16, attenuating only.
 /// A missing gain is distinct from a measured song that needs unity.
@@ -74,6 +77,58 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private var listener: DulcetPlaybackEventHandler?
     private var current: PlayerItemContext?
     private var preloaded: PlayerItemContext?
+    #if !os(tvOS)
+    // Immutable tap references cross from MainActor to the engine queue.
+    // Only EQSelect's atomic store touches the renderer from this queue.
+    private struct TapHandles: @unchecked Sendable {
+        let values: [MTAudioProcessingTap]
+        init(_ mix: AVAudioMix) { values = mix.inputParameters.compactMap(\.audioTapProcessor) }
+    }
+
+    private var equalizer = DulcetEQ.saved()
+    private var eqChanges: NSObjectProtocol?
+
+    func selectEQ(_ name: String) {
+        enqueue { engine in
+            engine.equalizer = DulcetEQ.index(name)
+            for case let context? in [engine.current, engine.preloaded, engine.overlap?.context] {
+                engine.updateEQ(context)
+            }
+        }
+    }
+
+    private func updateEQ(_ context: PlayerItemContext) {
+        guard usesAVFoundationMediaStack, !context.plan.isAtmosRendition,
+              context.loadingMix == nil, !context.failureEmitted else { return }
+        if !context.taps.isEmpty {
+            // Leave this listen's tap in bypass after a fade to Off. Removing
+            // the mix would force another AVFoundation reconfiguration.
+            for tap in context.taps { EQSelect(tap, Int32(equalizer)) }
+        } else if equalizer != 0, context.loadingEQ == nil {
+            let item = context.item
+            let selection = equalizer
+            let gain = context.mixedVolume ?? 1
+            let discover = discoverAudioTracks
+            context.loadingEQ = Task { @MainActor [weak self, weak context] in
+                let tracks = (try? await discover(item.asset)) ?? []
+                guard !Task.isCancelled, let context else { return }
+                let mix = Self.makeMix(tracks, gain: gain, selection: selection)
+                let handles = TapHandles(mix)
+                if !handles.values.isEmpty { item.audioMix = mix }
+                self?.enqueue { engine in
+                    guard context.item === item else { return }
+                    context.loadingEQ = nil
+                    guard !handles.values.isEmpty else { return }
+                    context.mixedVolume = gain
+                    context.taps = handles.values
+                    for tap in context.taps { EQSelect(tap, Int32(engine.equalizer)) }
+                    engine.prepareCrossfadeIncomingIfNeeded()
+                }
+            }
+        }
+    }
+    #endif
+
     private var released = false
     #if DEBUG
     private var lastProgressLog: DulcetMonotonicInstant?
@@ -95,6 +150,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         var statusObserver: NSKeyValueObservation?
         var prerollToken: UUID?
         var isPrerolled = false
+        var scheduledStart: CMTime?
 
         init(player: AVQueuePlayer, context: PlayerItemContext) {
             self.player = player
@@ -277,9 +333,18 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         self.mediaSamplingQueue = mediaSamplingQueue
         self.resourceLoaderQueue = resourceLoaderQueue
         superInitQueue()
+        #if !os(tvOS)
+        eqChanges = NotificationCenter.default.addObserver(forName: DulcetEQ.changed, object: nil, queue: nil) {
+            [weak self] change in
+            if let name = change.object as? String { self?.selectEQ(name) }
+        }
+        #endif
     }
 
     deinit {
+        #if !os(tvOS)
+        if let eqChanges { NotificationCenter.default.removeObserver(eqChanges) }
+        #endif
         tearDownWithoutEvent()
     }
 
@@ -646,11 +711,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 completion(.rejected(commandID: commandID, reason: .invalidState))
                 return
             }
+            if duration > 0 { cancelScheduledStart() }
             crossfadeDuration = duration
-            if duration > 0 { prepareCrossfadeIncomingIfNeeded() }
+            if needsPreparedDecoder { prepareCrossfadeIncomingIfNeeded() }
             else { returnPreparedIncomingToNativeQueue() }
             if usesAVFoundationMediaStack {
-                if duration > 0 || overlap != nil { installCrossfadeTimeObserver() }
+                if needsPreparedDecoder || overlap != nil { installCrossfadeTimeObserver() }
                 else { removeCrossfadeTimeObserver() }
             }
             completion(.completed(commandID: commandID, result: .withoutData))
@@ -659,6 +725,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 completion(.rejected(commandID: commandID, reason: .unsupported))
                 return
             }
+            cancelScheduledStart()
             desiredRate = Float(rate)
             if let prepared = preparedCrossfadeIncoming {
                 prepared.prerollToken = nil
@@ -817,7 +884,13 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// Resolve the mix before insertion. At natural end a still-opening preload instead
     /// starts a fresh item on this asset at unity for the whole listen.
     private func attachWhenMixed(_ context: PlayerItemContext) {
-        guard let gain = context.plan.soundCheckGain, (0.1..<1).contains(gain) else {
+        let gain = context.plan.soundCheckGain.flatMap { (0.1..<1).contains($0) ? $0 : nil }
+        #if os(tvOS)
+        let selection = 0
+        #else
+        let selection = context.plan.isAtmosRendition ? 0 : equalizer
+        #endif
+        guard gain != nil || selection != 0 else {
             attach(context)
             return
         }
@@ -835,15 +908,11 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             }
             guard !Task.isCancelled, let context else { return }
             var volume: Float = 1
-            if !tracks.isEmpty {
-                let mix = AVMutableAudioMix()
-                mix.inputParameters = tracks.map { track in
-                    let input = AVMutableAudioMixInputParameters(track: track)
-                    input.setVolume(gain, at: .zero)
-                    return input
-                }
-                item.audioMix = mix
-            }
+            let mix = Self.makeMix(tracks, gain: gain ?? 1, selection: selection)
+            if !tracks.isEmpty { item.audioMix = mix }
+            #if !os(tvOS)
+            let handles = TapHandles(mix)
+            #endif
             let mixed = item.audioMix?.inputParameters.first?.getVolumeRamp(
                 for: .zero, startVolume: &volume, endVolume: nil, timeRange: nil
             ) == true
@@ -857,6 +926,11 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                     return
                 }
                 context.mixedVolume = volume
+                #if !os(tvOS)
+                context.taps = handles.values
+                for tap in context.taps { EQSelect(tap, Int32(engine.equalizer)) }
+                if context.taps.isEmpty { engine.updateEQ(context) }
+                #endif
                 engine.attach(context)
                 if context === engine.current, context.playRequested {
                     engine.player.playImmediately(atRate: engine.desiredRate)
@@ -865,11 +939,27 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
     }
 
+    @MainActor
+    private static func makeMix(_ tracks: [AVAssetTrack], gain: Float, selection: Int) -> AVAudioMix {
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = tracks.map { track in
+            let input = AVMutableAudioMixInputParameters(track: track)
+            input.setVolume(gain, at: .zero)
+            #if !os(tvOS)
+            if selection != 0 {
+                input.audioTapProcessor = EQTap(DulcetEQ.values, Int32(DulcetEQ.presets.count), gain, Int32(selection))
+            }
+            #endif
+            return input
+        }
+        return mix
+    }
+
     private func attach(_ context: PlayerItemContext) {
         if context === current {
             player.insert(context.item, after: nil)
             if let preloaded, preloaded.loadingMix == nil, !preloaded.failureEmitted {
-                if crossfadeDuration > 0 { prepareCrossfadeIncomingIfNeeded() }
+                if needsPreparedDecoder { prepareCrossfadeIncomingIfNeeded() }
                 else { player.insert(preloaded.item, after: context.item) }
             }
         } else if let current, current.loadingMix == nil {
@@ -877,7 +967,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 // The outgoing song ended while the preload was opening.
                 player.insert(context.item, after: nil)
                 if current.playRequested { player.playImmediately(atRate: desiredRate) }
-            } else if crossfadeDuration > 0 {
+            } else if needsPreparedDecoder {
                 prepareCrossfadeIncomingIfNeeded()
             } else {
                 player.insert(context.item, after: current.item)
@@ -911,6 +1001,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         let from = currentPosition(for: context)
         context.seekGeneration &+= 1
         let seekGeneration = context.seekGeneration
+        cancelScheduledStart()
         context.isSeeking = true
         removeCrossfadeTimeObserver()
         let requested = CMTime(seconds: position, preferredTimescale: 1_000)
@@ -1263,7 +1354,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             emit(.observationResynced(attemptID: context.plan.attemptID, snapshot: context.snapshot()))
         }
         if current === context {
-            if durationChanged { installCrossfadeTimeObserver() }
+            if durationChanged {
+                cancelScheduledStart()
+                installCrossfadeTimeObserver()
+            }
             if context.readyEmitted { publishNowPlaying(context) }
         }
     }
@@ -1438,11 +1532,20 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         updateStartupRecovery(incoming)
     }
 
-    /// Only nonzero crossfade gives the incoming item its own paused decoder. When an item was
-    /// already attached to the native queue, its replacement uses the SAME asset and resource
+    // A native advance between tapped items paused the media clock for
+    // 240 ms on macOS. Preroll the next decoder even with no overlap.
+    private var needsPreparedDecoder: Bool {
+        #if os(tvOS)
+        crossfadeDuration > 0
+        #else
+        crossfadeDuration > 0 || current?.taps.isEmpty == false || preloaded?.taps.isEmpty == false
+        #endif
+    }
+
+    /// When an item was already attached to the native queue, reuse its asset and resource
     /// loader (the clone previously made at the boundary). There is no second plan or fetcher.
     private func prepareCrossfadeIncomingIfNeeded() {
-        guard usesAVFoundationMediaStack, crossfadeDuration > 0,
+        guard usesAVFoundationMediaStack, needsPreparedDecoder,
               preparedCrossfadeIncoming == nil, let current, current.loadingMix == nil,
               let incoming = preloaded, incoming.loadingMix == nil,
               !incoming.failureEmitted, !incoming.waitingForRefresh else { return }
@@ -1451,12 +1554,16 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             incoming.invalidate()
             incoming.cloneItem()
             observe(incoming)
+            #if !os(tvOS)
+            updateEQ(incoming)
+            #endif
         }
         let incomingPlayer = makeCrossfadePlayer(incoming.item)
         incomingPlayer.volume = 0
         incomingPlayer.actionAtItemEnd = .advance
         let prepared = PreparedCrossfadeIncoming(player: incomingPlayer, context: incoming)
         preparedCrossfadeIncoming = prepared
+        installCrossfadeTimeObserver()
         prepared.statusObserver = incomingPlayer.observe(\.status, options: [.initial, .new]) {
             [weak self] _, _ in self?.enqueue { $0.prerollPreparedIncomingIfReady() }
         }
@@ -1501,6 +1608,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         incoming.invalidate()
         incoming.cloneItem()
         observe(incoming)
+        #if !os(tvOS)
+        updateEQ(incoming)
+        #endif
         let after = current.flatMap { context in
             player.items().contains(where: { $0 === context.item }) ? context.item : nil
         }
@@ -1518,7 +1628,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         playerObservers.removeAll()
         preparedCrossfadeIncoming = nil
         prepared.statusObserver?.invalidate()
-        prepared.player.cancelPendingPrerolls()
+        if prepared.scheduledStart == nil { prepared.player.cancelPendingPrerolls() }
         player = prepared.player
         if retainingTail, let position, let duration = outgoing.duration {
             overlap = CrossfadeTail(player: outgoingPlayer, context: outgoing, duration: duration - position)
@@ -1529,12 +1639,47 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         promotePreloaded(outgoing: outgoing, incoming: incoming, retainingTail: retainingTail)
         observePlayer()
-        if incoming.playRequested { player.playImmediately(atRate: desiredRate) }
+        if prepared.scheduledStart != nil {
+            player.automaticallyWaitsToMinimizeStalling = true
+        } else if incoming.playRequested {
+            player.playImmediately(atRate: desiredRate)
+        }
         applyFadeVolumes()
     }
 
+    private func cancelScheduledStart() {
+        guard let prepared = preparedCrossfadeIncoming, prepared.scheduledStart != nil else { return }
+        prepared.scheduledStart = nil
+        prepared.player.volume = 0
+        prepared.player.pause()
+        prepared.player.automaticallyWaitsToMinimizeStalling = true
+        prepared.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    // Preroll alone still leaves the tap's output buffer latency at natural
+    // end. Give AVPlayer a host-clock deadline while the outgoing item runs.
+    private func scheduleAtNaturalEnd(_ context: PlayerItemContext, position: Double) {
+        guard let prepared = preparedCrossfadeIncoming, prepared.isPrerolled,
+              !prepared.context.failureEmitted, !prepared.context.waitingForRefresh,
+              let duration = context.duration, player.timeControlStatus == .playing,
+              player.currentItem === context.item, player.rate > 0 else { return }
+        let remaining = (duration - position) / Double(player.rate)
+        guard remaining > 0, remaining < 0.8 else { return }
+        let host = CMClockGetTime(CMClockGetHostTimeClock())
+        let target = host + CMTime(seconds: remaining, preferredTimescale: 1_000_000_000)
+        if let start = prepared.scheduledStart {
+            guard abs((target - start).seconds) > 0.05 else { return }
+            cancelScheduledStart()
+        }
+        prepared.player.automaticallyWaitsToMinimizeStalling = false
+        prepared.scheduledStart = target
+        prepared.player.setRate(desiredRate, time: .zero, atHostTime: target)
+        // Keep the prepared player silent until promotion. A stalled,
+        // interrupted or cancelled outgoing song cannot leak its successor.
+    }
+
     /// Keep the existing outgoing decoder running, and reuse the already-prerolled incoming
-    /// player/item/asset. With duration zero no transfer occurs: AVQueuePlayer owns the boundary.
+    /// player/item/asset. With duration zero, a prepared decoder takes over only at natural end.
     private func updateCrossfade(at position: TimeInterval) {
         guard position.isFinite, let current, current.playRequested,
               !current.failureEmitted, !current.isSeeking else { return }
@@ -1544,6 +1689,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             overlap = tail
             applyFadeVolumes()
             if tail.fraction >= 1 || tail.player.currentItem == nil { endOverlap() }
+            return
+        }
+        if crossfadeDuration == 0 {
+            scheduleAtNaturalEnd(current, position: position)
             return
         }
         guard isInCrossfadeWindow(position) else { return }
@@ -1643,7 +1792,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             overlap = nil
         }
         applyFadeVolumes()
-        if crossfadeDuration == 0 { removeCrossfadeTimeObserver() }
+        if crossfadeDuration == 0 && preparedCrossfadeIncoming == nil { removeCrossfadeTimeObserver() }
         else if tail != nil {
             // The next fade can be configured while the preceding tail is winding down.
             installCrossfadeTimeObserver()
@@ -1652,7 +1801,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     private func installCrossfadeTimeObserver() {
         guard usesAVFoundationMediaStack, !released, current?.isSeeking != true,
-              crossfadeDuration > 0 || overlap != nil else { return }
+              crossfadeDuration > 0 || overlap != nil || preparedCrossfadeIncoming != nil else { return }
         let observedPlayer = player
         let generation = crossfadeObservationGeneration
         if crossfadeTimeObserver == nil {
@@ -1708,6 +1857,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         #endif
         switch player.timeControlStatus {
         case .waitingToPlayAtSpecifiedRate:
+            cancelScheduledStart()
             beginBuffering(current)
         case .playing:
             // Claim the entry again when the player actually starts, after any activation /
@@ -1824,6 +1974,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func pause(context: PlayerItemContext) {
+        cancelScheduledStart()
         interruptionWasPlaying = false
         endOverlap()
         context.playRequested = false
@@ -1953,6 +2104,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             // Native transport can lag a newer Pause. Only accepted Play intent may
             // grant automatic resumption; an old playing report cannot recreate it.
             interruptionWasPlaying = current.playRequested
+            cancelScheduledStart()
             current.playRequested = false
             current.cancelStartupRecovery()
             current.pausedAfterProgress = current.progressBegan
@@ -1984,6 +2136,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 (current.playRequested || player.timeControlStatus == .playing)
             if becomingNoisy {
                 interruptionWasPlaying = false
+                cancelScheduledStart()
                 current.playRequested = false
                 current.cancelStartupRecovery()
                 current.pausedAfterProgress = current.progressBegan
@@ -2403,6 +2556,10 @@ private final class PlayerItemContext: @unchecked Sendable {
     let plan: DulcetPlaybackPlan
     var item: AVPlayerItem
     var loadingMix: Task<Void, Never>?
+    #if !os(tvOS)
+    var taps: [MTAudioProcessingTap] = []
+    var loadingEQ: Task<Void, Never>?
+    #endif
     var mixedVolume: Float?
     let loader: DulcetAVAssetResourceLoaderDelegate
     var isPreloaded: Bool
@@ -2456,6 +2613,10 @@ private final class PlayerItemContext: @unchecked Sendable {
 
     func invalidate() {
         loadingMix?.cancel()
+        #if !os(tvOS)
+        loadingEQ?.cancel()
+        loadingEQ = nil
+        #endif
         cancelStartupRecovery()
         observers.forEach { $0.invalidate() }
         observers.removeAll()

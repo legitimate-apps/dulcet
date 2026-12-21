@@ -2673,6 +2673,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
             plan.soundCheckSession = currentSoundCheck?.level
         }
+        plan.isAtmosRendition = isAtmos
         plan.soundCheckGain = isAtmos ? nil : plan.soundCheckSession?.stereoGain
         guard plan.artworkImageData == nil, let reference = track.artwork.remoteReference,
               let data = firstPaintArtwork(for: reference) else { return plan }

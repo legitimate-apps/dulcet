@@ -108,6 +108,48 @@ struct SoundCheckEngineTests {
         #expect(gain(-8, atmos: true) == nil)
     }
 
+    #if !os(tvOS)
+    @Test
+    func atmosBypassesLiveAndSavedEQ() async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.selectEQ("Pop")
+        var song = plan()
+        song.isAtmosRendition = true
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: song))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("no progress", engine: engine) { player.currentTime().seconds > 0 }
+        engine.selectEQ("Rock")
+        try await waitUntil("no progress", engine: engine) { player.currentTime().seconds > 0.5 }
+        let item = try #require(player.currentItem)
+        #expect(item.audioMix == nil)
+    }
+
+    @Test
+    func equalizerChangesOnPlayingItem() async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan()))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("no progress", engine: engine) { player.currentTime().seconds > 0 }
+        let item = try #require(player.currentItem)
+        #expect(item.audioMix == nil)
+        engine.selectEQ("Rock")
+        try await waitUntil("missing EQ", engine: engine) {
+            item.audioMix?.inputParameters.first?.audioTapProcessor != nil
+        }
+        let tap = item.audioMix?.inputParameters.first?.audioTapProcessor
+        engine.selectEQ("Jazz")
+        try await waitUntil("no further playback", engine: engine) { player.currentTime().seconds > 0.5 }
+        #expect(player.currentItem === item)
+        #expect(item.audioMix?.inputParameters.first?.audioTapProcessor === tap)
+    }
+    #endif
+
     @Test
     func overlappingPlayersKeepBothItemMixes() async throws {
         let outgoing = AVQueuePlayer()
@@ -119,6 +161,9 @@ struct SoundCheckEngineTests {
                 incoming.insert(item, after: nil)
                 return incoming
             }, audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+        #if !os(tvOS)
+        engine.selectEQ("Acoustic")
+        #endif
         defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
         var first = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 6)))
         first.soundCheckGain = 0.25
@@ -135,6 +180,10 @@ struct SoundCheckEngineTests {
             return fade.incomingRate > 0 && fade.outgoingRate > 0 &&
                 fade.incomingVolume > 0 && fade.outgoingVolume > 0
         }
+        #if !os(tvOS)
+        #expect(outgoing.currentItem?.audioMix?.inputParameters.first?.audioTapProcessor != nil)
+        #expect(incoming.currentItem?.audioMix?.inputParameters.first?.audioTapProcessor != nil)
+        #endif
         #expect(volume(outgoing.currentItem) == 0.25)
         #expect(volume(incoming.currentItem) == 0.5)
     }
@@ -176,6 +225,42 @@ struct SoundCheckEngineTests {
             #expect(excess < 1, "a long pause cannot pass as a normal queue advance")
         }
     }
+
+    #if !os(tvOS)
+    @Test
+    func equalizedQueuePrerollsWithoutOverlap() async throws {
+        let outgoing = AVQueuePlayer()
+        let incoming = AVQueuePlayer()
+        outgoing.isMuted = true
+        incoming.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: outgoing, clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: true, makeCrossfadePlayer: { item in
+                incoming.insert(item, after: nil)
+                return incoming
+            }, audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.selectEQ("Dance")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan()))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("no start", engine: engine) { outgoing.currentTime().seconds > 0 }
+        let start = ProcessInfo.processInfo.systemUptime - outgoing.currentTime().seconds
+        let next = plan(session: "next", attempt: "next")
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        try await waitUntil("no preroll", engine: engine) { engine.preparedCrossfadeStateForTesting()?.isReady == true }
+        let queued = try #require(incoming.currentItem)
+        #expect(queued.audioMix?.inputParameters.first?.audioTapProcessor != nil)
+        engine.selectEQ("Rock")
+        try await waitUntil("no promotion", engine: engine) {
+            engine.currentPlayerIdentityForTesting() == ObjectIdentifier(incoming) &&
+                incoming.volume > 0 && incoming.currentTime().seconds > 0
+        }
+        let excess = ProcessInfo.processInfo.systemUptime - incoming.currentTime().seconds - start - 2
+        print("EQ queue boundary_ms=\(excess * 1000)")
+        #expect(incoming.currentItem === queued)
+        #expect(engine.crossfadeStateForTesting() == nil)
+        #expect(abs(excess) < 0.05)
+    }
+    #endif
 
     @Test
     func nativeQueueAdvanceKeepsIncomingMixFromTimeZero() async throws {

@@ -1952,7 +1952,8 @@ assumed, because the protocol does not expose the cap:
 `AdvancedToPreloaded`, which is a **session boundary** (§12.1). On Apple, a positive
 `setCrossfade` duration for the current attempt moves that boundary to `duration` before its end:
 `EndedNaturally` at the observed outgoing position, immediately followed by `AdvancedToPreloaded`,
-once each; the outgoing tail reports nothing. Zero retains the ordinary AVQueuePlayer boundary.
+once each; the outgoing tail reports nothing. Zero retains the ordinary AVQueuePlayer boundary
+except for tapped EQ items (§12.15), which preroll a second decoder without overlap.
 
 **How the core and a shell share the boundary (revision 106).** A shell asks the core to register
 the preloaded session (`preloadNext(sessionId)`) only once the current session has reported
@@ -2668,6 +2669,40 @@ or bound startup over a network.
 [Mastered for iTunes, p. 5](https://www.apple.com/tm/itunes/mastered-for-itunes/docs/mastered_for_itunes.pdf#page=5)
 also describes album leveling. Dulcet always uses track gain, including in an album.
 Matching Apple's target of −16 LUFS is ASSUMED. Neither source specifies that number.
+
+### 12.15 Equalizer
+
+On iPhone, iPad and Mac, Playback settings show EQ with the device’s selected name.
+Off comes first, followed by 22 alphabetical presets. Check the current selection.
+Apple TV has neither the control nor the tap. Persist the name independently of the account.
+
+Streams, downloads and preloads share the delivered rendition decision. Skip Dolby Atmos
+even if selected mid-song. A stereo fallback is eligible. OBSERVED on macOS with an
+E-AC-3 JOC sample on 2026-12-20, a post-effects tap received six 48 kHz float PCM
+channels. Object rendering through a mix is unverified, so preserve the native path.
+
+Use the same AVAudioMix as Sound Check. Newly opened songs with both options off have
+no mix. Each tap prepares ten octave-wide peaking sections per channel, correcting for
+overlap at the band centers. Bound sample peaks by the sum of absolute impulse samples
+over half a second plus a margin, crediting attenuation already applied by Sound Check.
+The maximum steady sine gain alone cannot bound every transient. No limiter.
+Blend two filter outputs over 50 ms on a change. A return to Off leaves the tap in
+bypass for this item to avoid rebuilding the decoder.
+
+OBSERVED on macOS on 2026-12-20, muted live insertion on a 44.1 kHz stereo tone stalled
+the media clock 278–289 ms across two runs. Subsequent preset changes used the existing tap.
+The native queue between tapped PCM fixtures added about 240 ms. Prepare a second
+decoder for a tapped boundary even at zero crossfade. Schedule time zero against the
+host clock during the last 800 ms, keeping the decoder silent until natural end.
+Cancel scheduled playback on a pause, seek, rate change or buffer wait.
+OBSERVED in SoundCheckEngineTests on macOS, the scheduled PCM handoff measured
+0.16 ms early on the media clocks. This does not establish sample continuity.
+An optimized offline render at 44.1, 48 and 96 kHz measured all 660 band centers
+within 0.001 dB after accounting for input attenuation. EqualizerTests also exercises
+full-scale transients at 44.1 kHz by aligning the signs of impulse contributions.
+If track discovery misses the boundary, the existing §12.14 unity recovery applies to
+both settings for that listen. Uninterrupted first activation and audible continuity
+on device remain unverified.
 
 ---
 
@@ -8419,6 +8454,9 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-20 — Equalizer (§12.15).** Add device presets beside Sound Check on iPhone,
+iPad and Mac. Keep Atmos renditions out of the processing path.
 
 **2026-12-20 — Punctuation in name search (§18.1).** Match alternate spellings in
 catalog and cached results and give exact names the same Top Result priority across

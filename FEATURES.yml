@@ -6442,6 +6442,56 @@
       }
     },
     {
+      "id": "playback.equalizer",
+      "title": "EQ presets for stereo playback",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#1215-equalizer",
+      "gates": [
+        "account:authenticated"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Hosted Settings views inspected. EqualizerTests exercise the renderer and saved preference. SoundCheckEngineTests exercise AVQueuePlayer transitions, mixed levels, live changes and Atmos bypass on muted fixtures. First insertion stalled the media clock.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "equalizer-playback-proof",
+            "reason": "Verify selection and relaunch in Settings, listen for continuous first activation and preset changes on streamed and downloaded songs, check queue and crossfade transitions with Sound Check and confirm Atmos bypass on this platform."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "Shared Settings and player code. No device playback or UI evidence on this platform yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "equalizer-playback-proof",
+            "reason": "Verify selection and relaunch in Settings, listen for continuous first activation and preset changes on streamed and downloaded songs, check queue and crossfade transitions with Sound Check and confirm Atmos bypass on this platform."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "Shared Settings and player code. No device playback or UI evidence on this platform yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "equalizer-playback-proof",
+            "reason": "Verify selection and relaunch in Settings, listen for continuous first activation and preset changes on streamed and downloaded songs, check queue and crossfade transitions with Sound Check and confirm Atmos bypass on this platform."
+          }
+        },
+        "tvos": {
+          "status": "n/a",
+          "reason": "Apple TV is excluded from the EQ control and playback processing in §12.15."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "The preset control and audio processing currently target iPhone, iPad and Mac."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "The preset control and audio processing currently target iPhone, iPad and Mac."
+        }
+      }
+    },
+    {
       "id": "playback.sound_check",
       "title": "Sound Check evens out volume between songs",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#1214-sound-check",

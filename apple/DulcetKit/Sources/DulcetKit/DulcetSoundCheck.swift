@@ -36,6 +36,7 @@ struct DulcetSoundCheckSection: View {
         } footer: {
             Text(DulcetStrings.soundCheckFootnote)
         }
+        Section { DulcetEQRow() }
 #endif
     }
 }

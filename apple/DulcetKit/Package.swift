@@ -18,8 +18,10 @@ let package = Package(
         ),
     ],
     targets: [
+        .target(name: "DulcetDSP"),
         .target(
             name: "DulcetKit",
+            dependencies: [.target(name: "DulcetDSP", condition: .when(platforms: [.iOS, .macOS]))],
             resources: [.process("Resources")]
         ),
         .executableTarget(
