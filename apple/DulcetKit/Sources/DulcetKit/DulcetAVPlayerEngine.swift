@@ -852,7 +852,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             attachWhenMixed(context)
             // The old discovery may have been reading for the asset just replaced. Until here it
             // kept the next song out of the queue the current one had not joined yet.
-            if discovering, let next = preloaded {
+            if discovering, let next = preloaded, !next.failureEmitted, !next.waitingForRefresh {
                 next.loadingMix = nil
                 attachWhenMixed(next)
             }
@@ -993,11 +993,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func attach(_ context: PlayerItemContext) {
         if context === current {
             player.insert(context.item, after: nil)
-            if let preloaded, preloaded.loadingMix == nil, !preloaded.failureEmitted {
+            if let preloaded, preloaded.loadingMix == nil,
+               !preloaded.failureEmitted, !preloaded.waitingForRefresh {
                 if needsPreparedDecoder { prepareCrossfadeIncomingIfNeeded() }
                 else { player.insert(preloaded.item, after: context.item) }
             }
-        } else if let current, current.loadingMix == nil {
+        } else if let current, current.loadingMix == nil, !current.failureEmitted {
             if player.currentItem == nil || current.endEmitted {
                 // The outgoing song ended while the preload was opening.
                 player.insert(context.item, after: nil)

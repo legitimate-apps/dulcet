@@ -514,6 +514,65 @@ struct AVPlayerGainTests {
 
 @Suite(.serialized)
 struct AVPlayerCrossfadeTests {
+    /// The owner decides what follows a song that never opened. The next one must not start by itself.
+    @Test
+    func aNextSongDoesNotStartOverOneThatFailedToOpen() async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let events = PlaybackEventRecorder()
+        let engine = DulcetAVPlayerEngine(player: player, clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: true, discoverAudioTracks: { asset in
+                let tracks = try await asset.loadTracks(withMediaType: .audio)
+                guard try await asset.load(.duration).seconds > 3 else { return tracks }
+                return []
+            }, audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.setEventListener { events.append($0) }
+        var first = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 6)))
+        first.soundCheckGain = 0.25
+        let held = SuspendedPlaybackResource()
+        var next = plan(resource: held, session: "second", attempt: "second")
+        next.soundCheckGain = 0.25
+        let firstID = first.attemptID
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("the first song did not fail to open", engine: engine) {
+            events.snapshot.contains { if case .failedBeforeStart(firstID, _) = $0 { true } else { false } }
+        }
+        held.resume(with: makePCMWave(duration: 1))
+        try await Task.sleep(for: .seconds(2))
+        #expect(player.items().isEmpty)
+        #expect(!events.containsAdvance(old: firstID, new: next.attemptID))
+    }
+
+    #if !os(tvOS)
+    /// Its address has to be renewed first; only the owner can bring it back.
+    @Test
+    func aNextSongWaitingForANewAddressStaysOutOfTheQueue() async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let events = PlaybackEventRecorder()
+        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.setEventListener { events.append($0) }
+        engine.selectEQ("Pop")
+        let next = plan(resource: FailingPlaybackResource(error: .transport, refreshReason: .expired),
+                        session: "second", attempt: "second")
+        let nextID = next.attemptID
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan()))
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        try await waitUntil("the next song's address did not expire", engine: engine) {
+            events.snapshot.contains { if case .sourceRefreshRequired(nextID, _) = $0 { true } else { false } }
+        }
+        engine.selectEQ("")
+        _ = await execute(engine, .replaceCurrent(commandID: .init("replace"), plan: plan(attempt: "replacement")))
+        try await waitUntil("the replacement never joined the queue", engine: engine) { !player.items().isEmpty }
+        try await requireEngineQueueDrain(engine)
+        #expect(player.items().count == 1)
+    }
+    #endif
+
     /// A drained read answers AVFoundation with an error, which ends the opening of the whole
     /// asset. A takeover before the next song has opened must not leave it on that asset.
     @Test(arguments: ["crossfade", "end", "replacement"])
@@ -532,10 +591,13 @@ struct AVPlayerCrossfadeTests {
         let nextID = next.attemptID
         _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
         _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
-        _ = await execute(engine, .play(commandID: .init("play")))
+        // A queued item reads only once the queue plays. A discovery reads at once, and must, or a
+        // slow host could end the short first song before there is an opening to interrupt.
+        if takeover == "crossfade" { _ = await execute(engine, .play(commandID: .init("play"))) }
         try await waitUntil("the next song never asked for its first bytes", engine: engine, timeout: 60) {
             opening.requestCount > 0
         }
+        if takeover != "crossfade" { _ = await execute(engine, .play(commandID: .init("play"))) }
         switch takeover {
         case "crossfade":
             _ = await execute(engine, .setCrossfade(commandID: .init("fade"), attemptID: first.attemptID, duration: 2))
@@ -553,6 +615,7 @@ struct AVPlayerCrossfadeTests {
             switch takeover {
             case "crossfade": engine.preparedCrossfadeStateForTesting()?.isReady == true
             case "replacement": player.items().count == 2 && player.items().last?.audioMix != nil
+                && player.currentItem?.audioMix == nil
             default: player.currentTime().seconds > 0
             }
         }
