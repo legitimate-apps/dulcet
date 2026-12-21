@@ -699,26 +699,26 @@ SELECT count(*) FROM cache_artist WHERE server_id = ? AND gone = 0;
 
 searchCachedArtists:
 SELECT * FROM cache_artist
-WHERE server_id = :server_id AND gone = 0 AND instr(normalized_name, :query) > 0
+WHERE server_id = :server_id AND gone = 0 AND replace(normalized_name, '&', 'and') GLOB :query
 ORDER BY name COLLATE NOCASE, raw_id;
 
 searchCachedAlbums:
 SELECT * FROM cache_album
 WHERE server_id = :server_id AND gone = 0
-  AND (instr(normalized_title, :query) > 0 OR EXISTS (
+  AND (replace(normalized_title, '&', 'and') GLOB :query OR EXISTS (
     SELECT 1 FROM cache_credit c WHERE c.server_id = cache_album.server_id
       AND c.owner_kind = 'album' AND c.owner_raw_id = cache_album.raw_id
-      AND instr(c.normalized_name, :query) > 0
+      AND replace(c.normalized_name, '&', 'and') GLOB :query
   ))
 ORDER BY title COLLATE NOCASE, raw_id;
 
 searchCachedTracks:
 SELECT * FROM cache_track
 WHERE server_id = :server_id AND gone = 0 AND metadata_missing = 0
-  AND (instr(normalized_title, :query) > 0 OR instr(normalized_album_title, :query) > 0 OR EXISTS (
+  AND (replace(normalized_title, '&', 'and') GLOB :query OR replace(normalized_album_title, '&', 'and') GLOB :query OR EXISTS (
     SELECT 1 FROM cache_credit c WHERE c.server_id = cache_track.server_id
       AND c.owner_kind = 'track' AND c.owner_raw_id = cache_track.raw_id
-      AND instr(c.normalized_name, :query) > 0
+      AND replace(c.normalized_name, '&', 'and') GLOB :query
   ))
 ORDER BY album_title COLLATE NOCASE, disc_number, track_number, title COLLATE NOCASE, raw_id;
 

@@ -359,14 +359,12 @@ private suspend fun withListens(ctx: ServerContext, songs: List<Node>) {
 
 private suspend fun search(ctx: ServerContext, call: Call, container: String): Reply {
     val raw = (call.param("query") ?: "").trim().removeSurrounding("\"").trim()
-    val words = fold(raw).split(' ').filter(String::isNotEmpty)
-    fun clause(column: String): Pair<String, List<Any?>> =
-        if (words.isEmpty()) "1=1" to emptyList()
-        else words.joinToString(" AND ") { "$column LIKE ? ESCAPE '\\'" } to words.map { "%" + it.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" }
+    val words = nameWords(raw)
+    if (words.isNotEmpty()) ctx.db.read { prepareNameSearch() }
     val userId = call.user.id
-    val (artistWhere, artistArgs) = clause("ar.search")
-    val (albumWhere, albumArgs) = clause("al.search")
-    val (songWhere, songArgs) = clause("t.search")
+    val (artistWhere, artistArgs) = nameClause("artist", "ar", words)
+    val (albumWhere, albumArgs) = nameClause("album", "al", words)
+    val (songWhere, songArgs) = nameClause("track", "t", words)
     val artistCount = call.size("artistCount", 20)
     val albumCount = call.size("albumCount", 20)
     val songCount = call.size("songCount", 20)

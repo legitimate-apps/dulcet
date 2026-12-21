@@ -801,7 +801,7 @@ SELECT raw_id, name, media_source_id FROM artist
 WHERE server_id = :server_id
   AND valid_from_generation <= :generation
   AND (valid_to_generation IS NULL OR :generation < valid_to_generation)
-  AND (instr(normalized_name, :query) > 0)
+  AND (replace(normalized_name, '&', 'and') GLOB :query)
 ORDER BY name COLLATE NOCASE, raw_id;
 
 searchAlbumsAtGeneration:
@@ -811,12 +811,12 @@ FROM album
 WHERE server_id = :server_id
   AND valid_from_generation <= :generation
   AND (valid_to_generation IS NULL OR :generation < valid_to_generation)
-  AND (instr(normalized_title, :query) > 0 OR EXISTS (
+  AND (replace(normalized_title, '&', 'and') GLOB :query OR EXISTS (
     SELECT 1 FROM credit WHERE credit.server_id = album.server_id
       AND credit.owner_kind = 'album' AND credit.owner_raw_id = album.raw_id
       AND credit.valid_from_generation <= :generation
       AND (credit.valid_to_generation IS NULL OR :generation < credit.valid_to_generation)
-      AND instr(credit.normalized_name, :query) > 0
+      AND replace(credit.normalized_name, '&', 'and') GLOB :query
   ))
 ORDER BY title COLLATE NOCASE, raw_id;
 
@@ -828,12 +828,12 @@ FROM track
 WHERE server_id = :server_id
   AND valid_from_generation <= :generation
   AND (valid_to_generation IS NULL OR :generation < valid_to_generation)
-  AND (instr(normalized_title, :query) > 0 OR instr(normalized_album_title, :query) > 0 OR EXISTS (
+  AND (replace(normalized_title, '&', 'and') GLOB :query OR replace(normalized_album_title, '&', 'and') GLOB :query OR EXISTS (
     SELECT 1 FROM credit WHERE credit.server_id = track.server_id
       AND credit.owner_kind = 'track' AND credit.owner_raw_id = track.raw_id
       AND credit.valid_from_generation <= :generation
       AND (credit.valid_to_generation IS NULL OR :generation < credit.valid_to_generation)
-      AND instr(credit.normalized_name, :query) > 0
+      AND replace(credit.normalized_name, '&', 'and') GLOB :query
   ))
 ORDER BY album_title COLLATE NOCASE, disc_number, track_number, title COLLATE NOCASE, raw_id;
 
