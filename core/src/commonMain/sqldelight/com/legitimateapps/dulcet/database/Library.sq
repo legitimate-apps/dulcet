@@ -796,12 +796,19 @@ updateCreditSearchIndex:
 UPDATE credit SET normalized_name = :normalized_name
 WHERE server_id = :server_id AND seen_key = :seen_key AND valid_from_generation = :generation;
 
+-- Require a literal from the query when possible. Only punctuation, repeated
+-- whitespace or an exact joined spelling can justify gaps after a literal miss.
+-- Kotlin verifies the original field, including non-ASCII and contextual substitutions.
 searchArtistsAtGeneration:
 SELECT raw_id, name, media_source_id FROM artist
 WHERE server_id = :server_id
   AND valid_from_generation <= :generation
   AND (valid_to_generation IS NULL OR :generation < valid_to_generation)
-  AND (replace(normalized_name, '&', 'and') GLOB :query)
+  AND ((instr(normalized_name, :anchor) > 0 AND (
+        instr(normalized_name, :text) > 0 OR (replace(normalized_name, '&', 'and') GLOB :pattern
+          AND (normalized_name GLOB '*[^a-z0-9 ]*' OR instr(normalized_name, '  ') > 0
+            OR replace(normalized_name, ' ', '') = :compact))
+      )))
 ORDER BY name COLLATE NOCASE, raw_id;
 
 searchAlbumsAtGeneration:
@@ -811,12 +818,20 @@ FROM album
 WHERE server_id = :server_id
   AND valid_from_generation <= :generation
   AND (valid_to_generation IS NULL OR :generation < valid_to_generation)
-  AND (replace(normalized_title, '&', 'and') GLOB :query OR EXISTS (
+  AND ((instr(normalized_title, :anchor) > 0 AND (
+        instr(normalized_title, :text) > 0 OR (replace(normalized_title, '&', 'and') GLOB :pattern
+          AND (normalized_title GLOB '*[^a-z0-9 ]*' OR instr(normalized_title, '  ') > 0
+            OR replace(normalized_title, ' ', '') = :compact))
+      )) OR EXISTS (
     SELECT 1 FROM credit WHERE credit.server_id = album.server_id
       AND credit.owner_kind = 'album' AND credit.owner_raw_id = album.raw_id
       AND credit.valid_from_generation <= :generation
       AND (credit.valid_to_generation IS NULL OR :generation < credit.valid_to_generation)
-      AND replace(credit.normalized_name, '&', 'and') GLOB :query
+      AND (instr(credit.normalized_name, :anchor) > 0 AND (
+        instr(credit.normalized_name, :text) > 0 OR (replace(credit.normalized_name, '&', 'and') GLOB :pattern
+          AND (credit.normalized_name GLOB '*[^a-z0-9 ]*' OR instr(credit.normalized_name, '  ') > 0
+            OR replace(credit.normalized_name, ' ', '') = :compact))
+      ))
   ))
 ORDER BY title COLLATE NOCASE, raw_id;
 
@@ -828,12 +843,24 @@ FROM track
 WHERE server_id = :server_id
   AND valid_from_generation <= :generation
   AND (valid_to_generation IS NULL OR :generation < valid_to_generation)
-  AND (replace(normalized_title, '&', 'and') GLOB :query OR replace(normalized_album_title, '&', 'and') GLOB :query OR EXISTS (
+  AND ((instr(normalized_title, :anchor) > 0 AND (
+        instr(normalized_title, :text) > 0 OR (replace(normalized_title, '&', 'and') GLOB :pattern
+          AND (normalized_title GLOB '*[^a-z0-9 ]*' OR instr(normalized_title, '  ') > 0
+            OR replace(normalized_title, ' ', '') = :compact))
+      )) OR (instr(normalized_album_title, :anchor) > 0 AND (
+        instr(normalized_album_title, :text) > 0 OR (replace(normalized_album_title, '&', 'and') GLOB :pattern
+          AND (normalized_album_title GLOB '*[^a-z0-9 ]*' OR instr(normalized_album_title, '  ') > 0
+            OR replace(normalized_album_title, ' ', '') = :compact))
+      )) OR EXISTS (
     SELECT 1 FROM credit WHERE credit.server_id = track.server_id
       AND credit.owner_kind = 'track' AND credit.owner_raw_id = track.raw_id
       AND credit.valid_from_generation <= :generation
       AND (credit.valid_to_generation IS NULL OR :generation < credit.valid_to_generation)
-      AND replace(credit.normalized_name, '&', 'and') GLOB :query
+      AND (instr(credit.normalized_name, :anchor) > 0 AND (
+        instr(credit.normalized_name, :text) > 0 OR (replace(credit.normalized_name, '&', 'and') GLOB :pattern
+          AND (credit.normalized_name GLOB '*[^a-z0-9 ]*' OR instr(credit.normalized_name, '  ') > 0
+            OR replace(credit.normalized_name, ' ', '') = :compact))
+      ))
   ))
 ORDER BY album_title COLLATE NOCASE, disc_number, track_number, title COLLATE NOCASE, raw_id;
 

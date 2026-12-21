@@ -11,6 +11,9 @@ internal fun normalizeSearchText(value: String): String = foldSearchCase(compati
 
 // Keep identity, ordering and exact credit comparisons on their original fold.
 internal fun nameSearchKey(value: String): String {
+    // Plain ASCII needs neither platform decomposition nor full Unicode case folding.
+    if (value.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == ' ' } &&
+        !value.startsWith(' ') && !value.endsWith(' ') && "  " !in value) return value.lowercase()
     val folded = normalizeSearchText(value.replace("´", ""))
     val key = buildString(folded.length) {
         fun space() {
@@ -38,10 +41,18 @@ internal fun nameSearchKey(value: String): String {
 internal fun String.sameName(query: String): Boolean =
     this == query || replace(" ", "") == query.replace(" ", "")
 
-// The existing sort keys are a lossless candidate source for letters and digits.
+// Check a required literal first. These five letters can also come from &, $ or !.
+// A missing literal yields the empty string, which SQLite finds in every non-null key.
+internal class NameQuery(val text: String) {
+    val anchor = text.firstOrNull { it.isLetterOrDigit() && it !in "andis" }?.toString().orEmpty()
+    val compact = text.replace(" ", "")
+    val pattern = nameSearchPattern(text)
+}
+
+// The gapped pattern is only a fallback for punctuation and exact space joins.
 // Allow gaps for punctuation, then verify against the original name. Bound GLOB
 // complexity even for long pasted queries. Escape metacharacters for symbol-only names.
-internal fun nameSearchPattern(query: String): String = buildString {
+private fun nameSearchPattern(query: String): String = buildString {
     append('*')
     val letters = query.filter { it.isLetterOrDigit() }.take(6)
     if (letters.isEmpty()) {

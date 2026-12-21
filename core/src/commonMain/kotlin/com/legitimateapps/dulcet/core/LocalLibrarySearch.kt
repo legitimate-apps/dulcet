@@ -13,7 +13,7 @@ public class LocalLibrarySearch internal constructor(private val store: DulcetDa
         val normalized = nameSearchKey(query.trim())
         if (normalized.isEmpty()) return emptyList()
         return store.database.transactionWithResult {
-            val pattern = nameSearchPattern(normalized)
+            val needle = NameQuery(normalized)
             val generation = store.metadata().committedGeneration
             val queries = store.database.libraryQueries
             fun credits(kind: String, rawId: String): List<Credit> =
@@ -21,17 +21,17 @@ public class LocalLibrarySearch internal constructor(private val store: DulcetDa
                     Credit(if (role == "artist") CreditRole.Artist else CreditRole.AlbumArtist,
                         name, id?.let { ProviderItemId(providerInstanceId, it) })
                 }.executeAsList()
-            val artists = queries.searchArtistsAtGeneration(providerInstanceId, generation, pattern) { id, name, media ->
+            val artists = queries.searchArtistsAtGeneration(providerInstanceId, generation, needle.anchor, needle.text, needle.pattern, needle.compact) { id, name, media ->
                 SearchResultItem(ProviderItemId(providerInstanceId, id), SearchResultType.Artist,
                     name, emptyList(), null, null, null, null, null, null, media, null)
             }.executeAsList()
-            val albums = queries.searchAlbumsAtGeneration(providerInstanceId, generation, pattern) {
+            val albums = queries.searchAlbumsAtGeneration(providerInstanceId, generation, needle.anchor, needle.text, needle.pattern, needle.compact) {
                     id, title, _, _, year, duration, media, artwork ->
                 SearchResultItem(ProviderItemId(providerInstanceId, id), SearchResultType.Album,
                     title, credits("album", id), null, year?.toInt(), duration.milliseconds,
                     null, null, null, media, artwork)
             }.executeAsList()
-            val tracks = queries.searchTracksAtGeneration(providerInstanceId, generation, pattern) {
+            val tracks = queries.searchTracksAtGeneration(providerInstanceId, generation, needle.anchor, needle.text, needle.pattern, needle.compact) {
                     id, albumId, title, _, _, album, disc, track, duration, container, atmos, gain, peak, media, artwork ->
                 SearchResultItem(ProviderItemId(providerInstanceId, id), SearchResultType.Track,
                     title, credits("track", id), album, null, duration.milliseconds,
@@ -81,22 +81,22 @@ internal class SeenCacheSearch(
         val trimmed = query.trim()
         val normalized = nameSearchKey(trimmed)
         if (normalized.isEmpty()) return Matches(emptyList(), emptyMap())
-        val pattern = nameSearchPattern(normalized)
+        val needle = NameQuery(normalized)
         val provider = cache.serverId
         val userStates = mutableMapOf<CacheListMember, CacheUserState>()
-        val artists = cache.searchArtists(pattern).filter { normalized.matchesField(it.record.name) }.map {
+        val artists = cache.searchArtists(needle).filter { normalized.matchesField(it.record.name) }.map {
             userStates[CacheListMember(CacheItemKind.Artist, it.record.rawId)] = it.record.userState
             it.record.toSearchResult(provider)
         }
         checkCurrent()
-        val albums = cache.searchAlbums(pattern, checkCurrent).filter { cached ->
+        val albums = cache.searchAlbums(needle, checkCurrent).filter { cached ->
             normalized.matchesField(cached.record.title) || cached.record.credits.any { normalized.matchesField(it.name) }
         }.map {
             userStates[CacheListMember(CacheItemKind.Album, it.record.rawId)] = it.record.userState
             it.record.toSearchResult(provider)
         }
         checkCurrent()
-        val matches = cache.searchTracks(pattern, checkCurrent).filter { cached ->
+        val matches = cache.searchTracks(needle, checkCurrent).filter { cached ->
             val track = cached.record ?: return@filter false
             normalized.matchesField(track.title) || normalized.matchesField(track.albumTitle) ||
                 track.credits.any { normalized.matchesField(it.name) }
@@ -124,8 +124,7 @@ internal class SeenCacheSearch(
         val kept = mutableListOf<CachedTrack>()
         val rows = mutableListOf<SearchResultItem?>()
         val indexesByRecording = HashMap<RecordingKey, MutableList<Int>>()
-        fun keep(cached: CachedTrack, track: SearchResultItem?) {
-            val recording = track?.let { RecordingKey.of(it) }
+        fun keep(cached: CachedTrack, track: SearchResultItem?, recording: RecordingKey?) {
             if (recording != null) indexesByRecording.getOrPut(recording) { mutableListOf() } += kept.size
             kept += cached
             rows += track
@@ -142,7 +141,7 @@ internal class SeenCacheSearch(
             }
             when (if (at == null) null else preferred(kept[at], cached, downloaded)) {
                 // Equally recent, neither downloaded: neither is "the one" yet, so both stand.
-                null, Preference.Neither -> keep(cached, track)
+                null, Preference.Neither -> keep(cached, track, recording)
                 Preference.Candidate -> {
                     kept[at!!] = cached
                     rows[at] = track

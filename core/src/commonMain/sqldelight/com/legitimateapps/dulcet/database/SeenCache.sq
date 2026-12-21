@@ -697,28 +697,53 @@ SELECT count(*) FROM cache_track WHERE server_id = ? AND gone = 0 AND metadata_m
 countSearchableArtists:
 SELECT count(*) FROM cache_artist WHERE server_id = ? AND gone = 0;
 
+-- Require a literal from the query when possible. Only punctuation, repeated
+-- whitespace or an exact joined spelling can justify gaps after a literal miss.
+-- Kotlin verifies the original field, including non-ASCII and contextual substitutions.
 searchCachedArtists:
 SELECT * FROM cache_artist
-WHERE server_id = :server_id AND gone = 0 AND replace(normalized_name, '&', 'and') GLOB :query
+WHERE server_id = :server_id AND gone = 0 AND (instr(normalized_name, :anchor) > 0 AND (
+        instr(normalized_name, :text) > 0 OR (replace(normalized_name, '&', 'and') GLOB :pattern
+          AND (normalized_name GLOB '*[^a-z0-9 ]*' OR instr(normalized_name, '  ') > 0
+            OR replace(normalized_name, ' ', '') = :compact))
+      ))
 ORDER BY name COLLATE NOCASE, raw_id;
 
 searchCachedAlbums:
 SELECT * FROM cache_album
 WHERE server_id = :server_id AND gone = 0
-  AND (replace(normalized_title, '&', 'and') GLOB :query OR EXISTS (
-    SELECT 1 FROM cache_credit c WHERE c.server_id = cache_album.server_id
-      AND c.owner_kind = 'album' AND c.owner_raw_id = cache_album.raw_id
-      AND replace(c.normalized_name, '&', 'and') GLOB :query
+  AND ((instr(normalized_title, :anchor) > 0 AND (
+        instr(normalized_title, :text) > 0 OR (replace(normalized_title, '&', 'and') GLOB :pattern
+          AND (normalized_title GLOB '*[^a-z0-9 ]*' OR instr(normalized_title, '  ') > 0
+            OR replace(normalized_title, ' ', '') = :compact))
+      )) OR raw_id IN (
+    SELECT c.owner_raw_id FROM cache_credit c WHERE c.server_id = :server_id AND c.owner_kind = 'album'
+      AND (instr(c.normalized_name, :anchor) > 0 AND (
+        instr(c.normalized_name, :text) > 0 OR (replace(c.normalized_name, '&', 'and') GLOB :pattern
+          AND (c.normalized_name GLOB '*[^a-z0-9 ]*' OR instr(c.normalized_name, '  ') > 0
+            OR replace(c.normalized_name, ' ', '') = :compact))
+      ))
   ))
 ORDER BY title COLLATE NOCASE, raw_id;
 
 searchCachedTracks:
 SELECT * FROM cache_track
 WHERE server_id = :server_id AND gone = 0 AND metadata_missing = 0
-  AND (replace(normalized_title, '&', 'and') GLOB :query OR replace(normalized_album_title, '&', 'and') GLOB :query OR EXISTS (
-    SELECT 1 FROM cache_credit c WHERE c.server_id = cache_track.server_id
-      AND c.owner_kind = 'track' AND c.owner_raw_id = cache_track.raw_id
-      AND replace(c.normalized_name, '&', 'and') GLOB :query
+  AND ((instr(normalized_title, :anchor) > 0 AND (
+        instr(normalized_title, :text) > 0 OR (replace(normalized_title, '&', 'and') GLOB :pattern
+          AND (normalized_title GLOB '*[^a-z0-9 ]*' OR instr(normalized_title, '  ') > 0
+            OR replace(normalized_title, ' ', '') = :compact))
+      )) OR (instr(normalized_album_title, :anchor) > 0 AND (
+        instr(normalized_album_title, :text) > 0 OR (replace(normalized_album_title, '&', 'and') GLOB :pattern
+          AND (normalized_album_title GLOB '*[^a-z0-9 ]*' OR instr(normalized_album_title, '  ') > 0
+            OR replace(normalized_album_title, ' ', '') = :compact))
+      )) OR raw_id IN (
+    SELECT c.owner_raw_id FROM cache_credit c WHERE c.server_id = :server_id AND c.owner_kind = 'track'
+      AND (instr(c.normalized_name, :anchor) > 0 AND (
+        instr(c.normalized_name, :text) > 0 OR (replace(c.normalized_name, '&', 'and') GLOB :pattern
+          AND (c.normalized_name GLOB '*[^a-z0-9 ]*' OR instr(c.normalized_name, '  ') > 0
+            OR replace(c.normalized_name, ' ', '') = :compact))
+      ))
   ))
 ORDER BY album_title COLLATE NOCASE, disc_number, track_number, title COLLATE NOCASE, raw_id;
 
