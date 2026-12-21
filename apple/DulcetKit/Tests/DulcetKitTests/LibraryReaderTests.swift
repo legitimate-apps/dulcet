@@ -49,6 +49,13 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
         return RecordingCancellable { [weak self] in self?.libraryCancelled = true }
     }
     func refreshMyLibrary() { libraryRefreshes += 1 }
+    var libraryTakesShows = true
+    var libraryShowsAsked: [Bool] = []
+    func setMyLibraryShowsEverything(_ value: Bool, completion: @escaping @MainActor (Bool) -> Void) {
+        libraryShowsAsked.append(value)
+        if libraryTakesShows { libraryHandler?(DulcetMyLibrarySnapshot(availability: .available, showsEverything: value, canChooseShows: true)) }
+        completion(libraryTakesShows)
+    }
     func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership {
         myLibraryMembership(target, albumRawID: nil)
     }
@@ -2726,6 +2733,39 @@ func editingASavedAccountPausesAutomaticRetriesAndRejectsLateCompletion() {
     store.accountPassword = "another-draft"
     delays.advance(by: .seconds(60))
     #expect(connector.requests.count == 3, "editing cancels any pending or active attempt")
+}
+
+@Test @MainActor
+func aLibraryThatShowsEverythingOffersNothingToAddAndKeepsThePicks() throws {
+    let factory = RecordingReaderFactory()
+    let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener", password: "fixture-password", allowLocalHTTP: false)
+    let (store, session, _) = readerModeStore(persisted: saved, providerInstanceID: "provider-reader", factory: factory)
+    let reader = try #require(factory.made.first)
+    var answers: [Bool] = []
+
+    // A server that does not keep the choice is never asked.
+    reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
+    session.setMyLibraryShowsEverything(true) { answers.append($0) }
+    #expect(answers == [false] && reader.libraryShowsAsked.isEmpty)
+    #expect(store.libraryIsPicked && !store.libraryShowsEverything)
+
+    let pick = try #require(DulcetReaderItem(kind: "album", providerInstanceID: "provider-reader", rawID: "album", title: "Album",
+        artistName: nil, artistRawID: nil, albumTitle: nil, albumRawID: nil, year: nil, genre: nil, durationMilliseconds: nil,
+        songCount: 1, albumCount: nil, discNumber: nil, trackNumber: nil, sourceContainer: nil, artworkKey: nil, owner: nil,
+        favourite: nil, rating: nil, playCount: nil, playability: nil, detailComplete: false, metadataMissing: false))
+    reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available, albums: [pick], showsEverything: true, canChooseShows: true))
+    #expect(store.myLibraryAvailable && store.libraryShowsEverything && !store.libraryIsPicked)
+    #expect(session.myLibrary.albums == [pick], "what was added stays")
+    store.selectMyLibrarySection(.albums)
+    #expect(store.selectedDestination == .library, "Albums opens inside the Library")
+
+    // A refusal leaves the Library as it was.
+    reader.libraryTakesShows = false
+    session.setMyLibraryShowsEverything(false) { answers.append($0) }
+    #expect(answers == [false, false] && store.libraryShowsEverything)
+    reader.libraryTakesShows = true
+    session.setMyLibraryShowsEverything(false) { answers.append($0) }
+    #expect(answers.last == true && reader.libraryShowsAsked == [false, false] && store.libraryIsPicked)
 }
 
 @Test @MainActor
