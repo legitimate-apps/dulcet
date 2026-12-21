@@ -74,6 +74,7 @@ public struct DulcetPlaybackPlan: Sendable, CustomStringConvertible, CustomDebug
     /// for the session shows it rather than a blank cover until a fetch lands. A later
     /// `setNowPlayingArtwork` for the same session replaces it.
     public var artworkImageData: Data?
+    public var isAtmosRendition = false
     public var soundCheckGain: Float? = nil
     public var soundCheckSession: DulcetSoundCheckSession?
 

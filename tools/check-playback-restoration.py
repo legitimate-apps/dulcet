@@ -19,11 +19,23 @@ build = Path(subprocess.check_output(
 # SwiftPM's native and Xcode-backed build systems place modules and objects differently.
 module_dir = build / "Modules" if (build / "Modules").is_dir() else build
 objects = list((build / "DulcetKit.build").glob("*.o"))
-if not objects:
+if objects:
+    dsp = build / "DulcetDSP.build"
+    module_map = dsp / "module.modulemap"
+    dsp_objects = list(dsp.glob("*.o"))
+    if not dsp_objects:
+        raise SystemExit("restoration check requires DulcetDSP objects")
+    objects.extend(dsp_objects)
+else:
+    # Swift Build archives DulcetDSP.o with DulcetKit.o. The Clang module
+    # map needed to import DulcetKit lives outside Products/Debug.
+    module_map = build.parents[1] / "Intermediates.noindex/GeneratedModuleMaps/DulcetDSP.modulemap"
     archive = build / "libDulcetKit.a"
     if not archive.is_file():
         raise SystemExit("restoration check requires DulcetKit objects or its static archive")
     objects = [archive]
+if not module_map.is_file():
+    raise SystemExit(f"restoration check requires the DulcetDSP module map at {module_map}")
 with tempfile.TemporaryDirectory(prefix="restoration-check-", dir=package / ".build") as temp:
     temp = Path(temp)
     subprocess.run(["clang", "-mmacosx-version-min=14.0", "-c",
@@ -32,6 +44,7 @@ with tempfile.TemporaryDirectory(prefix="restoration-check-", dir=package / ".bu
     subprocess.run([
         "swiftc", "-parse-as-library", "-target", "arm64-apple-macos14.0",
         "-I", str(module_dir), "-F", str(args.framework_dir.resolve()),
+        "-Xcc", f"-fmodule-map-file={module_map}",
         "-framework", "DulcetCore", "-lsqlite3",
         str(root / "apple/DulcetAppleShared/DulcetCorePlayback.swift"),
         # Compile the controller's real download/cache collaborator, as the Apple app does.

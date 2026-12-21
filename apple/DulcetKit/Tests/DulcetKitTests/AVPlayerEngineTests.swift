@@ -108,6 +108,48 @@ struct SoundCheckEngineTests {
         #expect(gain(-8, atmos: true) == nil)
     }
 
+    #if !os(tvOS)
+    @Test
+    func atmosBypassesLiveAndSavedEQ() async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.selectEQ("Pop")
+        var song = plan()
+        song.isAtmosRendition = true
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: song))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("no progress", engine: engine) { player.currentTime().seconds > 0 }
+        engine.selectEQ("Rock")
+        try await waitUntil("no progress", engine: engine) { player.currentTime().seconds > 0.5 }
+        let item = try #require(player.currentItem)
+        #expect(item.audioMix == nil)
+    }
+
+    @Test
+    func equalizerChangesOnPlayingItem() async throws {
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan()))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("no progress", engine: engine) { player.currentTime().seconds > 0 }
+        let item = try #require(player.currentItem)
+        #expect(item.audioMix == nil)
+        engine.selectEQ("Rock")
+        try await waitUntil("missing EQ", engine: engine) {
+            item.audioMix?.inputParameters.first?.audioTapProcessor != nil
+        }
+        let tap = item.audioMix?.inputParameters.first?.audioTapProcessor
+        engine.selectEQ("Jazz")
+        try await waitUntil("no further playback", engine: engine) { player.currentTime().seconds > 0.5 }
+        #expect(player.currentItem === item)
+        #expect(item.audioMix?.inputParameters.first?.audioTapProcessor === tap)
+    }
+    #endif
+
     @Test
     func overlappingPlayersKeepBothItemMixes() async throws {
         let outgoing = AVQueuePlayer()
@@ -119,6 +161,9 @@ struct SoundCheckEngineTests {
                 incoming.insert(item, after: nil)
                 return incoming
             }, audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+        #if !os(tvOS)
+        engine.selectEQ("Acoustic")
+        #endif
         defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
         var first = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 6)))
         first.soundCheckGain = 0.25
@@ -135,6 +180,10 @@ struct SoundCheckEngineTests {
             return fade.incomingRate > 0 && fade.outgoingRate > 0 &&
                 fade.incomingVolume > 0 && fade.outgoingVolume > 0
         }
+        #if !os(tvOS)
+        #expect(outgoing.currentItem?.audioMix?.inputParameters.first?.audioTapProcessor != nil)
+        #expect(incoming.currentItem?.audioMix?.inputParameters.first?.audioTapProcessor != nil)
+        #endif
         #expect(volume(outgoing.currentItem) == 0.25)
         #expect(volume(incoming.currentItem) == 0.5)
     }
@@ -176,6 +225,232 @@ struct SoundCheckEngineTests {
             #expect(excess < 1, "a long pause cannot pass as a normal queue advance")
         }
     }
+
+    #if !os(tvOS)
+    enum RefreshScenario: CaseIterable, Sendable {
+        case call, callWithReplacement, nativeAdvance, crossfade
+    }
+
+    @Test(arguments: RefreshScenario.allCases)
+    func refreshWithEQOff(_ scenario: RefreshScenario) async throws {
+        let session = RecordingAudioSession()
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: player, audioSession: session, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        engine.selectEQ("")
+        let first = plan()
+        let next = plan(session: "next", attempt: "next")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("no start", engine: engine) { player.currentTime().seconds > 0.25 }
+        let asset = try #require(player.currentItem?.asset as? AVURLAsset)
+        let loader = try #require(asset.resourceLoader.delegate as? DulcetAVAssetResourceLoaderDelegate)
+        let resumesManually = scenario == .nativeAdvance || scenario == .crossfade
+        if resumesManually {
+            if scenario == .crossfade {
+                _ = await execute(engine, .setCrossfade(commandID: .init("fade"), attemptID: first.attemptID, duration: 0.5))
+            }
+            _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        } else {
+            session.publish(.interruptionBegan)
+            try await requireEngineQueueDrain(engine)
+        }
+        loader.failureHandler(first.attemptID, .authentication, .unauthorized)
+        try await requireEngineQueueDrain(engine)
+        try #require(events.snapshot.contains(.sourceRefreshRequired(attemptID: first.attemptID, reason: .unauthorized)))
+        if resumesManually {
+            _ = await execute(engine, .play(commandID: .init("again")))
+            try await waitUntil("no advance after Play", engine: engine, timeout: 5) {
+                events.containsAdvance(old: first.attemptID, new: next.attemptID)
+            }
+        } else {
+            var resumedAttempt = first.attemptID
+            if scenario == .callWithReplacement {
+                let replacement = plan(session: "session", attempt: "replacement")
+                let result = await execute(engine, .replaceCurrent(commandID: .init("replace"), plan: replacement))
+                try #require(result == .accepted(commandID: .init("replace")))
+                resumedAttempt = replacement.attemptID
+            }
+            session.publish(.interruptionEnded(systemAllowsResume: true))
+            try await requireEngineQueueDrain(engine)
+            #expect(events.snapshot.contains(.interruptionEnded(attemptID: resumedAttempt, shouldResume: true)))
+            try await waitUntil("no resume after call", engine: engine, timeout: 3) { player.rate > 0 }
+        }
+    }
+
+    @Test(arguments: [DulcetPlaybackSourceRefreshReason.unauthorized, .expired])
+    func lateSourceRefreshSilencesScheduledSuccessor(_ reason: DulcetPlaybackSourceRefreshReason) async throws {
+        let outgoing = AVQueuePlayer()
+        let incoming = AVQueuePlayer()
+        outgoing.isMuted = true
+        incoming.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: outgoing, clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: true, makeCrossfadePlayer: { item in
+                incoming.insert(item, after: nil)
+                return incoming
+            }, audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        engine.selectEQ("Dance")
+        let first = plan()
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("no start", engine: engine) { outgoing.currentTime().seconds > 0 }
+        let asset = try #require(outgoing.currentItem?.asset as? AVURLAsset)
+        let loader = try #require(asset.resourceLoader.delegate as? DulcetAVAssetResourceLoaderDelegate)
+        let next = plan(session: "next", attempt: "next")
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        try await waitUntil("no scheduled start", engine: engine) {
+            outgoing.currentTime().seconds >= 1.8 && incoming.rate > 0
+        }
+        _ = await execute(engine, .setVolume(commandID: .init("gain"), volume: 0.375))
+        #expect(incoming.volume == 0.375)
+        // Inject at the loader callback so the failure uses the normal engine queue.
+        loader.failureHandler(first.attemptID, .authentication, reason)
+        try await Task.sleep(for: .milliseconds(560))
+        let elapsed = incoming.currentTime().seconds
+        print("EQ refresh \(reason) gain=\(incoming.volume) rate=\(incoming.rate) elapsed=\(elapsed)")
+        #expect(events.snapshot.contains(.sourceRefreshRequired(attemptID: first.attemptID, reason: reason)))
+        #expect(engine.currentPlayerIdentityForTesting() == ObjectIdentifier(outgoing))
+        #expect(outgoing.rate == 0)
+        #expect(incoming.volume == 0)
+        #expect(incoming.rate == 0)
+        #expect(elapsed < 0.01)
+    }
+
+    @Test(arguments: [false, true])
+    func scheduledStartWithOutgoingItemStillAttached(nativePause: Bool) async throws {
+        let outgoing = AVQueuePlayer()
+        let incoming = AVQueuePlayer()
+        outgoing.isMuted = true
+        incoming.isMuted = true
+        let controls = RecordingSystemMediaControls()
+        let engine = DulcetAVPlayerEngine(player: outgoing, clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: true, makeCrossfadePlayer: { item in
+                incoming.insert(item, after: nil)
+                return incoming
+            }, audioSession: RecordingAudioSession(), systemMediaControls: controls)
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        engine.selectEQ("Acoustic")
+        let first = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: nativePause ? 2 : 6)))
+        let next = plan(session: "next", attempt: "next")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("no start", engine: engine) { outgoing.currentTime().seconds > 0 }
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        try await waitUntil("no preroll", engine: engine) { engine.preparedCrossfadeStateForTesting()?.isReady == true }
+        if !nativePause {
+            // Reproduce the clock/audio mismatch after an inaccurate FLAC seek.
+            // Only the reported duration is short. Both decoders keep real time.
+            engine.reportCurrentItemDurationForTesting(2, seekability: .seekable)
+        }
+        try await waitUntil("no scheduled start", engine: engine, timeout: 3) {
+            outgoing.currentTime().seconds >= 1.8 && incoming.rate > 0
+        }
+        try #require(incoming.rate > 0)
+        _ = await execute(engine, .setVolume(commandID: .init("gain"), volume: 0.375))
+        #expect(incoming.volume == 0.375)
+        if nativePause {
+            outgoing.pause()
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(engine.currentPlayerIdentityForTesting() == ObjectIdentifier(outgoing))
+            #expect(incoming.rate == 0)
+            #expect(incoming.volume == 0)
+            #expect(incoming.currentTime().seconds < 0.01)
+        } else {
+            try await waitUntil("successor never started", engine: engine, timeout: 1) {
+                incoming.currentTime().seconds > 0.05
+            }
+            // The decoder still runs during the grace period, but only the
+            // successor should have gain, even if the listener changes volume.
+            #expect(outgoing.rate > 0 && outgoing.volume == 0)
+            _ = await execute(engine, .setVolume(commandID: .init("adjust"), volume: 0.5))
+            #expect(outgoing.volume == 0 && incoming.volume == 0.5)
+            try await waitUntil("no handoff despite scheduled playback", engine: engine, timeout: 1) {
+                engine.currentPlayerIdentityForTesting() == ObjectIdentifier(incoming)
+            }
+            let elapsed = incoming.currentTime().seconds
+            print("EQ overdue handoff elapsed=\(elapsed) outgoingRate=\(outgoing.rate)")
+            #expect(elapsed > 0 && elapsed <= 0.3)
+            #expect(outgoing.rate == 0)
+            #expect(outgoing.currentItem == nil)
+            #expect(incoming.rate > 0 && incoming.volume == 0.5)
+            #expect(events.containsAdvance(old: first.attemptID, new: next.attemptID))
+            let publication = try #require(controls.publications.first { $0.sessionID == next.playbackSessionID })
+            #expect(publication.position > 0 && publication.position <= 0.3)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func equalizedQueuePrerollsWithoutOverlap(delayedPromotion: Bool) async throws {
+        let queue = DispatchQueue(label: "test.eq.handoff")
+        let controls = RecordingSystemMediaControls()
+        let outgoing = AVQueuePlayer()
+        let incoming = AVQueuePlayer()
+        outgoing.volume = 0.625
+        outgoing.isMuted = true
+        incoming.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: outgoing, clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: true, makeCrossfadePlayer: { item in
+                incoming.insert(item, after: nil)
+                return incoming
+            }, audioSession: RecordingAudioSession(), systemMediaControls: controls, queue: queue)
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.selectEQ("Dance")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan()))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("no start", engine: engine) { outgoing.currentTime().seconds > 0 }
+        let start = ProcessInfo.processInfo.systemUptime - outgoing.currentTime().seconds
+        let next = plan(session: "next", attempt: "next")
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        try await waitUntil("no preroll", engine: engine) { engine.preparedCrossfadeStateForTesting()?.isReady == true }
+        let queued = try #require(incoming.currentItem)
+        #expect(queued.audioMix?.inputParameters.first?.audioTapProcessor != nil)
+        engine.selectEQ("Rock")
+        var observedPosition = 0.0
+        if delayedPromotion {
+            try await waitUntil("no scheduled start", engine: engine) {
+                outgoing.currentTime().seconds >= 1.8 && incoming.rate > 0
+            }
+            // Leave AVFoundation running while the engine cannot process the end notification.
+            let began = ProcessInfo.processInfo.systemUptime
+            queue.async { Thread.sleep(forTimeInterval: 0.5) }
+            var wrongGain: Float?
+            while ProcessInfo.processInfo.systemUptime - began < 0.45 {
+                let position = incoming.currentTime().seconds
+                if outgoing.currentItem == nil && position > 0 {
+                    if incoming.volume != 0.625 { wrongGain = incoming.volume }
+                    observedPosition = position
+                }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            print("EQ delayed position=\(observedPosition) gain=\(incoming.volume)")
+            #expect(observedPosition > 0.15)
+            #expect(wrongGain == nil)
+        }
+        try await waitUntil("no promotion", engine: engine) {
+            engine.currentPlayerIdentityForTesting() == ObjectIdentifier(incoming) &&
+                incoming.volume > 0 && incoming.currentTime().seconds > 0
+        }
+        let excess = ProcessInfo.processInfo.systemUptime - incoming.currentTime().seconds - start - 2
+        print("EQ queue boundary_ms=\(excess * 1000)")
+        if delayedPromotion {
+            let first = try #require(controls.publications.first { $0.sessionID == next.playbackSessionID })
+            print("EQ first published position=\(first.position)")
+            #expect(first.position >= observedPosition)
+            #expect(first.position <= incoming.currentTime().seconds + 0.01)
+        }
+        #expect(incoming.currentItem === queued)
+        #expect(engine.crossfadeStateForTesting() == nil)
+        #expect(abs(excess) < 0.05)
+    }
+    #endif
 
     @Test
     func nativeQueueAdvanceKeepsIncomingMixFromTimeZero() async throws {
