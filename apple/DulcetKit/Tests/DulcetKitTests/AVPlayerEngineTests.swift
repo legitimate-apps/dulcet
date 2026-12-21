@@ -227,6 +227,47 @@ struct SoundCheckEngineTests {
     }
 
     #if !os(tvOS)
+    @Test(arguments: [DulcetPlaybackSourceRefreshReason.unauthorized, .expired])
+    func lateSourceRefreshSilencesScheduledSuccessor(_ reason: DulcetPlaybackSourceRefreshReason) async throws {
+        let outgoing = AVQueuePlayer()
+        let incoming = AVQueuePlayer()
+        outgoing.isMuted = true
+        incoming.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: outgoing, clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: true, makeCrossfadePlayer: { item in
+                incoming.insert(item, after: nil)
+                return incoming
+            }, audioSession: RecordingAudioSession(), systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        engine.selectEQ("Dance")
+        let first = plan()
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("no start", engine: engine) { outgoing.currentTime().seconds > 0 }
+        let asset = try #require(outgoing.currentItem?.asset as? AVURLAsset)
+        let loader = try #require(asset.resourceLoader.delegate as? DulcetAVAssetResourceLoaderDelegate)
+        let next = plan(session: "next", attempt: "next")
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        try await waitUntil("no scheduled start", engine: engine) {
+            outgoing.currentTime().seconds >= 1.8 && incoming.rate > 0
+        }
+        _ = await execute(engine, .setVolume(commandID: .init("gain"), volume: 0.375))
+        #expect(incoming.volume == 0.375)
+        // Inject at the loader callback so the failure uses the normal engine queue.
+        loader.failureHandler(first.attemptID, .authentication, reason)
+        try await Task.sleep(for: .milliseconds(560))
+        let elapsed = incoming.currentTime().seconds
+        print("EQ refresh \(reason) gain=\(incoming.volume) rate=\(incoming.rate) elapsed=\(elapsed)")
+        #expect(events.snapshot.contains(.sourceRefreshRequired(attemptID: first.attemptID, reason: reason)))
+        #expect(engine.currentPlayerIdentityForTesting() == ObjectIdentifier(outgoing))
+        #expect(outgoing.rate == 0)
+        #expect(incoming.volume == 0)
+        #expect(incoming.rate == 0)
+        #expect(elapsed < 0.01)
+    }
+
     @Test(arguments: [false, true])
     func equalizedQueuePrerollsWithoutOverlap(delayedPromotion: Bool) async throws {
         let queue = DispatchQueue(label: "test.eq.handoff")

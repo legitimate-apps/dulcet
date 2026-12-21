@@ -1383,7 +1383,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     private let attemptID: DulcetPlaybackAttemptID
     private let expectedContainer: DulcetAudioContainer
     private let traceHandler: (@Sendable (DulcetPlaybackResourceLoaderTraceEvent) -> Void)?
-    private let failureHandler: @Sendable (
+    let failureHandler: @Sendable (
         DulcetPlaybackAttemptID,
         DulcetPlaybackFailure,
         DulcetPlaybackSourceRefreshReason?
