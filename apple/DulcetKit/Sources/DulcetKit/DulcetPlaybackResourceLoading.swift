@@ -136,10 +136,12 @@ public protocol DulcetPlaybackResourceLoading: DulcetPlaybackResource {
         completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void
     ) -> any DulcetPlaybackResourceLoadOperation
     func wakeTransportRetries(topologyChanged: Bool)
+    func beginPlaybackSeek()
 }
 
 public extension DulcetPlaybackResourceLoading {
     func wakeTransportRetries(topologyChanged: Bool) {}
+    func beginPlaybackSeek() {}
 }
 
 /// A single captured stream may publish validated bytes before its terminal framing check.
@@ -471,6 +473,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     /// Wakes any byte-range read waiting out a network loss (and, on a network topology change,
     /// cancels a stalled in-flight read that has not received bytes yet so it moves to the new path
     /// immediately instead of waiting out a stale socket timeout).
+    public func beginPlaybackSeek() {
+        lock.withLock { rangeRequestInstants.removeAll() }
+    }
+
     public func wakeTransportRetries(topologyChanged: Bool) {
         lock.lock()
         let operations = Array(activeRetries.values)
@@ -1441,18 +1447,30 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         super.init()
     }
 
-    deinit {
-        // AVFoundation need not send didCancel after retiring its asset. Remove ownership before
-        // cancelling operations because cancellation may synchronously invoke their completions.
-        lock.lock()
-        let pending = Array(contexts.values)
-        contexts.removeAll()
-        lock.unlock()
+    func uses(_ view: PaddedFLAC) -> Bool { (resource as? PaddedFLAC) === view }
+
+    // A media-service removal RPC may be waiting for our reply. Drain on
+    // the engine queue before touching the player. Cancelling the underlying
+    // transfer alone does not finish AVFoundation's loading request.
+    private let replies = NSRecursiveLock()
+    private var retired = false
+
+    func drain(retiring: Bool = true) {
+        replies.lock()
+        retired = retired || retiring
+        let pending = lock.withLock {
+            defer { contexts.removeAll() }
+            return Array(contexts.values)
+        }
         for context in pending {
-            context.cancel()
+            context.loadingRequest.finishLoading(with: URLError(.cancelled))
             traceHandler?(.cancelled(requestID: context.requestID))
         }
+        replies.unlock()
+        for context in pending { context.cancel() }
     }
+
+    deinit { drain() }
 
     public func resourceLoader(
         _ resourceLoader: AVAssetResourceLoader,
@@ -1479,7 +1497,14 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
             requestsToEnd: dataRequest.requestsAllDataToEndOfResource,
             requiresAudioSignature: requestedOffset == 0
         )
+        replies.lock()
+        if retired {
+            replies.unlock()
+            loadingRequest.finishLoading(with: URLError(.cancelled))
+            return true
+        }
         setContext(context, for: loadingRequest)
+        replies.unlock()
         traceHandler?(.started(
             requestID: context.requestID,
             requestedOffset: requestedOffset,
@@ -1543,18 +1568,23 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
             loadProgressively(context, range: range, resource: progressive)
             return
         }
+        let generation = context.beginLoad()
         let operation = resource.load(
             DulcetPlaybackResourceLoadRequest(
                 range: range,
                 requiresAudioSignature: context.requiresAudioSignature
             )
         ) { [weak self, weak context] outcome in
-            guard let self, let context, !context.isCancelled else { return }
+            guard let self, let context else { return }
+            self.replies.lock()
+            defer { self.replies.unlock() }
+            guard self.owns(context) else { return }
             switch outcome {
             case .cancelled:
                 let removed = self.removeContext(for: context.loadingRequest)
                 context.cancel()
                 if removed != nil {
+                    context.loadingRequest.finishLoading(with: URLError(.cancelled))
                     self.traceHandler?(.cancelled(requestID: context.requestID))
                 }
             case let .failed(error, refreshReason):
@@ -1610,7 +1640,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                 }
             }
         }
-        context.install(operation)
+        context.install(operation, generation: generation)
     }
 
     private func loadProgressively(_ context: LoadingContext, range: DulcetPlaybackByteRange,
@@ -1618,9 +1648,13 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         let deliveryRange = resource.loadsWholeRepresentationProgressively && !context.requestsToEnd
             ? DulcetPlaybackByteRange(start: range.start,
                 endInclusive: min(range.endInclusive, context.requestedEndExclusive - 1)) : range
+        let generation = context.beginLoad()
         let operation = resource.loadProgressively(.init(range: deliveryRange,
             requiresAudioSignature: context.requiresAudioSignature), receive: { [weak self, weak context] data, information in
-                guard let self, let context, !context.isCancelled else { return }
+                guard let self, let context else { return }
+                self.replies.lock()
+                defer { self.replies.unlock() }
+                guard self.owns(context) else { return }
                 if let previous = context.contentInformation, previous != information {
                     self.finish(context.loadingRequest, failure: .protocolViolation, refreshReason: .validationFailed)
                     return
@@ -1642,11 +1676,16 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                     self.complete(context)
                 }
             }, completion: { [weak self, weak context] outcome in
-                guard let self, let context, !context.isCancelled else { return }
+                guard let self, let context else { return }
+                self.replies.lock()
+                defer { self.replies.unlock() }
+                guard self.owns(context) else { return }
                 switch outcome {
                 case .cancelled:
                     if self.removeContext(for: context.loadingRequest) != nil {
-                        context.cancel(); self.traceHandler?(.cancelled(requestID: context.requestID))
+                        context.loadingRequest.finishLoading(with: URLError(.cancelled))
+                        context.cancel()
+                        self.traceHandler?(.cancelled(requestID: context.requestID))
                     }
                 case let .failed(error, refreshReason):
                     self.finish(context.loadingRequest, failure: error, refreshReason: refreshReason)
@@ -1657,7 +1696,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                     } else { self.loadNextChunk(context) }
                 }
             })
-        context.install(operation)
+        context.install(operation, generation: generation)
     }
 
     private func fillContentInformation(
@@ -1691,6 +1730,10 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         if let context {
             traceHandler?(.failed(requestID: context.requestID, failure: failure))
         }
+    }
+
+    private func owns(_ context: LoadingContext) -> Bool {
+        lock.withLock { contexts[ObjectIdentifier(context.loadingRequest)] === context }
     }
 
     private func setContext(
@@ -1745,11 +1788,15 @@ private final class LoadingContext: @unchecked Sendable {
         return cancelled
     }
 
-    func install(_ operation: any DulcetPlaybackResourceLoadOperation) {
-        lock.lock()
-        self.operation = operation
-        let shouldCancel = cancelled
-        lock.unlock()
+    // A synchronous completion can start the next read before load returns.
+    private var generation = 0
+    func beginLoad() -> Int { lock.withLock { generation += 1; return generation } }
+
+    func install(_ operation: any DulcetPlaybackResourceLoadOperation, generation: Int) {
+        let shouldCancel = lock.withLock {
+            if self.generation == generation { self.operation = operation }
+            return cancelled
+        }
         if shouldCancel { operation.cancel() }
     }
 

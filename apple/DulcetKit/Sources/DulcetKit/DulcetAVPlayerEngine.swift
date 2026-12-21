@@ -815,6 +815,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         Self.log.notice("start stage engine prepare playing=\(playing ?? false, privacy: .public)")
         guard activateAudioSessionIfNeeded(for: plan, commandID: commandID, completion: completion) else { return }
         Self.log.notice("start stage engine session active")
+        current?.loader.drain()
+        preloaded?.loader.drain(retiring: false)
         cancelScheduledStart()
         endOverlap()
         returnPreparedIncomingToNativeQueue()
@@ -979,6 +981,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func discardPreloadedItem(_ context: PlayerItemContext) {
+        context.loader.drain()
         if preparedCrossfadeIncoming?.context === context { discardPreparedIncomingPlayer() }
         context.invalidate()
         if usesAVFoundationMediaStack, player.items().contains(where: { $0 === context.item }) {
@@ -1007,6 +1010,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         let seekGeneration = context.seekGeneration
         context.isSeeking = true
         removeCrossfadeTimeObserver()
+        if context.plan.expectedContainer == .flac {
+            (context.plan.resource as? any DulcetPlaybackResourceLoading)?.beginPlaybackSeek()
+        }
         let requested = CMTime(seconds: position, preferredTimescale: 1_000)
         player.seek(to: requested, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] success in
             guard let self else {
@@ -1060,6 +1066,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func stop(reason: DulcetPlaybackSkipReason, withdrawsSystemEntry withdrawal: SystemEntryWithdrawal) {
+        current?.loader.drain()
+        preloaded?.loader.drain()
         let hadPendingSelection = pendingPausedSelection != nil
         pendingPausedSelection = nil
         interruptionWasPlaying = false
@@ -1111,6 +1119,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     private func releaseEngine() {
         guard !released else { return }
+        current?.loader.drain()
+        preloaded?.loader.drain()
         pendingPausedSelection = nil
         interruptionWasPlaying = false
         discardPreparedIncomingPlayer()
@@ -1148,6 +1158,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     private func tearDownWithoutEvent() {
         performOnQueueSynchronously { [self] in
+            current?.loader.drain()
+            preloaded?.loader.drain()
             discardPreparedIncomingPlayer()
             endOverlap()
             removeCrossfadeTimeObserver()
@@ -1168,10 +1180,19 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func makeContext(
         plan: DulcetPlaybackPlan,
         resource: any DulcetPlaybackResourceLoading,
-        isPreloaded: Bool
+        isPreloaded: Bool,
+        allowPadding: Bool = true
     ) -> PlayerItemContext {
+        let padded = allowPadding && plan.expectedContainer == .flac &&
+            (resource as? any DulcetProgressivePlaybackResourceLoading)?.loadsWholeRepresentationProgressively != true
+        let input: any DulcetPlaybackResourceLoading = padded ? PaddedFLAC(resource) { [weak self] view in
+            self?.enqueue { engine in
+                guard let context = engine.context(for: plan.attemptID), context.loader.uses(view) else { return }
+                engine.reopenOriginal(context, resource: resource)
+            }
+        } : resource
         let loader = DulcetAVAssetResourceLoaderDelegate(
-            resource: resource,
+            resource: input,
             attemptID: plan.attemptID,
             expectedContainer: plan.expectedContainer,
             traceHandler: resourceLoaderTraceHandler
@@ -1201,6 +1222,44 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             observe(context)
         }
         return context
+    }
+
+    // Only for a stream that violates its published fixed-block layout
+    // after opening. Never truncate the oversized frame or synthesize sound.
+    // The same queue player resumes the original representation once.
+    private func reopenOriginal(_ old: PlayerItemContext, resource: any DulcetPlaybackResourceLoading) {
+        guard !old.failureEmitted, !old.endEmitted, !old.waitingForRefresh else { return }
+        old.loader.drain()
+        let fresh = makeContext(plan: old.plan, resource: resource,
+                                isPreloaded: old.isPreloaded, allowPadding: false)
+        if preloaded === old {
+            discardPreloadedItem(old)
+            preloaded = fresh
+        } else {
+            cancelScheduledStart()
+            removeCrossfadeTimeObserver()
+            old.invalidate()
+            player.pause()
+            if let next = preloaded, player.items().contains(where: { $0 === next.item }) {
+                next.loader.drain(retiring: false)
+                player.remove(next.item)
+                next.invalidate()
+                next.cloneItem()
+                observe(next)
+            }
+            current = fresh
+            player.remove(old.item)
+            fresh.playRequested = old.playRequested
+            fresh.progressBegan = old.progressBegan
+            fresh.pausedAfterProgress = old.pausedAfterProgress
+            fresh.lastSampledPosition = old.lastSampledPosition
+            if old.lastSampledPosition > 0 {
+                fresh.item.seek(to: CMTime(seconds: old.lastSampledPosition, preferredTimescale: 1000),
+                                toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+        }
+        attachWhenMixed(fresh)
+        if fresh.playRequested && fresh.loadingMix == nil { player.playImmediately(atRate: desiredRate) }
     }
 
     private func observePlayer() {
@@ -1383,6 +1442,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
            !incoming.failureEmitted, !incoming.waitingForRefresh {
             // Never hold an ended queue for track discovery. A completion already on the
             // main actor can only touch the discarded item. Reuse its asset and loader.
+            context.loader.drain()
+            incoming.loader.drain(retiring: false)
             incoming.invalidate()
             incoming.loadingMix = nil
             incoming.plan.soundCheckSession?.bypass()
@@ -1513,6 +1574,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         emit(.advancedToPreloaded(
             oldAttemptID: outgoing.plan.attemptID, newAttemptID: incoming.plan.attemptID
         ))
+        if !retainingTail { outgoing.loader.drain() }
         outgoing.invalidate()
         crossfadeDuration = 0
         if !retainingTail { removeCrossfadeTimeObserver() }
@@ -1553,6 +1615,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
               let incoming = preloaded, incoming.loadingMix == nil,
               !incoming.failureEmitted, !incoming.waitingForRefresh else { return }
         if player.items().contains(where: { $0 === incoming.item }) {
+            incoming.loader.drain(retiring: false)
             player.remove(incoming.item)
             incoming.invalidate()
             incoming.cloneItem()
@@ -1594,8 +1657,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
     }
 
-    private func discardPreparedIncomingPlayer() {
+    private func discardPreparedIncomingPlayer(reusing: Bool = false) {
         guard let prepared = preparedCrossfadeIncoming else { return }
+        prepared.context.loader.drain(retiring: !reusing)
         if prepared.scheduledStart != nil { prepared.player.volume = 0 }
         preparedCrossfadeIncoming = nil
         if prepared.silencingOverrun { applyFadeVolumes() }
@@ -1608,7 +1672,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func returnPreparedIncomingToNativeQueue() {
         guard let prepared = preparedCrossfadeIncoming else { return }
         let incoming = prepared.context
-        discardPreparedIncomingPlayer()
+        discardPreparedIncomingPlayer(reusing: true)
         guard preloaded === incoming, !incoming.failureEmitted, !incoming.waitingForRefresh else { return }
         incoming.invalidate()
         incoming.cloneItem()
@@ -1639,6 +1703,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             overlap = CrossfadeTail(player: outgoingPlayer, context: outgoing, duration: duration - position)
             outgoing.lastSampledPosition = position
         } else {
+            outgoing.loader.drain()
             outgoingPlayer.pause()
             outgoingPlayer.removeAllItems()
         }
@@ -1844,6 +1909,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func endOverlap() {
         let tail = overlap
         if let tail {
+            tail.context.loader.drain()
             tail.player.pause()
             tail.player.removeAllItems()
             tail.context.invalidate()
@@ -2211,6 +2277,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 lostOutput: becomingNoisy
             ))
         case .externalPlaybackBegan:
+            current.loader.drain()
+            preloaded?.loader.drain()
             interruptionWasPlaying = false
             discardPreparedIncomingPlayer()
             endOverlap()

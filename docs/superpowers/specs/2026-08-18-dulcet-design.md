@@ -1926,6 +1926,28 @@ diagnostic; a repeated mismatch for a given container is a candidate quirk (§17
 A `ServerOffset` seek re-resolves the plan and produces `AttemptReplaced` **within the same session**
 (§12.1), not `SeekCompleted`.
 
+**Apple FLAC playback.** Keep default timing and seek in place. For a
+range-readable fixed-block stream with a known sample count, expose a 42-byte
+FLAC header containing only STREAMINFO. Clear the frame-size fields and MD5.
+Present frame n at 42 + n × P, with original audio followed by zero padding.
+P is the reported maximum frame size plus 16 bytes, or a conservative verbatim
+bound if the maximum is absent. This applies equally to original files from
+both server protocols, downloads and whole-cache hits.
+
+Continue sequential reads from the previous frame. For jumps and tail reads,
+verify seek-table hints or narrow the byte interval by frame number.
+Check header CRC, consecutive frame numbers and frame CRC before serving
+audio. Reset the repeated-range allowance for each accepted FLAC seek.
+Only the decoder sees the translated representation. Cache writes, hashes,
+downloads and Sound Check use original bytes and lengths.
+
+Use the original representation for unsupported or unseekable inputs.
+If the declared maximum proves false after publication, the asset's byte
+coordinates cannot change. Retire it and reopen the original once on the
+same player. Never truncate a frame to fit. Finish outstanding loader
+requests before removing or abandoning a decoder, including a prepared
+successor or fading tail. Native buffering, retries and restoration apply.
+
 ### 12.8 Gapless and preload
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
@@ -8485,6 +8507,10 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-21 — Constant-stride Apple FLAC playback (§12.7).** Serve verified
+original frames at uniform virtual offsets for native seeks. Drain loading
+requests before item removal.
 
 **2026-12-20 — Scheduled EQ handoff (§12.15).** Arm gain at scheduling, publish elapsed
 time at promotion, and invalidate readiness during rewind. Flat bypasses the limiter.
