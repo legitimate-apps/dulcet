@@ -1071,3 +1071,20 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     A page that builds its shelves at once has the same cost without a lazy grid: its tiles never
     disappear, so `onDisappear` releases nothing. Listen Now on the Mac held 82 covers where about 20
     fit. `DulcetViewportReach` drops those more than half a viewport away.
+
+88. **A successful FLAC seek can play the wrong samples.** The default Apple
+    decoder estimates a byte offset from average bitrate. Zero tolerance and
+    a clock at the target do not prove that the audio matches. Verify decoded
+    samples and natural end. For fixed-block FLAC present a constant byte
+    stride at the resource loader, with the original frames and zero padding.
+    Leaving the maximum frame size unknown can end playback after one
+    frame when padding exceeds Apple's estimate. Allow several slots in
+    that field so a missing sync can be followed by a real one.
+    Even matching header and frame CRCs are a heuristic for a boundary.
+    Only original offsets and bytes may reach the cache or Sound Check.
+    Never enable precise timing for a network stream. A synchronous media
+    service call can wait behind a packet scan. Even default timing can
+    leave removal waiting for an unanswered read. Finish loading requests
+    before detaching the item. Cancelling the transport alone leaves the
+    decoder waiting. A synchronous cache hit can install the next operation
+    before the previous load returns, so fence installation by generation.

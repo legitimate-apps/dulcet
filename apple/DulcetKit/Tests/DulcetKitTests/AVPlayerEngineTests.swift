@@ -2525,7 +2525,8 @@ struct AVPlayerEngineTests {
     func failedSeeksKeepTheLastObservedPositionIncludingAfterSupersession() async throws {
         let player = HeldSeekResultPlayer()
         let clock = ManualAVPlayerEngineClock()
-        let engine = DulcetAVPlayerEngine(player: player, clock: clock, usesAVFoundationMediaStack: false, systemMediaControls: RecordingSystemMediaControls())
+        let controls = RecordingSystemMediaControls()
+        let engine = DulcetAVPlayerEngine(player: player, clock: clock, usesAVFoundationMediaStack: false, systemMediaControls: controls)
         let events = PlaybackEventRecorder()
         engine.setEventListener { events.append($0) }
         defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
@@ -2537,8 +2538,11 @@ struct AVPlayerEngineTests {
         for index in 0..<2 {
             let seek = Task { await execute(engine, .seek(commandID: .init("failed-\(index)"), position: 0)) }
             try await waitUntil("seek completion was not held", engine: engine) { player.pendingCount == 1 }
+            #expect(controls.transports.last?.1 == 0)
+            #expect(controls.transports.last?.2 == 0)
             player.finishFirst(success: false)
             #expect(await seek.value == .rejected(commandID: .init("failed-\(index)"), reason: .failed(.engine)))
+            #expect(controls.transports.last?.1 == 10)
         }
         let failures = events.snapshot.compactMap { event -> Double? in
             if case let .seekFailed(_, from, _) = event { return from }; return nil
@@ -2550,6 +2554,7 @@ struct AVPlayerEngineTests {
         try await waitUntil("winner seek was not held", engine: engine) { player.pendingCount == 2 }
         player.finishFirst(success: false)
         #expect(await stale.value == .rejected(commandID: .init("stale"), reason: .invalidState))
+        #expect(controls.transports.last?.1 == 5)
         player.finishFirst(success: true)
         #expect(await winner.value == .completed(commandID: .init("winner"), result: .withoutData))
         let last = Task { await execute(engine, .seek(commandID: .init("last"), position: 0)) }
@@ -5436,6 +5441,9 @@ private final class PlaybackSystemOrderingRecorder: @unchecked Sendable {
 }
 
 private final class InMemoryPlaybackResource: DulcetPlaybackResourceLoading, @unchecked Sendable {
+    private var bytes: UInt64 = 0
+    var receivedPlaybackBytes: UInt64 { lock.withLock { bytes } }
+    func noteDelivery() { lock.withLock { bytes += 1 } }
     private let data: Data
     private let lock = NSLock()
     private var storage: [DulcetPlaybackResourceLoadRequest] = []
@@ -5572,7 +5580,7 @@ private final class LoopbackRangeHTTPServer: @unchecked Sendable {
         let status = rangeHeader == nil ? "200 OK" : "206 Partial Content"
         var headers = [
             "HTTP/1.1 \(status)",
-            "Content-Type: audio/mpeg",
+            audio.starts(with: Data("fLaC".utf8)) ? "Content-Type: audio/flac" : "Content-Type: audio/mpeg",
             "Content-Length: \(body.count)",
             "Accept-Ranges: bytes",
             "Connection: close",
@@ -5671,14 +5679,16 @@ private final class LoopbackHTTPPlaybackResource: DulcetPlaybackResourceLoading,
     DulcetPlaybackRequestAuthorizing, DulcetPlaybackResponseValidating,
     DulcetPlaybackRedirectEvaluating, @unchecked Sendable {
     private let url: URL
-    private lazy var resource = DulcetURLSessionPlaybackResource(
-        expectedContainer: .mp3,
+    lazy var resource = DulcetURLSessionPlaybackResource(
+        expectedContainer: container,
         authorizer: self,
         validator: self,
         redirectEvaluator: self
     )
 
-    init(url: URL) {
+    let container: DulcetAudioContainer
+    init(url: URL, container: DulcetAudioContainer = .mp3) {
+        self.container = container
         self.url = url
     }
 
@@ -5710,12 +5720,12 @@ private final class LoopbackHTTPPlaybackResource: DulcetPlaybackResourceLoading,
         requiresAudioSignature: Bool
     ) -> DulcetPlaybackResponseValidation {
         guard response.statusCode == 206,
-              response.contentType?.lowercased() == "audio/mpeg",
+              response.contentType?.lowercased() == (container == .flac ? "audio/flac" : "audio/mpeg"),
               !response.body.isEmpty,
               response.body.count <= requestedRange.length,
               let totalText = response.contentRange?.split(separator: "/").last,
               let totalLength = Int64(totalText),
-              !requiresAudioSignature || response.body.starts(with: Data("ID3".utf8)) else {
+              !requiresAudioSignature || response.body.starts(with: Data((container == .flac ? "fLaC" : "ID3").utf8)) else {
             return .rejected(error: .protocolViolation, refreshReason: .validationFailed)
         }
         return .accepted(
@@ -6289,3 +6299,731 @@ struct SoundCheckDiscoveryFailureTests {
         #expect(!events.snapshot.contains { if case .failedBeforeStart = $0 { true } else { false } })
     }
 }
+
+#if os(macOS)
+/// Write by source offset, including duplicate and out-of-order ranges. Only
+/// publish a complete representation, just as the streaming cache does.
+private final class FLACCacheWitness: @unchecked Sendable {
+    private let lock = NSLock()
+    private var coverage = IndexSet()
+    private var storage: Data
+    init(count: Int) { storage = Data(count: count) }
+
+    func append(_ body: Data, at offset: Int) {
+        lock.withLock {
+            guard offset <= storage.count, body.count <= storage.count-offset else {
+                Issue.record("Out-of-bounds cache range")
+                return
+            }
+            let range = offset..<(offset+body.count)
+            storage.replaceSubrange(range, with: body)
+            coverage.insert(integersIn: range)
+        }
+    }
+
+    var complete: Bool { lock.withLock { coverage.count == storage.count } }
+
+    func verify(against source: Data, at url: URL) throws {
+        try lock.withLock {
+            try #require(coverage.count == source.count)
+            try storage.write(to: url, options: .atomic)
+            #expect(try Data(contentsOf: url) == source)
+        }
+    }
+}
+
+private final class FLACMonitor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var end: Date?
+    private var duration: Double?
+    func record(_ event: DulcetPlaybackEvent) {
+        lock.withLock {
+            if case .endedNaturally = event { end = Date() }
+            if case let .ready(_, length, .seekable) = event { duration = length }
+        }
+    }
+    var length: Double? { lock.withLock { duration } }
+    var ended: Date? { lock.withLock { end } }
+}
+
+private func writeVariableFLAC(_ url: URL, seconds: Int = 36) throws {
+    do {
+        let file = try AVAudioFile(forWriting: url, settings: [
+            AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: 44100,
+            AVNumberOfChannelsKey: 2, AVEncoderBitDepthHintKey: 16
+        ])
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 44100))
+        buffer.frameLength = 44100
+        var seed: UInt32 = 7
+        for second in 0..<seconds {
+            for channel in 0..<2 {
+                for sample in 0..<44100 {
+                    seed = seed &* 1664525 &+ 1013904223
+                    buffer.floatChannelData![channel][sample] = second < 22 ? (sample % 100 < 50 ? 0.125 : -0.125) : Float(Int32(bitPattern: seed)) / 3e9
+                }
+            }
+            try file.write(from: buffer)
+        }
+    }
+}
+
+@Test(arguments: [false, true])
+@MainActor func variableBitrateFLACEndsOnTime(downloaded: Bool) async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try writeVariableFLAC(url)
+    // Model a large metadata block that should be skipped on open.
+    var fixture = try Data(contentsOf: url)
+    let last = fixture[4] & 128
+    fixture[4] &= 127
+    fixture.insert(contentsOf: Data([last | 1, 0, 64, 0]) + Data(count: 16384), at: 42)
+    try fixture.write(to: url)
+    let bytes = fixture
+    let source = InMemoryPlaybackResource(data: bytes)
+    let download = DulcetLocalFilePlaybackResource(fileURL: url, exactByteLength: Int64(bytes.count))
+    let witness = FLACCacheWitness(count: bytes.count)
+    let cachedURL = url.appendingPathExtension("cache")
+    defer { try? FileManager.default.removeItem(at: cachedURL) }
+    let cache = DulcetCachingPlaybackResource(source: DelayedFLACRead(source)) { request, data, info in
+        let offset = Int(request.range.start)
+        #expect(info.contentLength == bytes.count)
+        #expect(data == bytes.dropFirst(offset).prefix(data.count))
+        witness.append(data, at: offset)
+    }
+    let player = AVQueuePlayer()
+    let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+    defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+    let monitor = FLACMonitor()
+    engine.setEventListener { monitor.record($0) }
+    _ = await execute(engine, .setVolume(commandID: .init("mute"), volume: 0))
+    _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan(resource: downloaded ? download : cache, expectedContainer: .flac)))
+    try await waitUntil("FLAC ready", engine: engine, timeout: 10) { monitor.length != nil }
+    let original = engine.currentAssetIdentityForTesting()
+    let result = await execute(engine, .seek(commandID: .init("jump"), position: 33))
+    #expect(result == .completed(commandID: .init("jump"), result: .withoutData))
+    #expect(engine.currentPlayerRateForTesting() == 0)
+    #expect(engine.currentAssetIdentityForTesting() == original)
+    let item = try #require(player.currentItem)
+    _ = await execute(engine, .play(commandID: .init("play")))
+    try await waitUntil("FLAC playing", engine: engine, timeout: 5) { player.currentTime().seconds > 33.03 }
+    #expect(player.currentTime().seconds >= 33)
+    try await waitUntil("FLAC ended", engine: engine, timeout: 7) { monitor.ended != nil }
+    // Measure the retained item after AVQueuePlayer removes it. Delivery of
+    // the end notification can lag the media clock under concurrent tests.
+    try #require(monitor.ended != nil)
+    #expect(abs(item.currentTime().seconds - 36) < 0.1)
+    if !downloaded {
+        // A seek can leave a hole. Deliver all original ranges through the
+        // adapter in order and verify cache coverage including overlaps.
+        var view: PaddedFLAC? = PaddedFLAC(cache)
+        var at: Int64 = 0
+        while true {
+            let start = at
+            let response = await withCheckedContinuation { c in
+                _ = view!.load(.init(range: .init(start: start, endInclusive: start+131071),
+                                    requiresAudioSignature: start == 0)) { c.resume(returning: $0) }
+            }
+            guard case let .loaded(data, info) = response, !data.isEmpty else {
+                Issue.record("Missing padded audio")
+                return
+            }
+            at += Int64(data.count)
+            if at == info.contentLength { break }
+        }
+        view = nil
+        #expect(at != bytes.count)
+        try await waitUntil("original metadata cached", engine: engine, timeout: 2) { witness.complete }
+        try witness.verify(against: bytes, at: cachedURL)
+    }
+    #expect(try Data(contentsOf: url) == bytes)
+}
+#endif
+
+#if os(macOS)
+@Test(arguments: [0.0, 0.4])
+@MainActor func equalizedFLACSeekPreservesPreparedBoundary(fade: Double) async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try writeVariableFLAC(url)
+    let source = InMemoryPlaybackResource(data: try Data(contentsOf: url))
+    let session = RecordingAudioSession()
+    let events = PlaybackEventRecorder()
+    let player = AVQueuePlayer()
+    player.isMuted = true
+    let engine = DulcetAVPlayerEngine(player: player, audioSession: session,
+                                      systemMediaControls: RecordingSystemMediaControls())
+    defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+    engine.setEventListener { events.append($0) }
+    engine.selectEQ("Dance")
+    var first = plan(resource: source, expectedContainer: .flac)
+    first.soundCheckGain = 0.25
+    let firstID = first.attemptID
+    let next = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 5)),
+                    session: "next", attempt: "next")
+    _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+    try await waitUntil("ready", engine: engine) { events.containsReady(seekability: .seekable) }
+    let before = try #require(player.currentItem?.audioMix?.inputParameters.first?.audioTapProcessor)
+    engine.selectEQ("Dance")
+    _ = await execute(engine, .setCrossfade(commandID: .init("fade"), attemptID: first.attemptID, duration: fade))
+    _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+    try await waitUntil("preroll", engine: engine) { engine.preparedCrossfadeStateForTesting()?.isReady == true }
+    let prepared = try #require(engine.preparedCrossfadeStateForTesting()?.playerIdentity)
+    #expect(player.currentItem?.audioMix?.inputParameters.first?.audioTapProcessor === before)
+    func jump(_ position: Double) async throws {
+        let old = engine.currentItemIdentityForTesting()
+        let result = await execute(engine, .seek(commandID: .init("jump"), position: position))
+        try #require(result == .completed(commandID: .init("jump"), result: .withoutData))
+        #expect(engine.currentItemIdentityForTesting() == old)
+        #expect(player.currentItem?.audioMix?.inputParameters.first?.audioTapProcessor === before)
+        #expect(engine.preparedCrossfadeStateForTesting()?.playerIdentity == prepared)
+    }
+    try await jump(33)
+    #expect(engine.currentPlayerRateForTesting() == 0)
+    _ = await execute(engine, .play(commandID: .init("start")))
+    try await waitUntil("last second", engine: engine) { player.currentTime().seconds >= 35.32 }
+    try await jump(24)
+    try await Task.sleep(for: .seconds(1))
+    #expect(player.currentTime().seconds < 27)
+    #expect(!events.containsAdvance(old: first.attemptID, new: next.attemptID))
+    for loss in [false, true] {
+        let result = await withCheckedContinuation { continuation in
+            engine.execute(.seek(commandID: .init("during"), position: loss ? 22.5 : 34.5)) {
+                continuation.resume(returning: $0)
+            }
+            session.publish(loss ? .routeChanged(old: .bluetooth, new: .builtIn, becomingNoisy: true) : .interruptionBegan)
+        }
+        #expect(result == .completed(commandID: .init("during"), result: .withoutData))
+        #expect(engine.currentPlayerRateForTesting() == 0)
+        if !loss {
+            session.publish(.interruptionEnded(systemAllowsResume: true))
+            try await waitUntil("allowed resume", engine: engine) { engine.currentPlayerRateForTesting() > 0 }
+        }
+    }
+    try await jump(33)
+    _ = await execute(engine, .play(commandID: .init("resume")))
+    try await waitUntil("playing", engine: engine) { player.currentTime().seconds > 33.05 }
+    let deadline = Date().addingTimeInterval(36 - fade - player.currentTime().seconds)
+    try await waitUntil("advance", engine: engine, timeout: 6) {
+        events.containsAdvance(old: firstID, new: next.attemptID)
+    }
+    let error = Date().timeIntervalSince(deadline)
+    print("FLAC EQ fade=\(fade) handoff error=\(error)")
+    #expect(abs(error) < 0.30)
+    #expect(engine.currentPlayerIdentityForTesting() == prepared)
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(events.snapshot.filter { if case .advancedToPreloaded = $0 { true } else { false } }.count == 1)
+    #expect(events.snapshot.filter { if case .endedNaturally = $0 { true } else { false } }.count == 1)
+}
+#endif
+
+#if os(macOS)
+private final class RemovalWitness: AVQueuePlayer, @unchecked Sendable {
+    private let lock = NSLock()
+    private nonisolated(unsafe) var pending = Set<Int>()
+    nonisolated func trace(_ event: DulcetPlaybackResourceLoaderTraceEvent) {
+        lock.withLock {
+            switch event {
+            case let .started(id, _, _, _, _): pending.insert(id)
+            case let .cancelled(id), let .finished(id), let .failed(id, _): pending.remove(id)
+            default: break
+            }
+        }
+    }
+    nonisolated override func removeAllItems() {
+        #expect(lock.withLock { pending.isEmpty })
+        super.removeAllItems()
+    }
+}
+
+@Test @MainActor func releaseAnswersWithheldFLACBeforeRemovingItem() async throws {
+    let resource = SuspendedPlaybackResource()
+    let player = RemovalWitness()
+    let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+    engine.setResourceLoaderTraceHandlerForTesting { player.trace($0) }
+    _ = await execute(engine, .prepare(commandID: .init("prepare"),
+                                        plan: plan(resource: resource, expectedContainer: .flac)))
+    try await waitUntil("pending read", engine: engine) { resource.requestCount > 0 }
+    let start = ContinuousClock.now
+    _ = await execute(engine, .release(commandID: .init("release")))
+    #expect(start.duration(to: .now) < .seconds(1))
+    resource.resume(with: Data(count: 8192))
+}
+#endif
+
+#if os(macOS)
+@Test func flacRepeatedSeeksKeepTheRangeGuard() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".audio")
+    let original = url.appendingPathExtension("flac")
+    defer {
+        try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.removeItem(at: original)
+    }
+    try writeVariableFLAC(original)
+    try FileManager.default.moveItem(at: original, to: url)
+    let server = try LoopbackRangeHTTPServer(audio: Data(contentsOf: url))
+    defer { server.stop() }
+    let wire = LoopbackHTTPPlaybackResource(url: server.url, container: .flac)
+    let file = wire.resource
+    let player = AVQueuePlayer()
+    player.isMuted = true
+    let events = PlaybackEventRecorder()
+    let engine = DulcetAVPlayerEngine(player: player, audioSession: RecordingAudioSession(),
+                                      systemMediaControls: RecordingSystemMediaControls())
+    defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+    engine.setEventListener { events.append($0) }
+
+    _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan(resource: file, expectedContainer: .flac)))
+    try await waitUntil("ready", engine: engine) { events.containsReady(seekability: .seekable) }
+    // A deterministic decoder re-read isolates the guard from AVFoundation's
+    // OS-dependent choice of ranges. Within a generation the seventh still fails.
+    var operations: [any DulcetPlaybackResourceLoadOperation] = []
+    defer { withExtendedLifetime(operations) {} }
+    func decoderRead() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let op = file.load(.init(range: .init(start: 73, endInclusive: 99), requiresAudioSignature: false)) {
+                if case .loaded = $0 { continuation.resume(returning: true) }
+                else { continuation.resume(returning: false) }
+            }
+            operations.append(op)
+        }
+    }
+    for i in 0..<13 {
+        let result = await execute(engine, .seek(commandID: .init("repeat"), position: i % 2 == 0 ? 30 : 15))
+        try #require(result == .completed(commandID: .init("repeat"), result: .withoutData))
+        let accepted = await decoderRead()
+        try #require(accepted, "identical read at seek \(i + 1)")
+    }
+    let counts = Dictionary(grouping: server.requests.filter { $0.rangeHeader != "bytes=73-99" }, by: { $0.rangeHeader ?? "" }).mapValues { $0.count }
+
+    #expect((counts.values.max() ?? 0) <= 6)
+    for _ in 0..<5 { try #require(await decoderRead()) }
+    #expect(await !decoderRead())
+}
+#endif
+
+#if os(macOS)
+@Test func understatedFLACFrameSizeKeepsOneAsset() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try writeVariableFLAC(url)
+    var bytes = try Data(contentsOf: url)
+    // The opening passage fits. Later noise needs a larger frame than
+    // the declared maximum, even though the file-wide average fits.
+    bytes.replaceSubrange(15..<18, with: [0, 50, 0])
+    let resource = InMemoryPlaybackResource(data: bytes)
+    let events = PlaybackEventRecorder()
+    let engine = DulcetAVPlayerEngine(systemMediaControls: RecordingSystemMediaControls())
+    defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+    engine.setEventListener { events.append($0) }
+    _ = await execute(engine, .prepare(commandID: .init("open"), plan: plan(resource: resource, expectedContainer: .flac)))
+    let original = try #require(engine.currentAssetIdentityForTesting())
+    try await waitUntil("initial readiness", engine: engine, timeout: 5) { events.containsReady(seekability: .seekable) }
+    _ = await execute(engine, .seek(commandID: .init("late"), position: 30))
+    #expect(engine.currentAssetIdentityForTesting() == original)
+    #expect(engine.currentPlayerRateForTesting() == 0)
+    #expect(events.snapshot.filter { if case .ready = $0 { true } else { false } }.count == 1)
+}
+#endif
+
+
+#if os(macOS)
+private final class DelayedFLACRead: DulcetPlaybackResourceLoading, @unchecked Sendable {
+    let description = "delayed FLAC"
+    private let source: InMemoryPlaybackResource
+    init(_ source: InMemoryPlaybackResource) { self.source = source }
+    private final class Delay: DulcetPlaybackResourceLoadOperation {
+        init(task: Task<Void, Never>) { self.task = task }
+        let task: Task<Void, Never>
+        func cancel() { task.cancel() }
+    }
+    func load(_ request: DulcetPlaybackResourceLoadRequest,
+              completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void)
+        -> any DulcetPlaybackResourceLoadOperation {
+        guard request.range.start == 8192 else { return source.load(request, completion: completion) }
+        return Delay(task: Task { [source] in
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { _ = source.load(request, completion: completion) }
+        })
+    }
+}
+
+@Test func concurrentFLACOpenAndTaggedTailShareOneLength() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try writeVariableFLAC(url)
+    var data = try Data(contentsOf: url)
+    let end = data.count
+    data += Data(count: 262144)
+    data += Data("APETAGEX".utf8) + Data(count: 4) + Data([32, 0, 4, 0]) + Data(count: 16)
+    data += Data("TAG".utf8) + Data(count: 125)
+    #expect(PaddedFLAC.audioEnd(Array(data), from: 42) == end)
+    let tailBytes = Array(data.suffix(160))
+    #expect(PaddedFLAC.audioEnd(Array(data.prefix(end+32)), from: 42,
+                                footer: tailBytes, length: data.count) == end)
+    let index = try #require(FLACIndex(Array(data), length: data.count))
+    let length = 42 + index.pitch * index.frames
+    let view = PaddedFLAC(DelayedFLACRead(InMemoryPlaybackResource(data: data)))
+    @Sendable func read(_ at: Int) async -> Int {
+        let reply = await withCheckedContinuation { c in
+            _ = view.load(.init(range: .init(start: Int64(at), endInclusive: Int64(at+41)),
+                                requiresAudioSignature: at == 0)) { c.resume(returning: $0) }
+        }
+        guard case let .loaded(_, info) = reply else { return -1 }
+        return Int(info.contentLength)
+    }
+    async let head = read(0)
+    async let tail = read(length-42)
+    let lengths = await [head, tail, read(0)]
+    #expect(lengths == [length, length, length])
+}
+#endif
+
+#if os(macOS)
+@Test func damagedFLACPreservesLaterSlotsAndTruncatedReadsTerminate() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try writeVariableFLAC(url)
+    let source = try Data(contentsOf: url)
+    let index = try #require(FLACIndex(Array(source), length: source.count))
+    let length = 42 + index.pitch * index.frames
+    func readToEnd(_ data: Data) async throws -> Data {
+        let view = PaddedFLAC(InMemoryPlaybackResource(data: data))
+        var output = Data()
+        while output.count < length {
+            let at = Int64(output.count)
+            let response = await withCheckedContinuation { c in
+                _ = view.load(.init(range: .init(start: at, endInclusive: at+131071),
+                                    requiresAudioSignature: at == 0)) { c.resume(returning: $0) }
+            }
+            guard case let .loaded(block, info) = response, !block.isEmpty,
+                  info.contentLength == length else { throw URLError(.cannotDecodeRawData) }
+            output.append(block)
+        }
+        return output
+    }
+    let intact = try await readToEnd(source)
+    var damaged = source
+    let mid = source.count / 2
+    damaged.resetBytes(in: mid..<(mid+20000))
+    let recovered = try await readToEnd(damaged)
+    #expect(recovered.suffix(index.pitch * 8) == intact.suffix(index.pitch * 8))
+    let truncated = try await readToEnd(source.dropLast(20000))
+    #expect(truncated.count == length)
+    #expect(truncated.prefix(length/2) == intact.prefix(length/2))
+}
+#endif
+
+#if os(macOS)
+private func flacWithEmbeddedFinalHeader() -> Data {
+    func header(_ number: UInt8) -> [UInt8] {
+        let bytes: [UInt8] = [255, 248, 201, 8, number]
+        return bytes + [UInt8(FLACIndex.crc(bytes, width: 8, polynomial: 7))]
+    }
+    var file = Data([102, 76, 97, 67, 128, 0, 0, 34, 16, 0, 16, 0]) + Data(count: 6)
+    let format = (UInt64(44100) << 44) | (UInt64(15) << 36) | UInt64(4096 * 30)
+    file += withUnsafeBytes(of: format.bigEndian) { Data($0) }
+    file += Data(count: 16)
+    for n in UInt8(0)..<30 {
+        var frame = header(n) + [2] + Array(repeating: n, count: 8192)
+        // Verbatim PCM can contain a valid final header, without a frame CRC before it.
+        if n == 3 { frame.replaceSubrange(101..<107, with: header(29)) }
+        let crc = FLACIndex.crc(frame, width: 16, polynomial: 0x8005)
+        file += Data(frame + [UInt8(crc >> 8), UInt8(truncatingIfNeeded: crc)])
+    }
+    return file
+}
+
+private func openingBytes(_ view: PaddedFLAC, count: Int) async -> Data? {
+    let reply = await withCheckedContinuation { c in
+        _ = view.load(.init(range: .init(start: 0, endInclusive: Int64(count-1)),
+                            requiresAudioSignature: true)) { c.resume(returning: $0) }
+    }
+    guard case let .loaded(data, _) = reply else { return nil }
+    return data
+}
+
+@Test func embeddedFinalFLACHeaderCannotCutHealthyFrame() async throws {
+    let bytes = flacWithEmbeddedFinalHeader()
+    let index = try #require(FLACIndex(Array(bytes), length: bytes.count))
+    let view = PaddedFLAC(InMemoryPlaybackResource(data: bytes))
+    let data = try #require(await openingBytes(view, count: 42 + 4 * index.pitch))
+    let actual = data.dropFirst(42 + 3 * index.pitch).prefix(8201)
+    let expected = bytes.dropFirst(42 + 3 * 8201).prefix(8201)
+    #expect(actual.elementsEqual(expected))
+}
+
+private final class CancelFirstFLACRead: DulcetPlaybackResourceLoading, @unchecked Sendable {
+    let description = "cancel first read"
+    private let lock = NSLock()
+    private var first = true
+    private let source = InMemoryPlaybackResource(data: flacWithEmbeddedFinalHeader())
+
+    func load(_ request: DulcetPlaybackResourceLoadRequest,
+              completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void)
+        -> any DulcetPlaybackResourceLoadOperation {
+        if lock.withLock({ defer { first = false }; return first }) {
+            completion(.cancelled)
+            return InMemoryPlaybackOperation()
+        }
+        return source.load(request, completion: completion)
+    }
+}
+
+@Test func cancelledFLACOpeningAllowsAnotherAttempt() async {
+    let view = PaddedFLAC(CancelFirstFLACRead())
+    #expect(await openingBytes(view, count: 42) == nil)
+    #expect(await openingBytes(view, count: 42)?.count == 42)
+}
+#endif
+
+#if os(macOS)
+@Test(arguments: [true, false])
+@MainActor func mediaServiceDeathRebuildsBothDecodersOnce(playing: Bool) async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try writeVariableFLAC(url)
+    let session = RecordingAudioSession()
+    let events = PlaybackEventRecorder()
+    let player = AVQueuePlayer()
+    player.isMuted = true
+    let engine = DulcetAVPlayerEngine(player: player, audioSession: session, systemMediaControls: RecordingSystemMediaControls())
+    defer { engine.execute(.release(commandID: .init("end"))) { _ in } }
+    engine.setEventListener { events.append($0) }
+    let first = plan(resource: InMemoryPlaybackResource(data: try Data(contentsOf: url)), expectedContainer: .flac)
+    _ = await execute(engine, .prepare(commandID: .init("open"), plan: first))
+    try await waitUntil("ready", engine: engine) { events.containsReady(seekability: .seekable) }
+    _ = await execute(engine, .seek(commandID: .init("jump"), position: 24))
+    if playing { _ = await execute(engine, .play(commandID: .init("go"))) }
+    let next = plan(session: "next", attempt: "next")
+    _ = await execute(engine, .setCrossfade(commandID: .init("fade"), attemptID: first.attemptID, duration: 1))
+    _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+    try await waitUntil("prepared", engine: engine) { engine.preparedCrossfadeStateForTesting()?.isReady == true }
+    let old = engine.decoderItemsForTesting()
+    try #require(old.count == 2)
+    func crash(_ item: AVPlayerItem) {
+        NotificationCenter.default.post(name: .AVPlayerItemFailedToPlayToEndTime, object: item,
+            userInfo: [AVPlayerItemFailedToPlayToEndTimeErrorKey: NSError(domain: AVFoundationErrorDomain, code: -11819)])
+    }
+    if playing { session.publish(.mediaServicesReset) }
+    crash(old[playing ? 0 : 1])
+    crash(old[playing ? 1 : 0])
+    if !playing { session.publish(.mediaServicesReset) }
+    session.publish(.mediaServicesReset)
+    try await waitUntil("recovered", engine: engine, timeout: 6) {
+        let items = engine.decoderItemsForTesting()
+        return items.count == 2 && items[0] !== old[0] && items[1] !== old[1] &&
+            items[0].currentTime().seconds >= (playing ? 24.05 : 23.99) &&
+            engine.preparedCrossfadeStateForTesting()?.isReady == true
+    }
+    let replacements = engine.decoderItemsForTesting()
+    let activations = session.activationCount
+    session.publish(.mediaServicesReset)
+    // Reading the items on the engine queue fences delivery of the late report.
+    #expect(engine.decoderItemsForTesting() == replacements)
+    #expect(session.activationCount == activations + (playing ? 1 : 0))
+    for attempt in [first.attemptID, next.attemptID] {
+        #expect(events.snapshot.filter { $0 == .preparing(attemptID: attempt) }.count == 1)
+        #expect(events.snapshot.filter {
+            if case let .ready(id, _, _) = $0 { return id == attempt }
+            return false
+        }.count == 1)
+    }
+    #expect((engine.currentPlayerRateForTesting() > 0) == playing)
+    #expect(!events.snapshot.contains { if case .failedAfterPartial = $0 { true }
+        else if case .failedBeforeStart = $0 { true } else { false } })
+    crash(try #require(engine.decoderItemsForTesting().first))
+    try await waitUntil("repeat crash capped", engine: engine) {
+        events.snapshot.contains { if case .failedAfterPartial = $0 { true }
+            else if case .failedBeforeStart = $0 { true } else { false } }
+    }
+}
+#endif
+
+#if os(macOS)
+@Test
+func mediaServiceDeathDuringOverlapKeepsTheFollowingFade() async throws {
+    let session = RecordingAudioSession()
+    let fixture = try await CrossfadeFixture.start(warmTransport: true, crossfadeDuration: 4) {
+        DulcetAVPlayerEngine(player: $0, audioSession: session, systemMediaControls: $1)
+    }
+    let engine = fixture.engine
+    defer {
+        engine.execute(.release(commandID: .init("cleanup"))) { _ in }
+        try? FileManager.default.removeItem(at: fixture.localURL)
+    }
+    _ = try await waitForCrossfadeState("no first overlap", engine: engine,
+                                         events: fixture.events, window: fixture.observationWindow) {
+        $0.incomingVolume > 0.05
+    }
+    let third = plan(session: "third", attempt: "third")
+    _ = await execute(engine, .setCrossfade(commandID: .init("fade"), attemptID: fixture.next.attemptID, duration: 2))
+    _ = await execute(engine, .preloadNext(commandID: .init("third"), plan: third))
+    let old = try #require(engine.decoderItemsForTesting().first)
+    try #require(engine.crossfadeStateForTesting() != nil)
+    session.publish(.mediaServicesReset)
+    try await waitUntil("reset left the original overlap in place", engine: engine, timeout: 3) {
+        let items = engine.decoderItemsForTesting()
+        return items.count == 2 && items[0] !== old && engine.crossfadeStateForTesting() == nil
+    }
+    try await waitUntil("replacement did not overlap the next song", engine: engine, timeout: 15) {
+        engine.crossfadeStateForTesting() != nil &&
+            fixture.events.snapshot.contains(.advancedToPreloaded(
+                oldAttemptID: fixture.next.attemptID, newAttemptID: third.attemptID))
+    }
+}
+#endif
+
+@Test(arguments: [true, false])
+func seekWithoutCallbackUsesClockOrStallWatchdog(advances: Bool) async throws {
+    let player = HeldSeekResultPlayer()
+    let clock = ManualAVPlayerEngineClock()
+    let controls = RecordingSystemMediaControls()
+    let events = PlaybackEventRecorder()
+    let engine = DulcetAVPlayerEngine(player: player, clock: clock, usesAVFoundationMediaStack: false,
+                                      systemMediaControls: controls)
+    engine.setEventListener { events.append($0) }
+    defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+    let source = InMemoryPlaybackResource(data: makePCMWave(duration: 2))
+    let song = plan(resource: source)
+    _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: song))
+    engine.reportCurrentItemReadyForTesting(duration: 120, seekability: .seekable)
+    _ = await execute(engine, .play(commandID: .init("play")))
+    func sample(_ second: UInt64, _ position: Double) {
+        clock.tick(isPlaying: true, mediaPosition: position, monotonicUptimeNanoseconds: second * 1_000_000_000)
+    }
+    sample(1, 50)
+    let task = Task { await execute(engine, .seek(commandID: .init("jump"), position: 10)) }
+    try await waitUntil("held native seek", engine: engine) { player.pendingCount == 1 }
+    sample(2, 50)
+    sample(3, 50.5)
+    #expect(controls.transports.last?.1 == 10)
+    if advances {
+        sample(4, 10)
+        sample(5, 10.5)
+        #expect(controls.transports.last?.1 == 10.5)
+        #expect(controls.transports.last?.2 == 1)
+    } else {
+        source.noteDelivery()
+        sample(17, 50.5)
+        sample(32, 50.5)
+        #expect(!events.snapshot.contains { if case .failedAfterPartial = $0 { true } else { false } })
+        sample(47, 50.5)
+        #expect(events.snapshot.contains(.failedAfterPartial(attemptID: song.attemptID, position: 50, error: .transport)))
+        #expect(controls.transports.last?.1 == 50)
+    }
+    // A late native result cannot reverse either decision.
+    player.finishFirst(success: !advances)
+    let outcome = await task.value
+    #expect(outcome == (advances ? .completed(commandID: .init("jump"), result: .withoutData)
+                                : .rejected(commandID: .init("jump"), reason: .failed(.transport))))
+    #expect(events.snapshot.filter { if case .seekCompleted = $0 { true } else { false } }.count == (advances ? 1 : 0))
+}
+
+@Test(arguments: [49.9, 50.1])
+func oldPlaybackCannotConfirmShortSeek(target: Double) async throws {
+    let events = PlaybackEventRecorder()
+    let player = HeldSeekResultPlayer()
+    let clock = ManualAVPlayerEngineClock()
+    let controls = RecordingSystemMediaControls()
+    let engine = DulcetAVPlayerEngine(player: player, clock: clock, usesAVFoundationMediaStack: false,
+                                      systemMediaControls: controls)
+    engine.setEventListener { events.append($0) }
+    defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+    _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan()))
+    engine.reportCurrentItemReadyForTesting(duration: 120, seekability: .seekable)
+    _ = await execute(engine, .play(commandID: .init("play")))
+    clock.tick(isPlaying: true, mediaPosition: 50, monotonicUptimeNanoseconds: 1_000_000_000)
+    clock.advanceMonotonic(by: 1)
+    let first = Task { await execute(engine, .seek(commandID: .init("first"), position: 109)) }
+    try await waitUntil("first held seek", engine: engine) { player.pendingCount == 1 }
+    let last = Task { await execute(engine, .seek(commandID: .init("last"), position: target)) }
+    try await waitUntil("replacement held seek", engine: engine) { player.pendingCount == 2 }
+    clock.tick(isPlaying: true, mediaPosition: 109.1, monotonicUptimeNanoseconds: 1_500_000_000)
+    clock.tick(isPlaying: true, mediaPosition: 109.6, monotonicUptimeNanoseconds: 2_000_000_000)
+    #expect(controls.transports.last?.1 == target)
+    clock.tick(isPlaying: true, mediaPosition: 51.5, monotonicUptimeNanoseconds: 2_500_000_000)
+    clock.tick(isPlaying: true, mediaPosition: 52, monotonicUptimeNanoseconds: 3_000_000_000)
+    #expect(controls.transports.last?.1 == target)
+    player.finishFirst(success: true)
+    player.finishFirst(success: false)
+    #expect(await first.value == .rejected(commandID: .init("first"), reason: .invalidState))
+    #expect(await last.value == .rejected(commandID: .init("last"), reason: .failed(.engine)))
+    #expect(events.snapshot.contains(.seekFailed(attemptID: .init("attempt"), from: 50, to: target)))
+    #expect(controls.transports.last?.1 == 50)
+}
+
+#if os(macOS)
+@Test @MainActor func serviceResetCarriesPendingSeek() async throws {
+    let player = HeldSeekResultPlayer()
+    player.isMuted = true
+    let session = RecordingAudioSession()
+    let events = PlaybackEventRecorder()
+    let engine = DulcetAVPlayerEngine(player: player, audioSession: session, systemMediaControls: RecordingSystemMediaControls())
+    engine.setEventListener { events.append($0) }
+    defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+    _ = await execute(engine, .prepare(commandID: .init("open"), plan: plan()))
+    try await waitUntil("ready", engine: engine) { events.containsReady(seekability: .seekable) }
+    let seek = Task { await execute(engine, .seek(commandID: .init("restore"), position: 1)) }
+    try await waitUntil("pending restore", engine: engine) { player.pendingCount == 1 }
+    session.publish(.mediaServicesReset)
+    _ = await execute(engine, .pause(commandID: .init("pause")))
+    try await waitUntil("replacement restored to one second", engine: engine, timeout: 5) {
+        (engine.decoderItemsForTesting().first?.currentTime().seconds ?? 0) >= 0.99
+    }
+    player.finishFirst(success: false)
+    #expect(await seek.value == .completed(commandID: .init("restore"), result: .withoutData))
+    #expect(engine.currentPlayerRateForTesting() == 0)
+}
+#endif
+
+#if os(macOS)
+@Test @MainActor func resetBetweenReadyAndRestoreKeepsTheDestination() async throws {
+    let session = RecordingAudioSession()
+    let events = PlaybackEventRecorder()
+    let engine = DulcetAVPlayerEngine(audioSession: session, systemMediaControls: RecordingSystemMediaControls())
+    defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+    engine.setEventListener { [weak engine] event in
+        events.append(event)
+        guard case .ready(_, _, .seekable) = event else { return }
+        // Queue both operations before the replacement can report its own readiness.
+        session.publish(.mediaServicesReset)
+        engine?.execute(.seek(commandID: .init("restore"), position: 1)) { result in
+            #expect(result == .completed(commandID: .init("restore"), result: .withoutData))
+        }
+    }
+    _ = await execute(engine, .prepare(commandID: .init("open"), plan: plan()))
+    try await waitUntil("restore lost between Ready and replacement", engine: engine, timeout: 5) {
+        events.snapshot.contains(.seekCompleted(attemptID: .init("attempt"), from: 0, to: 1))
+    }
+    #expect(events.snapshot.filter { if case .seekCompleted = $0 { true } else { false } }.count == 1)
+    #expect(engine.currentPlayerRateForTesting() == 0)
+    #expect((engine.decoderItemsForTesting().first?.currentTime().seconds ?? 0) >= 0.99)
+}
+#endif
+
+#if os(macOS)
+@Test @MainActor func keptRestoreFallsBackWhenReplacementHasNoRanges() async throws {
+    let session = RecordingAudioSession()
+    let events = PlaybackEventRecorder()
+    let engine = DulcetAVPlayerEngine(audioSession: session, systemMediaControls: RecordingSystemMediaControls())
+    defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+    engine.setEventListener { events.append($0) }
+    _ = await execute(engine, .prepare(commandID: .init("open"), plan: plan(resource: SuspendedPlaybackResource())))
+    engine.reportCurrentItemReadyForTesting(duration: nil, seekability: .unknown)
+    session.publish(.mediaServicesReset)
+    let restore = DispatchGroup()
+    restore.enter()
+    engine.execute(.seek(commandID: .init("restore"), position: 1)) { [weak engine] result in
+        #expect(result == .rejected(commandID: .init("restore"), reason: .invalidState))
+        restore.leave()
+        engine?.execute(.play(commandID: .init("start"))) { _ in }
+    }
+    engine.execute(.pause(commandID: .init("barrier"))) { _ in
+        #expect(restore.wait(timeout: .now()) == .timedOut)
+    }
+    engine.reportCurrentItemReadyForTesting(duration: nil, seekability: .unknown)
+    try await waitUntil("play from zero", engine: engine) {
+        events.snapshot.contains(.resumed(attemptID: .init("attempt"), position: 0))
+    }
+}
+#endif

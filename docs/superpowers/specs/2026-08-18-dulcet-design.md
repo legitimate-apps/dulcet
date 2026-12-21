@@ -1412,6 +1412,8 @@ Relationships: a `QueueEntry` may have many sessions over time (repeat-one, repl
 or more attempts (initial resolve, refresh after expiry, retry after failure, re-resolve for a
 server-offset seek). **Every engine event carries its `AttemptId`; the core maps it to a session.**
 
+Apple playback currently uses `/rest` and needs a refresh path for the current song before switching to Dulcet API signed media URLs.
+
 **Transition table (normative):**
 
 | transition | session | attempt | scrobble accumulator |
@@ -1926,6 +1928,37 @@ diagnostic; a repeated mismatch for a given container is a candidate quirk (§17
 A `ServerOffset` seek re-resolves the plan and produces `AttemptReplaced` **within the same session**
 (§12.1), not `SeekCompleted`.
 
+On Apple, a committed scrub or restart sets the displayed position and the position used
+by Previous immediately. Hold the system clock there until the matching command returns.
+Only confirmed positions count toward listening time. A rejection restores the observed
+position, and an older command cannot clear a newer target.
+
+**Apple FLAC playback.** Keep default timing and seek in place. For a
+range-readable fixed-block stream with a known sample count, expose a 42-byte
+FLAC header containing only STREAMINFO. Present frame n at 42 + n × P.
+P = max(declared maximum, verbatim bound) + 16 bytes. Advertise a maximum
+of max(4 × P, 64 KiB) so the decoder can scan past missing headers. This
+changes neither the slot size nor the number of virtual frames.
+Clear the minimum frame size and MD5. Fill spare slot bytes with zeros.
+All opening requests share one decision based on STREAMINFO and the first
+frame. Unsupported or unseekable inputs use original bytes throughout.
+
+Continue sequential reads from the previous frame. For jumps and tail reads,
+verify seek-table hints or narrow the byte interval by frame number.
+Format, frame number and both CRCs are a boundary heuristic. Deliberately
+constructed subframe data can imitate a boundary. On damage, retain real
+bytes up to the slot limit and search for the next valid frame. Never change
+representations or synthesize audio. A decoder can still stop on bad data.
+Exclude trailing ID3v1 and APE tags. Limit source blocks to 8 MiB per reader.
+
+Both server protocols, downloads and whole-cache hits share this path.
+Reset the repeated-range allowance for every accepted FLAC seek. Only the
+decoder sees translated bytes. Refill skipped metadata during sequential
+playback so cache writes, hashes, downloads and Sound Check keep original
+bytes and lengths. Close admission and finish outstanding requests through
+decoder removal, including a prepared successor or fading tail. Only admit
+a replacement after detach. Native buffering, retries and restoration apply.
+
 ### 12.8 Gapless and preload
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
@@ -2025,7 +2058,14 @@ Listing route and interruption events is not a policy. The normative policy:
   hint or a later Play -- activates the session first; if the activation is refused (another app
   holds the audio) the queue stays paused and the Play is rejected rather than reporting playback
   that is silent. A **media services reset** declares the category again at once and activates the
-  session again before the next Play. On iOS and tvOS 27 the session also observes the life-cycle
+  session again before the next Play. Replace the current and prepared decoders together,
+  retaining the attempt, play intent and confirmed position where seeking is supported.
+  Carry a pending seek to the replacement, including a saved position being restored.
+  A reset between Ready and the restore command still owes that position.
+  Use the latest play intent when it completes. Neither decoder repeats Ready under the
+  same attempt. A later session notification alone cannot fail a healthy replacement.
+  A second decoder reset in the same attempt fails it.
+  On iOS and tvOS 27 the session also observes the life-cycle
   pair Apple added (`didBecomeInactiveNotification` from the system with an interruption context,
   then `resumptionRecommendationNotification`), which arrives even when the legacy interruption end
   does not; each half of an interruption reaches the engine once and in order, whichever family
@@ -2067,8 +2107,12 @@ Listing route and interruption events is not a policy. The normative policy:
 - **A silent stall (Apple)** -- playback asked for at a positive rate, no read in flight, and the
   position not moving for 15 s -- is first nudged by asking the player to play again; if the
   position still stands 15 s later, the song fails as a network loss after partial playback and
-  route recovery restarts it at the confirmed position without a tap. A pause (rate zero, the
-  system's or the person's) and a seek in progress are never treated as a stall.
+  route recovery restarts it at the confirmed position without a tap. During a seek,
+  keep sampling. An advancing clock at the destination can confirm the seek only
+  when the old timeline could not have produced those samples. Otherwise wait for
+  the native result or the stall verdict. New bytes restart the watch. Without progress or completion
+  the same two intervals apply, but never nudge a paused player. An ordinary pause
+  outside a seek is never a stall.
 - **Android:** `AudioAttributes` usage `MEDIA` / content type `MUSIC`, with
   `setAudioAttributes(attrs, handleAudioFocus = true)` so Media3 owns focus. Transient loss ducks or
   pauses per the system's request; **permanent loss pauses and does not auto-resume.**
@@ -8497,6 +8541,13 @@ Skip; no other song starts in its place. Shuffle opens with a song that can play
 Passive continuation, preload and Next still use device files until the server answers. Whenever playback
 gives up on the server, the library reader also checks the connection, while the app is in the foreground.
 Apple only; Android's explicit Play is unchanged.
+
+**2026-12-21 — Apple playback recovery (§12.7, §12.9).** Hold the pending seek
+across player surfaces and rebuild decoders once after a media service reset.
+
+**2026-12-21 — Constant-stride Apple FLAC playback (§12.7).** Serve verified
+original frames at uniform virtual offsets for native seeks. Drain loading
+requests before item removal.
 
 **2026-12-20 — Scheduled EQ handoff (§12.15).** Arm gain at scheduling, publish elapsed
 time at promotion, and invalidate readiness during rewind. Flat bypasses the limiter.

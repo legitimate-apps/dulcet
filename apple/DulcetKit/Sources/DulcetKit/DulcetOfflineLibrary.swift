@@ -161,6 +161,8 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
             completion(outcome)
         }
     }
+    public var receivedPlaybackBytes: UInt64 { source.receivedPlaybackBytes }
+    public func beginPlaybackSeek() { source.beginPlaybackSeek() }
     public func wakeTransportRetries(topologyChanged: Bool) {
         source.wakeTransportRetries(topologyChanged: topologyChanged)
     }

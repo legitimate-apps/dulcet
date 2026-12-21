@@ -993,16 +993,16 @@ internal class PlaybackQueueController(
      * Terminal attempts retain media facts but have no engine target. Like Android after it
      * drops its active plan, Previous can still move back, but cannot restart the first entry.
      * A natural end held for preload is terminal too: never seek its outgoing item. A pending
-     * restart affects this decision only; the observed position waits for SeekCompleted.
+     * seek affects this decision only; the observed position waits for SeekCompleted.
      */
-    fun previousAction(playbackSessionId: PlaybackSessionId, restartPending: Boolean = false): PlaybackPreviousAction {
+    fun previousAction(playbackSessionId: PlaybackSessionId, pendingPosition: Duration? = null): PlaybackPreviousAction {
         if (!acceptsCommand(playbackSessionId)) return PlaybackPreviousAction.None
         val session = playback.currentSession ?: return PlaybackPreviousAction.None
         val state = snapshot()
         val hasPrevious = (state.currentIndex ?: -1) > 0 || state.repeatMode == QueueRepeatMode.All
         if (!hasLiveAttempt()) return if (hasPrevious) PlaybackPreviousAction.Move else PlaybackPreviousAction.None
         val attempt = session.currentAttempt
-        val position = if (restartPending) Duration.ZERO else attempt.position ?: Duration.ZERO
+        val position = pendingPosition ?: attempt.position ?: Duration.ZERO
         return when {
             attempt.seekability == PlaybackSeekability.Seekable &&
                 (position > 3_000.milliseconds || !hasPrevious) -> PlaybackPreviousAction.Seek
