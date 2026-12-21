@@ -8531,7 +8531,7 @@ argue against the recorded rationale — not as filling in a blank.
 ## 28. Revision record
 
 **2026-12-21 — Apple playback recovery (§12.7, §12.9).** Hold the pending seek
-across player surfaces and rebuild decoders once after a media service reset.
+across player surfaces and rebuild decoders once after a media service reset. While a jump waits in a playing song the player surfaces read as buffering, with the cue after its usual 900 ms.
 
 **2026-12-21 — Constant-stride Apple FLAC playback (§12.7).** Serve verified
 original frames at uniform virtual offsets for native seeks. Drain loading

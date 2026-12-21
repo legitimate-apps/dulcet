@@ -1136,9 +1136,10 @@ struct DulcetNowPlayingView: View {
 #endif
         return VStack(spacing: timesGap) {
 #if os(tvOS)
-            if player.phase == .buffering {
-                // Laid out from the start and shown once the wait is long enough, so the
-                // controls under it do not jump when it appears.
+            if player.phase == .buffering, bufferingCueShown || !player.progressBegan {
+                // An opening song lays it out from the start and shows it once the wait is long
+                // enough, so the controls under it do not jump when it appears. A quick jump
+                // inside a song never lays it out.
                 HStack(spacing: DulcetSpacing.xs) {
                     ProgressView().controlSize(.small)
                     Text(DulcetStrings.buffering).font(.footnote)

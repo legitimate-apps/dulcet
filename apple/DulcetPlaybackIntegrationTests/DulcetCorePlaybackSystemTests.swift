@@ -44,6 +44,9 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             monotonicTime: .init(uptimeNanoseconds: 7_000_000_000)))
         fixture.controller.send(.seek(.seconds(109)))
         XCTAssertEqual(store.playbackElapsed, .seconds(109))
+        // A long wait must not look like a song playing in silence. Pause stays available.
+        XCTAssertEqual(store.snapshot.nowPlaying?.phase, .buffering)
+        XCTAssertEqual(store.snapshot.nowPlaying?.isPlaying, true)
         await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 7000 }
         XCTAssertEqual(store.playbackElapsed, .seconds(109))
         fixture.controller.send(.seek(.seconds(85)))
@@ -57,6 +60,13 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.emit(.seekFailed(attemptID: attempt, from: 109, to: 85))
         await fixture.waitFor { store.playbackElapsed == .seconds(109) }
         XCTAssertEqual(store.playbackElapsed, .seconds(109))
+        XCTAssertEqual(store.snapshot.nowPlaying?.phase, .progressing)
+        fixture.controller.send(.pause)
+        fixture.emit(.paused(attemptID: attempt, position: 109))
+        await fixture.waitFor { store.snapshot.nowPlaying?.phase == .paused }
+        fixture.controller.send(.seek(.seconds(60)))
+        XCTAssertEqual(store.playbackElapsed, .seconds(60))
+        XCTAssertEqual(store.snapshot.nowPlaying?.phase, .paused)
     }
 
     func testCoalescedPositionSamplesDoNotInvalidateTheSearchSnapshot() async throws {
@@ -780,7 +790,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.controller.send(.seek(.seconds(85)))
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.elapsed, .seconds(85))
         fixture.emit(.failedAfterPartial(attemptID: id, position: 0, error: .transport))
-        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .buffering }
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.elapsed == .zero }
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .buffering)
         XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.elapsed, .zero)
     }

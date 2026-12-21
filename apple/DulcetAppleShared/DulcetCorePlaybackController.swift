@@ -3124,7 +3124,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         fetchArtwork(for: current, sessionID: session.playbackSessionId)
         let phase: DulcetPlaybackPresentationPhase = switch session.phase {
-        case "Progressing": .progressing
+        // AVPlayer still says it is playing while a jump waits for its bytes.
+        case "Progressing": pendingTarget(for: session) == nil ? .progressing : .buffering
         case "Buffering": .buffering
         case "Paused": .paused
         default:
