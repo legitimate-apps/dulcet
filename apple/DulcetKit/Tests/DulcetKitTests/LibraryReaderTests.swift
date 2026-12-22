@@ -3207,6 +3207,34 @@ func shuffleResolutionWaitsForANewServerSampleRatherThanPlayingTheCachedQueue() 
 }
 
 @Test @MainActor
+func shufflingAllSongsWithoutAServerPlaysEveryDownloadBeforeTheListedSongs() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let reader = try #require(factory.made.first)
+
+    // The server goes away while the sample is read: the downloads play instead.
+    session.shuffleLibrarySongs(using: store)
+    let first = reader.windows.last?.query
+    if first == .shuffleSongs { reader.windows.last?.publish(window([], freshness: .unavailable(.failed(.unreachable)))) }
+    #expect(reader.windows.last?.query == .downloaded)
+    reader.windows.last?.publish(window([item("track", "saved-far-down-the-list")]))
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["saved-far-down-the-list"])
+    #expect(source.queues.last?.shuffle == true)
+
+    // Nothing downloaded: the listed songs that play here.
+    session.shuffleLibrarySongs(using: store)
+    if reader.windows.last?.query == .shuffleSongs { reader.windows.last?.publish(window([], freshness: .unavailable(.failed(.unreachable)))) }
+    reader.windows.last?.publish(window([]))
+    #expect(reader.windows.last?.query == .songs)
+    reader.windows.last?.publish(window([item("track", "played-before")]))
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["played-before"])
+    #expect(source.queues.count == 2)
+}
+
+@Test @MainActor
 func songStationPlaysTheSelectedSeedsReturnedSongsInOrder() throws {
     let factory = RecordingReaderFactory()
     let session = DulcetLibrarySession(factory: factory)

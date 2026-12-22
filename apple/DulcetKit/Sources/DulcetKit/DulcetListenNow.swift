@@ -135,8 +135,11 @@ struct DulcetListenNowView: View {
             store.readerConnectionIndicator(serverReadFailed: serverReadFailed) != nil)
     }
 
-    /// How many songs of each album are in the Library, by the album's id.
-    private var savedSongs: [String: Int] { store.librarySession?.myLibrary.savedSongCounts ?? [:] }
+    /// How many songs of each album are in the Library, by the album's id. A Library that shows
+    /// everything has them all.
+    private var savedSongs: [String: Int] {
+        store.libraryIsPicked ? store.librarySession?.myLibrary.savedSongCounts ?? [:] : [:]
+    }
 
     /// Which shelf a page opened from Home zooms out of when several show the same album. Nil is a
     /// Top Pick's card, which comes first; two sources for one page would zoom from the wrong one.

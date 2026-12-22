@@ -52,6 +52,29 @@ final class DolbyAtmosTests: XCTestCase {
             atmosAttempt: atmos), "once it has played, the mix was there")
     }
 
+    func testAMacPlaysTheMixWhereAppleMusicDoes() {
+        func plays(builtIn: Bool = false, speaker: Bool = false, bluetooth: Bool = false,
+                   name: String = "", model: String = "", mac: String = "MacBook Air (M1, 2020)") -> Bool {
+            DulcetAtmosOutput.macPlaysSpatialAudio(isBuiltIn: builtIn, isInternalSpeaker: speaker, isBluetooth: bluetooth,
+                                                   name: name, model: model, macModel: mac)
+        }
+        XCTAssertTrue(plays(builtIn: true, speaker: true))
+        XCTAssertTrue(plays(builtIn: true, speaker: true, mac: "MacBookPro16,1"))
+        XCTAssertTrue(plays(builtIn: true, speaker: true, mac: "iMac (24-inch, M1, 2021)"))
+        XCTAssertFalse(plays(builtIn: true, speaker: true, mac: "Mac Studio (2023)"), "one small speaker")
+        XCTAssertFalse(plays(builtIn: true, name: "External Headphones"), "wired headphones need Always On")
+        XCTAssertTrue(plays(bluetooth: true, name: "My buds", model: "2014 4c"))
+        XCTAssertTrue(plays(bluetooth: true, name: "Sam’s AirPods Pro", model: "Headphones"))
+        XCTAssertFalse(plays(bluetooth: true, name: "Other Speaker", model: "0a1b 87"))
+        XCTAssertFalse(plays(name: "HDMI TV"))
+    }
+
+    func testOnInNowPlayingAlwaysGivesTheMix() {
+        XCTAssertEqual(DulcetDolbyAtmosMode.switched(on: true, output: .init(spatialAudioEnabled: true, outputChannels: 2)), .automatic)
+        XCTAssertEqual(DulcetDolbyAtmosMode.switched(on: true, output: .stereo), .alwaysOn)
+        XCTAssertEqual(DulcetDolbyAtmosMode.switched(on: false, output: .stereo), .off)
+    }
+
     func testAnOutputRendersAtmosWithSpatialAudioOrMoreThanTwoChannels() {
         XCTAssertFalse(DulcetAtmosOutput(spatialAudioEnabled: false, outputChannels: 2).rendersAtmos)
         XCTAssertFalse(DulcetAtmosOutput(spatialAudioEnabled: false, outputChannels: 1).rendersAtmos)

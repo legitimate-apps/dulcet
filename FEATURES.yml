@@ -5312,6 +5312,60 @@
       }
     },
     {
+      "id": "library.shows",
+      "title": "Library shows what the person added or all the music on the server",
+      "spec": "docs/dulcet-server/dulcet-library-extension.md#setdulcetlibraryshows-version-2",
+      "gates": [
+        "account:authenticated"
+      ],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "library-shows-ui-proof",
+            "reason": "A UI test on macOS must switch Library Shows to All music on the server against a disposable Dulcet Server, observe songs the person never added in Songs, Albums and Artists, and switch back with only the picks shown."
+          },
+          "reason": "Server: tests in :server:test cover the per-person choice, its default, the browse lists it changes, and a server without it. Core: dulcetLibrary version 2 is read and set in :core:jvmTest and :core:macosArm64Test, and Automatic Downloads keep following only what was added. DulcetKit: the choice reaches Library, Shuffle and the lists, and offline Shuffle All plays every download. Not yet seen on macOS."
+        },
+        "ios": {
+          "status": "partial",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "library-shows-ui-proof",
+            "reason": "A UI test on iPhone must switch Library Shows to All music on the server against a disposable Dulcet Server, observe songs the person never added in Songs, Albums and Artists, and switch back with only the picks shown."
+          },
+          "reason": "Server: tests in :server:test cover the per-person choice, its default, the browse lists it changes, and a server without it. Core: dulcetLibrary version 2 is read and set in :core:jvmTest and :core:macosArm64Test, and Automatic Downloads keep following only what was added. DulcetKit: the choice reaches Library, Shuffle and the lists, and offline Shuffle All plays every download. OBSERVED 2026-12-21 on the cabled test iPhone 11 Pro Max (Release build, live Dulcet Server with 39,766 songs, agent test account): the choice switched Library to everything and back with the picks kept; Songs, Albums and Artists opened in about a second with the letter index, the index reached the end of Songs, Shuffle All played a server-wide selection, and with 100% packet loss the lists still opened. Not yet a UI test."
+        },
+        "ipados": {
+          "status": "partial",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "library-shows-ui-proof",
+            "reason": "A UI test on iPad must switch Library Shows to All music on the server against a disposable Dulcet Server, observe songs the person never added in Songs, Albums and Artists, and switch back with only the picks shown."
+          },
+          "reason": "Server: tests in :server:test cover the per-person choice, its default, the browse lists it changes, and a server without it. Core: dulcetLibrary version 2 is read and set in :core:jvmTest and :core:macosArm64Test, and Automatic Downloads keep following only what was added. DulcetKit: the choice reaches Library, Shuffle and the lists, and offline Shuffle All plays every download. Not yet seen on iPad."
+        },
+        "tvos": {
+          "status": "partial",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "library-shows-ui-proof",
+            "reason": "A UI test on Apple TV must switch Library Shows to All music on the server against a disposable Dulcet Server, observe songs the person never added in Songs, Albums and Artists, and switch back with only the picks shown."
+          },
+          "reason": "Server: tests in :server:test cover the per-person choice, its default, the browse lists it changes, and a server without it. Core: dulcetLibrary version 2 is read and set in :core:jvmTest and :core:macosArm64Test, and Automatic Downloads keep following only what was added. DulcetKit: the choice reaches Library, Shuffle and the lists, and offline Shuffle All plays every download. Not yet seen on Apple TV."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "The Android apps do not offer the choice yet; they show what the person added."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "The Android apps do not offer the choice yet; they show what the person added."
+        }
+      }
+    },
+    {
       "id": "library.sort_filter",
       "title": "Sort and filter Library categories",
       "spec": "docs/evidence/library-depth.md#sort-and-filter-scope",
@@ -6577,7 +6631,7 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "reason": "Core: AtmosAdvertisementTest (a request asks for the mix only from a server advertising dulcetAtmos v1, read once; a failed read plays stereo and asks again) and AtmosPlaybackWireTest in :core:jvmTest. DulcetKit: DolbyAtmosTests (Automatic, Always On and Off against the output and the song's mark; the error-70 stereo fallback rule). The Settings row and the Now Playing mark were drawn on macOS through DulcetKit's own hosting view (not committed); Automatic on the Mac asks for the mix only on an output of more than two channels (ASSUMED rule, spec 29.4). Not yet played on a Mac. Download in Dolby Atmos: shared DolbyAtmosTests cover eligibility and refusal set helpers, local recovery decisions, length checks and retry policy. DownloadPolicyTest covers missing originals and abandoned rows. Persisted refusal lifetime and on-device decoder failure recovery remain unverified. Mac checkbox inspected in a hosted Settings view.",
+          "reason": "Core: AtmosAdvertisementTest (a request asks for the mix only from a server advertising dulcetAtmos v1, read once; a failed read plays stereo and asks again) and AtmosPlaybackWireTest in :core:jvmTest. DulcetKit: DolbyAtmosTests (Automatic, Always On and Off against the output and the song's mark; the error-70 stereo fallback rule). The Settings row and the Now Playing mark were drawn on macOS through DulcetKit's own hosting view (not committed); Automatic on the Mac asks for the mix on an output of more than two channels, on the speakers of a MacBook or iMac, and on Apple's and Beats' Bluetooth headphones (DolbyAtmosTests; the model suffix that names the headphones is ASSUMED, spec 29.4). Now Playing's mark is a menu that changes the playing song between the mix and stereo (DulcetCorePlaybackSystemTests, the shared controller). Not yet played on a Mac. Download in Dolby Atmos: shared DolbyAtmosTests cover eligibility and refusal set helpers, local recovery decisions, length checks and retry policy. DownloadPolicyTest covers missing originals and abandoned rows. Persisted refusal lifetime and on-device decoder failure recovery remain unverified. Mac checkbox inspected in a hosted Settings view.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "atmos-app-ui-proof",
@@ -6586,7 +6640,7 @@
         },
         "ios": {
           "status": "partial",
-          "reason": "Core: AtmosAdvertisementTest (a request asks for the mix only from a server advertising dulcetAtmos v1, read once; a failed read plays stereo and asks again) and AtmosPlaybackWireTest in :core:jvmTest. DulcetKit: DolbyAtmosTests (Automatic, Always On and Off against the output and the song's mark; the error-70 stereo fallback rule). OBSERVED 2026-12-20 on the cabled test iPhone 11 Pro Max (iOS 27.2.1, Release build of this branch, live Dulcet Server, agent test account): with Automatic, Espresso from Short n' Sweet resolved with atmos=true, the system's audio mixer ran ec+3 with 16 channels spatialized and MediaRemote reported the app's format as Dolby Atmos, active; Now Playing showed Dolby Atmos between the times and the album page's line read Pop, 2025, Dolby Atmos, 17 songs. With Off the same song resolved with atmos=false, played FLAC in stereo, and no Atmos decoder line appeared. Not yet a UI test. Download in Dolby Atmos: shared DolbyAtmosTests cover eligibility and refusal set helpers, local recovery decisions, length checks and retry policy. DownloadPolicyTest covers missing originals and abandoned rows. Persisted refusal lifetime and on-device decoder failure recovery remain unverified. iPhone Settings inspected in a simulator with light, dark and largest text. On device, enabling filled a stereo-only download. All 17 album tracks had both files. Automatic selected the local mix after relaunch, with the 16-channel ec+3 decoder active and the Now Playing mark visible. Off selected local stereo for the same song without the mark.",
+          "reason": "Core: AtmosAdvertisementTest (a request asks for the mix only from a server advertising dulcetAtmos v1, read once; a failed read plays stereo and asks again) and AtmosPlaybackWireTest in :core:jvmTest. DulcetKit: DolbyAtmosTests (Automatic, Always On and Off against the output and the song's mark; the error-70 stereo fallback rule). OBSERVED 2026-12-20 on the cabled test iPhone 11 Pro Max (iOS 27.2.1, Release build of this branch, live Dulcet Server, agent test account): with Automatic, Espresso from Short n' Sweet resolved with atmos=true, the system's audio mixer ran ec+3 with 16 channels spatialized and MediaRemote reported the app's format as Dolby Atmos, active; Now Playing showed Dolby Atmos between the times and the album page's line read Pop, 2025, Dolby Atmos, 17 songs. With Off the same song resolved with atmos=false, played FLAC in stereo, and no Atmos decoder line appeared. Not yet a UI test. Download in Dolby Atmos: shared DolbyAtmosTests cover eligibility and refusal set helpers, local recovery decisions, length checks and retry policy. DownloadPolicyTest covers missing originals and abandoned rows. Persisted refusal lifetime and on-device decoder failure recovery remain unverified. iPhone Settings inspected in a simulator with light, dark and largest text. On device, enabling filled a stereo-only download. All 17 album tracks had both files. Automatic selected the local mix after relaunch, with the 16-channel ec+3 decoder active and the Now Playing mark visible. Off selected local stereo for the same song without the mark. Now Playing's mark is a menu that changes the playing song between the mix and stereo (DulcetCorePlaybackSystemTests: in place, the same listen, playing or paused, during a jump, while opening, and to a capped stream). OBSERVED 2026-12-21 on the same iPhone (Release build of the branch): Stereo and back while playing, and again while paused, each time from the same position.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "atmos-app-ui-proof",
@@ -6595,7 +6649,7 @@
         },
         "ipados": {
           "status": "partial",
-          "reason": "Core: AtmosAdvertisementTest (a request asks for the mix only from a server advertising dulcetAtmos v1, read once; a failed read plays stereo and asks again) and AtmosPlaybackWireTest in :core:jvmTest. DulcetKit: DolbyAtmosTests (Automatic, Always On and Off against the output and the song's mark; the error-70 stereo fallback rule). The Settings row and the Now Playing mark were drawn on an iPad simulator through the hosting view; playback is the iPhone's controller. Not yet played on an iPad. Download in Dolby Atmos: shared DolbyAtmosTests cover eligibility and refusal set helpers, local recovery decisions, length checks and retry policy. DownloadPolicyTest covers missing originals and abandoned rows. Persisted refusal lifetime and on-device decoder failure recovery remain unverified. iPad uses the shared toggle. Device behavior unverified.",
+          "reason": "Core: AtmosAdvertisementTest (a request asks for the mix only from a server advertising dulcetAtmos v1, read once; a failed read plays stereo and asks again) and AtmosPlaybackWireTest in :core:jvmTest. DulcetKit: DolbyAtmosTests (Automatic, Always On and Off against the output and the song's mark; the error-70 stereo fallback rule). The Settings row and the Now Playing mark were drawn on an iPad simulator through the hosting view; playback is the iPhone's controller. The mark is the same menu as on the iPhone. Not yet played on an iPad. Download in Dolby Atmos: shared DolbyAtmosTests cover eligibility and refusal set helpers, local recovery decisions, length checks and retry policy. DownloadPolicyTest covers missing originals and abandoned rows. Persisted refusal lifetime and on-device decoder failure recovery remain unverified. iPad uses the shared toggle. Device behavior unverified.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "atmos-app-ui-proof",

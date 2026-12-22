@@ -680,10 +680,14 @@ final class DulcetCoreDolbyAtmos: DulcetDolbyAtmosSetting {
     private let defaults: UserDefaults
     /// Called after the person changes it.
     var onChange: (@MainActor () -> Void)?
+    /// The switch in Now Playing, which also changes the song that plays.
+    var onSwitch: (@MainActor (Bool) -> Void)?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
     }
+
+    func switchPlaying(on: Bool) { onSwitch?(on) }
 
     var mode: DulcetDolbyAtmosMode {
         DulcetDolbyAtmosMode(storedName: defaults.string(forKey: Self.defaultsKey))

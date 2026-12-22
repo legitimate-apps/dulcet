@@ -7,7 +7,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 /** Per-user state: stars, ratings, plays, now playing, playlists and the `dulcetLibrary` extension. */
 fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
@@ -263,15 +262,17 @@ internal fun normalizedUserSettings(raw: String?): JsonObject {
     return JsonObject(
         mapOf(
             "shareNowPlaying" to JsonPrimitive(false),
-            "libraryShows" to JsonPrimitive(DEFAULT_LIBRARY_SHOWS),
-        ) + stored,
+        ) + stored + ("libraryShows" to JsonPrimitive(libraryShowsIn(stored))),
     )
 }
 
+/** The stored choice; anything this version does not know reads as the default. */
+private fun libraryShowsIn(settings: JsonObject): String =
+    (settings["libraryShows"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it in LIBRARY_SHOWS_VALUES } ?: DEFAULT_LIBRARY_SHOWS
+
 internal fun Db.Session.libraryShows(userId: String): String {
     val raw = string("SELECT settings FROM api_profile WHERE user_id = ?", userId) ?: return DEFAULT_LIBRARY_SHOWS
-    val value = runCatching { Json.parseToJsonElement(raw).jsonObject["libraryShows"]?.jsonPrimitive?.takeIf { it.isString }?.content }.getOrNull()
-    return if (value in LIBRARY_SHOWS_VALUES) value!! else DEFAULT_LIBRARY_SHOWS
+    return runCatching { libraryShowsIn(Json.parseToJsonElement(raw).jsonObject) }.getOrDefault(DEFAULT_LIBRARY_SHOWS)
 }
 
 internal fun Db.Session.setLibraryShows(userId: String, shows: String, now: Long) {

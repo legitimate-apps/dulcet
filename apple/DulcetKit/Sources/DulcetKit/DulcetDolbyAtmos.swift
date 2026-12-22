@@ -3,6 +3,7 @@ import Foundation
 import AVFoundation
 #elseif os(macOS)
 import CoreAudio
+import IOKit
 #endif
 #if os(macOS) || os(iOS) || os(tvOS)
 import SwiftUI
@@ -46,6 +47,16 @@ public struct DulcetAtmosOutput: Sendable, Hashable, CustomStringConvertible {
     /// Automatic plays the mix here (ASSUMED to match Apple Music's Automatic, spec §29.4).
     public var rendersAtmos: Bool { spatialAudioEnabled || outputChannels > 2 }
 
+    /// The Mac outputs Apple Music's Automatic plays Dolby Atmos on: the speakers of a MacBook or an
+    /// iMac, and Apple's and Beats' Bluetooth headphones (support.apple.com/109354). macOS has no
+    /// public Spatial Audio state for an output, so the device says what it is.
+    static func macPlaysSpatialAudio(isBuiltIn: Bool, isInternalSpeaker: Bool, isBluetooth: Bool,
+                                     name: String, model: String, macModel: String) -> Bool {
+        if isBuiltIn { return isInternalSpeaker && (macModel.hasPrefix("MacBook") || macModel.hasPrefix("iMac")) }
+        // A Bluetooth device's model ends in its maker's code; 4c is Apple, Beats included.
+        return isBluetooth && (model.lowercased().hasSuffix(" 4c") || name.contains("AirPods") || name.contains("Beats"))
+    }
+
     public var description: String { "spatial=\(spatialAudioEnabled) channels=\(outputChannels)" }
 
     public static let stereo = DulcetAtmosOutput(spatialAudioEnabled: false, outputChannels: 2)
@@ -78,12 +89,22 @@ public enum DulcetAtmosFallback {
     }
 }
 
-/// The device's Dolby Atmos setting, as the production composition supplies it. A change applies
-/// from the next song; what is playing is never restarted for it.
+/// The device's Dolby Atmos setting, as the production composition supplies it.
 @MainActor
 public protocol DulcetDolbyAtmosSetting: AnyObject {
     var mode: DulcetDolbyAtmosMode { get }
+    /// Applies from the next song; what is playing goes on.
     func setMode(_ mode: DulcetDolbyAtmosMode)
+    /// The switch in Now Playing: sets the mode, and the song that plays changes with it.
+    func switchPlaying(on: Bool)
+}
+
+public extension DulcetDolbyAtmosMode {
+    /// What On in Now Playing means: Automatic where that plays the mix, else Always On.
+    static func switched(on: Bool, output: DulcetAtmosOutput) -> DulcetDolbyAtmosMode {
+        guard on else { return .off }
+        return output.rendersAtmos ? .automatic : .alwaysOn
+    }
 }
 
 #if os(iOS) || os(tvOS)
@@ -123,9 +144,9 @@ public final class DulcetAtmosOutputMonitor: @unchecked Sendable {
     }
 }
 #elseif os(macOS)
-/// The Mac has no audio session and no public Spatial Audio state for an output, so the nearest
-/// honest rule is the default output device's channel count: Automatic plays the mix on an output
-/// of more than two channels (HDMI to a receiver, a multichannel interface) and stereo elsewhere.
+/// The Mac has no audio session, so the default output device answers: what it is
+/// (``DulcetAtmosOutput/macPlaysSpatialAudio(isBuiltIn:isInternalSpeaker:isBluetooth:name:model:macModel:)``)
+/// and how many channels it takes (HDMI to a receiver, a multichannel interface).
 public final class DulcetAtmosOutputMonitor: @unchecked Sendable {
     private let lock = NSLock()
     private var handler: (@Sendable () -> Void)?
@@ -153,14 +174,62 @@ public final class DulcetAtmosOutputMonitor: @unchecked Sendable {
     }
 
     public var current: DulcetAtmosOutput {
-        DulcetAtmosOutput(spatialAudioEnabled: false, outputChannels: Self.defaultOutputChannels())
+        guard let device = Self.defaultOutput() else { return .stereo }
+        let transport = Self.number(device, kAudioDevicePropertyTransportType)
+        return DulcetAtmosOutput(
+            spatialAudioEnabled: DulcetAtmosOutput.macPlaysSpatialAudio(
+                isBuiltIn: transport == kAudioDeviceTransportTypeBuiltIn,
+                isInternalSpeaker: Self.number(device, kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput)
+                    == Self.internalSpeaker,
+                isBluetooth: transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE,
+                name: Self.text(device, kAudioObjectPropertyName),
+                model: Self.text(device, kAudioDevicePropertyModelUID),
+                macModel: Self.macModel),
+            outputChannels: Self.outputChannels(device)
+        )
+    }
+
+    /// 'ispk', which IOKit's audio headers name only for drivers.
+    private static let internalSpeaker: UInt32 = 0x6973_706B
+
+    /// "MacBook Air (M1, 2020)" on Apple silicon; an Intel Mac has only its model code.
+    private static let macModel: String = {
+        let entry = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/product")
+        if entry != 0 {
+            defer { IOObjectRelease(entry) }
+            if let name = IORegistryEntryCreateCFProperty(entry, "product-name" as CFString, nil, 0)?.takeRetainedValue() as? Data {
+                return String(decoding: name.prefix { $0 != 0 }, as: UTF8.self)
+            }
+        }
+        var size = 0
+        guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 0 else { return "" }
+        var model = [UInt8](repeating: 0, count: size)
+        guard sysctlbyname("hw.model", &model, &size, nil, 0) == 0 else { return "" }
+        return String(decoding: model.prefix { $0 != 0 }, as: UTF8.self)
+    }()
+
+    private static func number(_ device: AudioObjectID, _ selector: AudioObjectPropertySelector,
+                               _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> UInt32? {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr ? value : nil
+    }
+
+    private static func text(_ device: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr else { return "" }
+        return value?.takeRetainedValue() as String? ?? ""
     }
 
     public func setChangeHandler(_ handler: (@Sendable () -> Void)?) {
         lock.withLock { self.handler = handler }
     }
 
-    private static func defaultOutputChannels() -> Int {
+    private static func defaultOutput() -> AudioObjectID? {
         var device = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
         var deviceAddress = AudioObjectPropertyAddress(
@@ -169,7 +238,11 @@ public final class DulcetAtmosOutputMonitor: @unchecked Sendable {
             mElement: kAudioObjectPropertyElementMain
         )
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &deviceAddress, 0, nil, &size, &device) == noErr,
-              device != kAudioObjectUnknown else { return 2 }
+              device != kAudioObjectUnknown else { return nil }
+        return device
+    }
+
+    private static func outputChannels(_ device: AudioObjectID) -> Int {
         var configAddress = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreamConfiguration,
             mScope: kAudioObjectPropertyScopeOutput,
@@ -204,6 +277,49 @@ struct DulcetDolbyAtmosMark: View {
             .accessibilityIdentifier("dulcet.dolby-atmos")
     }
 }
+
+#if !os(tvOS)
+/// The mark as a switch: a song with a mix says between the times which of the two plays, and its
+/// menu changes it. Settings keeps Automatic and Always On.
+struct DulcetDolbyAtmosSwitch: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let playsMix: Bool
+
+    var body: some View {
+        Menu {
+            Picker(DulcetStrings.dolbyAtmosSwitchTitle, selection: Binding(
+                get: { playsMix }, set: { store.switchDolbyAtmos(on: $0) }
+            )) {
+                Text(DulcetStrings.dolbyAtmos).tag(true)
+                Text(DulcetStrings.stereo).tag(false)
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: DulcetSpacing.xxs) {
+                Text(playsMix ? DulcetStrings.dolbyAtmos : DulcetStrings.stereo)
+                    .fontWeight(.semibold)
+                Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+            }
+            .font(.caption)
+            .lineLimit(1)
+            .fixedSize()
+            // A finger's height without a taller row; more below, as the scrubber is right above.
+            .padding(.top, DulcetSpacing.xs)
+            .padding(.bottom, DulcetSpacing.lg)
+            .contentShape(Rectangle())
+            .padding(.top, -DulcetSpacing.xs)
+            .padding(.bottom, -DulcetSpacing.lg)
+        }
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .dulcetForeground(.primaryTextOnWindow)
+        .accessibilityLabel(DulcetStrings.dolbyAtmosSwitchTitle)
+        .accessibilityValue(playsMix ? DulcetStrings.dolbyAtmos : DulcetStrings.stereo)
+        .accessibilityIdentifier("dulcet.dolby-atmos")
+    }
+}
+#endif
 
 /// The Dolby Atmos row of the playback settings, next to Streaming Quality: Automatic, Always On or Off.
 struct DulcetDolbyAtmosSection: View {

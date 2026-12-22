@@ -863,6 +863,10 @@ struct DulcetLibraryShowsMenu: View {
                 }
                 .font(.subheadline)
                 .dulcetForeground(.secondaryTextOnWindow)
+#if os(iOS)
+                // The whole row answers a tap, as the rows below it do. A Mac menu opens as wide as its button.
+                .frame(maxWidth: .infinity, alignment: .leading)
+#endif
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

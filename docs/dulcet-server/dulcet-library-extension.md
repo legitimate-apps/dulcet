@@ -106,6 +106,8 @@ with Dulcet API `settings.libraryShows` (`GET`/`PATCH /dulcet/v1/me`). Changing 
 the user's library clock (`changed`), so other devices notice it on their next refresh. Setting it
 to its current value is harmless.
 
+The server's owner can set it for a person with `dulcet-server user library <name> everything`.
+
 Errors:
 - `10` when `shows` is missing or empty.
 - `0` for any value other than `added` or `everything`.
