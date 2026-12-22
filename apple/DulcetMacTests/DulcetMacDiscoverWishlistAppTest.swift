@@ -485,9 +485,16 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     private func shelfElement(_ id: String, in app: HostedApp) async throws -> Any {
         try await reveal(id, in: app) { app.identifier($0) == id }
     }
+    /// `launch` ends on Albums, a page of New, and choosing New again keeps that page open.
+    private func newRoot(_ app: HostedApp) async throws {
+        try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.browse")
+        try await app.goBack(toPageWith: "dulcet.library.songs")
+        _ = try await app.element(identifiedBy: "dulcet.library.songs", timeout: .seconds(20))
+    }
     private func discoverHome(_ app: HostedApp) async throws {
         // Discover is a page of New, reached from the links at New's foot.
-        try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.browse")
+        try await newRoot(app)
+        _ = try await app.element(identifiedBy: "discover.destination", timeout: .seconds(20))
         try app.press(try await shelfElement("discover.destination", in: app), named: "Discover")
         _ = try await app.element(identifiedBy: "discover.home.refresh", timeout: .seconds(20))
     }
@@ -638,6 +645,8 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         failedApp.close()
         _ = try await control("reset", [:])
         let nav = try await launch(nav: true)
+        // Absent from the page that offers Discover where the server has it.
+        try await newRoot(nav)
         XCTAssertNil(nav.firstElement { nav.identifier($0) == "discover.destination" })
         let requests = try await control("requests?since=0")["requests"] as? [[String: Any]] ?? []
         let baseline = requests.filter { $0["channel"] as? String == "navidrome" }
