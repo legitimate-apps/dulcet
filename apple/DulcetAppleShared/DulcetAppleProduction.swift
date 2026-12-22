@@ -1209,7 +1209,8 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
             itemsState: publication.itemsState,
             order: publication.order,
             anchorRawID: publication.anchorRawId,
-            anchorIndex: publication.anchorIndex?.intValue
+            anchorIndex: publication.anchorIndex?.intValue,
+            anchorIsChosen: publication.anchorIsChosen
         )
     }
 

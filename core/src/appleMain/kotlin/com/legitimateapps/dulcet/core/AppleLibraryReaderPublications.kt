@@ -118,6 +118,7 @@ public class AppleLibraryReaderItem internal constructor(
  * - [order]: `server`, or `localView` for an offline list sorted on the device (§16.14).
  * - [anchorRawId]/[anchorIndex]: after a rebase, where the viewport should be so the first visible
  *   item stays first; both null otherwise, and [anchorRawId] alone may be null.
+ * - [anchorIsChosen]: the anchor is a letter the person picked, so it goes to the top of the screen.
  */
 public class AppleLibraryWindowPublication internal constructor(
     public val sequence: Int,
@@ -131,6 +132,7 @@ public class AppleLibraryWindowPublication internal constructor(
     public val order: String,
     public val anchorRawId: String?,
     public val anchorIndex: Int?,
+    public val anchorIsChosen: Boolean,
 )
 
 /**
@@ -435,6 +437,7 @@ internal fun LibraryPublication.toApple(providerInstanceId: String, sequence: In
         order = order.appleKind(),
         anchorRawId = anchor?.itemRawId,
         anchorIndex = anchor?.index,
+        anchorIsChosen = anchor?.chosen == true,
     )
 
 internal fun LibrarySearchPublication.toApple(): AppleLibrarySearchPublication {
@@ -531,6 +534,7 @@ internal fun readerFailurePublication(
             order = previous.order,
             anchorRawId = null,
             anchorIndex = null,
+            anchorIsChosen = false,
         )
     }
     return AppleLibraryWindowPublication(
@@ -550,5 +554,6 @@ internal fun readerFailurePublication(
         order = "server",
         anchorRawId = null,
         anchorIndex = null,
+        anchorIsChosen = false,
     )
 }

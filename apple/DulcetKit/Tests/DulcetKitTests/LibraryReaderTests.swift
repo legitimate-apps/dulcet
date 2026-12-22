@@ -473,7 +473,9 @@ private func window(
     sequence: Int = 1,
     order: String = "server",
     total: Int? = nil,
-    leadingOffset: Int = 0
+    leadingOffset: Int = 0,
+    anchorIndex: Int? = nil,
+    anchorIsChosen: Bool = false
 ) -> DulcetLibraryWindow {
     DulcetLibraryWindow(
         sequence: sequence,
@@ -486,7 +488,8 @@ private func window(
         itemsState: "present",
         order: order,
         anchorRawID: nil,
-        anchorIndex: nil
+        anchorIndex: anchorIndex,
+        anchorIsChosen: anchorIsChosen
     )
 }
 
@@ -1382,6 +1385,88 @@ func aRebasedWindowOfTheSameLengthWhoseEndIsOnScreenAsksForMoreAgain() async thr
         sequence: 3, leadingOffset: 4))
     await settle()
     #expect(subscription.events.filter { $0 == "loadMore" }.count == 2, "freshness alone asks for nothing")
+}
+
+/// A Songs model on a stub reader, with a screen 400 points tall that starts 100 points down.
+@MainActor
+private func songsModel(
+    _ items: [DulcetReaderItem], leadingOffset: Int
+) throws -> (DulcetLibraryWindowModel, RecordingWindow, DulcetLibrarySession) {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let model = DulcetLibraryWindowModel(query: .songs)
+    model.open(in: session)
+    let subscription = try #require(factory.made.first?.windows.first)
+    subscription.publish(window(items, coverage: "open", leadingOffset: leadingOffset))
+    model.listFrame = CGRect(x: 0, y: 100, width: 300, height: 400)
+    return (model, subscription, session)
+}
+
+@Test @MainActor
+func aJumpReportsTheNewRowsThoughTheOldOnesLeaveAfterThem() async throws {
+    let old = (0 ..< 10).map { item("track", "old\($0)") }
+    let new = (0 ..< 50).map { item("track", "new\($0)") }
+    let (model, subscription, session) = try songsModel(old, leadingOffset: 0)
+    defer { session.close() }
+    for (index, row) in old.enumerated() { model.rowAppeared(index, id: row.id) }
+    await settle()
+    subscription.publish(window(
+        new, coverage: "open", sequence: 2, leadingOffset: 300, anchorIndex: 20, anchorIsChosen: true))
+    #expect(model.anchorRequest == DulcetListAnchorRequest(id: new[20].id, sequence: 2, isChosen: true))
+    for index in 20 ..< 30 { model.rowAppeared(index, id: new[index].id) }
+    for row in old { model.rowDisappeared(id: row.id) }
+    await settle()
+    #expect(subscription.events.last == "viewport(20,29)")
+    #expect(!subscription.events.contains("loadBefore"), "the letter is nowhere near the window's start")
+}
+
+@Test @MainActor
+func rowsArrivingAboveHoldTheRowNearestAPlaceTheListCanScrollTo() async throws {
+    let rows = (0 ..< 40).map { item("track", "row\($0)") }
+    let (model, subscription, session) = try songsModel(Array(rows[20...]), leadingOffset: 20)
+    defer { session.close() }
+    // Rows 60 points tall. The first is behind the title bar; the fourth is 5 points off the middle.
+    for index in 0 ..< 7 {
+        model.rowAppeared(index, id: rows[20 + index].id)
+        model.rowMoved(id: rows[20 + index].id, to: CGRect(x: 0, y: 85 + 60 * CGFloat(index), width: 300, height: 60))
+    }
+    subscription.publish(window(rows, coverage: "open", sequence: 2, leadingOffset: 0, anchorIndex: 20))
+    #expect(model.anchorRequest
+        == DulcetListAnchorRequest(id: rows[23].id, sequence: 2, alignment: .middle))
+    await settle()
+    #expect(subscription.events.last == "viewport(20,26)")
+}
+
+@Test @MainActor
+func rowsArrivingRightAfterAJumpKeepTheLetterAtTheTop() async throws {
+    let rows = (0 ..< 40).map { item("track", "row\($0)") }
+    let (model, subscription, session) = try songsModel([item("track", "elsewhere")], leadingOffset: 90)
+    defer { session.close() }
+    subscription.publish(window(
+        Array(rows[20...]), coverage: "open", sequence: 2, leadingOffset: 20, anchorIndex: 2, anchorIsChosen: true))
+    // The list has not scrolled yet: the letter is still at the bottom of the screen.
+    model.rowAppeared(2, id: rows[22].id)
+    model.rowMoved(id: rows[22].id, to: CGRect(x: 0, y: 440, width: 300, height: 60))
+    subscription.publish(window(rows, coverage: "open", sequence: 3, leadingOffset: 0, anchorIndex: 20))
+    #expect(model.anchorRequest == DulcetListAnchorRequest(id: rows[22].id, sequence: 3, isChosen: true))
+}
+
+@Test @MainActor
+func aRefreshThatMovesNothingOrAddsAtTheStartLeavesTheListAlone() async throws {
+    let rows = (0 ..< 20).map { item("track", "row\($0)") }
+    let (model, subscription, session) = try songsModel(rows, leadingOffset: 0)
+    defer { session.close() }
+    for index in 0 ..< 7 { model.rowAppeared(index, id: rows[index].id) }
+    subscription.publish(window(rows, coverage: "open", sequence: 2, anchorIndex: 0))
+    #expect(model.anchorRequest == nil, "nothing moved")
+    subscription.publish(window([item("track", "added")] + rows, coverage: "open", sequence: 3, anchorIndex: 1))
+    #expect(model.anchorRequest == nil, "a new first row shows at the start of the list")
+    // Control: the same publication further down the list does ask it to hold its place.
+    for index in 0 ..< 3 { model.rowDisappeared(id: rows[index].id) }
+    subscription.publish(window(
+        [item("track", "another"), item("track", "added")] + rows, coverage: "open", sequence: 4, anchorIndex: 5))
+    #expect(model.anchorRequest == DulcetListAnchorRequest(id: rows[3].id, sequence: 4))
 }
 
 @Test @MainActor

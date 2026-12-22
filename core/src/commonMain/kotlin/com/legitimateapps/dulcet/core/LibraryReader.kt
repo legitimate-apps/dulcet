@@ -1697,7 +1697,8 @@ internal fun albumPlayability(hasDownloadedSong: Boolean, online: Boolean): Libr
     else -> LibraryPlayability.UnavailableOffline
 }
 
-internal data class LibraryAnchor(val itemRawId: String?, val index: Int)
+/** Where the viewport should be. [chosen]: the person picked this row (a letter), so it goes to the top. */
+internal data class LibraryAnchor(val itemRawId: String?, val index: Int, val chosen: Boolean = false)
 
 /** One row, as flat values. Per-user state is the cached value with pending changes overlaid. */
 internal sealed interface LibraryItem {

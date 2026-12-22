@@ -407,6 +407,8 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     public let order: DulcetReaderItemsOrder
     public let anchorID: String?
     public let anchorIndex: Int?
+    /// The anchor is a letter the person picked, so it goes to the top of the screen.
+    public let anchorIsChosen: Bool
 
     public init(
         sequence: Int,
@@ -419,7 +421,8 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         itemsState: String,
         order: String,
         anchorRawID: String?,
-        anchorIndex: Int?
+        anchorIndex: Int?,
+        anchorIsChosen: Bool = false
     ) {
         self.sequence = sequence
         self.freshness = freshness
@@ -432,6 +435,7 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         self.order = DulcetReaderItemsOrder(coreName: order)
         anchorID = anchorRawID
         self.anchorIndex = anchorIndex
+        self.anchorIsChosen = anchorIsChosen
     }
 
     /// Whether the list may still grow at its end, so a screen near its end asks for the next page:

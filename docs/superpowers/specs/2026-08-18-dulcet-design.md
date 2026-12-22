@@ -4683,7 +4683,11 @@ watcher-triggered scans (§16.11). Rows are deduplicated by opaque id within a w
 **Scroll position across a rebase** is kept by item id: the first visible item stays first. If that
 item no longer exists in the re-read pages, the anchor is the nearest item that preceded it in the old
 order and survives in the new one; if none survives, the viewport keeps its numeric offset, clamped to
-the new list.
+the new list. That is the reader's anchor. A letter the person picked is marked as chosen and goes to the
+top of the screen. For any other anchor the Apple apps hold the visible row nearest the top, middle or
+bottom of the screen instead, the only places an iPhone `List` can scroll a row to, because the first
+visible item can be behind the title bar. They do not scroll when no visible row changed its place in the
+list, or when the list is at its start, where new rows should show.
 
 **A rebase past the new end** (R2a review, §28 revision 104 item 31). When the list has shrunk so that
 the viewport's pages lie at or past the total the server now reports, the rebase re-anchors on the
@@ -8591,6 +8595,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-22 — A chosen letter goes to the top, and rows arriving above hold the list still (§16.12).**
+OBSERVED on an iPhone against Dulcet Server: choosing D, S or T in Songs left the list two to a dozen rows
+early. The app kept the visible rows by position, which a jump reuses before the old rows have left, and
+held its place by the first visible row, which is behind the title bar. It now keeps them by identity,
+anchors only on a row the screen can hold where it is, and leaves the list alone when nothing moved.
+
 **2026-12-22 — Songs that cannot play offline are dimmed, and a long sign-in says so (§16.14).**
 OBSERVED on an iPhone with every packet dropped: Library > Songs wrote “Streaming unavailable” in the
 warning colour on each row that was not downloaded, which cut titles short, while the page gave no
@@ -8632,8 +8642,9 @@ transcodes from byte zero unless the server advertises `dulcetMp3Ranges` v1. Now
 downloaded file's codec and bitrate (for example, `MP3 256 kbps`, not `FLAC`) both while playing and
 at rest. **OBSERVED** in core `DownloadQualityTest` (JVM and `macosArm64Test`), `DulcetKitTests`
 (`StreamingQualityTests`), `DulcetCorePlaybackSystemTests` against a loopback HTTP fixture, and
-`migration_gate.py` v20. Simulator UI picker interaction and live-server download transcode
-measurement remain **ASSUMED**.
+`migration_gate.py` v20, and on an iPhone against Dulcet Server: with Downloads at 256 kbps a song
+arrived as `MP3 256 kbps` and played with every packet dropped. The Mac's Settings rows and a download
+under a cap from another OpenSubsonic server remain **ASSUMED**.
 
 **2026-12-21 — Dolby Atmos is switched where the song plays (§29.4).** The mark in Now Playing on iPhone, iPad
 and Mac becomes a menu, Dolby Atmos or Stereo, on every song with a mix, and the song changes in place within

@@ -1180,7 +1180,7 @@ internal class ListWindow(
             val effectivePlacement = placement ?: CatalogLetterPlacement.LettersFirst
             val chosen = localIdx ?: fallbackIndexForLetter(current, target, effectivePlacement)
             if (chosen != null) {
-                pendingAnchor = LibraryAnchor(current[chosen].rawId, chosen)
+                pendingAnchor = LibraryAnchor(current[chosen].rawId, chosen, chosen = true)
                 emitSnapshot()
             }
             return
@@ -1268,7 +1268,7 @@ internal class ListWindow(
                 ?: fallbackIndexForLetter(finalRows, target, placement)
             if (anchorIdx != null) {
                 viewportFirstRawId = finalRows[anchorIdx].rawId
-                pendingAnchor = LibraryAnchor(finalRows[anchorIdx].rawId, anchorIdx)
+                pendingAnchor = LibraryAnchor(finalRows[anchorIdx].rawId, anchorIdx, chosen = true)
             }
         }
         emitSnapshot()
