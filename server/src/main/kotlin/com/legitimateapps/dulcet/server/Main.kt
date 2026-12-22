@@ -2,6 +2,9 @@ package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.api.Catalog
 import com.legitimateapps.dulcet.server.api.Handler
+import com.legitimateapps.dulcet.server.api.LIBRARY_SHOWS_VALUES
+import com.legitimateapps.dulcet.server.api.libraryShows
+import com.legitimateapps.dulcet.server.api.setLibraryShows
 import com.legitimateapps.dulcet.server.api.RestApi
 import com.legitimateapps.dulcet.server.api.browseHandlers
 import com.legitimateapps.dulcet.server.api.launchBackground
@@ -334,7 +337,16 @@ private fun userCommand(ctx: ServerContext, args: List<String>, options: Map<Str
             val scopes = options["scopes"]?.split(',')?.toSet() ?: com.legitimateapps.dulcet.server.v1.API_SCOPES.filter { it != "admin" || user.isAdmin }.toSet()
             println(ctx.apiAuth.bootstrapPersonal(user, scopes))
         }
-        else -> error("user add <name> <password> [--admin] | user list")
+        // The owner's way to set a person's Library, as the person does in the app.
+        "library" -> {
+            val user = ctx.users.find(args.getOrNull(1) ?: error("user library <name> [everything|added]")) ?: error("Unknown user")
+            args.getOrNull(2)?.let { shows ->
+                require(shows in LIBRARY_SHOWS_VALUES) { "user library <name> [everything|added]" }
+                ctx.db.write { setLibraryShows(user.id, shows, System.currentTimeMillis()) }
+            }
+            println("${user.name}: ${ctx.db.read { libraryShows(user.id) }}")
+        }
+        else -> error("user add <name> <password> [--admin] | user list | user library <name> [everything|added]")
     }
 }
 

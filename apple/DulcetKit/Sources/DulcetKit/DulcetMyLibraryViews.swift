@@ -863,6 +863,8 @@ struct DulcetLibraryShowsMenu: View {
                 }
                 .font(.subheadline)
                 .dulcetForeground(.secondaryTextOnWindow)
+                // The whole row answers a tap, as the rows below it do.
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
