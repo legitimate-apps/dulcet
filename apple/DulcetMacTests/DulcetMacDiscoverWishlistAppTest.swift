@@ -93,10 +93,10 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     }
     private func press(_ id: String, in app: HostedApp) async throws {
         try await waitUntil(timeout: .seconds(20), "\(id) must be enabled before native activation") {
-            guard let element = app.firstElement(where: { app.identifier($0) == id }) else { return false }
+            guard let element = app.windowFirstElement(where: { app.identifier($0) == id }) else { return false }
             return app.isAccessibilityEnabled(element)
         }
-        let element = try await app.element(identifiedBy: id, timeout: .seconds(20))
+        let element = try await app.windowElement(identifiedBy: id, timeout: .seconds(20))
         XCTAssertTrue(app.isAccessibilityEnabled(element))
         print("DISCOVER_MAC_ACTION identifier=\(id) enabled=\(app.isAccessibilityEnabled(element))")
         try app.press(element, named: id)
@@ -141,7 +141,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     }
     private func wishlist(_ app: HostedApp) async throws {
         try await app.selectSidebarRow(identifiedBy: "wishlist.destination")
-        _ = try await app.element(identifiedBy: "wishlist.refresh", timeout: .seconds(15))
+        _ = try await app.windowElement(identifiedBy: "wishlist.refresh", timeout: .seconds(15))
     }
     private func wishes(other: Bool = false) async throws -> [[String: Any]] {
         try await rest("getDulcetWishlist", ["size": "100"], other: other)["dulcetWishlist"]
@@ -449,7 +449,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         _ = try await awaitWish("Fixture Song 01", count: 0)
         app.window.setContentSize(NSSize(width: 900, height: 600))
         XCTAssertEqual(app.contentWidth, 900, accuracy: 1, "The production root's minimum Mac width")
-        _ = try await app.element(identifiedBy: "wishlist.refresh", timeout: .seconds(10))
+        _ = try await app.windowElement(identifiedBy: "wishlist.refresh", timeout: .seconds(10))
         try await capture("Mac-Minimum-Wishlist", app)
         app.close()
         for variant in ["light", "dark", "largest"] {
