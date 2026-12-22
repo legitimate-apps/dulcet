@@ -877,7 +877,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             pendingStarts = [:]
             currentRemoteAttemptID = nil
         }
-        if startingTrackLookup == nil { activeDirectiveIdentity = nil }
+        // A song waiting for this very sign-in is still the one to start, at the end of this call.
+        if startingTrackLookup == nil, startAwaitingConnection == nil { activeDirectiveIdentity = nil }
         // A notice names a track of the account's queue, so reaching another server withdraws it
         // (§12.12 rule 5). Configuring the same server again keeps it.
         if self.presentationAccount?.providerInstanceID != presentationAccount.providerInstanceID {

@@ -1049,7 +1049,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     func testPlayNextAndPlayLaterDuringADropoutKeepTheirSongs() async throws {
         let fixture = makeFixture(tracks: ["a", "b", "c"], downloadController: EmptyLocalDownloads())
         fixture.controller.setServerAvailable(true)
-        fixture.controller.replaceQueueAndPlay(.init(tracks: [fixture.tracks[0]], sourceKind: .album, sourceID: nil,
+        fixture.controller.replaceQueueAndPlay(.init(tracks: [fixture.tracks[0]], sourceKind: .library, sourceID: nil,
             sourceDisplayName: "System album", startIndex: 0, shuffle: false))
         let first = try await fixture.waitForPrepare(rawID: "a")
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
