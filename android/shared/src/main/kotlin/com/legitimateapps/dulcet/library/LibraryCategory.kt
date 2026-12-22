@@ -70,11 +70,15 @@ public fun rememberLibraryCategory(session: LibrarySession, category: String): L
 /** Downloaded is a local view; its chips project the authoritative downloaded rows without a server query. */
 public fun projectDownloadedTracks(tracks: List<com.legitimateapps.dulcet.core.AndroidLibraryItem.Track>, sort: String, filter: String): List<com.legitimateapps.dulcet.core.AndroidLibraryItem.Track> {
     val filtered = if (filter == "favorites") tracks.filter { it.favourite == true } else tracks
+    fun titleKey(track: com.legitimateapps.dulcet.core.AndroidLibraryItem.Track) =
+        com.legitimateapps.dulcet.core.androidCatalogSortKey(track.title.orEmpty(), stripArticles = false)
+    fun artistKey(track: com.legitimateapps.dulcet.core.AndroidLibraryItem.Track) =
+        com.legitimateapps.dulcet.core.androidCatalogSortKey(track.artistName.orEmpty(), stripArticles = false)
     return when (sort) {
-        "titleDescending" -> filtered.sortedWith(compareByDescending<com.legitimateapps.dulcet.core.AndroidLibraryItem.Track> { it.title.orEmpty().lowercase() }.thenBy { it.rawId })
-        "artist" -> filtered.sortedWith(compareBy<com.legitimateapps.dulcet.core.AndroidLibraryItem.Track> { it.artistName.orEmpty().lowercase() }.thenBy { it.title.orEmpty().lowercase() }.thenBy { it.rawId })
-        "mostPlayed" -> filtered.sortedWith(compareByDescending<com.legitimateapps.dulcet.core.AndroidLibraryItem.Track> { it.playCount ?: 0 }.thenBy { it.title.orEmpty().lowercase() }.thenBy { it.rawId })
-        else -> filtered.sortedWith(compareBy<com.legitimateapps.dulcet.core.AndroidLibraryItem.Track> { it.title.orEmpty().lowercase() }.thenBy { it.rawId })
+        "titleDescending" -> filtered.sortedWith(compareByDescending<com.legitimateapps.dulcet.core.AndroidLibraryItem.Track> { titleKey(it) }.thenBy { it.rawId })
+        "artist" -> filtered.sortedWith(compareBy<com.legitimateapps.dulcet.core.AndroidLibraryItem.Track> { artistKey(it) }.thenBy { titleKey(it) }.thenBy { it.rawId })
+        "mostPlayed" -> filtered.sortedWith(compareByDescending<com.legitimateapps.dulcet.core.AndroidLibraryItem.Track> { it.playCount ?: 0 }.thenBy { titleKey(it) }.thenBy { it.rawId })
+        else -> filtered.sortedWith(compareBy<com.legitimateapps.dulcet.core.AndroidLibraryItem.Track> { titleKey(it) }.thenBy { it.rawId })
     }
 }
 

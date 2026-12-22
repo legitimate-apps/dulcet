@@ -1708,3 +1708,6 @@ internal class BoundedFailures(private val capacity: Int = 32) {
 
     fun toList(): List<Throwable> = synchronized(failures) { failures.toList() }
 }
+
+/** Alphabetical catalog sort key matching Dulcet Server: letters first, then numbers and signs. */
+public fun androidCatalogSortKey(value: String, stripArticles: Boolean = false): String = catalogSortKey(value, stripArticles)

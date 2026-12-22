@@ -1,5 +1,8 @@
 package com.legitimateapps.dulcet.server.db
 
+import com.legitimateapps.dulcet.server.catalogSortKey
+import java.time.Instant
+
 /**
  * Forward-only migrations keyed by `PRAGMA user_version`. Catalog tables (track, album, artist and
  * their joins) are derived from the files and can be rebuilt by a full scan; user tables
@@ -7,6 +10,8 @@ package com.legitimateapps.dulcet.server.db
  * item that disappears and comes back keeps its stars, ratings, play counts and membership.
  */
 object Schema {
+    internal const val VERSION = 15
+
     private val migrations: List<String> = listOf(
         """
         CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -323,12 +328,71 @@ object Schema {
         }
     }
 
+    /**
+     * Schema v15: stored alphabetical sort keys so letters of any script (accents folded) sort
+     * before numbers and signs, backed by B-tree indexes. Runs inside [migrate]'s single WAL
+     * transaction, so an interrupted run rolls back cleanly and retries on next start. Drops the
+     * catalog update triggers around the backfill (reinstalled immediately by [installJournal] in
+     * the same transaction) so no spurious journal rows are written, and advances `last_scan` when
+     * present so OpenSubsonic clients holding earlier pages rebase rather than stitch across the
+     * sort change.
+     */
+    private fun migrateCatalogOrder(s: Db.Session) = with(s) {
+        fun columns(table: String): Set<String> = query("PRAGMA table_info($table)") { it.string("name") }.toSet()
+        if ("title_order" !in columns("track")) execute("ALTER TABLE track ADD COLUMN title_order TEXT NOT NULL DEFAULT ''")
+        if ("name_order" !in columns("album")) execute("ALTER TABLE album ADD COLUMN name_order TEXT NOT NULL DEFAULT ''")
+        if ("artist_order" !in columns("album")) execute("ALTER TABLE album ADD COLUMN artist_order TEXT NOT NULL DEFAULT ''")
+        if ("name_order" !in columns("artist")) execute("ALTER TABLE artist ADD COLUMN name_order TEXT NOT NULL DEFAULT ''")
+
+        execute("DROP TRIGGER IF EXISTS api_track_update")
+        execute("DROP TRIGGER IF EXISTS api_album_update")
+        execute("DROP TRIGGER IF EXISTS api_artist_update")
+
+        val trackRows = query("SELECT id, title FROM track") { listOf<Any?>(catalogSortKey(it.string("title")), it.string("id")) }
+        for (chunk in trackRows.chunked(1000)) {
+            batch("UPDATE track SET title_order = ? WHERE id = ?", chunk)
+        }
+        val albumRows = query("SELECT id, sort_name, album_artist FROM album") {
+            listOf<Any?>(catalogSortKey(it.string("sort_name")), catalogSortKey(it.string("album_artist")), it.string("id"))
+        }
+        for (chunk in albumRows.chunked(1000)) {
+            batch("UPDATE album SET name_order = ?, artist_order = ? WHERE id = ?", chunk)
+        }
+        val artistRows = query("SELECT id, sort_name FROM artist") { listOf<Any?>(catalogSortKey(it.string("sort_name")), it.string("id")) }
+        for (chunk in artistRows.chunked(1000)) {
+            batch("UPDATE artist SET name_order = ? WHERE id = ?", chunk)
+        }
+
+        execute("DROP INDEX IF EXISTS track_title_nocase")
+        execute("DROP INDEX IF EXISTS album_sort_name")
+        execute("DROP INDEX IF EXISTS album_artist_sort")
+        execute("DROP INDEX IF EXISTS artist_sort_name")
+
+        execute("CREATE INDEX IF NOT EXISTS track_title_order ON track(title_order, id)")
+        execute("CREATE INDEX IF NOT EXISTS album_name_order ON album(name_order, id)")
+        execute("CREATE INDEX IF NOT EXISTS album_artist_order ON album(artist_order, year, name_order, id)")
+        execute("CREATE INDEX IF NOT EXISTS artist_name_order ON artist(name_order, id)")
+
+        string("SELECT value FROM meta WHERE key = 'last_scan'")?.let { previous ->
+            val prevMillis = runCatching { Instant.parse(previous).toEpochMilli() }.getOrNull()
+            val nextMillis = maxOf(System.currentTimeMillis(), (prevMillis ?: 0L) + 1L)
+            var next = Instant.ofEpochMilli(nextMillis).toString()
+            if (next == previous) next = Instant.ofEpochMilli(nextMillis + 1L).toString()
+            execute("UPDATE meta SET value = ? WHERE key = 'last_scan'", next)
+        }
+    }
+
     fun migrate(db: Db) {
         db.write {
-            val current = long("PRAGMA user_version").toInt()
+            var current = long("PRAGMA user_version").toInt()
             for (version in current until migrations.size) {
                 migrations[version].split(";").map(String::trim).filter(String::isNotEmpty).forEach { execute(it) }
                 execute("PRAGMA user_version = ${version + 1}")
+                current = version + 1
+            }
+            if (current < VERSION) {
+                migrateCatalogOrder(this)
+                execute("PRAGMA user_version = $VERSION")
             }
             installLyrics(this)
             installJournal(this)

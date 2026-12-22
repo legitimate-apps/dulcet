@@ -57,7 +57,21 @@ fun sortName(name: String): String {
     return name
 }
 
+/**
+ * Sort key for alphabetical catalog lists (songs, albums, artists): letters of any Unicode script
+ * first (accents and case folded as [fold] does), then numbers and signs, keeping their existing
+ * order among themselves.
+ */
+fun catalogSortKey(value: String): String {
+    val trimmed = value.trim()
+    val folded = fold(trimmed)
+    val startsWithLetter = trimmed.isNotEmpty() && Character.isLetter(trimmed.codePointAt(0))
+    return (if (startsWithLetter) "0" else "1") + folded
+}
+
 fun indexLetter(name: String): String {
-    val first = fold(sortName(name)).firstOrNull() ?: return "#"
+    val effective = sortName(name).trim()
+    if (effective.isEmpty() || !Character.isLetter(effective.codePointAt(0))) return "#"
+    val first = fold(effective).firstOrNull() ?: return "#"
     return if (first in 'a'..'z') first.uppercase() else "#"
 }
