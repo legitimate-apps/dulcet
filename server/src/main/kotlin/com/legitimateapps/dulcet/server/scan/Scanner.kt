@@ -180,15 +180,10 @@ class Scanner(
                 sourceStamps(ARTIST_ART_SOURCES) != artistArtSources(root, ::identity)
         }
         val mixes = AtmosScan.read(db, atmosFolder, probe)
-        if (!force && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
+        // Adopting pictures goes the long way once: an album may have gained or lost its cover since the last scan.
+        if (!force && picturesKnown && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
             if (files.any { previousIdentities[it.relative] != identities.getValue(it.relative) }) db.write { saveIdentities(emptySet()) }
             if (mixes != null && mixes.hasChanges) db.write { mixes.attach(this, clock()) }
-            if (!picturesKnown) db.write {
-                execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",FOLDER_ART_STAMP,artStamp)
-                saveSourceStamps(FOLDER_ART_SOURCES, folderPictures)
-                saveSourceStamps(EMBEDDED_ART_SOURCES, embeddedArtSources(::identity))
-                saveSourceStamps(ARTIST_ART_SOURCES, artistArtSources(root, ::identity))
-            }
             afterLyricsScan()
             log.info("scan unchanged in {} ms: tracks={} tags_read=0 identities_adopted={}", clock()-started, unchanged, files.count { it.relative !in previousIdentities })
             return ScanResult(added = 0, updated = 0, removed = 0, unchanged = unchanged, failed = 0)
@@ -739,7 +734,7 @@ class Scanner(
         // Keep format-specific baselines separate from keys an older scanner can overwrite
         // during an image rollback. Bump these versions when their identity format changes.
         private const val FOLDER_ART_STAMP = "folder_art_stamp_v3"
-        private const val FOLDER_ART_SOURCES = "folder_art_sources_v1"
+        private const val FOLDER_ART_SOURCES = "folder_art_sources_v2"
         private const val EMBEDDED_ART_SOURCES = "embedded_art_sources_v2"
         private const val ARTIST_ART_SOURCES = "artist_art_sources_v2"
         private val PROBE_THREADS = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)

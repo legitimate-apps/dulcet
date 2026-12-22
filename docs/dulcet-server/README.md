@@ -258,7 +258,8 @@ Failed probes retain the previous identity and retry on the next scan.
 
 On upgrade, an existing file that passes the old unchanged checks adopts its current identity
 without a tag read or catalog event, and folder, embedded and artist pictures adopt theirs without
-one too. This intentionally cannot discover a same-size,
+one too: a cover added or removed since the last scan is announced with its album, but one replaced
+under the same name between that scan and the upgrade is not, until the album next changes. This intentionally cannot discover a same-size,
 preserved-mtime edit made before that file's first baseline capture, including one racing that
 capture. Reading every tag would be required to recover that information. Subsequent identity
 changes are detected normally. Ordinary size/mtime changes and missing fingerprints still

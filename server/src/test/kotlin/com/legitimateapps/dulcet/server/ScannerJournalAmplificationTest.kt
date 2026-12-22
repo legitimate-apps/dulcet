@@ -304,6 +304,13 @@ class ScannerJournalAmplificationTest {
             Fixtures.track(c.ctx.config.musicFolder.resolve("album-5/song.flac"),0.2,tags(5))
             assertEquals(1,c.ctx.scanner.scan(force=false)!!.added)
             assertEquals(listOf("album-5/song.flac"),songs(head));assertEquals(expected(5),changes(c,head,"first-scan-after-update"))
+            // A cover that came since the old server's last scan is not lost to the update.
+            c.ctx.db.write {execute("DELETE FROM meta WHERE key LIKE 'folder_art_s%' OR key LIKE '%_art_sources_v%'")}
+            head=c.ctx.journal.head()
+            Fixtures.jpeg(c.ctx.config.musicFolder.resolve("album-5/cover.jpg"),64)
+            c.ctx.scanner.scan(force=false)
+            assertEquals("album-5/cover.jpg",c.ctx.db.read {string("SELECT folder_art FROM album WHERE name='Album 5'")})
+            assertTrue(("album" to id(c,"album","Album 5")) in changes(c,head,"cover-added-before-update"))
             head=c.ctx.journal.head()
             Fixtures.jpeg(c.files[2].resolveSibling("cover.jpg"),64)
             c.ctx.scanner.scan(force=false)
