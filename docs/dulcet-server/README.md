@@ -276,6 +276,36 @@ ctime later adopts the stronger baseline without a library-wide probe. Standalon
 keep their content-digest fallback; on-demand embedded artwork extraction also keeps its existing
 cache identity behavior.
 
+#### A replaced file keeps the song's id
+
+Playlists, My Library, plays, stars and ratings point at a song's id. A file with the same audio as
+one that went has moved, or is back, and keeps its id. Other audio takes the id of a song that went
+when title, artist, album, disc and track number are all equal and
+
+- the new file is in the same folder, whatever the length (a bad copy can have a wrong one), or
+- it is in another folder and the lengths are within 3 seconds.
+
+The song's own folder is tried before any other, and there songs that went in this scan before those of
+earlier scans. In its folder a file of the same length comes before one of another, and one of another
+length only counts when no copy with the same tags stays in the folder. Each side must match exactly
+one on the other, and an id that has a file is never taken. A file never matches without an artist, an
+album or a track number, or when a name is one a ripper fills in ("Unknown Artist", "Various Artists"
+as the song's artist, and the same in other languages; `PlaceholderTags.kt`). A numbered title ("Track
+10") matches only in its own folder at the same length. In every other case the file is a new song.
+
+Within one scan an album keeps its id when its files get new tags, are written over, or are replaced
+in their folder, even when they then name another MusicBrainz release: an upgrade often does. A file
+that comes in a later scan or to another folder brings the album's id only when it names the same
+release as the old one, or neither names one. Either way the former release is another album when it
+comes back, so two releases stay two albums.
+
+`track_vanished_v1` remembers each song that went, so its replacement can arrive in a later scan. A
+song whose file was overwritten by a different song is remembered too. One whose folder already has
+another copy of the same length is not. An entry goes when the song is back, when a new file could
+have been it but was not the only one, or after a year. The table is read and written only by a scan
+that found a change. A song that is back has the date it was first added. For clients it returns as
+an `upsert` after its `delete`, and playlists and queues that hold it are announced with it.
+
 Scanner logs include aggregate `tracks`, `tags_read` and `identities_adopted` work counts.
 Listen Now warms selected originals with four shared permits before serial resource rendering.
 It retains content-addressed artwork IDs and current per-user source checks; repeated references
