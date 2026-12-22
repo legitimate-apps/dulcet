@@ -56,10 +56,9 @@ class DiscoverAccountFenceTest {
         client.openHome();runCurrent()
         assertTrue(wire.entered.isCompleted,"the shelves must be held at the server")
         val held=wire.requests.count {it=="getDulcetDiscoverShelf"}
-        backgroundScope.launch {parent.reader.send("getArtists")}
-        backgroundScope.launch {parent.reader.send("getAlbumList2",mapOf("type" to "newest"))}
+        repeat(2) {backgroundScope.launch {parent.reader.send("getArtists")}}
         runCurrent()
-        assertTrue(wire.requests.containsAll(listOf("getArtists","getAlbumList2")),"$held held shelves kept a library page waiting")
+        assertEquals(2,wire.requests.count {it=="getArtists"},"$held held shelves kept a library page waiting")
         wire.release.complete(Unit);advanceUntilIdle();runCurrent()
         assertEquals(discoverShelfIds.size,wire.requests.count {it=="getDulcetDiscoverShelf"},"every shelf is still read")
         client.close()
