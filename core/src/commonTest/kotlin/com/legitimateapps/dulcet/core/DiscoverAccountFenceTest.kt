@@ -33,6 +33,8 @@ internal class DiscoverSessionWire:LibraryEndpointTransport {
         val child=when(endpoint) {
             "getOpenSubsonicExtensions" -> if(extensionFailure) return LibraryEndpointResponse(500,"failure","https://fixture.invalid?<redacted>") else "\"openSubsonicExtensions\":"+if(advertised) """[{"name":"dulcetDiscover","versions":[1]},{"name":"dulcetWishlist","versions":[1]}]""" else "[]"
             "searchDulcetDiscover" -> "\"dulcetDiscover\":"+discoverPageJson()
+            "getDulcetDiscoverShelf" -> if(parameters["id"]=="publicPlaylists") """"dulcetDiscoverPlaylists":{"playlist":[]}""" else "\"dulcetDiscover\":"+discoverPageJson()
+            "getArtists" -> """"artists":{}"""
             "getDulcetWishlist" -> """"dulcetWishlist":{"wish":[]}"""
             "addToDulcetWishlist" -> """"dulcetWishMutation":{"applied":true,"wish":${wishJson()},"removed":false}"""
             "removeFromDulcetWishlist" -> """"dulcetWishMutation":{"applied":true,"removed":true}"""
@@ -47,6 +49,20 @@ class DiscoverAccountFenceTest {
         com.legitimateapps.dulcet.database.DulcetDatabase(env.driver),env.store.bind(ReaderEnv.BINDING),wire,
         backgroundScope,config=LibraryReaderConfig(monotonic=testScheduler.timeSource),formPost=false,foreground=false,identityAuthorization=authorization,validateServerIdentity=validate
     ).also {it.reader.connect()}
+    /** Opening New reads five shelves at once, each as slow as the server's outside sources. */
+    @Test fun slowShelvesLeaveRoomForTheListenersOwnPages()=readerTest {env ->
+        val wire=DiscoverSessionWire();val parent=open(env,wire);val client=parent.openDiscoverClient()
+        wire.hold="getDulcetDiscoverShelf"
+        client.openHome();runCurrent()
+        assertTrue(wire.entered.isCompleted,"the shelves must be held at the server")
+        val held=wire.requests.count {it=="getDulcetDiscoverShelf"}
+        repeat(2) {backgroundScope.launch {parent.reader.send("getArtists")}}
+        runCurrent()
+        assertEquals(2,wire.requests.count {it=="getArtists"},"$held held shelves kept a library page waiting")
+        wire.release.complete(Unit);advanceUntilIdle();runCurrent()
+        assertEquals(discoverShelfIds.size,wire.requests.count {it=="getDulcetDiscoverShelf"},"every shelf is still read")
+        client.close()
+    }
     @Test fun identityMismatchBeforeReconnectSendsNoFeatureWrite()=readerTest {env ->
         val wire=DiscoverSessionWire();var rejected=false
         val parent=open(env,wire,validate={if(rejected) DomainError.Protocol.ServerIdentityChanged else null})

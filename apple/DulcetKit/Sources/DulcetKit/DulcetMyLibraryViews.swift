@@ -329,7 +329,7 @@ struct DulcetMyLibrarySectionPage: View {
     }
 
     var body: some View {
-        if store.libraryShowsEverything {
+        if !store.libraryIsPicked {
             switch section {
             case .recent: DulcetReaderAlbumGridView(type: .newest, title: section.title)
             case .artists: DulcetReaderSectionView(section: .artists)
@@ -899,22 +899,38 @@ struct DulcetMyLibraryShuffle: View {
     }
 }
 /// Personal destinations available without the membership extension.
+/// Library on a server that keeps no personal one (Navidrome and other OpenSubsonic servers): all of
+/// its music, as a Library that shows everything lists it.
 struct DulcetPersonalLibraryRoot: View {
     @Environment(DulcetPresentationStore.self) private var store
     var body: some View {
-#if os(macOS)
-        // Open the publication outside the List's lazy row lifecycle. An empty conditional
+        // Open the publications outside the List's lazy row lifecycle. An empty conditional
         // section inside a List can otherwise never receive the appearance that starts it.
-        DulcetReaderScreen(query: .favourites) { model in personalList(model.window) }
+        DulcetReaderScreen(query: .homeRow(.recentlyAdded)) { newest in
+#if os(macOS)
+            DulcetReaderScreen(query: .favourites) { model in personalList(model.window, newest: newest.window) }
 #else
-        personalList(nil)
+            personalList(nil, newest: newest.window)
 #endif
+        }
     }
 
-    private func personalList(_ favorites: DulcetLibraryWindow?) -> some View {
+    private func personalList(_ favorites: DulcetLibraryWindow?, newest: DulcetLibraryWindow?) -> some View {
+        GeometryReader { geometry in
+            list(favorites, newest: newest, width: geometry.size.width)
+        }
+        .dulcetNavigationTitle(DulcetStrings.library, keepsTVNavigationBar: true)
+        .safeAreaInset(edge: .top, spacing: 0) { DulcetReaderAccountBanner() }
+    }
+
+    private func list(_ favorites: DulcetLibraryWindow?, newest: DulcetLibraryWindow?, width: CGFloat) -> some View {
         List {
             DulcetReaderNavigationLink(title: DulcetStrings.readerPlaylists, symbol: "music.note.list",
                 route: .section(.playlists), identifier: "dulcet.reader.section.playlists")
+            ForEach([DulcetMyLibrarySection.artists, .albums, .songs]) { choice in
+                DulcetReaderNavigationLink(title: choice.title, symbol: choice.symbolName,
+                    route: .myLibrarySection(choice), identifier: "dulcet.myLibrary.section.\(choice.rawValue)")
+            }
             DulcetPersonalLibraryLinks()
             if !(store.librarySession?.libraryDepth.pins.isEmpty ?? true) {
                 DulcetPinnedLibraryItems().dulcetHideListRowSeparator()
@@ -935,14 +951,63 @@ struct DulcetPersonalLibraryRoot: View {
                 } header: { Text(DulcetStrings.readerFavorites) }
             }
 #endif
+            if let newest, newest.hasContent {
+                DulcetLibraryShelf(title: DulcetStrings.recentlyAdded, identifier: "dulcet.myLibrary.section.recent",
+                    items: newest.items, width: width) { store.pushReaderPage(.myLibrarySection(.recent)) }
+            }
         }
         .listStyle(.plain)
         .modifier(DulcetSystemScrollChrome())
 #if os(macOS)
         .environment(\.defaultMinListRowHeight, 36)
 #endif
-        .dulcetNavigationTitle(DulcetStrings.library, keepsTVNavigationBar: true)
-        .safeAreaInset(edge: .top, spacing: 0) { DulcetReaderAccountBanner() }
+#if !os(tvOS)
+        .refreshable { store.librarySession?.reconnect() }
+#endif
+    }
+}
+
+/// One shelf in Library, as artwork tiles under a See All heading.
+private struct DulcetLibraryShelf: View {
+    let title: String
+    let identifier: String
+    let items: [DulcetReaderItem]
+    let width: CGFloat
+    let seeAll: () -> Void
+    @Environment(\.displayScale) private var displayScale
+    @State private var settledWidth: CGFloat?
+    @State private var generation = 0
+
+    var body: some View {
+        Section {
+            let grid = DulcetArtworkGrid(items: Array(items.prefix(DulcetLibraryHomeContent.shelfLimit)), width: width) { item, _, size in
+                DulcetReaderTile(item: item, width: size)
+            }
+            Group {
+#if os(iOS)
+                if #available(iOS 27, *) {
+                    grid.onGeometryChange(for: CGFloat.self) { proxy in proxy.size.width } action: { settle($0) }
+                } else { grid }
+#else
+                grid
+#endif
+            }
+            .id(generation)
+            .dulcetHideListRowSeparator()
+        } header: {
+            DulcetShelfHeader(title: title, identifier: identifier, onSeeAll: seeAll)
+                .textCase(nil)
+        }
+    }
+
+    /// On iOS 27 a grid first laid out at another width keeps its old accessibility nodes, so it is
+    /// made again once its width has changed.
+    private func settle(_ width: CGFloat) {
+        guard width.isFinite else { return }
+        let pixelWidth = (width * displayScale).rounded() / displayScale
+        guard settledWidth != pixelWidth else { return }
+        if settledWidth != nil { generation += 1 }
+        settledWidth = pixelWidth
     }
 }
 

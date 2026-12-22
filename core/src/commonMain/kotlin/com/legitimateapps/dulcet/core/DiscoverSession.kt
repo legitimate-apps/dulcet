@@ -3,7 +3,9 @@ package com.legitimateapps.dulcet.core
 import com.legitimateapps.dulcet.database.DulcetDatabase
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 
 /** One account's durable state and server deadline, owned and retired by LibraryReaderSession. */
@@ -39,13 +41,18 @@ internal class DiscoverAccount(
             is WishMutation.Reject -> it.canRejectMatch
         }}) {restWishlist.apply(mutation)}
     }
+    /**
+     * New reads every shelf at once, and each waits on the server's outside sources for many seconds.
+     * They share this lane, which leaves two of the reader's request slots to the listener's own pages.
+     */
+    private val shelfLane=Semaphore((reader.config.serverConcurrency-2).coerceAtLeast(1))
     private val discoverTransport=object:DiscoverTransport {
         override suspend fun search(kind:DiscoverKind,query:String,cursor:String?,limit:Int)=gated({it.canSearch}) {restDiscover.search(kind,query,cursor,limit)}
         override suspend fun artist(mbid:String)=gated({it.canSearch}) {restDiscover.artist(mbid)}
         override suspend fun artistAlbums(mbid:String,cursor:String?,limit:Int)=gated({it.canSearch}) {restDiscover.artistAlbums(mbid,cursor,limit)}
         override suspend fun album(mbid:String,releaseId:String?)=gated({it.canSearch}) {restDiscover.album(mbid,releaseId)}
         override suspend fun albumTracks(mbid:String,releaseId:String,cursor:String?,limit:Int)=gated({it.canSearch}) {restDiscover.albumTracks(mbid,releaseId,cursor,limit)}
-        override suspend fun shelf(id:String,cursor:String?,limit:Int)=gated({it.canSearch}) {restDiscover.shelf(id,cursor,limit)}
+        override suspend fun shelf(id:String,cursor:String?,limit:Int)=gated({it.canSearch}) {shelfLane.withPermit {restDiscover.shelf(id,cursor,limit)}}
         override suspend fun playlists(query:String,cursor:String?,limit:Int)=gated({it.canSearch}) {restDiscover.playlists(query,cursor,limit)}
         override suspend fun playlist(mbid:String,cursor:String?,limit:Int)=gated({it.canSearch}) {restDiscover.playlist(mbid,cursor,limit)}
         override suspend fun artwork(artworkId:String)=gated({it.canSearch}) {restDiscover.artwork(artworkId)}

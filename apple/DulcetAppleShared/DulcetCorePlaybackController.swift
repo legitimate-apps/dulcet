@@ -256,6 +256,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The sign-in found no server and will be tried again while a song waits for it. That song goes
     /// on waiting, as one caught in a dropout does, for as long as a dropout is waited for.
     private var waitsForAnotherSignIn: Task<Void, Never>?
+    /// The current start took the place of a song that waited for the sign-in, and may wait as it did.
+    private var followsWaitingSong = false
     private var awaitsSignIn: Bool { connectionPending || waitsForAnotherSignIn != nil }
     /// Play or Pause pressed while a start waits for the download store or for the sign-in.
     private var localMediaPlaybackIntent: (attemptID: String, play: Bool)?
@@ -1406,6 +1408,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             if startAwaitingConnection?.attemptID == session.attemptId {
                 localMediaPlaybackIntent = (session.attemptId, true)
                 routePlaybackWanted = true
+                // Play is about what sounds now: it asks for the song over the other app too.
+                startAwaitingConnection?.overOtherAudio = otherAudioIsPlaying()
                 _ = queueClient.recordPlayRequested(playbackSessionId: sessionID)
                 publishPreparing()
                 return
@@ -1542,7 +1546,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// While the saved account is still signing in, a song tapped then waits for it (`startKnownTrack`);
     /// while a song already waits for the next try, so does what follows it, with no network too.
     private var permitsRemoteProbe: Bool {
-        waitsForAnotherSignIn != nil || networkAvailable && (wireClient != nil || connectionPending)
+        waitsForAnotherSignIn != nil || startAwaitingConnection != nil
+            || networkAvailable && (wireClient != nil || connectionPending)
     }
 
     /// Try Again. The core decides what that is (spec §12.1): after a failure before start, a new
@@ -1776,6 +1781,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         preservingRouteRecovery: Bool = false, presentsPausedSelection: Bool = false,
         continuingAtBoundary: Bool = false, handsOverPlayback: Bool = false) {
         let waiting = startAwaitingConnection, settling = attemptAwaitingLocalMedia
+        followsWaitingSong = waiting != nil
         attemptAwaitingLocalMedia = nil
         startAwaitingConnection = nil
         // What follows a waiting song waits as it did. A song that needs no server ends the wait.
@@ -2010,7 +2016,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
             return
         }
-        if wireClient == nil, waitsForAnotherSignIn != nil || (connectionPending && networkAvailable),
+        if wireClient == nil, waitsForAnotherSignIn != nil || connectionPending && (networkAvailable || followsWaitingSong),
            allowsUnavailableServerProbe || boundaryTransportRecoveryAttempt == directive.attemptId {
             artworkFetchGate?.end(id: directive.attemptId)
             // The app has just opened and is still signing in. The song is the queue's already, so

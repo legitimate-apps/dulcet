@@ -8608,6 +8608,26 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-22 — Library lists all the music on every server**
+
+Where a server keeps no personal Library (`myLibrary` not advertised), Library showed only Playlists,
+Downloaded and Favorites, so a listener on Navidrome found no albums there. It now has the rows and the
+Recently Added shelf of a Library that shows everything, and its pages are the server's own lists. Only
+a Library that holds what the person added keeps pages of its own.
+
+**2026-12-22 — CarPlay plays the list a song was tapped in, and shows the same lists the phone does.**
+A song tapped in an album, playlist, artist, Favorites or Songs starts that list at the song (it used to play alone,
+followed by AutoPlay). Lists read the app's own reader windows, so they update in place and say what they are doing:
+a spinner while reading, "Can't reach your server" when it does not answer, and "Connect your music server" only with
+no account. The Library tab shows what the phone's Library shows, added music or all of it. Rows carry covers (artists
+round), loaded a few at a time and only for a list on screen. An album, artist or playlist opens with its cover, Play and
+Shuffle (`CPListTemplateDetailsHeader` from iOS 26.4, two rows before it). A page holds up to 100 rows, fewer where the
+car allows fewer; More… and Previous turn it, and a list in name order can start at a letter. Now Playing has Shuffle,
+Repeat, the heart, the album and Up Next, which takes the place of the Queue tab; the tabs are Library, Playlists,
+Recently Played and Recently Added. Now Playing appears only if the person is still on the list they started it from.
+A refused transition to it is logged and never shown: the music plays either way (OBSERVED on an iPhone with Device Hub's
+CarPlay window, 2026-12-22: "The specified template does not exist in the current navigation hierarchy" over a playing song).
+
 **2026-12-22 — The server counts as there when it answers, and a dropout no longer ends the queue (§14.5.1, §16.14).**
 OBSERVED on an iPhone on good Wi-Fi: opening the app took six seconds to say it was connected. The
 server had answered after one; the reader then read twelve home shelves one after another and reported
