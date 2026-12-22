@@ -2241,8 +2241,14 @@ private final class ControlledPlaybackController: DulcetPlaybackControlling {
         onOfflineConfigure?()
     }
 
+    private(set) var connectionSteps: [String] = []
+    func setConnectionPending(_ pending: Bool) {
+        connectionSteps.append(pending ? "pending" : "ended")
+    }
+
     func configure(account: DulcetPlaybackAccount) {
         configuredProviderInstanceID = account.providerInstanceID
+        connectionSteps.append("connected")
     }
 
     func replaceQueueAndPlay(_ intent: DulcetPlaybackQueueIntent) {
@@ -4458,6 +4464,37 @@ func accessGrantedAfterASavedAccountsLibraryReplacedTheRefusalStillConnects() {
     #expect(store.snapshot.selectedDestination == .library)
     #expect(store.snapshot.state != .accountSavedDisconnected)
     #expect(connector.requests.count == 2, "retried once, not again")
+}
+
+/// Playback knows the saved account is signing in as the app opens, so a song tapped then waits
+/// for it. A sign-in that fails ends the wait, and its later retries do not begin another: the
+/// server is known to be away by then.
+@Test(arguments: [true, false]) @MainActor
+func playbackWaitsForTheFirstSignInAfterOpeningOnly(connects: Bool) {
+    let connector = ControlledAccountConnector()
+    let playback = ControlledPlaybackController()
+    let saved = DulcetAccountConnectRequest(
+        serverURL: "http://10.0.0.20:4533",
+        username: "listener",
+        password: "fixture-password",
+        allowLocalHTTP: true
+    )
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(
+        connector: connector,
+        credentialStore: InstanceCredentialStore(persisted: saved, providerInstanceID: "server-a"),
+        playbackController: playback
+    ))
+    #expect(store.snapshot.accountConnection == .connecting)
+    #expect(playback.connectionSteps == ["pending"])
+    connector.complete(connects ? .connected(DulcetConnectedAccountSummary(
+        serverName: "Music",
+        normalizedServerURL: "http://10.0.0.20:4533"
+    )) : .failed(accountFailure(.transportUnreachable)))
+    #expect(playback.connectionSteps == (connects ? ["pending", "connected", "ended"] : ["pending", "ended"]))
+    guard !connects else { return }
+    store.submitAccountConnection()
+    #expect(store.snapshot.accountConnection == .connecting)
+    #expect(playback.connectionSteps == ["pending", "ended"])
 }
 
 @MainActor

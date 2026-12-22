@@ -75,17 +75,19 @@ class AtmosBoundaryTest {
         suspend fun audio() = Json.parseToJsonElement(client.get("/dulcet/v1/tracks/$id") {
             bearerAuth(token)
         }.bodyAsText()).jsonObject["audio"]!!.jsonObject
-        fun entries() = ctx.db.read { long("SELECT COUNT(*) FROM api_journal WHERE type='track' AND id=? AND op='upsert'", id) }
-        val before = entries()
+        fun change() = ctx.db.read { long("SELECT MAX(seq) FROM api_journal WHERE type='track' AND id=? AND op='upsert'", id) }
+        val before = change()
         addCopy()
+        val added = change()
+        assertTrue(added > before)
         assertEquals(JsonPrimitive(true), audio()["atmos"])
         ctx.scanner.scan()
         ctx.scanner.scan(force = false)
         assertEquals(listOf("probe"), Files.readAllLines(calls))
-        assertEquals(before + 1, entries())
+        assertEquals(added, change(), "a scan that finds nothing new is not news")
         Files.delete(mix)
         ctx.scanner.scan(force = false)
         assertNull(audio()["atmos"])
-        assertEquals(before + 2, entries())
+        assertTrue(change() > added)
     }
 }

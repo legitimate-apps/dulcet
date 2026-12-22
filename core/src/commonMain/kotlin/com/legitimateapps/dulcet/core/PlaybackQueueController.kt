@@ -295,6 +295,12 @@ internal class PlaybackQueueController(
     }
 
     /**
+     * Whether the owner can hold a song until its server answers. Then a queue whose next songs
+     * are not on this device moves on to the next one instead of ending ([awaitedIndex]).
+     */
+    var waitsForServer: Boolean = false
+
+    /**
      * [allowUnavailable] is for a person's own Play while the device has a network but the server
      * last failed to answer. That failure may be old, so the queue keeps every item and the
      * selected one may ask the server. Passive continuation still reads [canPlayItem].
@@ -1193,12 +1199,19 @@ internal class PlaybackQueueController(
         val state = queues.load(serverId)
         val current = state.currentIndex ?: return emptyTransition()
         val direction = if (delta > 0) QueueTravel.Forward else QueueTravel.Backward
-        val target = state.steppedIndex(direction) ?: return finishQueue(emptyList()).let { finished ->
-            finished.copy(
-                effects = finished.effects +
-                    PlaybackCoreEffect.ClearResumePosition(state.entries[current].providerItemId),
-            )
-        }
+        val target = state.steppedIndex(direction)
+            ?: state.awaitedIndex(direction)?.let { awaited ->
+                return applyStartIntent(
+                    startAt(state, awaited, travel = direction, allowUnavailableCurrent = true),
+                    shouldAutoPlay,
+                )
+            }
+            ?: return finishQueue(emptyList()).let { finished ->
+                finished.copy(
+                    effects = finished.effects +
+                        PlaybackCoreEffect.ClearResumePosition(state.entries[current].providerItemId),
+                )
+            }
         return applyStartIntent(startAt(state, target, travel = direction), shouldAutoPlay)
     }
 
@@ -1215,7 +1228,19 @@ internal class PlaybackQueueController(
      * as Next and Previous do: repeat-all wraps, and nothing else does. Null when there is none.
      * Under repeat-all a one-entry queue steps onto itself, which is what Next does there.
      */
-    private fun QueueState.steppedIndex(direction: QueueTravel): Int? {
+    private fun QueueState.steppedIndex(direction: QueueTravel): Int? =
+        steppedIndex(direction) { canPlayItem(it.providerItemId) }
+
+    /**
+     * Where a queue with nothing left on this device goes while its server is away: the entry
+     * that plays next once the server answers, for the owner to hold and start then. Without it a
+     * dropout of a few seconds ended the queue, and nothing brought the music back. Null when the
+     * owner has no server to wait for, or the queue really ends here.
+     */
+    private fun QueueState.awaitedIndex(direction: QueueTravel): Int? =
+        if (waitsForServer) steppedIndex(direction) { true } else null
+
+    private inline fun QueueState.steppedIndex(direction: QueueTravel, eligible: (QueueEntry) -> Boolean): Int? {
         val current = currentIndex ?: return null
         val delta = if (direction == QueueTravel.Forward) 1 else -1
         var target = current
@@ -1227,7 +1252,7 @@ internal class PlaybackQueueController(
                 if (repeatMode != QueueRepeatMode.All || entries.isEmpty()) return null
                 target = if (delta > 0) 0 else entries.lastIndex
             }
-            if (canPlayItem(entries[target].providerItemId)) return target
+            if (eligible(entries[target])) return target
         }
         return null
     }
@@ -1364,6 +1389,9 @@ internal class PlaybackQueueController(
         }
         state.steppedIndex(QueueTravel.Forward)?.let { nextIndex ->
             return startAt(state, nextIndex, terminalEffects)
+        }
+        state.awaitedIndex(QueueTravel.Forward)?.let { nextIndex ->
+            return startAt(state, nextIndex, terminalEffects, allowUnavailableCurrent = true)
         }
         // AutoPlay was asked for more and has not answered yet: its first entry starts on arrival.
         val outstanding = takenAutoplayKey?.takeIf { it != answeredAutoplayKey }

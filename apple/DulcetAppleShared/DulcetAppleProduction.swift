@@ -1131,6 +1131,14 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         return DulcetCoreReaderCancellable(listener: nil) { operation.cancel() }
     }
 
+    func expectServer(_ expected: Bool) {
+        client.expectServer(expected: expected)
+    }
+
+    func observeServerAnswers(_ listener: @escaping @MainActor () -> Void) {
+        client.observeServerAnswers { MainActor.assumeIsolated { listener() } }
+    }
+
     func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
         let operation = client.reconnect { connection in
             let copy = Self.copy(connection)

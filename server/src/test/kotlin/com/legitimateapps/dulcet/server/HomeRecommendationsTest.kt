@@ -67,6 +67,32 @@ class HomeRecommendationsTest {
             assertTrue(extensions.any { it.jsonObject["name"]!!.jsonPrimitive.content=="dulcetHome" })
         } finally { ctx.db.close() }
     }
+    /** The shelves start from what a person has touched; a liked album or artist still brings its songs. */
+    @Test fun `an album or artist liked by itself brings its songs and an only played one does not`() {
+        val ctx = Fixtures.context(Files.createTempDirectory("home-liked"))
+        try {
+            repeat(5) { i -> Fixtures.track(ctx.config.musicFolder.resolve("$i.flac"), tags=mapOf("title" to "Track $i", "album" to "Album $i", "artist" to "Artist $i", "genre" to "Jazz")) }
+            ctx.scanner.scan()
+            val user = ctx.users.create("alice", "password", false)
+            class Song(val id: String, val album: String, val artist: String)
+            val songs = ctx.db.read { query("SELECT id,album_id,artist_id FROM track ORDER BY title") { Song(it.string("id"), it.string("album_id"), it.string("artist_id")) } }
+            val now = System.currentTimeMillis()
+            ctx.db.write {
+                execute("INSERT INTO annotation(user_id,item_type,item_id,starred) VALUES(?,'album',?,?)", user.id, songs[0].album, now)
+                execute("INSERT INTO annotation(user_id,item_type,item_id,rating) VALUES(?,'artist',?,5)", user.id, songs[1].artist)
+                execute("INSERT INTO annotation(user_id,item_type,item_id,play_count,played) VALUES(?,'album',?,9,?)", user.id, songs[2].album, now)
+                execute("INSERT INTO annotation(user_id,item_type,item_id,play_count,played) VALUES(?,'song',?,2,?)", user.id, songs[3].id, now - 5000)
+            }
+            val shelves = ctx.home.shelves(user.id).associateBy { it.id }
+            assertEquals(setOf(songs[0].id, songs[1].id), shelves.getValue("favourites").ids.toSet())
+            assertEquals(setOf(songs[0].id, songs[1].id, songs[3].id), shelves.getValue("dailyMix").ids.toSet())
+            assertEquals(listOf(songs[2].album, songs[3].album), shelves.getValue("recent").ids)
+            assertEquals(listOf(songs[2].album, songs[3].album), shelves.getValue("frequent").ids)
+            assertEquals(songs.map { it.album }.toSet(), shelves.getValue("newest").ids.toSet())
+            assertEquals(5, shelves.getValue("genreStation").ids.size, "a station plays the whole genre, not only what is liked")
+        } finally { ctx.close(); ctx.db.close() }
+    }
+
     @Test fun `REST playlist context records only submitted member plays and merges with API history`() = testApplication {
         val ctx = Fixtures.context(Files.createTempDirectory("home-context"))
         repeat(2) { i -> Fixtures.track(ctx.config.musicFolder.resolve("$i.flac"), tags=mapOf("title" to "Track $i", "album" to "Album")) }

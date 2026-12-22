@@ -110,6 +110,45 @@ class PlaybackQueueOfflineTest {
     }
 
     @Test
+    fun aQueueThatCanWaitForItsServerMovesOnInsteadOfEndingWhenNothingFurtherIsHere() = withQueue { queue, available ->
+        queue.waitsForServer = true
+        available += listOf("first", "second", "third")
+        val start = assertNotNull(queue.replaceAndStart(request(listOf("first", "second", "third"))).startDirective)
+        available.clear()
+        // The song ends during the dropout: the next one is current, for the owner to hold.
+        val second = assertNotNull(
+            queue.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(start.attemptId, 180.seconds)).startDirective,
+        )
+        assertEquals("second", second.itemId.rawId)
+        // Next and Previous then move one song, exactly as they do online.
+        val third = assertNotNull(queue.nextForSession(second.playbackSessionId, shouldAutoPlay = true).startDirective)
+        assertEquals("third", third.itemId.rawId)
+        val back = assertNotNull(queue.previousForSession(third.playbackSessionId, shouldAutoPlay = false).startDirective)
+        assertEquals("second", back.itemId.rawId)
+        assertEquals(false, back.shouldAutoPlay)
+        // Its request finding the server away leaves it current rather than ending the queue.
+        val failed = queue.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(back.attemptId, DomainError.Transport.Unreachable))
+        assertNull(failed.startDirective)
+        assertEquals(back.playbackSessionId, failed.snapshot.currentSession?.playbackSessionId)
+        // The last song still ends the queue.
+        val last = assertNotNull(queue.nextForSession(back.playbackSessionId, shouldAutoPlay = true).startDirective)
+        val finished = queue.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(last.attemptId, 180.seconds))
+        assertNull(finished.startDirective)
+        assertNull(finished.snapshot.currentSession)
+    }
+
+    @Test
+    fun aSongOnThisDeviceStillComesBeforeWaitingForTheServer() = withQueue { queue, available ->
+        queue.waitsForServer = true
+        val ids = listOf("first", "remote", "saved")
+        available += ids
+        val start = assertNotNull(queue.replaceAndStart(request(ids)).startDirective)
+        available -= "remote"
+        val advanced = queue.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(start.attemptId, 180.seconds))
+        assertEquals("saved", advanced.startDirective?.itemId?.rawId)
+    }
+
+    @Test
     fun aPreloadedEntryThatBecomesUnavailableIsDiscardedBeforeHandover() = withQueue { queue, available ->
         available += listOf("first", "next", "last")
         val start = assertNotNull(queue.replaceAndStart(request(listOf("first", "next", "last"))).startDirective)

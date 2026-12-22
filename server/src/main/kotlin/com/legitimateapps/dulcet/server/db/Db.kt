@@ -33,6 +33,20 @@ class Db private constructor(private val connection: Connection, val file: Path?
     /** Coordinate operations that must span several transactions, such as a restore. */
     fun <T> exclusive(block: () -> T): T = lock.withLock(block)
 
+    /**
+     * Gives the disk back what the file no longer uses, when that is most of it. It rewrites what
+     * is left, so it is for a cleanup that has just emptied a large table, never for routine use.
+     */
+    fun releaseUnusedSpace() = lock.withLock {
+        check(connection.autoCommit) { "Cannot shrink the file during a transaction" }
+        connection.createStatement().use { statement ->
+            fun pages(name: String) = statement.executeQuery("PRAGMA $name").use { it.next(); it.getLong(1) }
+            if (pages("freelist_count") * 2 < pages("page_count")) return@withLock
+            statement.execute("VACUUM")
+            statement.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        }
+    }
+
     /** SQLite's online backup includes committed WAL pages without closing existing references. */
     fun checkpoint(destination: Path) = lock.withLock {
         check(connection.autoCommit) { "Cannot checkpoint during a transaction" }
@@ -209,6 +223,8 @@ class Db private constructor(private val connection: Connection, val file: Path?
     }
 
     companion object {
+        private const val PAGE_CACHE_KIB = 64 * 1024
+
         fun open(file: Path): Db {
             file.parent?.let(Files::createDirectories)
             val connection = DriverManager.getConnection("jdbc:sqlite:${file.toAbsolutePath()}")
@@ -217,6 +233,8 @@ class Db private constructor(private val connection: Connection, val file: Path?
                 statement.execute("PRAGMA foreign_keys=ON")
                 statement.execute("PRAGMA synchronous=NORMAL")
                 statement.execute("PRAGMA busy_timeout=5000")
+                // SQLite's own default is 2 MB, which the indexes of one home shelf do not fit in.
+                statement.execute("PRAGMA cache_size=-$PAGE_CACHE_KIB")
             }
             val db = Db(connection, file.toAbsolutePath().normalize())
             Schema.migrate(db)

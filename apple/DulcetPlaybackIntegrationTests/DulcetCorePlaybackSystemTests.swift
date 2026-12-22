@@ -948,6 +948,103 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
+    /// With nothing further on this phone, a song ending or a Next during a dropout ended the queue:
+    /// the music stopped for good and the server's return started nothing. The next song now waits
+    /// for the server and plays when it is back.
+    func testADropoutWithNothingSavedHoldsTheNextSongInsteadOfEndingTheQueue() async throws {
+        for bySkip in [false, true] {
+            let fixture = makeFixture(tracks: ["a", "b", "c"], downloadController: EmptyLocalDownloads())
+            let clock = VirtualRecoveryClock()
+            fixture.controller.routeRecoveryNow = { clock.now }
+            fixture.controller.routeRecoverySleep = { ms in
+                if ms > 0 { try await Task.sleep(for: .seconds(120)) }
+            }
+            fixture.controller.setServerAvailable(true)
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+
+            fixture.controller.setServerAvailable(false)
+            if bySkip { fixture.controller.send(.next) } else { fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120)) }
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.rawId == "b" }
+            let held = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession, "skip \(bySkip): the queue ended in the dropout")
+            XCTAssertEqual(held.rawId, "b")
+            // Its request, where it makes one, meets the same dropout.
+            await fixture.waitFor { fixture.engine.commands.contains { $0.kind == "prepare" && $0.title == "Track b" } }
+            if fixture.engine.commands.contains(where: { $0.kind == "prepare" && $0.title == "Track b" }) {
+                fixture.emit(.failedBeforeStart(attemptID: DulcetPlaybackAttemptID(held.attemptId), error: .transport))
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+            XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed, "skip \(bySkip)")
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.current.id, fixture.tracks[1].id)
+
+            let prepares = fixture.engine.count("prepare")
+            fixture.controller.setServerAvailable(true)
+            let resumed = try await fixture.waitForPrepare(rawID: "b", after: prepares)
+            fixture.emit(.ready(attemptID: resumed, duration: 120, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: resumed, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true, "skip \(bySkip)")
+            XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.queueEntryId, held.queueEntryId)
+        }
+    }
+
+    /// Play Next and Play Later while the server is away keep the song, as they say they did: the
+    /// controller allowed it, and the core's Apple face used to drop that permission on the way.
+    func testPlayNextAndPlayLaterDuringADropoutKeepTheirSongs() async throws {
+        let fixture = makeFixture(tracks: ["a", "b", "c"], downloadController: EmptyLocalDownloads())
+        fixture.controller.setServerAvailable(true)
+        fixture.controller.replaceQueueAndPlay(.init(tracks: [fixture.tracks[0]], sourceKind: .album, sourceID: nil,
+            sourceDisplayName: "System album", startIndex: 0, shuffle: false))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        fixture.controller.setServerAvailable(false)
+        XCTAssertTrue(fixture.controller.edit(.playLater(fixture.addition(["b"]))))
+        XCTAssertTrue(fixture.controller.edit(.playNext(fixture.addition(["c"]))))
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.entries.map(\.rawId), ["a", "c", "b"])
+    }
+
+    /// The app opens and signs in; a song tapped in that second or two waits and then plays. It
+    /// used to say the server could not be reached.
+    func testASongTappedWhileTheAppSignsInStartsWhenItHas() async throws {
+        enum Ending { case connects, pausedThenConnects, fails }
+        for ending in [Ending.connects, .pausedThenConnects, .fails] {
+            let fixture = makeFixture(tracks: ["a", "b"], downloadController: EmptyLocalDownloads(), configuresAccount: false)
+            fixture.controller.configureOffline(account: account(provider))
+            fixture.controller.setConnectionPending(true)
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            await fixture.waitFor { fixture.controller.currentPresentation.status == .preparing }
+            XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.rawId, "a", "\(ending)")
+            XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed, "\(ending)")
+            XCTAssertEqual(fixture.engine.count("prepare"), 0, "\(ending): nothing may be asked before the sign-in")
+            if ending == .pausedThenConnects { fixture.controller.send(.pause) }
+            if ending == .fails {
+                fixture.controller.setConnectionPending(false)
+                await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+                XCTAssertEqual(fixture.controller.currentPresentation.status, .failed)
+                XCTAssertEqual(fixture.engine.count("prepare"), 0)
+                continue
+            }
+            fixture.controller.configure(account: account(provider))
+            fixture.controller.setConnectionPending(false)
+            let attempt = try await fixture.waitForPrepare(rawID: "a")
+            XCTAssertEqual(fixture.engine.count("prepare"), 1, "\(ending)")
+            fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+            if ending == .connects {
+                fixture.emit(.playbackProgressBegan(attemptID: attempt, wallClock: Date(), mediaPosition: 1))
+                await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+                XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
+            } else {
+                await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .paused }
+                XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused, "Pause while waiting is kept")
+            }
+        }
+    }
+
     func testLongOutagePastSixtySecondsResumesAtConfirmedPositionWhenServerReturns() async throws {
         for pausedByListener in [false, true] {
             let fixture = makeFixture(tracks: ["a", "b"])

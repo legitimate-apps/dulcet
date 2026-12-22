@@ -103,6 +103,11 @@ public protocol DulcetLibraryReading: AnyObject {
     func rejectServerIdentity()
     func setOnline(_ reachable: Bool)
     func networkPathRestored()
+    /// Whether signing in to the saved account is under way: songs that would stream then read as
+    /// playable, though the reader sends nothing yet.
+    func expectServer(_ expected: Bool)
+    /// Told each time a reconnect finds the server there, before the open screens are read again.
+    func observeServerAnswers(_ listener: @escaping @MainActor () -> Void)
     func setForeground(_ foreground: Bool)
     func setNetworkConstrained(_ constrained: Bool)
     /// Whether this reader's setup failed -- its database or session could not be built -- said
@@ -118,6 +123,8 @@ public protocol DulcetLibraryReading: AnyObject {
 public extension DulcetLibraryReading {
     func downloadsChanged() {}
     func networkPathRestored() { setOnline(true) }
+    func expectServer(_ expected: Bool) {}
+    func observeServerAnswers(_ listener: @escaping @MainActor () -> Void) {}
     func rejectServerIdentity() { setOnline(false) }
 }
 
@@ -508,6 +515,11 @@ public final class DulcetLibrarySession {
         outcomeSubscription = made.subscribeFavouriteOutcomes { [weak self] outcome in
             self?.receive(outcome)
         }
+        made.observeServerAnswers { [weak self] in
+            guard let self, self.readerGeneration == generation, !self.serverIdentityRejected else { return }
+            // The reconnect's own answer comes once every open screen has been read again.
+            self.onServerConnectionChanged?(true)
+        }
         let carried = carriedPlaylistQuestions?.account == account ? carriedPlaylistQuestions?.questions ?? [] : []
         carriedPlaylistQuestions = nil
         playlists = (made as? any DulcetPlaylistEditing).map { DulcetPlaylistEditor(editing: $0, session: self, carried: carried) }
@@ -518,6 +530,13 @@ public final class DulcetLibrarySession {
         for window in windows.allObjects {
             window.readerChanged()
         }
+    }
+
+    /// The saved account's sign-in began, or ended without a connection. Once connected, the
+    /// reader's own first answer ends it.
+    public func setConnectionPending(_ pending: Bool) {
+        guard mode == .deviceOnly else { return }
+        reader?.expectServer(pending)
     }
 
     /// Stops reading the server without closing the reader: the account went back to saved.

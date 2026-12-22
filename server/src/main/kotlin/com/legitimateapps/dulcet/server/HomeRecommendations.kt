@@ -33,6 +33,8 @@ class HomeRecommendations(private val ctx: ServerContext) {
         require(limit in 1..MAX_ITEMS)
         val turn = DailyTurn(LocalDate.ofInstant(Instant.ofEpochMilli(now), ZoneId.systemDefault()))
         val visible = ctx.access.catalogPredicate(user, "track", "t")
+        // Starts from what this person has played, starred or rated, a few hundred rows, and never
+        // from the library: that read every song on each shelf, 100-200 ms warm and seconds cold.
         // MAX avoids counting the same scrobble both on its album and its songs. Imported song-only
         // history still contributes, including its original last-played timestamp.
         val albums = """SELECT al.id, al.created, al.sort_name,
@@ -40,12 +42,14 @@ class HomeRecommendations(private val ctx: ServerContext) {
             MAX(COALESCE(a.played,0), COALESCE(MAX(s.played),0)) AS played,
             MAX(COALESCE(a.rating,0), COALESCE(MAX(s.rating),0)) AS rating,
             MAX(COALESCE(a.starred,0), COALESCE(MAX(s.starred),0)) AS starred
-            FROM album al JOIN track t ON t.album_id=al.id
+            FROM (SELECT item_id AS id FROM annotation WHERE user_id=? AND item_type='album'
+                UNION SELECT h.album_id FROM annotation n CROSS JOIN track h ON h.id=n.item_id WHERE n.user_id=? AND n.item_type='song') heard
+            CROSS JOIN album al ON al.id=heard.id CROSS JOIN track t ON t.album_id=al.id
             LEFT JOIN annotation a ON a.user_id=? AND a.item_type='album' AND a.item_id=al.id
             LEFT JOIN annotation s ON s.user_id=? AND s.item_type='song' AND s.item_id=t.id
             WHERE $visible GROUP BY al.id"""
         fun albumIds(where: String, order: String, vararg args: Any?) = ctx.db.read {
-            query("SELECT id FROM ($albums) WHERE $where ORDER BY $order, id LIMIT ?", user, user, *args, limit) { it.string("id") }
+            query("SELECT id FROM ($albums) WHERE $where ORDER BY $order, id LIMIT ?", user, user, user, user, *args, limit) { it.string("id") }
         }
         // A song's explicit rating wins over its album/artist. Zero means unrated, and a low
         // rating is a veto for new personal picks, even when old plays or inherited stars exist.
@@ -58,11 +62,22 @@ class HomeRecommendations(private val ctx: ServerContext) {
             LEFT JOIN annotation ar ON ar.user_id=a_user.id AND ar.item_type='artist' AND ar.item_id=t.artist_id"""
         // Bind the user once for every annotation join, including album/artist-only favourites.
         val trackSource = "track t JOIN user a_user ON a_user.id=? $signals"
+        // The only songs that can carry any affinity: played, starred or rated, or on an album or
+        // by an artist that is starred or rated. A play counts for the song alone.
+        val likedSource = """(SELECT item_id AS id FROM annotation WHERE user_id=? AND item_type='song'
+            UNION SELECT h.id FROM annotation n CROSS JOIN track h ON h.album_id=n.item_id
+                WHERE n.user_id=? AND n.item_type='album' AND (n.starred IS NOT NULL OR n.rating>0)
+            UNION SELECT h.id FROM annotation n CROSS JOIN track h ON h.artist_id=n.item_id
+                WHERE n.user_id=? AND n.item_type='artist' AND (n.starred IS NOT NULL OR n.rating>0)) liked_id
+            CROSS JOIN track t ON t.id=liked_id.id JOIN user a_user ON a_user.id=? $signals"""
+        val likedUser = arrayOf<Any?>(user, user, user, user)
         // Today's turn through every song that qualifies. Places are worked out for the largest shelf, so a
         // longer answer starts with the shorter one.
-        fun tracks(where: String, vararg args: Any?, weight: (Candidate) -> Double = { 1.0 }): List<String> {
+        fun tracks(where: String, vararg args: Any?, liked: Boolean = false, weight: (Candidate) -> Double = { 1.0 }): List<String> {
+            val source = if (liked) likedSource else trackSource
+            val users = if (liked) likedUser else arrayOf<Any?>(user)
             val pool = ctx.db.read {
-                query("SELECT t.id,$affinity FROM $trackSource WHERE ($where) AND $eligible AND $visible", user, *args) { Candidate(it.stringOrNull(1)!!, it.long(2)) }
+                query("SELECT t.id,$affinity FROM $source WHERE ($where) AND $eligible AND $visible", *users, *args) { Candidate(it.stringOrNull(1)!!, it.long(2)) }
             }
             // A genre can hold a third of the library, so titles are read only as far down the order as the shelf needs.
             val songs = turn.order(pool, Candidate::id, weight).asSequence().chunked(DETAIL_ROWS).flatMap { part ->
@@ -79,12 +94,12 @@ class HomeRecommendations(private val ctx: ServerContext) {
             ).take(limit).map { it.id }
         }
         val topArtist by lazy { ctx.db.read {
-            string("SELECT t.artist_id FROM $trackSource WHERE $visible AND $eligible AND $affinity>0 GROUP BY t.artist_id ORDER BY SUM($affinity) DESC,t.artist_id LIMIT 1", user)
+            string("SELECT t.artist_id FROM $likedSource WHERE $visible AND $eligible AND $affinity>0 GROUP BY t.artist_id ORDER BY SUM($affinity) DESC,t.artist_id LIMIT 1", *likedUser)
         } }
         val topGenre by lazy { ctx.db.read {
             // Finds the liked songs first: joined directly, SQLite starts from every genre tag and looks each song up.
-            string("""WITH liked AS MATERIALIZED (SELECT t.id,$affinity AS affinity FROM $trackSource WHERE $visible AND $eligible AND $affinity>0)
-                SELECT g.genre FROM liked l CROSS JOIN track_genre g ON g.track_id=l.id GROUP BY g.genre ORDER BY SUM(l.affinity) DESC,g.genre LIMIT 1""", user)
+            string("""WITH liked AS MATERIALIZED (SELECT t.id,$affinity AS affinity FROM $likedSource WHERE $visible AND $eligible AND $affinity>0)
+                SELECT g.genre FROM liked l CROSS JOIN track_genre g ON g.track_id=l.id GROUP BY g.genre ORDER BY SUM(l.affinity) DESC,g.genre LIMIT 1""", *likedUser)
         } }
         return buildList {
             fun pick(id: String, title: String, reason: String, type: String, ids: () -> List<String>) {
@@ -104,12 +119,17 @@ class HomeRecommendations(private val ctx: ServerContext) {
                 }
             }
             pick("frequent", "Heavy Rotation", "Albums with the most plays", "album") { albumIds("plays>0", "plays DESC, played DESC") }
-            pick("newest", "New on Your Server", "Recently added to your server", "album") { albumIds("1=1", "created DESC, sort_name COLLATE NOCASE") }
+            pick("newest", "New on Your Server", "Recently added to your server", "album") {
+                ctx.db.read {
+                    query("""SELECT al.id FROM album al WHERE EXISTS(SELECT 1 FROM track t WHERE t.album_id=al.id AND $visible)
+                        ORDER BY al.created DESC, al.sort_name COLLATE NOCASE, al.id LIMIT ?""", limit) { it.string("id") }
+                }
+            }
             pick("rediscover", "Rediscover", "Loved, highly rated or played often; unheard for 30 days", "album") {
                 albumIds("(starred>0 OR rating>=4 OR plays>=3) AND played<?", "played ASC, plays DESC", now-30L*86_400_000)
             }
-            pick("dailyMix", "Daily Mix", "A daily rotation of your plays, stars and ratings", "track") { tracks("$affinity>0") { sqrt(it.affinity.toDouble()) } }
-            pick("favourites", "Favourites Mix", "Tracks you starred or rated four stars and above", "track") { tracks("a.starred IS NOT NULL OR aa.starred IS NOT NULL OR ar.starred IS NOT NULL OR $rating>=4") }
+            pick("dailyMix", "Daily Mix", "A daily rotation of your plays, stars and ratings", "track") { tracks("$affinity>0", liked = true) { sqrt(it.affinity.toDouble()) } }
+            pick("favourites", "Favourites Mix", "Tracks you starred or rated four stars and above", "track") { tracks("a.starred IS NOT NULL OR aa.starred IS NOT NULL OR ar.starred IS NOT NULL OR $rating>=4", liked = true) }
             pick("artistStation", "From Your Artists", "More from an artist you play, star or rate", "track") {
                 topArtist?.let { tracks("t.artist_id=?", it) } ?: emptyList()
             }

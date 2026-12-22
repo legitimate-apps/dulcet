@@ -739,6 +739,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var reconnectForeground = true
     private var reconnectReachable = true
     private var savedReconnectEnabled = false
+    private var savedConnectionPending = false
     private var generation = 0
     private let localNetworkAccess: (any DulcetLocalNetworkAccessProbing)?
     /// Watching for local-network access to be granted after a connection it blocked.
@@ -1021,7 +1022,17 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         if restoredForReader != nil {
             savedReconnectEnabled = true
             requestSavedReconnect()
+            if currentSnapshot.accountConnection == .connecting { setSavedConnectionPending(true) }
         }
+    }
+
+    /// The first sign-in after opening the app. Until it ends, songs read as they will once it
+    /// has, and one tapped now waits for it; a later retry of a server known to be away does not.
+    private func setSavedConnectionPending(_ pending: Bool) {
+        guard pending != savedConnectionPending else { return }
+        savedConnectionPending = pending
+        librarySession?.setConnectionPending(pending)
+        playbackController?.setConnectionPending(pending)
     }
 
     private func cancelReconnectRetry() {
@@ -1857,6 +1868,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             refusedQueueEdits: refusedQueueEdits,
             queueEditConfirmation: queueEditConfirmation
         )
+        if status != .connecting { setSavedConnectionPending(false) }
         snapshotHandler?(currentSnapshot)
     }
 

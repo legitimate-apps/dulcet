@@ -3495,6 +3495,15 @@ first observation that the account became unreachable while the OS still has a n
 updates account availability before delivering that failure; the core can then continue onto a local
 successor. Authentication, trust and other account failures retain their existing ownership.
 
+When nothing further is on this device and the account is connected, a song that ends and a Next or
+Previous still move the queue by one entry. The entry is held for the server as an interrupted song is
+(§12.1), and plays when the server answers; only the last entry's end finishes the queue. A saved
+account with no connection has nothing to wait for, and its queue finishes as before.
+
+A song chosen while the app is still signing in to its saved account waits for that sign-in. It is the
+queue's current song at once, shown as opening; Pause is kept. It starts when the sign-in ends, or
+says why it cannot if the sign-in fails.
+
 Try Again may probe only the selected entry when OS connectivity and the account contact
 gate permit it. That permission does not make remote-only successors eligible. A retry that starts
 from a validated local file preserves the last observed server loss; only actual playback progress
@@ -4971,6 +4980,8 @@ Its rows cannot drive look-ahead or anchors. The checked page replaces the previ
    included — is reported and never skips the next outbox or step 2;
 2. read the catalog epoch (two requests); a changed epoch makes every cached catalog read stale by
    comparison (§16.11 rule 2);
+   **the server is there from this answer on**: the shell and the player are told now, not after the
+   steps below, and rows read as streamable;
 3. revalidate the visible screen (§16.11 rule 3) — which, for a window whose stored epoch differs,
    is the rebase of §16.12 — and re-read, once, each list that a flush run while the reader was
    offline changed on the server and could not re-read then, unless this step revalidated a screen
@@ -8594,6 +8605,25 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-22 — The server counts as there when it answers, and a dropout no longer ends the queue (§14.5.1, §16.14).**
+OBSERVED on an iPhone on good Wi-Fi: opening the app took six seconds to say it was connected. The
+server had answered after one; the reader then read twelve home shelves one after another and reported
+the connection last. Open screens are now read side by side, one request below the bound so that a page
+opened meanwhile does not wait, and the answer is told first. While the saved account signs in, songs read
+as streamable, and one tapped then waits for the sign-in. Separately, a song that ended while the
+server was away, or a Next pressed then, finished the queue when no later song was on the device, so
+the music did not come back with the server. The queue now moves on and holds. Android keeps its
+earlier behaviour for both.
+
+**2026-12-22 — Dulcet Server's journal keeps one row per entity, and home shelves start from the listener (§29, §30).**
+OBSERVED on a server with 39,766 songs: the change journal held 39.5 million rows, 8 GB, because every
+row was kept for the whole retention time and any new or changed folder picture journalled every song.
+Readers only ever took an entity's newest row. A later change to a catalog entity now replaces its
+earlier row, a picture journals the albums, artists and songs that show it, and a journal that has
+already grown is rebuilt once at start; no cursor, revision or instance id changes. The personal
+shelves of `getDulcetHome` read every song for each shelf, 100–250 ms warm and 4.5 s after a quiet spell. They now
+start from what the listener has played, starred or rated, with the same results.
 
 **2026-12-22 — A chosen letter goes to the top, and rows arriving above hold the list still (§16.12).**
 OBSERVED on an iPhone against Dulcet Server: choosing D, S or T in Songs left the list two to a dozen rows
@@ -17546,7 +17576,8 @@ apps use `start=now`, not a snapshot. The OpenSubsonic path keeps every rule it 
   audio-content fingerprint that ignores tags, plus a path mapping for moves), with existing ids
   carried over.
 - Write a journal row in the same transaction as every catalog and user-state change, and keep at
-  least 90 days of it. Keep `instanceId` outside the database, regenerate it whenever journal
+  least 90 days of it. A catalog entity needs only its newest row: the feed skips one with a later row
+  for the same entity. Keep `instanceId` outside the database, regenerate it whenever journal
   continuity cannot be proven (a restore, a copy, a rollback), and embed it in cursors, revisions
   and ETags. Mint ids randomly so a restore can never reissue one. Keep the merge mapping for as
   long as the server runs. Signed media URLs live six hours; signed artwork URLs a week.

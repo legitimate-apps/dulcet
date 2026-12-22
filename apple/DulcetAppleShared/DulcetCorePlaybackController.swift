@@ -238,6 +238,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The attempt that already waited for the download store: it starts with what the store
     /// has, so a store that settles without reading its files (an error) cannot hold it.
     private var attemptSettledLocalMedia: String?
+    /// The attempt waiting for the saved account to finish signing in, and how to start it then.
+    private var startAwaitingConnection: (attemptID: String, start: @MainActor () -> Void)?
+    /// Signing in to the saved account is under way, so this controller's wire is still to come.
+    private var connectionPending = false
+    /// Play or Pause pressed while a start waits for the download store or for the sign-in.
     private var localMediaPlaybackIntent: (attemptID: String, play: Bool)?
     /// How long a start waits for the download store before going ahead without it.
     var localMediaSettleLimit: Duration = .seconds(10)
@@ -413,6 +418,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         pendingStarts = [:]
         activeDirectiveIdentity = nil
         attemptAwaitingLocalMedia = nil
+        startAwaitingConnection = nil
         attemptSettledLocalMedia = nil
         currentRemoteAttemptID = nil
         let session = queueClient.snapshot().snapshot?.currentSession
@@ -541,6 +547,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         guard pendingStarts[session.attemptId] == nil, attemptAwaitingLocalMedia != session.attemptId,
+              startAwaitingConnection?.attemptID != session.attemptId,
               pendingSeek == nil, unreportedJump?.attemptID != session.attemptId,
               // A recovered song that was paused meanwhile keeps its hold until it plays again.
               routeRecoveryTask == nil, heldRouteFailureAttempt == nil || !routePlaybackWanted,
@@ -928,6 +935,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         publish(queueClient.snapshot())
         if !sameBinding { restorePersistedQueue(with: [], catalogCoverage: .partial) }
         else if openedWire { restoreUnreadSelection() }
+        startWhatAwaitedConnection()
+    }
+
+    /// Signing in to the saved account began or ended. `configure(account:)` ends it well; ended
+    /// here with a song still waiting, the sign-in failed, and the song's own start says so.
+    func setConnectionPending(_ pending: Bool) {
+        connectionPending = pending
+        if !pending { startWhatAwaitedConnection() }
+    }
+
+    private func startWhatAwaitedConnection() {
+        guard let waiting = startAwaitingConnection, wireClient != nil || !connectionPending else { return }
+        startAwaitingConnection = nil
+        guard isCurrentStart(waiting.attemptID) else { return }
+        waiting.start()
     }
 
     func setNetworkAvailable(_ available: Bool) {
@@ -1035,6 +1057,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // With it, passive continuation considers only local files while the server is absent.
         queueClient.setNetworkAvailable(available:
             networkAvailable && (serverAvailable || downloadController == nil) && wireClient != nil)
+        queueClient.setWaitsForServer(waits: wireClient != nil)
     }
 
     private func cacheWrapper(
@@ -1332,6 +1355,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 _ = queueClient.recordPlayRequested(playbackSessionId: sessionID)
                 return
             }
+            if startAwaitingConnection?.attemptID == session.attemptId {
+                localMediaPlaybackIntent = (session.attemptId, true)
+                routePlaybackWanted = true
+                _ = queueClient.recordPlayRequested(playbackSessionId: sessionID)
+                publishPreparing()
+                return
+            }
             guard queueClient.acceptsCommand(
                 playbackSessionId: sessionID,
                 requiresSeekable: false
@@ -1374,6 +1404,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 _ = queueClient.recordStartPauseRequested(playbackSessionId: sessionID, attemptId: session.attemptId)
                 return
             }
+            if startAwaitingConnection?.attemptID == session.attemptId {
+                localMediaPlaybackIntent = (session.attemptId, false)
+                routePlaybackWanted = false
+                _ = queueClient.recordStartPauseRequested(playbackSessionId: sessionID, attemptId: session.attemptId)
+                publishPreparing()
+                return
+            }
             // A skip names its entry while the media opens, with Pause on offer; the engine has no
             // item yet and would refuse a pause, and the start would then play regardless. The
             // pending start takes the Pause instead: the entry opens paused, and Play starts it.
@@ -1395,7 +1432,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             send(currentPresentation.nowPlaying?.isPlaying == true ? .pause : .play)
         case .next:
             clearCurrentEntryRecoveryBudget()
-            startOrStop(queueClient.nextForSession(playbackSessionId: sessionID, shouldAutoPlay: skipKeepsPlaying))
+            startOrStop(queueClient.nextForSession(playbackSessionId: sessionID, shouldAutoPlay: skipKeepsPlaying),
+                asksServer: true)
         case .previous:
             clearCurrentEntryRecoveryBudget()
             guard queueClient.acceptsCommand(playbackSessionId: sessionID, requiresSeekable: false) else { return }
@@ -1405,7 +1443,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             case "move":
                 pendingSeek = nil
                 startOrStop(queueClient.previousForSession(playbackSessionId: sessionID,
-                    shouldAutoPlay: skipKeepsPlaying))
+                    shouldAutoPlay: skipKeepsPlaying), asksServer: true)
             case "replay":
                 pendingSeek = nil
                 startOrStop(queueClient.replayCurrent(shouldAutoPlay: skipKeepsPlaying))
@@ -1453,7 +1491,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// failure may be old. Play Next and Play Later keep their rows by the same rule. It authorizes
     /// only that action, so passive continuation keeps its observed availability. Saved/device-only accounts have no wire; OS-offline
     /// devices cannot authorize a probe.
-    private var permitsRemoteProbe: Bool { networkAvailable && wireClient != nil }
+    /// While the saved account is still signing in, a song tapped then waits for it (`startKnownTrack`).
+    private var permitsRemoteProbe: Bool { networkAvailable && (wireClient != nil || connectionPending) }
 
     /// Try Again. The core decides what that is (spec §12.1): after a failure before start, a new
     /// attempt inside the same session; after a track that stopped partway, a new attempt inside
@@ -1508,15 +1547,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     /// Next past the last entry finalizes the session and starts nothing; the engine must then
     /// stop too, or the audio would keep playing under a stopped presentation.
-    private func startOrStop(_ transition: ApplePlaybackQueueTransitionDto) {
+    /// `asksServer` for Next and Previous: with nothing further on this device the queue moves to
+    /// the next song anyway and asks for it, and a skip while playing then waits out a dropout as
+    /// a song reached by itself does, rather than ending the music.
+    private func startOrStop(_ transition: ApplePlaybackQueueTransitionDto, asksServer: Bool = false) {
         if transition.startDirective == nil, transition.snapshot?.currentSession == nil {
             retireStart()
             engine.withdrawPausedSelection(for: nil)
             abandonPreload(reason: "queue-finished")
             execute(.stop(commandID: commandID("queue-finished")))
         }
-        start(transition.startDirective, presentsPausedSelection: transition.startDirective?.shouldAutoPlay == false,
-            handsOverPlayback: transition.startDirective?.shouldAutoPlay == true)
+        let plays = transition.startDirective?.shouldAutoPlay == true
+        start(transition.startDirective, allowsUnavailableServerProbe: asksServer && permitsRemoteProbe,
+            presentsPausedSelection: transition.startDirective?.shouldAutoPlay == false,
+            continuingAtBoundary: asksServer && plays && !serverAvailable,
+            handsOverPlayback: plays)
     }
 
     // MARK: Queue editing (spec §14.1, §14.2)
@@ -1680,6 +1725,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         preservingRouteRecovery: Bool = false, presentsPausedSelection: Bool = false,
         continuingAtBoundary: Bool = false, handsOverPlayback: Bool = false) {
         attemptAwaitingLocalMedia = nil
+        startAwaitingConnection = nil
         startsAt = directive.flatMap { $0.resumePositionMilliseconds > 0 ? ($0.attemptId, $0.resumePositionMilliseconds) : nil }
         guard let directive else {
             artworkFetchGate?.endAll()
@@ -1904,6 +1950,19 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 try? await Task.sleep(for: limit)
                 resume()
             }
+            return
+        }
+        if wireClient == nil, connectionPending, networkAvailable, allowsUnavailableServerProbe {
+            artworkFetchGate?.end(id: directive.attemptId)
+            // The app has just opened and is still signing in. The song is the queue's already, so
+            // it is shown as opening, and starts the moment this controller may ask the server --
+            // or says why it can't, if the sign-in fails.
+            Self.startLog.notice("start stage waits for sign-in")
+            startAwaitingConnection = (directive.attemptId, { [weak self] in
+                self?.start(directive, allowsUnavailableServerProbe: allowsUnavailableServerProbe,
+                    presentsPausedSelection: presentsPausedSelection, handsOverPlayback: handsOverPlayback)
+            })
+            publishPreparing()
             return
         }
         Self.log.notice("start source eligibility remote=\(canReachServer, privacy: .public) network=\(self.networkAvailable, privacy: .public) server=\(self.serverAvailable, privacy: .public) wanted=\(shouldAutoPlay, privacy: .public)")

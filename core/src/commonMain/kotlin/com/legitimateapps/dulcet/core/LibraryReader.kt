@@ -12,6 +12,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -266,7 +267,29 @@ internal class LibraryReader(
         }
     }
 
+    /**
+     * The app has just opened on its saved account and signing in is still under way: nothing may
+     * be read yet, and nothing suggests the server is away. Songs that would stream are offered as
+     * they will be a moment later, instead of every row going from unavailable to available on
+     * each launch. The first answer or failure ends it.
+     */
+    private var expectsServer = false
+
+    /** [expectsServer], from the owner of the sign-in: true as one starts, false when it fails. */
+    fun expectServer(expected: Boolean) {
+        checkConfined()
+        val before = songsCanStream
+        expectsServer = expected && !connected
+        if (songsCanStream == before) return
+        visibleHandles().forEach(ReaderHandle::republish)
+        localPlayabilityChanged?.invoke()
+    }
+
+    /** Whether a song that is not on this device can be offered as one that plays. */
+    internal val songsCanStream: Boolean get() = if (online) !serverUnreachable else expectsServer
+
     private fun changeOnline(value: Boolean) {
+        expectsServer = false
         if (value && !connected) breaker.reset()
         connected = value
         serverUnreachable = false
@@ -500,10 +523,10 @@ internal class LibraryReader(
     /**
      * Reconnect or return to the foreground online (§16.14), and the ONLY way back [online]. In this
      * order and nothing else: flush the outboxes (user-authored data first); read the catalog epoch;
-     * then — only if that reading succeeded — mark the reader online and revalidate the visible
-     * screen: every open handle, then every other visible surface ([addVisibleSurface]: open
-     * searches); and, only if the epoch changed, re-read the albums that contain downloads, one at
-     * a time. No catch-up walk, no bulk refetch, nothing re-read because it is old.
+     * then — only if that reading succeeded — mark the reader online, tell [serverAnswered], and
+     * revalidate the visible screen: every open handle side by side, then every other visible
+     * surface ([addVisibleSurface]: open searches); and, only if the epoch changed, re-read the
+     * albums that contain downloads, one at a time. No catch-up walk, no bulk refetch, nothing re-read because it is old.
      *
      * **The offline-to-online transition.** For a reader that was offline, nothing reads the
      * server until the epoch reading has succeeded: it stays offline — every window and search
@@ -556,6 +579,12 @@ internal class LibraryReader(
 
     /** Optional shell observation, including retries that have no explicit caller or open window. */
     internal var reconnectObserver: ((ReaderConnectionOutcome) -> Unit)? = null
+
+    /**
+     * Told on the reader's thread each time a reconnect's epoch reading succeeds, before the open
+     * screens are read again. [reconnectObserver] and the reconnect's own outcome come after them.
+     */
+    internal var serverAnswered: (() -> Unit)? = null
 
     private fun startReconnect(): Deferred<ReaderConnectionOutcome> {
         inFlightReconnect?.let { return it }
@@ -611,7 +640,18 @@ internal class LibraryReader(
                     // not revalidated by it, however fresh its own read made it (§16.14 step 3).
                     listenNow.invalidate()
                     val revalidated = visibleHandles()
-                    revalidated.forEach { it.revalidate(RevalidateCause.Reconnect) }
+                    // The server is there from this reading on. Whoever only needs to know that —
+                    // playback, a song tapped while the app was still connecting — is told now, and
+                    // not after every open shelf has been read again.
+                    try { serverAnswered?.invoke() } catch (failure: Throwable) { uncaughtFailures += failure }
+                    // Side by side, so one slow shelf no longer holds back the ones after it, and one
+                    // request short of the bound, so the page a person opens now need not wait for them.
+                    val lanes = Semaphore((config.serverConcurrency - 1).coerceAtLeast(1))
+                    coroutineScope {
+                        revalidated.forEach { handle ->
+                            launch { lanes.withPermit { handle.revalidate(RevalidateCause.Reconnect) } }
+                        }
+                    }
                     revalidateSurfaces()
                     makeOwedListRereads(revalidated.mapTo(mutableSetOf()) { it.query })
                     if (baseline.epochKey == null || baseline.epochKey != reading.epoch.key) recheckDownloadedAlbums()
@@ -664,6 +704,7 @@ internal class LibraryReader(
      * shown for what it is and waits for a report, the foreground or the person.
      */
     private fun afterFailedRead(error: DomainError) {
+        expectServer(false)
         if (online || !reachable) return
         val floor = error.automaticRetryFloorMillis()
         if (floor == null) {
@@ -793,6 +834,7 @@ internal class LibraryReader(
     fun setOnline(reachable: Boolean, newPath: Boolean = false) {
         checkConfined()
         this.reachable = reachable
+        if (!reachable) expectServer(false)
         if (reachable) {
             if (newPath) {
                 networkPathRevision += 1
@@ -1380,7 +1422,7 @@ internal class LibraryReader(
 
     internal fun trackPlayability(rawId: String, downloaded: Set<String>): LibraryPlayability = when {
         rawId in downloaded -> LibraryPlayability.Downloaded
-        online && !serverUnreachable -> LibraryPlayability.Streamable
+        songsCanStream -> LibraryPlayability.Streamable
         else -> LibraryPlayability.UnavailableOffline
     }
 }

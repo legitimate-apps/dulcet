@@ -130,6 +130,7 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     var knownTasks: [Int: SessionTask] = [:]
     var completedTaskIdentifiers: Set<Int> = []
     var authorizedTaskGenerations: [Int: Int] = [:]
+    var allowsResumeByTaskIdentifier: [Int: Bool] = [:]
     var latestDeliveryTokens: [String: UUID] = [:]
     var deliveryAuthorities: [Int: DeliveryAuthority] = [:]
     var completedDownloadDelivery: (@MainActor (@escaping @MainActor () -> Void) -> Void)?

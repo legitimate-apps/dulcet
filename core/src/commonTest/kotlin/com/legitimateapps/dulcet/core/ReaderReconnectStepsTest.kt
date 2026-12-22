@@ -43,6 +43,67 @@ class ReaderReconnectStepsTest {
     private fun LibraryFreshness.label(): String =
         (this as? LibraryFreshness.Cached)?.reason?.let { "cached(" + it::class.simpleName + ")" } ?: this::class.simpleName.orEmpty()
 
+    // ---- The server's answer is told at once, and the screens read side by side --------------------------
+
+    /**
+     * Opening the app used to re-read every shelf one after another and only then say the server
+     * was there: six seconds on a phone whose server had answered after one (OBSERVED 2026-12-22).
+     */
+    @Test
+    fun theServersAnswerIsToldBeforeAnyOpenScreenIsReadAgainAndTheScreensReadSideBySide() = sessionTest { env ->
+        val session = env.session()
+        session.setOnline(false)
+        val shelves = listOf(AlbumListType.Newest, AlbumListType.Recent, AlbumListType.Frequent, AlbumListType.Random)
+        shelves.forEach { session.reader.open(LibraryQuery.AlbumList(it)) {} }
+        advanceUntilIdle()
+        var toldAt: List<String>? = null
+        session.reader.serverAnswered = { toldAt = env.server.log.map { it.endpoint } }
+        env.server.holdBeforeApply += "getAlbumList2"
+        val run = env.scope.launch { session.reader.reconnect() }
+        advanceUntilIdle()
+        assertEquals(0, toldAt?.count { it == "getAlbumList2" }, "the answer waited for a screen's read")
+        assertTrue(toldAt.orEmpty().contains("getScanStatus"), "fixture: the reader had read the epoch")
+        assertEquals(3, env.server.heldCount, "three shelves read at once, one request short of the bound")
+        // The fourth request is there for the page a person opens meanwhile.
+        session.reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName)) {}
+        advanceUntilIdle()
+        assertEquals(4, env.server.heldCount, "a page opened now waited behind the shelves")
+        env.server.holdBeforeApply.clear()
+        env.server.release()
+        advanceUntilIdle()
+        assertTrue(run.isCompleted)
+        assertTrue(shelves.all { type -> env.server.log.any { it.parameters["type"] == type.wireName } })
+    }
+
+    /** While the saved account signs in, a song reads as it will once it has; a failure ends that. */
+    @Test
+    fun songsReadAsPlayableWhileTheSignInRunsAndNotAfterItFails() = sessionTest { env ->
+        val session = primed(env)
+        session.reader.open(LibraryQuery.Album(albumId(3))) {}.also { advanceUntilIdle() }.close()
+        session.setOnline(false)
+        val pubs = Recorder<LibraryPublication>(env.server)
+        fun playability() = pubs.last.items.filterIsInstance<LibraryItem.Track>().map { it.playability }.distinct()
+        session.reader.open(LibraryQuery.Album(albumId(3)), pubs)
+        advanceUntilIdle()
+        assertEquals(listOf(LibraryPlayability.UnavailableOffline), playability())
+        val sent = env.server.log.size
+        session.reader.expectServer(true)
+        assertEquals(listOf(LibraryPlayability.Streamable), playability())
+        assertEquals(sent, env.server.log.size, "expecting the server sent it something")
+        session.reader.expectServer(false)
+        assertEquals(listOf(LibraryPlayability.UnavailableOffline), playability())
+        // An unreachable report ends it, and so does the first answer, which makes it true.
+        session.reader.expectServer(true)
+        session.setOnline(false)
+        assertEquals(listOf(LibraryPlayability.UnavailableOffline), playability())
+        session.reader.expectServer(true)
+        session.reader.reconnect()
+        advanceUntilIdle()
+        assertEquals(listOf(LibraryPlayability.Streamable), playability())
+        session.setOnline(false)
+        assertEquals(listOf(LibraryPlayability.UnavailableOffline), playability())
+    }
+
     // ---- A failure inside the sequence strands nothing ----------------------------------------------------
 
     /**

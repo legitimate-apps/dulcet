@@ -138,6 +138,11 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
         return RecordingCancellable()
     }
 
+    private(set) var expectsServer: [Bool] = []
+    private(set) var serverAnswered: (@MainActor () -> Void)?
+    func expectServer(_ expected: Bool) { expectsServer.append(expected) }
+    func observeServerAnswers(_ listener: @escaping @MainActor () -> Void) { serverAnswered = listener }
+
     func connect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
         events.append("connect")
         connectCompletions.append(completion)
@@ -2141,6 +2146,31 @@ func aReconnectLeftRunningByAReplacedReaderDoesNotHoldBackTheNewReadersReconnect
     session.reconnect()
     #expect(second.events.filter { $0 == "reconnect" }.count == 1,
             "the new reader reconnects: \(second.events)")
+}
+
+/// Playback hears that the server is there when it answers, not once every open shelf has been
+/// read again: that came six seconds after opening the app (OBSERVED on an iPhone, 2026-12-22).
+@Test @MainActor
+func theServersAnswerReachesPlaybackBeforeTheReconnectCompletes() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory, reachability: ManualReachability(), delays: ManualDelays())
+    var serverConnected: [Bool] = []
+    session.onServerConnectionChanged = { serverConnected.append($0) }
+    session.open(account: readerAccount, mode: .deviceOnly)
+    let reader = try #require(factory.made.first)
+    session.setConnectionPending(true)
+    #expect(reader.expectsServer == [true])
+    session.open(account: readerAccount, mode: .connected)
+    session.setConnectionPending(false)
+    #expect(reader.expectsServer == [true], "signed in, the reader's own first answer ends the wait")
+    #expect(serverConnected.isEmpty)
+    reader.serverAnswered?()
+    #expect(serverConnected == [true], "the reconnect is still reading the shelves")
+
+    session.rejectServerIdentity()
+    serverConnected = []
+    reader.serverAnswered?()
+    #expect(serverConnected.isEmpty, "an answer from a server that is not this account's says nothing")
 }
 
 /// A new network path retires the reconnect running on the old one, and that reconnect answers

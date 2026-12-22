@@ -266,4 +266,42 @@ class ScannerJournalAmplificationTest {
             assertTrue(c.ctx.db.read {long("SELECT COUNT(*) FROM api_journal WHERE seq>? AND type='track' AND id=(SELECT id FROM track WHERE path='album-1/song.flac')",head)}>0,"Inherited track artwork must invalidate")
         }
     }
+    /** A cover in one album's folder is about that album; it used to journal every song there is. */
+    @Test fun oneAlbumsNewOrReplacedPictureLeavesTheOtherAlbumsSongsAlone() {
+        catalog().use { c ->
+            fun songs(after:Long)=c.ctx.db.read {query("SELECT DISTINCT t.path FROM api_journal j JOIN track t ON t.id=j.id WHERE j.type='track' AND j.seq>? ORDER BY t.path",after) {it.string("path")}}
+            fun expected(index:Int)=setOf("album" to id(c,"album","Album $index"),"artist" to id(c,"artist","Artist $index"))
+            c.ctx.scanner.scan(force=false)
+            var head=c.ctx.journal.head()
+            Fixtures.jpeg(c.files[0].resolveSibling("cover.jpg"),64)
+            c.ctx.scanner.scan(force=false)
+            assertEquals(listOf("album-1/song.flac"),songs(head));assertEquals(expected(1),changes(c,head,"one-cover-added"))
+            // A whole new album arrives with its own cover: only it is news.
+            head=c.ctx.journal.head()
+            Fixtures.track(c.ctx.config.musicFolder.resolve("album-4/song.flac"),0.2,tags(4))
+            Fixtures.jpeg(c.ctx.config.musicFolder.resolve("album-4/cover.jpg"),64)
+            assertEquals(1,c.ctx.scanner.scan(force=false)!!.added)
+            assertEquals(listOf("album-4/song.flac"),songs(head));assertEquals(expected(4),changes(c,head,"album-with-cover-added"))
+            // The cover above two discs belongs to both.
+            head=c.ctx.journal.head()
+            Files.createDirectories(c.ctx.config.musicFolder.resolve("album-2/disc 2"))
+            Files.move(c.files[1],c.ctx.config.musicFolder.resolve("album-2/disc 2/song.flac"))
+            c.ctx.scanner.scan(force=false)
+            head=c.ctx.journal.head()
+            Fixtures.jpeg(c.files[1].resolveSibling("cover.jpg"),64)
+            c.ctx.scanner.scan(force=false)
+            assertEquals(listOf("album-2/disc 2/song.flac"),songs(head))
+            // A removed cover is news for its album too.
+            head=c.ctx.journal.head()
+            Files.delete(c.files[0].resolveSibling("cover.jpg"))
+            c.ctx.scanner.scan(force=false)
+            assertEquals(listOf("album-1/song.flac"),songs(head));assertEquals(expected(1),changes(c,head,"one-cover-removed"))
+            // A server updated from one that kept no list cannot tell which picture changed.
+            c.ctx.db.write {execute("DELETE FROM meta WHERE key='folder_art_sources_v1'")}
+            head=c.ctx.journal.head()
+            Fixtures.jpeg(c.files[2].resolveSibling("cover.jpg"),64)
+            c.ctx.scanner.scan(force=false)
+            assertEquals(4,songs(head).size)
+        }
+    }
 }
