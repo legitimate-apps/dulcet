@@ -5312,6 +5312,60 @@
       }
     },
     {
+      "id": "library.shows",
+      "title": "Library shows what the person added or all the music on the server",
+      "spec": "docs/dulcet-server/dulcet-library-extension.md#setdulcetlibraryshows-version-2",
+      "gates": [
+        "account:authenticated"
+      ],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "library-shows-ui-proof",
+            "reason": "A UI test on macOS must switch Library Shows to All music on the server against a disposable Dulcet Server, observe songs the person never added in Songs, Albums and Artists, and switch back with only the picks shown."
+          },
+          "reason": "Server: tests in :server:test cover the per-person choice, its default, the browse lists it changes, and a server without it. Core: dulcetLibrary version 2 is read and set in :core:jvmTest and :core:macosArm64Test, and Automatic Downloads keep following only what was added. DulcetKit: the choice reaches Library, Shuffle and the lists, and offline Shuffle All plays every download. Not yet seen on macOS."
+        },
+        "ios": {
+          "status": "partial",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "library-shows-ui-proof",
+            "reason": "A UI test on iPhone must switch Library Shows to All music on the server against a disposable Dulcet Server, observe songs the person never added in Songs, Albums and Artists, and switch back with only the picks shown."
+          },
+          "reason": "Server: tests in :server:test cover the per-person choice, its default, the browse lists it changes, and a server without it. Core: dulcetLibrary version 2 is read and set in :core:jvmTest and :core:macosArm64Test, and Automatic Downloads keep following only what was added. DulcetKit: the choice reaches Library, Shuffle and the lists, and offline Shuffle All plays every download. OBSERVED 2026-12-21 on the cabled test iPhone 11 Pro Max (Release build, live Dulcet Server with 39,766 songs, agent test account): the choice switched Library to everything and back with the picks kept; Songs, Albums and Artists opened in about a second with the letter index, the index reached the end of Songs, Shuffle All played a server-wide selection, and with 100% packet loss the lists still opened. Not yet a UI test."
+        },
+        "ipados": {
+          "status": "partial",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "library-shows-ui-proof",
+            "reason": "A UI test on iPad must switch Library Shows to All music on the server against a disposable Dulcet Server, observe songs the person never added in Songs, Albums and Artists, and switch back with only the picks shown."
+          },
+          "reason": "Server: tests in :server:test cover the per-person choice, its default, the browse lists it changes, and a server without it. Core: dulcetLibrary version 2 is read and set in :core:jvmTest and :core:macosArm64Test, and Automatic Downloads keep following only what was added. DulcetKit: the choice reaches Library, Shuffle and the lists, and offline Shuffle All plays every download. Not yet seen on iPad."
+        },
+        "tvos": {
+          "status": "partial",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "library-shows-ui-proof",
+            "reason": "A UI test on Apple TV must switch Library Shows to All music on the server against a disposable Dulcet Server, observe songs the person never added in Songs, Albums and Artists, and switch back with only the picks shown."
+          },
+          "reason": "Server: tests in :server:test cover the per-person choice, its default, the browse lists it changes, and a server without it. Core: dulcetLibrary version 2 is read and set in :core:jvmTest and :core:macosArm64Test, and Automatic Downloads keep following only what was added. DulcetKit: the choice reaches Library, Shuffle and the lists, and offline Shuffle All plays every download. Not yet seen on Apple TV."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "The Android apps do not offer the choice yet; they show what the person added."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "The Android apps do not offer the choice yet; they show what the person added."
+        }
+      }
+    },
+    {
       "id": "library.sort_filter",
       "title": "Sort and filter Library categories",
       "spec": "docs/evidence/library-depth.md#sort-and-filter-scope",
