@@ -4332,33 +4332,40 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
 
     /// A song that lost its connection and was paused before it sounded again still follows the switch.
     func testAnAtmosSwitchReachesARecoveredSongThatWasPaused() async throws {
-        let server = try atmosServer()
-        let fixture = makeFixture(tracks: ["a"], atmos: true, serverURL: server.baseURL.absoluteString)
-        fixture.controller.routeRecoverySleep = { _ in }
-        let setting = atmosSetting(.alwaysOn)
-        fixture.controller.dolbyAtmos = setting
-        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
-        let first = try await fixture.waitForPrepare(rawID: "a")
-        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
-        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
-        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
-        fixture.emit(.failedAfterPartial(attemptID: first, position: 42, error: .transport))
-        let recovered = try await fixture.waitForPrepare(rawID: "a", after: 1)
-        fixture.controller.send(.pause)
-        fixture.emit(.ready(attemptID: recovered, duration: 120, seekability: .seekable))
-        await fixture.waitFor { fixture.engine.commands.last { $0.kind == "seek" }?.position == 42 }
-        fixture.emit(.seekCompleted(attemptID: recovered, from: 0, to: 42))
-        await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 42_000 }
+        for pausedWhileOpening in [true, false] {
+            let server = try atmosServer()
+            let fixture = makeFixture(tracks: ["a"], atmos: true, serverURL: server.baseURL.absoluteString)
+            fixture.controller.routeRecoverySleep = { _ in }
+            let setting = atmosSetting(.alwaysOn)
+            fixture.controller.dolbyAtmos = setting
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+            fixture.emit(.failedAfterPartial(attemptID: first, position: 42, error: .transport))
+            let recovered = try await fixture.waitForPrepare(rawID: "a", after: 1)
+            if pausedWhileOpening { fixture.controller.send(.pause) }
+            fixture.emit(.ready(attemptID: recovered, duration: 120, seekability: .seekable))
+            await fixture.waitFor { fixture.engine.commands.last { $0.kind == "seek" }?.position == 42 }
+            fixture.emit(.seekCompleted(attemptID: recovered, from: 0, to: 42))
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 42_000 }
 
-        let seeks = fixture.engine.count("seek")
-        setting.switchPlaying(on: false)
-        let stereo = try await fixture.waitForPrepare(rawID: "a", after: 2)
-        XCTAssertNotEqual(prepared(stereo, in: fixture)?.container, .mp4)
-        fixture.emit(.ready(attemptID: stereo, duration: 120, seekability: .seekable))
-        await fixture.waitFor { fixture.engine.count("seek") > seeks }
-        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 42)
-        let plays = fixture.engine.commands.drop { $0.attempt != stereo.rawValue }.contains { $0.kind == "play" }
-        XCTAssertFalse(plays, "it stays paused")
+            let seeks = fixture.engine.count("seek")
+            setting.switchPlaying(on: false)
+            if !pausedWhileOpening {
+                try await Task.sleep(for: .milliseconds(50))
+                XCTAssertEqual(fixture.engine.count("prepare"), 2, "not before it sounds again")
+                fixture.controller.send(.pause)
+            }
+            let stereo = try await fixture.waitForPrepare(rawID: "a", after: 2)
+            XCTAssertNotEqual(prepared(stereo, in: fixture)?.container, .mp4)
+            fixture.emit(.ready(attemptID: stereo, duration: 120, seekability: .seekable))
+            await fixture.waitFor { fixture.engine.count("seek") > seeks }
+            XCTAssertEqual(fixture.engine.commands.last { $0.kind == "seek" }?.position, 42)
+            let plays = fixture.engine.commands.drop { $0.attempt != stereo.rawValue }.contains { $0.kind == "play" }
+            XCTAssertFalse(plays, "it stays paused")
+        }
     }
 
     /// A saved song shows its place before it is ready, and a switch made by then keeps it.
@@ -4394,6 +4401,30 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         engine.emit(.ready(attemptID: .init(second), duration: 120, seekability: .seekable))
         await seed.waitFor { engine.commands.contains { $0.kind == "seek" && $0.attempt == second } }
         XCTAssertEqual(engine.commands.last { $0.kind == "seek" }?.position, 90)
+    }
+
+    /// A saved song whose stream cannot jump will play from the top, so it shows that.
+    func testARestoredSongThatCannotJumpShowsTheTop() async throws {
+        let seed = makeFixture(tracks: ["a"])
+        seed.controller.replaceQueueAndPlay(seed.intent(startIndex: 0))
+        let outgoing = try await seed.waitForPrepare(rawID: "a")
+        seed.emit(.ready(attemptID: outgoing, duration: 120, seekability: .seekable))
+        seed.emit(.playbackProgressBegan(attemptID: outgoing, wallClock: Date(), mediaPosition: 90))
+        seed.emit(.paused(attemptID: outgoing, position: 90))
+        await seed.waitFor { seed.queue.snapshot().snapshot?.currentSession?.phase == "Paused" }
+        let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
+        let engine = RecordingCommandEngine()
+        let controller = DulcetCorePlaybackController(queueClient: queue, engine: engine, catalog: seed.tracks)
+        defer { controller.disconnect(); queue.close() }
+        controller.configure(account: account(provider))
+        controller.restorePersistedQueue(with: seed.tracks, catalogCoverage: .wholeLibrary)
+        await seed.waitFor { engine.count("prepare") == 1 }
+        XCTAssertEqual(controller.currentPresentation.nowPlaying?.elapsed, .seconds(90))
+        let attempt = try XCTUnwrap(engine.commands.last { $0.kind == "prepare" }?.attempt)
+        engine.emit(.ready(attemptID: .init(attempt), duration: 120, seekability: .notSeekable))
+        await seed.waitFor { controller.currentPresentation.nowPlaying?.elapsed == .zero }
+        XCTAssertEqual(controller.currentPresentation.nowPlaying?.elapsed, .zero)
+        XCTAssertEqual(engine.count("seek"), 0)
     }
 
     /// A capped stereo stream cannot jump: it is asked for from the position itself.

@@ -1374,6 +1374,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 publishFailure()
             }
             execute(.pause(commandID: commandID("pause")))
+            settleAtmosSwitchNext()
         case .toggle:
             send(currentPresentation.nowPlaying?.isPlaying == true ? .pause : .play)
         case .next:
@@ -3280,6 +3281,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         routePlaybackWanted = false
         routeRecoveryTask?.cancel(); routeRecoveryTask = nil
         publish(queueClient.snapshot())
+        settleAtmosSwitchNext()
     }
 
     /// A system pause (interruption, lost output) withdraws Play everywhere it is still waiting:
@@ -3340,9 +3342,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         let capability = effectiveSeekability(seekability, attemptID: attemptID)
         guard pending.resumePositionMilliseconds > 0, capability != .notSeekable else {
-            // It cannot jump there: it plays from the top, and the time row says so.
-            if pending.resumePositionMilliseconds > 0 { startsAt = nil }
             finish()
+            if pending.resumePositionMilliseconds > 0 { showStartFromTheTop(attemptID) }
             return
         }
         // Keep the start open through a decoder rebuild. Pause and Play still edit its
@@ -3355,11 +3356,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             position: TimeInterval(pending.resumePositionMilliseconds) / 1_000
         )) { [weak self] outcome in
             // A newer jump may have replaced this one.
-            if case .rejected = outcome, let self {
-                if unreportedJump?.commandID == command { unreportedJump = nil }
-                if startsAt?.attemptID == attemptID.rawValue { startsAt = nil }
-            }
+            guard case .rejected = outcome, let self else { finish(); return }
+            if unreportedJump?.commandID == command { unreportedJump = nil }
             finish()
+            showStartFromTheTop(attemptID)
         }
     }
 
@@ -3690,6 +3690,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func unreportedStart(of session: ApplePlaybackCoreSessionDto?) -> Duration? {
         guard let session, let startsAt, startsAt.attemptID == session.attemptId, session.positionMilliseconds <= 0 else { return nil }
         return .milliseconds(startsAt.milliseconds)
+    }
+
+    /// The song cannot jump to its saved place: it plays from the top, and the time row says so.
+    private func showStartFromTheTop(_ attemptID: DulcetPlaybackAttemptID) {
+        guard startsAt?.attemptID == attemptID.rawValue else { return }
+        startsAt = nil
+        publish(queueClient.snapshot())
     }
 
     /// Entry identities aligned with the tracks the catalog can speak for. An entry the catalog
