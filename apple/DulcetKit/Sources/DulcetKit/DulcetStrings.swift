@@ -26,6 +26,7 @@ enum DulcetStrings {
     static let myLibraryAlbums = text("myLibrary.albums", "Library Albums")
     static let myLibraryArtists = text("myLibrary.artists", "Library Artists")
     static let loadingServerAlbums = text("reader.loadingServerAlbums", "Loading all server albums…")
+    static let loadingAllAlbums = text("reader.loadingAllAlbums", "Loading all albums…")
     static let libraryShows = text("myLibrary.shows", "Library Shows")
     static let libraryShowsEverything = text("myLibrary.shows.everything", "All music on the server")
     static let libraryShowsAdded = text("myLibrary.shows.added", "Music you added")

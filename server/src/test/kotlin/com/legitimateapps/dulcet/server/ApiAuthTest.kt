@@ -414,6 +414,11 @@ class ApiAuthTest {
             client.get("/dulcet/v1/me") { header(HttpHeaders.Authorization, "Bearer $aliceToken") }.bodyAsText(),
         ).jsonObject
         assertEquals("added", meAfterRest["settings"]!!.jsonObject["libraryShows"]?.jsonPrimitive?.content)
+
+        // A choice this version does not know reads as the default on both APIs.
+        ctx.db.write { execute("UPDATE api_profile SET settings='{\"libraryShows\":\"later\"}'") }
+        val unknown = Json.parseToJsonElement(client.get("/dulcet/v1/me") { header(HttpHeaders.Authorization, "Bearer $aliceToken") }.bodyAsText()).jsonObject
+        assertEquals("added", unknown["settings"]!!.jsonObject["libraryShows"]?.jsonPrimitive?.content)
         val clockAfterRest = client.rest("getDulcetLibrary", "alice", "password-long")["dulcetLibrary"]!!.jsonObject["changed"]!!.jsonPrimitive.content
         assertTrue(java.time.Instant.parse(clockAfterRest).isAfter(java.time.Instant.parse(clockAfterApi)))
         ctx.db.close()

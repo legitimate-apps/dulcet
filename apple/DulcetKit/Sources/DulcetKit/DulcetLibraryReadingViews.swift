@@ -2108,7 +2108,7 @@ struct DulcetReaderSectionView: View {
 #if os(tvOS)
             DulcetReaderSimpleListView(query: .artists, title: section.title)
 #else
-            DulcetReaderSimpleListView(query: .artists, title: store.libraryShowsEverything ? section.title : DulcetStrings.serverArtists)
+            DulcetReaderSimpleListView(query: .artists, title: store.libraryIsPicked ? DulcetStrings.serverArtists : section.title)
 #endif
         case .genres: DulcetReaderSimpleListView(query: .genres, title: section.title)
         case .playlists: DulcetPlaylistsView()
@@ -2328,6 +2328,7 @@ struct DulcetReaderAlbumsView: View {
 
 /// One album list as a grid, with a sort picker when `sort` is given.
 struct DulcetReaderAlbumGridView: View {
+    @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showingSort = false
     let type: DulcetAlbumListType
@@ -2352,7 +2353,7 @@ struct DulcetReaderAlbumGridView: View {
 #endif
                 if let window = model.window, window.freshness == .loading,
                    window.order == .localView, window.hasContent {
-                    Text(DulcetStrings.loadingServerAlbums)
+                    Text(store.libraryIsPicked ? DulcetStrings.loadingServerAlbums : DulcetStrings.loadingAllAlbums)
                         .font(.footnote)
                         .dulcetForeground(.secondaryTextOnWindow)
                         .accessibilityIdentifier("dulcet.reader.albums.preview")
