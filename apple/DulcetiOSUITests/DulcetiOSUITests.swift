@@ -3244,7 +3244,9 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             }
             toggle.tap()
         }
-        let rows = app.descendants(matching: .any)
+        // A row's button names the song. The row around it is an unnamed container whose identifier
+        // begins the same way (#566), so counting both read every song twice.
+        let rows = app.buttons
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "dulcet.upNext.row."))
         // Empty is a positively rendered state. Waiting for a row that cannot exist
         // makes XCTest retry a missing-element snapshot even when this list is ready.
