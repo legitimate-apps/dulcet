@@ -321,10 +321,15 @@ extension View {
 #endif
     }
 
-    @ViewBuilder func dulcetReaderFreshness(_ freshness: DulcetReaderFreshness?) -> some View {
-        if let freshness, let detail = DulcetReaderCopy.freshnessLine(freshness) {
-            self.accessibilityCustomContent(Text(DulcetStrings.readerFreshness), Text(detail))
-        } else { self }
+    /// Says how old this content is to VoiceOver. The words come and go with the connection, so they
+    /// are an optional value on one view: an `if` around it would make the view again each time, and
+    /// a list made again starts at its top.
+    func dulcetReaderFreshness(_ freshness: DulcetReaderFreshness?) -> some View {
+        let detail = freshness.flatMap { DulcetReaderCopy.freshnessLine($0) }
+        return accessibilityCustomContent(
+            AccessibilityCustomContentKey(Text(DulcetStrings.readerFreshness), id: "dulcet.reader.freshness"),
+            detail.map { Text($0) }
+        )
     }
 }
 

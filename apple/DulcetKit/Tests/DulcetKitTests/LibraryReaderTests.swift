@@ -1,10 +1,12 @@
 import Foundation
 import MediaPlayer
 import Observation
+import SwiftUI
 import Testing
 #if os(macOS)
 import AppKit
-import SwiftUI
+#else
+import UIKit
 #endif
 @testable import DulcetKit
 
@@ -1474,6 +1476,176 @@ func aRefreshThatMovesNothingOrAddsAtTheStartLeavesTheListAlone() async throws {
         [item("track", "another"), item("track", "added")] + rows, coverage: "open", sequence: 4, anchorIndex: 5))
     #expect(model.anchorRequest == DulcetListAnchorRequest(id: rows[3].id, sequence: 4))
 }
+
+@MainActor @Observable
+private final class ShownFreshness { var value: DulcetReaderFreshness? = .cached(.offline, asOf: nil) }
+
+/// Counts how many times SwiftUI makes the view: once for as long as it stays the same view.
+private struct BuildCounter: View {
+    final class Token: ObservableObject {
+        init(_ built: () -> Void) { built() }
+    }
+    @StateObject private var token: Token
+    init(built: @escaping () -> Void) { _token = StateObject(wrappedValue: Token(built)) }
+    var body: some View { Text(verbatim: "\(ObjectIdentifier(token).hashValue)") }
+}
+
+private struct FreshnessHost: View {
+    let shown: ShownFreshness
+    let built: () -> Void
+    var body: some View { BuildCounter(built: built).dulcetReaderFreshness(shown.value) }
+}
+
+#if !os(tvOS)
+/// A view in a window of its own, laid out as an iPhone screen.
+@MainActor
+private final class HostedPage {
+#if os(macOS)
+    typealias Scroller = NSScrollView
+    private let view: NSView
+    private let window: NSWindow
+    init(_ page: some View) {
+        view = NSHostingView(rootView: page)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 393, height: 852), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+    }
+    func close() { window.close() }
+    private func layOut() { view.layoutSubtreeIfNeeded() }
+    private static func reach(_ scroller: Scroller) -> CGSize { scroller.documentView?.frame.size ?? .zero }
+    private static func offset(_ scroller: Scroller) -> CGPoint { scroller.contentView.bounds.origin }
+    private static func scroll(_ scroller: Scroller, to point: CGPoint) {
+        scroller.contentView.scroll(to: point)
+        scroller.reflectScrolledClipView(scroller.contentView)
+    }
+#else
+    typealias Scroller = UIScrollView
+    private let view: UIView
+    private let window: UIWindow
+    init(_ page: some View) {
+        let controller = UIHostingController(rootView: page)
+        view = controller.view
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+    }
+    func close() { window.isHidden = true }
+    private func layOut() { view.layoutIfNeeded() }
+    private static func reach(_ scroller: Scroller) -> CGSize { scroller.contentSize }
+    private static func offset(_ scroller: Scroller) -> CGPoint { scroller.contentOffset }
+    private static func scroll(_ scroller: Scroller, to point: CGPoint) { scroller.setContentOffset(point, animated: false) }
+#endif
+
+    func settle() async throws {
+        for _ in 0 ..< 15 {
+            layOut()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// The scroll view that has more than two screens to scroll along `axis`.
+    func scroller(_ axis: Axis) -> Scroller? {
+        var waiting = [view]
+        while !waiting.isEmpty {
+            let next = waiting.removeFirst()
+            if let scroller = next as? Scroller {
+                let reach = Self.reach(scroller)
+                if axis == .vertical ? reach.height > 1_704 : reach.width > 786 { return scroller }
+            }
+            waiting += next.subviews
+        }
+        return nil
+    }
+
+    func place(_ axis: Axis) -> CGFloat? {
+        scroller(axis).map { axis == .vertical ? Self.offset($0).y : Self.offset($0).x }
+    }
+
+    func scroll(_ axis: Axis, to place: CGFloat) throws {
+        let scroller = try #require(scroller(axis))
+        Self.scroll(scroller, to: axis == .vertical ? CGPoint(x: 0, y: place) : CGPoint(x: place, y: 0))
+    }
+}
+
+private enum ReconnectedPage: CaseIterable {
+    case songs, albums, shelf
+
+    var axis: Axis { self == .shelf ? .horizontal : .vertical }
+
+    @MainActor @ViewBuilder var page: some View {
+        switch self {
+        case .songs: DulcetLibrarySongsPage(downloaded: false)
+        case .albums: DulcetReaderAlbumGridView(type: .alphabeticalByName, title: "Albums")
+        case .shelf: DulcetReaderShelf(row: .recentlyAdded, width: 393)
+        }
+    }
+}
+#endif
+
+@Test @MainActor
+func sayingHowOldAPageIsNeverMakesThePageAgain() async throws {
+    // The words come and go with the connection. Made again, a list starts at its top.
+    let shown = ShownFreshness()
+    var built = 0
+    let host = FreshnessHost(shown: shown) { built += 1 }
+#if os(macOS)
+    let view = NSHostingView(rootView: host)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    defer { window.close() }
+    let layOut = { view.layoutSubtreeIfNeeded() }
+#else
+    let controller = UIHostingController(rootView: host)
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 300, height: 100))
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true }
+    let layOut = { controller.view.layoutIfNeeded() }
+#endif
+    layOut()
+    #expect(built == 1)
+    for next: DulcetReaderFreshness? in [.cached(.revalidating, asOf: nil), .live, .cached(.offline, asOf: nil), nil] {
+        shown.value = next
+        for _ in 0 ..< 5 {
+            try await Task.sleep(for: .milliseconds(10))
+            layOut()
+        }
+        #expect(built == 1, "\(String(describing: next))")
+    }
+}
+
+#if !os(tvOS)
+@Test(arguments: ReconnectedPage.allCases) @MainActor
+private func aPageKeepsItsPlaceWhenTheConnectionComesBack(_ kind: ReconnectedPage) async throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .deviceOnly)
+    defer { session.close() }
+    let store = DulcetPresentationStore(source: SystemActionTestSource(session))
+    let host = HostedPage(kind.page.environment(store))
+    defer { host.close() }
+    try await host.settle()
+    let reader = try #require(factory.made.first)
+    let subscription = try #require(reader.windows.first)
+    let rows = (0 ..< 200).map { item(kind == .songs ? "track" : "album", "row\($0)") }
+    subscription.publish(window(rows, freshness: .cached(.offline, asOf: nil), coverage: "open"))
+    try await host.settle()
+    try host.scroll(kind.axis, to: 1_500)
+    try await host.settle()
+    let before = try #require(host.place(kind.axis))
+    #expect(before > 1_000, "the page is scrolled well down")
+
+    session.open(account: readerAccount, mode: .connected)
+    subscription.publish(window(rows, freshness: .cached(.revalidating, asOf: nil), coverage: "open", sequence: 2))
+    try await host.settle()
+    subscription.publish(window(rows, freshness: .live, coverage: "open", sequence: 3))
+    try await host.settle()
+    let after = try #require(host.place(kind.axis))
+    // The connection line over the page leaves meanwhile, which can move it by the line's height.
+    #expect(abs(after - before) < 120, "\(kind): \(before) became \(after)")
+}
+#endif
 
 @Test @MainActor
 func aWindowGivenBackToWhatFitsTheScreenAsksForMore() async throws {
