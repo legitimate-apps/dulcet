@@ -71,6 +71,7 @@ data class TrackInfo(
         const val DISPLAY_JOIN = " • "
 
         fun artistId(name: String): String = Ids.of("artist", fold(name))
+        fun releaseAlbumId(release: String): String = Ids.of("album", "mbz", release)
 
         fun from(path: String, parentDir: String, fileName: String, mtime: Long, size: Long, tags: ProbedTags, lyricsSidecar: String?): TrackInfo {
             val suffix = fileName.substringAfterLast('.', "").lowercase()
@@ -83,7 +84,7 @@ data class TrackInfo(
             val albumName = tags.tag("album") ?: UNKNOWN_ALBUM
             val mbzAlbumId = tags.tag("musicbrainzalbumid")
             val albumArtistKey = albumArtistNames.joinToString(";") { fold(it) }
-            val albumId = if (mbzAlbumId != null) Ids.of("album", "mbz", mbzAlbumId)
+            val albumId = if (mbzAlbumId != null) releaseAlbumId(mbzAlbumId)
             else Ids.of("album", albumArtistKey, fold(albumName))
             val date = tags.tag("date", "originaldate", "year", "tyer", "tdrc")
             val rg = { key: String -> tags.tag(key)?.replace(Regex("(?i)\\s*db$"), "")?.trim()?.toDoubleOrNull() }

@@ -285,16 +285,19 @@ when title, artist, album, disc and track number are all equal and
 - the new file is in the same folder, whatever the length (a bad copy can have a wrong one), or
 - it is in another folder and the lengths are within 3 seconds.
 
-Songs that went in this scan are tried before those of earlier scans. For each, the song's own folder
-comes first, and there a file of the same length before one of another. Each side must match exactly
-one on the other, and an id that has a file is never taken. A file never matches without an
-artist, an album or a track number, or when a name is one a ripper fills in ("Unknown Artist",
-"Track 01", "Various Artists" as the song's artist, and the same in other languages;
-`PlaceholderTags.kt`). In every other case the file is a new song.
+The song's own folder is tried before any other, and there songs that went in this scan before those of
+earlier scans. In its folder a file of the same length comes before one of another, and one of another
+length only counts when no copy with the same tags stays in the folder. Each side must match exactly
+one on the other, and an id that has a file is never taken. A file never matches without an artist, an
+album or a track number, or when a name is one a ripper fills in ("Unknown Artist", "Various Artists"
+as the song's artist, and the same in other languages; `PlaceholderTags.kt`). A numbered title ("Track
+10") matches only in its own folder at the same length. In every other case the file is a new song.
 
-The album keeps its id with its songs only when old and new files name the same MusicBrainz release,
-or neither names one. Another release is another album, so that both can be in the library when the
-first comes back. New tags on the same file are a correction, and the album keeps its id.
+Within one scan an album keeps its id when its files get new tags, are written over, or are replaced
+in their folder, even when they then name another MusicBrainz release: an upgrade often does. A file
+that comes in a later scan or to another folder brings the album's id only when it names the same
+release as the old one, or neither names one. Either way the former release is another album when it
+comes back, so two releases stay two albums.
 
 `track_vanished_v1` remembers each song that went, so its replacement can arrive in a later scan. A
 song whose file was overwritten by a different song is remembered too. One whose folder already has

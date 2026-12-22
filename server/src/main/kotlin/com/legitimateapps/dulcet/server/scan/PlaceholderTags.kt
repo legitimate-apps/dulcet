@@ -41,5 +41,7 @@ internal object PlaceholderTags {
 
     fun isArtist(text: String): Boolean = plain(text) in artists
     fun isAlbum(text: String): Boolean = plain(fold(text).replace(dated, "")) in albums
-    fun isTitle(text: String): Boolean = plain(text).let { it in titles || numbered.matches(it) }
+    fun isTitle(text: String): Boolean = plain(text) in titles
+    /** "Track 10": a ripper's, but also what some songs are called. */
+    fun isNumbered(title: String): Boolean = numbered.matches(plain(title))
 }

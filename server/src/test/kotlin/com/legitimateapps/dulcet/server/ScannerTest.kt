@@ -588,10 +588,10 @@ class ScannerTest {
     @Test fun anotherReleaseTakesTheSongsButNotTheAlbum() {
         fun release(n: Int) = "MUSICBRAINZ_ALBUMID" to "6a9cdf2b-0000-4000-8000-00000000000$n"
         fun albumAt(path: String) = ctx.db.read { string("SELECT album_id FROM track WHERE path = ?", path) }
-        // The other release comes in the same scan, a later one, with the same audio, and in the first one's folder.
+        // The other release comes to another folder in the same scan or a later one, or to its folder in a later one.
         class Case(val name: String, val later: Boolean, val next: String, val longer: Double, val from: Pair<String, String>? = release(1))
         val cases = listOf(Case("Same", false, "Other/02.flac", 0.2), Case("Later", true, "Other/02.flac", 0.2),
-            Case("Audio", true, "Other/02.mp3", 0.0), Case("Folder", false, "First/02.flac", 0.2), Case("Unnamed", true, "Other/02.flac", 0.2, null))
+            Case("Audio", true, "Other/02.mp3", 0.0), Case("Folder", true, "First/02.flac", 0.2), Case("Unnamed", true, "Other/02.flac", 0.2, null))
         cases.forEachIndexed { i, case ->
             val seconds = 1.0 + i // each case its own audio
             putAnother()
@@ -621,13 +621,98 @@ class ScannerTest {
     @Test fun namesARipperFillsInNeverMatch() {
         val tags = listOf("artist" to "Unknown Artist", "artist" to "Various Artists", "artist" to "Unbekannter Künstler", "artist" to "<unknown>",
             "album" to "Unknown Album", "album" to "Unknown Album (12/3/2004 5:20:10 PM)", "album" to "Album inconnu", "album" to "不明なアルバム",
-            "title" to "Track 01", "title" to "track02.cdda", "title" to "Titel 3", "title" to "Дорожка 4").map { song + it } + song
+            "title" to "Unknown Title", "title" to "Unbekannter Titel").map { song + it } + song
         tags.forEachIndexed { i, tag -> put("$i/02.mp3", 1.0 + i / 100.0, tag) }
         ctx.scanner.scan()
         val ids = tags.indices.map { idAt("$it/02.mp3") }
         tags.forEachIndexed { i, tag -> drop("$i/02.mp3"); put("$i/02.flac", 1.5 + i / 100.0, tag) }
         ctx.scanner.scan()
         assertEquals(listOf(tags.last()), tags.filterIndexed { i, _ -> idAt("$i/02.flac") == ids[i] })
+    }
+
+    @Test fun aNumberedTitleMatchesOnlyInItsFolderAtTheSameLength() {
+        val titles = listOf("Track 10", "track02.cdda", "Titel 3", "Дорожка 4")
+        for (where in listOf("Same", "Longer", "Elsewhere")) titles.forEachIndexed { i, title -> put("$where/$i.mp3", 1.0 + i / 10.0, song + mapOf("title" to title, "artist" to where)) }
+        ctx.scanner.scan()
+        val ids = titles.indices.map { idAt("Same/$it.mp3") }
+        titles.forEachIndexed { i, title ->
+            for ((where, to, seconds) in listOf(Triple("Same", "Same", 1.5), Triple("Longer", "Longer", 9.0), Triple("Elsewhere", "New", 1.6))) {
+                drop("$where/$i.mp3")
+                put("$to/$i.flac", seconds + i / 100.0, song + mapOf("title" to title, "artist" to where))
+            }
+        }
+        ctx.scanner.scan()
+        assertEquals(ids, titles.indices.map { idAt("Same/$it.flac") })
+        assertEquals(8, remembered().size, "the other songs were not found")
+    }
+
+    @Test fun aSongsOwnFolderComesBeforeAnotherAlsoForARememberedOne() {
+        putAnother()
+        put("A/02.mp3", 1.0)
+        put("B/02.mp3", 1.3)
+        ctx.scanner.scan()
+        val (a, b) = idAt("A/02.mp3") to idAt("B/02.mp3")
+        drop("A/02.mp3")
+        ctx.scanner.scan()
+        drop("B/02.mp3")
+        put("A/02.flac", 1.1)
+        ctx.scanner.scan()
+        assertEquals(a, idAt("A/02.flac"))
+        put("B/02.flac", 1.4)
+        ctx.scanner.scan()
+        assertEquals(b, idAt("B/02.flac"))
+    }
+
+    @Test fun aSecondCopyDoesNotTakeARememberedSongsIdAtAnotherLength() {
+        put("A/02.mp3", 1.0)
+        put("A/long.mp3", 9.0)
+        ctx.scanner.scan()
+        val (id, long) = idAt("A/02.mp3") to idAt("A/long.mp3")
+        drop("A/02.mp3")
+        ctx.scanner.scan()
+        put("A/second.flac", 5.0)
+        ctx.scanner.scan()
+        assertTrue(idAt("A/second.flac") !in listOf(null, id))
+        assertEquals(long, idAt("A/long.mp3"))
+        put("A/02.flac", 1.2)
+        ctx.scanner.scan()
+        assertEquals(id, idAt("A/02.flac"), "it is still there for its own replacement")
+    }
+
+    @Test fun anUpgradeOrRetagInOneScanKeepsTheAlbumWhenTheReleaseChanges() {
+        fun release(n: Int) = "MUSICBRAINZ_ALBUMID" to "6a9cdf2b-0000-4000-8000-00000000000$n"
+        fun albumAt(path: String) = ctx.db.read { string("SELECT album_id FROM track WHERE path = ?", path) }
+        val user = ctx.users.create("reader", "pw", false)
+        // An upgrade is often another release of the same recording, so the release id changes too: written over the
+        // file, beside it, or the same audio with new tags under a new name.
+        listOf("In place" to "First/02.flac", "Beside" to "First/02.ogg", "Renamed" to "Second/02.flac").forEachIndexed { i, (name, next) ->
+            val tags = song + ("artist" to name)
+            val first = "$name/First/02.flac"
+            put(first, 1.0 + i, tags + release(2 * i))
+            val copy = root.resolve("$name.flac")
+            Files.copy(music.resolve(first), copy)
+            ctx.scanner.scan()
+            val (id, album) = idAt(first) to albumAt(first)
+            ctx.db.write {
+                execute("INSERT INTO annotation VALUES (?,'album',?,123,4,7,456)", user.id, album)
+                execute("INSERT INTO library_item VALUES (?,'album',?,123)", user.id, album)
+            }
+            drop(first)
+            put("$name/$next", if (name == "Renamed") 1.0 + i else 1.2 + i, tags + release(2 * i + 1))
+            Files.setLastModifiedTime(music.resolve("$name/$next"), FileTime.fromMillis(System.currentTimeMillis() + 5000))
+            ctx.scanner.scan()
+            assertEquals(id to album, idAt("$name/$next") to albumAt("$name/$next"), name)
+            ctx.db.read {
+                assertEquals(1L, long("SELECT COUNT(*) FROM album WHERE id = ?", album), name)
+                assertEquals(1L, long("SELECT COUNT(*) FROM annotation WHERE item_id = ? AND starred = 123 AND rating = 4 AND play_count = 7", album), name)
+                assertEquals(1L, long("SELECT COUNT(*) FROM library_item WHERE item_id = ?", album), name)
+            }
+            Files.createDirectories(music.resolve("$name/Back"))
+            Files.copy(copy, music.resolve("$name/Back/02.flac"))
+            ctx.scanner.scan()
+            assertEquals(album, albumAt("$name/$next"), name)
+            assertTrue(albumAt("$name/Back/02.flac") !in listOf(null, album), "$name: the former release is another album")
+        }
     }
 
     @Test fun aFileThatComesBackLeavesItsTwinRemembered() {
