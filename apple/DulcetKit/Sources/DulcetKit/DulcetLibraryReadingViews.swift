@@ -1671,7 +1671,7 @@ struct DulcetAlbumDownloadStatus: View {
             if downloadedCount == tracks.count {
                 statusLabel(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
             } else if waitingCount > 0 && activeCount == 0 {
-                statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "wifi")
+                statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
             } else if activeCount > 0 {
                 statusLabel(
                     DulcetStrings.playlistDownloading(downloadedCount, of: tracks.count),

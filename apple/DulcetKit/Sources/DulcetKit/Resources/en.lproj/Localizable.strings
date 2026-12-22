@@ -33,7 +33,7 @@
 "download.playlist.progress" = "Downloading %1$@ of %2$@";
 "download.playlist.waiting" = "Waiting to Download";
 "download.unavailableOffline" = "Connect to your server to load the album’s songs.";
-"download.state.waitingForWiFi" = "Waiting for Wi-Fi";
+"download.state.waitingForWiFi" = "Downloads on Wi-Fi";
 "action.download.now" = "Download Now";
 "download.state.queued" = "Queued";
 "download.state.downloading" = "Downloading";
@@ -601,8 +601,8 @@
 "offline.storage" = "Storage";
 "action.download.keep" = "Keep Download";
 "offline.downloadProgress" = "%1$@ downloaded · %2$@ remaining";
-"offline.downloadProgress.waitingForWiFi" = "%1$@ downloaded · %2$@ waiting for Wi-Fi";
-"offline.downloadProgress.waitingForWiFiOnly" = "Waiting for Wi-Fi · %@ remaining";
+"offline.downloadProgress.waitingForWiFi" = "%1$@ downloaded · %2$@ to download on Wi-Fi";
+"offline.downloadProgress.waitingForWiFiOnly" = "%@ to download on Wi-Fi";
 
 // Discover and Wishlist
 "discover.discoverYourServer" = "Your server";

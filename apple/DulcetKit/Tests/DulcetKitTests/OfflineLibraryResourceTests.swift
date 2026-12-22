@@ -126,7 +126,7 @@ struct OfflineLibraryResourceTests {
         #expect(DulcetDownloadState.waitingForWiFi.isLocallyPlayable == false)
         let indicator = DulcetDownloadIndicator(.waitingForWiFi)
         #expect(indicator == .waitingForWiFi)
-        #expect(indicator?.systemImage == "wifi")
+        #expect(indicator?.systemImage == "arrow.down.circle.dotted")
 
         let trackID = DulcetProviderItemID(providerInstanceID: "p", rawID: "auto-1")
         let track = DulcetTrack(

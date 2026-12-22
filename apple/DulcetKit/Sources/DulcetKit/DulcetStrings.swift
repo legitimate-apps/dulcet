@@ -69,14 +69,14 @@ enum DulcetStrings {
         if completed > 0 {
             return formatted(
                 "offline.downloadProgress.waitingForWiFi",
-                "%1$@ downloaded · %2$@ waiting for Wi-Fi",
+                "%1$@ downloaded · %2$@ to download on Wi-Fi",
                 groupedNumber(completed),
                 groupedNumber(waiting)
             )
         }
         return formatted(
             "offline.downloadProgress.waitingForWiFiOnly",
-            "Waiting for Wi-Fi · %@ remaining",
+            "%@ to download on Wi-Fi",
             groupedNumber(waiting)
         )
     }
@@ -205,7 +205,7 @@ enum DulcetStrings {
         formatted("download.playlist.progress", "Downloading %1$@ of %2$@", groupedNumber(completed), groupedNumber(total))
     }
     static let playlistDownloadWaiting = text("download.playlist.waiting", "Waiting to Download")
-    static let downloadWaitingForWiFi = text("download.state.waitingForWiFi", "Waiting for Wi-Fi")
+    static let downloadWaitingForWiFi = text("download.state.waitingForWiFi", "Downloads on Wi-Fi")
     static let downloadNow = text("action.download.now", "Download Now")
     static let downloadQueued = text("download.state.queued", "Queued")
     static let downloading = text("download.state.downloading", "Downloading")

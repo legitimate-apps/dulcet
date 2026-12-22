@@ -774,8 +774,8 @@ enum DulcetDownloadIndicator: Equatable {
     /// The symbol drawn; nil where a system progress indicator is drawn instead.
     var systemImage: String? {
         switch self {
-        case .waiting: "arrow.down.circle.dotted"
-        case .waitingForWiFi: "wifi"
+        // A Wi-Fi symbol beside a song read as if the song itself waited to play.
+        case .waiting, .waitingForWiFi: "arrow.down.circle.dotted"
         case .transferring: nil
         case .downloaded: "arrow.down.circle.fill"
         case .failed: "exclamationmark.circle.fill"
@@ -1573,7 +1573,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .help(DulcetStrings.downloading)
                 .accessibilityLabel(DulcetStrings.downloading)
         case .waitingForWiFi:
-            Button(DulcetStrings.downloadNow, systemImage: "wifi", action: action)
+            Button(DulcetStrings.downloadNow, systemImage: "arrow.down.circle.dotted", action: action)
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
                 .help(DulcetStrings.downloadWaitingForWiFi)
