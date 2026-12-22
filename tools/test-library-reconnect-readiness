@@ -157,6 +157,10 @@ final class Proof {
         precondition(element.exists, "Native activation requires the actual named link")
         app.activations += 1; app.activatedAt = Clock.time; app.activatedKey = element.key
     }
+    // Scrolling the admitted link into view is layout, outside this boundary: it neither waits nor activates.
+    func revealInNew(_ element: XCUIElement) {
+        precondition(element.exists, "Only an admitted link may be scrolled into view")
+    }
 __LISTING__
 __ALBUM__
 __HELPER__
