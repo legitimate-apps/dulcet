@@ -1426,10 +1426,11 @@ func rowsArrivingAboveHoldTheRowNearestAPlaceTheListCanScrollTo() async throws {
     let rows = (0 ..< 40).map { item("track", "row\($0)") }
     let (model, subscription, session) = try songsModel(Array(rows[20...]), leadingOffset: 20)
     defer { session.close() }
-    // Rows 60 points tall. The first is behind the title bar; the fourth is 5 points off the middle.
+    // Rows 60 points tall. The first starts 12 points behind the title bar, the fourth is 2 points off
+    // the middle, and the seventh ends 8 points below the screen.
     for index in 0 ..< 7 {
         model.rowAppeared(index, id: rows[20 + index].id)
-        model.rowMoved(id: rows[20 + index].id, to: CGRect(x: 0, y: 85 + 60 * CGFloat(index), width: 300, height: 60))
+        model.rowMoved(id: rows[20 + index].id, to: CGRect(x: 0, y: 88 + 60 * CGFloat(index), width: 300, height: 60))
     }
     subscription.publish(window(rows, coverage: "open", sequence: 2, leadingOffset: 0, anchorIndex: 20))
     #expect(model.anchorRequest

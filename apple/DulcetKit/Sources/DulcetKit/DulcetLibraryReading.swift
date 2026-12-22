@@ -1535,7 +1535,8 @@ public final class DulcetLibraryWindowModel {
         guard holdsPlace else { return nil }
         // Hold the row nearest a place the list can scroll to, so that nothing appears to move.
         var nearest: (id: DulcetProviderItemID, alignment: DulcetListAnchorRequest.Alignment, points: CGFloat)?
-        for (id, frame) in rowFrames where visible[id] != nil && frame.intersects(listFrame) {
+        for (id, _) in visible.sorted(by: { $0.value.index < $1.value.index }) {
+            guard let frame = rowFrames[id], frame.intersects(listFrame) else { continue }
             for alignment in DulcetListAnchorRequest.Alignment.allCases {
                 let points = distance(of: frame, from: alignment)
                 if points < nearest?.points ?? .infinity { nearest = (id, alignment, points) }
