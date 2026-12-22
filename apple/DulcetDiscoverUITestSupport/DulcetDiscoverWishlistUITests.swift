@@ -383,8 +383,14 @@ import UIKit
         app.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: up ? -500 : 500)
 #else
         let hasScroll = nodes.contains { $0.elementType == .scrollView }
-        let hasList = nodes.contains { $0.elementType == .collectionView && $0.label != "Sidebar" }
-        let body = hasScroll ? app.scrollViews.firstMatch : app.collectionViews.matching(NSPredicate(format: "label != %@", "Sidebar")).firstMatch
+        // An iPad's open sidebar is a collection view too, comes first, and has no label on
+        // iOS 27: swiping it left the page beside it still. The page is the wider one.
+        let lists = nodes.filter { $0.elementType == .collectionView && $0.label != "Sidebar" }
+        let list = lists.max { $0.frame.width < $1.frame.width }
+        let hasList = list != nil
+        let listQuery = app.collectionViews.matching(NSPredicate(format: "label != %@", "Sidebar"))
+        let body = hasScroll ? app.scrollViews.firstMatch
+            : listQuery.allElementsBoundByIndex.first { $0.exists && $0.frame == list?.frame } ?? listQuery.firstMatch
         if hasScroll || hasList {
             // Search result scrolling can leave XCTest waiting for two animation-idle
             // notifications per gesture. The next fresh viewport snapshot proves progress.
@@ -408,6 +414,12 @@ import UIKit
                 if nodes.contains(where: { match($0, root) && presented($0, in: root) && ready($0, root) }) { return }
                 // Allow publication before searching beyond the currently materialized page.
                 if ProcessInfo.processInfo.systemUptime - started >= 5 {
+                    if scrolls == 0 {
+                        // Says whether the target was missing from the tree or only off the page.
+                        print("DISCOVER_REVEAL_SCROLL \(description) matches=\(nodes.filter { match($0, root) }.map(\.frame))"
+                              + " rows=\(nodes.filter { $0.identifier.hasPrefix("wishlist.row.") }.count)"
+                              + " lists=\(nodes.filter { $0.elementType == .collectionView }.map(\.frame)) root=\(root.frame)")
+                    }
                     var up = scrollTowardStart ? false : scrolls % (2 * scrollsPerDirection) < scrollsPerDirection
                     if scrollsPerDirection > 10 && !scrollTowardStart {
                         let visiblePage = nodes.filter { !$0.identifier.isEmpty && presentedInScrollViewport($0, in: root) }
@@ -430,7 +442,7 @@ import UIKit
         // A slow host can spend the budget inside the last scroll: judge what that scroll revealed.
         if let root = try? app.snapshot(),
            descendants(root).contains(where: { match($0, root) && presented($0, in: root) && ready($0, root) }) { return }
-        XCTFail("\(description) must become reachable; elapsed=\(ProcessInfo.processInfo.systemUptime - started)s")
+        XCTFail("\(description) must become reachable; elapsed=\(ProcessInfo.processInfo.systemUptime - started)s " + app.debugDescription)
     }
     func item(_ kind: String, _ number: Int) -> XCUIElement {
         let title: String
