@@ -3472,7 +3472,9 @@ and reconciliation against a changed server item. The platform owns the **execut
 
 ### 14.5.1 Automatic Downloads and streaming retention
 
-Automatic Downloads is a per-account setting, enabled when its settings are first created. My
+Automatic Downloads is a per-account setting. It starts on with Dulcet Server, whose Library holds what
+the person added, and off with every other server, where it would keep each playlist the server lists
+though nobody chose one (2026-12-22); an existing setting is never changed. My
 Library starts empty; adding songs, albums or playlists retains their original files through the existing §14.5 executor,
 network policy, retry boundaries, disk budget and relaunch reconciliation. A saved-account launch
 holds new automatic transfers behind the existing account contact gate (§13.1); previously queued
@@ -8640,6 +8642,14 @@ its letters searched a list that was not sorted. Artist, Release Date and Most P
 rows read so far, on Dulcet Server as well. Up to 10,000 songs are now read whole and sorted on the
 device; a longer list says Server's Order, without letters or another sort. At the limit that is 21
 pages and about 1.1 MB, compressed. OBSERVED: `SongsOrderTest`.
+
+**2026-12-22 — A new account on another server downloads nothing unasked (§14.5.1).** OBSERVED on a
+fresh install against a server without a Library of its own: songs nobody had downloaded wore the
+downloaded mark. They were the songs of every playlist on that server, which Automatic Downloads, on by
+default, had kept. Without a Library to add music to, the setting can only mean every playlist, so it
+now starts off for an account on such a server, and the mark means that somebody asked. An account that
+already has the setting keeps it, and with Dulcet Server it still starts on. A streamed copy never wore
+the mark. OBSERVED: `aNewAccountOnAnotherServerDownloadsOnlyWhatIsAskedFor`.
 
 **2026-12-22 — A song that is still opening is offered Pause (§12.10).** OBSERVED on an iPhone in
 CarPlay: the first song tapped showed its title and Play for about ten seconds while the app said it was

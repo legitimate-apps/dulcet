@@ -33,7 +33,7 @@ CREATE INDEX offline_media_retention_cache
 ON offline_media_retention(server_id, explicit_download, automatic_download, last_access_wall);
 
 ensureSettings:
-INSERT OR IGNORE INTO offline_library_settings(server_id) VALUES (?);
+INSERT OR IGNORE INTO offline_library_settings(server_id, automatic_downloads) VALUES (?, ?);
 selectSettings:
 SELECT * FROM offline_library_settings WHERE server_id = ?;
 setAutomaticDownloads:

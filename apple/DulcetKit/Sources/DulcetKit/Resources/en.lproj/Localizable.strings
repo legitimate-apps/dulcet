@@ -597,7 +597,7 @@
 "offline.music" = "Offline Music";
 "offline.automaticDownloads" = "Automatic Downloads";
 "offline.automaticDownloads.cellular" = "Download Over Cellular";
-"offline.automaticHint" = "Keep music you add to Library available on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.";
+"offline.automaticHint" = "Keep every playlist, and music you add to Library, on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.";
 "offline.downloads" = "Downloads";
 "offline.streamingCache" = "Streaming Cache";
 "offline.cache.section" = "Cache";

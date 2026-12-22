@@ -319,7 +319,7 @@
     <string name="library_depth_save_failed">Couldn’t save this Library choice on this device. Try the change again.</string>
     <string name="offline_storage_title">Offline music</string>
     <string name="offline_automatic_downloads">Automatic downloads</string>
-    <string name="offline_automatic_hint">Keep songs, albums and playlists you add to My library on this device. Artist membership keeps the artist in your library without downloading their music. Explicit downloads stay when you remove music or turn this off.</string>
+    <string name="offline_automatic_hint">Keep every playlist, and songs and albums you add to My library, on this device. Artist membership keeps the artist in your library without downloading their music. Explicit downloads stay when you remove music or turn this off.</string>
     <string name="offline_download_usage">Completed downloads: %1$s</string>
     <string name="offline_automatic_progress">My library: %1$d of %2$d songs downloaded</string>
     <string name="offline_cache_usage">Completed cache: %1$s</string>

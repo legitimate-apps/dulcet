@@ -45,7 +45,7 @@ enum DulcetStrings {
     static let downloadAtmos = text("offline.downloadAtmos", "Download in Dolby Atmos")
     #endif
     static let offlineAutomaticDownloadsOnCellular = text("offline.automaticDownloads.cellular", "Download Over Cellular")
-    static let offlineAutomaticHint = text("offline.automaticHint", "Keep music you add to Library available on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.")
+    static let offlineAutomaticHint = text("offline.automaticHint", "Keep every playlist, and music you add to Library, on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.")
     static let offlineDownloads = text("offline.downloads", "Downloads")
     static let offlineStreamingCache = text("offline.streamingCache", "Streaming Cache")
     static let offlineCacheSection = text("offline.cache.section", "Cache")
