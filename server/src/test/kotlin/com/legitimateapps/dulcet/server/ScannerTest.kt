@@ -1,11 +1,17 @@
 package com.legitimateapps.dulcet.server
 
+import io.ktor.client.request.*
+import io.ktor.client.statement.*
+import io.ktor.http.*
+import io.ktor.server.testing.*
+import kotlinx.serialization.json.*
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -279,17 +285,261 @@ class ScannerTest {
         assertTrue(now != null && now != id, "another song in the vanished file's place is a new song: $id -> $now")
     }
 
-    @Test fun theSameSongReappearingInAnotherFolderGetsANewId() {
-        // Only a same-folder replacement is taken as an upgrade; a copy elsewhere may be another release.
-        val tags = mapOf("title" to "Call Me", "artist" to "Kali Uchis", "album" to "Por vida", "track" to "2")
-        Fixtures.track(music.resolve("Kali Uchis/Por vida (2015)/02 - Call Me.mp3"), seconds = 1.0, tags = tags)
+    private val song = mapOf("title" to "Two", "artist" to "Artist", "album" to "Album", "track" to "2")
+    private fun put(path: String, seconds: Double, tags: Map<String, String> = song) = Fixtures.track(music.resolve(path), seconds = seconds, tags = tags)
+    private fun drop(path: String) = Files.delete(music.resolve(path))
+    private fun idAt(path: String) = ctx.db.read { string("SELECT id FROM track WHERE path = ?", path) }
+    private fun remembered() = ctx.db.read { query("SELECT id FROM track_vanished_v1") { it.string("id") }.toSet() }
+
+    /** Keeps the music folder from being empty, which a scan refuses. */
+    private fun putAnother() = put("Other/Other/01.flac", 1.0, mapOf("title" to "Other", "artist" to "Other", "album" to "Other", "track" to "1"))
+
+    /** One song scanned in, then its file gone by the next scan. */
+    private fun vanished(path: String = "A/02.mp3", seconds: Double = 1.0, tags: Map<String, String> = song): String {
+        putAnother()
+        put(path, seconds, tags)
         ctx.scanner.scan()
-        val id = ctx.db.read { string("SELECT id FROM track")!! }
-        Files.delete(music.resolve("Kali Uchis/Por vida (2015)/02 - Call Me.mp3"))
-        Fixtures.track(music.resolve("Kali Uchis/Por vida (Deluxe)/02 - Call Me.flac"), seconds = 1.2, tags = tags)
+        val id = idAt(path)!!
+        drop(path)
         ctx.scanner.scan()
-        val now = ctx.db.read { string("SELECT id FROM track") }
-        assertTrue(now != null && now != id, "the same song in another folder gets a new id: $id -> $now")
+        assertNull(idAt(path))
+        return id
+    }
+
+    @Test fun aReplacementOfAnotherLengthInTheSameFolderKeepsTheId() {
+        put("A/02.mp3", 9.0)
+        ctx.scanner.scan()
+        val id = idAt("A/02.mp3")
+        drop("A/02.mp3")
+        put("A/02.flac", 1.0)
+        ctx.scanner.scan()
+        assertEquals(id, idAt("A/02.flac"))
+        put("A/02.flac", 7.0)
+        Files.setLastModifiedTime(music.resolve("A/02.flac"), FileTime.fromMillis(System.currentTimeMillis() + 5000))
+        ctx.scanner.scan()
+        assertEquals(id, idAt("A/02.flac"), "and so does one written over the same file name")
+    }
+
+    @Test fun theSameSongInAnotherFolderKeepsItsIdOnlyWhenTheLengthAgrees() {
+        val second = song + mapOf("title" to "Second", "track" to "3")
+        put("A/02.mp3", 1.0)
+        put("A/03.mp3", 1.0, second)
+        ctx.scanner.scan()
+        val (id, other) = idAt("A/02.mp3") to idAt("A/03.mp3")
+        drop("A/02.mp3"); drop("A/03.mp3")
+        put("B/02.flac", 1.2)
+        put("B/03.flac", 9.0, second)
+        ctx.scanner.scan()
+        assertEquals(id, idAt("B/02.flac"))
+        assertTrue(idAt("B/03.flac") != other, "another length in another folder may be another recording")
+        assertEquals(setOf(other), remembered(), "the song that was not found is still remembered")
+    }
+
+    @Test fun aSongThatComesBackInALaterScanTakesItsIdUnderBothRules() {
+        val id = vanished()
+        ctx.scanner.scan(force = false)
+        put("A/02.flac", 9.0)
+        ctx.scanner.scan(force = false)
+        assertEquals(id, idAt("A/02.flac"), "same folder, any length")
+        assertEquals(emptySet(), remembered(), "an entry that was used is forgotten")
+        drop("A/02.flac")
+        ctx.scanner.scan()
+        put("B/02.mp3", 9.2)
+        ctx.scanner.scan()
+        assertEquals(id, idAt("B/02.mp3"), "another folder, same length")
+    }
+
+    @Test fun anAlbumEmptiedAndRefilledDaysLaterKeepsEverythingThatPointedAtIt() {
+        putAnother()
+        val songs = (1..3).associate { "%02d".format(it) to mapOf("title" to "Song $it", "artist" to "Artist", "album" to "Album", "track" to "$it") }
+        songs.forEach { (name, tags) -> put("Album/$name.mp3", 1.0 + name.toInt() / 10.0, tags) }
+        ctx.scanner.scan()
+        val ids = songs.keys.associateWith { idAt("Album/$it.mp3")!! }
+        val (album, created) = ctx.db.read { single("SELECT album_id, created FROM track WHERE id = ?", ids.getValue("01")) { it.string("album_id") to it.long("created") }!! }
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write {
+            execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
+            (ids.values.map { "song" to it } + ("album" to album)).forEachIndexed { i, (type, id) ->
+                execute("INSERT INTO annotation VALUES (?,?,?,123,4,7,456)", user.id, type, id)
+                execute("INSERT INTO library_item VALUES (?,?,?,123)", user.id, type, id)
+                if (type == "song") execute("INSERT INTO playlist_track VALUES ('pl',?,?)", i, id)
+            }
+        }
+        val pointing = { ctx.db.read { listOf("annotation", "library_item", "playlist_track").map { table ->
+            query("SELECT * FROM $table ORDER BY 1,2,3") { row -> (1..if (table == "annotation") 7 else if (table == "library_item") 4 else 3).map { row.stringOrNull(it) } }
+        } } }
+        val before = pointing()
+        songs.keys.forEach { drop("Album/$it.mp3") }
+        ctx.scanner.scan()
+        ctx.db.write { execute("UPDATE track_vanished_v1 SET gone = gone - ?", 9 * 86_400_000L) }
+        // The new copies are of a tagged release and arrive over two scans.
+        fun refill(name: String) = put("Album/$name.flac", 1.5, songs.getValue(name) + ("MUSICBRAINZ_ALBUMID" to "6a9cdf2b-0000-4000-8000-0000000000bb"))
+        refill("01"); refill("02")
+        ctx.scanner.scan(force = false)
+        refill("03")
+        ctx.scanner.scan(force = false)
+        assertEquals(ids, songs.keys.associateWith { idAt("Album/$it.flac") })
+        assertEquals(before, pointing())
+        ctx.db.read {
+            assertEquals(listOf(album), query("SELECT DISTINCT album_id FROM track WHERE path LIKE 'Album/%'") { it.string("album_id") }, "the album has its id again")
+            assertEquals(1L, long("SELECT COUNT(*) FROM album WHERE id = ?", album))
+            assertEquals(created, long("SELECT created FROM track WHERE id = ?", ids.getValue("01")))
+        }
+        assertEquals(emptySet(), remembered())
+    }
+
+    @Test fun aClientThatSawTheSongDeletedGetsItAgain() = testApplication {
+        putAnother()
+        put("A/02.mp3", 1.0)
+        ctx.scanner.scan()
+        val id = idAt("A/02.mp3")!!
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write {
+            execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
+            execute("INSERT INTO playlist_track VALUES ('pl',0,?)", id)
+        }
+        val token = ctx.apiAuth.bootstrapPersonal(user, setOf("catalog:read", "user:read"))
+        application { dulcetModule(ctx) }
+        suspend fun get(path: String) = client.get("/dulcet/v1/$path") { bearerAuth(token) }
+        suspend fun feed(query: String) = Json.parseToJsonElement(get("sync/changes?types=track,playlist&$query").bodyAsText()).jsonObject
+        fun JsonObject.cursor() = getValue("nextCursor").jsonPrimitive.content
+        fun JsonObject.change(id: String) = getValue("changes").jsonArray.map { it.jsonObject }.singleOrNull { it.getValue("id").jsonPrimitive.content == id }
+
+        val start = feed("start=now").cursor()
+        drop("A/02.mp3")
+        ctx.scanner.scan()
+        val gone = feed("cursor=$start")
+        assertEquals("delete", gone.change(id)!!.getValue("op").jsonPrimitive.content)
+        assertEquals(HttpStatusCode.Gone, get("tracks/$id").status)
+        val away = get("playlists/pl/items")
+        assertEquals(JsonNull, Json.parseToJsonElement(away.bodyAsText()).jsonObject.getValue("items").jsonArray.single().jsonObject["track"])
+
+        put("A/02.flac", 1.2)
+        ctx.scanner.scan()
+        val back = feed("cursor=${gone.cursor()}")
+        assertEquals("upsert", back.change(id)!!.getValue("op").jsonPrimitive.content)
+        assertEquals("Two", back.change(id)!!.getValue("resource").jsonObject.getValue("title").jsonPrimitive.content)
+        assertEquals("upsert", back.change("pl")?.getValue("op")?.jsonPrimitive?.content, "a playlist read meanwhile had an empty row")
+        assertEquals("upsert", feed("cursor=$start").change(id)!!.getValue("op").jsonPrimitive.content, "nor does a client that was offline see a delete")
+        assertEquals(HttpStatusCode.OK, get("tracks/$id").status)
+        assertTrue(get("playlists/pl/items").headers[HttpHeaders.ETag] != away.headers[HttpHeaders.ETag])
+        assertEquals(0L, ctx.db.read { long("SELECT COUNT(*) FROM api_identity WHERE id = ? AND (reason IS NOT NULL OR deleted_at IS NOT NULL)", id) })
+    }
+
+    @Test fun aRememberedSongWithTwoArrivalsGoesToNeitherNorToALaterOne() {
+        val id = vanished()
+        put("B/02.flac", 1.1)
+        put("C/02.flac", 1.2)
+        ctx.scanner.scan()
+        put("D/02.flac", 1.3)
+        ctx.scanner.scan()
+        assertTrue(id !in listOf("B", "C", "D").map { idAt("$it/02.flac") })
+        assertEquals(emptySet(), remembered())
+    }
+
+    @Test fun twoVanishedSongsThatOneArrivalCouldBeAreBothLeftAlone() {
+        putAnother()
+        put("A/02.mp3", 1.0)
+        put("B/02.mp3", 1.1)
+        ctx.scanner.scan()
+        val ids = listOf(idAt("A/02.mp3"), idAt("B/02.mp3"))
+        drop("A/02.mp3"); drop("B/02.mp3")
+        ctx.scanner.scan()
+        put("C/02.flac", 1.2)
+        ctx.scanner.scan()
+        assertTrue(idAt("C/02.flac") !in ids)
+    }
+
+    @Test fun theSongsOwnFolderDecidesBeforeAnother() {
+        putAnother()
+        put("A/02.mp3", 1.0)
+        put("B/02.mp3", 1.1)
+        ctx.scanner.scan()
+        val (a, b) = idAt("A/02.mp3") to idAt("B/02.mp3")
+        drop("A/02.mp3"); drop("B/02.mp3")
+        ctx.scanner.scan()
+        put("A/02.flac", 1.2)
+        put("B/02.flac", 1.3)
+        ctx.scanner.scan()
+        assertEquals(a to b, idAt("A/02.flac") to idAt("B/02.flac"))
+    }
+
+    @Test fun aRememberedSongWithoutTagsOrATrackNumberIsNotMatched() {
+        val untagged = vanished("A/Song.mp3", tags = emptyMap())
+        put("A/Song.flac", 1.0, emptyMap())
+        val unnumbered = vanished("B/Song.mp3", tags = song - "track")
+        put("B/Song.flac", 1.0, song - "track")
+        ctx.scanner.scan()
+        assertTrue(idAt("A/Song.flac") !in listOf(null, untagged))
+        assertTrue(idAt("B/Song.flac") !in listOf(null, unnumbered))
+    }
+
+    @Test fun aRememberedSongsOwnAudioIsAMoveBeforeAnyReplacement() {
+        put("A/02.mp3", 1.0)
+        val copy = root.resolve("copy.mp3")
+        Files.copy(music.resolve("A/02.mp3"), copy)
+        val id = vanished()
+        Files.createDirectories(music.resolve("B"))
+        Files.copy(copy, music.resolve("B/02.mp3"))
+        put("A/02.flac", 1.2)
+        ctx.scanner.scan()
+        assertEquals(id, idAt("B/02.mp3"))
+        assertTrue(idAt("A/02.flac") !in listOf(null, id))
+        assertEquals(emptySet(), remembered())
+        // The id has a file, so another copy never takes it.
+        put("C/02.flac", 1.1)
+        ctx.scanner.scan()
+        assertEquals(id, idAt("B/02.mp3"))
+        assertTrue(idAt("C/02.flac") !in listOf(null, id))
+    }
+
+    @Test fun aSongWhoseFolderHasAnotherCopyIsNotRemembered() {
+        put("A/02.mp3", 1.0)
+        put("A/02.flac", 1.1)
+        ctx.scanner.scan()
+        val (old, kept) = idAt("A/02.mp3") to idAt("A/02.flac")
+        drop("A/02.mp3")
+        ctx.scanner.scan()
+        assertEquals(emptySet(), remembered())
+        drop("A/02.flac")
+        put("A/02.ogg", 1.2)
+        ctx.scanner.scan()
+        assertTrue(old != kept)
+        assertEquals(kept, idAt("A/02.ogg"), "the copy that was there last is the one replaced")
+    }
+
+    @Test fun aScanThatFailsHalfwayForgetsNothing() {
+        val id = vanished()
+        put("A/02.flac", 1.2)
+        ctx.db.write { execute("CREATE TRIGGER broken BEFORE INSERT ON track BEGIN SELECT RAISE(ABORT,'interrupted'); END") }
+        assertFails { ctx.scanner.scan() }
+        assertEquals(setOf(id), remembered())
+        ctx.db.write { execute("DROP TRIGGER broken") }
+        ctx.scanner.scan()
+        assertEquals(id, idAt("A/02.flac"))
+    }
+
+    @Test fun aReplacementThatCannotBeReadYetTakesTheIdOnceItCan() {
+        putAnother()
+        put("A/02.mp3", 1.0)
+        ctx.scanner.scan()
+        val id = idAt("A/02.mp3")!!
+        drop("A/02.mp3")
+        Files.writeString(music.resolve("A/02.flac"), "half a file")
+        assertEquals(1, ctx.scanner.scan()!!.failed)
+        assertEquals(setOf(id), remembered())
+        put("A/02.flac", 1.2)
+        ctx.scanner.scan()
+        assertEquals(id, idAt("A/02.flac"))
+    }
+
+    @Test fun aVanishedSongIsForgottenAfterAYear() {
+        val id = vanished()
+        ctx.db.write { execute("UPDATE track_vanished_v1 SET gone = gone - ?", 366 * 86_400_000L) }
+        put("A/02.flac", 1.2)
+        ctx.scanner.scan()
+        assertTrue(idAt("A/02.flac") !in listOf(null, id))
+        assertEquals(emptySet(), remembered())
     }
 
     @Test fun anUntaggedFileOverwrittenWithNewAudioGetsANewId() {

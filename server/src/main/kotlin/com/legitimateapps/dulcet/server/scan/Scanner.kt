@@ -37,7 +37,7 @@ class Scanner(
     private val afterLyricsScan: () -> Unit = {},
     private val afterCatalogCommit:(ScanDelta)->Unit = {},
 ) {
-    init { db.write { execute("CREATE TABLE IF NOT EXISTS track_file_identity_v2(path TEXT PRIMARY KEY,identity TEXT NOT NULL)"); execute("DROP TABLE IF EXISTS track_file_identity_v1"); execute("CREATE TABLE IF NOT EXISTS wishlist_scan_pending(id TEXT PRIMARY KEY,scan_id TEXT NOT NULL,track_ids TEXT NOT NULL,album_ids TEXT NOT NULL,artist_ids TEXT NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0)") } }
+    init { db.write { execute("CREATE TABLE IF NOT EXISTS track_file_identity_v2(path TEXT PRIMARY KEY,identity TEXT NOT NULL)"); execute("DROP TABLE IF EXISTS track_file_identity_v1"); execute("CREATE TABLE IF NOT EXISTS wishlist_scan_pending(id TEXT PRIMARY KEY,scan_id TEXT NOT NULL,track_ids TEXT NOT NULL,album_ids TEXT NOT NULL,artist_ids TEXT NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0)"); execute("CREATE TABLE IF NOT EXISTS track_vanished_v1(id TEXT PRIMARY KEY,path TEXT NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,album_id TEXT NOT NULL,track_no INTEGER,disc_no INTEGER,duration REAL NOT NULL,created INTEGER NOT NULL,gone INTEGER NOT NULL)") } }
     private val log = LoggerFactory.getLogger(Scanner::class.java)
     private val running = AtomicBoolean(false)
     private val progress = AtomicInteger(0)
@@ -231,39 +231,22 @@ class Scanner(
             query("SELECT id FROM album") { it.string("id") }.forEach { execute("INSERT OR IGNORE INTO api_group_identity VALUES('album',?,?)", it, it) }
             query("SELECT id,name FROM artist") { it.string("id") to it.string("name") }.forEach { (id,name) -> execute("INSERT OR IGNORE INTO api_group_identity VALUES('artist',?,?)", TrackInfo.artistId(name), id) }
             val oldRelationships = aggregateRelationships()
-            val oldGroups = query("SELECT id, album_id, album_artist_id FROM track") { Triple(it.string("id"), it.string("album_id"), it.string("album_artist_id")) }
+            val oldGroups = query("SELECT id, album_id FROM track") { it.string("id") to it.string("album_id") }
             data class OldCredit(val track:String,val role:String,val position:Int,val artist:String)
             val oldCredits=query("SELECT track_id,role,position,artist_id FROM track_artist") { OldCredit(it.string("track_id"),it.string("role"),it.int("position"),it.string("artist_id")) }
             val oldArtistMembers=oldCredits.groupBy { it.artist }
             fun artistSuccessors(members:List<OldCredit>):List<String> = members.mapNotNull { string("SELECT artist_id FROM track_artist WHERE track_id=? AND role=? AND position=?",it.track,it.role,it.position) }.distinct()
 
-            fun priorSong(path: String): PriorSong? =
-                single("SELECT title, artist, album, track_no, disc_no, duration FROM track WHERE path = ?", path) { row ->
-                    PriorSong(row.string("title"), row.string("artist"), row.string("album"), row.intOrNull("track_no"), row.intOrNull("disc_no"), row.double("duration"))
-                }
-            // A format upgrade writes the song under another file name in the same folder (an MP3
-            // replaced by a FLAC) and the old file is gone. Pair each new file with a song that vanished
-            // from its folder in this scan, read before the old rows go, only when each side matches
-            // exactly one on the other, so the order files are read in never decides. A vanished file
-            // whose audio is still here moved; that is a move, never an upgrade.
-            val upgrades: Map<String, VanishedSong> = if (removed.isEmpty()) emptyMap() else {
-                val probedAudio = probed.mapTo(HashSet()) { fingerprints.getValue(it.path) }
-                val gone = removed.mapNotNull { path ->
-                    val audio = string("SELECT fingerprint FROM track_identity WHERE path = ?", path)
-                    if (audio != null && audio in probedAudio) return@mapNotNull null
-                    priorSong(path)?.let { VanishedSong(path, existing.getValue(path).id, existing.getValue(path).created, it) }
-                }.groupBy { it.path.folder() }
-                val added = probed.filter { it.path !in existing }.groupBy { it.path.folder() }
-                buildMap {
-                    for ((folder, songs) in gone) {
-                        val candidates = added[folder] ?: continue
-                        for (song in songs) {
-                            val only = candidates.filter { song.song.isSameSongAs(it) }.singleOrNull() ?: continue
-                            if (songs.count { it.song.isSameSongAs(only) } == 1) put(only.path, song)
-                        }
-                    }
-                }
-            }
+            val arrivals = probed.filter { it.path !in existing }
+            val gone = removed.mapNotNull { songAt(it) }
+            // Songs that went in an earlier scan, read only when there is a new file they could be.
+            val remembered = if (arrivals.isEmpty()) emptyList() else
+                query("SELECT $SONG_COLUMNS FROM track_vanished_v1 WHERE gone >= ? AND id NOT IN (SELECT id FROM track)", now - REMEMBER_VANISHED_MILLIS, map = ::knownSong)
+            val replacements = replacements(gone + remembered, arrivals, fingerprints)
+            // Audio another known file held before this scan: songs swapped between paths, not a better copy.
+            val heldElsewhere = probed.filter { file ->
+                file.path in existing && long("SELECT COUNT(*) FROM track_identity WHERE fingerprint=? AND path<>?", fingerprints.getValue(file.path), file.path) > 0
+            }.mapTo(HashSet()) { it.path }
             removed.forEach { path ->
                 val id = existing.getValue(path).id
                 execute("DELETE FROM track WHERE path = ?", path)
@@ -276,7 +259,7 @@ class Scanner(
                 fun credit(c: Credit): Credit = c.copy(id = groupId("artist", c.id))
                 val track = rawTrack.copy(artists=rawTrack.artists.map(::credit), albumArtists=rawTrack.albumArtists.map(::credit), composers=rawTrack.composers.map(::credit), albumId=string("SELECT id FROM api_group_identity WHERE type='album' AND key=?",rawTrack.albumId) ?: rawTrack.albumId)
                 val previous = existing[track.path]
-                val prior = previous?.let { priorSong(track.path) }
+                val prior = previous?.let { songAt(track.path) }
                 if (previous != null) {
                     execute("DELETE FROM track WHERE path = ?", track.path)
                     execute("DELETE FROM track_artist WHERE track_id = ?", previous.id)
@@ -292,13 +275,15 @@ class Scanner(
                 val legacyCandidate = rawTrack.candidateId()
                 val legacy = query("SELECT path FROM track_identity WHERE track_id = ? AND fingerprint IS NULL", legacyCandidate) { it.string("path") }
                     .takeIf { paths -> paths.isNotEmpty() && paths.none { it in present } && legacyCandidate !in claimed }?.let { legacyCandidate }
-                // New audio overwriting a file the catalog still holds, when it is plainly the same song
-                // (same title, artist, album, disc and track, length within a few seconds; never an untagged
-                // file), is a re-download or quality upgrade: it keeps its id, playlists, stars and plays.
+                // New audio overwriting a file the catalog still holds, when its tags say it is the same song
+                // (SongKey), is a re-download or quality upgrade: it keeps its id, playlists, stars and
+                // plays. If another file held that audio, the length has to agree too.
                 // A move to a vanished path's id comes first; anything else is a new song with a new id.
-                val rewrittenInPlace = previous?.id?.takeIf { !sameAudio && prior != null && prior.isSameSongAs(track) }
-                // A format upgrade paired above takes the vanished song's id, after any exact match.
-                val upgraded = upgrades[track.path]?.takeIf { previous == null && stored == null && moved == null && it.id !in claimed }
+                val rewrittenInPlace = previous?.id?.takeIf {
+                    !sameAudio && prior?.key != null && prior.key == track.songKey() && (track.path !in heldElsewhere || prior.lasts(track))
+                }
+                // A replacement paired above takes the vanished song's id, after any exact match.
+                val upgraded = replacements.songs[track.path]?.takeIf { previous == null && stored == null && moved == null && it.id !in claimed }
                 var id = previous?.id?.takeIf { sameAudio } ?: stored ?: moved ?: rewrittenInPlace ?: upgraded?.id ?: legacy ?: java.util.UUID.randomUUID().toString()
                 val holder = claimed[id]
                 if (holder != null && holder != track.path) id = java.util.UUID.randomUUID().toString()
@@ -306,16 +291,19 @@ class Scanner(
                 val upgradedHere = upgraded != null && id == upgraded.id
                 if (id == rewrittenInPlace || upgradedHere) execute("DELETE FROM lyrics_cache WHERE track_id = ?", id)
                 // The old file's identity goes with its id, so a file returning at that path is a new song.
-                if (upgradedHere) execute("DELETE FROM track_identity WHERE path = ?", upgraded!!.path)
+                if (upgradedHere) execute("DELETE FROM track_identity WHERE path = ? AND track_id = ?", upgraded!!.path, id)
                 claimed[id] = track.path
                 val created = previous?.created?.takeIf { previous.id == id } ?: upgraded?.created?.takeIf { upgradedHere } ?: now
                 insertTrack(id, track, created = created, updated = now)
                 track.profile?.let { execute("INSERT INTO track_profile VALUES(?,?)", id, it) }
                 execute("INSERT INTO track_identity VALUES (?,?,?) ON CONFLICT(path) DO UPDATE SET track_id = excluded.track_id, fingerprint = excluded.fingerprint", track.path, id, fingerprint)
             }
+            rememberVanished(gone.filter { it.id !in claimed && it.id !in replacements.settled }, replacements.settled, now)
             // A full retag keeps the album identity. Many-to-one changes merge onto a
             // deterministic survivor; a split gets separate random successors.
-            val oldAlbums = oldGroups.groupBy { it.second }
+            // A song that came back stands for the album it left, unless that album was merged or split since.
+            val returned = remembered.filter { it.id in claimed && long("SELECT COUNT(*) FROM api_identity WHERE type='album' AND id=? AND reason IN ('merged','split')", it.albumId) == 0L }
+            val oldAlbums = (oldGroups + returned.map { it.id to it.albumId }).groupBy { it.second }
             // Reconciliation compares each former group's members with the current catalog.
             // Read that catalog once: querying SQLite inside the group comparisons makes a
             // small incremental scan perform millions of statements on a large library.
@@ -467,19 +455,89 @@ class Scanner(
         clocksSuppressed.forEach { (user,item) -> execute("DELETE FROM api_state_mutation WHERE user_id=? AND item_id=?",user,item) }
     }
 
-    private data class VanishedSong(val path: String, val id: String, val created: Long, val song: PriorSong)
-
     private fun String.folder(): String = substringBeforeLast('/', "")
 
-    private data class PriorSong(val title: String, val artist: String, val album: String, val trackNo: Int?, val discNo: Int?, val duration: Double) {
-        fun isSameSongAs(next: TrackInfo): Boolean {
-            fun normal(text: String) = text.trim().lowercase().replace(Regex("\\s+"), " ")
-            // An untagged file's title is its file name, and with no track number nothing places the song.
-            if (album == UNKNOWN_ALBUM || artist == UNKNOWN_ARTIST || next.album == UNKNOWN_ALBUM || next.artistDisplay == UNKNOWN_ARTIST) return false
-            if (trackNo == null || next.trackNo == null) return false
-            return normal(title) == normal(next.title) && normal(artist) == normal(next.artistDisplay) && normal(album) == normal(next.album) &&
-                trackNo == next.trackNo && (discNo ?: 1) == (next.discNo ?: 1) && kotlin.math.abs(duration - next.duration) <= SAME_SONG_DURATION_SECONDS
+    /** What the tags say a song is. Two files with equal keys in one folder are copies of one song. */
+    private data class SongKey(val title: String, val artist: String, val album: String, val disc: Int, val track: Int)
+
+    /** Null when the tags don't place the song: an untagged file's title is its file name. */
+    private fun songKey(title: String, artist: String, album: String, disc: Int?, track: Int?): SongKey? {
+        if (album == UNKNOWN_ALBUM || artist == UNKNOWN_ARTIST || track == null) return null
+        fun normal(text: String) = text.trim().lowercase().replace(SPACES, " ")
+        return SongKey(normal(title), normal(artist), normal(album), disc ?: 1, track)
+    }
+
+    private fun TrackInfo.songKey(): SongKey? = songKey(title, artistDisplay, album, discNo, trackNo)
+
+    /** A song as the catalog has it, or had it before its file went. */
+    private data class KnownSong(
+        val id: String, val path: String, val title: String, val artist: String, val album: String, val albumId: String,
+        val trackNo: Int?, val discNo: Int?, val duration: Double, val created: Long, val key: SongKey?,
+    ) {
+        fun lasts(next: TrackInfo): Boolean = kotlin.math.abs(duration - next.duration) <= SAME_SONG_DURATION_SECONDS
+    }
+
+    private fun knownSong(row: Db.Row): KnownSong {
+        val title = row.string("title"); val artist = row.string("artist"); val album = row.string("album")
+        val trackNo = row.intOrNull("track_no"); val discNo = row.intOrNull("disc_no")
+        return KnownSong(row.string("id"), row.string("path"), title, artist, album, row.string("album_id"), trackNo, discNo,
+            row.double("duration"), row.long("created"), songKey(title, artist, album, discNo, trackNo))
+    }
+
+    private fun Db.Session.songAt(path: String): KnownSong? = single("SELECT $SONG_COLUMNS FROM track WHERE path = ?", path, map = ::knownSong)
+
+    /** [songs] is the vanished song each new file replaces, by path. [settled] is every song a new file could be, taken or not. */
+    private class Replacements(val songs: Map<String, KnownSong>, val settled: Set<String>)
+
+    /**
+     * Pairs new files with vanished songs that have the same tags: in the song's own folder whatever
+     * the length, because a bad copy can have a wrong one, then in any folder when the length agrees
+     * too. Each side must match exactly one on the other, so the order files are read in never
+     * decides and nothing is guessed. A vanished song whose audio is among the read files moved;
+     * that is a move, never a replacement.
+     */
+    private fun Db.Session.replacements(vanished: List<KnownSong>, arrivals: List<TrackInfo>, fingerprints: Map<String, String>): Replacements {
+        val taken = HashMap<String, KnownSong>()
+        val settled = HashSet<String>()
+        if (vanished.isEmpty() || arrivals.isEmpty()) return Replacements(taken, settled)
+        val moved = fingerprints.values.toSet().flatMapTo(HashSet()) { audio -> query("SELECT track_id FROM track_identity WHERE fingerprint = ?", audio) { it.string("track_id") } }
+        val byKey = vanished.filter { it.key != null && it.id !in moved }.groupBy { it.key }
+        for ((key, files) in arrivals.groupBy { it.songKey() }) {
+            val songs = byKey[key ?: continue] ?: continue
+            val placed = HashSet<String>()
+            fun pair(matches: (KnownSong, TrackInfo) -> Boolean) {
+                val pairs = songs.filter { it.id !in settled }.flatMap { song -> files.filter { it.path !in placed && matches(song, it) }.map { song to it } }
+                val perSong = pairs.groupingBy { it.first.id }.eachCount()
+                val perFile = pairs.groupingBy { it.second.path }.eachCount()
+                for ((song, file) in pairs) if (perSong[song.id] == 1 && perFile[file.path] == 1) taken[file.path] = song
+                settled += perSong.keys
+                placed += perFile.keys
+            }
+            pair { song, file -> song.path.folder() == file.path.folder() }
+            pair { song, file -> song.lasts(file) }
         }
+        return Replacements(taken, settled)
+    }
+
+    /**
+     * Keeps what is needed to know a vanished song again, so that a file arriving in a later scan can
+     * be it. Every song is kept, since a client may hold any id, except one whose folder has another
+     * copy of it already. An entry goes when its id is back, when a new file could have been it
+     * (the next one would be no more certain) and after [REMEMBER_VANISHED_MILLIS].
+     */
+    private fun Db.Session.rememberVanished(vanished: List<KnownSong>, settled: Set<String>, now: Long) {
+        for ((folder, songs) in vanished.groupBy { it.path.folder() }) {
+            val here = query("SELECT $SONG_COLUMNS FROM track WHERE folder_id = 1 AND parent_dir = ?", folder, map = ::knownSong).mapNotNullTo(HashSet()) { it.key }
+            batch("INSERT OR REPLACE INTO track_vanished_v1($SONG_COLUMNS,gone) VALUES(?,?,?,?,?,?,?,?,?,?,?)", songs.filter { it.key !in here }.map {
+                listOf(it.id, it.path, it.title, it.artist, it.album, it.albumId, it.trackNo, it.discNo, it.duration, it.created, now)
+            })
+        }
+        // The song's own return is journalled by the catalog. A playlist read while it was away listed
+        // the row without a song, under a revision that would still be current.
+        execute("""INSERT INTO api_journal(type,id,user_id,op,at) SELECT 'playlist',id,CASE WHEN public=1 THEN NULL ELSE owner_id END,'upsert',? FROM playlist
+            WHERE id IN (SELECT playlist_id FROM playlist_track WHERE track_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track)))""", now)
+        batch("DELETE FROM track_vanished_v1 WHERE id=?", settled.map { listOf(it) })
+        execute("DELETE FROM track_vanished_v1 WHERE gone < ? OR id IN (SELECT id FROM track)", now - REMEMBER_VANISHED_MILLIS)
     }
 
     private fun Db.Session.groupId(type: String, key: String): String {
@@ -743,5 +801,11 @@ class Scanner(
     }
 }
 
-/** How far a rewritten file's length may drift and still be the same song (a re-encode or another master). */
+private const val SONG_COLUMNS = "id,path,title,artist,album,album_id,track_no,disc_no,duration,created"
+private val SPACES = Regex("\\s+")
+
+/** A song nobody brought back in a year is not waited for. It is a few hundred bytes a song until then. */
+private const val REMEMBER_VANISHED_MILLIS = 365L * 24 * 60 * 60 * 1000
+
+/** How far a replaced file's length may drift and still be the same song (a re-encode or another master). */
 private const val SAME_SONG_DURATION_SECONDS = 3.0
