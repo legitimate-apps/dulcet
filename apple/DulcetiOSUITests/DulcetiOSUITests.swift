@@ -5992,7 +5992,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         let more = app.buttons["dulcet.now-playing.more"].firstMatch
         guard more.waitForExistence(timeout: 10) else { return nil }
         more.tap()
-        let stars = app.descendants(matching: .any)["dulcet.now-playing.rating"].firstMatch
+        let stars = nowPlayingRatingItem(in: app)
         // The menu exposes its items while it is still opening, before they can be tapped.
         let usable = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             stars.exists && self.playerElementIsHittable(stars)
@@ -6059,6 +6059,16 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         return true
     }
 
+    /// Rating in More. An item inside a system menu's section keeps its label and drops its
+    /// identifier (OBSERVED in run 50979159186, where the open menu listed a "Rating" button).
+    @MainActor
+    private func nowPlayingRatingItem(in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'dulcet.now-playing.rating' OR (elementType == %d AND label == 'Rating')",
+            XCUIElement.ElementType.button.rawValue
+        )).firstMatch
+    }
+
     /// Chooses a rating through the current track's More menu.
     @MainActor
     private func tapStar(_ star: Int, of stars: XCUIElement) {
@@ -6097,7 +6107,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
     @MainActor
     private func closeNowPlayingMenu(in app: XCUIApplication) {
         // Rating's submenu replaces More's items on iPad, so either one means the menu is open.
-        let rating = app.descendants(matching: .any)["dulcet.now-playing.rating"].firstMatch
+        let rating = nowPlayingRatingItem(in: app)
         let choices = app.buttons["No Rating"].firstMatch
         guard rating.exists || choices.exists else { return }
         // The window's middle left is outside the menu at every width, and clear of the status bar
