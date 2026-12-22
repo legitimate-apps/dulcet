@@ -555,6 +555,8 @@
 "libraryDepth.libraryShuffleAll" = "Shuffle All";
 "libraryDepth.libraryReleaseDate" = "Release Date";
 "libraryDepth.librarySortDescending" = "Title, Z–A";
+"libraryDepth.librarySongsServerOrder" = "Server’s Order";
+"libraryDepth.librarySongsTooManyToSort" = "Too many songs to sort another way";
 "libraryDepth.libraryFilter" = "Filter";
 "libraryDepth.libraryAll" = "All";
 "libraryDepth.libraryFilterFavorites" = "Favorites";

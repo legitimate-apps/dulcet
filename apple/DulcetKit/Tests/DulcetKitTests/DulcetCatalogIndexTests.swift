@@ -19,6 +19,7 @@ struct DulcetCatalogIndexTests {
         #expect(DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "title"))
         #expect(!DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "artist"))
         #expect(!DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "mostPlayed"))
+        #expect(!DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "server"), "no letter means a place in a server's own order")
 
         #expect(DulcetCatalogIndex.isAvailable(for: .artists, artistsSort: "title"))
         #expect(!DulcetCatalogIndex.isAvailable(for: .artists, artistsSort: "titleDescending"))
@@ -27,6 +28,20 @@ struct DulcetCatalogIndexTests {
         #expect(DulcetCatalogIndex.isAvailable(for: .albums(.alphabeticalByArtist)))
         #expect(!DulcetCatalogIndex.isAvailable(for: .albums(.newest)))
         #expect(!DulcetCatalogIndex.isAvailable(for: .genres))
+    }
+
+    @Test
+    func songsHeldWholeNeitherGrowNorWaitForALetter() {
+        func window(_ order: DulcetSongsOrder?) -> DulcetLibraryWindow {
+            DulcetLibraryWindow(
+                sequence: 1, freshness: DulcetReaderFreshness(kind: "live", reason: nil, errorKind: nil, asOfEpochMillis: nil),
+                coverage: "unverifiedNoEpoch", total: nil, leadingOffset: 0, header: nil, items: [], itemsState: "present",
+                order: "server", anchorRawID: nil, anchorIndex: nil, songsOrder: order
+            )
+        }
+        #expect(!window(DulcetSongsOrder(shown: "title", choosable: true, whole: true)).growsAtEnd)
+        #expect(window(DulcetSongsOrder(shown: "server", choosable: false, whole: false)).growsAtEnd)
+        #expect(window(nil).growsAtEnd)
     }
 
     @MainActor

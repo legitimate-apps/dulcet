@@ -99,6 +99,7 @@
     <string name="library_sort_recently_added">Recently added</string>
     <string name="library_sort_recently_played">Recently played</string>
     <string name="library_sort_most_played">Most played</string>
+    <string name="library_sort_server_order">Server\u2019s order</string>
     <string name="library_sort_top_rated">Top rated</string>
     <string name="library_sort_random">Random</string>
 

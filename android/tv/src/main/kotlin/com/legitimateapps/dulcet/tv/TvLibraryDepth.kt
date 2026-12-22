@@ -95,7 +95,7 @@ internal fun TvLibraryCategoryControls(state: LibraryCategoryState, showSort: Bo
             choiceTag = { it.first },
             choiceLabel = { it.second },
             selected = sorts.firstOrNull { it.first == state.sort },
-            onChoose = { state.choose(it.first); choosingSort = false },
+            onChoose = { if (sorts.size > 1) state.choose(it.first); choosingSort = false },
             onDismiss = { choosingSort = false },
         )
     }
@@ -210,7 +210,9 @@ internal fun TvDeviceSongs(account: SearchAccount, session: LibrarySession, play
                     }
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(Modifier.weight(1f)) { TvLibraryCategoryControls(controls, sorts = listOf("title" to "Title (A–Z)", "titleDescending" to "Title (Z–A)", "artist" to "Artist", "mostPlayed" to "Most played")) }
+                        Box(Modifier.weight(1f)) { TvLibraryCategoryControls(controls, sorts = publication.songSorts(
+                            listOf("title" to "Title (A–Z)", "titleDescending" to "Title (Z–A)", "artist" to "Artist", "mostPlayed" to "Most played"),
+                            stringResource(SharedR.string.library_sort_server_order))) }
                         Button(
                             onClick = {
                                 if (downloaded || offline) playTracks(plays, account.providerInstanceId, tracks, null, title, true) { context.startActivity(PlaybackIntents.showNowPlaying(context)) }

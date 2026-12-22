@@ -237,7 +237,7 @@ class LibraryDepthTest {
             val count = request.parameters.getValue("songCount").toInt()
             body(""""searchResult3":{"song":[${(0 until 5).drop(offset).take(count).joinToString(",") { """{"id":"song-$it","title":"Song $it"}""" }}]}""")
         } else null }
-        val reader = env.reader(config = LibraryReaderConfig(pageSize = 2))
+        val reader = env.reader(config = LibraryReaderConfig(pageSize = 2), dulcetServer = true)
         reader.connect()
         val pubs = Publications(env.server)
         val window = reader.open(LibraryQuery.Songs(), pubs)
@@ -290,31 +290,6 @@ class LibraryDepthTest {
         assertEquals(listOf("Z"), reader.applyCategory(items, "songs").map { it.rawId })
         assertEquals("title", cache.libraryDepthState().sort("artists"))
     }
-    @Test fun sortedWindowKeepsAbsolutePositionsAndRebasesVisibleServerPages() = readerTest { env ->
-        env.server.responseOverride = { request -> if (request.endpoint == "search3") {
-            val offset = request.parameters.getValue("songOffset").toInt()
-            val count = request.parameters.getValue("songCount").toInt()
-            body("\"searchResult3\":{\"song\":[" + (0 until 10).drop(offset).take(count).joinToString(",") { "{\"id\":\"song-$it\",\"title\":\"Song $it\"}" } + "]}")
-        } else null }
-        val reader = env.reader(config = LibraryReaderConfig(pageSize = 2))
-        reader.connect()
-        val pubs = Publications(env.server)
-        val window = reader.open(LibraryQuery.Songs(), pubs)
-        advanceUntilIdle()
-        repeat(6) { window.setViewport(pubs.last.items.lastIndex, pubs.last.items.lastIndex); window.loadMore(); advanceUntilIdle() }
-        assertEquals(10, pubs.last.items.size)
-        reader.cache.setLibraryCategory("songs", "titleDescending", "all")
-        reader.downloadsChanged()
-        assertEquals("song-9", pubs.last.items.first().rawId)
-        window.setViewport(0, 1)
-        env.server.lastScan = "new-scan"
-        window.refresh()
-        advanceUntilIdle()
-        assertEquals(8, pubs.last.leadingOffset)
-        assertEquals(listOf("song-9", "song-8"), pubs.ids())
-        assertEquals(LibraryItemsOrder.LocalView, pubs.last.order)
-    }
-
     @Test fun localCollectionChangesNotifyMyLibraryObserversWithoutServerReads() = readerTest { env ->
         val database = com.legitimateapps.dulcet.database.DulcetDatabase(env.driver)
         val localScope = CoroutineScope(coroutineContext + SupervisorJob())
@@ -377,7 +352,7 @@ class LibraryDepthTest {
                 "{\"id\":\"song-$it\",\"title\":\"$title\"}"
             } + "]}")
         } else null }
-        val reader = env.reader(config = LibraryReaderConfig(pageSize = 2))
+        val reader = env.reader(config = LibraryReaderConfig(pageSize = 2), dulcetServer = true)
         reader.cache.setLibraryCategory("songs", "title", "text:Needle")
         reader.connect()
         val pubs = Publications(env.server)

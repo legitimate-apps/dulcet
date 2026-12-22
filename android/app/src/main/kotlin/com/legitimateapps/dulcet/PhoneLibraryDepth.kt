@@ -85,13 +85,17 @@ internal fun DeviceSongs(account: SearchAccount, session: LibrarySession, action
         item {
             Column {
                 ConnectionNotices(session, accountNotices = false, local = downloaded)
-                LibraryFilterChips(
-                    controls.filter, controls::filterChoice, key, showDownloaded = !downloaded,
-                    sorts = titleSortChoices() + listOf(
+                val sorts = publication.songSorts(
+                    titleSortChoices() + listOf(
                         "artist" to stringResource(R.string.library_sort_artist),
                         "mostPlayed" to stringResource(SharedR.string.library_sort_most_played),
                     ),
-                    selectedSort = controls.sort, onSort = controls::choose,
+                    stringResource(SharedR.string.library_sort_server_order),
+                )
+                LibraryFilterChips(
+                    controls.filter, controls::filterChoice, key, showDownloaded = !downloaded,
+                    sorts = sorts,
+                    selectedSort = controls.sort, onSort = { if (sorts.size > 1) controls.choose(it) },
                 )
                 if (shown.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = DulcetSpacing.pageGutter, vertical = DulcetSpacing.m)) {
                     FilledTonalButton(onClick = {

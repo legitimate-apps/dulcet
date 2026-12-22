@@ -119,6 +119,9 @@ public class AppleLibraryReaderItem internal constructor(
  * - [anchorRawId]/[anchorIndex]: after a rebase, where the viewport should be so the first visible
  *   item stays first; both null otherwise, and [anchorRawId] alone may be null.
  * - [anchorIsChosen]: the anchor is a letter the person picked, so it goes to the top of the screen.
+ * - [songsOrder]: Songs only: the sort these rows are in, or `server` when it is the server's own
+ *   and no letter means a place in it (§16.9). [songsSortable]: whether another sort can be chosen.
+ *   [songsWhole]: every song is here, so the list neither grows nor waits for a letter.
  */
 public class AppleLibraryWindowPublication internal constructor(
     public val sequence: Int,
@@ -133,6 +136,9 @@ public class AppleLibraryWindowPublication internal constructor(
     public val anchorRawId: String?,
     public val anchorIndex: Int?,
     public val anchorIsChosen: Boolean,
+    public val songsOrder: String? = null,
+    public val songsSortable: Boolean = true,
+    public val songsWhole: Boolean = false,
 )
 
 /**
@@ -438,6 +444,9 @@ internal fun LibraryPublication.toApple(providerInstanceId: String, sequence: In
         anchorRawId = anchor?.itemRawId,
         anchorIndex = anchor?.index,
         anchorIsChosen = anchor?.chosen == true,
+        songsOrder = songsOrder?.shown,
+        songsSortable = songsOrder?.choosable != false,
+        songsWhole = songsOrder?.whole == true,
     )
 
 internal fun LibrarySearchPublication.toApple(): AppleLibrarySearchPublication {
@@ -535,6 +544,9 @@ internal fun readerFailurePublication(
             anchorRawId = null,
             anchorIndex = null,
             anchorIsChosen = false,
+            songsOrder = previous.songsOrder,
+            songsSortable = previous.songsSortable,
+            songsWhole = previous.songsWhole,
         )
     }
     return AppleLibraryWindowPublication(

@@ -65,6 +65,8 @@ internal class ReaderEnv(
         outboxes: ReconnectOutboxes = ReconnectOutboxes.None,
         validateServerIdentity: suspend () -> DomainError? = { null },
         identityAuthorization: () -> Long? = { 0L },
+        /** Dulcet Server: a personal library, and Songs listed by title. */
+        dulcetServer: Boolean = false,
     ): LibraryReader = LibraryReader(
         cache = store.bind(BINDING),
         transport = transport,
@@ -75,6 +77,7 @@ internal class ReaderEnv(
         outboxes = outboxes,
         validateServerIdentity = validateServerIdentity,
         identityAuthorization = identityAuthorization,
+        hasPersonalLibrary = { dulcetServer },
     )
 
     companion object {

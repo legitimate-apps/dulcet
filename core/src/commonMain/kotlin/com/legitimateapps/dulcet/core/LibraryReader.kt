@@ -466,6 +466,17 @@ internal class LibraryReader(
     /** Lists read live in this session, by list key: the wall-clock of the latest live read. */
     internal val liveListReads = mutableMapOf<String, Long>()
 
+    /** Whether this account's server lists every song by title. Only Dulcet Server does (§16.9). */
+    internal val listsSongsByTitle: Boolean
+        get() = hasPersonalLibrary() ||
+            ServerIdentityPolicy.isDulcetServer(cache.depthValue(SERVER_IDENTITY_CATEGORY, SERVER_IDENTITY_KEY).orEmpty())
+
+    /** The epoch keys under which the Songs list was found longer than the device sorts. */
+    internal val songsTooManyUnder = mutableSetOf<String?>()
+
+    /** The epoch keys under which the albums that date the songs were read. */
+    internal val songAlbumsReadUnder = mutableSetOf<String?>()
+
     /** When each list last had its last-access refreshed; touches are throttled (review S7). */
     internal val lastTouches = mutableMapOf<String, Long>()
 
@@ -918,6 +929,12 @@ internal class LibraryReader(
         } else if (serverUnreachable) {
             localPlayabilityChanged?.invoke()
         }
+    }
+
+    /** A category's sort or filter changed: a screen that needs more of its list to show it reads it now. */
+    internal fun libraryOrderChanged() {
+        checkConfined()
+        visibleHandles().forEach { it.orderChanged() }
     }
 
     /**
@@ -1524,6 +1541,15 @@ internal fun DomainError.automaticRetryFloorMillis(): Long? = when (this) {
 internal data class LibraryReaderConfig(
     /** Rows asked for per window page; the protocol caps a page at 500 (§16.2 rule 1). */
     val pageSize: Int = 100,
+    /**
+     * The longest Songs list read whole, so that it can be sorted on the device (§16.9). OBSERVED
+     * 2026-12-22 on Navidrome 0.63.2: 500 songs are 53 KB compressed (566 KB of JSON), so this many
+     * are 21 pages and about 1.1 MB.
+     */
+    val wholeSongsLimit: Int = 10_000,
+    /** Rows per page of that read (the protocol's most), and how many pages are in flight at once. */
+    val wholeSongsPageSize: Int = 500,
+    val wholeSongsInFlight: Int = 2,
     /** Rows per home-screen row (ASSUMED size, §16.9). */
     val homeRowSize: Int = 20,
     /** A screen read live under the current epoch this recently is not re-read (ASSUMED, §16.11). */
@@ -1552,6 +1578,7 @@ internal data class LibraryReaderConfig(
     init {
         require(pageSize in 1..500)
         require(homeRowSize in 1..500)
+        require(wholeSongsLimit > 0 && wholeSongsPageSize in 1..500 && wholeSongsInFlight >= 1)
         require(serverConcurrency > 0 && lookAheadInFlight in 1..serverConcurrency)
         require(lookAheadMaxPerViewport >= 0 && lookAheadSettleMillis >= 0 && maxTearRetries > 0)
         require(epochIntervalMillis > 0)
@@ -1669,7 +1696,27 @@ internal data class LibraryPublication(
      * revalidation in flight is `cached(revalidating)` whatever the list's state.
      */
     val itemsUnavailableReason: LibraryUnavailableReason? = null,
+    /** The Songs list only: the order its rows are truly in. Null for every other screen. */
+    val songsOrder: LibrarySongsOrder? = null,
 )
+
+/**
+ * The order a Songs list is in, stated so that a screen never names another (§16.9). OpenSubsonic
+ * has no list of all songs by title: only a list held whole on this device, or one the server says
+ * it sorts, is in title order.
+ */
+internal data class LibrarySongsOrder(
+    /** The sort the rows are in (`title`, `artist`, ...), or [SERVER]: the server's own, by no name. */
+    val shown: String,
+    /** Whether another sort can be chosen, which needs the whole list on this device. */
+    val choosable: Boolean,
+    /** Whether every song was read, so there is nothing more to load. */
+    val whole: Boolean,
+) {
+    companion object {
+        const val SERVER = "server"
+    }
+}
 
 /** The freshness of §16.14, plus [Loading], which is only ever published with nothing cached. */
 internal sealed interface LibraryFreshness {

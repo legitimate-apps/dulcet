@@ -1171,11 +1171,17 @@ public data class LibraryFrame(
  * window, and not one whose stamp kept moving, which waits for the next epoch reading to rebase it.
  * The reader decides whether a page is read at all (never offline).
  */
-public fun AndroidLibraryPublication.growsAtEnd(): Boolean = when (coverage) {
+public fun AndroidLibraryPublication.growsAtEnd(): Boolean = songsOrder?.whole != true && when (coverage) {
     com.legitimateapps.dulcet.core.AndroidLibraryCoverage.Open,
     com.legitimateapps.dulcet.core.AndroidLibraryCoverage.UnverifiedScanning,
     com.legitimateapps.dulcet.core.AndroidLibraryCoverage.UnverifiedNoEpoch -> true
     else -> false
+}
+
+/** Songs in the one order they can be had in: [sorts] holds only that, named for what it is. */
+public fun AndroidLibraryPublication?.songSorts(sorts: List<Pair<String, String>>, serverOrder: String): List<Pair<String, String>> {
+    val order = this?.songsOrder?.takeUnless { it.choosable } ?: return sorts
+    return listOf(sorts.firstOrNull { it.first == order.shown } ?: (order.shown to serverOrder))
 }
 
 public fun SearchAccount.toReaderAccount(): AndroidLibraryReaderAccount =

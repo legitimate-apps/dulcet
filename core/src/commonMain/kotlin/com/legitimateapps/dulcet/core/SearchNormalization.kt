@@ -2,12 +2,17 @@ package com.legitimateapps.dulcet.core
 
 internal expect fun compatibilityDecomposed(value: String): String
 
-internal fun normalizeSearchText(value: String): String = foldSearchCase(compatibilityDecomposed(value))
-    .filterNot { character ->
+internal fun normalizeSearchText(value: String): String {
+    // ASCII has nothing to decompose and no marks, and folds to its lower case.
+    if (value.all { it.code < 128 }) return value.lowercase()
+    return foldSearchCase(compatibilityDecomposed(value)).filterNot { character ->
         character.category == CharCategory.NON_SPACING_MARK ||
             character.category == CharCategory.COMBINING_SPACING_MARK ||
             character.category == CharCategory.ENCLOSING_MARK
     }
+}
+
+private val WHITESPACE_RUN = Regex("\\s+")
 
 private val IGNORED_CATALOG_SORT_ARTICLES = listOf("The ", "El ", "La ", "Los ", "Las ", "Le ", "Les ")
 
@@ -51,7 +56,7 @@ internal fun startsWithCatalogLetter(value: String): Boolean {
  */
 internal fun catalogSortKey(value: String, stripArticles: Boolean = false): String {
     val effective = if (stripArticles) stripCatalogArticle(value) else value.trim()
-    val folded = normalizeSearchText(effective).replace(Regex("\\s+"), " ").trim()
+    val folded = normalizeSearchText(effective).replace(WHITESPACE_RUN, " ").trim()
     return (if (startsWithCatalogLetter(effective)) "0" else "1") + folded
 }
 

@@ -444,7 +444,8 @@ private final class DulcetCarPlayList {
     /// Whether the rows are in name order, so a letter means a place in them.
     private var named: Bool {
         switch model.query {
-        case .artists, .songs, .albums(.alphabeticalByName): true
+        case .artists, .albums(.alphabeticalByName): true
+        case .songs: DulcetCatalogIndex.isAvailable(for: .songs, songsSort: model.window?.songsOrder?.shown ?? "title")
         default: false
         }
     }

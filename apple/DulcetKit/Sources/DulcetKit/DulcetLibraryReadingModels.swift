@@ -390,6 +390,23 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
     }
 }
 
+/// The order the rows of Songs are in, which is not always the one chosen (§16.9): a server may list
+/// its songs in an order of its own, and only a list held whole can be sorted here.
+public struct DulcetSongsOrder: Sendable, Hashable {
+    /// The sort the rows are in, or `server` for the server's own.
+    public let shown: String
+    /// Whether another sort can be chosen.
+    public let choosable: Bool
+    /// Every song is here, so the list does not grow.
+    public let whole: Bool
+
+    public init(shown: String, choosable: Bool, whole: Bool) {
+        self.shown = shown
+        self.choosable = choosable
+        self.whole = whole
+    }
+}
+
 /// One publication of one screen (§16.18). A window publishes many times, and nothing about a
 /// publication means "the open finished".
 public struct DulcetLibraryWindow: Sendable, Hashable {
@@ -409,6 +426,8 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     public let anchorIndex: Int?
     /// The anchor is a letter the person picked, so it goes to the top of the screen.
     public let anchorIsChosen: Bool
+    /// Songs only.
+    public let songsOrder: DulcetSongsOrder?
 
     public init(
         sequence: Int,
@@ -422,8 +441,10 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         order: String,
         anchorRawID: String?,
         anchorIndex: Int?,
-        anchorIsChosen: Bool = false
+        anchorIsChosen: Bool = false,
+        songsOrder: DulcetSongsOrder? = nil
     ) {
+        self.songsOrder = songsOrder
         self.sequence = sequence
         self.freshness = freshness
         self.coverage = DulcetReaderCoverage(coreName: coverage)
@@ -444,7 +465,8 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     /// runs). Not a complete window, and not one whose stamp kept moving, which waits for the next
     /// epoch reading to rebase it. The reader decides whether a page is read at all (never offline).
     public var growsAtEnd: Bool {
-        switch coverage {
+        if songsOrder?.whole == true { return false }
+        return switch coverage {
         case .open, .unverifiedScanning, .unverifiedNoEpoch: true
         case .complete, .unverifiedChanging, nil: false
         }

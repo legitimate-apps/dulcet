@@ -1218,7 +1218,10 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
             order: publication.order,
             anchorRawID: publication.anchorRawId,
             anchorIndex: publication.anchorIndex?.intValue,
-            anchorIsChosen: publication.anchorIsChosen
+            anchorIsChosen: publication.anchorIsChosen,
+            songsOrder: publication.songsOrder.map {
+                DulcetSongsOrder(shown: $0, choosable: publication.songsSortable, whole: publication.songsWhole)
+            }
         )
     }
 

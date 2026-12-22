@@ -50,6 +50,9 @@ every Subsonic-compatible server.
   characters), the bare empty value, `" "` and `"*"` all behaved identically. A zero count removes
   that entity from the response entirely rather than returning an empty array: a page asking only
   for albums came back with `searchResult3` holding exactly one key, `album`.
+- **The songs of an empty query come in the order the server added them**, not by title, and with no
+  total (OBSERVED 2026-12-22, 12,000 generated songs; no `X-Total-Count`). Dulcet therefore reads up to 10,000
+  songs whole and sorts them itself, and calls a longer list Server's Order.
 - **`search3` rows carry everything `getAlbum` carries.** Comparing the two transports over the
   whole of both corpora, parsed by the same rules, produced **zero differences**: 60,000 field values
   on the generated corpus (15,000 album-level, 45,000 track-level) and 2,874 on the fixture corpus

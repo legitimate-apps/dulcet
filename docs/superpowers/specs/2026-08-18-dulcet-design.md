@@ -4331,6 +4331,7 @@ of the key.
 | one playlist | `getPlaylist?id=` | one response | playlist entity + ordered entries (duplicates kept, §18.6) |
 | favourites | `getStarred2` | one response | list + entities |
 | genres | `getGenres` | one response | list |
+| songs | `search3?query=""&songCount=&songOffset=`, albums and artists 0 | whole, 500 a page, up to 10,000 songs; above that windowed, `songCount=100`, in the server's order (rule below) | list window + track entities |
 | songs of a genre | `getSongsByGenre?genre=&count=&offset=` | windowed, `count=100` | list window + track entities |
 | music folders | `getMusicFolders` | one response | part of the catalog epoch (§16.11) |
 | home (§ below) | one activity-ordered or `newest` list per row, plus `getStarred2` | each row a single page | one list window per row |
@@ -4349,6 +4350,18 @@ Rules the table does not show:
 - **One-response lists need no window rule.** A single response is one server read (§16.12).
   `getArtists` is unpaged by protocol; at a large artist count it is one large response, which is
   still one request. OBSERVED 2026-09-22 (fixture configuration, `PurgeMissing = "always"`), 100 artists: 41,761 bytes, 3.4 ms over loopback.
+- **Songs claims only an order it has** (2026-12-22). OpenSubsonic has no list of all songs by title:
+  an empty `search3` answers in an order of the server's own (Navidrome: the order it added them). So
+  up to 10,000 songs are read whole, two pages at a time, between one `getScanStatus` reading before the
+  first page and one after the last (§16.12), and sorted on the device; every sort, filter and letter is
+  then of every song. One request beside the first page asks for the row past the limit, so a larger
+  library costs that one request and no more. OBSERVED 2026-12-22 on Navidrome 0.63.2 with 12,000
+  generated songs: 500 songs are 566 KB, 53 KB compressed, so 10,000 songs are 21 pages and about 1.1 MB. A
+  longer list is paged in the server's order: the sort control says Server's Order and offers nothing
+  else, and there are no letters. Its Favorites and Downloaded filters still show every such song, from
+  `getStarred2` and from the device. Dulcet Server lists songs by title and stays paged for that order;
+  it is read whole for another sort or a filter, under the same limit, and above it only Title is offered.
+  A list held whole is read again as often as the stamp itself (§16.11), not every 60 seconds.
 - **Responses are compared by parsed value, never by bytes.** OBSERVED 2026-09-22 by an independent
   review run (`PurgeMissing` unset): the order of an artist's `roles` array in `getArtists` varies
   from call to call with no catalog change. OBSERVED again 2026-09-24 on Navidrome 0.63.2 by a
@@ -8608,6 +8621,13 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-22 — Songs is sorted by an order it has, on every server (§16.9).** On a server other than
+Dulcet Server, Songs was headed Title while its rows came in the order the server had added them, and
+its letters searched a list that was not sorted. Artist, Release Date and Most Played arranged only the
+rows read so far, on Dulcet Server as well. Up to 10,000 songs are now read whole and sorted on the
+device; a longer list says Server's Order, without letters or another sort. At the limit that is 21
+pages and about 1.1 MB, compressed. OBSERVED: `SongsOrderTest`.
 
 **2026-12-22 — Library lists all the music on every server**
 
