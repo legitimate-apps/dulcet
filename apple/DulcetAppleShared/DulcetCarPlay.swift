@@ -501,18 +501,27 @@ private final class DulcetCarPlayCovers {
         let size = DulcetArtworkSizeBucket.containing(pixelSize: CPListItem.maximumImageSize.width * (scale ?? 2))
         task = Task { [weak self] in
             for start in stride(from: 0, to: missing.count, by: 4) {
-                await withTaskGroup(of: Void.self) { group in
-                    for (item, artwork, round) in missing[start ..< min(start + 4, missing.count)] {
-                        group.addTask { @MainActor in
-                            await withCheckedContinuation { answered in
-                                Self.picture(artwork, round: round, size: size, finished: { answered.resume() }) { item.setImage($0); self?.done.insert(ObjectIdentifier(item)) }
-                            }
+                let few = missing[start ..< min(start + 4, missing.count)]
+                await withCheckedContinuation { answered in
+                    let left = Left(few.count, then: answered)
+                    for (item, artwork, round) in few {
+                        Self.picture(artwork, round: round, size: size, finished: { left.oneLess() }) { image in
+                            item.setImage(image)
+                            self?.done.insert(ObjectIdentifier(item))
                         }
                     }
                 }
                 guard !Task.isCancelled else { return }
             }
         }
+    }
+
+    @MainActor
+    private final class Left {
+        private var count: Int
+        private let answered: CheckedContinuation<Void, Never>
+        init(_ count: Int, then answered: CheckedContinuation<Void, Never>) { self.count = count; self.answered = answered }
+        func oneLess() { count -= 1; if count == 0 { answered.resume() } }
     }
 
     /// Hands over the picture when there is one; `finished` is called once either way.
