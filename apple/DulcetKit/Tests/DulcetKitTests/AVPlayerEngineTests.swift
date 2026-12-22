@@ -465,11 +465,14 @@ struct SoundCheckEngineTests {
             try await waitUntil("no scheduled start", engine: engine) {
                 outgoing.currentTime().seconds >= 1.8 && incoming.rate > 0
             }
-            // Leave AVFoundation running while the engine cannot process the end notification.
+            // Leave AVFoundation running while the engine cannot process the end notification. The
+            // engine is held until the next song is heard, however late a busy host starts it.
             let began = ProcessInfo.processInfo.systemUptime
-            queue.async { Thread.sleep(forTimeInterval: 0.5) }
+            let hold = DispatchSemaphore(value: 0)
+            queue.async { _ = hold.wait(timeout: .now() + 6) }
+            defer { hold.signal() }
             var wrongGain: Float?
-            while ProcessInfo.processInfo.systemUptime - began < 0.45 {
+            while observedPosition <= 0.2, ProcessInfo.processInfo.systemUptime - began < 5 {
                 let position = incoming.currentTime().seconds
                 if outgoing.currentItem == nil && position > 0 {
                     if incoming.volume != 0.625 { wrongGain = incoming.volume }

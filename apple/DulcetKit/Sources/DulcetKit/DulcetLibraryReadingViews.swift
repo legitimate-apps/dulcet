@@ -1892,6 +1892,15 @@ struct DulcetReaderListPage<Content: View>: View {
                 .onChange(of: anchorRequest?.sequence) { _, _ in
                     if let id = anchorRequest?.id {
                         proxy.scrollTo(id, anchor: .top)
+                        // The rows around the letter arrive with this request. A list that has not
+                        // laid them out yet stops with the row at the bottom, so scroll again once it has.
+                        Task { @MainActor in
+                            for _ in 0..<2 {
+                                try? await Task.sleep(for: .milliseconds(60))
+                                guard anchorRequest?.id == id else { return }
+                                proxy.scrollTo(id, anchor: .top)
+                            }
+                        }
                     }
                 }
                 .dulcetReaderFreshness(freshness)
