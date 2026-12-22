@@ -47,6 +47,21 @@ class DiscoverAccountFenceTest {
         com.legitimateapps.dulcet.database.DulcetDatabase(env.driver),env.store.bind(ReaderEnv.BINDING),wire,
         backgroundScope,config=LibraryReaderConfig(monotonic=testScheduler.timeSource),formPost=false,foreground=false,identityAuthorization=authorization,validateServerIdentity=validate
     ).also {it.reader.connect()}
+    /** Opening New reads five shelves at once, each as slow as the server's outside sources. */
+    @Test fun slowShelvesLeaveRoomForTheListenersOwnPages()=readerTest {env ->
+        val wire=DiscoverSessionWire();val parent=open(env,wire);val client=parent.openDiscoverClient()
+        wire.hold="getDulcetDiscoverShelf"
+        client.openHome();runCurrent()
+        assertTrue(wire.entered.isCompleted,"the shelves must be held at the server")
+        val held=wire.requests.count {it=="getDulcetDiscoverShelf"}
+        backgroundScope.launch {parent.reader.send("getArtists")}
+        backgroundScope.launch {parent.reader.send("getAlbumList2",mapOf("type" to "newest"))}
+        runCurrent()
+        assertTrue(wire.requests.containsAll(listOf("getArtists","getAlbumList2")),"$held held shelves kept a library page waiting")
+        wire.release.complete(Unit);advanceUntilIdle();runCurrent()
+        assertEquals(discoverShelfIds.size,wire.requests.count {it=="getDulcetDiscoverShelf"},"every shelf is still read")
+        client.close()
+    }
     @Test fun identityMismatchBeforeReconnectSendsNoFeatureWrite()=readerTest {env ->
         val wire=DiscoverSessionWire();var rejected=false
         val parent=open(env,wire,validate={if(rejected) DomainError.Protocol.ServerIdentityChanged else null})
