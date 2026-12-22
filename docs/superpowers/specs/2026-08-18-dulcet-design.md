@@ -8608,6 +8608,13 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-22 — Library lists all the music on every server**
+
+Where a server keeps no personal Library (`myLibrary` not advertised), Library showed only Playlists,
+Downloaded and Favorites, so a listener on Navidrome found no albums there. It now has the rows and the
+Recently Added shelf of a Library that shows everything, and its pages are the server's own lists. Only
+a Library that holds what the person added keeps pages of its own.
+
 **2026-12-22 — CarPlay plays the list a song was tapped in, and shows the same lists the phone does.**
 A song tapped in an album, playlist, artist, Favorites or Songs starts that list at the song (it used to play alone,
 followed by AutoPlay). Lists read the app's own reader windows, so they update in place and say what they are doing:

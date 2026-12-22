@@ -1614,6 +1614,12 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try launch(server: navidrome, username: "dulcet-admin", password: "dulcet-ci-canary-password")
         try select("library")
         XCTAssertTrue(app.buttons["dulcet.reader.section.favourites"].waitForExistence(timeout: 30))
+        for section in ["artists", "albums", "songs"] {
+            XCTAssertTrue(app.buttons["dulcet.myLibrary.section.\(section)"].firstMatch.exists,
+                          "Library lists the server's \(section) where the server keeps no personal Library")
+        }
+        activate(app.buttons["dulcet.myLibrary.section.albums"].firstMatch)
+        XCTAssertTrue(app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30), "Albums in Library shows the server's albums")
         XCTAssertTrue(destination("browse").exists, "Browse is stable on every server")
         try select("browse")
         try openAlbumList()
