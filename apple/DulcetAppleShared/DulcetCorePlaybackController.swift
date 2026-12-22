@@ -541,7 +541,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         guard pendingStarts[session.attemptId] == nil, attemptAwaitingLocalMedia != session.attemptId,
               pendingSeek == nil, unreportedJump?.attemptID != session.attemptId,
-              routeRecoveryTask == nil, heldRouteFailureAttempt == nil, preload?.endHeld != true else { return }
+              // A recovered song that was paused meanwhile keeps its hold until it plays again.
+              routeRecoveryTask == nil, heldRouteFailureAttempt == nil || !routePlaybackWanted,
+              preload?.endHeld != true else { return }
         atmosSwitchSession = nil
         let mix = asksForAtmos(track)
         guard mix != atmosPlaying(session.attemptId) else { return }
@@ -3338,6 +3340,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         let capability = effectiveSeekability(seekability, attemptID: attemptID)
         guard pending.resumePositionMilliseconds > 0, capability != .notSeekable else {
+            // It cannot jump there: it plays from the top, and the time row says so.
+            if pending.resumePositionMilliseconds > 0 { startsAt = nil }
             finish()
             return
         }
@@ -3351,7 +3355,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             position: TimeInterval(pending.resumePositionMilliseconds) / 1_000
         )) { [weak self] outcome in
             // A newer jump may have replaced this one.
-            if case .rejected = outcome, self?.unreportedJump?.commandID == command { self?.unreportedJump = nil }
+            if case .rejected = outcome, let self {
+                if unreportedJump?.commandID == command { unreportedJump = nil }
+                if startsAt?.attemptID == attemptID.rawValue { startsAt = nil }
+            }
             finish()
         }
     }
@@ -3840,6 +3847,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// that entry (spec §12.12), which starts the next one; otherwise the failure is presented.
     /// The recursion through `start` is bounded by the core's chain guard.
     private func recordStartFailure(attemptId: String, errorKind: String) {
+        defer { settleAtmosSwitchNext() }
         artworkFetchGate?.end(id: attemptId)
         Self.log.notice("start failed kind=\(Self.closedFailureKind(errorKind), privacy: .public)")
         if errorKind == "transport" || errorKind == "timeout" { noteOpeningTransportFailure(attemptId) }
