@@ -368,3 +368,62 @@ func aNoticesTextStopsGrowingAtItsLargestTextSize() {
 #endif
 
 #endif
+
+#if !os(tvOS)
+/// Turning an iPad, or narrowing a window, gives a page another width while it stays open.
+@Test @MainActor
+func artworkGridFollowsItsPageBothWaysWhenThePageChangesWidth() async throws {
+    final class Drawn { var tile: CGFloat = 0 }
+    let drawn = Drawn()
+    let items = (0 ..< 12).compactMap {
+        DulcetReaderItem(
+            kind: "album", providerInstanceID: "server", rawID: "album-\($0)", title: "Album \($0)",
+            artistName: nil, artistRawID: nil, albumTitle: nil, albumRawID: nil, year: nil, genre: nil,
+            durationMilliseconds: nil, songCount: nil, albumCount: nil, discNumber: nil, trackNumber: nil,
+            sourceContainer: nil, artworkKey: nil, owner: nil, favourite: nil, rating: nil, playCount: nil,
+            playability: nil, detailComplete: false, metadataMissing: false
+        )
+    }
+    let page = GeometryReader { geometry in
+        ScrollView {
+            DulcetArtworkGrid(items: items, width: geometry.size.width) { _, _, size in
+                drawn.tile = size
+                return Color.clear.frame(width: size, height: size)
+            }
+            .padding(.horizontal, DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width))
+        }
+    }
+#if os(macOS)
+    let view = NSHostingView(rootView: page)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1_194, height: 700), styleMask: [.titled, .resizable],
+                          backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    defer { window.close() }
+    let show = { (width: CGFloat) in window.setContentSize(NSSize(width: width, height: 700)) }
+    let layOut = { view.layoutSubtreeIfNeeded() }
+#else
+    let controller = UIHostingController(rootView: page)
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1_194, height: 700))
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true }
+    let show = { (width: CGFloat) in window.frame = CGRect(x: 0, y: 0, width: width, height: 700) }
+    let layOut = { controller.view.layoutIfNeeded() }
+#endif
+    // Full screen, upright, the two Split View shares, and back.
+    for width: CGFloat in [1_194, 834, 590, 375, 834, 1_194] {
+        show(width)
+        for _ in 0 ..< 10 {
+            layOut()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let content = width - 2 * DulcetLibraryMetrics.horizontalInset(forWidth: width)
+        let expected = DulcetResponsiveGridLayout.albums(
+            availableWidth: content, compact: width < 600, accessibility: false,
+            regularMinimum: DulcetResponsiveGridLayout.platformRegularMinimum
+        ).tileWidth
+        #expect(abs(drawn.tile - expected) < 1, "page \(width): tiles \(drawn.tile), wanted \(expected)")
+    }
+}
+#endif

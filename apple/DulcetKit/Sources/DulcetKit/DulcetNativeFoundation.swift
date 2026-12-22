@@ -565,7 +565,9 @@ struct DulcetArtworkGrid<Content: View>: View {
             }
         }
 #if !os(tvOS)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // The columns are fixed, and a frame with no minimum is never narrower than what it holds:
+        // without the zero, a page that narrows keeps measuring the columns it had when it was wide.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { proxy in proxy.size.width } action: { value in
             if value.isFinite { contentWidth = max(0, value) }
         }
