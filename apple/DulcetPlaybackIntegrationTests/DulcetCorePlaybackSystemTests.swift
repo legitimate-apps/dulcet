@@ -1103,9 +1103,9 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     /// that already waits goes on waiting through those tries (OBSERVED on an iPhone 2026-12-22: it
     /// failed at the first, and nothing played once the connection was back). Next waits as it did.
     func testAWaitingSongOutlastsASignInThatFoundNoServer() async throws {
-        enum Ending { case connects, previousThenConnects, nextThenConnects, jumpThenConnects, pausedThenConnects, podcastThenConnects, refused, tooLate }
+        enum Ending { case connects, previousThenConnects, nextThenConnects, jumpThenConnects, pausedThenConnects, podcastThenConnects, podcastThenPlay, refused, tooLate }
         for ending in [Ending.connects, .previousThenConnects, .nextThenConnects, .jumpThenConnects, .pausedThenConnects,
-                       .podcastThenConnects, .refused, .tooLate] {
+                       .podcastThenConnects, .podcastThenPlay, .refused, .tooLate] {
             let fixture = makeFixture(tracks: ["a", "b", "c"], downloadController: EmptyLocalDownloads(), configuresAccount: false)
             defer { fixture.controller.disconnect(); fixture.queue.close() }
             if ending == .tooLate { fixture.controller.routeRecoveryBudgetMilliseconds = 300 }
@@ -1142,7 +1142,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 fixture.controller.send(.previous)
                 XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .buffering, "still the song that waits")
             }
-            if ending == .podcastThenConnects { fixture.controller.otherAudioIsPlaying = { true } }
+            if ending == .podcastThenConnects || ending == .podcastThenPlay { fixture.controller.otherAudioIsPlaying = { true } }
+            if ending == .podcastThenPlay { fixture.controller.send(.pause); fixture.controller.send(.play) }
             let moves = ending == .nextThenConnects || ending == .jumpThenConnects
             if moves {
                 if ending == .nextThenConnects { fixture.controller.send(.next) }
@@ -1169,6 +1170,27 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 XCTAssertGreaterThan(fixture.engine.count("play"), 0, "\(ending)")
             }
         }
+    }
+
+    /// The same while the first try still runs, once the phone itself has found no network.
+    func testNextDuringTheFirstSignInWaitsWithNoNetworkToo() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"], downloadController: EmptyLocalDownloads(), configuresAccount: false)
+        defer { fixture.controller.disconnect(); fixture.queue.close() }
+        fixture.controller.configureOffline(account: account(provider))
+        fixture.controller.setConnectionPending(true, triesAgain: false)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .buffering }
+        fixture.controller.setNetworkAvailable(false)
+        fixture.controller.send(.next)
+        await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.rawId == "b" }
+        fixture.controller.setConnectionPending(false, triesAgain: true)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .buffering)
+        fixture.controller.setNetworkAvailable(true)
+        fixture.controller.configure(account: account(provider))
+        fixture.controller.setConnectionPending(false, triesAgain: false)
+        _ = try await fixture.waitForPrepare(rawID: "b")
+        XCTAssertEqual(fixture.engine.count("prepare"), 1)
     }
 
     /// A song saved on the phone plays at once and ends the wait of the one before it. Once nothing
