@@ -92,6 +92,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private let configureOfflineDelivery: () -> ApplePlaybackDeliveryConfigurationOutcomeDto
     private let downloadController: (any DulcetDownloadControlling)?
     private let artworkFetcher: (any DulcetArtworkFetching)?
+    private let artworkFetchGate: DulcetArtworkFetchGate?
     var loadSystemArtwork: ((DulcetArtworkFetchRequest, @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void) -> (any DulcetArtworkFetchOperation)?)?
     var cachedSystemArtwork: ((DulcetArtworkReference) -> Data?)?
     private var artworkOperations: [String: any DulcetArtworkFetchOperation] = [:]
@@ -298,7 +299,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         databaseName: String = "dulcet.db",
         engine: DulcetAVPlayerEngine = DulcetAVPlayerEngine(),
         downloadController: (any DulcetDownloadControlling)? = nil,
-        artworkFetcher: (any DulcetArtworkFetching)? = nil
+        artworkFetcher: (any DulcetArtworkFetching)? = nil,
+        artworkFetchGate: DulcetArtworkFetchGate? = nil
     ) {
         #if os(macOS) || os(iOS)
         let downloadRootPath = (downloadController as? DulcetCoreDownloadController)?.downloadRootPath
@@ -311,6 +313,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             catalog: [],
             downloadController: downloadController,
             artworkFetcher: artworkFetcher,
+            artworkFetchGate: artworkFetchGate,
             identityDatabaseName: databaseName
         )
     }
@@ -321,6 +324,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         catalog tracks: [DulcetTrack],
         downloadController: (any DulcetDownloadControlling)? = nil,
         artworkFetcher: (any DulcetArtworkFetching)? = nil,
+        artworkFetchGate: DulcetArtworkFetchGate? = nil,
         configureOfflineDelivery: (() -> ApplePlaybackDeliveryConfigurationOutcomeDto)? = nil,
         identityDatabaseName: String = ":memory:"
     ) {
@@ -332,6 +336,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         catalog = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         self.downloadController = downloadController
         self.artworkFetcher = artworkFetcher
+        self.artworkFetchGate = artworkFetchGate
+            ?? (artworkFetcher as? any DulcetArtworkGateProviding)?.artworkFetchGate
         installEngineListener()
         engine.setRemoteCommandRouter(remoteBridge)
         soundCheckChanges = NotificationCenter.default.publisher(for: DulcetSoundCheckSetting.didChange)
@@ -520,9 +526,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         return rates.isEmpty ? 0 : rates[rates.count / 2]
     }
 
+    private static func wholeSpeed(_ kbps: Double) -> Int32 { Int32(min(Double(Int32.max), max(1, kbps.rounded()))) }
+
+    /// What the last windows carried together, for a song that has run out of data.
+    private var steadySpeed: Int32 {
+        let speeds = freshWindows.map { Double($0.speed) }
+        return speeds.isEmpty ? 0 : Self.wholeSpeed(Double(speeds.count) / speeds.reduce(0) { $0 + 1 / $1 })
+    }
+
+    /// The listen whose MP3 failed: it stays on the original however slow the link is.
+    private var originalOnlySession: String?
+
     private func invalidateMeasurements() {
         measurementStart = clock.now
         windows.removeAll()
+        currentRead?.forgetOpening()
         currentResource?.discardMeasurementWindows()
     }
     private var cachedFormat: (attempt: String, codec: String)?
@@ -537,6 +555,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         sourceRates = [:]
         committedQuality = nil
         automaticRetrySession = nil
+        originalOnlySession = nil
         cachedFormat = nil
     }
 
@@ -562,33 +581,19 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         return read
     }
 
-    /// Only the first actual payload window can replace an opening item. Subsequent
-    /// measurements inform the successor, including one already waiting in the engine.
+    /// Every window until the song is ready can replace an opening item, and later ones a song that
+    /// has run out of data. They also inform the successor, including one waiting in the engine.
     func mediaSample(_ attempt: String, kbps: Double, total: Int64, observed: ContinuousClock.Instant = .now) {
         guard hasIdentityAuthority, kbps.isFinite, kbps > 0,
               let read = currentRead, read.attempt == attempt else { return }
-        let speed = Int32(min(Double(Int32.max), max(1, kbps.rounded())))
-        let first = !read.measured
-        read.measured = true
+        let speed = Self.wholeSpeed(kbps)
         if read.quality == .original, total > 0, let seconds = read.track.duration?.playbackTimeInterval, seconds > 0 {
             sourceRates[read.track.id] = Int32(min(Double(Int32.max), (Double(total) * 0.008 / seconds).rounded()))
         }
         windows = Array((windows + [(observed, speed)]).suffix(3))
-        if first, read.quality == .original, !read.committed,
-           measuredQuality(read.track, speed: speed) == .kbps256,
-           isCurrentStart(attempt), let pending = pendingStarts[attempt],
-           let session = queueClient.snapshot().snapshot?.currentSession,
-           !progressingSessions.contains(session.playbackSessionId),
-           committedQuality?.session != session.playbackSessionId {
-            // Reuse the same-session replacement used for a missing mix. The old
-            // attempt never reaches the failure surface or earns listening time.
-            automaticRetrySession = session.playbackSessionId
-            _ = record(.failedBeforeStart(attemptID: .init(attempt), error: .transport), awaitingRouteRecovery: true)
-            let transition = queueClient.retryCurrentWithoutMix(failedAttemptId: attempt,
-                resumePositionMilliseconds: pending.resumePositionMilliseconds, shouldAutoPlay: pending.shouldAutoPlay)
-            guard let directive = transition.startDirective else { publish(transition); return }
-            execute(.stop(commandID: commandID("quality-correction")))
-            start(directive, allowsUnavailableServerProbe: true, preservingRouteRecovery: true)
+        if !read.committed {
+            if continueLighter(read, speed: Self.wholeSpeed(read.openingSpeed(adding: kbps))) { return }
+        } else if continueLighter(read, speed: steadySpeed) {
             return
         }
         guard let next = preload, !next.endHeld, next.qualityRead != nil,
@@ -602,6 +607,46 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         next.resource?.cancelPlayback()
         discardPreload(next, reason: "quality")
         requestPreloadIfNeeded()
+    }
+
+    /// The link cannot carry the original: go on as MP3 in the same listen, from the same place.
+    /// Only a window of data that just arrived asks, so a link that is gone stays with route
+    /// recovery, and a song that is ready changes only while the core has it waiting for data:
+    /// not while it plays, is paused or has failed.
+    private func continueLighter(_ read: DulcetQualityRead, speed: Int32) -> Bool {
+        guard read.quality == .original, nextStreamingQuality == .automatic,
+              measuredQuality(read.track, speed: speed) == .kbps256,
+              let session = queueClient.snapshot().snapshot?.currentSession, session.attemptId == read.attempt,
+              originalOnlySession != session.playbackSessionId,
+              // A late window of an attempt that failed must not start it again.
+              session.phase != Self.failedPhase, session.phase != Self.stoppedPhase,
+              heldRouteFailureAttempt != read.attempt, routeRecoveryTask == nil, networkAvailable,
+              // A jump knows its target before the core does.
+              pendingSeek == nil, unreportedJump?.attemptID != read.attempt else { return false }
+        let pending = pendingStarts[read.attempt]
+        if read.committed {
+            guard session.phase == Self.bufferingPhase, pending == nil, routePlaybackWanted, serverAvailable,
+                  routeRecoveryBegan == nil, heldRouteFailureAttempt == nil,
+                  preload?.endHeld != true else { return false }
+            committedQuality = (session.playbackSessionId, .kbps256)
+        } else {
+            guard isCurrentStart(read.attempt), pending != nil,
+                  !progressingSessions.contains(session.playbackSessionId),
+                  committedQuality?.session != session.playbackSessionId else { return false }
+            automaticRetrySession = session.playbackSessionId
+        }
+        Self.log.notice("quality lighter speed=\(speed, privacy: .public) rate=\(self.sourceRates[read.track.id] ?? 0, privacy: .public) ready=\(read.committed, privacy: .public)")
+        // Reuse the same-session replacement used for a missing mix. The old attempt never
+        // reaches the failure surface, and the listen keeps the time already heard.
+        _ = record(.failedBeforeStart(attemptID: .init(read.attempt), error: .transport), awaitingRouteRecovery: true)
+        let transition = queueClient.retryCurrentWithoutMix(failedAttemptId: read.attempt,
+            resumePositionMilliseconds: pending?.resumePositionMilliseconds ?? -1,
+            shouldAutoPlay: pending?.shouldAutoPlay ?? routePlaybackWanted)
+        guard let directive = transition.startDirective else { publish(transition); return true }
+        execute(.stop(commandID: commandID("quality-correction")))
+        start(directive, allowsUnavailableServerProbe: true, preservingRouteRecovery: !read.committed,
+              continuingAtBoundary: read.committed)
+        return true
     }
 
     // A server-away fallback may be a recording made under another fixed cap.
@@ -976,6 +1021,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         Self.startLog.notice("start stage directive")
+        if let directive = transition.startDirective, directive.shouldAutoPlay {
+            artworkFetchGate?.beginOpening(id: directive.attemptId)
+        }
         publishPreparing()
         // A new queue opens playing in one engine step, as a skip does (`handOver`): no separate
         // stop to wait for first, and the engine plays as soon as the item can, rather than
@@ -1244,6 +1292,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         case .pause:
             currentResource?.setPlaybackPaused(true)
             invalidateMeasurements()
+            artworkFetchGate?.end(id: session.attemptId)
             if attemptAwaitingLocalMedia == session.attemptId {
                 localMediaPlaybackIntent = (session.attemptId, false)
                 _ = queueClient.recordStartPauseRequested(playbackSessionId: sessionID, attemptId: session.attemptId)
@@ -1351,6 +1400,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         guard transition.errorKind == nil else { return publishFailure() }
         guard transition.startDirective != nil else { return }
+        if let directive = transition.startDirective, directive.shouldAutoPlay {
+            artworkFetchGate?.beginOpening(id: directive.attemptId)
+        }
         publishPreparing()
         start(transition.startDirective, allowsUnavailableServerProbe: permitsRemoteProbe,
             preservingRouteRecovery: recoveringHeldRoute)
@@ -1369,6 +1421,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return true
         }
         guard transition.startDirective != nil else { return false }
+        if let directive = transition.startDirective, directive.shouldAutoPlay {
+            artworkFetchGate?.beginOpening(id: directive.attemptId)
+        }
         publishPreparing()
         start(transition.startDirective)
         return true
@@ -1409,6 +1464,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         case let .jump(entryID):
             let transition = queueClient.jumpTo(queueEntryId: entryID.rawValue, allowUnavailable: permitsRemoteProbe)
             guard transition.errorKind == nil else { return false }
+            if let directive = transition.startDirective, directive.shouldAutoPlay {
+                artworkFetchGate?.beginOpening(id: directive.attemptId)
+            }
             publishPreparing()
             start(transition.startDirective, allowsUnavailableServerProbe: permitsRemoteProbe)
             return true
@@ -1483,7 +1541,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         invalidatePlaybackForMediaBindingChange()
     }
 
-    private func retireStart() {
+    private func retireStart(releasingArtworkGate: Bool = true) {
         currentResource?.cancelPlayback()
         currentResource = nil
         boundaryTransportRecoveryAttempt = nil
@@ -1492,6 +1550,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         resolveOperation?.cancel()
         resolveOperation = nil
         cancelQueueMetadataLookups()
+        if releasingArtworkGate {
+            artworkFetchGate?.endAll()
+        }
     }
 
     private func cancelQueueMetadataLookups() {
@@ -1543,10 +1604,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         continuingAtBoundary: Bool = false, handsOverPlayback: Bool = false) {
         attemptAwaitingLocalMedia = nil
         guard let directive else {
+            artworkFetchGate?.endAll()
             publish(queueClient.snapshot())
             return
         }
-        retireStart()
+        let shouldAutoPlay = localMediaPlaybackIntent?.attemptID == directive.attemptId
+            ? localMediaPlaybackIntent!.play : directive.shouldAutoPlay
+        if shouldAutoPlay {
+            artworkFetchGate?.beginOpening(id: directive.attemptId)
+        } else {
+            artworkFetchGate?.endAll()
+        }
+        retireStart(releasingArtworkGate: false)
         activeDirectiveIdentity = directive.attemptId
         if continuingAtBoundary { boundaryTransportRecoveryAttempt = directive.attemptId }
         retryLimitReachedForCurrentTrack = false
@@ -1569,8 +1638,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // A replacement retires the engine's artwork. A retry keeps its session (§12.1);
         // let the next attempt fetch artwork for that session again.
         cancelArtwork(sessionID: directive.playbackSessionId)
-        let shouldAutoPlay = localMediaPlaybackIntent?.attemptID == directive.attemptId
-            ? localMediaPlaybackIntent!.play : directive.shouldAutoPlay
         if !presentsPausedSelection || shouldAutoPlay { engine.withdrawPausedSelection(for: nil) }
         if shouldAutoPlay {
             restoredPausedSessions.remove(directive.playbackSessionId)
@@ -1595,6 +1662,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 guard mediaBindingGeneration == generation, hasIdentityAuthority, isCurrentStart(attemptID),
                       let pending else {
                     if activeDirectiveIdentity == attemptID { activeDirectiveIdentity = nil }
+                    artworkFetchGate?.end(id: attemptID)
                     return
                 }
                 guard let track = catalog[trackID] ?? track, track.id == trackID else {
@@ -1674,7 +1742,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             requestedQuality = committedQuality.quality
         } else {
             let retry = automaticRetrySession == directive.playbackSessionId
-            requestedQuality = retry && (sourceRates[track.id] ?? Int32.max) > 256 ? .kbps256 : measuredQuality(track)
+            requestedQuality = retry && (sourceRates[track.id] ?? Int32.max) > 256 ? .kbps256
+                : measuredQuality(track)
         }
         if automatic { currentRead = automaticRead(track, attempt: directive.attemptId, quality: requestedQuality) }
         stereoOnceItems.remove(track.id)
@@ -1691,6 +1760,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // read or a failed start plays the copy (§29.4).
         let holdsCacheForAtmos = atmos && canReachServer && serverAvailable && offline?.isStreamCache == true
         if let offline, !holdsCacheForAtmos {
+            artworkFetchGate?.end(id: directive.attemptId)
             if offline.isAtmos { atmosAttempt = (directive.attemptId, track.id, false, offline.localMix) }
             currentRead = nil
             cachedFormat = cachedCodec(offline).map { (directive.attemptId, $0) }
@@ -1730,6 +1800,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         if !serverAnswers, let downloads = downloadController, downloads.localMediaIsSettling,
            attemptSettledLocalMedia != directive.attemptId {
+            artworkFetchGate?.end(id: directive.attemptId)
             // Just after a launch the download store has not yet read which files are on this
             // device, so no local file is not the same as none. Offline, starting now presented
             // a downloaded track restored at launch as one that could not play (OBSERVED in
@@ -1829,7 +1900,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     // past (spec §12.12). Every withdrawal here also retires this directive, so
                     // the identity check above already drops it; this keeps that true should a
                     // withdrawal ever arrive for a directive that is still current.
-                    guard outcome.errorKind != "cancelled" else { return }
+                    guard outcome.errorKind != "cancelled" else {
+                        self.artworkFetchGate?.end(id: directive.attemptId)
+                        return
+                    }
                     if self.fallBackToOriginal(directive.attemptId, error: outcome.errorKind ?? "") { return }
                     if outcome.errorKind == "transport" || outcome.errorKind == "tlsUntrusted" { self.setServerAvailable(false) }
                     if playHeldCache() { return }
@@ -1923,6 +1997,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         execute(.prepare(commandID: commandID("prepare"), plan: plan)) { [weak self] outcome in
             guard case .accepted = outcome else {
                 self?.pendingStarts[plan.attemptID.rawValue] = nil
+                self?.artworkFetchGate?.end(id: plan.attemptID.rawValue)
                 return
             }
         }
@@ -1938,6 +2013,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         execute(.handOver(commandID: commandID("skip"), plan: plan, playing: true)) { [weak self] outcome in
             guard case .accepted = outcome else {
                 self?.pendingStarts[plan.attemptID.rawValue] = nil
+                self?.artworkFetchGate?.end(id: plan.attemptID.rawValue)
                 return
             }
         }
@@ -1991,6 +2067,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             if case let .advancedToPreloaded(_, next) = event { return preload?.attemptID == next.rawValue }
             return false
         }() else {
+            updateArtworkFetchGate(for: event, isCurrent: false)
             _ = record(event) // Core still receives stale observations; native intent/seek do not.
             return
         }
@@ -2031,6 +2108,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             fallBackToStereo(item, attemptID: event.attemptID, mixIsMissing: true)
             return
         }
+        updateArtworkFetchGate(for: event, isCurrent: true)
         if queueClient.snapshot().snapshot?.currentSession?.attemptId == event.attemptID.rawValue {
             switch event {
             case let .failedBeforeStart(_, error), let .failedAfterPartial(_, _, error):
@@ -2079,6 +2157,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             Self.log.notice("engine failure kind=\(recoveryError.coreName, privacy: .public) recovering=\(recovering, privacy: .public) wanted=\(self.routePlaybackWanted, privacy: .public) afterProgress=\(failedAfterProgress, privacy: .public)")
         }
         let transition = record(event, awaitingRouteRecovery: recovering)
+        switch event {
+        case let .seekCompleted(attemptID, _, position):
+            if let jump = unreportedJump, jump.attemptID == attemptID.rawValue,
+               abs(position.playbackMilliseconds - jump.target) < 500 { unreportedJump = nil }
+        case let .seekFailed(attemptID, _, _):
+            if unreportedJump?.attemptID == attemptID.rawValue { unreportedJump = nil }
+        default: break
+        }
         if recovering, let recoveryError {
             if case let .failedAfterPartial(attemptID, position, _) = event {
                 routeRecoveryFailedAtMilliseconds = absoluteMediaMilliseconds(position, attemptID: attemptID)
@@ -3095,6 +3181,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // nothing is opening there: Pause is not a hold, and a failure stays presented.
         guard pendingStarts[session.attemptId] != nil,
               session.phase != Self.failedPhase, session.phase != Self.stoppedPhase else { return false }
+        artworkFetchGate?.end(id: session.attemptId)
         pendingStarts[session.attemptId]?.shouldAutoPlay = false
         if pendingStarts[session.attemptId]?.engineAutoplays == true {
             // A handed-over skip is already starting in the engine: it stops there too, and the
@@ -3153,6 +3240,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// presented as the failure instead, with Try Again.
     private func withdrawPlayForSystemPause(_ event: DulcetPlaybackEvent) -> Bool {
         routePlaybackWanted = false
+        artworkFetchGate?.endAll()
         let session = queueClient.snapshot().snapshot?.currentSession
         for attemptID in [event.attemptID.rawValue, session?.attemptId].compactMap({ $0 })
         where pendingStarts[attemptID]?.shouldAutoPlay == true {
@@ -3192,10 +3280,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // Keep the start open through a decoder rebuild. Pause and Play still edit its
         // intent, and neither should start the decoder before it reaches the saved position.
         pendingStarts[attemptID.rawValue]?.restoringPosition = true
+        unreportedJump = (attemptID.rawValue, pending.resumePositionMilliseconds)
         execute(.seek(
             commandID: commandID("restore-position"),
             position: TimeInterval(pending.resumePositionMilliseconds) / 1_000
-        )) { _ in finish() }
+        )) { [weak self] outcome in
+            if case .rejected = outcome { self?.unreportedJump = nil }
+            finish()
+        }
     }
 
     private func effectiveSeekability(_ seekability: DulcetPlaybackSeekability,
@@ -3654,8 +3746,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             shouldAutoPlay: pending?.shouldAutoPlay ?? routePlaybackWanted)
         guard let directive = retry.startDirective else { publish(retry); return true }
         committedQuality = (session.playbackSessionId, .original)
+        originalOnlySession = session.playbackSessionId
         execute(.stop(commandID: commandID("original-fallback")))
-        start(directive, allowsUnavailableServerProbe: true)
+        start(directive, allowsUnavailableServerProbe: true,
+              continuingAtBoundary: progressingSessions.contains(session.playbackSessionId))
         return true
     }
 
@@ -3670,6 +3764,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// that entry (spec §12.12), which starts the next one; otherwise the failure is presented.
     /// The recursion through `start` is bounded by the core's chain guard.
     private func recordStartFailure(attemptId: String, errorKind: String) {
+        artworkFetchGate?.end(id: attemptId)
         Self.log.notice("start failed kind=\(Self.closedFailureKind(errorKind), privacy: .public)")
         if errorKind == "transport" || errorKind == "timeout" { noteOpeningTransportFailure(attemptId) }
         let recoveryError: DulcetPlaybackFailure = errorKind == "tlsUntrusted" ? .tlsUntrusted : .transport
@@ -3887,8 +3982,38 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 publish(transition)
                 return
             }
+            if let directive = transition.startDirective, directive.shouldAutoPlay {
+                artworkFetchGate?.beginOpening(id: directive.attemptId)
+            }
             publishPreparing()
             start(directive, allowsUnavailableServerProbe: true, preservingRouteRecovery: true)
+        }
+    }
+
+    private func updateArtworkFetchGate(for event: DulcetPlaybackEvent, isCurrent: Bool) {
+        guard let artworkFetchGate else { return }
+        switch event {
+        case let .ready(attemptID, _, _),
+             let .playbackProgressBegan(attemptID, _, _),
+             let .failedBeforeStart(attemptID, _),
+             let .failedAfterPartial(attemptID, _, _),
+             let .skipped(attemptID, _, _),
+             let .endedNaturally(attemptID, _),
+             let .engineTornDown(attemptID, _),
+             let .paused(attemptID, _):
+            artworkFetchGate.end(id: attemptID.rawValue)
+        case let .attemptReplaced(oldAttemptID, _),
+             let .advancedToPreloaded(oldAttemptID, _):
+            artworkFetchGate.end(id: oldAttemptID.rawValue)
+        case let .buffering(attemptID, _):
+            let id = attemptID.rawValue
+            guard isCurrent, routePlaybackWanted, currentRemoteAttemptID == id,
+                  pendingStarts[id] == nil else { return }
+            artworkFetchGate.beginStall(id: id)
+        case let .bufferingEnded(attemptID, _):
+            artworkFetchGate.endStall(id: attemptID.rawValue)
+        default:
+            break
         }
     }
 
@@ -4023,16 +4148,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     // The drag preview ends synchronously. Keep its target through queued samples and
     // metadata updates without crediting unconfirmed time to the listen.
     private var pendingSeek: (attemptID: String, commandID: DulcetPlaybackCommandID, target: Int64)?
+    /// The last jump until the engine has reported where it landed. That report and the command's
+    /// outcome reach the main actor separately, so the outcome alone does not prove the core has it.
+    private var unreportedJump: (attemptID: String, target: Int64)?
 
     private func seek(to position: Duration, session: ApplePlaybackCoreSessionDto) {
         let command = commandID("seek")
         pendingSeek = (session.attemptId, command, position.playbackMilliseconds)
+        unreportedJump = (session.attemptId, position.playbackMilliseconds)
         publish(queueClient.snapshot())
         // The engine emits the position result first. Only the command outcome identifies
         // which drag ended when two consecutive seeks have the same destination.
-        execute(.seek(commandID: command, position: position.playbackTimeInterval)) { [weak self] _ in
+        execute(.seek(commandID: command, position: position.playbackTimeInterval)) { [weak self] outcome in
             guard let self, pendingSeek?.commandID == command else { return }
             pendingSeek = nil
+            if case .rejected = outcome { unreportedJump = nil }
             publish(queueClient.snapshot())
         }
     }
@@ -4069,6 +4199,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The wire name of `PlaybackAttemptPhase.Stopped`: a stop, or a natural end (the core tells
     /// them apart). Named from the enum as `failedPhase` is. (A teardown leaves no session.)
     private static let stoppedPhase = "Stopped"
+    /// The wire name of `PlaybackAttemptPhase.Buffering`: ready or playing, and waiting for data.
+    private static let bufferingPhase = "Buffering"
 
     private static let defaultBusyBackoff: TimeInterval = 5
     private static let minimumBusyBackoff: TimeInterval = 1
