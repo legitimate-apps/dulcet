@@ -352,7 +352,8 @@ class ScannerTest {
     @Test fun anAlbumEmptiedAndRefilledDaysLaterKeepsEverythingThatPointedAtIt() {
         putAnother()
         val songs = (1..3).associate { "%02d".format(it) to mapOf("title" to "Song $it", "artist" to "Artist", "album" to "Album", "track" to "$it") }
-        songs.forEach { (name, tags) -> put("Album/$name.mp3", 1.0 + name.toInt() / 10.0, tags) }
+        val release = "MUSICBRAINZ_ALBUMID" to "6a9cdf2b-0000-4000-8000-0000000000bb"
+        songs.forEach { (name, tags) -> put("Album/$name.mp3", 1.0 + name.toInt() / 10.0, tags + release) }
         ctx.scanner.scan()
         val ids = songs.keys.associateWith { idAt("Album/$it.mp3")!! }
         val (album, created) = ctx.db.read { single("SELECT album_id, created FROM track WHERE id = ?", ids.getValue("01")) { it.string("album_id") to it.long("created") }!! }
@@ -372,8 +373,8 @@ class ScannerTest {
         songs.keys.forEach { drop("Album/$it.mp3") }
         ctx.scanner.scan()
         ctx.db.write { execute("UPDATE track_vanished_v1 SET gone = gone - ?", 9 * 86_400_000L) }
-        // The new copies are of a tagged release and arrive over two scans.
-        fun refill(name: String) = put("Album/$name.flac", 1.5, songs.getValue(name) + ("MUSICBRAINZ_ALBUMID" to "6a9cdf2b-0000-4000-8000-0000000000bb"))
+        // The new copies arrive over two scans.
+        fun refill(name: String) = put("Album/$name.flac", 1.5, songs.getValue(name) + release)
         refill("01"); refill("02")
         ctx.scanner.scan(force = false)
         refill("03")
@@ -397,11 +398,12 @@ class ScannerTest {
         ctx.db.write {
             execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
             execute("INSERT INTO playlist_track VALUES ('pl',0,?)", id)
+            execute("INSERT INTO api_queue_entry(user_id,id,item_id,position) VALUES(?,'entry',?,0)", user.id, id)
         }
         val token = ctx.apiAuth.bootstrapPersonal(user, setOf("catalog:read", "user:read"))
         application { dulcetModule(ctx) }
         suspend fun get(path: String) = client.get("/dulcet/v1/$path") { bearerAuth(token) }
-        suspend fun feed(query: String) = Json.parseToJsonElement(get("sync/changes?types=track,playlist&$query").bodyAsText()).jsonObject
+        suspend fun feed(query: String) = Json.parseToJsonElement(get("sync/changes?types=track,playlist,queue&$query").bodyAsText()).jsonObject
         fun JsonObject.cursor() = getValue("nextCursor").jsonPrimitive.content
         fun JsonObject.change(id: String) = getValue("changes").jsonArray.map { it.jsonObject }.singleOrNull { it.getValue("id").jsonPrimitive.content == id }
 
@@ -420,6 +422,7 @@ class ScannerTest {
         assertEquals("upsert", back.change(id)!!.getValue("op").jsonPrimitive.content)
         assertEquals("Two", back.change(id)!!.getValue("resource").jsonObject.getValue("title").jsonPrimitive.content)
         assertEquals("upsert", back.change("pl")?.getValue("op")?.jsonPrimitive?.content, "a playlist read meanwhile had an empty row")
+        assertEquals("upsert", back.change("queue")?.getValue("op")?.jsonPrimitive?.content, "and so had a queue")
         assertEquals("upsert", feed("cursor=$start").change(id)!!.getValue("op").jsonPrimitive.content, "nor does a client that was offline see a delete")
         assertEquals(HttpStatusCode.OK, get("tracks/$id").status)
         assertTrue(get("playlists/pl/items").headers[HttpHeaders.ETag] != away.headers[HttpHeaders.ETag])
@@ -539,6 +542,154 @@ class ScannerTest {
         put("A/02.flac", 1.2)
         ctx.scanner.scan()
         assertTrue(idAt("A/02.flac") !in listOf(null, id))
+        assertEquals(emptySet(), remembered())
+    }
+
+    @Test fun lengthTellsTwoSongsWithEqualTagsInOneFolderApart() {
+        putAnother()
+        put("A/short.mp3", 1.0)
+        put("A/long.mp3", 9.0)
+        ctx.scanner.scan()
+        val ids = idAt("A/short.mp3") to idAt("A/long.mp3")
+        drop("A/short.mp3"); drop("A/long.mp3")
+        put("A/1.flac", 9.2)
+        put("A/2.flac", 1.2)
+        ctx.scanner.scan()
+        assertEquals(ids, idAt("A/2.flac") to idAt("A/1.flac"), "in the same scan")
+        drop("A/1.flac")
+        ctx.scanner.scan()
+        drop("A/2.flac")
+        ctx.scanner.scan()
+        put("A/3.ogg", 1.4)
+        put("A/4.ogg", 9.4)
+        ctx.scanner.scan()
+        assertEquals(ids, idAt("A/3.ogg") to idAt("A/4.ogg"), "and in later ones")
+    }
+
+    @Test fun aSongThatWentInThisScanComesBeforeARememberedOne() {
+        putAnother()
+        put("A/old.mp3", 1.0)
+        put("A/02.mp3", 9.0)
+        ctx.scanner.scan()
+        val (old, current) = idAt("A/old.mp3") to idAt("A/02.mp3")
+        drop("A/old.mp3")
+        ctx.scanner.scan()
+        assertEquals(setOf(old), remembered())
+        drop("A/02.mp3")
+        put("A/02.flac", 5.0)
+        ctx.scanner.scan()
+        assertEquals(current, idAt("A/02.flac"), "the length is neither's, so without the order it could be either")
+        drop("A/02.flac")
+        put("B/02.ogg", 3.5)
+        ctx.scanner.scan()
+        assertEquals(current, idAt("B/02.ogg"), "in another folder both lengths agree")
+    }
+
+    @Test fun anotherReleaseTakesTheSongsButNotTheAlbum() {
+        fun release(n: Int) = "MUSICBRAINZ_ALBUMID" to "6a9cdf2b-0000-4000-8000-00000000000$n"
+        fun albumAt(path: String) = ctx.db.read { string("SELECT album_id FROM track WHERE path = ?", path) }
+        // The other release comes in the same scan, a later one, with the same audio, and in the first one's folder.
+        class Case(val name: String, val later: Boolean, val next: String, val longer: Double, val from: Pair<String, String>? = release(1))
+        val cases = listOf(Case("Same", false, "Other/02.flac", 0.2), Case("Later", true, "Other/02.flac", 0.2),
+            Case("Audio", true, "Other/02.mp3", 0.0), Case("Folder", false, "First/02.flac", 0.2), Case("Unnamed", true, "Other/02.flac", 0.2, null))
+        cases.forEachIndexed { i, case ->
+            val seconds = 1.0 + i // each case its own audio
+            putAnother()
+            val tags = song + ("artist" to case.name)
+            val first = "${case.name}/First/02.mp3"; val next = "${case.name}/${case.next}"
+            put(first, seconds, tags + listOfNotNull(case.from))
+            val copy = root.resolve("${case.name}.mp3")
+            Files.copy(music.resolve(first), copy)
+            ctx.scanner.scan()
+            val (id, album) = idAt(first) to albumAt(first)
+            drop(first)
+            if (case.later) ctx.scanner.scan()
+            put(next, seconds + case.longer, tags + release(2))
+            ctx.scanner.scan()
+            assertEquals(id, idAt(next), case.name)
+            val other = albumAt(next)
+            assertTrue(other != album, "${case.name}: another release is another album")
+            Files.createDirectories(music.resolve(first).parent)
+            Files.copy(copy, music.resolve(first))
+            ctx.scanner.scan()
+            assertEquals(album to other, albumAt(first) to albumAt(next), "${case.name}: the first release is back beside it")
+            drop(first); drop(next)
+            ctx.scanner.scan()
+        }
+    }
+
+    @Test fun namesARipperFillsInNeverMatch() {
+        val tags = listOf("artist" to "Unknown Artist", "artist" to "Various Artists", "artist" to "Unbekannter Künstler", "artist" to "<unknown>",
+            "album" to "Unknown Album", "album" to "Unknown Album (12/3/2004 5:20:10 PM)", "album" to "Album inconnu", "album" to "不明なアルバム",
+            "title" to "Track 01", "title" to "track02.cdda", "title" to "Titel 3", "title" to "Дорожка 4").map { song + it } + song
+        tags.forEachIndexed { i, tag -> put("$i/02.mp3", 1.0 + i / 100.0, tag) }
+        ctx.scanner.scan()
+        val ids = tags.indices.map { idAt("$it/02.mp3") }
+        tags.forEachIndexed { i, tag -> drop("$i/02.mp3"); put("$i/02.flac", 1.5 + i / 100.0, tag) }
+        ctx.scanner.scan()
+        assertEquals(listOf(tags.last()), tags.filterIndexed { i, _ -> idAt("$i/02.flac") == ids[i] })
+    }
+
+    @Test fun aFileThatComesBackLeavesItsTwinRemembered() {
+        putAnother()
+        put("A/02.mp3", 1.0)
+        put("B/02.mp3", 1.3)
+        ctx.scanner.scan()
+        val (a, b) = idAt("A/02.mp3") to idAt("B/02.mp3")
+        val copy = root.resolve("copy.mp3")
+        Files.move(music.resolve("A/02.mp3"), copy)
+        drop("B/02.mp3")
+        ctx.scanner.scan()
+        Files.move(copy, music.resolve("A/02.mp3"))
+        ctx.scanner.scan()
+        assertEquals(a, idAt("A/02.mp3"))
+        assertEquals(setOf(b), remembered())
+        put("B/02.flac", 1.4)
+        ctx.scanner.scan()
+        assertEquals(b, idAt("B/02.flac"))
+    }
+
+    @Test fun aSongOverwrittenByAnotherIsRemembered() {
+        put("A/01.mp3", 1.0)
+        ctx.scanner.scan()
+        val id = idAt("A/01.mp3")
+        put("A/01.mp3", 1.5, song + ("title" to "Different"))
+        Files.setLastModifiedTime(music.resolve("A/01.mp3"), FileTime.fromMillis(System.currentTimeMillis() + 5000))
+        ctx.scanner.scan()
+        assertTrue(idAt("A/01.mp3") !in listOf(null, id))
+        put("A/02.flac", 1.2)
+        ctx.scanner.scan()
+        assertEquals(id, idAt("A/02.flac"))
+    }
+
+    @Test fun aDrivePartlyGoneAndBackKeepsIdsPlaylistsAndAddedDates() {
+        putAnother()
+        for (album in 1..4) for (track in 1..5)
+            put("Drive/$album/$track.mp3", 1.0 + album / 10.0 + track / 100.0, mapOf("title" to "Song $track", "artist" to "Artist", "album" to "Album $album", "track" to "$track"))
+        ctx.scanner.scan()
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write {
+            execute("UPDATE track SET created = 1000 + rowid")
+            execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
+            execute("INSERT INTO playlist_track SELECT 'pl', rowid, id FROM track")
+        }
+        ctx.scanner.scan()
+        val songs = { ctx.db.read { query("SELECT path,id,created,album_id FROM track ORDER BY path") { row -> (1..4).map { row.stringOrNull(it) } } } }
+        val playlist = { ctx.db.read { query("SELECT position,track_id FROM playlist_track ORDER BY 1") { it.int("position") to it.string("track_id") } } }
+        val (before, rows) = songs() to playlist()
+        val away = root.resolve("away")
+        Files.move(music.resolve("Drive"), away)
+        ctx.scanner.scan(force = false)
+        assertEquals(1, songs().size)
+        assertEquals(20, remembered().size)
+        // Two albums are back first, then the rest.
+        Files.createDirectories(music.resolve("Drive"))
+        for (albums in listOf(1..2, 3..4)) {
+            albums.forEach { Files.move(away.resolve("$it"), music.resolve("Drive/$it")) }
+            ctx.scanner.scan(force = false)
+        }
+        assertEquals(before, songs())
+        assertEquals(rows, playlist())
         assertEquals(emptySet(), remembered())
     }
 
