@@ -1364,7 +1364,7 @@ internal class PlaybackQueueController(
             stopPoint = null
             val target = when (point) {
                 PlaybackStopPoint.EndOfCurrentEntry -> state.otherEntryIndex(QueueTravel.Forward)
-                PlaybackStopPoint.EndOfQueue -> state.steppedOrAwaitedIndex()?.takeIf {
+                PlaybackStopPoint.EndOfQueue -> state.steppedIndex(QueueTravel.Forward)?.takeIf {
                     it > current && state.repeatMode != QueueRepeatMode.One
                 }
             }
