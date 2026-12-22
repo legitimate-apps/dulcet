@@ -184,7 +184,8 @@ class ApiCatalog(private val ctx: ServerContext) {
                 "-lastPlayedAt" -> listOf(JsonPrimitive(-time("lastPlayedAt")))
                 "-libraryAddedAt" -> listOf(JsonPrimitive(-time("libraryAddedAt")))
                 "-favoritedAt" -> listOf(JsonPrimitive(-time("favoritedAt")))
-                else -> listOf(JsonPrimitive(catalogSortKey(rawText("sortTitle").ifEmpty { rawText("title") })))
+                // A song by its own title, as the unfiltered page and /rest do; an album by its sort title.
+                else -> listOf(JsonPrimitive(catalogSortKey(if(type=="track") rawText("title") else rawText("sortTitle").ifEmpty { rawText("title") })))
             }+JsonPrimitive(id)
             Entry(id,key)
         }.sortedWith { a,b -> compare(a.key,b.key) }

@@ -131,6 +131,14 @@ tasks.withType<AbstractTestTask>().configureEach {
     if (this is Test && name == "testAndroidHostTest") {
         systemProperty("dulcet.repositoryRoot", rootProject.projectDir.absolutePath)
     }
+    // JVM tests make their folders here, so a run leaves nothing behind; the next one clears what a
+    // failed run kept.
+    if (this is Test) {
+        val scratch = layout.buildDirectory.dir("tmp/$name-scratch").get().asFile
+        systemProperty("java.io.tmpdir", scratch.path)
+        doFirst { scratch.deleteRecursively(); scratch.mkdirs() }
+        doLast { scratch.deleteRecursively() }
+    }
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

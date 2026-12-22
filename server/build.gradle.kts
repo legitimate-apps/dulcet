@@ -47,6 +47,12 @@ licensee {
 
 tasks.test {
     useJUnitPlatform()
+    // Tests make their own folders with createTempDirectory. They live here so a run leaves nothing
+    // behind, and the next run clears what a failed one kept.
+    val scratch = layout.buildDirectory.dir("tmp/test-scratch").get().asFile
+    systemProperty("java.io.tmpdir", scratch.path)
+    doFirst { scratch.deleteRecursively(); scratch.mkdirs() }
+    doLast { scratch.deleteRecursively() }
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
