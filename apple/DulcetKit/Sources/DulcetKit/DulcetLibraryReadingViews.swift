@@ -200,6 +200,7 @@ extension DulcetPresentationStore {
 
 /// The common connection message. A different or withdrawn cause cancels the pending
 /// presentation, and a confirmed loss of the device's path has already waited in the session.
+/// A line already on screen changes its words at once.
 struct DulcetConnectionStatus: View {
     let indicator: DulcetConnectionIndicator?
     var identifier = "dulcet.destination.status"
@@ -208,11 +209,11 @@ struct DulcetConnectionStatus: View {
     var accountBannerOpaque: Bool? = nil
     var freshness: String? = nil
     var offlineTitle: String? = nil
-    @State private var settled: DulcetConnectionIndicator?
+    @State private var isShown = false
 
     var body: some View {
         ZStack(alignment: .leading) {
-            if let indicator, indicator.presentationDelay == .zero || indicator == settled {
+            if let indicator, indicator.presentationDelay == .zero || isShown {
                 let title = indicator.cause == .deviceOffline ? offlineTitle ?? indicator.title : indicator.title
                 let status = DulcetDestinationStatus(title: title, symbol: indicator.symbol, identifier: identifier,
                     retryIdentifier: retryIdentifier, retry: indicator.offersRetry ? retry : nil)
@@ -227,11 +228,11 @@ struct DulcetConnectionStatus: View {
             }
         }
         .task(id: indicator) {
-            settled = nil
-            guard let indicator, indicator.presentationDelay != .zero else { return }
+            guard let indicator else { isShown = false; return }
+            guard !isShown else { return }
             do {
-                try await Task.sleep(for: indicator.presentationDelay)
-                if !Task.isCancelled { settled = indicator }
+                if indicator.presentationDelay != .zero { try await Task.sleep(for: indicator.presentationDelay) }
+                if !Task.isCancelled { isShown = true }
             } catch {
                 // The cause cleared or the screen went away.
             }
@@ -1230,7 +1231,8 @@ struct DulcetReaderListRow: View {
 }
 
 /// A track in an album, a playlist, a genre or the favourites. A track that cannot play offline
-/// is dimmed and labelled, and tapping it says why rather than doing nothing (§16.14).
+/// is dimmed, its accessibility label says why, and so does tapping it (§16.14). The page's one
+/// connection line says it for the whole list, so no row repeats it.
 struct DulcetReaderTrackRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(DulcetPresentationStore.self) private var store

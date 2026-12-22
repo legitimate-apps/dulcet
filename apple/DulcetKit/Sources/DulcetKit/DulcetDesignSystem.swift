@@ -32,6 +32,8 @@ enum DulcetMetrics {
     static let denseRowArtworkSize: CGFloat = 28
     static let denseRowSeparatorInset: CGFloat = 36
     static let denseRowVerticalPadding: CGFloat = 2
+    /// The cover of a song that cannot play now, beside a title in the secondary text colour.
+    static let unavailableArtworkOpacity: CGFloat = 0.45
     static let captureWidth: CGFloat = 1180
     static let captureHeight: CGFloat = 732
 }
@@ -288,7 +290,6 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     /// is light on the dark accent of light mode and dark on the light accent of dark mode --
     /// the ancestor's primary-text style would otherwise paint it black on blue.
     case labelOnAccentFill = "label/accent-fill"
-    case offlineLabelOnControl = "offline-label/control"
     case primaryTextOnOfflineTint = "primary-text/offline-tint"
     case secondaryTextOnOfflineTint = "secondary-text/offline-tint"
     case offlineIconOnTint = "offline-icon/offline-tint"
@@ -317,7 +318,7 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             .dulcetAccent
         case .labelOnAccentFill:
             .dulcetWindow
-        case .offlineLabelOnControl, .offlineIconOnTint:
+        case .offlineIconOnTint:
             .dulcetOffline
         case .dangerIconOnTint, .dangerIconOnWindow:
             .dulcetDanger
@@ -342,7 +343,7 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
         case .primaryTextOnWindow, .secondaryTextOnWindow, .accentIconOnWindow,
              .accentTextOnWindow, .dangerIconOnWindow, .onlineIconOnWindow:
             [AnyShapeStyle(Color.dulcetWindow)]
-        case .primaryTextOnControl, .secondaryTextOnControl, .offlineLabelOnControl:
+        case .primaryTextOnControl, .secondaryTextOnControl:
             [
                 AnyShapeStyle(Color.dulcetWindow),
                 AnyShapeStyle(Color.dulcetControl.opacity(0.52)),

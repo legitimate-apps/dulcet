@@ -83,8 +83,9 @@ struct ArtworkFetchCoordinationTests {
         let op3 = pipeline.fetch(request) { third = $0 }
         _ = (op2, op3)
 
-        await artworkSettles { remote.startedCount == 1 }
+        await artworkSettles { remote.startedCount == 1 && pipeline.remoteAskerCount == 3 }
         #expect(remote.startedCount == 1)
+        #expect(pipeline.remoteAskerCount == 3)
 
         op1.cancel()
         #expect(remote.cancelledCount == 0, "cancelling one asker must not cancel the shared transfer")
@@ -114,8 +115,9 @@ struct ArtworkFetchCoordinationTests {
         let op2 = pipeline.fetch(request) { _ in delivered += 1 }
         let op3 = pipeline.fetch(request) { _ in delivered += 1 }
 
-        await artworkSettles { remote.startedCount == 1 }
+        await artworkSettles { remote.startedCount == 1 && pipeline.remoteAskerCount == 3 }
         #expect(remote.startedCount == 1)
+        #expect(pipeline.remoteAskerCount == 3)
 
         op1.cancel()
         #expect(remote.cancelledCount == 0)

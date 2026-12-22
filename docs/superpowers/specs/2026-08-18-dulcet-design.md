@@ -4923,10 +4923,12 @@ footer, because a grid that simply stops reads as finished — and with a total 
 and offline on Android, and on Apple only over a list with no rows. `unverified(noEpoch)` is stated once per account, not per list.
 
 **Rows carry playability**, a tri-state that is both a badge and a filter predicate: `downloaded`,
-`streamable` (online), `unavailable offline`. Offline, an unavailable row is dimmed **and** badged
-**and** its accessibility label says why (never colour alone); tapping it says something — "Not
-downloaded. It'll play when you reconnect." — rather than silently doing nothing or jumping to the
-next playable track. Context menus hide actions that cannot work offline instead of dimming them.
+`streamable` (online), `unavailable offline`. Offline, an unavailable row is dimmed, its
+accessibility label says why, and tapping it says something — "Not downloaded. It'll play when you
+reconnect." — rather than silently doing nothing or jumping to the next playable track. On Apple a
+song's row carries no words of its own about it: the page's one connection line gives the reason, and
+the songs that do play keep their download mark, so colour is never the only sign. Android and search
+results also badge the row. Context menus hide actions that cannot work offline instead of dimming them.
 User-facing words are "Available offline", "Downloaded" and "Not available offline"; never "cached"
 or "sync".
 
@@ -8588,6 +8590,27 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-22 — Songs that cannot play offline are dimmed, and a long sign-in says so (§16.14).**
+OBSERVED on an iPhone with every packet dropped: Library > Songs wrote “Streaming unavailable” in the
+warning colour on each row that was not downloaded, which cut titles short, while the page gave no
+reason for as long as the sign-in was running. On Apple such a song now has its title in the secondary
+colour and its cover faded, with no label, on every surface that uses the shared song row. VoiceOver
+still reads “Unavailable offline” or “Streaming unavailable”, and a tap still says when it will play.
+A saved account whose sign-in has run for five seconds shows “Connecting to the server…”, with no
+action, until the server answers or the attempt fails. A connection line already on screen changes
+its words at once instead of leaving for its next delay. Android keeps its badges.
+
+**2026-12-22 — Titles that start with a number or a sign sort after Z (§16.11, §29).** Dulcet Server
+stores a sort key for every song title, album name, album artist and artist name (schema v15): letters
+of any script first, with case and accents folded, then numbers and signs. `/rest` and Dulcet API lists
+in title or name order both use it, and the first start after the update moves the scan clock so pages
+read under the earlier order are read again. An unfiltered Dulcet API list in that order is read from an
+index instead of sorting the catalog for each page. A song is ordered by its own title in both APIs.
+List cursors carry the order they were made for, and one from before the change answers
+`410 cursor-expired`. Apps sort downloads and My Library the same way. Their letter index finds `#` at
+whichever end the server keeps it, since other servers put numbers first. Measured on a synthetic
+catalog of 39,766 songs: the update takes about one second.
 
 **2026-12-21 — Download quality, separate from streaming quality (§12.5, §14.5)**
 

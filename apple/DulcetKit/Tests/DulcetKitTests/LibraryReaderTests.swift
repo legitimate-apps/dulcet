@@ -3679,7 +3679,16 @@ func theIndicatorSeparatesADeviceWithNoNetworkFromAServerThatDoesNotAnswer() {
     #expect(!DulcetReaderSearchScope.deviceWhileServerPending.isConnectionFailure)
     // A saved account not connected in this launch, with a network: the server, never "offline".
     #expect(choose(.deviceOnly)?.cause == .serverUnreachable)
-    #expect(choose(.deviceOnly, connecting: true) == nil)
+    // Signing in says so only once it has taken longer than usual, and has nothing to retry.
+    let connecting = choose(.deviceOnly, connecting: true)
+    #expect(connecting?.cause == .connecting)
+    #expect(connecting?.title == "Connecting to the server…")
+    #expect(connecting?.offersRetry == false)
+    #expect(connecting?.presentationDelay == .seconds(5))
+    #expect(choose(.deviceOnly, offline: true, connecting: true) == offline)
+    #expect(choose(.deviceOnly, failure: .timeout, connecting: true) == unreachable)
+    // Connected already: a sign-in renewing itself behind the screens says nothing.
+    #expect(choose(.connected, connecting: true) == nil)
     // A refusal is not "unreachable"; a healthy connection says nothing.
     #expect(choose(.connected, failure: .invalidCredentials)?.cause == .connectionFailed)
     #expect(choose(.connected) == nil)
