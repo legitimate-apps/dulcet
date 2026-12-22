@@ -149,12 +149,27 @@ public final class DulcetSystemActions {
         throw Failure.unavailable
     }
 
-    public func play(_ item: DulcetReaderItem) async throws {
+    /// A song tapped in a list plays that list from there, as it does in the app: the rest of the
+    /// album or playlist follows. `header` is the album, artist or playlist the list belongs to.
+    public func play(_ item: DulcetReaderItem, among items: [DulcetReaderItem], of header: DulcetReaderItem?, named name: String) throws {
+        guard let track = item.playableTrack, !item.isUnavailableOffline else { throw Failure.unavailable }
+        let tracks = items.compactMap(\.playableTrack).filter { $0.availability == .playable }
+        guard let start = tracks.firstIndex(where: { $0.id == track.id }) else { throw Failure.unavailable }
+        let kind: DulcetPlaybackQueueSourceKind = switch header?.kind {
+        case .album: .album
+        case .playlist: .playlist
+        case .artist: .artist
+        default: .library
+        }
+        try enqueue(tracks, kind: kind, name: header?.displayTitle ?? name, id: kind == .library ? nil : header?.id, startingAt: start)
+    }
+
+    public func play(_ item: DulcetReaderItem, shuffle: Bool = false) async throws {
         guard item.id.providerInstanceID == store?.librarySession?.account?.providerInstanceID else { throw Failure.changedAccount }
         switch item.kind {
-        case .album: try await playContainer(.album(rawID: item.id.rawID), name: item.displayTitle, kind: .album, id: item.id)
-        case .playlist: try await playContainer(.playlist(rawID: item.id.rawID), name: item.displayTitle, kind: .playlist, id: item.id)
-        case .artist: try await playArtist(try await window(.artist(rawID: item.id.rawID)), name: item.displayTitle, id: item.id)
+        case .album: try await playContainer(.album(rawID: item.id.rawID), name: item.displayTitle, kind: .album, id: item.id, shuffle: shuffle)
+        case .playlist: try await playContainer(.playlist(rawID: item.id.rawID), name: item.displayTitle, kind: .playlist, id: item.id, shuffle: shuffle)
+        case .artist: try await playArtist(try await window(.artist(rawID: item.id.rawID)), name: item.displayTitle, id: item.id, shuffle: shuffle)
         case .track:
             guard let track = item.playableTrack, !item.isUnavailableOffline else { throw Failure.unavailable }
             try enqueue([track], kind: .library, name: item.displayTitle, id: nil)
@@ -224,23 +239,23 @@ public final class DulcetSystemActions {
         throw Failure.connect
     }
 
-    private func playContainer(_ query: DulcetLibraryQuery, name: String, kind: DulcetPlaybackQueueSourceKind, id: DulcetProviderItemID) async throws {
+    private func playContainer(_ query: DulcetLibraryQuery, name: String, kind: DulcetPlaybackQueueSourceKind, id: DulcetProviderItemID, shuffle: Bool = false) async throws {
         let publication = try await window(query)
-        try enqueue(publication.playableTracks, kind: kind, name: name, id: id)
+        try enqueue(publication.playableTracks, kind: kind, name: name, id: id, shuffle: shuffle)
     }
 
-    private func playArtist(_ artist: DulcetLibraryWindow, name: String, id: DulcetProviderItemID) async throws {
+    private func playArtist(_ artist: DulcetLibraryWindow, name: String, id: DulcetProviderItemID, shuffle: Bool = false) async throws {
         var tracks: [DulcetTrack] = []
         for album in artist.items where album.kind == .album {
             tracks += try await window(.album(rawID: album.id.rawID)).playableTracks
         }
-        try enqueue(tracks, kind: .artist, name: name, id: id)
+        try enqueue(tracks, kind: .artist, name: name, id: id, shuffle: shuffle)
     }
 
-    private func enqueue(_ tracks: [DulcetTrack], kind: DulcetPlaybackQueueSourceKind, name: String, id: DulcetProviderItemID?, shuffle: Bool = false) throws {
+    private func enqueue(_ tracks: [DulcetTrack], kind: DulcetPlaybackQueueSourceKind, name: String, id: DulcetProviderItemID?, shuffle: Bool = false, startingAt start: Int = 0) throws {
         guard let store, !tracks.isEmpty else { throw Failure.unavailable }
         guard tracks.allSatisfy({ $0.id.providerInstanceID == store.librarySession?.account?.providerInstanceID }) else { throw Failure.changedAccount }
-        store.playTracks(.init(tracks: tracks, sourceKind: kind, sourceID: id, sourceDisplayName: name, startIndex: shuffle ? nil : 0, shuffle: shuffle))
+        store.playTracks(.init(tracks: tracks, sourceKind: kind, sourceID: id, sourceDisplayName: name, startIndex: shuffle ? nil : start, shuffle: shuffle))
     }
 
     nonisolated static func sameName(_ lhs: String, _ rhs: String) -> Bool {

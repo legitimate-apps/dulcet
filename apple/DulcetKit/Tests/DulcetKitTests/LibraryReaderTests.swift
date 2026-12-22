@@ -3130,6 +3130,33 @@ func systemSurfaceWindowClosesAfterContentAndOnCancellation() async throws {
     #expect(pending.events.last == "close")
 }
 
+/// A song tapped in the car plays its album from there, as it does on the phone, not that song alone
+/// (OBSERVED in CarPlay 2026-12-22). A song that cannot play here is left out and cannot be the start.
+@Test @MainActor
+func aSongTappedInAListPlaysTheListFromThere() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let actions = DulcetSystemActions(store: store)
+    let album = item("album", "album-1", title: "Album")
+    let away = item("track", "b", title: "B", playability: "unavailableOffline")
+    let songs = [item("track", "a", title: "A"), away, item("track", "c", title: "C"), item("track", "d", title: "D")]
+    try actions.play(songs[2], among: songs, of: album, named: "Songs")
+    let played = try #require(source.queues.last)
+    #expect(played.tracks.map(\.id.rawID) == ["a", "c", "d"])
+    #expect(played.startIndex == 1)
+    #expect(!played.shuffle)
+    #expect(played.sourceKind == .album)
+    #expect(played.sourceID == album.id)
+    try actions.play(songs[0], among: songs, of: nil, named: "Songs")
+    #expect(source.queues.last?.sourceKind == .library)
+    #expect(source.queues.last?.sourceDisplayName == "Songs")
+    #expect(throws: DulcetSystemActions.Failure.self) { try actions.play(away, among: songs, of: album, named: "Songs") }
+    #expect(source.queues.count == 2)
+}
+
 @Test @MainActor
 func systemSurfaceRejectsAnAccountChangeWhileResolving() async throws {
     let factory = RecordingReaderFactory()
