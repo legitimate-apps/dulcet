@@ -8613,7 +8613,9 @@ OBSERVED on an iPhone on good Wi-Fi: opening the app took six seconds to say it 
 server had answered after one; the reader then read twelve home shelves one after another and reported
 the connection last. Open screens are now read side by side, one request below the bound so that a page
 opened meanwhile does not wait, and the answer is told first. While the saved account signs in, songs read
-as streamable, and one tapped then waits for the sign-in. Separately, a song that ended while the
+as streamable, and one tapped then waits for the sign-in. It goes on waiting while a server that did not
+answer is tried again, for as long as a dropout is waited for, and Next, Previous and Up Next keep the
+wait; a refusal, Cancel or a saved song ends it. Separately, a song that ended while the
 server was away, or a Next pressed then, finished the queue when no later song was on the device, so
 the music did not come back with the server. The queue now moves on and holds. Android keeps its
 earlier behaviour for both.

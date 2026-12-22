@@ -1003,7 +1003,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             let fixture = makeFixture(tracks: ["saved", "remote", "later"], downloadController: downloads, configuresAccount: false)
             defer { fixture.controller.disconnect(); fixture.queue.close() }
             fixture.controller.configureOffline(account: account(provider))
-            fixture.controller.setConnectionPending(true)
+            fixture.controller.setConnectionPending(true, triesAgain: false)
             fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
             let saved = try await fixture.waitForPrepare(rawID: "saved")
             fixture.emit(.ready(attemptID: saved, duration: 120, seekability: .seekable))
@@ -1030,7 +1030,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             let expected = step == .next ? "later" : "remote"
             let plays = fixture.engine.count("play")
             fixture.controller.configure(account: account(provider))
-            fixture.controller.setConnectionPending(false)
+            fixture.controller.setConnectionPending(false, triesAgain: false)
             let attempt = try await fixture.waitForPrepare(rawID: expected)
             fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
             if step == .call {
@@ -1068,22 +1068,23 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         for ending in [Ending.connects, .pausedThenConnects, .fails] {
             let fixture = makeFixture(tracks: ["a", "b"], downloadController: EmptyLocalDownloads(), configuresAccount: false)
             fixture.controller.configureOffline(account: account(provider))
-            fixture.controller.setConnectionPending(true)
+            fixture.controller.setConnectionPending(true, triesAgain: false)
             fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
-            await fixture.waitFor { fixture.controller.currentPresentation.status == .preparing }
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .buffering }
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .buffering, "\(ending)")
             XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.rawId, "a", "\(ending)")
             XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed, "\(ending)")
             XCTAssertEqual(fixture.engine.count("prepare"), 0, "\(ending): nothing may be asked before the sign-in")
             if ending == .pausedThenConnects { fixture.controller.send(.pause) }
             if ending == .fails {
-                fixture.controller.setConnectionPending(false)
+                fixture.controller.setConnectionPending(false, triesAgain: false)
                 await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
                 XCTAssertEqual(fixture.controller.currentPresentation.status, .failed)
                 XCTAssertEqual(fixture.engine.count("prepare"), 0)
                 continue
             }
             fixture.controller.configure(account: account(provider))
-            fixture.controller.setConnectionPending(false)
+            fixture.controller.setConnectionPending(false, triesAgain: false)
             let attempt = try await fixture.waitForPrepare(rawID: "a")
             XCTAssertEqual(fixture.engine.count("prepare"), 1, "\(ending)")
             fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
@@ -1096,6 +1097,102 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused, "Pause while waiting is kept")
             }
         }
+    }
+
+    /// The app opens where the server does not answer, and signs in again by itself later. A song
+    /// that already waits goes on waiting through those tries (OBSERVED on an iPhone 2026-12-22: it
+    /// failed at the first, and nothing played once the connection was back). Next waits as it did.
+    func testAWaitingSongOutlastsASignInThatFoundNoServer() async throws {
+        enum Ending { case connects, previousThenConnects, nextThenConnects, jumpThenConnects, pausedThenConnects, podcastThenConnects, refused, tooLate }
+        for ending in [Ending.connects, .previousThenConnects, .nextThenConnects, .jumpThenConnects, .pausedThenConnects,
+                       .podcastThenConnects, .refused, .tooLate] {
+            let fixture = makeFixture(tracks: ["a", "b", "c"], downloadController: EmptyLocalDownloads(), configuresAccount: false)
+            defer { fixture.controller.disconnect(); fixture.queue.close() }
+            if ending == .tooLate { fixture.controller.routeRecoveryBudgetMilliseconds = 300 }
+            fixture.controller.configureOffline(account: account(provider))
+            fixture.controller.setConnectionPending(true, triesAgain: false)
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .buffering }
+            fixture.controller.setConnectionPending(false, triesAgain: true)
+            // The phone itself finds no network a little later, and what waits is not lost to that.
+            fixture.controller.setNetworkAvailable(false)
+            if ending != .tooLate { try await Task.sleep(for: .milliseconds(100)) }
+            else { await fixture.waitFor { fixture.controller.currentPresentation.status == .failed } }
+            // A song that waits is named and shown as opening.
+            XCTAssertEqual(fixture.controller.currentPresentation.status == .failed, ending == .tooLate, "\(ending)")
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, ending == .tooLate ? nil : .buffering, "\(ending)")
+            XCTAssertEqual(fixture.engine.count("prepare"), 0, "\(ending): nothing may be asked before the sign-in")
+            if ending == .tooLate {
+                // Hours later the server is back: a song nobody expects any more does not start by itself.
+                fixture.controller.setNetworkAvailable(true)
+                fixture.controller.configure(account: account(provider))
+                fixture.controller.setConnectionPending(false, triesAgain: false)
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertEqual(fixture.engine.count("play"), 0)
+                continue
+            }
+            if ending == .refused {
+                fixture.controller.setConnectionPending(false, triesAgain: false)
+                await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+                XCTAssertEqual(fixture.controller.currentPresentation.status, .failed)
+                XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.rawId, "a", "the song that waited says so")
+                continue
+            }
+            if ending == .previousThenConnects {
+                fixture.controller.send(.previous)
+                XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .buffering, "still the song that waits")
+            }
+            if ending == .podcastThenConnects { fixture.controller.otherAudioIsPlaying = { true } }
+            let moves = ending == .nextThenConnects || ending == .jumpThenConnects
+            if moves {
+                if ending == .nextThenConnects { fixture.controller.send(.next) }
+                else if let second = fixture.queue.snapshot().snapshot?.entries[1] {
+                    XCTAssertTrue(fixture.controller.edit(.jump(.init(second.queueEntryId))))
+                }
+                await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.rawId == "b" }
+                XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.rawId, "b", "\(ending)")
+                XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .buffering, "\(ending): it waits too")
+            }
+            if ending == .pausedThenConnects { fixture.controller.send(.pause) }
+            fixture.controller.setNetworkAvailable(true)
+            fixture.controller.configure(account: account(provider))
+            fixture.controller.setConnectionPending(false, triesAgain: false)
+            let attempt = try await fixture.waitForPrepare(rawID: moves ? "b" : "a")
+            XCTAssertEqual(fixture.engine.count("prepare"), 1, "\(ending)")
+            fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+            if ending == .pausedThenConnects || ending == .podcastThenConnects {
+                await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .paused }
+                XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused, "\(ending)")
+                XCTAssertEqual(fixture.engine.count("play"), 0, "\(ending)")
+            } else {
+                await fixture.waitFor { fixture.engine.count("play") > 0 }
+                XCTAssertGreaterThan(fixture.engine.count("play"), 0, "\(ending)")
+            }
+        }
+    }
+
+    /// A song saved on the phone plays at once and ends the wait of the one before it. Once nothing
+    /// waits and the server is known to be away, a song that needs it changes nothing, then or later.
+    func testASavedSongEndsTheWaitAndNothingNewWaitsForAServerKnownToBeAway() async throws {
+        let downloads = try CacheBackedLocalDownloads(account: account(provider))
+        defer { downloads.close() }
+        try downloads.cache("saved")
+        let fixture = makeFixture(tracks: ["remote", "saved"], downloadController: downloads, configuresAccount: false)
+        defer { fixture.controller.disconnect(); fixture.queue.close() }
+        fixture.controller.configureOffline(account: account(provider))
+        fixture.controller.setConnectionPending(true, triesAgain: false)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .buffering }
+        fixture.controller.setConnectionPending(false, triesAgain: true)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 1))
+        _ = try await fixture.waitForPrepare(rawID: "saved")
+        fixture.controller.replaceQueueAndPlay(.init(tracks: [fixture.tracks[0]], sourceKind: .library, sourceID: nil,
+            sourceDisplayName: "System album", startIndex: 0, shuffle: false))
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.rawId, "saved")
+        fixture.controller.configure(account: account(provider))
+        fixture.controller.setConnectionPending(false, triesAgain: false)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.engine.count("prepare"), 1, "the song that waited first is not started over the saved one")
     }
 
     func testLongOutagePastSixtySecondsResumesAtConfirmedPositionWhenServerReturns() async throws {

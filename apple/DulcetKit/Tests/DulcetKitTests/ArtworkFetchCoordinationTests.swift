@@ -25,8 +25,9 @@ struct ArtworkFetchCoordinationTests {
         let op3 = pipeline.fetch(request) { outcomes[2] = $0 }
         _ = (op1, op2, op3)
 
-        await artworkSettles { remote.startedCount == 1 }
+        await artworkSettles { remote.startedCount == 1 && pipeline.remoteAskerCount == 3 }
         #expect(remote.startedCount == 1, "three concurrent askers must share a single transfer")
+        #expect(pipeline.remoteAskerCount == 3)
         #expect(remote.activeCount == 1)
 
         remote.complete(index: 0, with: .loaded(png, freshForSeconds: nil))
@@ -147,8 +148,10 @@ struct ArtworkFetchCoordinationTests {
         }
         _ = ops
 
-        await artworkSettles { remote.startedCount == 1 }
+        // All three have joined: one that asks after the failure rightly starts a transfer of its own.
+        await artworkSettles { remote.startedCount == 1 && pipeline.remoteAskerCount == 3 }
         #expect(remote.startedCount == 1)
+        #expect(pipeline.remoteAskerCount == 3)
         remote.complete(index: 0, with: .failed)
         await artworkSettles { firstWave.allSatisfy { $0 != nil } }
 
