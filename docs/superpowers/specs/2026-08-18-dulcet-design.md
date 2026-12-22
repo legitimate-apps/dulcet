@@ -3497,12 +3497,14 @@ successor. Authentication, trust and other account failures retain their existin
 
 When nothing further is on this device and the account is connected, a song that ends and a Next or
 Previous still move the queue by one entry. The entry is held for the server as an interrupted song is
-(§12.1), and plays when the server answers; only the last entry's end finishes the queue. A saved
+(§12.1), and plays when the server answers; only the last entry's end finishes the queue. Repeat One
+holds the same song, and a sleep timer set to the end of the queue does not take the dropout for that end. A saved
 account with no connection has nothing to wait for, and its queue finishes as before.
 
 A song chosen while the app is still signing in to its saved account waits for that sign-in. It is the
-queue's current song at once, shown as opening; Pause is kept. It starts when the sign-in ends, or
-says why it cannot if the sign-in fails.
+queue's current song at once, shown as opening, and the song before it falls silent. Pause, a call or a
+lost output during the wait keeps it paused. It starts when the sign-in ends, or says why it cannot if
+the sign-in fails. A saved song that ends, and Next or Previous, wait for the sign-in the same way.
 
 Try Again may probe only the selected entry when OS connectivity and the account contact
 gate permit it. That permission does not make remote-only successors eligible. A retry that starts

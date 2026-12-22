@@ -689,6 +689,7 @@ internal class LibraryReader(
                 } else if (!online && reachable) {
                     settle(ReaderStandstill.InternalFailure)
                 }
+                expectServer(false)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (again: Throwable) {

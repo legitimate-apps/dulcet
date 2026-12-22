@@ -35,13 +35,14 @@ class Db private constructor(private val connection: Connection, val file: Path?
 
     /**
      * Gives the disk back what the file no longer uses, when that is most of it. It rewrites what
-     * is left, so it is for a cleanup that has just emptied a large table, never for routine use.
+     * is left, so it does nothing unless a cleanup has emptied a large table.
      */
     fun releaseUnusedSpace() = lock.withLock {
         check(connection.autoCommit) { "Cannot shrink the file during a transaction" }
         connection.createStatement().use { statement ->
             fun pages(name: String) = statement.executeQuery("PRAGMA $name").use { it.next(); it.getLong(1) }
-            if (pages("freelist_count") * 2 < pages("page_count")) return@withLock
+            val unused = pages("freelist_count")
+            if (unused < WORTH_SHRINKING_PAGES || unused * 2 < pages("page_count")) return@withLock
             statement.execute("VACUUM")
             statement.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         }
@@ -224,6 +225,7 @@ class Db private constructor(private val connection: Connection, val file: Path?
 
     companion object {
         private const val PAGE_CACHE_KIB = 64 * 1024
+        private const val WORTH_SHRINKING_PAGES = 1_024L
 
         fun open(file: Path): Db {
             file.parent?.let(Files::createDirectories)

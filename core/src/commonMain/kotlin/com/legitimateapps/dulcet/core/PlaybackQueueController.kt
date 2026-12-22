@@ -1240,6 +1240,10 @@ internal class PlaybackQueueController(
     private fun QueueState.awaitedIndex(direction: QueueTravel): Int? =
         if (waitsForServer) steppedIndex(direction) { true } else null
 
+    /** Where a natural end goes: what this device can play now, otherwise what it would wait for. */
+    private fun QueueState.steppedOrAwaitedIndex(): Int? =
+        steppedIndex(QueueTravel.Forward) ?: awaitedIndex(QueueTravel.Forward)
+
     private inline fun QueueState.steppedIndex(direction: QueueTravel, eligible: (QueueEntry) -> Boolean): Int? {
         val current = currentIndex ?: return null
         val delta = if (direction == QueueTravel.Forward) 1 else -1
@@ -1360,7 +1364,7 @@ internal class PlaybackQueueController(
             stopPoint = null
             val target = when (point) {
                 PlaybackStopPoint.EndOfCurrentEntry -> state.otherEntryIndex(QueueTravel.Forward)
-                PlaybackStopPoint.EndOfQueue -> state.steppedIndex(QueueTravel.Forward)?.takeIf {
+                PlaybackStopPoint.EndOfQueue -> state.steppedOrAwaitedIndex()?.takeIf {
                     it > current && state.repeatMode != QueueRepeatMode.One
                 }
             }
@@ -1375,7 +1379,7 @@ internal class PlaybackQueueController(
         }
         if (state.repeatMode == QueueRepeatMode.One) {
             val entry = state.entries[current]
-            if (!canPlayItem(entry.providerItemId)) return finishQueue(terminalEffects)
+            if (!canPlayItem(entry.providerItemId) && !waitsForServer) return finishQueue(terminalEffects)
             val start = newStart(entry)
             val transition = playback.repeatOne(start.playbackSessionId, start.attemptId)
             check(transition is PlaybackTransitionResult.Applied)
@@ -1409,7 +1413,7 @@ internal class PlaybackQueueController(
     private fun QueueState.stopsAfterCurrent(point: PlaybackStopPoint): Boolean = when (point) {
         PlaybackStopPoint.EndOfCurrentEntry -> true
         PlaybackStopPoint.EndOfQueue -> {
-            val next = steppedIndex(QueueTravel.Forward)
+            val next = steppedOrAwaitedIndex()
             repeatMode == QueueRepeatMode.One || next == null || next <= (currentIndex ?: -1) ||
                 entries[next].addedBy == QueueAddedBy.Autoplay
         }

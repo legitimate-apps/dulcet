@@ -97,6 +97,29 @@ class ReaderCurrentOrOfflineTest {
         assertEquals("2026-09-24T10:00:00Z", env.cache().storedEpoch()?.lastScan, "the stored epoch is not the server's")
     }
 
+    /** The sign-in's first reading fails here and not on the server: songs stop reading as about to play. */
+    @Test
+    fun aReconnectThatFailsInTheReaderEndsWhatTheSignInPromised() = sessionTest { env ->
+        val session = env.session()
+        session.reader.connect()
+        session.reader.open(LibraryQuery.Album(albumId(3))) {}.also { advanceUntilIdle() }.close()
+        session.setOnline(false)
+        val pubs = Recorder<LibraryPublication>(env.server)
+        fun playability() = pubs.last.items.filterIsInstance<LibraryItem.Track>().map { it.playability }.distinct()
+        session.reader.open(LibraryQuery.Album(albumId(3)), pubs)
+        session.reader.expectServer(true)
+        advanceUntilIdle()
+        assertEquals(listOf(LibraryPlayability.Streamable), playability(), "fixture")
+        env.server.base.lastScan = "2026-09-24T10:00:00Z"
+        env.driver.failWrite = storesTheEpoch
+        val outcome = session.reader.reconnect()
+        advanceUntilIdle()
+        env.driver.failWrite = null
+        assertEquals(ReaderConnectionOutcome.InternalFailure, outcome, "fixture: the epoch could not be stored")
+        assertEquals(false, session.reader.online, "fixture: it failed before going online")
+        assertEquals(listOf(LibraryPlayability.UnavailableOffline), playability())
+    }
+
     // ---- A retry re-runs the whole sequence (S-2, K1) -----------------------------------------------------
 
     /**

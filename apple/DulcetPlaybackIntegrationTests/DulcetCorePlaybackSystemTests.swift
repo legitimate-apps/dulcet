@@ -991,6 +991,59 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
+    /// While the app signs in, a saved song plays and a streamed one is chosen: the saved one falls
+    /// silent, since the screen and Pause are about the new one. Next, a call, and a song that ends
+    /// by itself meanwhile do what they do for any song that is still opening.
+    func testASongThatWaitsForTheSignInSilencesTheOneBeforeItAndObeysNextAndACall() async throws {
+        enum Step { case tap, next, call, naturalEnd }
+        for step in [Step.tap, .next, .call, .naturalEnd] {
+            let downloads = try CacheBackedLocalDownloads(account: account(provider))
+            defer { downloads.close() }
+            try downloads.cache("saved")
+            let fixture = makeFixture(tracks: ["saved", "remote", "later"], downloadController: downloads, configuresAccount: false)
+            defer { fixture.controller.disconnect(); fixture.queue.close() }
+            fixture.controller.configureOffline(account: account(provider))
+            fixture.controller.setConnectionPending(true)
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let saved = try await fixture.waitForPrepare(rawID: "saved")
+            fixture.emit(.ready(attemptID: saved, duration: 120, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: saved, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+
+            let pauses = fixture.engine.count("pause")
+            if step == .naturalEnd { fixture.emit(.endedNaturally(attemptID: saved, finalPosition: 120)) }
+            else { fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 1)) }
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.rawId == "remote" }
+            XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.rawId, "remote", "\(step)")
+            XCTAssertGreaterThan(fixture.engine.count("pause"), pauses, "\(step): the saved song went on sounding")
+            XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed, "\(step)")
+
+            if step == .next {
+                fixture.controller.send(.next)
+                await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.rawId == "later" }
+            }
+            if step == .call {
+                // The engine still names the saved song, the only one it has.
+                fixture.emit(.interruptionBegan(attemptID: saved, shouldResume: false))
+                await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == false }
+            }
+            let expected = step == .next ? "later" : "remote"
+            let plays = fixture.engine.count("play")
+            fixture.controller.configure(account: account(provider))
+            fixture.controller.setConnectionPending(false)
+            let attempt = try await fixture.waitForPrepare(rawID: expected)
+            fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+            if step == .call {
+                await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .paused }
+                XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused)
+                XCTAssertEqual(fixture.engine.count("play"), plays, "the call ended with music nobody asked for")
+            } else {
+                await fixture.waitFor { fixture.engine.count("play") > plays }
+                XCTAssertGreaterThan(fixture.engine.count("play"), plays, "\(step)")
+            }
+        }
+    }
+
     /// Play Next and Play Later while the server is away keep the song, as they say they did: the
     /// controller allowed it, and the core's Apple face used to drop that permission on the way.
     func testPlayNextAndPlayLaterDuringADropoutKeepTheirSongs() async throws {

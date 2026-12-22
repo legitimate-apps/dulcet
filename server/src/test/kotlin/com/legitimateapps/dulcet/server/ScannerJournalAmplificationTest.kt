@@ -286,11 +286,12 @@ class ScannerJournalAmplificationTest {
             head=c.ctx.journal.head()
             Files.createDirectories(c.ctx.config.musicFolder.resolve("album-2/disc 2"))
             Files.move(c.files[1],c.ctx.config.musicFolder.resolve("album-2/disc 2/song.flac"))
+            Fixtures.track(c.ctx.config.musicFolder.resolve("album-2/disc 1/song.flac"),0.2,tags(2,title="First disc"))
             c.ctx.scanner.scan(force=false)
             head=c.ctx.journal.head()
             Fixtures.jpeg(c.files[1].resolveSibling("cover.jpg"),64)
             c.ctx.scanner.scan(force=false)
-            assertEquals(listOf("album-2/disc 2/song.flac"),songs(head))
+            assertEquals(listOf("album-2/disc 1/song.flac","album-2/disc 2/song.flac"),songs(head))
             // A removed cover is news for its album too.
             head=c.ctx.journal.head()
             Files.delete(c.files[0].resolveSibling("cover.jpg"))
@@ -301,7 +302,7 @@ class ScannerJournalAmplificationTest {
             head=c.ctx.journal.head()
             Fixtures.jpeg(c.files[2].resolveSibling("cover.jpg"),64)
             c.ctx.scanner.scan(force=false)
-            assertEquals(4,songs(head).size)
+            assertEquals(5,songs(head).size)
         }
     }
 }

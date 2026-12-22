@@ -138,6 +138,32 @@ class PlaybackQueueOfflineTest {
     }
 
     @Test
+    fun repeatOneAndTheEndOfQueueTimerWaitForTheServerToo() = withQueue { queue, available ->
+        queue.waitsForServer = true
+        val ids = listOf("first", "second")
+        available += ids
+        val start = assertNotNull(queue.replaceAndStart(request(ids)).startDirective)
+        available.clear()
+        // The timer stops after the last song, and a dropout does not make this one the last.
+        queue.setStopPoint(PlaybackStopPoint.EndOfQueue)
+        val second = queue.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(start.attemptId, 180.seconds))
+        assertEquals("second", second.startDirective?.itemId?.rawId)
+        assertEquals(false, second.stopPointReached)
+        val ended = queue.recordPlaybackEvent(
+            PlaybackEngineEvent.EndedNaturally(assertNotNull(second.startDirective).attemptId, 180.seconds),
+        )
+        assertEquals(true, ended.stopPointReached)
+        assertNull(ended.startDirective)
+
+        available += ids
+        val again = assertNotNull(queue.replaceAndStart(request(ids)).startDirective)
+        while (queue.snapshot().repeatMode != QueueRepeatMode.One) queue.cycleRepeatMode()
+        available.clear()
+        val repeated = queue.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(again.attemptId, 180.seconds))
+        assertEquals("first", repeated.startDirective?.itemId?.rawId, "Repeat One is the same song again, once it can play")
+    }
+
+    @Test
     fun aSongOnThisDeviceStillComesBeforeWaitingForTheServer() = withQueue { queue, available ->
         queue.waitsForServer = true
         val ids = listOf("first", "remote", "saved")

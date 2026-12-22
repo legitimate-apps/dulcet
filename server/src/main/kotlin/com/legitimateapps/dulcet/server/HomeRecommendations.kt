@@ -34,7 +34,7 @@ class HomeRecommendations(private val ctx: ServerContext) {
         val turn = DailyTurn(LocalDate.ofInstant(Instant.ofEpochMilli(now), ZoneId.systemDefault()))
         val visible = ctx.access.catalogPredicate(user, "track", "t")
         // Starts from what this person has played, starred or rated, a few hundred rows, and never
-        // from the library: that read every song on each shelf, 100-200 ms warm and seconds cold.
+        // from the library: that read every song on each shelf, 100-250 ms warm and seconds cold.
         // MAX avoids counting the same scrobble both on its album and its songs. Imported song-only
         // history still contributes, including its original last-played timestamp.
         val albums = """SELECT al.id, al.created, al.sort_name,

@@ -942,6 +942,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// here with a song still waiting, the sign-in failed, and the song's own start says so.
     func setConnectionPending(_ pending: Bool) {
         connectionPending = pending
+        refreshQueueAvailability()
         if !pending { startWhatAwaitedConnection() }
     }
 
@@ -1057,7 +1058,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // With it, passive continuation considers only local files while the server is absent.
         queueClient.setNetworkAvailable(available:
             networkAvailable && (serverAvailable || downloadController == nil) && wireClient != nil)
-        queueClient.setWaitsForServer(waits: wireClient != nil)
+        queueClient.setWaitsForServer(waits: wireClient != nil || connectionPending)
     }
 
     private func cacheWrapper(
@@ -1952,16 +1953,23 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
             return
         }
-        if wireClient == nil, connectionPending, networkAvailable, allowsUnavailableServerProbe {
+        if wireClient == nil, connectionPending, networkAvailable,
+           allowsUnavailableServerProbe || boundaryTransportRecoveryAttempt == directive.attemptId {
             artworkFetchGate?.end(id: directive.attemptId)
             // The app has just opened and is still signing in. The song is the queue's already, so
             // it is shown as opening, and starts the moment this controller may ask the server --
             // or says why it can't, if the sign-in fails.
             Self.startLog.notice("start stage waits for sign-in")
             startAwaitingConnection = (directive.attemptId, { [weak self] in
-                self?.start(directive, allowsUnavailableServerProbe: allowsUnavailableServerProbe,
-                    presentsPausedSelection: presentsPausedSelection, handsOverPlayback: handsOverPlayback)
+                guard let self else { return }
+                self.start(directive, allowsUnavailableServerProbe: allowsUnavailableServerProbe,
+                    presentsPausedSelection: presentsPausedSelection,
+                    continuingAtBoundary: self.boundaryTransportRecoveryAttempt == directive.attemptId)
             })
+            // The song before this one falls silent now: the wait can be long, and the screen and
+            // Pause are already about the new song. Paused and not stopped, because the engine
+            // reports a call or an unplugged headphone only for an item it still has.
+            execute(.pause(commandID: commandID("await-sign-in")))
             publishPreparing()
             return
         }
@@ -3372,6 +3380,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         case .interruptionBegan, .routeChanged(_, _, _, didPause: true, _): return true
         case .routeChanged(_, _, _, didPause: false, lostOutput: true):
             return heldRouteFailureAttempt != nil || !pendingStarts.isEmpty
+                || attemptAwaitingLocalMedia != nil || startAwaitingConnection != nil
         default: return false
         }
     }
@@ -3391,6 +3400,12 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             if let session, session.attemptId == attemptID {
                 _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: attemptID)
             }
+        }
+        // A start that still waits for the download store or the sign-in has no pending start yet.
+        if let session, attemptAwaitingLocalMedia == session.attemptId || startAwaitingConnection?.attemptID == session.attemptId {
+            localMediaPlaybackIntent = (session.attemptId, false)
+            _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: session.attemptId)
+            publishPreparing()
         }
         guard let recovery = routeRecoveryTask else { return false }
         recovery.cancel(); routeRecoveryTask = nil

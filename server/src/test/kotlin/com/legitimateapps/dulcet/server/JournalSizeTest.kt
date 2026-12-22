@@ -5,6 +5,8 @@ import com.legitimateapps.dulcet.server.v1.Journal
 import java.nio.file.Files
 import kotlin.io.path.createTempDirectory
 import kotlin.test.*
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.measureTime
 
 /** The journal holds one row per entity, not the history of every scan, and shrinking it costs no client its place. */
 class JournalSizeTest {
@@ -23,6 +25,25 @@ class JournalSizeTest {
             assertEquals(1L, db.read { long("SELECT COUNT(*) FROM api_journal WHERE type='source' AND id='2'") }, "an entity that did not change keeps its row")
             assertEquals(1L, db.read { long("SELECT COUNT(*) FROM api_journal WHERE seq>? AND type='source'", journal.decodeCursor("user", "source", cursor)) })
             assertEquals(0L, db.read { long("SELECT COUNT(*) FROM api_journal_visibility v WHERE NOT EXISTS(SELECT 1 FROM api_journal j WHERE j.seq=v.seq)") })
+        }
+    }
+
+    /**
+     * Every song a scan writes also adds a row for its one music folder. Matching all the new ones
+     * with all the old ones took a minute at this size and hours for a library's worth.
+     */
+    @Test fun oneEntityChangedThousandsOfTimesByTwoScansCostsNoMoreThanOnce() {
+        Db.inMemory().use { db ->
+            Journal(db, createTempDirectory("journal-repeats"))
+            db.source(1)
+            fun scan() = db.write {
+                execute("""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<8000)
+                    INSERT INTO api_journal(type,id,op,at) SELECT 'source','1','upsert',? FROM n""", System.currentTimeMillis())
+            }
+            scan()
+            val took = measureTime { scan() }
+            assertEquals(8000L, db.rows(), "the first scan's rows are all superseded")
+            assertTrue(took < 10.seconds, "the second scan's commit took $took")
         }
     }
 
