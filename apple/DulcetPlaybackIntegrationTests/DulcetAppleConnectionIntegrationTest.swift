@@ -365,7 +365,10 @@ final class DulcetAppleConnectionIntegrationTest: XCTestCase {
             XCTAssertEqual(queue.snapshot().snapshot?.currentSession?.attemptId, selected.attemptId)
             XCTAssertEqual(controller.currentPresentation.failure?.track?.id, next.id)
             XCTAssertEqual(controller.currentPresentation.failure?.canRetry, true)
-            XCTAssertNil(center.nowPlayingInfo, "The staged system card must withdraw when no route retry will run")
+            // The engine clears the card on its own queue, just after the failure is shown.
+            try await eventually("The staged system card must withdraw when no route retry will run") {
+                center.nowPlayingInfo == nil
+            }
             XCTAssertFalse(commands.playCommand.isEnabled)
             _ = try await fixture.control("outage", method: "POST", query: ["routeId": "allHttps", "state": "off"])
         }
