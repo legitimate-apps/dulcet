@@ -3052,6 +3052,9 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
                                        "mini-player-swipe:previous", "haptic:swipeSkip"],
                        "Each swipe must skip through the swipe handler, felt once")
 
+        // The fixture's songs last half a minute: playing on through the two searches below reached
+        // the added song before Up Next was opened.
+        guard pauseFromTheBar(in: app) else { return }
         for title in ["Dulcet Health Probe", "Durationless Playback Canary"] {
             guard queueLastThroughSearch(title: title, in: app) else { return }
         }
@@ -3114,6 +3117,21 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertFalse(app.staticTexts["dulcet.queue.edit-refused"].exists,
                        "A successful flick must not be followed by a duplicate refused removal")
         print("DULCET QUEUE MARKERS \(gestureMarkers)")
+    }
+
+    @MainActor
+    private func pauseFromTheBar(in app: XCUIApplication) -> Bool {
+        let playPause = app.buttons["dulcet.mini-player.play-pause"].firstMatch
+        guard waitForLabel("Pause", of: playPause, timeout: 15) else {
+            XCTFail("The song must be playing before it is paused: " + app.debugDescription)
+            return false
+        }
+        playPause.tap()
+        guard waitForLabel("Play", of: playPause, timeout: 10) else {
+            XCTFail("The bar must pause the song: " + app.debugDescription)
+            return false
+        }
+        return true
     }
 
     @MainActor
@@ -7692,7 +7710,8 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         guard requireSimulator(.phone, "The complete song menus proof on iPhone"),
               let configuration = livePlaybackConfiguration(),
               let firstID = serverSongID("UI Playback Canary", album: "Threshold Boundary", configuration: configuration),
-              let secondID = serverSongID("Thirty One Seconds", album: "Threshold Boundary", configuration: configuration) else { return }
+              let secondID = serverSongID("Thirty One Seconds", album: "Threshold Boundary", configuration: configuration),
+              let latestID = serverSongID("Shared Credit", album: "Several Album Artists", configuration: configuration) else { return }
         let name = "Dulcet Menus " + UUID().uuidString.prefix(8)
         guard let playlistID = (restCall("createPlaylist", [
             URLQueryItem(name: "name", value: name), URLQueryItem(name: "songId", value: firstID),
@@ -7704,10 +7723,12 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         afterTest.append { [configuration] in
             _ = self.restCall("deletePlaylist", [URLQueryItem(name: "id", value: playlistID)], configuration: configuration)
         }
-        for songID in [firstID, secondID] {
+        // Home leaves Heavy Rotation out when it would repeat Recently Played album for album, so
+        // the album played last is not the one played most.
+        for (songID, secondsAgo) in [(firstID, 120.0), (secondID, 60.0), (latestID, 0.0)] {
             XCTAssertNotNil(restCall("scrobble", [
                 URLQueryItem(name: "id", value: songID), URLQueryItem(name: "submission", value: "true"),
-                URLQueryItem(name: "time", value: String(Int64(Date().timeIntervalSince1970 * 1000))),
+                URLQueryItem(name: "time", value: String(Int64((Date().timeIntervalSince1970 - secondsAgo) * 1000))),
             ], configuration: configuration), "The disposable plays must populate Most Played")
         }
         guard let app = launchConnected(serverURL: configuration.serverURL, configuration: configuration, compact: true,
@@ -7736,6 +7757,8 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         first.tap()
         let bar = app.buttons["dulcet.mini-player.open"].firstMatch
         guard waitForLabelContaining("UI Playback Canary", of: bar, timeout: 20) else { return }
+        // Reading the menus takes longer than these half-minute songs, and the queue must not move on.
+        guard pauseFromTheBar(in: app) else { return }
         bar.tap()
         let nowTitle = app.staticTexts["dulcet.now-playing.title"].firstMatch
         guard nowTitle.waitForExistence(timeout: 10) else { return }
@@ -8786,7 +8809,7 @@ extension DulcetiOSUITests {
         let verticalStart = verticalTarget.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         verticalStart.press(forDuration: 0.05,
                             thenDragTo: verticalStart.withOffset(CGVector(dx: 0, dy: -100)),
-                            withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.25)
+                            withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 1)
         XCTAssertLessThan(verticalTarget.frame.minY, oldY - 20,
                           "A vertical title-start drag must scroll the list")
         XCTAssertTrue(verticalTarget.exists)
@@ -8948,13 +8971,15 @@ extension DulcetiOSUITests {
         XCTAssertGreaterThan(flickX, autoplayMoreFrame.maxX + 12,
                              "AutoPlay's flick area must sit past the More button")
 
-        let scrollWitness = autoplayRow("Soft Relay")
+        // A busy host delivered the end of the drag late enough to read as a flick, and the list
+        // coasted until the second row was gone. Hold until it rests, and watch a row further down.
+        let scrollWitness = autoplayRow("Open Field")
         XCTAssertTrue(scrollWitness.waitForExistence(timeout: 5))
         let beforeScrollY = scrollWitness.frame.minY
         let scrollStart = app.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: flickX, dy: autoplayMoreFrame.midY))
         scrollStart.press(forDuration: 0.05, thenDragTo: scrollStart.withOffset(CGVector(dx: 0, dy: -100)),
-                          withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 0.25)
+                          withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: 1)
         XCTAssertLessThan(scrollWitness.frame.minY, beforeScrollY - 20,
                           "A vertical drag starting on an AutoPlay row's flick area must scroll the list")
         // Scroll back to the top of the list from inside the visible list bounds so fast-deceleration
