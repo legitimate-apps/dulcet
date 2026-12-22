@@ -702,12 +702,27 @@ internal class DownloadPolicyEngine(
      * Records the [DownloadQuality] in force for [downloadId]'s starting transfer (spec §14.5).
      * When the quality differs from a prior interrupted attempt, any saved resume data is cleared
      * so the transfer restarts from byte zero at the new quality.
+     *
+     * [sourceContainer] is what an original answer will hold. A row that once finished as an MP3 and
+     * lost its file still names MP3, and would refuse the FLAC it now asks for.
      */
-    fun recordTransferQuality(downloadId: DownloadId, quality: DownloadQuality): DownloadRecord? {
+    fun recordTransferQuality(
+        downloadId: DownloadId,
+        quality: DownloadQuality,
+        sourceContainer: AudioContainer? = null,
+    ): DownloadRecord? {
         requireReconciled()
         val row = ownedRecord(downloadId) ?: return null
         if (row.transferQuality != null && row.transferQuality != quality.wireName) {
             store.clearResumeData(downloadId)
+        }
+        if (sourceContainer != null && quality.maxBitRateKbps == null && sourceContainer != row.expectedContainer &&
+            row.state != DownloadState.Complete && row.state != DownloadState.Stale
+        ) {
+            database.downloadsQueries.updateDownloadExpectedContainer(
+                sourceContainer.databaseValue(),
+                row.identity.serverId, row.identity.rawId, row.identity.transcodeProfile,
+            )
         }
         database.downloadsQueries.updateDownloadTransferQuality(
             quality.wireName,

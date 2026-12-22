@@ -1921,8 +1921,8 @@ default. The preference is:
 - **Download quality is separate from streaming quality (§14.5, §28 2026-12-21).** Held per device
   beside streaming quality (`Original` default, or 320, 256, 192, 128 or 96 kbps; never
   *Automatic*). Settings groups them under one **Audio Quality** section: on iPhone and iPad,
-  *Cellular Streaming*, *Wi-Fi Streaming* and *Downloads*; on macOS, *On Most Networks*, *On Limited
-  Networks* and *Downloads*; Apple TV keeps its two streaming rows and offers no downloads. The
+  *Cellular Streaming*, *Wi-Fi Streaming* and *Downloads*; on macOS, *Streaming*, *Streaming on
+  Limited Networks* and *Downloads*; Apple TV keeps its two streaming rows and offers no downloads. The
   choice applies to transfers that start afterwards; songs already on the device stay as they are.
   With *Original* (or when the device plays the source's container and its bitrate from `getSong`
   is at or below the cap), the download requests `stream` with `format=raw`. Otherwise it requests
@@ -8595,7 +8595,7 @@ Downloads on Apple now have their own per-device quality preference (`DownloadQu
 `DulcetCoreDownloadQuality` stored in `dulcet.downloadQuality` beside streaming quality, published
 through `DulcetPresentationStore`): Original (default), 320, 256, 192, 128 or 96 kbps, never
 Automatic. Settings groups streaming and download quality under one **Audio Quality** section
-(iPhone/iPad: Cellular Streaming, Wi-Fi Streaming, Downloads; macOS: On Most Networks, On Limited
+(iPhone/iPad: Cellular Streaming, Wi-Fi Streaming, Downloads; macOS: Streaming, Streaming on Limited
 Networks, Downloads; Apple TV keeps its two streaming rows). Retained downloads keep one row per
 song under `DownloadIdentity.ORIGINAL_PROFILE` while `download_policy_state` (SQLDelight schema
 v20) stores `delivered_codec`, `delivered_bitrate_kbps` and in-flight `transfer_quality` beside it,
@@ -10079,7 +10079,7 @@ These workflow envelopes supersede the earlier calibration; no feature status is
 
 **2026-10-29 - TV streaming-quality network labels**
 
-TV uses On Most Networks and On Limited Networks for the existing unmetered and metered streaming
+TV uses Streaming and Streaming on Limited Networks for the existing unmetered and metered streaming
 preferences, as Mac does. TV presents each network preference as a native link to its quality
 choices. The preference values and network classification policy are unchanged.
 

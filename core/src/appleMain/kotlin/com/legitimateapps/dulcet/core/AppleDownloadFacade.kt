@@ -1615,7 +1615,7 @@ public class AppleDownloadClient(
             1 in discovered?.get("dulcetMp3Ranges").orEmpty()
         }
         val policy = requireNotNull(engine)
-        policy.recordTransferQuality(row.downloadId, effectiveQuality)
+        policy.recordTransferQuality(row.downloadId, effectiveQuality, sourceContainer)
         if (!supportsByteRanges) {
             policy.clearResumeData(row.downloadId)
         }

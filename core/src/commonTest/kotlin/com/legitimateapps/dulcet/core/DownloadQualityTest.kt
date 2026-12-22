@@ -205,6 +205,47 @@ class DownloadQualityTest {
     }
 
     @Test
+    fun aLostCappedDownloadFetchedAgainAsOriginalAcceptsTheOriginal() = withFixture { fixture ->
+        val engine = fixture.engine
+        engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))
+        seedCatalogTrack(fixture, TRACK_ID, "flac")
+        val identity = DownloadIdentity(SERVER_ID, TRACK_ID, DownloadIdentity.ORIGINAL_PROFILE)
+        val row = engine.enqueue(
+            DownloadRequest(
+                identity = identity,
+                expectedContainer = AudioContainer.Flac,
+                declaredContentLength = null,
+                serverSnapshot = DownloadServerSnapshot(durationMilliseconds = 180_000, sizeBytes = 40_000_000),
+                credentialGeneration = 1L,
+                wallClockMilliseconds = NOW,
+            ),
+        )
+        assertIs<DownloadScheduleResult.Start>(engine.schedule(scheduleContext()))
+        engine.recordTransferQuality(row.downloadId, DownloadQuality.Kbps256, AudioContainer.Flac)
+        engine.writeCompletedTemporaryFile(row.downloadId, MP3_BYTES)
+        val capped = assertIs<DownloadPromotionResult.Promoted>(
+            engine.promote(row.downloadId, DownloadResponseMetadata("audio/mpeg", contentLength = null)),
+        ).record
+        assertEquals(AudioContainer.Mp3, capped.expectedContainer)
+        // While the song is on the device, asking about a transfer never renames the file it holds.
+        assertEquals(
+            AudioContainer.Mp3,
+            engine.recordTransferQuality(row.downloadId, DownloadQuality.Original, AudioContainer.Flac)?.expectedContainer,
+        )
+
+        engine.repairMissingOrInvalidRow(requireNotNull(engine.record(identity)), NOW + 1_000)
+        assertEquals(DownloadState.Queued, engine.prepareManualRetryIfNeeded(identity, NOW + 2_000)?.state)
+        assertIs<DownloadScheduleResult.Start>(engine.schedule(scheduleContext()))
+        engine.recordTransferQuality(row.downloadId, DownloadQuality.Original, AudioContainer.Flac)
+        engine.writeCompletedTemporaryFile(row.downloadId, FLAC_BYTES)
+        val original = assertIs<DownloadPromotionResult.Promoted>(
+            engine.promote(row.downloadId, DownloadResponseMetadata("audio/flac", contentLength = null)),
+        ).record
+        assertEquals(AudioContainer.Flac, original.expectedContainer)
+        assertNull(original.deliveredBitRateKbps)
+    }
+
+    @Test
     fun changedSettingLeavesFinishedDownloadsAloneAndAppliesToQueuedOnes() = withFixture { fixture ->
         val engine = fixture.engine
         engine.reconcile(emptyList(), mapOf(SERVER_ID to 1L))

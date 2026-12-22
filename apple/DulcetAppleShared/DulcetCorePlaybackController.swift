@@ -652,22 +652,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private static func formattedAudioCodec(
         container: DulcetAudioContainer,
-        codec: String?,
         bitRateKbps: Int?
     ) -> String {
-        let name: String = switch codec?.lowercased() {
-        case "mp3": "MP3"
-        case "flac": "FLAC"
-        case "aac", "adts_aac": "AAC"
-        case "mp4", "m4a": "M4A"
-        case "wav": "WAV"
-        case "ogg", "vorbis": "Ogg"
-        default: container.displayName
-        }
-        if let bitRateKbps, bitRateKbps > 0 {
-            return DulcetPlaybackStrings.audioFormatBitrate(codec: name, kbps: bitRateKbps)
-        }
-        return name
+        guard let bitRateKbps, bitRateKbps > 0 else { return container.displayName }
+        return DulcetPlaybackStrings.audioFormatBitrate(codec: container.displayName, kbps: bitRateKbps)
     }
 
     // A local file names what is on disk: for a downloaded transcode, MP3 <kbps> kbps rather than
@@ -682,7 +670,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         return Self.formattedAudioCodec(
             container: asset.expectedContainer,
-            codec: asset.deliveredCodec,
             bitRateKbps: asset.deliveredBitRateKbps
         )
     }
@@ -3718,7 +3705,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 volume: 1,
                 audioFormat: DulcetAudioFormat(
                     codec: downloadController?.downloadedAudioFormat(for: current.id).map {
-                        Self.formattedAudioCodec(container: $0.container, codec: $0.codec, bitRateKbps: $0.bitRateKbps)
+                        Self.formattedAudioCodec(container: $0.container, bitRateKbps: $0.bitRateKbps)
                     } ?? current.sourceContainer?.displayName
                         ?? DulcetPlaybackStrings.unknownAudioFormat,
                     sampleRateKilohertz: 0
