@@ -2185,9 +2185,10 @@ artwork must not gate the entry's existence.
 Late duration and seekability update both the system entry and the core observation. Release
 withdraws the entry at once; a stop first marks it paused and withdraws it only if no `prepare`
 follows within the 2 s handover (§12.9), so the next start replaces the entry instead of leaving
-"Not Playing". A skip while playing, and Play on a new queue from its start (2026-12-09), is one
-engine command, `handOver`, that stops and prepares in a single step, asks the new item to play at
-once and never marks the outgoing entry paused. Transport samples restore an evicted system dictionary from retained
+"Not Playing". Every start asked to play from the beginning is one engine command, `handOver`, that
+stops and prepares in a single step, asks the new item to play at once and never marks the outgoing
+entry paused: a skip while playing, Play on a new queue, a song chosen in Up Next, the next song
+after an end, Try Again, and a song that waited for the sign-in (2026-12-22). Transport samples restore an evicted system dictionary from retained
 metadata. Commands arriving for a stale session are rejected, not applied to the current one.
 
 **Revision 106.** Rating and like are **not registered** with the system command centre until a
@@ -2202,8 +2203,19 @@ shell already holds in its plan, so the new entry's first publication shows it (
 when the transport changes (play, pause, seek, rate, buffering) or when the system's own
 extrapolation has drifted by more than 0.75 s, not on every position sample; while **buffering**
 after playback has begun the entry stays "playing" with rate 0, so the lock-screen scrubber does not
-run ahead of the audio. Before the first progress a wanted start keeps its rate: iOS derives the
-system's Playing or Paused from the rate alone, so a rate of zero shows Play (2026-12-08).
+run ahead of the audio. Before the first progress a wanted start keeps its rate: nothing has elapsed
+yet that could run ahead.
+
+Whether iOS offers Play or Pause on the Lock Screen, in Control Center and in CarPlay follows neither
+the entry's rate nor `playbackState`. It follows the system's own record of the app's players: one
+asked to play counts from the moment its item's type is known, which needs the item's first bytes, and
+goes on counting while it waits for more (OBSERVED in iPhone logs of 2026-12-09 and 2026-12-20: the app went to Playing
+four times while its rate was still 0, and rate 0 for half a second at song boundaries changed
+nothing). So a song whose server is slow to answer reads as paused although it was asked to play. On
+iOS the engine therefore plays a short silent file on a second player from 0.15 s after a wanted
+start until that song is Ready, and ends it at once at a Pause, a stop, a call, a lost output or a
+failure. It never runs while nothing was asked to play. ASSUMED until a device log shows it: that the silent
+player is counted, and that both surfaces then offer Pause.
 
 ### 12.11 External system surfaces
 
@@ -8629,6 +8641,19 @@ rows read so far, on Dulcet Server as well. Up to 10,000 songs are now read whol
 device; a longer list says Server's Order, without letters or another sort. At the limit that is 21
 pages and about 1.1 MB, compressed. OBSERVED: `SongsOrderTest`.
 
+**2026-12-22 — A song that is still opening is offered Pause (§12.10).** OBSERVED on an iPhone in
+CarPlay: the first song tapped showed its title and Play for about ten seconds while the app said it was
+buffering; Apple Music shows Pause. iOS takes Playing or Paused from the app's players, and a player
+counts only once its item's first bytes have arrived, so nothing written to the Now Playing entry
+could change it, and the claim that the rate decides is withdrawn. Two changes. Every start asked to
+play from the beginning is now one `handOver`; a jump in Up Next, a song that follows an end without a
+preload, Try Again and a start that waited for the sign-in used to open paused until Ready. And on iOS
+a short silent file plays on a second player while a wanted start has no bytes yet. A start at a saved
+position still opens paused until Ready. OBSERVED: `aSongSlowToOpenHoldsTheSystemPlayingUntilTheWaitEnds`,
+`testASongFromUpNextAndOneAfterANaturalEndAreHandedOverPlaying`. Not yet observed on a device: the icon itself.
+The log names each stage of a start, now with the arrival of the first bytes, so a slow one can be
+told apart: the server or the network before that line, the player after it.
+
 **2026-12-22 — Library lists all the music on every server**
 
 Where a server keeps no personal Library (`myLibrary` not advertised), Library showed only Playlists,
@@ -9062,8 +9087,9 @@ explicit and two automatic downloads, two cached streams, one stream still writi
 test iPhone a Next pressed while music played showed Play on the Lock Screen for about 1.5 s before
 the new track sounded, about 1.9 s after the press (OBSERVED in the device log: the app published
 rate 0 at the press, the system logged Playing to Paused 0.35 s later and Paused to Playing 1.47 s
-after that). iOS ignores a third-party app's playback state and derives Playing or Paused from the
-Now Playing rate. Three writes put a zero there: the stop before every start marked the outgoing
+after that). iOS ignores a third-party app's playback state. This entry first said that iOS derives
+Playing or Paused from the Now Playing rate; the logs contradict that (§12.10, 2026-12-22): what
+shortened the pause was asking the new item to play at once. Three writes put a zero rate there: the stop before every start marked the outgoing
 entry paused; the new entry was published before its start was asked to play; and buffering before
 the first progress published rate 0. A skip that keeps playing (§14.1) is now one engine command,
 `handOver(plan, playing: true)`: it stops the current attempt and prepares the next in one step,

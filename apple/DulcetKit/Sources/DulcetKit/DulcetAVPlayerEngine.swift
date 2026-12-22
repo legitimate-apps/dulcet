@@ -50,6 +50,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// prepare plays nothing to take it back.
     static let stopHandoverGracePeriod: TimeInterval = 2
     static let startupRecoveryDelay: TimeInterval = 2
+    /// A song on this device, or one a fast server sends, is open before this and needs no silence.
+    static let openingSilenceDelay: TimeInterval = 0.15
     /// How long a song that has begun may sit with its time still, while Play is wanted and the
     /// player is not paused, before the stall watchdog acts: first by asking the player to play
     /// again, then, after as long again, by reporting the song as failed so route recovery
@@ -73,6 +75,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private let audioSession: any DulcetAudioSessionManaging
     private let audioSessionGracePeriod: TimeInterval
     private let systemMediaControls: any DulcetSystemMediaControlling
+    private let openingSilence: (any DulcetOpeningSilencing)?
     private weak var remoteCommandRouter: (any DulcetRemotePlaybackCommandRouting)?
     private var remoteCommandCapabilities: DulcetRemoteCommandCapabilities
     private var listener: DulcetPlaybackEventHandler?
@@ -295,6 +298,11 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         remoteCommandRouter: (any DulcetRemotePlaybackCommandRouting)? = nil,
         remoteCommandCapabilities: DulcetRemoteCommandCapabilities = .init()
     ) {
+        #if os(iOS)
+        let openingSilence: (any DulcetOpeningSilencing)? = DulcetOpeningSilence()
+        #else
+        let openingSilence: (any DulcetOpeningSilencing)? = nil
+        #endif
         self.init(
             player: player,
             clock: DulcetAVPlayerEngineSystemClock(),
@@ -302,6 +310,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             audioSession: audioSession,
             audioSessionGracePeriod: audioSessionGracePeriod,
             systemMediaControls: systemMediaControls,
+            openingSilence: openingSilence,
             remoteCommandRouter: remoteCommandRouter,
             remoteCommandCapabilities: remoteCommandCapabilities
         )
@@ -318,6 +327,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         audioSession: any DulcetAudioSessionManaging = DulcetPlatformAudioSession(),
         audioSessionGracePeriod: TimeInterval = DulcetAVPlayerEngine.emptyQueueAudioSessionGracePeriod,
         systemMediaControls: any DulcetSystemMediaControlling = DulcetPlatformSystemMediaControls(),
+        openingSilence: (any DulcetOpeningSilencing)? = nil,
         remoteCommandRouter: (any DulcetRemotePlaybackCommandRouting)? = nil,
         remoteCommandCapabilities: DulcetRemoteCommandCapabilities = .init(),
         queue: DispatchQueue = DispatchQueue(label: "com.legitimateapps.dulcet.playback-engine"),
@@ -337,6 +347,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         self.audioSession = audioSession
         self.audioSessionGracePeriod = max(0, audioSessionGracePeriod)
         self.systemMediaControls = systemMediaControls
+        self.openingSilence = openingSilence
         self.remoteCommandRouter = remoteCommandRouter
         self.remoteCommandCapabilities = remoteCommandCapabilities
         self.queue = queue
@@ -1395,7 +1406,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         if context.previousSeekability != nil {
             // Both attempts already reported Ready before the reset.
             emit(.observationResynced(attemptID: context.plan.attemptID, snapshot: context.snapshot()))
-            if current === context { publishNowPlaying(context) }
+            if current === context {
+                openingSilence?.end()
+                publishNowPlaying(context)
+            }
             return
         }
         emit(
@@ -1406,6 +1420,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             )
         )
         if current === context {
+            openingSilence?.end()
             installCrossfadeTimeObserver()
             publishNowPlaying(context)
             updateStartupRecovery(context)
@@ -1557,6 +1572,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         player.actionAtItemEnd = previousPlayer.actionAtItemEnd
         previousPlayer.pause()
         previousPlayer.removeAllItems()
+        openingSilence?.end()
         let fresh = makeContext(plan: old.plan, resource: resource, isPreloaded: false)
         fresh.recoveredReset = true
         fresh.lastSampledPosition = checkpoint
@@ -1879,6 +1895,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     private func pausePlayer() {
         cancelScheduledStart()
+        openingSilence?.end()
         player.pause()
     }
 
@@ -2188,6 +2205,20 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             context.startupPlayRequestedAt = clock.monotonicNow
         }
         context.playRequested = true
+        holdPlayingWhileOpening(context)
+    }
+
+    /// The song's own player is not counted as playing before its first bytes, so until Ready the
+    /// system would offer Play for a song that is on its way. Ended by Ready and by `pausePlayer`,
+    /// which every Pause, stop, call, lost output and failure goes through.
+    private func holdPlayingWhileOpening(_ context: PlayerItemContext) {
+        guard openingSilence != nil, !context.readyEmitted else { return }
+        queue.asyncAfter(deadline: .now() + Self.openingSilenceDelay) { [weak self, weak context] in
+            guard let self, let context, !released, current === context, context.playRequested,
+                  !context.readyEmitted, !context.failureEmitted, !context.waitingForRefresh,
+                  !audioSessionNeedsActivation else { return }
+            openingSilence?.begin()
+        }
     }
 
     /// OBSERVED: requested playback can remain ready and paused at zero with no failure verdict.
@@ -2249,9 +2280,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         )
         // Still "playing" to the listener (the pause button stays), but the system must stop
         // extrapolating elapsed time, or the lock-screen scrubber runs ahead of the audio. Not
-        // before the first progress: iOS reads a zero rate as paused (it ignores
-        // `playbackState`), so a starting track -- a skip above all -- would show Play while it
-        // opens, and there is no elapsed time yet to run ahead.
+        // before the first progress: there is no elapsed time yet to run ahead. The rate does not
+        // decide whether iOS shows Play or Pause (see `DulcetOpeningSilence`).
         updateSystemTransport(for: context, isPlaying: context.playRequested,
             rateOverride: context.progressBegan ? 0 : nil)
     }

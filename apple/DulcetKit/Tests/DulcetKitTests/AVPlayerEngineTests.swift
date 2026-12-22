@@ -3455,9 +3455,8 @@ struct AVPlayerEngineTests {
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
-    /// Before the first progress, a start that wants to play keeps its rate while it buffers:
-    /// iOS derives Playing or Paused from the Now Playing rate alone, so a zero here shows Play on
-    /// the Lock Screen through every skip's opening.
+    /// Before the first progress, a start that wants to play keeps its rate while it buffers: no
+    /// elapsed time can run ahead yet, and every write says the song is playing.
     @Test
     func bufferingBeforeTheFirstProgressKeepsAWantedStartPlayingAtItsRate() async throws {
         let mediaControls = RecordingSystemMediaControls()
@@ -3477,7 +3476,7 @@ struct AVPlayerEngineTests {
 
         let opening = try #require(mediaControls.transports.dropFirst(before).last)
         #expect(opening.3, "the start is wanted")
-        #expect(opening.2 > 0, "a zero rate reads as Paused on iOS")
+        #expect(opening.2 > 0, "a wanted start is published at its rate")
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
@@ -3648,6 +3647,72 @@ struct AVPlayerEngineTests {
             #expect(mediaControls.publications.last?.isPlaying == true, "The resumed skip shows Playing")
         }
         _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    /// iOS offers Pause only while it counts one of the app's players as playing, and the song's own
+    /// player does not count before its first bytes. The engine holds that open for a song that was
+    /// asked to play and is slow to open, and lets go the moment the wait is over, however it ends.
+    @Test(arguments: ["ready", "pause", "failure", "interruption", "lostOutput", "stop"])
+    func aSongSlowToOpenHoldsTheSystemPlayingUntilTheWaitEnds(_ ending: String) async throws {
+        let silence = RecordingOpeningSilence()
+        let audioSession = RecordingAudioSession()
+        let engine = DulcetAVPlayerEngine(
+            clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: false,
+            audioSession: audioSession,
+            systemMediaControls: RecordingSystemMediaControls(),
+            openingSilence: silence
+        )
+        _ = await execute(engine, .handOver(commandID: .init("start"), plan: plan(), playing: true))
+        try await waitUntil("a slow start was never held", engine: engine) { silence.isPlaying }
+
+        switch ending {
+        case "ready": engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
+        case "pause": _ = await execute(engine, .pause(commandID: .init("pause")))
+        case "failure": engine.reportCurrentItemFailedForTesting(.transport)
+        case "stop": _ = await execute(engine, .stop(commandID: .init("stop")))
+        case "interruption": audioSession.publish(.interruptionBegan)
+        default: audioSession.publish(.routeChanged(old: .bluetooth, new: .builtIn, becomingNoisy: true))
+        }
+        _ = await engine.probeQueueLivenessForTesting()
+
+        #expect(!silence.isPlaying, "\(ending) left the system showing a song that is not playing")
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    /// Nothing is held for a song nobody asked to play, nor for one that opens at once.
+    @Test
+    func aPausedOrQuickStartHoldsNothing() async throws {
+        let silence = RecordingOpeningSilence()
+        let engine = DulcetAVPlayerEngine(
+            clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: false,
+            audioSession: RecordingAudioSession(),
+            systemMediaControls: RecordingSystemMediaControls(),
+            openingSilence: silence
+        )
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan()))
+        try await Task.sleep(for: .seconds(DulcetAVPlayerEngine.openingSilenceDelay * 2))
+        let quick = plan(session: "quick-session", attempt: "quick-attempt")
+        _ = await execute(engine, .handOver(commandID: .init("start"), plan: quick, playing: true))
+        engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
+        try await Task.sleep(for: .seconds(DulcetAVPlayerEngine.openingSilenceDelay * 2))
+        _ = await engine.probeQueueLivenessForTesting()
+        #expect(silence.begins == 0)
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    @Test
+    func theOpeningSilenceIsAPlayerThatPlays() async throws {
+        let silence = DulcetOpeningSilence()
+        silence.begin()
+        let player = try #require(silence.player)
+        #expect(player.rate == 1)
+        #expect(player.currentItem != nil)
+        for _ in 0..<200 where player.timeControlStatus != .playing { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(player.timeControlStatus == .playing)
+        silence.end()
+        #expect(silence.player == nil && player.rate == 0 && player.currentItem == nil)
     }
 
     @Test
@@ -5493,6 +5558,16 @@ private final class FailingPlaybackResource: DulcetPlaybackResourceLoading, @unc
         completion(.failed(error: error, refreshReason: refreshReason))
         return InMemoryPlaybackOperation()
     }
+}
+
+private final class RecordingOpeningSilence: DulcetOpeningSilencing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var playing = false
+    private var started = 0
+    var isPlaying: Bool { lock.withLock { playing } }
+    var begins: Int { lock.withLock { started } }
+    func begin() { lock.withLock { if !playing { playing = true; started += 1 } } }
+    func end() { lock.withLock { playing = false } }
 }
 
 private final class RecordingSystemMediaControls: DulcetSystemMediaControlling,

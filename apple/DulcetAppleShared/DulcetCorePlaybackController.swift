@@ -1177,7 +1177,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // A new queue opens playing in one engine step, as a skip does (`handOver`): no separate
         // stop to wait for first, and the engine plays as soon as the item can, rather than
         // after Ready reaches the main actor and an autoplay goes back to the engine.
-        start(transition.startDirective, allowsUnavailableServerProbe: permitsRemoteProbe, handsOverPlayback: true)
+        start(transition.startDirective, allowsUnavailableServerProbe: permitsRemoteProbe)
     }
 
     /// Restores the saved queue from the tracks the library can currently speak for.
@@ -1616,8 +1616,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let plays = transition.startDirective?.shouldAutoPlay == true
         start(transition.startDirective, allowsUnavailableServerProbe: asksServer && permitsRemoteProbe,
             presentsPausedSelection: transition.startDirective?.shouldAutoPlay == false,
-            continuingAtBoundary: asksServer && plays && !serverAvailable,
-            handsOverPlayback: plays)
+            continuingAtBoundary: asksServer && plays && !serverAvailable)
     }
 
     // MARK: Queue editing (spec §14.1, §14.2)
@@ -1779,7 +1778,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private func start(_ directive: ApplePlaybackStartDirectiveDto?, allowsUnavailableServerProbe: Bool = false,
         preservingRouteRecovery: Bool = false, presentsPausedSelection: Bool = false,
-        continuingAtBoundary: Bool = false, handsOverPlayback: Bool = false) {
+        continuingAtBoundary: Bool = false) {
         let waiting = startAwaitingConnection, settling = attemptAwaitingLocalMedia
         followsWaitingSong = waiting != nil
         attemptAwaitingLocalMedia = nil
@@ -1869,7 +1868,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 Self.log.notice("queue metadata recovered for start")
                 startKnownTrack(track, directive: directive, shouldAutoPlay: pending.shouldAutoPlay,
                     allowsUnavailableServerProbe: allowsUnavailableServerProbe,
-                    presentsPausedSelection: presentsPausedSelection, handsOverPlayback: handsOverPlayback)
+                    presentsPausedSelection: presentsPausedSelection)
             }
             guard let operation = lookupQueuedTrack?(trackID, complete) else {
                 complete(nil)
@@ -1891,19 +1890,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         startKnownTrack(track, directive: directive, shouldAutoPlay: shouldAutoPlay,
-            allowsUnavailableServerProbe: allowsUnavailableServerProbe, presentsPausedSelection: presentsPausedSelection,
-            handsOverPlayback: handsOverPlayback)
+            allowsUnavailableServerProbe: allowsUnavailableServerProbe, presentsPausedSelection: presentsPausedSelection)
     }
 
     private func startKnownTrack(_ track: DulcetTrack, directive: ApplePlaybackStartDirectiveDto,
-        shouldAutoPlay: Bool, allowsUnavailableServerProbe: Bool, presentsPausedSelection: Bool,
-        handsOverPlayback: Bool = false) {
-        // A skip while playing (spec §14.1), or a new queue started with Play: the engine replaces
-        // its item in one step and plays it as soon as it can, so the system never sees the old
-        // entry paused or the new one opening paused. For attenuation the engine loads tracks
+        shouldAutoPlay: Bool, allowsUnavailableServerProbe: Bool, presentsPausedSelection: Bool) {
+        // Every start that is to play, whatever it follows -- a tap, a skip, a sign-in, the song
+        // before it (spec §14.1): the engine replaces its item in one step and plays it as soon as
+        // it can, so the system never sees the old entry paused, nor the new one paused for as
+        // long as it opens. For attenuation the engine loads tracks
         // and installs the audio mix on the main actor before attaching the item.
         // Only from the top: a resumed start must not sound its first moments before the seek.
-        let handOverPlaying = handsOverPlayback && shouldAutoPlay && directive.resumePositionMilliseconds <= 0
+        let handOverPlaying = shouldAutoPlay && directive.resumePositionMilliseconds <= 0
         routePlaybackWanted = shouldAutoPlay
         let staged = presentsPausedSelection && !shouldAutoPlay && presentPausedSelection(track, directive: directive)
         if staged {
@@ -2005,8 +2003,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 self.start(directive, allowsUnavailableServerProbe: allowsUnavailableServerProbe,
                            preservingRouteRecovery: self.routeRecoveryBegan != nil,
                            presentsPausedSelection: presentsPausedSelection,
-                           continuingAtBoundary: self.boundaryTransportRecoveryAttempt == directive.attemptId,
-                           handsOverPlayback: handsOverPlayback)
+                           continuingAtBoundary: self.boundaryTransportRecoveryAttempt == directive.attemptId)
             }
             downloads.whenLocalMediaSettles(resume)
             let limit = localMediaSettleLimit
