@@ -110,13 +110,13 @@ class TrackFileIdentityTest {
             Fixtures.track(file,tags=mapOf("title" to "AAA_Tag"))
             ctx.scanner.scan()
             // A missing versioned table models an upgrade from the previous scanner.
-            ctx.db.write { execute("DROP TABLE IF EXISTS track_file_identity_v1") }
+            ctx.db.write { execute("DROP TABLE IF EXISTS track_file_identity_v2") }
             val scanner=com.legitimateapps.dulcet.server.scan.Scanner(ctx.db,ctx.config.musicFolder,com.legitimateapps.dulcet.server.scan.Probe("must-not-run-generated-probe"))
             val before=ctx.journal.head()
             val adopted=scanner.scan(force=false)!!
             assertEquals(0,adopted.failed);assertEquals(0,adopted.updated);assertEquals(1,adopted.unchanged)
             assertEquals(before,ctx.journal.head(),"Metadata baseline adoption must emit no journal events")
-            assertEquals(1L,ctx.db.read { long("SELECT COUNT(*) FROM track_file_identity_v1") })
+            assertEquals(1L,ctx.db.read { long("SELECT COUNT(*) FROM track_file_identity_v2") })
             assertEquals(1,scanner.scan()!!.unchanged)
             editPreservingSizeAndMtime(file) { it.copyOf().also { bytes -> bytes[bytes.lastIndex]=(bytes.last().toInt() xor 1).toByte() } }
             assertEquals(1,scanner.scan()!!.failed,"A subsequent changed identity must actually invoke the unavailable probe")

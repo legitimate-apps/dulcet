@@ -29,9 +29,11 @@ private fun fileIdentity(file: Path, contentFallback: Boolean): FileMetadataIden
         }
         java.util.HexFormat.of().formatHex(digest.digest())
     } else ""
-    val stamp = "$file|${attributes.size()}|${attributes.lastModifiedTime()}|$changeTime|${attributes.fileKey()}|$content"
+    // Never the file key: it holds the device number, which a network mount gets anew each time it is
+    // mounted, so every file looked changed after a restart. A replaced file has a new change time.
+    val stamp = "$file|${attributes.size()}|${attributes.lastModifiedTime()}|$changeTime|$content"
     val digest = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(stamp.toByteArray()))
-    // Keep trusted stamps byte-for-byte compatible with existing baselines. A metadata-only
-    // baseline is distinguishable so gaining ctime later can adopt it without a mass probe.
+    // The scanner stores these under versioned names; change those names with this format. A
+    // metadata-only baseline is distinguishable so gaining ctime later can adopt it without a mass probe.
     return FileMetadataIdentity(if (changeTime == null && !contentFallback) "metadata-only:$digest" else digest, changeTime != null)
 }

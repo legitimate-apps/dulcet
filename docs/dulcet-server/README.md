@@ -246,14 +246,19 @@ retain planned app cells until the later core and native lanes supply their own 
 
 ### Scan identity and upgrade adoption
 
-The scanner compares each audio file's path, size, precise mtime, Unix inode change time and
-file key, in addition to the existing sidecar and audio-fingerprint checks. This detects tag and
-embedded-picture edits that preserve size and mtime. Its versioned `track_file_identity_v1`
-table is separate from catalog rows so an older scanner cannot reset the stronger baseline.
+The scanner compares each audio file's path, size, precise mtime and Unix inode change time, in
+addition to the existing sidecar and audio-fingerprint checks. This detects tag and
+embedded-picture edits that preserve size and mtime. The file key is left out on purpose: it
+contains the device number, which a network mount is given anew each time it is mounted, so after
+every restart each file looked changed and a library of 40,000 songs was read in full again
+(OBSERVED 2026-12-22). A file replaced by another has its own change time. The versioned
+`track_file_identity_v2` table is separate from catalog rows so an older scanner cannot reset the
+stronger baseline; an older server started on the same database adopts its own again.
 Failed probes retain the previous identity and retry on the next scan.
 
 On upgrade, an existing file that passes the old unchanged checks adopts its current identity
-without a tag read or catalog event. This intentionally cannot discover a same-size,
+without a tag read or catalog event, and folder, embedded and artist pictures adopt theirs without
+one too. This intentionally cannot discover a same-size,
 preserved-mtime edit made before that file's first baseline capture, including one racing that
 capture. Reading every tag would be required to recover that information. Subsequent identity
 changes are detected normally. Ordinary size/mtime changes and missing fingerprints still
