@@ -698,6 +698,56 @@ class OfflineLibraryPolicyTest {
         assertNull(engine.record(cachedRow.downloadId))
     }
 
+    @Test fun automaticDownloadsFollowOnlyAddedItemsAcrossShowsEverythingSwitches() = fixtureDetailed { engine, policy, db ->
+        val database = db.database
+        val cache = SeenCacheStore(db, SeenCacheWallClock { 100L }).bind(CacheBinding("a", "https://fixture.invalid", "alice"))
+        val library = MyLibraryStore(database, cache)
+        val planner = OfflineLibraryReconcilePlanner(database)
+        // Two albums on the server: only album-added is in My Library; album-other is merely browsed/cached.
+        val addedTrack = CacheTrackRecord(rawId = "track-added", title = "Added Song", albumRawId = "album-added", albumTitle = "Added Album", durationMilliseconds = 180_000L, sourceContainer = AudioContainer.Mp3)
+        val otherTrack = CacheTrackRecord(rawId = "track-other", title = "Other Song", albumRawId = "album-other", albumTitle = "Other Album", durationMilliseconds = 180_000L, sourceContainer = AudioContainer.Mp3)
+        val stamp = CacheWriteStamp(issueSeq = 1, fetchedAtWall = 100L, fetchedEpoch = null)
+        cache.writeAlbumDetail(stamp, CacheAlbumRecord(rawId = "album-added", title = "Added Album", songCount = 1), listOf(addedTrack))
+        cache.writeAlbumDetail(stamp, CacheAlbumRecord(rawId = "album-other", title = "Other Album", songCount = 1), listOf(otherTrack))
+        library.setAdvertised(advertised = true, canChooseShows = true)
+        library.applyFull(
+            listed = mapOf(CacheItemKind.Album to listOf("album-added" to 1L)),
+            firstIssueSeq = 1L,
+            libraryClock = "2026-12-21T00:00:00.000Z",
+            wall = 100L,
+            showsEverything = false,
+        )
+
+        policy.setAutomaticDownloadsEnabled("a", true)
+        val first = policy.reconcileFromSeenCache("a", credentialGeneration = 1, wallClockMilliseconds = 100L, allowNewDownloads = true)
+        assertEquals(listOf("track-added"), first.queued.map { it.identity.rawId })
+        assertTrue(first.removed.isEmpty())
+        val row = assertNotNull(engine.record(DownloadIdentity("a", "track-added", DownloadIdentity.ORIGINAL_PROFILE)))
+        engine.writeCompletedTemporaryFile(row.downloadId, AUDIO)
+        assertIs<DownloadPromotionResult.Promoted>(engine.promote(row.downloadId, metadata()))
+
+        // Switching to showsEverything = true must not fetch album-other, must not report reconcile work,
+        // must not add album-other to hydration, and must keep track-added's download intact.
+        library.setShowsEverything(true)
+        val planAll = planner.plan("a", engine.heldMediaBinding("a")?.epoch, emptySet(), allowNewDownloads = true)
+        assertFalse(planAll.needsReconcile)
+        assertEquals(emptyList(), planAll.hydration?.albumIds)
+        assertEquals(emptyList(), planAll.hydration?.trackIds)
+        val whileAll = policy.reconcileFromSeenCache("a", credentialGeneration = 1, wallClockMilliseconds = 200L, allowNewDownloads = true)
+        assertTrue(whileAll.queued.isEmpty())
+        assertTrue(whileAll.removed.isEmpty())
+        assertNull(engine.record(DownloadIdentity("a", "track-other", DownloadIdentity.ORIGINAL_PROFILE)))
+        assertEquals(row.downloadId, engine.record(DownloadIdentity("a", "track-added", DownloadIdentity.ORIGINAL_PROFILE))?.downloadId)
+
+        // Switching back to showsEverything = false must neither delete nor re-fetch track-added.
+        library.setShowsEverything(false)
+        val back = policy.reconcileFromSeenCache("a", credentialGeneration = 1, wallClockMilliseconds = 300L, allowNewDownloads = true)
+        assertTrue(back.queued.isEmpty())
+        assertTrue(back.removed.isEmpty())
+        assertEquals(row.downloadId, engine.record(DownloadIdentity("a", "track-added", DownloadIdentity.ORIGINAL_PROFILE))?.downloadId)
+        assertTrue(engine.destinationExists(row.downloadId))
+    }
+
     private fun cache(policy: OfflineLibraryPolicy, id: String, wall: Long) {
         val write = assertNotNull(policy.beginCacheWrite(request(id, AUDIO.size.toLong()), 200))
         assertTrue(policy.appendCacheWrite(write.writeId, AUDIO, 0))

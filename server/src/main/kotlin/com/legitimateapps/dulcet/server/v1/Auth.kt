@@ -1,6 +1,10 @@
 package com.legitimateapps.dulcet.server.v1
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.api.LIBRARY_SHOWS_VALUES
+import com.legitimateapps.dulcet.server.api.libraryShows
+import com.legitimateapps.dulcet.server.api.markLibraryChanged
+import com.legitimateapps.dulcet.server.api.normalizedUserSettings
 import com.legitimateapps.dulcet.server.configuredRoute
 import com.legitimateapps.dulcet.server.auth.AuthOutcome
 import com.legitimateapps.dulcet.server.auth.PasswordVault
@@ -194,8 +198,8 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     private fun tokenJson(g:Grant):JsonObject=j("id" to g.id,"kind" to g.kind,"name" to g.name,"clientName" to g.name,"scopes" to g.scopes.sorted(),"createdAt" to ts(g.created),"lastUsedAt" to ts(g.lastUsed),"expiresAt" to ts(g.expires),"hint" to g.hint,"parentId" to g.parent)
     private fun me(p:Principal):JsonObject=db.read {
         val g=grant(this,p.tokenId)!!
-        val profile=single("SELECT display_name,settings FROM api_profile WHERE user_id=?",p.user.id) { it.stringOrNull("display_name") to Json.parseToJsonElement(it.string("settings")) }
-        j("id" to p.user.id,"username" to p.user.name,"displayName" to (profile?.first ?: p.user.name),"roles" to if(p.user.isAdmin) listOf("admin") else emptyList<String>(),"permissions" to ctx.apiUsers.permissions(p.user.id),"sourceIds" to ctx.apiUsers.sourceIds(p.user.id),"settings" to (profile?.second ?: j("shareNowPlaying" to false)),"createdAt" to ts(long("SELECT created FROM user WHERE id=?",p.user.id)),"token" to j("id" to g.id,"kind" to g.kind,"scopes" to g.scopes.sorted(),"clientName" to g.name,"verified" to g.verified))
+        val profile=single("SELECT display_name,settings FROM api_profile WHERE user_id=?",p.user.id) { it.stringOrNull("display_name") to it.string("settings") }
+        j("id" to p.user.id,"username" to p.user.name,"displayName" to (profile?.first ?: p.user.name),"roles" to if(p.user.isAdmin) listOf("admin") else emptyList<String>(),"permissions" to ctx.apiUsers.permissions(p.user.id),"sourceIds" to ctx.apiUsers.sourceIds(p.user.id),"settings" to normalizedUserSettings(profile?.second),"createdAt" to ts(long("SELECT created FROM user WHERE id=?",p.user.id)),"token" to j("id" to g.id,"kind" to g.kind,"scopes" to g.scopes.sorted(),"clientName" to g.name,"verified" to g.verified))
     }
     fun install(route:Route) { with(route) {
         get("/me") { call.send(me(principal(call))) }
@@ -206,7 +210,9 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             val settings=b["settings"]?.takeUnless { it is JsonNull }?.let { it as? JsonObject ?: throw ApiProblem(400,"invalid-request") }
             if(settings?.get("shareNowPlaying")?.let { it !is JsonPrimitive || it.booleanOrNull == null } == true) throw ApiProblem(422,"invalid-request")
             if(settings?.get("shareNowPlaying")?.jsonPrimitive?.booleanOrNull==true && !ctx.apiUsers.share(p.user.id)) throw ApiProblem(403,"permission-denied","Sharing is disabled for this user.")
+            if(settings?.get("libraryShows")?.let { it !is JsonPrimitive || !it.isString || it.content !in LIBRARY_SHOWS_VALUES } == true) throw ApiProblem(422,"invalid-request")
             db.write {
+                val showsBefore=libraryShows(p.user.id)
                 execute("INSERT OR IGNORE INTO api_profile(user_id) VALUES(?)",p.user.id)
                 if(b.containsKey("displayName")) execute("UPDATE api_profile SET display_name=? WHERE user_id=?",name,p.user.id)
                 if(b.containsKey("settings")) {
@@ -214,6 +220,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
                     settings?.forEach { (key,value) -> if(value is JsonNull) old.remove(key) else old[key]=value }
                     execute("UPDATE api_profile SET settings=? WHERE user_id=?",JsonObject(old).toString(),p.user.id)
                 }
+                if(libraryShows(p.user.id)!=showsBefore) markLibraryChanged(p.user.id,clock())
             }
             call.send(me(p))
         }

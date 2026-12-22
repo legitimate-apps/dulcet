@@ -20,14 +20,19 @@ public struct DulcetMyLibrarySnapshot: Sendable {
     /// How many songs of each album are saved, by the album's id. `songs` also lists music that is only
     /// downloaded here, so counting it would call a downloaded album saved whole.
     public var savedSongCounts: [String: Int]
+    public var showsEverything: Bool
+    public var canChooseShows: Bool
 
     public init(availability: DulcetMyLibraryAvailability = .unknown, syncState: String = "never",
                 error: DulcetReaderErrorKind? = nil, lastReadAt: Date? = nil,
-                albums: [DulcetReaderItem] = [], artists: [DulcetReaderItem] = [], songs: [DulcetReaderItem] = [], savedSongCounts: [String: Int] = [:]) {
+                albums: [DulcetReaderItem] = [], artists: [DulcetReaderItem] = [], songs: [DulcetReaderItem] = [],
+                savedSongCounts: [String: Int] = [:],
+                showsEverything: Bool = false, canChooseShows: Bool = false) {
         self.availability = availability; self.syncState = syncState
         self.error = error; self.lastReadAt = lastReadAt
         self.albums = albums; self.artists = artists; self.songs = songs
         self.savedSongCounts = savedSongCounts
+        self.showsEverything = showsEverything; self.canChooseShows = canChooseShows
     }
 }
 
@@ -41,6 +46,7 @@ public protocol DulcetMyLibraryReading: AnyObject {
     func myLibraryTrackHasOnlyAlbumMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> Bool
     func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool) -> Bool
     func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool, albumRawID: String?) -> Bool
+    func setMyLibraryShowsEverything(_ value: Bool, completion: @escaping @MainActor (Bool) -> Void)
 }
 
 public extension DulcetMyLibraryReading {
@@ -51,6 +57,9 @@ public extension DulcetMyLibraryReading {
     func myLibraryTrackHasOnlyAlbumMembership(_ target: DulcetFavouriteTarget, albumRawID: String?) -> Bool { false }
     func setMyLibraryMembership(_ target: DulcetFavouriteTarget, added: Bool, albumRawID: String?) -> Bool {
         setMyLibraryMembership(target, added: added)
+    }
+    func setMyLibraryShowsEverything(_ value: Bool, completion: @escaping @MainActor (Bool) -> Void) {
+        completion(false)
     }
 }
 

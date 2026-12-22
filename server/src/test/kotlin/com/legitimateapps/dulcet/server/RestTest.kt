@@ -387,4 +387,95 @@ class RestTest {
         assertNull(parseRange("items=0-1", 1000))
         assertFalse(parseRange("bytes=5-1", 1000) != null)
     }
+
+    @Test
+    fun dulcetLibraryShowsSettingSurvivesRestartIsPerUserAndMovesTheClock() {
+        val root = createTempDirectory("dulcet-library-shows")
+        val config = Config(
+            musicFolder = root.resolve("music").also(Files::createDirectories),
+            dataFolder = root.resolve("data").also(Files::createDirectories),
+            discover = com.legitimateapps.dulcet.server.discover.DiscoverSettings(enabled = false),
+            port = 0, bind = "127.0.0.1", ffmpeg = Fixtures.ffmpeg, ffprobe = Fixtures.ffprobe, lrclibUrl = null, scanOnStart = false,
+        )
+        fun openContext() = ServerContext(config, com.legitimateapps.dulcet.server.db.Db.open(config.dataFolder.resolve("dulcet.db")))
+        val firstCtx = openContext().also { c ->
+            val album = c.config.musicFolder.resolve("A/Record")
+            Fixtures.track(album.resolve("01 - First.flac"), tags = mapOf("title" to "First", "artist" to "Artist A", "album" to "Record", "track" to "1"))
+            Fixtures.track(album.resolve("02 - Second.flac"), tags = mapOf("title" to "Second", "artist" to "Artist A", "album" to "Record", "track" to "2"))
+            c.scanner.scan()
+            c.users.create("alice", "alice-pw", isAdmin = true)
+            c.users.create("bob", "bob-pw", isAdmin = false)
+        }
+        val firstSong = firstCtx.db.read { query("SELECT id FROM track ORDER BY track_no") { it.string("id") } }.first()
+        val firstAlbum = firstCtx.db.read { string("SELECT id FROM album")!! }
+
+        try {
+            testApplication {
+                application { dulcetModule(firstCtx) }
+                val ext = client.rest("getOpenSubsonicExtensions", "alice", "alice-pw")["openSubsonicExtensions"]!!
+                    .jsonArray.single { it.jsonObject["name"]!!.jsonPrimitive.content == "dulcetLibrary" }
+                assertEquals("[1,2]", ext.jsonObject["versions"].toString())
+
+                // Default is "added" for both users.
+                assertEquals("added", client.rest("getDulcetLibrary", "alice", "alice-pw")["dulcetLibrary"]!!.jsonObject["shows"]?.jsonPrimitive?.content)
+                assertEquals("added", client.rest("getDulcetLibrary", "bob", "bob-pw")["dulcetLibrary"]!!.jsonObject["shows"]?.jsonPrimitive?.content)
+
+                // Missing -> 10, any other value -> 0.
+                assertEquals(10, client.rest("setDulcetLibraryShows", "alice", "alice-pw").code())
+                assertEquals(0, client.rest("setDulcetLibraryShows", "alice", "alice-pw", "shows" to "all").code())
+                assertEquals(0, client.rest("setDulcetLibraryShows", "alice", "alice-pw", "shows" to "Added").code())
+
+                // Alice adds one song; setting shows=everything moves the clock without adding library_item rows or changing counts/flags.
+                assertEquals("ok", client.rest("addToDulcetLibrary", "alice", "alice-pw", "id" to firstSong).status())
+                val before = client.rest("getDulcetLibrary", "alice", "alice-pw")["dulcetLibrary"]!!.jsonObject
+                val clockBefore = before["changed"]!!.jsonPrimitive.content
+                assertEquals("ok", client.rest("setDulcetLibraryShows", "alice", "alice-pw", "shows" to "everything", "username" to "bob").status())
+
+                val after = client.rest("getDulcetLibrary", "alice", "alice-pw")["dulcetLibrary"]!!.jsonObject
+                assertEquals("everything", after["shows"]?.jsonPrimitive?.content)
+                val clockAfter = after["changed"]!!.jsonPrimitive.content
+                assertTrue(java.time.Instant.parse(clockAfter).isAfter(java.time.Instant.parse(clockBefore)), "changing shows must move the library clock")
+                assertEquals(0, after["albumCount"]!!.jsonPrimitive.int)
+                assertEquals(1, after["songCount"]!!.jsonPrimitive.int)
+                assertEquals(listOf(firstSong), after["song"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content })
+                assertEquals(1L, firstCtx.db.read { long("SELECT COUNT(*) FROM library_item") })
+                assertNull(client.rest("getAlbum", "alice", "alice-pw", "id" to firstAlbum)["album"]!!.jsonObject["dulcetInLibrary"])
+                assertEquals(JsonPrimitive(true), client.rest("getSong", "alice", "alice-pw", "id" to firstSong)["song"]!!.jsonObject["dulcetInLibrary"])
+
+                // Bob is unaffected and cannot learn Alice's setting from any REST endpoint.
+                val bobLib = client.rest("getDulcetLibrary", "bob", "bob-pw")["dulcetLibrary"]!!.jsonObject
+                assertEquals("added", bobLib["shows"]?.jsonPrimitive?.content)
+                assertNull(bobLib["changed"])
+                assertNull(client.rest("getUser", "bob", "bob-pw", "username" to "bob")["user"]!!.jsonObject["shows"])
+            }
+        } finally {
+            firstCtx.close()
+            firstCtx.db.close()
+        }
+
+        // Restart the server against the same data folder: per-user setting and added items survive.
+        val restartedCtx = openContext()
+        try {
+            testApplication {
+                application { dulcetModule(restartedCtx) }
+                val alice = client.rest("getDulcetLibrary", "alice", "alice-pw")["dulcetLibrary"]!!.jsonObject
+                assertEquals("everything", alice["shows"]?.jsonPrimitive?.content)
+                assertEquals(1, alice["songCount"]!!.jsonPrimitive.int)
+                val clockRestarted = alice["changed"]!!.jsonPrimitive.content
+
+                val bob = client.rest("getDulcetLibrary", "bob", "bob-pw")["dulcetLibrary"]!!.jsonObject
+                assertEquals("added", bob["shows"]?.jsonPrimitive?.content)
+
+                // Switching back to "added" moves the clock again and keeps what Alice added.
+                assertEquals("ok", client.rest("setDulcetLibraryShows", "alice", "alice-pw", "shows" to "added").status())
+                val back = client.rest("getDulcetLibrary", "alice", "alice-pw")["dulcetLibrary"]!!.jsonObject
+                assertEquals("added", back["shows"]?.jsonPrimitive?.content)
+                assertEquals(1, back["songCount"]!!.jsonPrimitive.int)
+                assertTrue(java.time.Instant.parse(back["changed"]!!.jsonPrimitive.content).isAfter(java.time.Instant.parse(clockRestarted)))
+            }
+        } finally {
+            restartedCtx.close()
+            restartedCtx.db.close()
+        }
+    }
 }

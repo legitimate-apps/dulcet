@@ -108,6 +108,16 @@ public class AppleMyLibraryClient(private val reader: AppleLibraryReaderClient) 
     public fun remove(kind: String, rawId: String, albumRawId: String?): Boolean =
         reader.changeInLibrary(kind, rawId, member = false, albumRawId = albumRawId)
 
+    /**
+     * Sets whether this account's Library shows everything on the server (`dulcetLibrary` v2).
+     * Sends it, stores it on success and publishes; answers false when it could not be sent.
+     * Never queued offline.
+     */
+    public fun setShowsEverything(value: Boolean, completion: (Boolean) -> Unit): AppleLibraryReaderOperation =
+        reader.operation(completion, failed = { false }) { session ->
+            session.myLibrary.setShowsEverything(value)
+        }
+
     // ---- Internals ----------------------------------------------------------------------------------
 
     internal fun unregister(subscription: AppleMyLibrarySubscription) {
@@ -193,6 +203,8 @@ public class AppleMyLibraryPublication internal constructor(
     public val albums: List<AppleMyLibraryAlbum>,
     public val artists: List<AppleMyLibraryArtist>,
     public val songs: List<AppleMyLibrarySong>,
+    public val showsEverything: Boolean,
+    public val canChooseShows: Boolean,
     private val snapshot: MyLibrarySnapshot,
 ) {
     /**
@@ -342,6 +354,8 @@ internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = n
             trackGainDb = song.record.trackGainDb, trackPeak = song.record.trackPeak,
         )
     },
+    showsEverything = if (availability == MyLibraryAvailability.Unavailable) false else showsEverything,
+    canChooseShows = if (availability == MyLibraryAvailability.Unavailable) false else canChooseShows,
     snapshot = this,
 )
 }

@@ -3,6 +3,11 @@ package com.legitimateapps.dulcet.server.api
 import com.legitimateapps.dulcet.server.Ids
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.db.Db
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /** Per-user state: stars, ratings, plays, now playing, playlists and the `dulcetLibrary` extension. */
 fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
@@ -187,7 +192,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             db.write { execute("DELETE FROM playlist WHERE id = ?", id) }
             ok()
         },
-        // ---- dulcetLibrary v1 (docs/dulcet-server/dulcet-library-extension.md) ----
+        // ---- dulcetLibrary v1 & v2 (docs/dulcet-server/dulcet-library-extension.md) ----
         "getDulcetLibrary" to { call ->
             val type = call.param("type")
             if (type != null && type !in setOf("artist", "album", "song")) throw SubsonicError(0, "Invalid type: $type")
@@ -199,21 +204,31 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             // to legacy readers even after journal pruning, so equal totals cannot hide a replacement.
             val sinceClause = if (since != null) " AND (li.added > ? OR EXISTS (SELECT 1 FROM api_library_receipt r WHERE r.user_id=li.user_id AND r.item_id=li.item_id AND r.at > ?))" else ""
             val sinceArgs = if(since!=null) listOf(since,since) else emptyList()
-            val counts = db.read {
-                query("SELECT item_type,item_id FROM library_item WHERE user_id=?",userId) { it.string("item_type") to it.string("item_id") }
-                    .filter { (type,id) -> ctx.access.canReadCatalog(userId,type,id) }.groupingBy { it.first }.eachCount()
+            val (counts, shows, changed) = db.read {
+                val c = query("SELECT item_type,item_id FROM library_item WHERE user_id=?", userId) { it.string("item_type") to it.string("item_id") }
+                    .filter { (t, id) -> ctx.access.canReadCatalog(userId, t, id) }.groupingBy { it.first }.eachCount()
+                Triple(c, libraryShows(userId), string("SELECT value FROM meta WHERE key = ?", "library_changed:$userId"))
             }
             ok {
                 child("dulcetLibrary") {
                     this["artistCount"] = counts["artist"] ?: 0
                     this["albumCount"] = counts["album"] ?: 0
                     this["songCount"] = counts["song"] ?: 0
-                    db.read { string("SELECT value FROM meta WHERE key = ?", "library_changed:$userId") }?.let { this["changed"] = Catalog.iso(it.toLong()) }
+                    this["shows"] = shows
+                    changed?.let { this["changed"] = Catalog.iso(it.toLong()) }
                     if (type == null || type == "artist") catalog.artists(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, ar.id", limit = size, offset = offset).forEach { add(it) }
                     if (type == null || type == "album") catalog.albums(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, al.id", limit = size, offset = offset).forEach { add(it) }
                     if (type == null || type == "song") catalog.songs(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, t.id", limit = size, offset = offset).forEach { add(it) }
                 }
             }
+        },
+        "setDulcetLibraryShows" to { call ->
+            val shows = call.required("shows")
+            if (shows !in LIBRARY_SHOWS_VALUES) throw SubsonicError(0, "Invalid shows: $shows")
+            db.write {
+                setLibraryShows(call.user.id, shows, System.currentTimeMillis())
+            }
+            ok()
         },
         "addToDulcetLibrary" to { call ->
             val now = System.currentTimeMillis()
@@ -238,6 +253,36 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             ok()
         },
     )
+}
+
+internal val LIBRARY_SHOWS_VALUES = setOf("added", "everything")
+internal const val DEFAULT_LIBRARY_SHOWS = "added"
+
+internal fun normalizedUserSettings(raw: String?): JsonObject {
+    val stored = raw?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() } ?: JsonObject(emptyMap())
+    return JsonObject(
+        mapOf(
+            "shareNowPlaying" to JsonPrimitive(false),
+            "libraryShows" to JsonPrimitive(DEFAULT_LIBRARY_SHOWS),
+        ) + stored,
+    )
+}
+
+internal fun Db.Session.libraryShows(userId: String): String {
+    val raw = string("SELECT settings FROM api_profile WHERE user_id = ?", userId) ?: return DEFAULT_LIBRARY_SHOWS
+    val value = runCatching { Json.parseToJsonElement(raw).jsonObject["libraryShows"]?.jsonPrimitive?.takeIf { it.isString }?.content }.getOrNull()
+    return if (value in LIBRARY_SHOWS_VALUES) value!! else DEFAULT_LIBRARY_SHOWS
+}
+
+internal fun Db.Session.setLibraryShows(userId: String, shows: String, now: Long) {
+    require(shows in LIBRARY_SHOWS_VALUES)
+    val previous = libraryShows(userId)
+    execute("INSERT OR IGNORE INTO api_profile(user_id) VALUES (?)", userId)
+    val current = string("SELECT settings FROM api_profile WHERE user_id = ?", userId)?.let {
+        runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull()
+    } ?: JsonObject(emptyMap())
+    execute("UPDATE api_profile SET settings = ? WHERE user_id = ?", JsonObject(current + ("libraryShows" to JsonPrimitive(shows))).toString(), userId)
+    if (previous != shows) markLibraryChanged(userId, now)
 }
 
 internal fun Db.Session.markLibraryChanged(userId: String, now: Long) {

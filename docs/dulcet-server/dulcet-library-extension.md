@@ -1,9 +1,9 @@
-# OpenSubsonic extension `dulcetLibrary`, version 1
+# OpenSubsonic extension `dulcetLibrary`, versions 1 and 2
 
 Dulcet Server advertises this extension in `getOpenSubsonicExtensions`:
 
 ```json
-{ "name": "dulcetLibrary", "versions": [1] }
+{ "name": "dulcetLibrary", "versions": [1, 2] }
 ```
 
 It gives each user a personal **My Library**: the artists, albums and songs that user has added,
@@ -66,6 +66,7 @@ removed whatever its type.
     "status": "ok", "version": "1.16.1", "type": "dulcet", "serverVersion": "0.1.0", "openSubsonic": true,
     "dulcetLibrary": {
       "artistCount": 1, "albumCount": 2, "songCount": 14,
+      "shows": "added",
       "changed": "2026-10-12T18:04:11.532Z",
       "artist": [ { "id": "…", "name": "…", "dulcetInLibrary": true } ],
       "album":  [ { "id": "…", "name": "…", "dulcetInLibrary": true } ],
@@ -76,9 +77,14 @@ removed whatever its type.
 ```
 
 - The counts are whole-library totals for the user, whatever `type`, `size` and `offset` say.
+- In version 2, `shows` is the calling user's Library preference: `"added"` (default, only what the
+  user has added) or `"everything"` (all music on the server, new music included). Changing it adds
+  no `library_item` rows and keeps what the user added intact; counts, lists and `dulcetInLibrary`
+  continue to mean what was added, in both settings. Clients that know only version 1 ignore
+  `shows` and behave unchanged.
 - `artist`, `album` and `song` use the same element shapes as `getArtists`/`getArtist`,
   `getAlbumList2` and `getSong`. Each list is ordered newest addition first, with ties broken by id.
-- `changed` is the user's library clock. It moves forward on every add or remove call, and two
+- `changed` is the user's library clock. It moves forward on every add, remove or `shows` change, and two
   writes in the same millisecond still give two different values. It is absent until the user's
   first write. Clients compare it for equality only. When it differs from the value they hold,
   they refresh the library. `since` only helps with additions: removals have no tombstones, so a
@@ -88,6 +94,21 @@ removed whatever its type.
   an equal-count replacement cannot disappear from the incremental read, even after journal pruning.
 - Library writes never move the server's scan clock (`getScanStatus.lastScan`), and scans never
   move `changed`.
+
+## `setDulcetLibraryShows` (version 2)
+
+| Parameter | Required | Meaning |
+|---|---|---|
+| `shows` | yes | `added` or `everything`. Sets the calling user's Library preference. |
+
+Answers an empty `ok`. The setting belongs to the calling user only and shares one stored value
+with Dulcet API `settings.libraryShows` (`GET`/`PATCH /dulcet/v1/me`). Changing the value moves
+the user's library clock (`changed`), so other devices notice it on their next refresh. Setting it
+to its current value is harmless.
+
+Errors:
+- `10` when `shows` is missing or empty.
+- `0` for any value other than `added` or `everything`.
 
 ## Why an extension, not stars or a playlist
 

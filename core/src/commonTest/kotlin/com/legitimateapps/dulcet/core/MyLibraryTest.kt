@@ -22,6 +22,8 @@ import kotlin.test.assertTrue
 internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTestServer(FakeReaderServer(albumCount = 12))) :
     LibraryEndpointTransport {
     var advertise = true
+    var advertisedVersions: List<Int> = listOf(1, 2)
+    var shows: String = "added"
     var atmosSongId: String? = null
 
     /** Overrides extension discovery only, leaving the supported library and writes intact. */
@@ -62,6 +64,16 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
         bump()
     }
 
+    /** Another device changing the user's `shows` setting on the server. */
+    fun serverSetShows(value: String, moveClock: Boolean = true) {
+        val changed = shows != value
+        shows = value
+        if (changed && moveClock) {
+            now += 120_000
+            bump()
+        }
+    }
+
     private fun tick(): Long {
         now += 1_000
         return now
@@ -79,7 +91,7 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
                 detectionResponse != null -> detectionResponse!!
                 else -> envelope(
                     """"openSubsonicExtensions":[{"name":"songLyrics","versions":[1]}""" +
-                        (if (advertise) """,{"name":"dulcetLibrary","versions":[1]}""" else "") + "]",
+                        (if (advertise) """,{"name":"dulcetLibrary","versions":[${advertisedVersions.joinToString(",")}]}""" else "") + "]",
                 )
             }
             "getDulcetLibrary" -> {
@@ -87,6 +99,22 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
                 if (!advertise) return envelope(""""error":{"code":0,"message":"unknown endpoint"}""")
                 if ((parameters["offset"]?.toInt() ?: 0) > 0) beforeLaterPage()
                 library(parameters)
+            }
+            "setDulcetLibraryShows" -> {
+                inner.log += SessionTestServer.Request(endpoint, parameters)
+                if (!advertise || 2 !in advertisedVersions) return envelope(""""error":{"code":0,"message":"unknown endpoint"}""")
+                inner.failWithCode[endpoint]?.let { return envelope(""""error":{"code":$it,"message":"refused"}""") }
+                inner.failWithError[endpoint]?.let { throw LibraryRequestFailure(it) }
+                val value = parameters["shows"]?.takeIf(String::isNotEmpty)
+                    ?: return envelope(""""error":{"code":10,"message":"missing shows"}""")
+                if (value !in setOf("added", "everything")) {
+                    return envelope(""""error":{"code":0,"message":"invalid shows"}""")
+                }
+                if (shows != value) {
+                    shows = value
+                    bump()
+                }
+                envelope(null)
             }
             "addToDulcetLibrary", "removeFromDulcetLibrary" -> {
                 inner.log += SessionTestServer.Request(endpoint, parameters)
@@ -132,8 +160,9 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
             """{"id":"${m.id}","title":"Song ${m.id}","album":"${album.name}","albumId":"${album.id}","artist":"Artist One","artistId":"artist-1","duration":60,"dulcetInLibrary":true$mix}"""
         }
         val counts = listOf("artist", "album", "song").map { kind -> members.count { it.kind == kind } }
+        val showsField = if (2 in advertisedVersions) ""","shows":"$shows"""" else ""
         return envelope(
-            """"dulcetLibrary":{"artistCount":${counts[0]},"albumCount":${counts[1]},"songCount":${counts[2]}""" +
+            """"dulcetLibrary":{"artistCount":${counts[0]},"albumCount":${counts[1]},"songCount":${counts[2]}$showsField""" +
                 (clock?.let { ""","changed":"$it"""" } ?: "") +
                 ""","artist":[$artists],"album":[$albums],"song":[$songs]}""",
         )
@@ -235,13 +264,16 @@ class MyLibraryTest {
 
     @Test
     fun capabilitySetReportsTheVersionOnlyWhenAdvertised() {
-        val on = CapabilitySet(extensions = mapOf("dulcetLibrary" to setOf(1)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
-        val newer = CapabilitySet(extensions = mapOf("dulcetLibrary" to setOf(2)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
+        val v1 = CapabilitySet(extensions = mapOf("dulcetLibrary" to setOf(1)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
+        val v2 = CapabilitySet(extensions = mapOf("dulcetLibrary" to setOf(1, 2)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
+        val newer = CapabilitySet(extensions = mapOf("dulcetLibrary" to setOf(3)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
         val off = CapabilitySet(extensions = mapOf("songLyrics" to setOf(1)), permissions = UserPermissions(download = true, playlist = true, share = false, jukebox = false, admin = false), legacySubsonic = false)
-        assertEquals(1, on.dulcetLibraryVersion())
+        assertEquals(1, v1.dulcetLibraryVersion())
+        assertEquals(2, v2.dulcetLibraryVersion())
         assertNull(newer.dulcetLibraryVersion(), "a version this client does not implement is not offered")
         assertNull(off.dulcetLibraryVersion())
-        assertTrue(on.supportsMyLibrary())
+        assertTrue(v1.supportsMyLibrary())
+        assertTrue(v2.supportsMyLibrary())
     }
 
     @Test
@@ -1112,6 +1144,90 @@ class MyLibraryTest {
         val body = """{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonicExtensions":[{"name":"dulcetLibrary","versions":[1,2]},{"name":"x","versions":[1]}]}}"""
         assertEquals(setOf(1, 2), parseOpenSubsonicExtensionVersions(body, "dulcetLibrary"))
         assertEquals(emptySet(), parseOpenSubsonicExtensionVersions(body, "absent"))
+    }
+
+    // ---- Library shows (dulcetLibrary v2) ---------------------------------------------------------
+
+    @Test
+    fun versionOneServerKeepsCanChooseShowsFalseAndAnswersUnchanged() = sessionTest { env ->
+        val server = DulcetLibraryTestServer().apply { advertisedVersions = listOf(1) }
+        server.serverAdd("album", albumId(3))
+        val session = online(session(env, server))
+        assertIs<MyLibraryRefreshOutcome.Full>(session.myLibrary.refresh())
+        val snap = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded)
+        assertEquals(MyLibraryAvailability.Available, snap.availability)
+        assertFalse(snap.canChooseShows)
+        assertFalse(snap.showsEverything)
+        assertEquals(listOf(albumId(3)), snap.albumIds())
+        assertFalse(session.myLibrary.setShowsEverything(true))
+        assertEquals(0, server.count("setDulcetLibraryShows"))
+    }
+
+    @Test
+    fun showsEverythingChangeOnAnotherDeviceArrivesThroughTheClockWithNoItemChanges() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        server.serverAdd("album", albumId(3))
+        val session = online(session(env, server, config = MyLibraryConfig(sinceSlackMillis = 0)))
+        assertIs<MyLibraryRefreshOutcome.Full>(session.myLibrary.refresh())
+        val initial = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded)
+        assertTrue(initial.canChooseShows)
+        assertFalse(initial.showsEverything)
+        assertEquals(listOf(albumId(3)), initial.albumIds())
+
+        // Another device flips shows=everything (moves the clock, adds/removes nothing).
+        server.serverSetShows("everything", moveClock = true)
+        val incremental = assertIs<MyLibraryRefreshOutcome.Incremental>(session.myLibrary.refresh())
+        assertEquals(0, incremental.added)
+        val after = session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded)
+        assertTrue(after.showsEverything)
+        assertTrue(after.canChooseShows)
+        assertEquals(listOf(albumId(3)), after.albumIds())
+
+        // Even on an unchanged-clock probe, reading the page updates shows if the server value differs.
+        server.serverSetShows("added", moveClock = false)
+        assertEquals(MyLibraryRefreshOutcome.Unchanged, session.myLibrary.refresh())
+        assertFalse(session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).showsEverything)
+        assertEquals(listOf(albumId(3)), session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).albumIds())
+    }
+
+    @Test
+    fun offlineLaunchKeepsShowsEverythingAndRefusesWritesWithoutQueueing() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        server.serverAdd("album", albumId(3))
+        val first = online(session(env, server))
+        first.myLibrary.refresh()
+        var notifications = 0
+        first.myLibrary.addChangeListener { notifications += 1 }
+        assertTrue(first.myLibrary.setShowsEverything(true))
+        assertTrue(notifications >= 1)
+        assertEquals(1, server.count("setDulcetLibraryShows"))
+        assertTrue(first.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).showsEverything)
+
+        // Failed send returns false and leaves stored value untouched.
+        server.inner.failWithCode["setDulcetLibraryShows"] = 0
+        assertFalse(first.myLibrary.setShowsEverything(false))
+        assertTrue(first.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).showsEverything)
+        server.inner.failWithCode.remove("setDulcetLibraryShows")
+
+        // Offline relaunch reads the persisted setting at once, before any network call.
+        val offline = session(env, server).also { it.setOnline(false) }
+        val countBefore = server.requests.size
+        val snap = offline.myLibrary.snapshot(MyLibrarySort.RecentlyAdded)
+        assertTrue(snap.showsEverything)
+        assertTrue(snap.canChooseShows)
+        assertEquals(listOf(albumId(3)), snap.albumIds())
+        assertEquals(countBefore, server.requests.size)
+
+        // Changing shows offline returns false and never enqueues in the mutation outbox.
+        assertFalse(offline.myLibrary.setShowsEverything(false))
+        assertEquals(countBefore, server.requests.size)
+        assertTrue(env.database.database.protectedReservedDataQueries.selectPendingMutations(SessionEnv.BINDING.serverId).executeAsList().isEmpty())
+        assertTrue(offline.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).showsEverything)
+
+        // Membership and outbox still work identically while showsEverything is enabled.
+        offline.myLibrary.add(album5)
+        assertEquals(MyLibraryMembership.Added, offline.myLibrary.membership(album5))
+        assertEquals(1, env.database.database.protectedReservedDataQueries.selectPendingMutations(SessionEnv.BINDING.serverId).executeAsList().size)
     }
 }
 

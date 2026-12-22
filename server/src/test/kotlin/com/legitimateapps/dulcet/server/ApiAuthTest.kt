@@ -366,4 +366,57 @@ class ApiAuthTest {
         ctx.db.close()
     }
 
+    @Test fun `libraryShows setting shares one stored value across Dulcet API and REST and moves library clock`() = testApplication {
+        val ctx = Fixtures.context(Files.createTempDirectory("library-shows-api"))
+        val alice = ctx.users.create("alice", "password-long", false)
+        val bob = ctx.users.create("bob", "password-long", false)
+        val aliceToken = ctx.apiAuth.bootstrapPersonal(alice, setOf("account", "user:read"))
+        val bobToken = ctx.apiAuth.bootstrapPersonal(bob, setOf("account", "user:read"))
+        application { dulcetModule(ctx) }
+
+        // Default is "added" on both /me and /rest.
+        val meDefault = Json.parseToJsonElement(
+            client.get("/dulcet/v1/me") { header(HttpHeaders.Authorization, "Bearer $aliceToken") }.bodyAsText(),
+        ).jsonObject
+        assertEquals("added", meDefault["settings"]!!.jsonObject["libraryShows"]?.jsonPrimitive?.content)
+
+        // Invalid values are rejected with 422.
+        val bad = client.patch("/dulcet/v1/me") {
+            header(HttpHeaders.Authorization, "Bearer $aliceToken")
+            contentType(ContentType.parse("application/merge-patch+json"))
+            setBody("""{"settings":{"libraryShows":"all"}}""")
+        }
+        assertEquals(HttpStatusCode.UnprocessableEntity, bad.status)
+
+        // Changing via Dulcet API updates /me, updates /rest/getDulcetLibrary, and moves the /rest library clock.
+        val patched = client.patch("/dulcet/v1/me") {
+            header(HttpHeaders.Authorization, "Bearer $aliceToken")
+            contentType(ContentType.parse("application/merge-patch+json"))
+            setBody("""{"settings":{"libraryShows":"everything"}}""")
+        }
+        assertEquals(HttpStatusCode.OK, patched.status)
+        assertEquals("everything", Json.parseToJsonElement(patched.bodyAsText()).jsonObject["settings"]!!.jsonObject["libraryShows"]?.jsonPrimitive?.content)
+
+        val restAfterApi = client.rest("getDulcetLibrary", "alice", "password-long")["dulcetLibrary"]!!.jsonObject
+        assertEquals("everything", restAfterApi["shows"]?.jsonPrimitive?.content)
+        val clockAfterApi = assertNotNull(restAfterApi["changed"]?.jsonPrimitive?.content)
+
+        // Bob is unaffected and cannot read Alice's user resource.
+        val bobMe = Json.parseToJsonElement(
+            client.get("/dulcet/v1/me") { header(HttpHeaders.Authorization, "Bearer $bobToken") }.bodyAsText(),
+        ).jsonObject
+        assertEquals("added", bobMe["settings"]!!.jsonObject["libraryShows"]?.jsonPrimitive?.content)
+        assertEquals(HttpStatusCode.Forbidden, client.get("/dulcet/v1/users/${alice.id}") { header(HttpHeaders.Authorization, "Bearer $bobToken") }.status)
+
+        // Changing via REST is immediately visible on Dulcet API and moves the clock again.
+        assertEquals("ok", client.rest("setDulcetLibraryShows", "alice", "password-long", "shows" to "added")["status"]!!.jsonPrimitive.content)
+        val meAfterRest = Json.parseToJsonElement(
+            client.get("/dulcet/v1/me") { header(HttpHeaders.Authorization, "Bearer $aliceToken") }.bodyAsText(),
+        ).jsonObject
+        assertEquals("added", meAfterRest["settings"]!!.jsonObject["libraryShows"]?.jsonPrimitive?.content)
+        val clockAfterRest = client.rest("getDulcetLibrary", "alice", "password-long")["dulcetLibrary"]!!.jsonObject["changed"]!!.jsonPrimitive.content
+        assertTrue(java.time.Instant.parse(clockAfterRest).isAfter(java.time.Instant.parse(clockAfterApi)))
+        ctx.db.close()
+    }
+
 }

@@ -52,7 +52,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tools/migration-fixtures"
 MIGRATIONS = ROOT / "core/src/commonMain/sqldelight/migrations"
 SQLITE_VERSION = "3.51.0"
-SQLITE_VERSION_BY_FIXTURE = {10: "3.54.0", 11: "3.54.0", 12: "3.53.4", 13: "3.54.0", 14: "3.53.4", 15: "3.53.4", 16: "3.54.0", 17: "3.54.0", 18: "3.54.0"}
+SQLITE_VERSION_BY_FIXTURE = {10: "3.54.0", 11: "3.54.0", 12: "3.53.4", 13: "3.54.0", 14: "3.53.4", 15: "3.53.4", 16: "3.54.0", 17: "3.54.0", 18: "3.54.0", 19: "3.54.0"}
 PAGE_SIZE = 4096
 
 
@@ -362,7 +362,14 @@ def seed_v18(connection):
         connection.execute(f"UPDATE {table} SET track_gain_db = -7.25, track_peak = 1.125 WHERE raw_id = 'track:atmos'")
 
 
-SEEDS = {7: seed_v7, 8: seed_v8, 9: seed_v9, 10: seed_v10, 11: seed_v11, 12: seed_v12, 13: seed_v13, 14: seed_v14, 15: seed_v15, 16: seed_v16, 17: seed_v17, 18: seed_v18}
+def seed_v19(connection):
+    """A server advertising dulcetLibrary v2 with Library set to show everything, beside one that does not."""
+    connection.execute(
+        "UPDATE my_library_state SET shows_everything = 1, can_choose_shows = 1 WHERE server_id = 'server:fixture-alpha'"
+    )
+
+
+SEEDS = {7: seed_v7, 8: seed_v8, 9: seed_v9, 10: seed_v10, 11: seed_v11, 12: seed_v12, 13: seed_v13, 14: seed_v14, 15: seed_v15, 16: seed_v16, 17: seed_v17, 18: seed_v18, 19: seed_v19}
 
 
 def require_sqlite_version(version):

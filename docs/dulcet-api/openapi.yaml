@@ -702,7 +702,7 @@ paths:
                 roles: []
                 permissions: {download: true, share: true}
                 sourceIds: [src_main]
-                settings: {shareNowPlaying: false}
+                settings: {shareNowPlaying: false, libraryShows: added}
                 createdAt: '2026-10-01T09:00:00.000Z'
                 token:
                   id: tok_7a
@@ -744,7 +744,7 @@ paths:
                 roles: []
                 permissions: {download: true, share: true}
                 sourceIds: [src_main]
-                settings: {shareNowPlaying: true}
+                settings: {shareNowPlaying: true, libraryShows: added}
                 createdAt: '2026-10-01T09:00:00.000Z'
                 token: {id: tok_7a, kind: oauth, scopes: [account], clientName: Dulcet, verified: true}
         '400':
@@ -6312,6 +6312,11 @@ components:
       type: object
       properties:
         shareNowPlaying: {type: boolean, default: false, description: Whether other users of this server see what this user is playing. Off until the user turns it on.}
+        libraryShows:
+          type: string
+          enum: [added, everything]
+          default: added
+          description: Whether this user's Library shows only items they added (`added`) or all music on the server (`everything`). Changing it adds no library members, keeps what the user added intact, and advances the user's library clock.
       additionalProperties: true
 
     MeUpdate:

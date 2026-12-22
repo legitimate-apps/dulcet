@@ -8569,6 +8569,23 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-21 — Per-user Library shows everything (`dulcetLibrary` v2, §29.9, §30)**
+
+A user can choose whether their Library shows only what they added (`added`, default) or
+everything on the server (`everything`), stored once per user in `api_profile.settings`
+(`libraryShows`) behind both Dulcet API (`GET`/`PATCH /dulcet/v1/me`) and OpenSubsonic
+`dulcetLibrary` v2 (`getOpenSubsonicExtensions` advertises `[1, 2]`, `getDulcetLibrary`
+carries `shows`, and `setDulcetLibraryShows?shows=added|everything` sets it for the calling
+user with error `10` when missing and `0` for any other value). Changing the value moves the
+user's library clock (`markLibraryChanged`), adds no `library_item` rows, and leaves counts,
+lists, `dulcetInLibrary`, membership, pending outbox changes, and Automatic Downloads meaning
+only what the user added. Version 1 clients are unaffected. In core (SQLDelight schema v19,
+`my_library_state.shows_everything` and `can_choose_shows`), every refresh page updates the
+stored setting including the unchanged-clock and incremental paths, offline launch restores it
+immediately, and `AppleMyLibraryClient.setShowsEverything` sends directly without an offline
+queue. **OBSERVED** in server REST/Dulcet API tests, core JVM and `macosArm64Test` suites,
+migration gate v19, and the macOS Swift adapter build.
+
 **2026-12-21 — Advertised Automatic MP3 and cache maintenance (§12.5, §29.4)**
 
 Apple requires `dulcetMp3Ranges` v1 before requesting an Automatic transcode. A track

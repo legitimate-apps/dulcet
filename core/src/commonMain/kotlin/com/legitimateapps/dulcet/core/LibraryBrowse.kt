@@ -901,19 +901,25 @@ internal fun parseReaderSearch3Listens(body: String): Map<String, Long> {
     return listens
 }
 
-/** One `getDulcetLibrary` page (spec §29.9), as seen-cache records plus the library's totals and clock. */
+/** One `getDulcetLibrary` page (spec §29.9), as seen-cache records plus the library's totals, clock and `shows` mode. */
 internal data class DulcetLibraryPageBody(
     val libraryClock: String?,
     val artistCount: Int,
     val albumCount: Int,
     val songCount: Int,
     val entities: CacheEntities,
+    val showsEverything: Boolean? = null,
 )
 
 internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val library = payload["dulcetLibrary"] as? JsonObject ?: malformed()
     fun count(name: String): Int = library.int(name)?.takeIf { it >= 0 } ?: malformed()
+    val showsEverything = when (library.string("shows")) {
+        "everything" -> true
+        "added" -> false
+        else -> null
+    }
     return DulcetLibraryPageBody(
         libraryClock = library.string("changed")?.takeIf(String::isNotBlank),
         artistCount = count("artistCount"),
@@ -924,6 +930,7 @@ internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
             albums = library.arrayOrEmpty("album").map { (it as? JsonObject ?: malformed()).readerAlbum() }.distinctBy { it.rawId },
             tracks = library.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) }.distinctBy { it.rawId },
         ),
+        showsEverything = showsEverything,
     )
 }
 

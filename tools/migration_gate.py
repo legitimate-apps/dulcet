@@ -1427,6 +1427,11 @@ def main() -> None:
         for table in ("track", "cache_track")
     )
     prove_negative_controls(fixtures[18], 18, current, loudness_controls)
+    library_shows_controls = (
+        ("my_library_shows_erased", "UPDATE my_library_state SET shows_everything = 0, can_choose_shows = 0;",
+         ("my_library_state: compared cache rows changed",)),
+    )
+    prove_negative_controls(fixtures[19], 19, current, library_shows_controls)
     context_controls = (("playlist_context_erased", "UPDATE scrobble_outbox SET playlist_raw_id = NULL;",
                          ("scrobble_outbox: protected rows changed",)),)
     prove_negative_controls(fixtures[current], current, current, context_controls)
@@ -1440,7 +1445,7 @@ def main() -> None:
     )
     prove_negative_controls(fixtures[current], current, current, queue_controls)
     control_count = (
-        len(context_controls) + len(queue_controls) + len(loudness_controls)
+        len(context_controls) + len(queue_controls) + len(loudness_controls) + len(library_shows_controls)
         +         len(NEGATIVE_CONTROLS)
         + len(PIN_NEGATIVE_CONTROLS)
         + len(PROTECTED_PIN_NEGATIVE_CONTROLS)

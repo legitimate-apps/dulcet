@@ -50,8 +50,13 @@ class AppleAtmosSongTest {
             songs = listOf(MyLibrarySong(assertNotNull(cached.record), pending = false, rank = 1L)),
             memberIds = mapOf(CacheItemKind.Track to setOf("song")), albumsWithMemberSongs = emptySet(),
             complete = true,
+            showsEverything = mark,
+            canChooseShows = true,
         )
-        assertEquals(mark, snapshot.toApple(sequence = 1).songs.single().atmos)
+        val publication = snapshot.toApple(sequence = 1)
+        assertEquals(mark, publication.songs.single().atmos)
+        assertEquals(mark, publication.showsEverything)
+        assertEquals(true, publication.canChooseShows)
     }
 
     @Test fun autoplayTrackPublishesItsAtmosFlag() {
