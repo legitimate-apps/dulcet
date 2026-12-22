@@ -1193,9 +1193,13 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let deviceOnly = app.descendants(matching: .any)["dulcet.reader.deviceOnly"].firstMatch
         XCTAssertTrue(deviceOnly.waitForExistence(timeout: 30), "Browse must reflect the offline route")
         withoutIdleWaits { [self] in
+            revealInNew(songs)
             XCTAssertTrue(activateDestination(songs), "Songs must be an enabled, visible navigation row")
         }
 #else
+#if os(macOS)
+        revealInNew(songs)
+#endif
         activate(songs)
 #endif
 #if os(tvOS)
@@ -1643,10 +1647,10 @@ final class DulcetMyLibraryUITests: XCTestCase {
             try capture("Library-\(variant)")
             try select("browse")
             let catalog = app.buttons["dulcet.reader.section.albums"].firstMatch
-#if os(iOS)
-            try reveal(catalog)
-#else
+#if os(tvOS)
             XCTAssertTrue(catalog.waitForExistence(timeout: 30))
+#else
+            revealInNew(catalog)
 #endif
             XCTAssertTrue(catalog.isHittable, "Browse must expose its Albums destination")
             try capture("Browse-\(variant)")
@@ -1773,8 +1777,11 @@ final class DulcetMyLibraryUITests: XCTestCase {
             // tapping during that handoff can leave Home selected. Wait for actual reader
             // content, as the ordinary-server path does, before choosing another destination.
             // A measured cold negotiation remained Connecting beyond 30 seconds under CI
-            // host contention, then published the actual album tiles; allow that cold path.
-            let connected = app.buttons["dulcet.library.album"].firstMatch
+            // host contention, then published its content; allow that cold path.
+            // Home draws only what the listener has played: a fresh account's content is the
+            // Find Music page, shown only once every shelf has answered.
+            let connected = app.buttons.matching(NSPredicate(
+                format: "identifier IN %@", ["dulcet.library.album", "dulcet.listenNow.findMusic"])).firstMatch
             if !connected.waitForExistence(timeout: 90) {
                 let welcome = app.buttons["Connect a Server"]
                 if welcome.exists { welcome.tap() }
@@ -2022,12 +2029,45 @@ final class DulcetMyLibraryUITests: XCTestCase {
         return 0
 #endif
     }
+#if !os(tvOS)
+    /// New's category rows close a page of shelves. Scrolls that page until the row is on screen,
+    /// then waits for it to hold still: shelves and status messages above it arrive late and move
+    /// it, and a click aimed at Songs has opened Albums, the row above (run 50979159186).
+    @MainActor private func revealInNew(_ element: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 30), "New must offer its category rows")
+        let page = app.scrollViews.containing(.button, identifier: element.identifier).firstMatch
+        let deadline = Date().addingTimeInterval(60)
+        var last = CGRect.null
+        repeat {
+            let viewport = app.windows.firstMatch.frame.insetBy(dx: 0, dy: 100)
+            let frame = element.frame
+            let onScreen = !frame.isEmpty && viewport.contains(CGPoint(x: frame.midX, y: frame.midY))
+            let still = frame == last
+            if onScreen && still && element.isHittable { return }
+            // On screen, still and not hittable: the bars or the mini player cover it.
+            if !onScreen || still {
+                let below = frame.isEmpty || frame.midY > viewport.midY
+#if os(macOS)
+                page.scroll(byDeltaX: 0, deltaY: below ? -450 : 450)
+#else
+                if below { page.swipeUp() } else { page.swipeDown() }
+#endif
+            }
+            last = frame
+            Thread.sleep(forTimeInterval: 0.5)
+        } while Date() < deadline
+        XCTFail("New's row must come to rest on screen: \(element.frame)")
+    }
+#endif
     @MainActor private func openAlbumList(waitForReconnect: Bool = false) throws {
         let albumListLink = "dulcet.reader.section.albums"
         let all = app.buttons[albumListLink].firstMatch
         // Wait for the appropriate catalog link to publish before leaving Browse.
         XCTAssertTrue(waitForAlbumListLink(all, waitForReconnect: waitForReconnect),
                       "Browse must publish a ready album-list link: \(albumListLink). \(app.debugDescription)")
+#if !os(tvOS)
+        revealInNew(all)
+#endif
         activate(all)
     }
     @MainActor private func waitForAlbumListLink(_ all: XCUIElement, waitForReconnect: Bool) -> Bool {

@@ -108,15 +108,26 @@ import UIKit
             // can fail its own snapshot request before the readiness deadline. A failed read
             // is not catalog evidence. Re-read one immutable tree within the same deadline.
             if let root = try? app.snapshot() {
-                var pending: [XCUIElementSnapshot] = [root]
-                while let node = pending.popLast() {
-                    if node.elementType == .button && node.identifier == "dulcet.library.album" { return true }
-                    pending.append(contentsOf: node.children)
+                let buttons = descendants(root).filter { $0.elementType == .button }
+                if buttons.contains(where: { $0.identifier == "dulcet.library.album" }) { return true }
+                // Home draws only what the listener has played, so a fresh account answers with
+                // Find Music. That proves a connection, not a catalog: New must show an album.
+                if buttons.contains(where: { $0.identifier == "dulcet.listenNow.findMusic" }) {
+                    return newShowsAnAlbum()
                 }
             }
             Thread.sleep(forTimeInterval: 0.25)
         } while Date() < deadline
         return false
+    }
+    private func newShowsAnAlbum() -> Bool {
+        activate(app.buttons["dulcet.listenNow.findMusic"].firstMatch)
+        let album = app.buttons.matching(NSPredicate(
+            format: "identifier IN %@", ["dulcet.new.card.0", "dulcet.library.album"])).firstMatch
+        let shown = album.waitForExistence(timeout: 45)
+        print("DISCOVER_CATALOG home=empty new-album=\(shown)")
+        select("listenNow")
+        return shown
     }
     private func prepare() throws {
         continueAfterFailure = false
