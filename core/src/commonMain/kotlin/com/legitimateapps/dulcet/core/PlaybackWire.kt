@@ -188,6 +188,14 @@ public data class PlaybackResolveRequest(
         )
     }
 
+    /**
+     * This request with the person's download quality applied (spec §12.5, §14.5): [DownloadQuality.Original]
+     * leaves it unchanged; a cap requests MP3 at that bitrate while keeping the original file when
+     * the device plays its container and its bitrate is already at or below the cap.
+     */
+    public fun withDownloadQuality(quality: DownloadQuality): PlaybackResolveRequest =
+        withStreamingQuality(quality.toStreamingQuality())
+
     override fun toString(): String = "PlaybackResolveRequest(<redacted>)"
 }
 
@@ -835,6 +843,18 @@ internal fun RemotePlaybackWirePlan.asOriginalFileDownload(): RemotePlaybackWire
         parameters = LinkedHashMap(parameters).apply { put("format", ORIGINAL_FILE_FORMAT) },
         resolutionRequest = resolutionRequest,
     )
+}
+
+/**
+ * The plan a download sends (spec §14.5): `stream` with `format=raw` when the original file was
+ * chosen, or the capped legacy `stream` request (`format=mp3&maxBitRate=<cap>`) when download
+ * quality caps a song above its bitrate.
+ */
+internal fun RemotePlaybackWirePlan.asDownload(): RemotePlaybackWirePlan {
+    require(path == PlaybackDeliveryPath.Legacy && endpoint == "stream") {
+        "a download uses legacy stream"
+    }
+    return if (isTranscoded()) this else asOriginalFileDownload()
 }
 
 /** The Subsonic API's `format` value that disables transcoding (API 1.9.0). */

@@ -103,6 +103,11 @@ public protocol DulcetLibraryReading: AnyObject {
     func rejectServerIdentity()
     func setOnline(_ reachable: Bool)
     func networkPathRestored()
+    /// Whether signing in to the saved account is under way: songs that would stream then read as
+    /// playable, though the reader sends nothing yet.
+    func expectServer(_ expected: Bool)
+    /// Told each time a reconnect finds the server there, before the open screens are read again.
+    func observeServerAnswers(_ listener: @escaping @MainActor () -> Void)
     func setForeground(_ foreground: Bool)
     func setNetworkConstrained(_ constrained: Bool)
     /// Whether this reader's setup failed -- its database or session could not be built -- said
@@ -118,6 +123,8 @@ public protocol DulcetLibraryReading: AnyObject {
 public extension DulcetLibraryReading {
     func downloadsChanged() {}
     func networkPathRestored() { setOnline(true) }
+    func expectServer(_ expected: Bool) {}
+    func observeServerAnswers(_ listener: @escaping @MainActor () -> Void) {}
     func rejectServerIdentity() { setOnline(false) }
 }
 
@@ -508,6 +515,11 @@ public final class DulcetLibrarySession {
         outcomeSubscription = made.subscribeFavouriteOutcomes { [weak self] outcome in
             self?.receive(outcome)
         }
+        made.observeServerAnswers { [weak self] in
+            guard let self, self.readerGeneration == generation, !self.serverIdentityRejected else { return }
+            // The reconnect's own answer comes once every open screen has been read again.
+            self.onServerConnectionChanged?(true)
+        }
         let carried = carriedPlaylistQuestions?.account == account ? carriedPlaylistQuestions?.questions ?? [] : []
         carriedPlaylistQuestions = nil
         playlists = (made as? any DulcetPlaylistEditing).map { DulcetPlaylistEditor(editing: $0, session: self, carried: carried) }
@@ -518,6 +530,13 @@ public final class DulcetLibrarySession {
         for window in windows.allObjects {
             window.readerChanged()
         }
+    }
+
+    /// The saved account's sign-in began, or ended without a connection. Once connected, the
+    /// reader's own first answer ends it.
+    public func setConnectionPending(_ pending: Bool) {
+        guard mode == .deviceOnly else { return }
+        reader?.expectServer(pending)
     }
 
     /// Stops reading the server without closing the reader: the account went back to saved.
@@ -1313,6 +1332,19 @@ public struct DulcetFavouriteKey: Sendable, Hashable {
 
 // MARK: - One screen
 
+/// A row a list should bring to one edge, or the middle, of the screen.
+public struct DulcetListAnchorRequest: Sendable, Equatable {
+    /// The three places an iPhone `List` can scroll a row to. It rounds any other to one of these.
+    public enum Alignment: Sendable, CaseIterable { case top, middle, bottom }
+
+    public let id: DulcetProviderItemID
+    public let sequence: Int
+    public var alignment = Alignment.top
+    /// The person picked this row, as a letter does. Otherwise rows arrived above what they were
+    /// looking at, and the list is only holding its place.
+    public var isChosen = false
+}
+
 /// One visible screen's window. A view owns it, opens it on appear and closes it on disappear; it
 /// keeps its last publication across a close, so a screen shown again paints at once and is then
 /// brought up to date by the cached-first open (CONF-76).
@@ -1321,16 +1353,22 @@ public struct DulcetFavouriteKey: Sendable, Hashable {
 public final class DulcetLibraryWindowModel {
     public let query: DulcetLibraryQuery
     public private(set) var window: DulcetLibraryWindow?
-    /// Increases with each publication that asks the list to move so its first visible row stays
-    /// first (§16.12's rebase).
-    public private(set) var anchorRequest: (id: DulcetProviderItemID, sequence: Int)?
+    /// Set by each publication that asks the list to move: to a letter, or to hold its place when
+    /// rows arrive above what is on screen (§16.12's rebase).
+    public private(set) var anchorRequest: DulcetListAnchorRequest?
 
     @ObservationIgnored private weak var session: DulcetLibrarySession?
     @ObservationIgnored private var subscription: (any DulcetLibraryWindowSubscribing)?
     @ObservationIgnored private var subscribedGeneration: Int?
     @ObservationIgnored private var subscriptionRevision = 0
     @ObservationIgnored private var lastWindowSequence: Int?
-    @ObservationIgnored private var visible = Set<Int>()
+    /// The rows on screen, by identity: a jump replaces every row at once, and the old rows leave
+    /// after the new ones arrive, under positions the new ones already hold.
+    @ObservationIgnored private var visible: [DulcetProviderItemID: VisibleRow] = [:]
+    /// Where the list is on screen, and its visible rows while more can arrive above them.
+    @ObservationIgnored var listFrame = CGRect.zero
+    @ObservationIgnored private var rowFrames: [DulcetProviderItemID: CGRect] = [:]
+    @ObservationIgnored private var lastChosen: (id: DulcetProviderItemID, at: ContinuousClock.Instant)?
     @ObservationIgnored private var viewportScheduled = false
     @ObservationIgnored private var lastViewport: (Int, Int)?
     /// The window's shape -- its length and its start -- when the screen last asked for more.
@@ -1370,7 +1408,9 @@ public final class DulcetLibraryWindowModel {
         subscription?.close()
         subscription = nil
         subscribedGeneration = nil
-        visible = []
+        visible = [:]
+        rowFrames = [:]
+        lastChosen = nil
         lastViewport = nil
         requestedMoreAtShape = nil
         requestedBeforeAtOffset = nil
@@ -1401,15 +1441,18 @@ public final class DulcetLibraryWindowModel {
         }
         session?.observe(window.items)
         if let header = window.header { session?.observe([header]) }
-        if let anchorID = window.anchorID,
-           let anchored = window.items.first(where: { $0.id.rawID == anchorID }) {
-            anchorRequest = (anchored.id, window.sequence)
-        } else if let index = window.anchorIndex, window.items.indices.contains(index) {
-            anchorRequest = (window.items[index].id, window.sequence)
+        let atStart = self.window?.leadingOffset == 0 && window.leadingOffset == 0
+            && visible.values.contains { $0.index == 0 }
+        let rowsMoved = placeVisibleRows(in: window) || visible.isEmpty
+        if let request = anchorRequest(for: window, holdsPlace: rowsMoved && !atStart) {
+            anchorRequest = request
         }
         // A publication that changes the list's start re-arms load before; load more re-arms on a
         // change of length or start (`reportViewport`). Every publication re-checks the viewport.
-        if window.leadingOffset != self.window?.leadingOffset { requestedBeforeAtOffset = nil }
+        if window.leadingOffset != self.window?.leadingOffset {
+            requestedBeforeAtOffset = nil
+            lastViewport = nil
+        }
         self.window = window
         scheduleViewport()
     }
@@ -1421,14 +1464,105 @@ public final class DulcetLibraryWindowModel {
     // MARK: Scrolling
 
     /// A row came on screen.
-    public func rowAppeared(_ index: Int) {
-        visible.insert(index)
+    public func rowAppeared(_ index: Int) { rowAppeared(index, id: rowID(at: index)) }
+
+    public func rowDisappeared(_ index: Int) { rowDisappeared(id: rowID(at: index)) }
+
+    func rowID(at index: Int) -> DulcetProviderItemID? {
+        guard let items = window?.items, items.indices.contains(index) else { return nil }
+        return items[index].id
+    }
+
+    func rowAppeared(_ index: Int, id: DulcetProviderItemID?) {
+        guard let id else { return }
+        visible[id] = VisibleRow(index: index, views: (visible[id]?.views ?? 0) + 1)
         scheduleViewport()
     }
 
-    public func rowDisappeared(_ index: Int) {
-        visible.remove(index)
+    func rowDisappeared(id: DulcetProviderItemID?) {
+        guard let id, var row = visible[id] else { return }
+        row.views -= 1
+        visible[id] = row.views > 0 ? row : nil
+        if row.views <= 0 { rowFrames[id] = nil }
         scheduleViewport()
+    }
+
+    func rowMoved(id: DulcetProviderItemID?, to frame: CGRect?) {
+        guard let id else { return }
+        rowFrames[id] = frame
+    }
+
+    /// Whether the list already shows the row where it was asked to. Nil until the row is laid out.
+    func distance(from request: DulcetListAnchorRequest) -> (points: CGFloat, rowHeight: CGFloat)? {
+        guard let frame = rowFrames[request.id], listFrame.height > 0 else { return nil }
+        return (distance(of: frame, from: request.alignment), frame.height)
+    }
+
+    private func distance(of row: CGRect, from alignment: DulcetListAnchorRequest.Alignment) -> CGFloat {
+        switch alignment {
+        case .top: abs(row.minY - listFrame.minY)
+        case .middle: abs(row.midY - listFrame.midY)
+        case .bottom: abs(row.maxY - listFrame.maxY)
+        }
+    }
+
+    /// Finds the visible rows in the window about to be shown, and drops those it no longer holds.
+    /// Returns whether any row's position in the list changed.
+    private func placeVisibleRows(in next: DulcetLibraryWindow) -> Bool {
+        let shift = (window?.leadingOffset ?? next.leadingOffset) - next.leadingOffset
+        var missing = Set<DulcetProviderItemID>()
+        var moved = false
+        for (id, row) in visible {
+            let known = [row.index, row.index + shift].first {
+                next.items.indices.contains($0) && next.items[$0].id == id
+            }
+            if let known {
+                moved = moved || known != row.index
+                visible[id]?.index = known
+            } else {
+                missing.insert(id)
+            }
+        }
+        guard !missing.isEmpty else { return moved }
+        for (index, item) in next.items.enumerated() where missing.contains(item.id) {
+            visible[item.id]?.index = index
+            missing.remove(item.id)
+            if missing.isEmpty { break }
+        }
+        for id in missing {
+            visible[id] = nil
+            rowFrames[id] = nil
+        }
+        return true
+    }
+
+    private func anchorRequest(for window: DulcetLibraryWindow, holdsPlace: Bool) -> DulcetListAnchorRequest? {
+        let anchored = window.anchorID.flatMap { raw in window.items.first { $0.id.rawID == raw }?.id }
+            ?? window.anchorIndex.flatMap { window.items.indices.contains($0) ? window.items[$0].id : nil }
+        guard let anchored else { return nil }
+        let now = ContinuousClock.now
+        if window.anchorIsChosen {
+            lastChosen = (anchored, now)
+            return DulcetListAnchorRequest(id: anchored, sequence: window.sequence, isChosen: true)
+        }
+        // The rows above a letter often arrive while the list is still scrolling to it.
+        if let lastChosen, now - lastChosen.at < .milliseconds(500),
+           window.items.contains(where: { $0.id == lastChosen.id }) {
+            return DulcetListAnchorRequest(id: lastChosen.id, sequence: window.sequence, isChosen: true)
+        }
+        // Nothing to do when no row moved, or at the start of the list, where new rows should show.
+        guard holdsPlace else { return nil }
+        // Hold the row nearest a place the list can scroll to, so that nothing appears to move.
+        var nearest: (id: DulcetProviderItemID, alignment: DulcetListAnchorRequest.Alignment, points: CGFloat)?
+        for (id, _) in visible.sorted(by: { $0.value.index < $1.value.index }) {
+            guard let frame = rowFrames[id], frame.intersects(listFrame) else { continue }
+            for alignment in DulcetListAnchorRequest.Alignment.allCases {
+                let points = distance(of: frame, from: alignment)
+                if points < nearest?.points ?? .infinity { nearest = (id, alignment, points) }
+            }
+        }
+        guard let nearest else { return DulcetListAnchorRequest(id: anchored, sequence: window.sequence) }
+        return DulcetListAnchorRequest(id: nearest.id, sequence: window.sequence, alignment: nearest.alignment)
     }
 
     private func scheduleViewport() {
@@ -1441,7 +1575,8 @@ public final class DulcetLibraryWindowModel {
     }
 
     private func reportViewport() {
-        guard let subscription, let window, let first = visible.min(), let last = visible.max() else { return }
+        guard let subscription, let window, let first = visible.values.map(\.index).min(),
+              let last = visible.values.map(\.index).max() else { return }
         // A device preview has no server positions. Report the viewport once the real page lands.
         guard window.itemsState != .loading || window.order != .localView else { return }
         if lastViewport.map({ $0 != (first, last) }) ?? true {
@@ -1465,6 +1600,13 @@ public final class DulcetLibraryWindowModel {
             subscription.loadBefore()
         }
     }
+}
+
+/// A row on screen: its place in the window, and how many views show it (a playlist can hold a
+/// song twice).
+private struct VisibleRow {
+    var index: Int
+    var views: Int
 }
 
 /// A window's length and start: what a load more was asked for at.

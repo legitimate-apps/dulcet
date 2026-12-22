@@ -267,6 +267,10 @@ GET /dulcet/v1/albums?limit=100&cursor=c_TmlnaHQgTGluZXM
 - `nextCursor` is null on the last page. A short or empty page with a non-null cursor is not the
   end.
 - Cursors are opaque. Never parse or build one. They are tied to the query that made them.
+- A list cursor made before the server changed how it orders that list answers `410` with type
+  `urn:dulcet:problem:cursor-expired`. Start the list again from its first page.
+- Names and titles sort letters first, in any script and ignoring case and accents, then numbers and
+  signs.
 - `total` is the size when the page was read, present when the server can count cheaply.
 - Servers page by key (the sort key plus the id), not by position.
 
@@ -736,7 +740,7 @@ is an id the server's own logs also carry.
 | `not-active-device` | 409 | Only the queue's active device may do this (`current` holds the queue). |
 | `device-unavailable` | 409 | The target device is offline or cannot play. |
 | `cursor-types-mismatch` | 400 | A sync cursor was sent with different `types` than it was made for. |
-| `cursor-expired` | 410 | The sync cursor can no longer be served. |
+| `cursor-expired` | 410 | The sync or list cursor can no longer be served. |
 | `gone` | 410 | The item was deleted; `replacedBy` lists successors if it was merged or split. |
 | `revision-mismatch` | 412 | `If-Match` did not match (`current` holds the current state). |
 | `unsupported-media` | 415 | The request body's media type is not accepted. |

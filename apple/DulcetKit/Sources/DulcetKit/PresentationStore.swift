@@ -380,6 +380,13 @@ public final class DulcetPresentationStore {
     }
     /// The streaming-quality choice as saved; nil where the setting is not installed.
     public private(set) var streamingQuality: DulcetStreamingQualityPreference?
+    /// The device's download-quality setting (spec §14.5), installed by the production
+    /// composition on platforms that keep downloads. Without one the Downloads row is omitted.
+    @ObservationIgnored public var downloadQualitySetting: (any DulcetDownloadQualitySetting)? {
+        didSet { downloadQuality = downloadQualitySetting?.quality }
+    }
+    /// The download-quality choice as saved; nil where the setting is not installed.
+    public private(set) var downloadQuality: DulcetDownloadQuality?
     /// The device's Dolby Atmos setting (spec §29.4), installed by the production composition.
     /// Without one the settings screen offers no choice.
     @ObservationIgnored public var dolbyAtmosSetting: (any DulcetDolbyAtmosSetting)? {
@@ -664,6 +671,14 @@ public final class DulcetPresentationStore {
         guard let streamingQualitySetting else { return }
         streamingQualitySetting.setPreference(preference)
         streamingQuality = streamingQualitySetting.preference
+    }
+
+    /// Saves a download-quality choice. It applies to new downloads; songs already on the device
+    /// stay as they are.
+    public func setDownloadQuality(_ quality: DulcetDownloadQuality) {
+        guard let downloadQualitySetting else { return }
+        downloadQualitySetting.setQuality(quality)
+        downloadQuality = downloadQualitySetting.quality
     }
 
     /// Saves the Dolby Atmos choice. It applies from the next song; what is playing goes on.

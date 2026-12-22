@@ -793,7 +793,7 @@ internal class LibrarySearchSession(
         // Offline, an album or an artist says honestly whether anything of it will play: it does
         // when at least one of its songs is on this device (§16.14). A download index that cannot
         // be read leaves them unmarked rather than stopping the results.
-        val offline = (!reader.online || reader.serverUnreachable) && items.any { it.type != SearchResultType.Track }
+        val offline = !reader.songsCanStream && items.any { it.type != SearchResultType.Track }
         val local = if (offline) {
             if (items.any { it.type == SearchResultType.Track }) downloaded
             else runCatching { reader.downloads.localTrackRawIds(cache.serverId) }.getOrNull()

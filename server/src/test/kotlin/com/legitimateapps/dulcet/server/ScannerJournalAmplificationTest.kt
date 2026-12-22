@@ -209,12 +209,12 @@ class ScannerJournalAmplificationTest {
             val artist=id(c,"artist","Artist 1");val album=id(c,"album","Album 1")
             val beforeImage=c.ctx.artwork.image("ar-$artist",null)!!.bytes
             val beforeRevision=revisions(c).getValue("artist" to artist)
-            val stamp=assertNotNull(c.ctx.db.read {string("SELECT value FROM meta WHERE key='folder_art_stamp_v2'")})
+            val stamp=assertNotNull(c.ctx.db.read {string("SELECT value FROM meta WHERE key='folder_art_stamp_v3'")})
             val track=c.ctx.db.read {string("SELECT id FROM track WHERE path='album-1/song.flac'")!!}
             val head=c.ctx.journal.head()
             Files.move(c.files[0],c.files[1].resolveSibling("moved.flac"))
             c.ctx.scanner.scan(force=false)
-            assertEquals(stamp,c.ctx.db.read {string("SELECT value FROM meta WHERE key='folder_art_stamp_v2'")},"Both directories and their artwork files remain unchanged")
+            assertEquals(stamp,c.ctx.db.read {string("SELECT value FROM meta WHERE key='folder_art_stamp_v3'")},"Both directories and their artwork files remain unchanged")
             assertEquals(track,c.ctx.db.read {string("SELECT id FROM track WHERE path='album-2/moved.flac'")},"Move must preserve track identity")
             assertEquals("album-2/cover.jpg",c.ctx.db.read {string("SELECT folder_art FROM album WHERE id=?",album)})
             assertFalse(beforeImage.contentEquals(c.ctx.artwork.image("ar-$artist",null)!!.bytes),"Artist inherits a different existing cover")
@@ -236,7 +236,7 @@ class ScannerJournalAmplificationTest {
             val artist=id(c,"artist","Artist 1")
             val beforeImage=c.ctx.artwork.image("ar-$artist",null)!!.bytes
             val before=revisions(c);val head=c.ctx.journal.head()
-            val albumStamp=assertNotNull(c.ctx.db.read {string("SELECT value FROM meta WHERE key='folder_art_stamp_v2'")})
+            val albumStamp=assertNotNull(c.ctx.db.read {string("SELECT value FROM meta WHERE key='folder_art_stamp_v3'")})
             val columns=c.ctx.db.read {query("PRAGMA table_info(track)") {it.string("name")}}
             fun tracks()=c.ctx.db.read {query("SELECT * FROM track ORDER BY id") {row->columns.map(row::stringOrNull)}}
             val beforeTracks=tracks()
@@ -244,7 +244,7 @@ class ScannerJournalAmplificationTest {
             Files.setLastModifiedTime(picture,FileTime.fromMillis(System.currentTimeMillis()+5_000))
             val scan=c.ctx.scanner.scan(force=true)!!
             assertEquals(3,scan.unchanged);assertEquals(0,scan.updated)
-            assertEquals(albumStamp,c.ctx.db.read {string("SELECT value FROM meta WHERE key='folder_art_stamp_v2'")})
+            assertEquals(albumStamp,c.ctx.db.read {string("SELECT value FROM meta WHERE key='folder_art_stamp_v3'")})
             assertEquals(beforeTracks,tracks(),"Standalone image replacement must preserve all track metadata")
             assertFalse(beforeImage.contentEquals(c.ctx.artwork.image("ar-$artist",null)!!.bytes),"Standalone artist image bytes must change")
             val changed=changes(c,head,"standalone-artist-art-replaced")
@@ -264,6 +264,57 @@ class ScannerJournalAmplificationTest {
             assertTrue(("album" to album) in changed,"Album artwork representation must change")
             assertEquals("album-1/cover.jpg",c.ctx.db.read {string("SELECT folder_art FROM album WHERE id=?",album)})
             assertTrue(c.ctx.db.read {long("SELECT COUNT(*) FROM api_journal WHERE seq>? AND type='track' AND id=(SELECT id FROM track WHERE path='album-1/song.flac')",head)}>0,"Inherited track artwork must invalidate")
+        }
+    }
+    /** A cover in one album's folder is about that album; it used to journal every song there is. */
+    @Test fun oneAlbumsNewOrReplacedPictureLeavesTheOtherAlbumsSongsAlone() {
+        catalog().use { c ->
+            fun songs(after:Long)=c.ctx.db.read {query("SELECT DISTINCT t.path FROM api_journal j JOIN track t ON t.id=j.id WHERE j.type='track' AND j.seq>? ORDER BY t.path",after) {it.string("path")}}
+            fun expected(index:Int)=setOf("album" to id(c,"album","Album $index"),"artist" to id(c,"artist","Artist $index"))
+            c.ctx.scanner.scan(force=false)
+            var head=c.ctx.journal.head()
+            Fixtures.jpeg(c.files[0].resolveSibling("cover.jpg"),64)
+            c.ctx.scanner.scan(force=false)
+            assertEquals(listOf("album-1/song.flac"),songs(head));assertEquals(expected(1),changes(c,head,"one-cover-added"))
+            // A whole new album arrives with its own cover: only it is news.
+            head=c.ctx.journal.head()
+            Fixtures.track(c.ctx.config.musicFolder.resolve("album-4/song.flac"),0.2,tags(4))
+            Fixtures.jpeg(c.ctx.config.musicFolder.resolve("album-4/cover.jpg"),64)
+            assertEquals(1,c.ctx.scanner.scan(force=false)!!.added)
+            assertEquals(listOf("album-4/song.flac"),songs(head));assertEquals(expected(4),changes(c,head,"album-with-cover-added"))
+            // The cover above two discs belongs to both.
+            head=c.ctx.journal.head()
+            Files.createDirectories(c.ctx.config.musicFolder.resolve("album-2/disc 2"))
+            Files.move(c.files[1],c.ctx.config.musicFolder.resolve("album-2/disc 2/song.flac"))
+            Fixtures.track(c.ctx.config.musicFolder.resolve("album-2/disc 1/song.flac"),0.2,tags(2,title="First disc"))
+            c.ctx.scanner.scan(force=false)
+            head=c.ctx.journal.head()
+            Fixtures.jpeg(c.files[1].resolveSibling("cover.jpg"),64)
+            c.ctx.scanner.scan(force=false)
+            assertEquals(listOf("album-2/disc 1/song.flac","album-2/disc 2/song.flac"),songs(head))
+            // A removed cover is news for its album too.
+            head=c.ctx.journal.head()
+            Files.delete(c.files[0].resolveSibling("cover.jpg"))
+            c.ctx.scanner.scan(force=false)
+            assertEquals(listOf("album-1/song.flac"),songs(head));assertEquals(expected(1),changes(c,head,"one-cover-removed"))
+            // A server updated from one that kept no list takes the pictures as it finds them, and says so
+            // of none; an album that arrives in the same scan is still news, and so is the next picture.
+            c.ctx.db.write {execute("DELETE FROM meta WHERE key LIKE 'folder_art_s%' OR key LIKE '%_art_sources_v%'")}
+            head=c.ctx.journal.head()
+            Fixtures.track(c.ctx.config.musicFolder.resolve("album-5/song.flac"),0.2,tags(5))
+            assertEquals(1,c.ctx.scanner.scan(force=false)!!.added)
+            assertEquals(listOf("album-5/song.flac"),songs(head));assertEquals(expected(5),changes(c,head,"first-scan-after-update"))
+            // A cover that came since the old server's last scan is not lost to the update.
+            c.ctx.db.write {execute("DELETE FROM meta WHERE key LIKE 'folder_art_s%' OR key LIKE '%_art_sources_v%'")}
+            head=c.ctx.journal.head()
+            Fixtures.jpeg(c.ctx.config.musicFolder.resolve("album-5/cover.jpg"),64)
+            c.ctx.scanner.scan(force=false)
+            assertEquals("album-5/cover.jpg",c.ctx.db.read {string("SELECT folder_art FROM album WHERE name='Album 5'")})
+            assertTrue(("album" to id(c,"album","Album 5")) in changes(c,head,"cover-added-before-update"))
+            head=c.ctx.journal.head()
+            Fixtures.jpeg(c.files[2].resolveSibling("cover.jpg"),64)
+            c.ctx.scanner.scan(force=false)
+            assertEquals(listOf("album-3/song.flac"),songs(head));assertEquals(expected(3),changes(c,head,"next-cover-after-update"))
         }
     }
 }

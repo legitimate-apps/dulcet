@@ -1918,8 +1918,16 @@ default. The preference is:
 - **A cap makes preloads transcoded.** A preload under a cap is a transcode, and it counts against
   the §12.8 budget. The first `Server.Busy` attributable to a preload stops transcoded preloads, and
   so gapless, for the rest of the session on that server.
-- **Downloads are never capped.** A download is always the original file (`format=raw`, §14.5), and
-  a capped plan cannot become one.
+- **Download quality is separate from streaming quality (§14.5, §28 2026-12-21).** Held per device
+  beside streaming quality (`Original` default, or 320, 256, 192, 128 or 96 kbps; never
+  *Automatic*). Settings groups them under one **Audio Quality** section: on iPhone and iPad,
+  *Cellular Streaming*, *Wi-Fi Streaming* and *Downloads*; on macOS, *Streaming*, *Streaming on
+  Limited Networks* and *Downloads*; Apple TV keeps its two streaming rows and offers no downloads. The
+  choice applies to transfers that start afterwards; songs already on the device stay as they are.
+  With *Original* (or when the device plays the source's container and its bitrate from `getSong`
+  is at or below the cap), the download requests `stream` with `format=raw`. Otherwise it requests
+  `stream` with `format=mp3&maxBitRate=<cap>` (never `estimateContentLength`). A capped streaming
+  plan still cannot pass `asOriginalFileDownload`.
 
 **OBSERVED 2026-09-30 by CONF-92 against the local disposable reference server** (FLAC source at
 123 kbps, 96 kbps cap), with the server's transcoding capability asserted first:
@@ -3342,22 +3350,34 @@ and reconciliation against a changed server item. The platform owns the **execut
 - **Atomic promotion:** bytes land in a temp file and the file is validated with the §12.4 validator
   table. When the server supplied `PlaybackContentLength.Exact`, its byte count is also required
   before the file is atomically renamed and the row marked complete. An estimated length is never an
-  integrity boundary, and no download request asks for one (a download is the original file, below).
-  A response that declared no length completes at the terminal response-body end plus successful
+  integrity boundary, and no download request asks for one.
+  A response that declared no length (such as a cold chunked transcode) completes at the terminal
+  response-body end (verified through strict HTTP framing on Apple) plus successful
   container/signature validation; the stored row records the observed file byte count as exact only
-  **after** the complete temp file closes. A crash between validation and rename
+  **after** the complete temp file closes, along with the delivered container, codec and bitrate cap
+  (schema v20). A crash between validation and rename
   leaves a temp file that reconciliation deletes. **Validation never reads a file whole (§28,
   2026-09-30, fix round):** the envelope and signature checks see a bounded prefix (64 KiB, widened
   only as far as a leading ID3v2 tag needs, to at most 16 MiB), and the exact length is compared with
   the file's length on disk. A whole-file read of a large FLAC exhausts a phone's heap.
-- **A download is the original file, requested as such.** It is the legacy `stream` request with
-  `format=raw`, the Subsonic API's explicit "no transcoding" (API 1.9.0). With no `format`, a server
-  applies a transcoding its administrator configured for the player, and every download of such an
-  account would then fail validation against the source container; the reference server's
-  `download` endpoint transcodes the same way when it is set to transcode downloads. **OBSERVED** in
-  the reference server's source (v0.63.2, `ResolveRequest`): `raw` returns before either the
-  player's transcoding or its bit-rate cap is applied. **ASSUMED** for other servers. Apple and
-  Android build the request from one core function.
+- **One copy per song; download quality is separate from streaming quality (§12.5, §28 2026-12-21).**
+  Retained downloads keep `DownloadIdentity.ORIGINAL_PROFILE` as their single per-song row identity
+  so every lookup, Automatic Downloads projection, playlist status, storage count, removal and Dolby
+  Atmos `.atmos.m4a` sidecar continues to see one copy per song; `download_policy_state` stores
+  `delivered_codec`, `delivered_bitrate_kbps` and in-flight `transfer_quality` beside it (schema
+  v20). When a transfer starts, `Original` (or a directly playable source whose `getSong` bitrate is
+  at or below the cap) sends legacy `stream` with `format=raw`, the Subsonic API's explicit "no
+  transcoding" (API 1.9.0; **OBSERVED** in Navidrome v0.63.2 `ResolveRequest`, **ASSUMED** for other
+  servers). A cap above the source's bitrate sends legacy `stream` with `format=mp3&maxBitRate=<cap>`
+  (never `estimateContentLength`) and validates the delivered file against MP3 (rejecting envelopes,
+  wrong containers and truncated exact-length responses under the normal refused-song retry rules,
+  and honoring HTTP 429 `Retry-After`). An interrupted transcoded download restarts from byte zero
+  unless the server advertises `dulcetMp3Ranges` v1, and any download-quality change before a retry
+  clears stale resume data. Whatever quality a song was downloaded at, it counts as downloaded
+  everywhere, plays on every network (online and offline), and Now Playing reports what is on disk
+  (for example, `MP3 256 kbps`, not `FLAC`). Changing the setting leaves finished downloads untouched
+  and applies to queued transfers that start afterwards. Apple and Android share the core policy;
+  Android download quality UI and executor wiring are not yet built.
 - **Partial files** keep platform-supplied resume data; resume data older than 7 days, or rejected by
   the platform, causes a restart from zero rather than a stuck row.
 - **Apple network policy.** With Download Over Cellular off, explicit and automatic downloads
@@ -3474,6 +3494,17 @@ of unavailable entries without spending the playback failure-chain limit. If a s
 first observation that the account became unreachable while the OS still has a network, the owner
 updates account availability before delivering that failure; the core can then continue onto a local
 successor. Authentication, trust and other account failures retain their existing ownership.
+
+When nothing further is on this device and the account is connected, a song that ends and a Next or
+Previous still move the queue by one entry. The entry is held for the server as an interrupted song is
+(§12.1), and plays when the server answers; only the last entry's end finishes the queue. Repeat One
+holds the same song, and a sleep timer set to the end of the queue does not take the dropout for that end. A saved
+account with no connection has nothing to wait for, and its queue finishes as before.
+
+A song chosen while the app is still signing in to its saved account waits for that sign-in. It is the
+queue's current song at once, shown as opening, and the song before it falls silent. Pause, a call or a
+lost output during the wait keeps it paused. It starts when the sign-in ends, or says why it cannot if
+the sign-in fails. A saved song that ends, and Next or Previous, wait for the sign-in the same way.
 
 Try Again may probe only the selected entry when OS connectivity and the account contact
 gate permit it. That permission does not make remote-only successors eligible. A retry that starts
@@ -4663,7 +4694,11 @@ watcher-triggered scans (§16.11). Rows are deduplicated by opaque id within a w
 **Scroll position across a rebase** is kept by item id: the first visible item stays first. If that
 item no longer exists in the re-read pages, the anchor is the nearest item that preceded it in the old
 order and survives in the new one; if none survives, the viewport keeps its numeric offset, clamped to
-the new list.
+the new list. That is the reader's anchor. A letter the person picked is marked as chosen and goes to the
+top of the screen. For any other anchor the Apple apps hold the visible row nearest the top, middle or
+bottom of the screen instead, the only places an iPhone `List` can scroll a row to, because the first
+visible item can be behind the title bar. They do not scroll when no visible row changed its place in the
+list, or when the list is at its start, where new rows should show.
 
 **A rebase past the new end** (R2a review, §28 revision 104 item 31). When the list has shrunk so that
 the viewport's pages lie at or past the total the server now reports, the rebase re-anchors on the
@@ -4903,10 +4938,12 @@ footer, because a grid that simply stops reads as finished — and with a total 
 and offline on Android, and on Apple only over a list with no rows. `unverified(noEpoch)` is stated once per account, not per list.
 
 **Rows carry playability**, a tri-state that is both a badge and a filter predicate: `downloaded`,
-`streamable` (online), `unavailable offline`. Offline, an unavailable row is dimmed **and** badged
-**and** its accessibility label says why (never colour alone); tapping it says something — "Not
-downloaded. It'll play when you reconnect." — rather than silently doing nothing or jumping to the
-next playable track. Context menus hide actions that cannot work offline instead of dimming them.
+`streamable` (online), `unavailable offline`. Offline, an unavailable row is dimmed, its
+accessibility label says why, and tapping it says something — "Not downloaded. It'll play when you
+reconnect." — rather than silently doing nothing or jumping to the next playable track. On Apple a
+song's row carries no words of its own about it: the page's one connection line gives the reason, and
+the songs that do play keep their download mark, so colour is never the only sign. Android and search
+results also badge the row. Context menus hide actions that cannot work offline instead of dimming them.
 User-facing words are "Available offline", "Downloaded" and "Not available offline"; never "cached"
 or "sync".
 
@@ -4945,6 +4982,8 @@ Its rows cannot drive look-ahead or anchors. The checked page replaces the previ
    included — is reported and never skips the next outbox or step 2;
 2. read the catalog epoch (two requests); a changed epoch makes every cached catalog read stale by
    comparison (§16.11 rule 2);
+   **the server is there from this answer on**: the shell and the player are told now, not after the
+   steps below, and rows read as streamable;
 3. revalidate the visible screen (§16.11 rule 3) — which, for a window whose stored epoch differs,
    is the rebase of §16.12 — and re-read, once, each list that a flush run while the reader was
    offline changed on the server and could not re-read then, unless this step revalidated a screen
@@ -8569,6 +8608,78 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-22 — The server counts as there when it answers, and a dropout no longer ends the queue (§14.5.1, §16.14).**
+OBSERVED on an iPhone on good Wi-Fi: opening the app took six seconds to say it was connected. The
+server had answered after one; the reader then read twelve home shelves one after another and reported
+the connection last. Open screens are now read side by side, one request below the bound so that a page
+opened meanwhile does not wait, and the answer is told first. While the saved account signs in, songs read
+as streamable, and one tapped then waits for the sign-in. It goes on waiting while a server that did not
+answer is tried again, for as long as a dropout is waited for, and Next, Previous and Up Next keep the
+wait; a refusal, Cancel or a saved song ends it. Separately, a song that ended while the
+server was away, or a Next pressed then, finished the queue when no later song was on the device, so
+the music did not come back with the server. The queue now moves on and holds. Android keeps its
+earlier behaviour for both.
+
+**2026-12-22 — Dulcet Server's journal keeps one row per entity, and home shelves start from the listener (§29, §30).**
+OBSERVED on a server with 39,766 songs: the change journal held 39.5 million rows, 8 GB, because every
+row was kept for the whole retention time and any new or changed folder picture journalled every song.
+Readers only ever took an entity's newest row. A later change to a catalog entity now replaces its
+earlier row, a picture journals the albums, artists and songs that show it, and a journal that has
+already grown is rebuilt once at start; no cursor, revision or instance id changes. The personal
+shelves of `getDulcetHome` read every song for each shelf, 100–250 ms warm and 4.5 s after a quiet spell. They now
+start from what the listener has played, starred or rated, with the same results.
+
+**2026-12-22 — A chosen letter goes to the top, and rows arriving above hold the list still (§16.12).**
+OBSERVED on an iPhone against Dulcet Server: choosing D, S or T in Songs left the list two to a dozen rows
+early. The app kept the visible rows by position, which a jump reuses before the old rows have left, and
+held its place by the first visible row, which is behind the title bar. It now keeps them by identity,
+anchors only on a row the screen can hold where it is, and leaves the list alone when nothing moved.
+
+**2026-12-22 — Songs that cannot play offline are dimmed, and a long sign-in says so (§16.14).**
+OBSERVED on an iPhone with every packet dropped: Library > Songs wrote “Streaming unavailable” in the
+warning colour on each row that was not downloaded, which cut titles short, while the page gave no
+reason for as long as the sign-in was running. On Apple such a song now has its title in the secondary
+colour and its cover faded, with no label, on every surface that uses the shared song row. VoiceOver
+still reads “Unavailable offline” or “Streaming unavailable”, and a tap still says when it will play.
+A saved account whose sign-in has run for five seconds shows “Connecting to the server…”, with no
+action, until the server answers or the attempt fails. A connection line already on screen changes
+its words at once instead of leaving for its next delay. Android keeps its badges.
+
+**2026-12-22 — Titles that start with a number or a sign sort after Z (§16.11, §29).** Dulcet Server
+stores a sort key for every song title, album name, album artist and artist name (schema v15): letters
+of any script first, with case and accents folded, then numbers and signs. `/rest` and Dulcet API lists
+in title or name order both use it, and the first start after the update moves the scan clock so pages
+read under the earlier order are read again. An unfiltered Dulcet API list in that order is read from an
+index instead of sorting the catalog for each page. A song is ordered by its own title in both APIs.
+List cursors carry the order they were made for, and one from before the change answers
+`410 cursor-expired`. Apps sort downloads and My Library the same way. Their letter index finds `#` at
+whichever end the server keeps it, since other servers put numbers first. Measured on a synthetic
+catalog of 39,766 songs: the update takes about one second.
+
+**2026-12-21 — Download quality, separate from streaming quality (§12.5, §14.5)**
+
+Downloads on Apple now have their own per-device quality preference (`DownloadQuality` in core,
+`DulcetCoreDownloadQuality` stored in `dulcet.downloadQuality` beside streaming quality, published
+through `DulcetPresentationStore`): Original (default), 320, 256, 192, 128 or 96 kbps, never
+Automatic. Settings groups streaming and download quality under one **Audio Quality** section
+(iPhone/iPad: Cellular Streaming, Wi-Fi Streaming, Downloads; macOS: Streaming, Streaming on Limited
+Networks, Downloads; Apple TV keeps its two streaming rows). Retained downloads keep one row per
+song under `DownloadIdentity.ORIGINAL_PROFILE` while `download_policy_state` (SQLDelight schema
+v20) stores `delivered_codec`, `delivered_bitrate_kbps` and in-flight `transfer_quality` beside it,
+preserving all download lookups, Automatic Downloads, storage counts, removal and `.atmos.m4a`
+sidecars. Transfers starting under a cap resolve through `PlaybackResolveRequest.withDownloadQuality`
+(fetching `format=raw` when the song's bitrate is at or below the cap, otherwise `stream` with
+`format=mp3&maxBitRate=<cap>` and no `estimateContentLength`), accept unknown-length strictly framed
+and estimated-length answers while rejecting envelopes, truncated exact lengths, wrong containers
+and 429 `Retry-After` under the existing refused-song retry rules, and restart interrupted
+transcodes from byte zero unless the server advertises `dulcetMp3Ranges` v1. Now Playing reports the
+downloaded file's codec and bitrate (for example, `MP3 256 kbps`, not `FLAC`) both while playing and
+at rest. **OBSERVED** in core `DownloadQualityTest` (JVM and `macosArm64Test`), `DulcetKitTests`
+(`StreamingQualityTests`), `DulcetCorePlaybackSystemTests` against a loopback HTTP fixture, and
+`migration_gate.py` v20, and on an iPhone against Dulcet Server: with Downloads at 256 kbps a song
+arrived as `MP3 256 kbps` and played with every packet dropped. The Mac's Settings rows and a download
+under a cap from another OpenSubsonic server remain **ASSUMED**.
+
 **2026-12-21 — Dolby Atmos is switched where the song plays (§29.4).** The mark in Now Playing on iPhone, iPad
 and Mac becomes a menu, Dolby Atmos or Stereo, on every song with a mix, and the song changes in place within
 its listen. Automatic on a Mac follows Apple's list of outputs instead of the channel count alone.
@@ -10040,7 +10151,7 @@ These workflow envelopes supersede the earlier calibration; no feature status is
 
 **2026-10-29 - TV streaming-quality network labels**
 
-TV uses On Most Networks and On Limited Networks for the existing unmetered and metered streaming
+TV uses Streaming and Streaming on Limited Networks for the existing unmetered and metered streaming
 preferences, as Mac does. TV presents each network preference as a native link to its quality
 choices. The preference values and network classification policy are unchanged.
 
@@ -17469,7 +17580,8 @@ apps use `start=now`, not a snapshot. The OpenSubsonic path keeps every rule it 
   audio-content fingerprint that ignores tags, plus a path mapping for moves), with existing ids
   carried over.
 - Write a journal row in the same transaction as every catalog and user-state change, and keep at
-  least 90 days of it. Keep `instanceId` outside the database, regenerate it whenever journal
+  least 90 days of it. A catalog entity needs only its newest row: the feed skips one with a later row
+  for the same entity. Keep `instanceId` outside the database, regenerate it whenever journal
   continuity cannot be proven (a restore, a copy, a rollback), and embed it in cursors, revisions
   and ETags. Mint ids randomly so a restore can never reissue one. Keep the merge mapping for as
   long as the server runs. Signed media URLs live six hours; signed artwork URLs a week.

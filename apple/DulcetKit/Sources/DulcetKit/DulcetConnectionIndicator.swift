@@ -6,6 +6,8 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
         case deviceOffline
         case serverUnreachable
         case connectionFailed
+        /// Signing in to the saved server, with nothing known about it yet.
+        case connecting
     }
 
     public let cause: Cause
@@ -15,15 +17,30 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
         case .deviceOffline: DulcetStrings.readerPageOffline
         case .serverUnreachable: DulcetStrings.readerPageServerUnreachable
         case .connectionFailed: DulcetStrings.connectionFailed
+        case .connecting: DulcetStrings.connecting
         }
     }
 
-    public var symbol: String { cause == .deviceOffline ? "wifi.slash" : "exclamationmark.circle" }
-    public var offersRetry: Bool { cause != .deviceOffline }
+    public var symbol: String {
+        switch cause {
+        case .deviceOffline: "wifi.slash"
+        case .serverUnreachable, .connectionFailed: "exclamationmark.circle"
+        case .connecting: "arrow.triangle.2.circlepath"
+        }
+    }
+    public var offersRetry: Bool { cause != .deviceOffline && cause != .connecting }
 
     /// The path monitor has its own grace. Wait for unanswered requests too, so a
-    /// handoff or a delayed response that clears the failure does not flash a message.
-    var presentationDelay: Duration { cause == .serverUnreachable ? .seconds(3) : .zero }
+    /// handoff or a delayed response that clears the failure does not flash a message. An
+    /// ordinary sign-in ends before its line is due; one on a dead connection can take a minute,
+    /// with every song that is not on the device already dimmed.
+    var presentationDelay: Duration {
+        switch cause {
+        case .serverUnreachable: .seconds(3)
+        case .connecting: .seconds(5)
+        case .deviceOffline, .connectionFailed: .zero
+        }
+    }
 
     /// A read can fail while the broader session is still connected. Its fallback is
     /// evidence about the server, while only the platform can establish no network path.
@@ -40,7 +57,7 @@ public struct DulcetConnectionIndicator: Equatable, Sendable {
         if let connectionFailure {
             return .init(cause: connectionFailure.isTransportFailure ? .serverUnreachable : .connectionFailed)
         }
-        if connecting { return nil }
+        if connecting { return mode == .deviceOnly ? .init(cause: .connecting) : nil }
         if mode == .deviceOnly || serverReadFailed { return .init(cause: .serverUnreachable) }
         return nil
     }

@@ -516,7 +516,9 @@ internal class BoundSeenCache internal constructor(
     }
     internal fun depthValue(category: String, rawId: String): String? =
         depthQueries.selectEntry(serverId, category, rawId).executeAsOneOrNull()
-    internal fun localTracks(): List<CachedTrack> = depthQueries.localTracks(serverId).executeAsList().mapNotNull { track(it) }
+    internal fun localTracks(): List<CachedTrack> = depthQueries.localTracks(serverId).executeAsList()
+        .mapNotNull { track(it) }
+        .sortedWith(compareBy<CachedTrack> { catalogSortKey(it.record?.title.orEmpty(), stripArticles = false) }.thenBy { it.rawId })
 
 
     /**
@@ -933,6 +935,16 @@ internal class BoundSeenCache internal constructor(
                     auth_generation = dl.auth_generation,
                     updated_at_wall_clock = dl.updated_at_wall_clock,
                 )
+                if (dl.delivered_codec != null || dl.delivered_bitrate_kbps != null) {
+                    downloadsQueries.updateDownloadDeliveredFormat(
+                        expected_container = dl.expected_container,
+                        delivered_codec = dl.delivered_codec,
+                        delivered_bitrate_kbps = dl.delivered_bitrate_kbps,
+                        server_id = serverId,
+                        raw_id = newTrack.rawId,
+                        transcode_profile = dl.transcode_profile,
+                    )
+                }
                 if (retention != null) {
                     offlineQueries.upsertRetention(
                         serverId,
@@ -1159,16 +1171,23 @@ internal class BoundSeenCache internal constructor(
 
     /** Every cached album, for the local "Available offline" view (§16.14), sorted locally. */
     fun localAlbums(): List<CachedAlbum> =
-        queries.selectLocalAlbums(serverId, -1).executeAsList().map { it.toCached(credits("album", it.raw_id)) }
+        queries.selectLocalAlbums(serverId, -1).executeAsList()
+            .map { it.toCached(credits("album", it.raw_id)) }
+            .sortedWith(compareBy<CachedAlbum> { catalogSortKey(it.record.title, stripArticles = true) }.thenBy { it.record.rawId })
 
     /** A bounded first paint of the catalog uses the primary credit, just as a grid page does. */
     fun previewAlbums(limit: Int): List<CachedAlbum> =
-        queries.selectLocalAlbums(serverId, limit.toLong()).executeAsList().map {
-            it.toCached(primaryCredit(CreditRole.AlbumArtist, it.artist_name, it.artist_raw_id))
-        }
+        queries.selectLocalAlbums(serverId, -1).executeAsList()
+            .sortedWith(compareBy<com.legitimateapps.dulcet.database.Cache_album> { catalogSortKey(it.title, stripArticles = true) }.thenBy { it.raw_id })
+            .take(limit.coerceAtLeast(0))
+            .map {
+                it.toCached(primaryCredit(CreditRole.AlbumArtist, it.artist_name, it.artist_raw_id))
+            }
 
     fun localArtists(): List<CachedArtist> =
-        queries.selectLocalArtists(serverId).executeAsList().map { it.toCached() }
+        queries.selectLocalArtists(serverId).executeAsList()
+            .map { it.toCached() }
+            .sortedWith(compareBy<CachedArtist> { catalogSortKey(it.record.name, stripArticles = true) }.thenBy { it.record.rawId })
 
     /**
      * A whole window's members with their entities, in server order, in one statement per item

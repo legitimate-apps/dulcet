@@ -1039,6 +1039,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '410':
+          $ref: '#/components/responses/CursorExpired'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         default:
@@ -1131,6 +1133,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/CursorExpired'
         default:
           $ref: '#/components/responses/Default'
 
@@ -1195,6 +1199,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '410':
+          $ref: '#/components/responses/CursorExpired'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         default:
@@ -1306,6 +1312,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '410':
+          $ref: '#/components/responses/CursorExpired'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         default:
@@ -5916,7 +5924,11 @@ components:
             title: Too many requests.
             status: 429
     CursorExpired:
-      description: The sync cursor is older than retention, from another server instance (a restore), ahead of the journal, or the server could not express a visibility change. Resync from `start=snapshot` or `start=now`.
+      description: >-
+        The sync cursor is older than retention, from another server instance (a restore), ahead of the
+        journal, or the server could not express a visibility change. Resync from `start=snapshot` or
+        `start=now`. A list cursor made before the server changed that list's order answers the same
+        way; read the list again from its first page.
       content:
         application/problem+json:
           schema:

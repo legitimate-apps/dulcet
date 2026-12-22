@@ -147,12 +147,24 @@ internal fun sortLibraryItems(items: List<LibraryItem>, sort: String, filter: St
     }
     val needle = if (filter.lowercase() in setOf("all", "favorites", "favourites", "starred", "downloaded")) "" else normalizeSearchText(filter.removePrefix("text:").trim())
     val filtered = if (needle.isEmpty()) scoped else scoped.filter { needle in normalizeSearchText(title(it) + " " + artist(it)) }
+    fun sortKey(item: LibraryItem): String = when (item) {
+        is LibraryItem.Album -> catalogSortKey(item.title, stripArticles = true)
+        is LibraryItem.Artist -> catalogSortKey(item.name, stripArticles = true)
+        is LibraryItem.Track -> catalogSortKey(item.title.orEmpty(), stripArticles = false)
+        is LibraryItem.Playlist -> catalogSortKey(item.name, stripArticles = false)
+        is LibraryItem.Genre -> catalogSortKey(item.rawId, stripArticles = false)
+    }
+    fun artistSortKey(item: LibraryItem): String = when (item) {
+        is LibraryItem.Album -> catalogSortKey(item.artistName.orEmpty(), stripArticles = false)
+        is LibraryItem.Track -> catalogSortKey(item.artistName.orEmpty(), stripArticles = false)
+        else -> sortKey(item)
+    }
     val comparator = when (sort.lowercase()) {
-        "titledescending" -> compareByDescending<LibraryItem> { title(it).lowercase() }
-        "artist", "alphabeticalbyartist" -> compareBy<LibraryItem> { artist(it).lowercase() }.thenBy { title(it).lowercase() }
+        "titledescending" -> compareByDescending<LibraryItem> { sortKey(it) }
+        "artist", "alphabeticalbyartist" -> compareBy<LibraryItem> { artistSortKey(it) }.thenBy { sortKey(it) }
         "mostplayed", "frequent" -> compareByDescending<LibraryItem> { when (it) { is LibraryItem.Track -> it.playCount ?: 0; is LibraryItem.Album -> it.playCount ?: 0; else -> 0 } }
         "year", "releasedate", "byyear" -> compareByDescending<LibraryItem> { (it as? LibraryItem.Album)?.originalReleaseDate ?: (it as? LibraryItem.Album)?.year?.toString().orEmpty() }
-        else -> compareBy<LibraryItem> { title(it).lowercase() }
+        else -> compareBy<LibraryItem> { sortKey(it) }
     }
     return if (sort.lowercase() == "recentlyadded") filtered else filtered.sortedWith(comparator.thenBy { it.rawId })
 }
@@ -197,7 +209,7 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
                 val tracks = reader.downloads.downloadedTrackRawIds(cache.serverId).mapNotNull(cache::track)
                 if (current == LibraryQuery.DownloadedAlbums) {
                     tracks.mapNotNull { it.record?.albumRawId }.distinct().mapNotNull(cache::album)
-                        .sortedWith(compareBy<CachedAlbum> { it.record.title.lowercase() }.thenBy { it.record.rawId })
+                        .sortedWith(compareBy<CachedAlbum> { catalogSortKey(it.record.title, stripArticles = true) }.thenBy { it.record.rawId })
                         .map { CachedListRow(0, CacheItemKind.Album, album = it) }
                 } else {
                     // The album artist, as the albums are shelved; a song without one by its artist.
@@ -216,12 +228,12 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
                         val releases = songs.mapNotNull { it.second }.distinct()
                         artist.copy(record = artist.record.copy(albumCount = releases.size.takeIf { it > 0 }))
                     }
-                        .sortedWith(compareBy<CachedArtist> { it.record.name.lowercase() }.thenBy { it.record.rawId })
+                        .sortedWith(compareBy<CachedArtist> { catalogSortKey(it.record.name, stripArticles = true) }.thenBy { it.record.rawId })
                         .map { CachedListRow(0, CacheItemKind.Artist, artist = it) }
                 }
             }
             LibraryQuery.DownloadedPlaylists -> reader.downloads.downloadedPlaylistRawIds(cache.serverId).mapNotNull(cache::playlist)
-                .sortedWith(compareBy<CachedPlaylist> { it.record.name.lowercase() }.thenBy { it.record.rawId })
+                .sortedWith(compareBy<CachedPlaylist> { catalogSortKey(it.record.name, stripArticles = false) }.thenBy { it.record.rawId })
                 .map { CachedListRow(0, CacheItemKind.Playlist, playlist = it) }
             LibraryQuery.Pinned -> cache.depthQueries.selectUserEntries(cache.serverId).executeAsList().filter { it.category.startsWith("pin.") }.mapNotNull { pin ->
                 when (pin.category) {
@@ -255,14 +267,23 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
     override fun setViewport(firstIndex: Int, lastIndex: Int) { reader.checkConfined() }
 }
 
-internal fun LibraryReader.applyCategory(items: List<LibraryItem>, category: String, fallbackSort: String? = null, fallbackFilter: String = "all"): List<LibraryItem> {
+internal fun LibraryReader.applyCategory(
+    items: List<LibraryItem>,
+    category: String,
+    fallbackSort: String? = null,
+    fallbackFilter: String = "all",
+    preserveServerTitleOrder: Boolean = false,
+): List<LibraryItem> {
     val saved = cache.depthValue("category", category.lowercase())
     if (saved == null && fallbackSort == null && fallbackFilter in setOf("", "all")) return items
     val state = cache.libraryDepthState()
     val sort = if (saved != null) state.sort(category) else fallbackSort ?: "recentlyAdded"
     val filter = if (saved != null) state.filter(category) else fallbackFilter
-    // Album server sorting is already in its request; a loaded window must retain that order.
-    val effectiveSort = if (category == "albums") "recentlyAdded" else sort
+    // A server-ordered window already carries the server's title order; re-sorting one page
+    // locally would reshuffle leading '#' rows on older servers into the middle of the alphabet.
+    val keepsServerOrder = category == "albums" || (preserveServerTitleOrder && sort.lowercase() == "title")
+    if (keepsServerOrder && filter.lowercase() in setOf("", "all")) return items
+    val effectiveSort = if (keepsServerOrder) "recentlyAdded" else sort
     val filtered = sortLibraryItems(items, effectiveSort, if (filter == "downloaded") "all" else filter)
     val sorted = if (sort.lowercase() in setOf("year", "releasedate", "byyear") && category != "albums") {
         val albums = cache.localAlbums().associate { it.record.rawId to (it.record.originalReleaseDate ?: it.record.year?.toString().orEmpty()) }

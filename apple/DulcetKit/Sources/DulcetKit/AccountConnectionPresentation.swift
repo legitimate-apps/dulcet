@@ -739,6 +739,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var reconnectForeground = true
     private var reconnectReachable = true
     private var savedReconnectEnabled = false
+    private var savedConnectionPending = false
+    /// The first sign-in found no server and is tried again by itself, until it connects or is refused.
+    private var savedConnectionTriesAgain = false
+    /// The last answer allows another try. Cancel, and a refusal, do not.
+    private var reconnectWillRepeat = false
     private var generation = 0
     private let localNetworkAccess: (any DulcetLocalNetworkAccessProbing)?
     /// Watching for local-network access to be granted after a connection it blocked.
@@ -1021,7 +1026,24 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         if restoredForReader != nil {
             savedReconnectEnabled = true
             requestSavedReconnect()
+            if currentSnapshot.accountConnection == .connecting { setSavedConnectionPending(true, triesAgain: false) }
         }
+    }
+
+    /// The first sign-in after opening the app. Until it ends, songs read as they will once it
+    /// has, and one tapped now waits for it. Once the server is known to be away, a song tapped
+    /// then is not kept waiting, but one that already waits goes on waiting for the next try.
+    private func setSavedConnectionPending(_ pending: Bool, triesAgain: Bool) {
+        guard pending != savedConnectionPending || triesAgain != savedConnectionTriesAgain else { return }
+        if pending != savedConnectionPending { librarySession?.setConnectionPending(pending) }
+        savedConnectionPending = pending
+        savedConnectionTriesAgain = triesAgain
+        playbackController?.setConnectionPending(pending, triesAgain: triesAgain)
+    }
+
+    private func noteSavedConnection(_ status: DulcetAccountConnectionStatus) {
+        guard savedConnectionPending || savedConnectionTriesAgain, status != .connecting else { return }
+        setSavedConnectionPending(false, triesAgain: reconnectWillRepeat && savedReconnectEnabled)
     }
 
     private func cancelReconnectRetry() {
@@ -1247,6 +1269,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         let operation = activeOperation
         activeOperation = nil
         operation?.cancel()
+        reconnectWillRepeat = false
         publishSavedAccountOrIdle(form: currentSnapshot.accountForm)
     }
 
@@ -1589,6 +1612,9 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             answered = true
             guard let self, self.generation == submissionGeneration else { return }
             self.activeOperation = nil
+            self.reconnectWillRepeat = if case let .failed(failure) = outcome {
+                failure.kind != .transportCancelled && failure.automaticRetryFloor != nil
+            } else { false }
             if inPlace {
                 self.completeInPlace(outcome, request: request, automatic: automatic,
                     savedAuthentication: savedAuthentication)
@@ -1679,6 +1705,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         _ failure: DulcetAccountFailurePresentation,
         automatic: Bool
     ) -> DulcetAccountConnectionStatus {
+        reconnectWillRepeat = failure.automaticRetryFloor != nil
         if automatic, failure.automaticRetryFloor != nil, let savedServerName {
             return .saved(serverName: savedServerName)
         }
@@ -1857,6 +1884,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             refusedQueueEdits: refusedQueueEdits,
             queueEditConfirmation: queueEditConfirmation
         )
+        noteSavedConnection(status)
         snapshotHandler?(currentSnapshot)
     }
 

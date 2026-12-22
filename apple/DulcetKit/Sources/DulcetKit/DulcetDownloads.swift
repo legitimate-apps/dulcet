@@ -33,6 +33,18 @@ public struct DulcetDownloadRemovalOutcome: Sendable, Equatable {
     }
 }
 
+public struct DulcetDownloadedAudioFormat: Sendable, Equatable {
+    public let container: DulcetAudioContainer
+    public let codec: String?
+    public let bitRateKbps: Int?
+
+    public init(container: DulcetAudioContainer, codec: String? = nil, bitRateKbps: Int? = nil) {
+        self.container = container
+        self.codec = codec
+        self.bitRateKbps = bitRateKbps
+    }
+}
+
 public struct DulcetOfflinePlaybackAsset: Sendable {
     public let expectedContainer: DulcetAudioContainer
     public let exactByteLength: Int64
@@ -42,13 +54,20 @@ public struct DulcetOfflinePlaybackAsset: Sendable {
     public let cachedQuality: String?
     public let isStreamCache: Bool
     public let localMix: DulcetLocalMix?
+    /// What a retained download actually holds (spec §14.5): codec wire name and cap bitrate when transcoded.
+    public let deliveredCodec: String?
+    public let deliveredBitRateKbps: Int?
     public var isAtmos: Bool { localMix != nil }
 
     public init(
         expectedContainer: DulcetAudioContainer,
         exactByteLength: Int64,
         resource: any DulcetPlaybackResourceLoading,
-        isStreamCache: Bool = false, cachedQuality: String? = nil, localMix: DulcetLocalMix? = nil
+        isStreamCache: Bool = false,
+        cachedQuality: String? = nil,
+        localMix: DulcetLocalMix? = nil,
+        deliveredCodec: String? = nil,
+        deliveredBitRateKbps: Int? = nil
     ) {
         precondition(exactByteLength >= 0)
         self.expectedContainer = expectedContainer
@@ -57,6 +76,8 @@ public struct DulcetOfflinePlaybackAsset: Sendable {
         self.localMix = localMix
         self.cachedQuality = cachedQuality
         self.isStreamCache = isStreamCache
+        self.deliveredCodec = deliveredCodec
+        self.deliveredBitRateKbps = deliveredBitRateKbps
     }
 }
 
@@ -97,6 +118,8 @@ public protocol DulcetDownloadControlling: AnyObject {
     func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool
     func refreshWaitingAlbums()
     func status(for id: DulcetProviderItemID) -> DulcetDownloadState
+    /// Stored container, codec and bitrate for a completed download without opening its file.
+    func downloadedAudioFormat(for id: DulcetProviderItemID) -> DulcetDownloadedAudioFormat?
     func offlinePlaybackAsset(for track: DulcetTrack) -> DulcetOfflinePlaybackAsset?
     func offlinePlaybackAsset(for track: DulcetTrack, preferredQualityWireName: String,
                               allowLowerQualityFallback: Bool, asksForAtmos: Bool) -> DulcetOfflinePlaybackAsset?
@@ -143,6 +166,7 @@ public extension DulcetDownloadControlling {
     @discardableResult
     func removeDownloads(_ ids: [DulcetProviderItemID]) -> DulcetDownloadRemovalOutcome { .init() }
     func verifyStoredFiles() {}
+    func downloadedAudioFormat(for id: DulcetProviderItemID) -> DulcetDownloadedAudioFormat? { nil }
     func offlinePlaybackAsset(for track: DulcetTrack, preferredQualityWireName: String,
                               allowLowerQualityFallback: Bool, asksForAtmos: Bool) -> DulcetOfflinePlaybackAsset? {
         offlinePlaybackAsset(for: track, preferredQualityWireName: preferredQualityWireName,

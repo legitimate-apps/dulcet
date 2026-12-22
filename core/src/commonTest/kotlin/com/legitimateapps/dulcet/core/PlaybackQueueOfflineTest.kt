@@ -110,6 +110,91 @@ class PlaybackQueueOfflineTest {
     }
 
     @Test
+    fun aQueueThatCanWaitForItsServerMovesOnInsteadOfEndingWhenNothingFurtherIsHere() = withQueue { queue, available ->
+        queue.waitsForServer = true
+        available += listOf("first", "second", "third")
+        val start = assertNotNull(queue.replaceAndStart(request(listOf("first", "second", "third"))).startDirective)
+        available.clear()
+        // The song ends during the dropout: the next one is current, for the owner to hold.
+        val second = assertNotNull(
+            queue.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(start.attemptId, 180.seconds)).startDirective,
+        )
+        assertEquals("second", second.itemId.rawId)
+        // Next and Previous then move one song, exactly as they do online.
+        val third = assertNotNull(queue.nextForSession(second.playbackSessionId, shouldAutoPlay = true).startDirective)
+        assertEquals("third", third.itemId.rawId)
+        val back = assertNotNull(queue.previousForSession(third.playbackSessionId, shouldAutoPlay = false).startDirective)
+        assertEquals("second", back.itemId.rawId)
+        assertEquals(false, back.shouldAutoPlay)
+        // Its request finding the server away leaves it current rather than ending the queue.
+        val failed = queue.recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(back.attemptId, DomainError.Transport.Unreachable))
+        assertNull(failed.startDirective)
+        assertEquals(back.playbackSessionId, failed.snapshot.currentSession?.playbackSessionId)
+        // The last song still ends the queue.
+        val last = assertNotNull(queue.nextForSession(back.playbackSessionId, shouldAutoPlay = true).startDirective)
+        val finished = queue.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(last.attemptId, 180.seconds))
+        assertNull(finished.startDirective)
+        assertNull(finished.snapshot.currentSession)
+    }
+
+    @Test
+    fun repeatOneAndTheEndOfQueueTimerWaitForTheServerToo() = withQueue { queue, available ->
+        queue.waitsForServer = true
+        val ids = listOf("first", "second")
+        available += ids
+        val start = assertNotNull(queue.replaceAndStart(request(ids)).startDirective)
+        available.clear()
+        // The timer stops after the last song, and a dropout does not make this one the last.
+        queue.setStopPoint(PlaybackStopPoint.EndOfQueue)
+        val second = queue.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(start.attemptId, 180.seconds))
+        assertEquals("second", second.startDirective?.itemId?.rawId)
+        assertEquals(false, second.stopPointReached)
+        val ended = queue.recordPlaybackEvent(
+            PlaybackEngineEvent.EndedNaturally(assertNotNull(second.startDirective).attemptId, 180.seconds),
+        )
+        assertEquals(true, ended.stopPointReached)
+        assertNull(ended.startDirective)
+
+        available += ids
+        val again = assertNotNull(queue.replaceAndStart(request(ids)).startDirective)
+        while (queue.snapshot().repeatMode != QueueRepeatMode.One) queue.cycleRepeatMode()
+        available.clear()
+        val repeated = queue.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(again.attemptId, 180.seconds))
+        assertEquals("first", repeated.startDirective?.itemId?.rawId, "Repeat One is the same song again, once it can play")
+    }
+
+    /** What follows the last chosen song is AutoPlay's, and out of reach: the timer still ends the queue. */
+    @Test
+    fun theEndOfQueueTimerStopsBeforeAnAutoplaySongThatIsOutOfReach() = withQueue { queue, available ->
+        queue.waitsForServer = true
+        available += listOf("chosen", "picked")
+        queue.setAutoplay(true)
+        val start = assertNotNull(queue.replaceAndStart(request(listOf("chosen"))).startDirective)
+        queue.appendAutoplay(
+            assertNotNull(queue.takeAutoplayRequest()).key,
+            listOf(PlaybackQueueItem(ProviderItemId("account", "picked"), 180.seconds)),
+        )
+        assertEquals(2, queue.snapshot().entries.size, "fixture")
+        queue.setStopPoint(PlaybackStopPoint.EndOfQueue)
+        available.clear()
+        val ended = queue.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(start.attemptId, 180.seconds))
+        assertEquals(true, ended.stopPointReached)
+        assertNull(ended.startDirective)
+        assertNull(ended.snapshot.currentSession, "the queue neither moved nor finished")
+    }
+
+    @Test
+    fun aSongOnThisDeviceStillComesBeforeWaitingForTheServer() = withQueue { queue, available ->
+        queue.waitsForServer = true
+        val ids = listOf("first", "remote", "saved")
+        available += ids
+        val start = assertNotNull(queue.replaceAndStart(request(ids)).startDirective)
+        available -= "remote"
+        val advanced = queue.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(start.attemptId, 180.seconds))
+        assertEquals("saved", advanced.startDirective?.itemId?.rawId)
+    }
+
+    @Test
     fun aPreloadedEntryThatBecomesUnavailableIsDiscardedBeforeHandover() = withQueue { queue, available ->
         available += listOf("first", "next", "last")
         val start = assertNotNull(queue.replaceAndStart(request(listOf("first", "next", "last"))).startDirective)

@@ -74,8 +74,68 @@ struct DulcetReaderScreen<Content: View>: View {
 extension View {
     /// Reports a row's visibility, which is how a window learns its viewport and extends.
     func dulcetReaderRow(_ index: Int, in model: DulcetLibraryWindowModel) -> some View {
-        onAppear { model.rowAppeared(index) }
-            .onDisappear { model.rowDisappeared(index) }
+        modifier(DulcetReaderRowReport(
+            index: index,
+            id: model.rowID(at: index),
+            measures: (model.window?.leadingOffset ?? 0) > 0,
+            model: model
+        ))
+    }
+}
+
+private struct DulcetReaderRowReport: ViewModifier {
+    let index: Int
+    let id: DulcetProviderItemID?
+    /// Only while rows can arrive above this one, which the list must then hold in place.
+    let measures: Bool
+    let model: DulcetLibraryWindowModel
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { model.rowAppeared(index, id: id) }
+            .onDisappear { model.rowDisappeared(id: id) }
+            .onGeometryChange(for: CGRect?.self) { [measures] in
+                measures ? $0.frame(in: .global) : nil
+            } action: {
+                model.rowMoved(id: id, to: $0)
+            }
+    }
+}
+
+/// Scrolls a page's list where its window asks: to a letter, or to hold its place.
+private struct DulcetListAnchoring: ViewModifier {
+    let model: DulcetLibraryWindowModel?
+    let proxy: ScrollViewProxy
+
+    func body(content: Content) -> some View {
+        content
+            // Screen coordinates: a named space on a `List` ignores the bar above it.
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model?.listFrame = $0 }
+            .onChange(of: model?.anchorRequest) { _, request in
+                guard let model, let request else { return }
+                scroll(to: request)
+                // The rows around the anchor can arrive with the request. A list that has not laid
+                // them out yet stops somewhere else, so look again once it has.
+                Task { @MainActor in
+                    for delay in [0, 60, 60] {
+                        if delay == 0 { await Task.yield() } else { try? await Task.sleep(for: .milliseconds(delay)) }
+                        guard model.anchorRequest == request else { return }
+                        // Holding a place never pulls back a list the person is scrolling.
+                        let landed = model.distance(from: request)
+                        if let landed, landed.points <= (request.isChosen ? 1 : landed.rowHeight) { continue }
+                        scroll(to: request)
+                    }
+                }
+            }
+    }
+
+    private func scroll(to request: DulcetListAnchorRequest) {
+        let anchor: UnitPoint = switch request.alignment {
+        case .top: .top
+        case .middle: .center
+        case .bottom: .bottom
+        }
+        proxy.scrollTo(request.id, anchor: anchor)
     }
 }
 
@@ -200,6 +260,7 @@ extension DulcetPresentationStore {
 
 /// The common connection message. A different or withdrawn cause cancels the pending
 /// presentation, and a confirmed loss of the device's path has already waited in the session.
+/// A line already on screen changes its words at once.
 struct DulcetConnectionStatus: View {
     let indicator: DulcetConnectionIndicator?
     var identifier = "dulcet.destination.status"
@@ -208,11 +269,11 @@ struct DulcetConnectionStatus: View {
     var accountBannerOpaque: Bool? = nil
     var freshness: String? = nil
     var offlineTitle: String? = nil
-    @State private var settled: DulcetConnectionIndicator?
+    @State private var isShown = false
 
     var body: some View {
         ZStack(alignment: .leading) {
-            if let indicator, indicator.presentationDelay == .zero || indicator == settled {
+            if let indicator, indicator.presentationDelay == .zero || isShown {
                 let title = indicator.cause == .deviceOffline ? offlineTitle ?? indicator.title : indicator.title
                 let status = DulcetDestinationStatus(title: title, symbol: indicator.symbol, identifier: identifier,
                     retryIdentifier: retryIdentifier, retry: indicator.offersRetry ? retry : nil)
@@ -227,11 +288,11 @@ struct DulcetConnectionStatus: View {
             }
         }
         .task(id: indicator) {
-            settled = nil
-            guard let indicator, indicator.presentationDelay != .zero else { return }
+            guard let indicator else { isShown = false; return }
+            guard !isShown else { return }
             do {
-                try await Task.sleep(for: indicator.presentationDelay)
-                if !Task.isCancelled { settled = indicator }
+                if indicator.presentationDelay != .zero { try await Task.sleep(for: indicator.presentationDelay) }
+                if !Task.isCancelled { isShown = true }
             } catch {
                 // The cause cleared or the screen went away.
             }
@@ -1230,7 +1291,8 @@ struct DulcetReaderListRow: View {
 }
 
 /// A track in an album, a playlist, a genre or the favourites. A track that cannot play offline
-/// is dimmed and labelled, and tapping it says why rather than doing nothing (§16.14).
+/// is dimmed, its accessibility label says why, and so does tapping it (§16.14). The page's one
+/// connection line says it for the whole list, so no row repeats it.
 struct DulcetReaderTrackRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(DulcetPresentationStore.self) private var store
@@ -1857,7 +1919,8 @@ struct DulcetReaderListPage<Content: View>: View {
     var titleInHeader = false
     var sectionSpacing: CGFloat = DulcetSpacing.md
     var freshness: DulcetReaderFreshness? = nil
-    var anchorRequest: (id: DulcetProviderItemID, sequence: Int)? = nil
+    /// The window this page scrolls, when it can be asked to move.
+    var windowModel: DulcetLibraryWindowModel? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
     var albumArtwork: DulcetArtwork? = nil
     @State private var titleAboveViewport = false
@@ -1887,11 +1950,7 @@ struct DulcetReaderListPage<Content: View>: View {
                         titleAboveViewport = bottom < 0
                     }
                 }
-                .onChange(of: anchorRequest?.sequence) { _, _ in
-                    if let id = anchorRequest?.id {
-                        proxy.scrollTo(id, anchor: .top)
-                    }
-                }
+                .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
                 .dulcetReaderFreshness(freshness)
             }
             .overlay(alignment: .trailing) {
@@ -1919,7 +1978,7 @@ struct DulcetReaderListPage<Content: View>: View {
             keepsTVNavigationBar: keepsTVNavigationBar,
             titleInHeader: titleInHeader,
             sectionSpacing: sectionSpacing,
-            anchorRequest: anchorRequest,
+            windowModel: windowModel,
             catalogIndexModel: catalogIndexModel,
             content: content
         )
@@ -1940,7 +1999,8 @@ struct DulcetReaderPage<Content: View>: View {
     /// Now hides a shelf with nothing in it) passes zero and spaces its visible sections itself,
     /// since a stack spaces an empty child like any other.
     var sectionSpacing: CGFloat = DulcetSpacing.md
-    var anchorRequest: (id: DulcetProviderItemID, sequence: Int)? = nil
+    /// The window this page scrolls, when it can be asked to move.
+    var windowModel: DulcetLibraryWindowModel? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
     @State private var titleAboveViewport = false
 #if os(tvOS)
@@ -1983,17 +2043,7 @@ struct DulcetReaderPage<Content: View>: View {
                 .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
                     titleAboveViewport = bottom < 0
                 }
-                .onChange(of: anchorRequest?.sequence) { _, _ in
-                    if let id = anchorRequest?.id {
-                        proxy.scrollTo(id, anchor: .top)
-                        // A second scroll on the next main-actor turn re-aligns after a large title
-                        // collapses or LazyVStack materialises newly reached rows.
-                        Task { @MainActor in
-                            await Task.yield()
-                            proxy.scrollTo(id, anchor: .top)
-                        }
-                    }
-                }
+                .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
@@ -2343,7 +2393,7 @@ struct DulcetReaderAlbumGridView: View {
             DulcetReaderPage(
                 title: title,
                 keepsTVNavigationBar: keepsTVNavigationBar,
-                anchorRequest: model.anchorRequest,
+                windowModel: model,
                 catalogIndexModel: DulcetCatalogIndex.isAvailable(for: .albums(type)) ? model : nil
             ) { width in
 #if os(tvOS)
@@ -2411,7 +2461,7 @@ struct DulcetReaderSimpleListView: View {
             let showsIndex = DulcetCatalogIndex.isAvailable(for: query, artistsSort: artistsSort)
             DulcetReaderPage(
                 title: title,
-                anchorRequest: model.anchorRequest,
+                windowModel: model,
                 catalogIndexModel: showsIndex ? model : nil
             ) { _ in
 #if os(tvOS)

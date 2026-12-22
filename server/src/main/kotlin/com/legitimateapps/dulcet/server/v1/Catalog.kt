@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.v1
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.catalogSortKey
 import com.legitimateapps.dulcet.server.fold
 import io.ktor.server.response.respond
 import com.legitimateapps.dulcet.server.db.Db
@@ -84,6 +85,34 @@ class ApiCatalog(private val ctx: ServerContext) {
             if(n!=0) return n
         };return 0
     }
+    /** Indexed keyset page for unfiltered alphabetical catalog reads: avoids scanning the whole table per page. */
+    private fun indexedPage(type:String,sort:String,p:Principal,limit:Int,queryHash:String,seed:String,after:List<JsonPrimitive>?):JsonObject? {
+        val afterKey = after?.takeIf { it.size == 2 && it[0].isString && it[1].isString }
+        if (after != null && afterKey == null) return null
+        val (table, alias, keyCol, extraWhere) = when {
+            type == "track" && sort == "title" -> listOf("track", "t", "title_order", "1=1")
+            type == "album" && sort == "title" -> listOf("album", "al", "name_order", "1=1")
+            type == "artist" && sort == "name" -> listOf(
+                "artist", "ar", "name_order",
+                "EXISTS(SELECT 1 FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=ar.id AND ta.role='albumartist' AND ${ctx.access.catalogPredicate(p.user.id, "track", "t")})",
+            )
+            else -> return null
+        }
+        val accessWhere = ctx.access.catalogPredicate(p.user.id, type, alias)
+        val cursorWhere = if (afterKey != null) " AND ($alias.$keyCol, $alias.id) > (?, ?)" else ""
+        val cursorArgs = if (afterKey != null) listOf<Any?>(afterKey[0].content, afterKey[1].content) else emptyList()
+        val (rows, total) = ctx.db.read {
+            val fetched = query(
+                "SELECT $alias.id, $alias.$keyCol AS sort_key FROM $table $alias WHERE ($extraWhere) AND $accessWhere$cursorWhere ORDER BY $alias.$keyCol, $alias.id LIMIT ?",
+                *cursorArgs.toTypedArray(), limit + 1,
+            ) { it.string("id") to it.string("sort_key") }
+            val count = long("SELECT COUNT(*) FROM $table $alias WHERE ($extraWhere) AND $accessWhere")
+            fetched to count.toInt()
+        }
+        val selected = rows.take(limit)
+        val next = if (rows.size > limit) codec.encode(j("query" to queryHash, "seed" to seed, "order" to CATALOG_ORDER_VERSION, "key" to listOf(JsonPrimitive(selected.last().second), JsonPrimitive(selected.last().first)))) else null
+        return j("items" to selected.mapNotNull { rendered(type, it.first, p) }, "nextCursor" to next, "total" to total)
+    }
     fun page(type:String,p:Principal,requestParams:Map<String,String>,max:Int=500):JsonObject {
         val params=requestParams.filterKeys { it in setOf("cursor","limit","scope","sort","ids","albumId","artistId","sourceId","genreId","role","year","q") }
         val limit=params["limit"]?.let { it.toIntOrNull() ?: throw ApiProblem(400,"invalid-request","Invalid limit") } ?: if("q" in params) 20 else 100
@@ -94,6 +123,7 @@ class ApiCatalog(private val ctx: ServerContext) {
         if(sort !in accepted) throw ApiProblem(400,"invalid-request","Unknown sort")
         val query=hash(j("type" to type,"user" to p.user.id,"params" to params.filterKeys { it !in setOf("cursor","limit") }.toSortedMap()).toString())
         val cursor=params["cursor"]?.let(codec::decode)
+        if(cursor!=null && cursor["order"]?.jsonPrimitive?.intOrNull!=CATALOG_ORDER_VERSION) throw ApiProblem(410,"cursor-expired")
         if(cursor!=null && cursor["query"]?.jsonPrimitive?.content!=query) throw ApiProblem(400,"invalid-request","Cursor query mismatch")
         val seed=cursor?.get("seed")?.jsonPrimitive?.content ?: UUID.randomUUID().toString()
         val yearRange=params["year"]?.let { raw ->
@@ -105,6 +135,14 @@ class ApiCatalog(private val ctx: ServerContext) {
             low..high
         }
         val wanted=params["ids"]?.split(',')?.toSet()?.also { if(it.size>500) throw ApiProblem(400,"invalid-request","Too many ids") }
+        val unfiltered = (params["scope"] == null || params["scope"] == "all") &&
+            wanted == null && yearRange == null && params["q"] == null &&
+            params["albumId"] == null && params["artistId"] == null && params["sourceId"] == null &&
+            params["genreId"] == null && params["role"] == null
+        val after=(cursor?.get("key") as? JsonArray)?.map { it.jsonPrimitive }
+        if (unfiltered) {
+            indexedPage(type, sort, p, limit, query, seed, after)?.let { return it }
+        }
         val entries=ids(type,p).mapNotNull { id ->
             if(wanted!=null && id !in wanted) return@mapNotNull null
             val value=candidate(type,id,p,sort in setOf("-playCount","-lastPlayedAt","-libraryAddedAt","-favoritedAt")) ?: return@mapNotNull null
@@ -133,12 +171,12 @@ class ApiCatalog(private val ctx: ServerContext) {
             if(q!=null && !com.legitimateapps.dulcet.server.fold((value["title"] ?: value["name"]).toString()+" "+value["artistDisplay"]).contains(q)) return@mapNotNull null
             val state=value["userState"] as? JsonObject ?: j()
             fun time(field:String)=state[field]?.jsonPrimitive?.contentOrNull?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrDefault(0) } ?: 0
-            fun title(field:String)=value[field]?.jsonPrimitive?.contentOrNull?.let(::fold) ?: ""
+            fun rawText(field:String)=value[field]?.jsonPrimitive?.contentOrNull.orEmpty()
             val key=when(sort) {
                 "random" -> listOf(JsonPrimitive(hash(seed+id)))
-                "name" -> listOf(JsonPrimitive(title("sortName").ifEmpty { title("name") }))
-                "artist" -> listOf(JsonPrimitive(title("artistDisplay")),JsonPrimitive(title("sortTitle").ifEmpty { title("title") }))
-                "album" -> listOf(JsonPrimitive((value["album"] as? JsonObject)?.get("title")?.jsonPrimitive?.content?.let(::fold) ?: ""),JsonPrimitive((value["album"] as? JsonObject)?.get("id")?.jsonPrimitive?.content ?: ""),JsonPrimitive(value["discNumber"]?.jsonPrimitive?.intOrNull ?: 1),JsonPrimitive(value["trackNumber"]?.jsonPrimitive?.intOrNull ?: 0))
+                "name" -> listOf(JsonPrimitive(catalogSortKey(rawText("sortName").ifEmpty { rawText("name") })))
+                "artist" -> listOf(JsonPrimitive(catalogSortKey(rawText("artistDisplay"))),JsonPrimitive(catalogSortKey(rawText("sortTitle").ifEmpty { rawText("title") })))
+                "album" -> listOf(JsonPrimitive(catalogSortKey((value["album"] as? JsonObject)?.get("title")?.jsonPrimitive?.content ?: "")),JsonPrimitive((value["album"] as? JsonObject)?.get("id")?.jsonPrimitive?.content ?: ""),JsonPrimitive(value["discNumber"]?.jsonPrimitive?.intOrNull ?: 1),JsonPrimitive(value["trackNumber"]?.jsonPrimitive?.intOrNull ?: 0))
                 "-addedAt" -> listOf(JsonPrimitive(-(value["addedAt"]?.jsonPrimitive?.contentOrNull?.let { java.time.Instant.parse(it).toEpochMilli() } ?: ctx.db.read { long("SELECT MIN(created) FROM track_artist ta JOIN track t ON t.id=ta.track_id WHERE ta.artist_id=?",id) })))
                 "-releaseDate" -> listOf(JsonPrimitive(-(value["releaseDate"]?.jsonPrimitive?.contentOrNull?.replace("-","")?.padEnd(8,'0')?.toLongOrNull() ?: 0)))
                 "releaseDate" -> listOf(JsonPrimitive(value["releaseDate"]?.jsonPrimitive?.contentOrNull ?: ""))
@@ -146,14 +184,14 @@ class ApiCatalog(private val ctx: ServerContext) {
                 "-lastPlayedAt" -> listOf(JsonPrimitive(-time("lastPlayedAt")))
                 "-libraryAddedAt" -> listOf(JsonPrimitive(-time("libraryAddedAt")))
                 "-favoritedAt" -> listOf(JsonPrimitive(-time("favoritedAt")))
-                else -> listOf(JsonPrimitive(title("sortTitle").ifEmpty { title("title") }))
+                // A song by its own title, as the unfiltered page and /rest do; an album by its sort title.
+                else -> listOf(JsonPrimitive(catalogSortKey(if(type=="track") rawText("title") else rawText("sortTitle").ifEmpty { rawText("title") })))
             }+JsonPrimitive(id)
             Entry(id,key)
         }.sortedWith { a,b -> compare(a.key,b.key) }
-        val after=(cursor?.get("key") as? JsonArray)?.map { it.jsonPrimitive }
         val remaining=if(after==null) entries else entries.filter { compare(it.key,after)>0 }
         val selected=remaining.take(limit)
-        val next=if(remaining.size>limit) codec.encode(j("query" to query,"seed" to seed,"key" to selected.last().key)) else null
+        val next=if(remaining.size>limit) codec.encode(j("query" to query,"seed" to seed,"order" to CATALOG_ORDER_VERSION,"key" to selected.last().key)) else null
         return j("items" to selected.mapNotNull { rendered(type,it.id,p) },"nextCursor" to next,"total" to entries.size)
     }
     private fun inLibrary(type:String,id:String,p:Principal):Boolean=ctx.db.read {
@@ -225,3 +263,4 @@ class ApiCatalog(private val ctx: ServerContext) {
     }
 }
 fun container(suffix:String):String=when(suffix.lowercase()) { "m4a","m4b","mp4","alac" -> "mp4"; "oga","opus","ogg" -> "ogg";else -> suffix.lowercase() }
+private const val CATALOG_ORDER_VERSION = 2

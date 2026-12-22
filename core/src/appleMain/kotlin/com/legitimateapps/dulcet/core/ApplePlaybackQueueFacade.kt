@@ -390,6 +390,14 @@ public class ApplePlaybackQueueClient private constructor(
         availability?.online = available
     }
 
+    /**
+     * Whether this account has a server to wait for. A queue with nothing left on this device then
+     * moves on to its next song, which the shell holds until the server answers, instead of ending.
+     */
+    public fun setWaitsForServer(waits: Boolean) {
+        controller?.waitsForServer = waits
+    }
+
     /** A download finished, was removed or was evicted: the offline queue asks the files again. */
     public fun localMediaChanged() {
         availability?.onDevice?.invalidate()
@@ -598,6 +606,7 @@ public class ApplePlaybackQueueClient private constructor(
                         else -> throw IllegalArgumentException("Unknown insertion mode")
                     },
                 ),
+                allowUnavailable,
             )
         }
 

@@ -290,6 +290,10 @@ public protocol DulcetPlaybackControlling: AnyObject {
     func configureOffline(account: DulcetPlaybackAccount)
     func setNetworkAvailable(_ available: Bool)
     func setServerAvailable(_ available: Bool)
+    /// Whether the app has just opened and is still signing in to the saved account. A song asked
+    /// for meanwhile waits for the sign-in instead of failing. `triesAgain`: it ended because the
+    /// server did not answer, and will be tried again; what already waits goes on waiting.
+    func setConnectionPending(_ pending: Bool, triesAgain: Bool)
     /// A download finished, was removed or was evicted: offline eligibility reads the files again.
     func localMediaChanged()
     /// Retains local playback while permanently retiring this rejected server's remote work.
@@ -310,6 +314,7 @@ public extension DulcetPlaybackControlling {
     func configureOffline(account: DulcetPlaybackAccount) {}
     func setNetworkAvailable(_ available: Bool) {}
     func setServerAvailable(_ available: Bool) {}
+    func setConnectionPending(_ pending: Bool, triesAgain: Bool) {}
     func localMediaChanged() {}
     func rejectServerIdentity() { setServerAvailable(false) }
 }

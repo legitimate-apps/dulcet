@@ -391,7 +391,7 @@ struct DulcetLibrarySongsPage: View {
             DulcetReaderListPage(
                 title: title,
                 freshness: model.window?.freshness,
-                anchorRequest: model.anchorRequest,
+                windowModel: model,
                 catalogIndexModel: showsIndex ? model : nil
             ) { _ in
                 // Keep the Downloaded status in the scrolling document. Its intrinsic text

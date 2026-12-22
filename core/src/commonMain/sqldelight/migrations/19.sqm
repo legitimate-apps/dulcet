@@ -1,0 +1,3 @@
+ALTER TABLE download_policy_state ADD COLUMN delivered_codec TEXT;
+ALTER TABLE download_policy_state ADD COLUMN delivered_bitrate_kbps INTEGER;
+ALTER TABLE download_policy_state ADD COLUMN transfer_quality TEXT;

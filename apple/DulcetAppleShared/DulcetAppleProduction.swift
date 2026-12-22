@@ -145,6 +145,11 @@ enum DulcetAppleProduction {
         // One streaming-quality setting: the settings screen writes it, playback reads it (§12.5).
         let streamingQuality = DulcetCoreStreamingQuality()
         playbackController.streamingQuality = streamingQuality
+        #if os(macOS) || os(iOS)
+        // One download-quality setting: Settings writes it, new downloads read it (§14.5).
+        let downloadQuality = DulcetCoreDownloadQuality()
+        (downloads as? DulcetCoreDownloadController)?.downloadQuality = downloadQuality
+        #endif
         // One set of listening settings: Settings and Up Next write it, playback reads it.
         let listening = DulcetCoreListeningSettings()
         playbackController.listeningSettings = listening
@@ -344,6 +349,9 @@ enum DulcetAppleProduction {
         store.likeCommandDriver = DulcetLikeCommandDriver(store: store)
         store.connectionsManager = connections
         store.streamingQualitySetting = streamingQuality
+        #if os(macOS) || os(iOS)
+        store.downloadQualitySetting = downloadQuality
+        #endif
         store.listeningSetting = listening
         store.dolbyAtmosSetting = dolbyAtmos
         return store
@@ -1123,6 +1131,14 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         return DulcetCoreReaderCancellable(listener: nil) { operation.cancel() }
     }
 
+    func expectServer(_ expected: Bool) {
+        client.expectServer(expected: expected)
+    }
+
+    func observeServerAnswers(_ listener: @escaping @MainActor () -> Void) {
+        client.observeServerAnswers { MainActor.assumeIsolated { listener() } }
+    }
+
     func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
         let operation = client.reconnect { connection in
             let copy = Self.copy(connection)
@@ -1201,7 +1217,8 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
             itemsState: publication.itemsState,
             order: publication.order,
             anchorRawID: publication.anchorRawId,
-            anchorIndex: publication.anchorIndex?.intValue
+            anchorIndex: publication.anchorIndex?.intValue,
+            anchorIsChosen: publication.anchorIsChosen
         )
     }
 

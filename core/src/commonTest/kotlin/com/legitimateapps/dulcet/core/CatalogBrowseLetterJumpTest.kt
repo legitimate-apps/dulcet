@@ -113,6 +113,213 @@ class CatalogBrowseLetterJumpTest {
         assertEquals(0, hashProbes)
         assertEquals(0, pubs.last.leadingOffset)
         assertEquals("song-0-0", pubs.last.anchor?.itemRawId)
+
+        // Against an old server where '#' comes before A, jumping to 'A' lands on the first A track (past '#').
+        handle.jumpToLetter("A")
+        advanceUntilIdle()
+        val aAnchor = assertNotNull(pubs.last.anchor)
+        val aTrack = pubs.last.items.firstOrNull { it.rawId == aAnchor.itemRawId } as? LibraryItem.Track
+        assertNotNull(aTrack)
+        assertEquals("A Track 00", aTrack.title)
+    }
+
+    @Test
+    fun songsLetterJumpHandlesLettersFirstServerWithHashAfterZAndAAtTop() = readerTest { env ->
+        // New Dulcet Server order: A..Z, non-Latin letters, then numbers and signs.
+        val songs = buildList {
+            for (ch in 'A'..'Z') {
+                repeat(15) { i ->
+                    add("song-$ch-$i" to "$ch Track ${i.toString().padStart(2, '0')}")
+                }
+            }
+            add("song-cyrillic-0" to "БГ Track")
+            add("song-cjk-0" to "東京事変 Track")
+            add("song-bang-0" to "!!!!!!!")
+            add("song-hash-0" to "#1")
+            add("song-paren-0" to "(Ghost) Riders…")
+            add("song-num-0" to "100 gecs")
+        }
+        env.server.responseOverride = { req ->
+            if (req.endpoint == "search3") {
+                val count = req.parameters["songCount"]?.toInt() ?: 100
+                val offset = req.parameters["songOffset"]?.toInt() ?: 0
+                val slice = songs.drop(offset).take(count)
+                val body = slice.joinToString(",") { (id, title) ->
+                    """{"id":"$id","title":"$title","album":"Album","albumId":"al-1","artist":"Artist","artistId":"ar-1","duration":180,"suffix":"flac"}"""
+                }
+                LibraryEndpointResponse(
+                    statusCode = 200,
+                    body = """{"subsonic-response":{"status":"ok","searchResult3":{"song":[$body]}}}""",
+                    redactedUrl = "<redacted>",
+                    totalCount = songs.size,
+                )
+            } else {
+                null
+            }
+        }
+
+        val reader = env.reader(noLookAhead)
+        reader.connect()
+        val pubs = Publications(env.server)
+        val handle = reader.open(LibraryQuery.Songs(), pubs)
+        advanceUntilIdle()
+        assertEquals("song-A-0", pubs.last.items.first().rawId)
+
+        // '#' jumps past Z and non-Latin letters straight to the first symbol/number ('!!!!!!!').
+        val logBeforeHash = env.server.log.size
+        handle.jumpToLetter("#")
+        advanceUntilIdle()
+        val hashProbes = env.server.log.drop(logBeforeHash).count { it.endpoint == "search3" && it.parameters["songCount"] == "1" }
+        assertTrue(hashProbes in 1..12, "expected bounded binary search for trailing '#', got $hashProbes")
+        assertEquals("song-bang-0", pubs.last.anchor?.itemRawId)
+        assertTrue(pubs.last.leadingOffset > 0)
+
+        // Jumping back to 'A' returns directly to offset 0 with zero binary-search probes and lands on A (never below '#').
+        val logBeforeA = env.server.log.size
+        handle.jumpToLetter("A")
+        advanceUntilIdle()
+        val aProbes = env.server.log.drop(logBeforeA).count { it.endpoint == "search3" && it.parameters["songCount"] == "1" }
+        assertEquals(0, aProbes)
+        assertEquals(0, pubs.last.leadingOffset)
+        assertEquals("song-A-0", pubs.last.anchor?.itemRawId)
+    }
+
+    @Test
+    fun artistsLetterJumpWorksForBothLettersFirstAndNonLettersFirstServers() = readerTest { env ->
+        // New Dulcet Server order: A..Z, non-Latin letters, then numbers/signs.
+        env.server.artists = listOf(
+            "ar-a" to "Aphex Twin",
+            "ar-m" to "Miles Davis",
+            "ar-z" to "Zappa",
+            "ar-cyr" to "БГ",
+            "ar-bang" to "!!!!!!!",
+            "ar-num" to "100 gecs",
+        )
+        val reader = env.reader(noLookAhead)
+        reader.connect()
+        val pubs = Publications(env.server)
+        val handle = reader.open(LibraryQuery.Artists(), pubs)
+        advanceUntilIdle()
+
+        handle.jumpToLetter("#")
+        advanceUntilIdle()
+        assertEquals("ar-bang", pubs.last.anchor?.itemRawId, "'#' must land on first number/sign after Z and non-Latin letters")
+
+        handle.jumpToLetter("A")
+        advanceUntilIdle()
+        assertEquals("ar-a", pubs.last.anchor?.itemRawId, "'A' must land at the top on Aphex Twin")
+    }
+
+    @Test
+    fun deviceSortedListsPutLettersFirstAndMatchServerOrder() = sessionTest { env ->
+        val cache = env.cache()
+        val stamp = CacheWriteStamp(cache.issue(), cache.now(), null)
+        val mixedSongs = listOf(
+            "s-bang" to "!!!!!!!",
+            "s-hash" to "#1",
+            "s-paren" to "(Ghost) Riders…",
+            "s-num" to "100 gecs",
+            "s-alpha" to "Alpha",
+            "s-accent" to "Édith",
+            "s-eagles" to "Eagles",
+            "s-ezra" to "Ezra",
+            "s-zebra" to "Zebra",
+            "s-cyr" to "БГ",
+            "s-cjk" to "東京事変",
+        )
+        val expectedSongIds = listOf(
+            "s-alpha", "s-eagles", "s-accent", "s-ezra", "s-zebra", "s-cyr", "s-cjk",
+            "s-bang", "s-hash", "s-paren", "s-num",
+        )
+        val mixedAlbums = listOf(
+            "al-bang" to "!!!!!!!",
+            "al-1975" to "The 1975",
+            "al-alpha" to "Alpha",
+            "al-accent" to "Édith",
+            "al-mid" to "The Midnight",
+            "al-cyr" to "БГ",
+        )
+        val expectedAlbumIds = listOf("al-alpha", "al-accent", "al-mid", "al-cyr", "al-bang", "al-1975")
+        val mixedArtists = listOf(
+            "ar-bang" to "!!!!!!!",
+            "ar-num" to "100 gecs",
+            "ar-1975" to "The 1975",
+            "ar-alpha" to "Alpha",
+            "ar-accent" to "Édith",
+            "ar-cyr" to "БГ",
+        )
+        val expectedArtistIds = listOf("ar-alpha", "ar-accent", "ar-cyr", "ar-bang", "ar-num", "ar-1975")
+
+        cache.writeEntities(
+            stamp,
+            CacheEntitySource.ListPage,
+            CacheEntities(
+                artists = mixedArtists.map { (id, name) -> CacheArtistRecord(id, name) },
+                albums = mixedAlbums.map { (id, title) ->
+                    CacheAlbumRecord(id, title, credits = listOf(CacheCredit(CreditRole.AlbumArtist, "Alpha", "ar-alpha")))
+                },
+                tracks = mixedSongs.mapIndexed { idx, (id, title) ->
+                    val albumId = mixedAlbums[idx % mixedAlbums.size].first
+                    val artist = mixedArtists[idx % mixedArtists.size]
+                    CacheTrackRecord(
+                        rawId = id,
+                        albumRawId = albumId,
+                        title = title,
+                        credits = listOf(CacheCredit(CreditRole.Artist, artist.second, artist.first)),
+                    )
+                },
+            ),
+        )
+
+        val downloadedIds = mixedSongs.map { it.first }.toSet()
+        val session = LibraryReaderSession(
+            database = env.database.database,
+            cache = cache,
+            transport = env.server,
+            scope = env.scope,
+            config = noLookAhead,
+            downloads = DownloadedTrackSource { downloadedIds },
+            formPost = false,
+            foreground = false,
+        )
+        val reader = session.reader
+        reader.setOnline(false)
+
+        // 1. Offline lists (localTracks / localAlbums / localArtists through LibraryWindow).
+        val offlineSongs = Publications(env.server.base).also { reader.open(LibraryQuery.Songs(), it) }
+        assertEquals(expectedSongIds, offlineSongs.ids(), "offline Songs must put letters first")
+
+        val offlineAlbums = Publications(env.server.base).also { reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName), it) }
+        assertEquals(expectedAlbumIds, offlineAlbums.ids(), "offline Albums must put letters first and strip articles")
+
+        val offlineArtists = Publications(env.server.base).also { reader.open(LibraryQuery.Artists(), it) }
+        assertEquals(expectedArtistIds, offlineArtists.ids(), "offline Artists must put letters first and strip articles")
+
+        // 2. Downloaded collections.
+        val dlSongs = Publications(env.server.base).also { reader.open(LibraryQuery.Downloaded, it) }
+        assertEquals(expectedSongIds, dlSongs.ids(), "Downloaded songs must put letters first")
+
+        val dlAlbums = Publications(env.server.base).also { reader.open(LibraryQuery.DownloadedAlbums, it) }
+        assertEquals(expectedAlbumIds, dlAlbums.ids(), "Downloaded albums must put letters first")
+
+        // 3. My Library (what the person added, alphabetical).
+        val myLibraryStore = MyLibraryStore(env.database.database, cache)
+        myLibraryStore.setAdvertised(true)
+        val seq = cache.issue()
+        myLibraryStore.applyFull(
+            listed = mapOf(
+                CacheItemKind.Artist to mixedArtists.map { it.first to seq },
+                CacheItemKind.Album to mixedAlbums.map { it.first to seq },
+                CacheItemKind.Track to mixedSongs.map { it.first to seq },
+            ),
+            firstIssueSeq = seq,
+            libraryClock = "2026-12-21T00:00:00Z",
+            wall = cache.now(),
+        )
+        val snapshot = session.myLibrary.snapshot(MyLibrarySort.Alphabetical)
+        assertEquals(expectedSongIds, snapshot.songs.map { it.record.rawId }, "My Library songs must put letters first")
+        assertEquals(expectedAlbumIds, snapshot.albums.map { it.record.rawId }, "My Library albums must put letters first")
+        assertEquals(expectedArtistIds, snapshot.artists.map { it.record.rawId }, "My Library artists must put letters first")
     }
 
     @Test

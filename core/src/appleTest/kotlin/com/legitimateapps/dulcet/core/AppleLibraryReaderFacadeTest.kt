@@ -1208,7 +1208,7 @@ class AppleLibraryReaderFacadeTest {
     fun translateViewportClampsToTheReadersLatestPublication() {
         fun publication(sequence: Int, size: Int) = AppleLibraryWindowPublication(
             sequence, AppleLibraryReaderFreshness("live", null, null, null), "complete", size, 0, null,
-            (0 until size).map { LibraryItem.Genre("g$it").toApple("server:x") }, "present", "server", null, null,
+            (0 until size).map { LibraryItem.Genre("g$it").toApple("server:x") }, "present", "server", null, null, false,
         )
         val shown = publication(1, 100)
         val shrunk = publication(2, 50)
@@ -1229,7 +1229,7 @@ class AppleLibraryReaderFacadeTest {
     fun theFacadesFailurePublicationKeepsTheContentAndItsAge() {
         val items = listOf(LibraryItem.Genre("Rock").toApple("server:x"))
         val live = AppleLibraryWindowPublication(
-            4, AppleLibraryReaderFreshness("live", null, null, null), "complete", 1, 0, null, items, "present", "server", null, null,
+            4, AppleLibraryReaderFreshness("live", null, null, null), "complete", 1, 0, null, items, "present", "server", null, null, false,
         )
         val overLive = readerFailurePublication(5, live, errorKind = null, previousLiveAt = 1_234)
         assertEquals(listOf<Any?>(5, "cached", "internalFailure", null, 1_234L), listOf(overLive.sequence, overLive.freshness.kind, overLive.freshness.reason, overLive.freshness.errorKind, overLive.freshness.asOfEpochMillis))
@@ -1237,7 +1237,7 @@ class AppleLibraryReaderFacadeTest {
         assertEquals(listOf<Any?>("complete", 1, "present"), listOf(overLive.coverage, overLive.total, overLive.itemsState))
 
         val cached = AppleLibraryWindowPublication(
-            4, AppleLibraryReaderFreshness("cached", "stale", null, 77), "open", null, 0, null, items, "present", "server", null, null,
+            4, AppleLibraryReaderFreshness("cached", "stale", null, 77), "open", null, 0, null, items, "present", "server", null, null, false,
         )
         assertEquals(77L, readerFailurePublication(5, cached, errorKind = "input", previousLiveAt = 1_234).freshness.asOfEpochMillis, "a cached screen keeps its own age")
         val none = readerFailurePublication(1, null, errorKind = "closed")

@@ -5,6 +5,7 @@ import com.legitimateapps.dulcet.server.media.artworkFileIdentity
 import com.legitimateapps.dulcet.server.media.trackFileIdentity
 import com.legitimateapps.dulcet.server.UNKNOWN_ALBUM
 import com.legitimateapps.dulcet.server.UNKNOWN_ARTIST
+import com.legitimateapps.dulcet.server.catalogSortKey
 import com.legitimateapps.dulcet.server.fold
 import com.legitimateapps.dulcet.server.sortName
 import kotlinx.serialization.json.JsonObject
@@ -36,7 +37,7 @@ class Scanner(
     private val afterLyricsScan: () -> Unit = {},
     private val afterCatalogCommit:(ScanDelta)->Unit = {},
 ) {
-    init { db.write { execute("CREATE TABLE IF NOT EXISTS track_file_identity_v1(path TEXT PRIMARY KEY,identity TEXT NOT NULL)"); execute("CREATE TABLE IF NOT EXISTS wishlist_scan_pending(id TEXT PRIMARY KEY,scan_id TEXT NOT NULL,track_ids TEXT NOT NULL,album_ids TEXT NOT NULL,artist_ids TEXT NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0)") } }
+    init { db.write { execute("CREATE TABLE IF NOT EXISTS track_file_identity_v2(path TEXT PRIMARY KEY,identity TEXT NOT NULL)"); execute("DROP TABLE IF EXISTS track_file_identity_v1"); execute("CREATE TABLE IF NOT EXISTS wishlist_scan_pending(id TEXT PRIMARY KEY,scan_id TEXT NOT NULL,track_ids TEXT NOT NULL,album_ids TEXT NOT NULL,artist_ids TEXT NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0)") } }
     private val log = LoggerFactory.getLogger(Scanner::class.java)
     private val running = AtomicBoolean(false)
     private val progress = AtomicInteger(0)
@@ -132,7 +133,7 @@ class Scanner(
         // Adopt an existing unchanged file without probing on upgrade. Edits hidden by the old
         // size/mtime predicate before adoption remain undetectable until its next identity change.
         val previousIdentities = db.read {
-            query("SELECT path,identity FROM track_file_identity_v1") { it.string("path") to it.string("identity") }.toMap()
+            query("SELECT path,identity FROM track_file_identity_v2") { it.string("path") to it.string("identity") }.toMap()
         }
         val identities = HashMap<String, String>()
         val withoutChangeTime = HashSet<String>()
@@ -156,20 +157,31 @@ class Scanner(
         val changedPaths = changed.map { it.relative }.toSet()
         fun Db.Session.saveIdentities(successful: Set<String>) {
             val eligible = files.filter { it.relative !in changedPaths || it.relative in successful }
-            batch("INSERT INTO track_file_identity_v1(path,identity) VALUES(?,?) ON CONFLICT(path) DO UPDATE SET identity=excluded.identity",
+            batch("INSERT INTO track_file_identity_v2(path,identity) VALUES(?,?) ON CONFLICT(path) DO UPDATE SET identity=excluded.identity",
                 eligible.filter { previousIdentities[it.relative] != identities.getValue(it.relative) }.map { listOf(it.relative,identities.getValue(it.relative)) })
-            removed.forEach { execute("DELETE FROM track_file_identity_v1 WHERE path=?",it) }
+            removed.forEach { execute("DELETE FROM track_file_identity_v2 WHERE path=?",it) }
         }
         val artStamp = folderArt.toSortedMap().entries.joinToString("\n") { (dir,name) ->
             "$dir/$name:${if (name.isEmpty()) "none" else identity(if (dir.isEmpty()) name else "$dir/$name")}"
         }.let { java.security.MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { byte -> "%02x".format(byte) } }
-        val artChanged = db.read { string("SELECT value FROM meta WHERE key=?",FOLDER_ART_STAMP) } != artStamp
-        val artworkChanged = db.read {
+        // Pictures seen for the first time in this stamp format are adopted like the files above: their
+        // songs, albums and artists have not changed, and saying so would send every client the whole library.
+        val picturesKnown = db.read { string("SELECT value FROM meta WHERE key=?", FOLDER_ART_SOURCES) != null }
+        val artChanged = picturesKnown && db.read { string("SELECT value FROM meta WHERE key=?",FOLDER_ART_STAMP) } != artStamp
+        // Which folders' pictures changed. The stamp above covers the whole library, and going by it
+        // alone a single new album told every client that every song had changed, on every scan.
+        val folderPictures = folderArt.filterValues(String::isNotEmpty)
+            .mapValues { (dir, name) -> "$name:${identity(if (dir.isEmpty()) name else "$dir/$name")}" }
+        val changedPictures: (String) -> Boolean =
+            if (!artChanged) { _ -> false }
+            else db.read { sourceStamps(FOLDER_ART_SOURCES) }.let { previous -> { dir -> previous[dir] != folderPictures[dir] } }
+        val artworkChanged = picturesKnown && db.read {
             sourceStamps(EMBEDDED_ART_SOURCES) != embeddedArtSources(::identity) ||
                 sourceStamps(ARTIST_ART_SOURCES) != artistArtSources(root, ::identity)
         }
         val mixes = AtmosScan.read(db, atmosFolder, probe)
-        if (!force && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
+        // Adopting pictures goes the long way once: an album may have gained or lost its cover since the last scan.
+        if (!force && picturesKnown && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
             if (files.any { previousIdentities[it.relative] != identities.getValue(it.relative) }) db.write { saveIdentities(emptySet()) }
             if (mixes != null && mixes.hasChanges) db.write { mixes.attach(this, clock()) }
             afterLyricsScan()
@@ -358,10 +370,7 @@ class Scanner(
                     execute("UPDATE api_group_identity SET id=? WHERE type='artist' AND id=?",oldId,replacement)
                 }
             }
-            regroup(folderArt, oldRelationships, artChanged, root, ::identity, now)
-            // Track artwork can inherit a folder image, so image changes must invalidate the
-            // track representation as well as the album and artist representations.
-            if(artChanged) execute("INSERT INTO api_journal(type,id,op,at) SELECT 'track',id,'upsert',? FROM track",now)
+            regroup(folderArt, oldRelationships, changedPictures, picturesKnown, root, ::identity, now)
             for ((oldId,survivor) in releaseMerges) {
                 remapUserItem("album",oldId,survivor)
                 recordReplacement("album",oldId,listOf(survivor),"merged",now)
@@ -409,6 +418,7 @@ class Scanner(
             mixes?.attach(this, now)
             execute("INSERT INTO meta(key, value) VALUES('folder_count', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", folderArt.size.toString())
             execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",FOLDER_ART_STAMP,artStamp)
+            if (artChanged || !picturesKnown) saveSourceStamps(FOLDER_ART_SOURCES, folderPictures)
         }
         afterLyricsScan()
         delta?.let { runCatching { afterCatalogCommit(it) }.onFailure { log.warn("wish fulfilment wakeup deferred") } }
@@ -525,13 +535,13 @@ class Scanner(
 
     private fun Db.Session.insertTrack(id: String, t: TrackInfo, created: Long, updated: Long) {
         execute(
-            """INSERT INTO track(measurement_key, id, path, folder_id, parent_dir, mtime, size, title, sort_title, album, album_id, artist, artist_id,
+            """INSERT INTO track(measurement_key, id, path, folder_id, parent_dir, mtime, size, title, sort_title, title_order, album, album_id, artist, artist_id,
                album_artist, album_artist_id, track_no, disc_no, disc_subtitle, year, release_date, genre, duration, bitrate,
                sample_rate, channels, bit_depth, codec, suffix, content_type, compilation, mbz_track_id, mbz_recording_id,
                mbz_album_id, mbz_artist_id, mbz_album_artist_id, has_embedded_art, lyrics_sidecar, embedded_lyrics, comment, bpm,
                rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, created, updated, search, mbz_release_group_id, mbz_artist_ids, mbz_album_artist_ids)
-               VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            id, t.path, 1, t.parentDir, t.mtime, t.size, t.title, t.sortTitle, t.album, t.albumId, t.artistDisplay, t.artists.first().id,
+               VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            id, t.path, 1, t.parentDir, t.mtime, t.size, t.title, t.sortTitle, catalogSortKey(t.title), t.album, t.albumId, t.artistDisplay, t.artists.first().id,
             t.albumArtistDisplay, t.albumArtists.first().id, t.trackNo, t.discNo, t.discSubtitle, t.year, t.releaseDate, t.genres.firstOrNull(),
             t.duration, t.bitRate, t.sampleRate, t.channels, t.bitDepth, t.codec, t.suffix, t.contentType, t.compilation, t.mbzTrackId,
             t.mbzRecordingId, t.mbzAlbumId, t.mbzArtistId, t.mbzAlbumArtistId, t.hasEmbeddedArt, t.lyricsSidecar,
@@ -577,7 +587,7 @@ class Scanner(
     }
 
     /** Reconcile aggregates without deleting/reinserting unchanged identities and their journal. */
-    private fun Db.Session.regroup(folderArt: Map<String, String>, old: AggregateRelationships, artChanged: Boolean, root: Path, identity: (String) -> String, now: Long) {
+    private fun Db.Session.regroup(folderArt: Map<String, String>, old: AggregateRelationships, changedPictures: (String) -> Boolean, picturesKnown: Boolean, root: Path, identity: (String) -> String, now: Long) {
         fun upsert(table: String, columns: List<String>, values: List<Any?>): Boolean {
             val fields = columns.drop(1)
             return execute("INSERT INTO $table (${columns.joinToString()}) VALUES (${columns.joinToString { "?" }}) " +
@@ -587,6 +597,7 @@ class Scanner(
         val sourceStampsBeforeEmbedded = sourceStamps(EMBEDDED_ART_SOURCES)
         val sourceStampsBeforeArtist = sourceStamps(ARTIST_ART_SOURCES)
         val changedAlbums = mutableSetOf<String>()
+        val repicturedAlbums = mutableSetOf<String>()
         val changedArtists = mutableSetOf<String>()
         data class AlbumAcc(
             val id: String, val name: String, val albumArtist: String, val artistId: String, var year: Int?, var genre: String?,
@@ -614,8 +625,10 @@ class Scanner(
             fun artIn(dir: String): String? = folderArt[dir]?.takeIf(String::isNotEmpty)?.let { if (dir.isEmpty()) it else "$dir/$it" }
             // A multi-disc album keeps its cover one level up ("Album/cover.jpg" over "Album/Disc 1").
             album.folderArt = album.dirs.firstNotNullOfOrNull { dir -> artIn(dir) ?: dir.takeIf { '/' in it }?.let { artIn(it.substringBeforeLast('/')) } }
-            if (upsert("album", listOf("id","name","sort_name","album_artist","artist_id","year","genre","compilation","song_count","duration","size","created","mbz_album_id","art_track_id","folder_art","search"), listOf(
-                album.id, album.name, sortName(album.name), album.albumArtist, album.artistId, album.year, album.genre, album.compilation,
+            if (album.dirs.any { dir -> changedPictures(dir) || '/' in dir && changedPictures(dir.substringBeforeLast('/')) }) repicturedAlbums.add(album.id)
+            val albumSort = sortName(album.name)
+            if (upsert("album", listOf("id","name","sort_name","name_order","album_artist","artist_order","artist_id","year","genre","compilation","song_count","duration","size","created","mbz_album_id","art_track_id","folder_art","search"), listOf(
+                album.id, album.name, albumSort, catalogSortKey(albumSort), album.albumArtist, catalogSortKey(album.albumArtist), album.artistId, album.year, album.genre, album.compilation,
                 album.count, album.duration, album.size, album.created, album.mbz, album.artTrack, album.folderArt,
                 fold("${album.name} ${album.albumArtist}"),
             ))) changedAlbums.add(album.id)
@@ -648,34 +661,38 @@ class Scanner(
             }
         }
         for (artist in artists.values) {
-            if (upsert("artist", listOf("id","name","sort_name","mbz_artist_id","album_count","song_count","search"), listOf(
-                artist.id, artist.name, sortName(artist.name), artist.mbz, artist.albums.size, artist.songs, fold(artist.name),
+            val artistSort = sortName(artist.name)
+            if (upsert("artist", listOf("id","name","sort_name","name_order","mbz_artist_id","album_count","song_count","search"), listOf(
+                artist.id, artist.name, artistSort, catalogSortKey(artistSort), artist.mbz, artist.albums.size, artist.songs, fold(artist.name),
             ))) changedArtists.add(artist.id)
         }
         execute("DELETE FROM artist WHERE id NOT IN (SELECT artist_id FROM track_artist WHERE role IN ('artist','albumartist'))")
         val embeddedSources = embeddedArtSources(identity)
-        val changedEmbedded = embeddedSources.keys.filter { sourceStampsBeforeEmbedded[it] != embeddedSources[it] }.toSet()
+        val changedEmbedded = embeddedSources.keys.filter { picturesKnown && sourceStampsBeforeEmbedded[it] != embeddedSources[it] }.toSet()
         val embeddedAlbums = query("SELECT id,album_id FROM track WHERE has_embedded_art=1") {
             it.string("id") to it.string("album_id")
-        }.filter { it.first in changedEmbedded }.map { it.second }.toSet()
+        }.filter { it.first in changedEmbedded }.map { it.second }.toSet() + repicturedAlbums
         val inheritedArtists = query("SELECT artist_id,album_id FROM album_artist") {
             it.string("artist_id") to it.string("album_id")
         }.filter { it.second in embeddedAlbums }.map { it.first }.toSet()
         val artistSources = artistArtSources(root, identity)
-        val changedArtistArt = artistSources.keys.filter { sourceStampsBeforeArtist[it] != artistSources[it] }.toSet()
+        val changedArtistArt = artistSources.keys.filter { picturesKnown && sourceStampsBeforeArtist[it] != artistSources[it] }.toSet()
         // Embedded edits can retain the track's size and mtime. Notify artwork consumers without
-        // changing the tag reread policy. Folder invalidation below already covers these tracks.
-        if (!artChanged) for (id in changedEmbedded)
+        // changing the tag reread policy. A song without a picture of its own shows its album's,
+        // so a changed folder picture changes the album's songs too.
+        val repicturedTracks = query("SELECT id,album_id FROM track") { it.string("id") to it.string("album_id") }
+            .filter { it.second in repicturedAlbums }.map { it.first }
+        for (id in changedEmbedded + repicturedTracks)
             execute("INSERT INTO api_journal(type,id,op,at) VALUES('track',?,'upsert',?)",id,now)
         saveSourceStamps(EMBEDDED_ART_SOURCES, embeddedSources)
         saveSourceStamps(ARTIST_ART_SOURCES, artistSources)
         val current = aggregateRelationships()
-        // Scalar upserts already journal themselves. Membership-only changes and the existing
-        // conservative artwork invalidation still need one upsert, without synthetic tombstones.
+        // Scalar upserts already journal themselves. Membership and artwork changes still need
+        // one upsert, without synthetic tombstones.
         for ((type, ids, previous, next, written) in listOf(
             AggregateChanges("album",albums.keys,old.albums,current.albums,changedAlbums),
             AggregateChanges("artist",artists.keys,old.artists,current.artists,changedArtists),
-        )) for (id in ids) if (id !in written && (artChanged || type == "album" && id in embeddedAlbums || type == "artist" && (id in changedArtistArt || id in inheritedArtists) || previous[id] != next[id]))
+        )) for (id in ids) if (id !in written && (type == "album" && id in embeddedAlbums || type == "artist" && (id in changedArtistArt || id in inheritedArtists) || previous[id] != next[id]))
             execute("INSERT INTO api_journal(type,id,op,at) VALUES(?,?,'upsert',?)",type,id,now)
     }
 
@@ -716,9 +733,10 @@ class Scanner(
     companion object {
         // Keep format-specific baselines separate from keys an older scanner can overwrite
         // during an image rollback. Bump these versions when their identity format changes.
-        private const val FOLDER_ART_STAMP = "folder_art_stamp_v2"
-        private const val EMBEDDED_ART_SOURCES = "embedded_art_sources_v1"
-        private const val ARTIST_ART_SOURCES = "artist_art_sources_v1"
+        private const val FOLDER_ART_STAMP = "folder_art_stamp_v3"
+        private const val FOLDER_ART_SOURCES = "folder_art_sources_v2"
+        private const val EMBEDDED_ART_SOURCES = "embedded_art_sources_v2"
+        private const val ARTIST_ART_SOURCES = "artist_art_sources_v2"
         private val PROBE_THREADS = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
         val ART_NAMES = listOf("cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.jpeg", "folder.png", "front.jpg", "front.jpeg", "front.png", "album.jpg", "album.png", "albumart.jpg", "albumart.png")
         val LYRICS_SIDECARS = listOf("lrc", "txt")

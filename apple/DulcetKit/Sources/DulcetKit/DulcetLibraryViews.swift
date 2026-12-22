@@ -733,10 +733,6 @@ enum DulcetTrackRowSurface {
         }
     }
 
-    var offlinePair: DulcetRegisteredContrastPair {
-        .offlineLabelOnControl
-    }
-
     /// A failed download's mark: the danger colour where the row sits on the window, where it has
     /// a registered pair; the row's secondary colour on other surfaces.
     var failurePair: DulcetRegisteredContrastPair {
@@ -1294,11 +1290,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var numberColumn: some View {
         if DulcetSongRowMetrics.hasNumberColumn(showsIndex: showsIndex, showsArtwork: showsArtwork) {
             ZStack(alignment: .trailing) {
-                if unavailableOffline {
-                    Image(systemName: "icloud.slash")
-                        .font(indexFont)
-                        .dulcetForeground(surface.offlinePair)
-                } else if isCurrent {
+                if isCurrent {
                     // Smaller than the numbers' font: wider than the column, it pushed its row's
                     // title out of line with the titles beside it.
                     Image(systemName: "speaker.wave.2.fill")
@@ -1325,6 +1317,7 @@ struct DulcetTrackRow<Trailing: View>: View {
             size: metrics.artworkSize,
             muted: unavailableOffline
         )
+        .opacity(unavailableOffline ? DulcetMetrics.unavailableArtworkOpacity : 1)
         .overlay {
             if isCurrent {
                 // The current song's mark sits on its artwork under a window-coloured scrim.
@@ -1361,13 +1354,6 @@ struct DulcetTrackRow<Trailing: View>: View {
                 Text(DulcetStrings.readerSearchRowDevice)
                     .font(.caption2.weight(.medium))
                     .dulcetForeground(surface.secondaryPair)
-            }
-            if unavailableOffline, dynamicTypeSize >= .xxLarge {
-                Text(unavailabilityLabel)
-                    .font(.caption.weight(.medium))
-                    .dulcetForeground(surface.offlinePair)
-                    .lineLimit(nil)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -1414,7 +1400,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var styledTitle: some View {
         Text(track.title)
             .font(showsArtwork ? .callout.weight(.medium) : .body)
-            .dulcetForeground(surface.primaryPair)
+            .dulcetForeground(unavailableOffline ? surface.secondaryPair : surface.primaryPair)
             .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
     }
 
@@ -1423,14 +1409,7 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     @ViewBuilder
     private func durationText(fixedColumn: Bool) -> some View {
-        if unavailableOffline {
-            if dynamicTypeSize < .xxLarge {
-                Text(unavailabilityLabel)
-                    .font(.caption.weight(.medium))
-                    .dulcetForeground(surface.offlinePair)
-                    .lineLimit(nil)
-            }
-        } else if showsDuration {
+        if showsDuration {
             // A fixed column as wide as "00:00", trailing-aligned, so a short value or a dash
             // leaves the status slot where every other row has it; a longer time still fits.
             ZStack(alignment: .trailing) {

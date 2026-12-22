@@ -339,7 +339,7 @@ internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = n
         AppleMyLibraryAlbum(
             album.record.rawId, album.record.title, credit?.name, credit?.artistRawId, album.record.year ?: 0,
             album.record.artworkKey, album.record.songCount ?: -1, album.explicitlyAdded, album.memberSongCount, album.pending,
-            album.deviceOnly, reader?.let { albumPlayability(album.record.rawId in downloadedAlbums, it.online).appleKind() },
+            album.deviceOnly, reader?.let { albumPlayability(album.record.rawId in downloadedAlbums, it.songsCanStream).appleKind() },
         )
     },
     artists = if (availability == MyLibraryAvailability.Unavailable) emptyList() else artists.map {

@@ -188,6 +188,7 @@ COMPARED_CACHE_ROWS_SINCE_VERSION = {
     "my_library_state": 9,
     "library_depth_entry": 10,
     "offline_source_snapshot": 11,
+    "download_policy_state": 20,
 }
 
 
@@ -1432,6 +1433,12 @@ def main() -> None:
          ("my_library_state: compared cache rows changed",)),
     )
     prove_negative_controls(fixtures[19], 19, current, library_shows_controls)
+    download_format_controls = (
+        ("download_format_erased",
+         "UPDATE download_policy_state SET delivered_codec = NULL, delivered_bitrate_kbps = NULL, transfer_quality = NULL;",
+         ("download_policy_state: compared cache rows changed",)),
+    )
+    prove_negative_controls(fixtures[20], 20, current, download_format_controls)
     context_controls = (("playlist_context_erased", "UPDATE scrobble_outbox SET playlist_raw_id = NULL;",
                          ("scrobble_outbox: protected rows changed",)),)
     prove_negative_controls(fixtures[current], current, current, context_controls)
@@ -1445,7 +1452,8 @@ def main() -> None:
     )
     prove_negative_controls(fixtures[current], current, current, queue_controls)
     control_count = (
-        len(context_controls) + len(queue_controls) + len(loudness_controls) + len(library_shows_controls)
+        len(context_controls) + len(queue_controls) + len(loudness_controls)
+        + len(library_shows_controls) + len(download_format_controls)
         +         len(NEGATIVE_CONTROLS)
         + len(PIN_NEGATIVE_CONTROLS)
         + len(PROTECTED_PIN_NEGATIVE_CONTROLS)

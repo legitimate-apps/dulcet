@@ -83,12 +83,18 @@ public data class DownloadRecord(
     val updatedAtWallClock: Long,
     val platformResumeData: ByteArray?,
     val resumeDataCreatedAtWallClock: Long?,
+    /** What the promoted file actually holds (spec §14.5): codec wire name and cap bitrate, if transcoded. */
+    val deliveredCodec: String? = null,
+    val deliveredBitRateKbps: Int? = null,
+    /** Quality wire name active for an in-flight transfer; cleared on promotion or reset. */
+    val transferQuality: String? = null,
 ) {
     init {
         require(fileSizeBytes >= 0)
         require(enqueueSequence >= 0)
         require(credentialGeneration >= 0)
         require(retryAttempt >= 0)
+        require(deliveredBitRateKbps == null || deliveredBitRateKbps > 0)
     }
 
     override fun equals(other: Any?): Boolean = other is DownloadRecord &&
@@ -106,7 +112,10 @@ public data class DownloadRecord(
         retryNotBeforeWallClock == other.retryNotBeforeWallClock &&
         updatedAtWallClock == other.updatedAtWallClock &&
         platformResumeData.contentEqualsNullable(other.platformResumeData) &&
-        resumeDataCreatedAtWallClock == other.resumeDataCreatedAtWallClock
+        resumeDataCreatedAtWallClock == other.resumeDataCreatedAtWallClock &&
+        deliveredCodec == other.deliveredCodec &&
+        deliveredBitRateKbps == other.deliveredBitRateKbps &&
+        transferQuality == other.transferQuality
 
     override fun hashCode(): Int = downloadId.hashCode()
 }
@@ -186,6 +195,8 @@ public class LocalPlaybackPlan internal constructor(
     val container: AudioContainer,
     val exactByteLength: Long,
     internal val absolutePath: String,
+    val deliveredCodec: String? = null,
+    val deliveredBitRateKbps: Int? = null,
 ) : PlaybackPlan
 
 public sealed interface OfflinePlaybackPlanResult {
@@ -427,6 +438,15 @@ internal class DownloadPolicyEngine(
         requireMediaBinding(request.identity.serverId)
         store.byIdentity(request.identity)?.let {
             pinMetadata(it.identity, request.wallClockMilliseconds)
+            if (it.state !in setOf(DownloadState.Complete, DownloadState.Stale) &&
+                it.transferQuality == null &&
+                it.expectedContainer != request.expectedContainer
+            ) {
+                database.downloadsQueries.updateDownloadExpectedContainer(
+                    request.expectedContainer.databaseValue(),
+                    it.identity.serverId, it.identity.rawId, it.identity.transcodeProfile,
+                )
+            }
             if (explicit) {
                 val wasAutomaticOnly = retention(it.identity)?.let { r ->
                     r.explicit_download == 0L && r.automatic_download == 1L
@@ -678,6 +698,41 @@ internal class DownloadPolicyEngine(
         files.writeTemporary(row, bytes)
     }
 
+    /**
+     * Records the [DownloadQuality] in force for [downloadId]'s starting transfer (spec §14.5).
+     * When the quality differs from a prior interrupted attempt, any saved resume data is cleared
+     * so the transfer restarts from byte zero at the new quality.
+     *
+     * [sourceContainer] is what an original answer will hold. A row that once finished as an MP3 and
+     * lost its file still names MP3, and would refuse the FLAC it now asks for.
+     */
+    fun recordTransferQuality(
+        downloadId: DownloadId,
+        quality: DownloadQuality,
+        sourceContainer: AudioContainer? = null,
+    ): DownloadRecord? {
+        requireReconciled()
+        val row = ownedRecord(downloadId) ?: return null
+        if (row.transferQuality != null && row.transferQuality != quality.wireName) {
+            store.clearResumeData(downloadId)
+        }
+        if (sourceContainer != null && quality.maxBitRateKbps == null && sourceContainer != row.expectedContainer &&
+            row.state != DownloadState.Complete && row.state != DownloadState.Stale
+        ) {
+            database.downloadsQueries.updateDownloadExpectedContainer(
+                sourceContainer.databaseValue(),
+                row.identity.serverId, row.identity.rawId, row.identity.transcodeProfile,
+            )
+        }
+        database.downloadsQueries.updateDownloadTransferQuality(
+            quality.wireName,
+            row.identity.serverId,
+            row.identity.rawId,
+            row.identity.transcodeProfile,
+        )
+        return ownedRecord(downloadId)
+    }
+
     fun promote(
         downloadId: DownloadId,
         metadata: DownloadResponseMetadata,
@@ -696,11 +751,18 @@ internal class DownloadPolicyEngine(
         }
         if (!files.temporaryExists(row)) return DownloadPromotionResult.MissingTemporaryFile
 
+        val transferCap = row.transferQuality?.let(DownloadQuality::fromWireName)?.maxBitRateKbps
+        val expectedForTransfer = acceptedContainers ?: if (transferCap != null) {
+            listOf(AudioContainer.Mp3)
+        } else {
+            listOf(row.expectedContainer)
+        }
+
         // The executor has closed the response body before delivery reaches this method, so the temp
         // file's on-disk length is the terminal-body boundary for a response that declared no exact
         // length. Only a bounded prefix is read: a file is never loaded whole, whatever its size
         // (spec §14.5).
-        val validations = (acceptedContainers ?: listOf(row.expectedContainer)).distinct().map { container ->
+        val validations = expectedForTransfer.distinct().map { container ->
             container to validateDownloadFile(files, files.temporaryPath(row), container,
                 metadata.contentType, metadata.contentLength)
         }
@@ -711,9 +773,16 @@ internal class DownloadPolicyEngine(
             return DownloadPromotionResult.Rejected(validation.result.error)
         }
 
+        val deliveredBitRateKbps = transferCap?.takeIf { container == AudioContainer.Mp3 }
         // This ordering is the integrity boundary: no destination can appear before validation.
-        database.downloadsQueries.updateDownloadExpectedContainer(container.databaseValue(),
-            row.identity.serverId, row.identity.rawId, row.identity.transcodeProfile)
+        database.downloadsQueries.updateDownloadDeliveredFormat(
+            expected_container = container.databaseValue(),
+            delivered_codec = container.codecWireName(),
+            delivered_bitrate_kbps = deliveredBitRateKbps?.toLong(),
+            server_id = row.identity.serverId,
+            raw_id = row.identity.rawId,
+            transcode_profile = row.identity.transcodeProfile,
+        )
         files.atomicPromote(row)
         store.markComplete(downloadId, validation.fileLength)
         return DownloadPromotionResult.Promoted(requireNotNull(ownedRecord(downloadId)))
@@ -735,6 +804,8 @@ internal class DownloadPolicyEngine(
                 container = row.expectedContainer,
                 exactByteLength = exactLength,
                 absolutePath = files.destinationPath(row).toString(),
+                deliveredCodec = row.deliveredCodec,
+                deliveredBitRateKbps = row.deliveredBitRateKbps,
             ),
         )
     }
@@ -1103,6 +1174,9 @@ internal class DownloadPolicyEngine(
                 } else {
                     files.deleteDestination(row)
                     store.clearResumeData(row.downloadId)
+                    database.downloadsQueries.clearDownloadDeliveredFormat(
+                        row.identity.serverId, row.identity.rawId, row.identity.transcodeProfile,
+                    )
                     store.resetRetry(row, wallClockMilliseconds)
                     store.markQueued(row.downloadId)
                     ownedRecord(row.downloadId)
@@ -1123,6 +1197,9 @@ internal class DownloadPolicyEngine(
         } else {
             files.deleteDestination(row)
             store.clearResumeData(row.downloadId)
+            database.downloadsQueries.clearDownloadDeliveredFormat(
+                row.identity.serverId, row.identity.rawId, row.identity.transcodeProfile,
+            )
             store.recordRetry(row, 0, Long.MAX_VALUE, wallClockMilliseconds)
             store.markInterrupted(row.downloadId)
         }
@@ -1426,6 +1503,9 @@ private fun downloadRecord(
     retryAttempt: Long,
     retryNotBeforeWallClock: Long?,
     updatedAtWallClock: Long,
+    deliveredCodec: String?,
+    deliveredBitRateKbps: Long?,
+    transferQuality: String?,
 ): DownloadRecord = DownloadRecord(
     identity = DownloadIdentity(serverId, rawId, transcodeProfile),
     downloadId = DownloadId(downloadId),
@@ -1442,6 +1522,9 @@ private fun downloadRecord(
     updatedAtWallClock = updatedAtWallClock,
     platformResumeData = platformResumeData,
     resumeDataCreatedAtWallClock = resumeDataCreatedAtWallClock,
+    deliveredCodec = deliveredCodec,
+    deliveredBitRateKbps = deliveredBitRateKbps?.toInt(),
+    transferQuality = transferQuality,
 )
 
 /** A validation of a file on disk, with the length it was measured at. */
@@ -1519,6 +1602,15 @@ private fun AudioContainer.databaseValue(): String = when (this) {
     AudioContainer.Flac -> "flac"
     AudioContainer.Ogg -> "ogg"
     AudioContainer.AdtsAac -> "adts_aac"
+}
+
+private fun AudioContainer.codecWireName(): String = when (this) {
+    AudioContainer.Mp3 -> "mp3"
+    AudioContainer.Mp4 -> "mp4"
+    AudioContainer.Wav -> "wav"
+    AudioContainer.Flac -> "flac"
+    AudioContainer.Ogg -> "ogg"
+    AudioContainer.AdtsAac -> "aac"
 }
 
 private fun String.toAudioContainer(): AudioContainer = when (this) {

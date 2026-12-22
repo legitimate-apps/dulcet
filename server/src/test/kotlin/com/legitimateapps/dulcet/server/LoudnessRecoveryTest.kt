@@ -277,7 +277,7 @@ class LoudnessRecoveryTest {
                     execute("INSERT INTO loudness_retry SELECT id,3,? FROM track", Long.MAX_VALUE)
                 }
                 Schema.migrate(db)
-                assertEquals(14L, db.read { long("PRAGMA user_version") })
+                assertEquals(Schema.VERSION.toLong(), db.read { long("PRAGMA user_version") })
                 Loudness(db, config).use { assertEquals(1, it.runPass()) }
                 db.write {
                     execute("INSERT INTO loudness_retry SELECT id,2,? FROM track", Long.MAX_VALUE)

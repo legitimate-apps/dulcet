@@ -59,6 +59,7 @@ struct ApplePreparedDownloadDto {
     var routeGeneration: Int64 = 2
     var routeAttemptGeneration: Int64 = 4
     var downloadIdentifier = "same-download-id"
+    var allowsResume = true
 }
 @MainActor final class Client {
     var useResumeData = false
@@ -177,6 +178,7 @@ __REFUSAL__
     var latestDeliveryTokens: [String: UUID] = [:]
     var deliveryAuthorities: [Int: DeliveryAuthority] = [:]
     var authorizedTaskGenerations: [Int: Int] = [:]
+    var allowsResumeByTaskIdentifier: [Int: Bool] = [:]
     var framingVerificationSessions: [UUID: FramingVerification] = [:]
     init(_ configuration: URLSessionConfiguration) { sessionConfiguration = configuration }
     func requiresWiFi(_ identifier: String) -> Bool { wifiOnly }

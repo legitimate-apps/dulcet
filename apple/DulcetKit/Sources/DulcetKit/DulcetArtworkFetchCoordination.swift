@@ -229,6 +229,8 @@ public final class DulcetArtworkFetchCoalescer<Key: Hashable, Value: Sendable> {
     }
 
     public var activeCount: Int { inFlight.count }
+    /// Everyone waiting for a transfer. An asker joins only after its own look on disk.
+    var askerCount: Int { inFlight.values.reduce(0) { $0 + $1.waiters.count } }
 
     @discardableResult
     public func request(
@@ -350,6 +352,8 @@ public final class DulcetArtworkFetchPipeline {
         self.reconcileCacheBudget = reconcileCacheBudget
         self.startRemoteFetch = startRemoteFetch
     }
+
+    var remoteAskerCount: Int { coalescer.askerCount }
 
     public func fetch(
         _ request: DulcetArtworkFetchRequest,

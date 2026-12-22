@@ -407,15 +407,20 @@ enum DulcetStrings {
         formatted("account.remove.confirm.titleNamed", "Sign Out of %@?", address)
     }
     static let notConnected = text("status.notConnected", "Not Connected")
-    static let streamingQualityTitle = text("settings.streamingQuality.title", "Streaming Quality")
-    static let streamingQualityUnmetered = text("settings.streamingQuality.unmetered", "On Wi-Fi")
-    static let streamingQualityMetered = text("settings.streamingQuality.metered", "On Cellular")
-    static let streamingQualityStandardNetworks = text("settings.streamingQuality.standardNetworks", "On Most Networks")
-    static let streamingQualityLimitedNetworks = text("settings.streamingQuality.limitedNetworks", "On Limited Networks")
-    static let streamingQualityLimitedFootnote = text("settings.streamingQuality.limitedFootnote", "Limited means a personal hotspot or Low Data Mode. Changes apply to the next song.")
-    static let streamingQualityFootnote = text("settings.streamingQuality.footnote", "Changes apply to the next song. Downloads keep the original quality.")
+    static let streamingQualityTitle = text("settings.streamingQuality.title", "Audio Quality")
+    static let streamingQualityUnmetered = text("settings.streamingQuality.unmetered", "Wi-Fi Streaming")
+    static let streamingQualityMetered = text("settings.streamingQuality.metered", "Cellular Streaming")
+    static let streamingQualityStandardNetworks = text("settings.streamingQuality.standardNetworks", "Streaming")
+    static let streamingQualityLimitedNetworks = text("settings.streamingQuality.limitedNetworks", "Streaming on Limited Networks")
+    static let downloadQualityRow = text("settings.downloadQuality.row", "Downloads")
+    static let streamingQualityLimitedFootnote = text("settings.streamingQuality.limitedFootnote", "A limited network is a personal hotspot or Low Data Mode. Changes apply to the next song.")
+    static let streamingQualityFootnote = text("settings.streamingQuality.footnote", "Changes apply to the next song.")
     static let streamingQualityAutomatic = text("settings.streamingQuality.automatic", "Automatic")
     static let streamingQualityAutomaticFootnote = text("settings.streamingQuality.automaticFootnote", "Automatic plays the original when your connection can keep up, and a lighter version when it can't.")
+    static let audioQualityDownloadsFootnote = text("settings.audioQuality.downloadsFootnote", "Changes apply to the next song. Download quality is for new downloads. Songs already on this device stay as they are.")
+    static let audioQualityLimitedDownloadsFootnote = text("settings.audioQuality.limitedDownloadsFootnote", "A limited network is a personal hotspot or Low Data Mode. Changes apply to the next song. Download quality is for new downloads. Songs already on this device stay as they are.")
+    static let audioQualityAutomaticDownloadsFootnote = text("settings.audioQuality.automaticDownloadsFootnote", "Automatic plays the original when your connection can keep up, and a lighter version when it can't. Download quality is for new downloads. Songs already on this device stay as they are.")
+    static let audioQualityOnlyDownloadsFootnote = text("settings.audioQuality.onlyDownloadsFootnote", "Download quality is for new downloads. Songs already on this device stay as they are.")
     static let streamingQualityOriginal = text("settings.streamingQuality.original", "Original")
     static func streamingQualityKbps(_ kbps: Int) -> String {
         formatted("settings.streamingQuality.kbps", "%@ kbps", String(kbps))
@@ -1039,6 +1044,15 @@ public enum DulcetPlaybackStrings {
         defaultValue: "Dolby Atmos",
         bundle: .module
     )
+    /// Audio format with bitrate for a transcoded download (e.g. "MP3 256 kbps").
+    public static func audioFormatBitrate(codec: String, kbps: Int) -> String {
+        let format = String(
+            localized: "player.audioFormatBitrate",
+            defaultValue: "%1$@ %2$@ kbps",
+            bundle: .module
+        )
+        return String(format: format, locale: .current, codec, String(kbps))
+    }
 }
 
 enum DulcetReaderCountKind {

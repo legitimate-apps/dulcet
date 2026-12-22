@@ -54,7 +54,10 @@ final class DulcetMacDesignTourTest: XCTestCase {
         let providerInstanceID = "macos-design-tour-\(run)"
         let playback = DulcetCorePlaybackController(databaseName: databaseName, downloadController: downloads, artworkFetcher: artwork)
         let defaultsSuite = "dulcet-design-tour-\(run)"
-        let quality = DulcetCoreStreamingQuality(defaults: try XCTUnwrap(UserDefaults(suiteName: defaultsSuite)))
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuite))
+        let quality = DulcetCoreStreamingQuality(defaults: defaults)
+        let downloadQuality = DulcetCoreDownloadQuality(defaults: defaults)
+        downloads.downloadQuality = downloadQuality
         playback.streamingQuality = quality
         let store = DulcetPresentationStore(source: DulcetAccountDataSource(
             connector: DulcetCoreAccountConnector(), credentialStore: credentials,
@@ -63,6 +66,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
             downloadController: downloads, providerInstanceIDFactory: { providerInstanceID }, librarySession: session
         ))
         store.streamingQualitySetting = quality
+        store.downloadQualitySetting = downloadQuality
         // The production route manager over this tour's own database and saved account.
         store.connectionsManager = DulcetCoreConnectionsManager(databaseName: databaseName, credentialStore: credentials)
         defer {

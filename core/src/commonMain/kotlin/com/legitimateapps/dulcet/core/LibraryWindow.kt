@@ -573,6 +573,7 @@ internal class ListWindow(
 
     private var pendingAnchor: LibraryAnchor? = null
     private var activeJumpJob: Job? = null
+    private var cachedLeadingPlacement: Pair<String?, CatalogLetterPlacement>? = null
 
     /**
      * Whether this list was read live in this session — by this handle or an earlier one for the
@@ -1170,13 +1171,16 @@ internal class ListWindow(
         val mode = letterJumpMode() ?: return
         val current = published
         val state = cache.listState(spec.listKey)
-        val localIdx = findLocalIndexForLetter(current, target, mode)
+        val firstOffset = state?.firstLoadedOffset ?: 0
+        val placement = knownPlacement(current, firstOffset, state?.windowEpoch, mode)
+        val localIdx = placement?.let { findLocalIndexForLetter(current, target, mode, it) }
         val coversLocally = !spec.paged || !reader.online || state?.coverage == CacheCoverage.Complete ||
-            (current.isNotEmpty() && windowCoversLetter(current, target, state?.firstLoadedOffset ?: 0, mode))
+            (placement != null && current.isNotEmpty() && windowCoversLetter(current, target, firstOffset, mode, placement))
         if (coversLocally) {
-            val chosen = localIdx ?: if (target == "#") current.indices.firstOrNull() else current.indices.lastOrNull()
+            val effectivePlacement = placement ?: CatalogLetterPlacement.LettersFirst
+            val chosen = localIdx ?: fallbackIndexForLetter(current, target, effectivePlacement)
             if (chosen != null) {
-                pendingAnchor = LibraryAnchor(current[chosen].rawId, chosen)
+                pendingAnchor = LibraryAnchor(current[chosen].rawId, chosen, chosen = true)
                 emitSnapshot()
             }
             return
@@ -1185,6 +1189,22 @@ internal class ListWindow(
         activeJumpJob = launchRead {
             performServerLetterJump(target, mode)
         }
+    }
+
+    private fun knownPlacement(
+        items: List<LibraryItem>,
+        firstOffset: Int,
+        windowEpoch: String?,
+        mode: LetterJumpMode,
+    ): CatalogLetterPlacement? {
+        if (firstOffset == 0 && items.isNotEmpty()) {
+            val detected = detectPlacement(itemSortText(items.first(), mode), stripArticles = mode.stripsArticles)
+            cachedLeadingPlacement = windowEpoch to detected
+            return detected
+        }
+        val cached = cachedLeadingPlacement
+        if (cached != null && windowEpoch != null && cached.first == windowEpoch) return cached.second
+        return null
     }
 
     private fun letterJumpMode(): LetterJumpMode? = when (val current = query) {
@@ -1207,17 +1227,22 @@ internal class ListWindow(
     private suspend fun performServerLetterJump(target: String, mode: LetterJumpMode) {
         if (closed || !reader.online || !spec.paged) return
         val sizeParameter = spec.sizeParameter ?: return
-        val targetRank = catalogLetterRank(target)
         live {
             val epoch = reader.ensureEpoch() ?: run {
                 if (!reader.online) readOwed = true
                 return@live
             }
-            val targetOffset = if (targetRank == 0) {
+            val placement = resolveServerPlacement(epoch, sizeParameter, mode) ?: return@live
+            val targetRank = catalogTargetRank(target, placement)
+            val jumpToStart = (placement == CatalogLetterPlacement.NonLettersFirst && targetRank == 0) ||
+                (placement == CatalogLetterPlacement.LettersFirst && target == "A")
+            val rawOffset = if (jumpToStart) {
                 0
             } else {
-                locateOffsetForLetter(targetRank, sizeParameter, mode) ?: return@live
+                locateOffsetForLetter(targetRank, sizeParameter, mode, placement) ?: return@live
             }
+            val totalKnown = cache.listState(spec.listKey)?.total
+            val targetOffset = if (totalKnown != null && totalKnown > 0) rawOffset.coerceIn(0, totalKnown - 1) else rawOffset
             if (closed || !reader.online) return@live
             viewport = targetOffset..targetOffset
             viewportFirstRawId = null
@@ -1228,7 +1253,7 @@ internal class ListWindow(
             // item landed on the next page, step forward one page so the target letter is in view.
             val rowsAfter = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
             val stateAfter = cache.listState(spec.listKey)
-            val lastRank = rowsAfter.lastOrNull()?.let { catalogLetterRank(itemIndexLetter(it, mode)) }
+            val lastRank = rowsAfter.lastOrNull()?.let { itemLetterRank(it, mode, placement) }
             if (lastRank != null && lastRank < targetRank &&
                 stateAfter != null && stateAfter.coverage != CacheCoverage.Complete &&
                 (stateAfter.total == null || stateAfter.endLoadedOffset < stateAfter.total)
@@ -1239,39 +1264,77 @@ internal class ListWindow(
                 rebase(reader.sessionEpoch ?: epoch, attempt = 0, anchorBefore = null)
             }
             val finalRows = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
-            val anchorIdx = findLocalIndexForLetter(finalRows, target, mode) ?: finalRows.indices.firstOrNull()
+            val anchorIdx = findLocalIndexForLetter(finalRows, target, mode, placement)
+                ?: fallbackIndexForLetter(finalRows, target, placement)
             if (anchorIdx != null) {
                 viewportFirstRawId = finalRows[anchorIdx].rawId
-                pendingAnchor = LibraryAnchor(finalRows[anchorIdx].rawId, anchorIdx)
+                pendingAnchor = LibraryAnchor(finalRows[anchorIdx].rawId, anchorIdx, chosen = true)
             }
         }
         emitSnapshot()
     }
 
+    /** Probe a single row at [offset] and return its raw sort text, or null on error / empty page. */
+    private suspend fun probeTextAt(offset: Int, sizeParameter: String, mode: LetterJumpMode): Pair<Boolean, String?>? {
+        if (closed || !reader.online) return null
+        val params = spec.parameters + (sizeParameter to "1") + (spec.offsetParameter to offset.toString())
+        val sent = try {
+            reader.sendChecked(spec.endpoint, params)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            return null
+        }
+        val parsed = try {
+            spec.parse(sent.response.body)
+        } catch (_: LibraryRequestFailure) {
+            return null
+        }
+        val text = parsed.entities.tracks.firstOrNull()?.title
+            ?: parsed.entities.albums.firstOrNull()?.let {
+                if (mode == LetterJumpMode.AlbumArtist) it.credits.firstOrNull()?.name.orEmpty() else it.title
+            }
+        return (text != null) to text
+    }
+
+    /** Determines whether this server sorts letters before `#` (new Dulcet Server) or `#` before letters (Navidrome / older servers). */
+    private suspend fun resolveServerPlacement(
+        epoch: CatalogEpoch,
+        sizeParameter: String,
+        mode: LetterJumpMode,
+    ): CatalogLetterPlacement? {
+        val state = cache.listState(spec.listKey)
+        if (state != null && state.firstLoadedOffset == 0) {
+            val rows = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
+            if (rows.isNotEmpty()) {
+                val detected = detectPlacement(itemSortText(rows.first(), mode), stripArticles = mode.stripsArticles)
+                cachedLeadingPlacement = epoch.key to detected
+                return detected
+            }
+        }
+        val cached = cachedLeadingPlacement
+        if (cached != null && epoch.key != null && cached.first == epoch.key) return cached.second
+        val probe = probeTextAt(0, sizeParameter, mode) ?: return null
+        val detected = if (probe.first && probe.second != null) {
+            detectPlacement(probe.second!!, stripArticles = mode.stripsArticles)
+        } else {
+            CatalogLetterPlacement.LettersFirst
+        }
+        cachedLeadingPlacement = epoch.key to detected
+        return detected
+    }
+
     /** Bounded binary search on single-row probes (size=1) to find the first offset at or past [targetRank]. */
-    private suspend fun locateOffsetForLetter(targetRank: Int, sizeParameter: String, mode: LetterJumpMode): Int? {
+    private suspend fun locateOffsetForLetter(
+        targetRank: Int,
+        sizeParameter: String,
+        mode: LetterJumpMode,
+        placement: CatalogLetterPlacement,
+    ): Int? {
         suspend fun probeRank(offset: Int): Int? {
-            if (closed || !reader.online) return null
-            val params = spec.parameters + (sizeParameter to "1") + (spec.offsetParameter to offset.toString())
-            val sent = try {
-                reader.sendChecked(spec.endpoint, params)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Throwable) {
-                return null
-            }
-            val parsed = try {
-                spec.parse(sent.response.body)
-            } catch (_: LibraryRequestFailure) {
-                return null
-            }
-            val first = parsed.entities.tracks.firstOrNull()?.let {
-                catalogLetterRank(catalogIndexLetter(it.title, stripArticles = false))
-            } ?: parsed.entities.albums.firstOrNull()?.let {
-                val text = if (mode == LetterJumpMode.AlbumArtist) it.credits.firstOrNull()?.name.orEmpty() else it.title
-                catalogLetterRank(catalogIndexLetter(text, stripArticles = mode == LetterJumpMode.AlbumSortTitle))
-            }
-            return first ?: Int.MAX_VALUE // empty page means past end of list
+            val probe = probeTextAt(offset, sizeParameter, mode) ?: return null
+            val text = probe.second ?: return Int.MAX_VALUE // empty page means past end of list
+            return textLetterRank(text, stripArticles = mode.stripsArticles, placement = placement)
         }
 
         val state = cache.listState(spec.listKey)
@@ -1323,9 +1386,9 @@ internal class ListWindow(
         // Pending playlist creates, deletes and renames are overlaid like a pending star (§18.6).
         val items = when (val current = query) {
             LibraryQuery.Playlists -> reader.applyCategory(reader.playlistOverlay.overlayList(read), "playlists")
-            is LibraryQuery.Artists -> reader.applyCategory(read, "artists")
-            is LibraryQuery.AlbumList -> reader.applyCategory(read, "albums")
-            is LibraryQuery.Songs -> reader.applyCategory(read, "songs", current.sort, current.filter)
+            is LibraryQuery.Artists -> reader.applyCategory(read, "artists", preserveServerTitleOrder = true)
+            is LibraryQuery.AlbumList -> reader.applyCategory(read, "albums", preserveServerTitleOrder = true)
+            is LibraryQuery.Songs -> reader.applyCategory(read, "songs", current.sort, current.filter, preserveServerTitleOrder = true)
             else -> read
         }
         val positionsById = read.zip(readPositions).associate { it.first.rawId to it.second }
@@ -1385,11 +1448,21 @@ internal class ListWindow(
             failure is DomainError.Transport ||
             (query is LibraryQuery.Songs && failure != null)
         ) {
-            when (query) {
+            when (val current = query) {
                 is LibraryQuery.AlbumList -> cache.localAlbums().let { albums ->
                     val members = albums.map { CacheListMember(CacheItemKind.Album, it.record.rawId) }
                     val pending = reader.overlay.pending(cache.serverId, members.toSet())
-                    albums.zip(members) { album, member -> album.toItem(pending[member]) }
+                    val items = albums.zip(members) { album, member -> album.toItem(pending[member]) }
+                    if (current.type == AlbumListType.AlphabeticalByArtist) {
+                        items.sortedWith(
+                            compareBy<LibraryItem.Album> { catalogSortKey(it.artistName.orEmpty(), stripArticles = false) }
+                                .thenBy { it.year ?: Int.MIN_VALUE }
+                                .thenBy { catalogSortKey(it.title, stripArticles = true) }
+                                .thenBy { it.rawId },
+                        )
+                    } else {
+                        items
+                    }
                 }
                 is LibraryQuery.Artists -> cache.localArtists().let { artists ->
                     val members = artists.map { CacheListMember(CacheItemKind.Artist, it.record.rawId) }
@@ -1481,14 +1554,22 @@ private fun stampOfEpochKey(key: String): String? = try {
     null
 }
 
-private enum class LetterJumpMode {
-    ArtistName,
-    AlbumSortTitle,
-    AlbumArtist,
-    TrackTitle,
+private enum class LetterJumpMode(val stripsArticles: Boolean) {
+    ArtistName(true),
+    AlbumSortTitle(true),
+    AlbumArtist(false),
+    TrackTitle(false),
 }
 
-private val IGNORED_SORT_ARTICLES = listOf("The ", "El ", "La ", "Los ", "Las ", "Le ", "Les ")
+private enum class CatalogLetterPlacement {
+    /** Letters A..Z (1..26), other scripts' letters (27), then numbers and signs (28). */
+    LettersFirst,
+    /** Leading numbers and signs (0), letters A..Z (1..26), other scripts' letters (27), trailing signs (28). */
+    NonLettersFirst,
+}
+
+private const val RANK_OTHER_LETTER = 27
+private const val RANK_TRAILING_NON_LETTER = 28
 
 internal fun normalizeCatalogIndexLetter(raw: String): String? {
     val trimmed = raw.trim().uppercase()
@@ -1498,51 +1579,84 @@ internal fun normalizeCatalogIndexLetter(raw: String): String? {
 }
 
 internal fun catalogIndexLetter(text: String, stripArticles: Boolean): String {
-    val trimmed = text.trim()
-    val effective = if (stripArticles) {
-        IGNORED_SORT_ARTICLES.firstOrNull { article ->
-            trimmed.length > article.length && trimmed.startsWith(article, ignoreCase = true)
-        }?.let { trimmed.substring(it.length).trimStart() } ?: trimmed
-    } else {
-        trimmed
-    }
-    val folded = normalizeSearchText(effective)
-    val first = folded.firstOrNull() ?: return "#"
+    val effective = if (stripArticles) stripCatalogArticle(text) else text.trim()
+    if (!startsWithCatalogLetter(effective)) return "#"
+    val first = normalizeSearchText(effective).firstOrNull() ?: return "#"
     return if (first in 'a'..'z') first.uppercase() else "#"
 }
 
-private fun catalogLetterRank(letter: String): Int =
-    if (letter.length == 1 && letter[0] in 'A'..'Z') (letter[0] - 'A') + 1 else 0
-
-private fun itemIndexLetter(item: LibraryItem, mode: LetterJumpMode): String = when (mode) {
-    LetterJumpMode.ArtistName -> catalogIndexLetter((item as? LibraryItem.Artist)?.name.orEmpty(), stripArticles = true)
-    LetterJumpMode.AlbumSortTitle -> catalogIndexLetter((item as? LibraryItem.Album)?.title.orEmpty(), stripArticles = true)
-    LetterJumpMode.AlbumArtist -> catalogIndexLetter((item as? LibraryItem.Album)?.artistName.orEmpty(), stripArticles = false)
-    LetterJumpMode.TrackTitle -> catalogIndexLetter((item as? LibraryItem.Track)?.title.orEmpty(), stripArticles = false)
+private fun detectPlacement(firstItemText: String, stripArticles: Boolean): CatalogLetterPlacement {
+    val effective = if (stripArticles) stripCatalogArticle(firstItemText) else firstItemText.trim()
+    return if (startsWithCatalogLetter(effective)) CatalogLetterPlacement.LettersFirst else CatalogLetterPlacement.NonLettersFirst
 }
 
-private fun findLocalIndexForLetter(items: List<LibraryItem>, target: String, mode: LetterJumpMode): Int? {
-    if (items.isEmpty()) return null
-    if (mode == LetterJumpMode.ArtistName) {
-        // Artists may put "#" at the end (Subsonic getArtists) or beginning (local sort).
-        val exact = items.indexOfFirst { itemIndexLetter(it, mode) == target }
-        if (exact >= 0) return exact
-        if (target == "#") return items.indices.lastOrNull()
-        val targetRank = catalogLetterRank(target)
-        return items.indexOfFirst {
-            val r = catalogLetterRank(itemIndexLetter(it, mode))
-            r >= targetRank
-        }.takeIf { it >= 0 }
+private fun catalogTargetRank(letter: String, placement: CatalogLetterPlacement): Int = when {
+    letter == "#" -> if (placement == CatalogLetterPlacement.LettersFirst) RANK_TRAILING_NON_LETTER else 0
+    letter.length == 1 && letter[0] in 'A'..'Z' -> (letter[0] - 'A') + 1
+    else -> if (placement == CatalogLetterPlacement.LettersFirst) RANK_TRAILING_NON_LETTER else 0
+}
+
+private fun textLetterRank(text: String, stripArticles: Boolean, placement: CatalogLetterPlacement): Int {
+    val effective = if (stripArticles) stripCatalogArticle(text) else text.trim()
+    if (startsWithCatalogLetter(effective)) {
+        val first = normalizeSearchText(effective).firstOrNull()
+        return if (first != null && first in 'a'..'z') (first - 'a') + 1 else RANK_OTHER_LETTER
     }
-    val targetRank = catalogLetterRank(target)
-    return items.indexOfFirst { catalogLetterRank(itemIndexLetter(it, mode)) >= targetRank }.takeIf { it >= 0 }
+    if (placement == CatalogLetterPlacement.LettersFirst) return RANK_TRAILING_NON_LETTER
+    val rawFirst = effective.firstOrNull()
+    return if (rawFirst == null || rawFirst <= 'z') 0 else RANK_TRAILING_NON_LETTER
 }
 
-private fun windowCoversLetter(items: List<LibraryItem>, target: String, firstLoadedOffset: Int, mode: LetterJumpMode): Boolean {
+private fun itemSortText(item: LibraryItem, mode: LetterJumpMode): String = when (mode) {
+    LetterJumpMode.ArtistName -> (item as? LibraryItem.Artist)?.name.orEmpty()
+    LetterJumpMode.AlbumSortTitle -> (item as? LibraryItem.Album)?.title.orEmpty()
+    LetterJumpMode.AlbumArtist -> (item as? LibraryItem.Album)?.artistName.orEmpty()
+    LetterJumpMode.TrackTitle -> (item as? LibraryItem.Track)?.title.orEmpty()
+}
+
+private fun itemLetterRank(item: LibraryItem, mode: LetterJumpMode, placement: CatalogLetterPlacement): Int =
+    textLetterRank(itemSortText(item, mode), stripArticles = mode.stripsArticles, placement = placement)
+
+private fun findLocalIndexForLetter(
+    items: List<LibraryItem>,
+    target: String,
+    mode: LetterJumpMode,
+    placement: CatalogLetterPlacement,
+): Int? {
+    if (items.isEmpty()) return null
+    val targetRank = catalogTargetRank(target, placement)
+    if (target == "#") {
+        // Match the first non-letter item wherever the server places it (after Z or at the top).
+        val firstNonLetter = items.indexOfFirst {
+            val effective = if (mode.stripsArticles) stripCatalogArticle(itemSortText(it, mode)) else itemSortText(it, mode).trim()
+            !startsWithCatalogLetter(effective)
+        }
+        if (firstNonLetter >= 0) return firstNonLetter
+        return null
+    }
+    return items.indexOfFirst { itemLetterRank(it, mode, placement) >= targetRank }.takeIf { it >= 0 }
+}
+
+private fun fallbackIndexForLetter(items: List<LibraryItem>, target: String, placement: CatalogLetterPlacement): Int? {
+    if (items.isEmpty()) return null
+    return if (target == "#" && placement == CatalogLetterPlacement.NonLettersFirst) {
+        items.indices.firstOrNull()
+    } else {
+        items.indices.lastOrNull()
+    }
+}
+
+private fun windowCoversLetter(
+    items: List<LibraryItem>,
+    target: String,
+    firstLoadedOffset: Int,
+    mode: LetterJumpMode,
+    placement: CatalogLetterPlacement,
+): Boolean {
     if (items.isEmpty()) return false
-    val targetRank = catalogLetterRank(target)
-    val firstRank = catalogLetterRank(itemIndexLetter(items.first(), mode))
-    val lastRank = catalogLetterRank(itemIndexLetter(items.last(), mode))
+    val targetRank = catalogTargetRank(target, placement)
+    val firstRank = itemLetterRank(items.first(), mode, placement)
+    val lastRank = itemLetterRank(items.last(), mode, placement)
     val coversStart = firstLoadedOffset == 0 || targetRank > firstRank
     return coversStart && targetRank <= lastRank
 }

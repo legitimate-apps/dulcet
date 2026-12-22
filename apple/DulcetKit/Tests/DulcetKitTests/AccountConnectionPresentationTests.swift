@@ -2241,8 +2241,14 @@ private final class ControlledPlaybackController: DulcetPlaybackControlling {
         onOfflineConfigure?()
     }
 
+    private(set) var connectionSteps: [String] = []
+    func setConnectionPending(_ pending: Bool, triesAgain: Bool) {
+        connectionSteps.append(pending ? "pending" : triesAgain ? "tries again" : "ended")
+    }
+
     func configure(account: DulcetPlaybackAccount) {
         configuredProviderInstanceID = account.providerInstanceID
+        connectionSteps.append("connected")
     }
 
     func replaceQueueAndPlay(_ intent: DulcetPlaybackQueueIntent) {
@@ -4458,6 +4464,55 @@ func accessGrantedAfterASavedAccountsLibraryReplacedTheRefusalStillConnects() {
     #expect(store.snapshot.selectedDestination == .library)
     #expect(store.snapshot.state != .accountSavedDisconnected)
     #expect(connector.requests.count == 2, "retried once, not again")
+}
+
+/// Playback knows the saved account is signing in as the app opens, so a song tapped then waits
+/// for it. A server that does not answer is tried again, and playback hears that once: a song that
+/// already waits goes on waiting. Its end is a connection or a refusal.
+@Test(arguments: ["connects", "refused", "away then connects", "away then refused", "away then cancelled"]) @MainActor
+func playbackWaitsForTheFirstSignInAfterOpening(ending: String) {
+    let connector = ControlledAccountConnector()
+    let playback = ControlledPlaybackController()
+    let saved = DulcetAccountConnectRequest(
+        serverURL: "http://10.0.0.20:4533",
+        username: "listener",
+        password: "fixture-password",
+        allowLocalHTTP: true
+    )
+    let store = DulcetPresentationStore(source: DulcetAccountDataSource(
+        connector: connector,
+        credentialStore: InstanceCredentialStore(persisted: saved, providerInstanceID: "server-a"),
+        playbackController: playback
+    ))
+    let connected = DulcetAccountConnectOutcome.connected(DulcetConnectedAccountSummary(
+        serverName: "Music",
+        normalizedServerURL: "http://10.0.0.20:4533"
+    ))
+    // As the connector reports a server that did not answer: it may be asked again.
+    let away = DulcetAccountConnectOutcome.failed(DulcetAccountFailurePresentation(kind: .transportUnreachable,
+        serverName: "Music", title: "Offline", message: "Offline", recovery: "Reconnect", automaticRetryFloor: .zero))
+    #expect(store.snapshot.accountConnection == .connecting)
+    #expect(playback.connectionSteps == ["pending"])
+    guard ending.hasPrefix("away") else {
+        connector.complete(ending == "connects" ? connected : .failed(accountFailure(.invalidCredentials)))
+        #expect(playback.connectionSteps == (ending == "connects" ? ["pending", "connected", "ended"] : ["pending", "ended"]))
+        return
+    }
+    for _ in 0 ..< 2 {
+        connector.complete(away)
+        #expect(playback.connectionSteps == ["pending", "tries again"], "said once, however often it is tried")
+        store.submitAccountConnection()
+        #expect(store.snapshot.accountConnection == .connecting)
+        #expect(playback.connectionSteps == ["pending", "tries again"])
+    }
+    if ending == "away then cancelled" {
+        // Nothing is tried again until the person or the network asks for it.
+        store.cancelAccountConnection()
+        #expect(playback.connectionSteps == ["pending", "tries again", "ended"])
+        return
+    }
+    connector.complete(ending == "away then connects" ? connected : .failed(accountFailure(.invalidCredentials)))
+    #expect(playback.connectionSteps == ["pending", "tries again"] + (ending == "away then connects" ? ["connected", "ended"] : ["ended"]))
 }
 
 @MainActor

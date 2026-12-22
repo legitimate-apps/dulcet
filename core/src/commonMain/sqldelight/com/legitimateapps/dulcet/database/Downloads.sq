@@ -14,6 +14,9 @@ CREATE TABLE download_policy_state (
   retry_attempt INTEGER NOT NULL DEFAULT 0 CHECK (retry_attempt >= 0),
   retry_not_before_wall_clock INTEGER,
   updated_at_wall_clock INTEGER NOT NULL,
+  delivered_codec TEXT,
+  delivered_bitrate_kbps INTEGER,
+  transfer_quality TEXT,
   PRIMARY KEY (server_id, raw_id, transcode_profile),
   FOREIGN KEY (server_id, raw_id, transcode_profile)
     REFERENCES download(server_id, raw_id, transcode_profile) ON DELETE CASCADE
@@ -73,7 +76,10 @@ SELECT
   p.auth_generation,
   p.retry_attempt,
   p.retry_not_before_wall_clock,
-  p.updated_at_wall_clock
+  p.updated_at_wall_clock,
+  p.delivered_codec,
+  p.delivered_bitrate_kbps,
+  p.transfer_quality
 FROM download AS d
 JOIN download_policy_state AS p USING (server_id, raw_id, transcode_profile)
 WHERE d.server_id = ? AND d.raw_id = ? AND d.transcode_profile = ?;
@@ -97,7 +103,10 @@ SELECT
   p.auth_generation,
   p.retry_attempt,
   p.retry_not_before_wall_clock,
-  p.updated_at_wall_clock
+  p.updated_at_wall_clock,
+  p.delivered_codec,
+  p.delivered_bitrate_kbps,
+  p.transfer_quality
 FROM download AS d
 JOIN download_policy_state AS p USING (server_id, raw_id, transcode_profile)
 WHERE d.download_id = ?;
@@ -124,7 +133,10 @@ SELECT
   p.auth_generation,
   p.retry_attempt,
   p.retry_not_before_wall_clock,
-  p.updated_at_wall_clock
+  p.updated_at_wall_clock,
+  p.delivered_codec,
+  p.delivered_bitrate_kbps,
+  p.transfer_quality
 FROM download AS d
 JOIN download_policy_state AS p USING (server_id, raw_id, transcode_profile)
 WHERE d.server_id = ?
@@ -152,7 +164,10 @@ SELECT
   p.auth_generation,
   p.retry_attempt,
   p.retry_not_before_wall_clock,
-  p.updated_at_wall_clock
+  p.updated_at_wall_clock,
+  p.delivered_codec,
+  p.delivered_bitrate_kbps,
+  p.transfer_quality
 FROM download AS d
 JOIN download_policy_state AS p USING (server_id, raw_id, transcode_profile)
 ORDER BY d.server_id, p.enqueue_sequence, d.download_id;
@@ -218,6 +233,25 @@ updateDownloadExpectedContainer:
 UPDATE download_policy_state SET expected_container = ?
 WHERE server_id = ? AND raw_id = ? AND transcode_profile = ?;
 
+updateDownloadTransferQuality:
+UPDATE download_policy_state SET transfer_quality = ?
+WHERE server_id = ? AND raw_id = ? AND transcode_profile = ?;
+
+updateDownloadDeliveredFormat:
+UPDATE download_policy_state
+SET expected_container = ?,
+    delivered_codec = ?,
+    delivered_bitrate_kbps = ?,
+    transfer_quality = NULL
+WHERE server_id = ? AND raw_id = ? AND transcode_profile = ?;
+
+clearDownloadDeliveredFormat:
+UPDATE download_policy_state
+SET delivered_codec = NULL,
+    delivered_bitrate_kbps = NULL,
+    transfer_quality = NULL
+WHERE server_id = ? AND raw_id = ? AND transcode_profile = ?;
+
 selectDownloadsForItem:
 SELECT
   d.server_id,
@@ -237,7 +271,10 @@ SELECT
   p.auth_generation,
   p.retry_attempt,
   p.retry_not_before_wall_clock,
-  p.updated_at_wall_clock
+  p.updated_at_wall_clock,
+  p.delivered_codec,
+  p.delivered_bitrate_kbps,
+  p.transfer_quality
 FROM download AS d
 JOIN download_policy_state AS p USING (server_id, raw_id, transcode_profile)
 WHERE d.server_id = ? AND d.raw_id = ?

@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.v1
 
 import com.legitimateapps.dulcet.server.db.Db
+import org.slf4j.LoggerFactory
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
@@ -34,6 +35,10 @@ class Journal(private val db: Db, dataFolder: Path) {
         key = Files.readAllBytes(keyFile)
         require(key.size == 32) { "Invalid API cursor signing key" }
         installVisibility()
+        rebuildOvergrown()
+        // On every start: one cut off after the rebuild still gives the space back on the next, and a
+        // disk with no room for it costs only the space.
+        runCatching { db.releaseUnusedSpace() }.onFailure { log.warn("could not shrink the database file", it) }
         val identity = db.write {
             string("SELECT value FROM meta WHERE key='api_database_id'") ?: UUID.randomUUID().toString().also {
                 execute("INSERT INTO meta VALUES('api_database_id',?)", it)
@@ -51,8 +56,10 @@ class Journal(private val db: Db, dataFolder: Path) {
         // Persist the next committed head before committing SQLite. A crash between these two steps
         // leaves an unprovable timeline and therefore rotates the instance rather than accepting it.
         db.beforeCommit {
-            recordVisibility(it)
+            val previousHead = recordVisibility(it)
             if (retentionMillis != DEFAULT_RETENTION) prune(it, System.currentTimeMillis())
+            // After pruning, so that a row past the retention time still moves the floor.
+            if (previousHead != null) dropSuperseded(it, previousHead)
             saveMarker(it, instanceId)
         }
         prune()
@@ -148,12 +155,43 @@ class Journal(private val db: Db, dataFolder: Path) {
         execute("INSERT OR IGNORE INTO api_journal_visibility SELECT seq,json_array(id) FROM api_journal WHERE type='source'")
     }
 
-    private fun recordVisibility(session: Db.Session) = with(session) {
+    /**
+     * Keeps the newest row of each entity, which is all any reader takes: a change feed skips a
+     * row with a later one for the same entity, and `api_revision` holds each entity's last number.
+     * A server that kept every row for the whole retention time had 39.5 million of them for
+     * 40,000 songs, 8 GB on disk (OBSERVED 2026-12-22). The rows are copied out and the tables
+     * made again, because deleting that many one by one takes hours. Cursors stay good: no
+     * number, stamp or position changes.
+     */
+    private fun rebuildOvergrown(): Unit = db.write {
+        val entities = long("SELECT COUNT(*) FROM api_revision")
+        val most = OVERGROWN_ROWS + 4 * entities
+        if (long("SELECT COUNT(*) FROM (SELECT 1 FROM api_journal LIMIT ?)", most) < most) return@write
+        val tables = "tbl_name IN ('api_journal','api_journal_visibility') AND sql IS NOT NULL"
+        val definitions = query("SELECT type,sql FROM sqlite_master WHERE $tables ORDER BY name") { it.string("type") to it.string("sql") }
+        val last = long("SELECT seq FROM sqlite_sequence WHERE name='api_journal'")
+        execute("""CREATE TEMP TABLE journal_kept AS SELECT j.*,v.source_ids AS visibility
+            FROM (SELECT DISTINCT seq FROM api_revision) newest CROSS JOIN api_journal j ON j.seq=newest.seq
+            LEFT JOIN api_journal_visibility v ON v.seq=j.seq""")
+        execute("DROP TABLE api_journal_visibility")
+        execute("DROP TABLE api_journal")
+        definitions.filter { it.first == "table" }.forEach { execute(it.second) }
+        val columns = "seq,type,id,user_id,op,at,reason,replaced_by,stamp"
+        execute("INSERT INTO api_journal($columns) SELECT $columns FROM journal_kept ORDER BY seq")
+        execute("INSERT INTO api_journal_visibility(seq,source_ids) SELECT seq,visibility FROM journal_kept WHERE visibility IS NOT NULL ORDER BY seq")
+        // The indexes and triggers last, so that copying a row back is not taken for a change.
+        definitions.filter { it.first != "table" }.forEach { execute(it.second) }
+        execute("UPDATE sqlite_sequence SET seq=? WHERE name='api_journal'", last)
+        execute("DROP TABLE temp.journal_kept")
+    }
+
+    /** Answers the head before this commit when the commit changed the catalog, otherwise null. */
+    private fun recordVisibility(session: Db.Session): Long? = with(session) {
         val recorded = string("SELECT value FROM meta WHERE key='api_visibility_head'")?.toLongOrNull() ?: visibilityHead
         val nextHead = head(this)
         // Most metadata/cache commits append no journal rows. When there is a tail, seek by
         // sequence: the entity index starts with type and otherwise scans retained history.
-        if (nextHead <= recorded) return@with
+        if (nextHead <= recorded) return null
         // An entity-free tail is fully accounted for too. Keep this watermark in the same
         // transaction as the visibility work below, so any later failure rolls both back.
         execute("INSERT INTO meta(key,value) VALUES('api_visibility_head',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",nextHead.toString())
@@ -165,9 +203,9 @@ class Journal(private val db: Db, dataFolder: Path) {
                 SELECT j.seq,json_array(CAST(t.folder_id AS TEXT))
                 FROM api_journal j NOT INDEXED CROSS JOIN track t ON t.id=j.id
                 WHERE j.seq>? AND j.type='track' AND j.op='upsert'""", recorded)
-            return@with
+            return recorded
         }
-        if (long("SELECT COUNT(*) FROM api_journal NOT INDEXED WHERE seq>? AND type IN ('track','album','artist','genre','source')",recorded) == 0L) return@with
+        if (long("SELECT COUNT(*) FROM api_journal NOT INDEXED WHERE seq>? AND type IN ($CATALOG_TYPES)",recorded) == 0L) return null
         execute("CREATE TEMP TABLE IF NOT EXISTS api_live_visibility(type TEXT NOT NULL,id TEXT NOT NULL,source_id TEXT NOT NULL,PRIMARY KEY(type,id,source_id))")
         execute("DELETE FROM api_live_visibility")
         execute("INSERT OR IGNORE INTO api_live_visibility $liveVisibility")
@@ -184,7 +222,18 @@ class Journal(private val db: Db, dataFolder: Path) {
             FROM api_journal j NOT INDEXED WHERE j.seq>? AND j.type IN ('track','album','artist','genre','source')
             AND EXISTS(SELECT 1 FROM api_catalog_visibility v WHERE v.type=j.type AND v.id=j.id)""",recorded)
         execute("INSERT OR IGNORE INTO api_journal_visibility SELECT seq,json_array(id) FROM api_journal NOT INDEXED WHERE seq>? AND type='source'",recorded)
+        return recorded
     }
+
+    /**
+     * An entity that changed again no longer needs its earlier row; a scan can change them all. Each
+     * entity once: every song a scan writes adds a row for its music folder too, and matching all of
+     * those with all the earlier ones held the database for minutes.
+     */
+    private fun dropSuperseded(session: Db.Session, recorded: Long) = session.execute(
+        """DELETE FROM api_journal WHERE seq IN (SELECT old.seq
+            FROM (SELECT DISTINCT type,id,user_id FROM api_journal NOT INDEXED WHERE seq>? AND type IN ($CATALOG_TYPES)) changed
+            CROSS JOIN api_journal old ON old.type=changed.type AND old.id=changed.id AND old.user_id IS changed.user_id AND old.seq<=?)""", recorded, recorded)
 
     private fun prune(session: Db.Session, now: Long) = with(session) {
         val cutoff = if (retentionMillis > 0 && now < Long.MIN_VALUE + retentionMillis) Long.MIN_VALUE else now - retentionMillis
@@ -218,5 +267,10 @@ class Journal(private val db: Db, dataFolder: Path) {
         } finally { Files.deleteIfExists(temporary) }
     }
 
-    companion object { private const val DEFAULT_RETENTION = 90L * 24 * 60 * 60 * 1000 }
+    companion object {
+        private val log = LoggerFactory.getLogger(Journal::class.java)
+        private const val DEFAULT_RETENTION = 90L * 24 * 60 * 60 * 1000
+        private const val CATALOG_TYPES = "'track','album','artist','genre','source'"
+        private const val OVERGROWN_ROWS = 100_000L
+    }
 }

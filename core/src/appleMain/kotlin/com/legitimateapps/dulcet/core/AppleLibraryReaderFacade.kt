@@ -388,6 +388,26 @@ public class AppleLibraryReaderClient internal constructor(
         }
 
     /**
+     * Whether signing in to the saved account is under way. While it is, songs that are not on this
+     * device read as `streamable`, though nothing is sent yet: the shell holds a song tapped now
+     * until the sign-in ends. False when it fails; an answer or an unreachable report ends it too.
+     */
+    public fun expectServer(expected: Boolean) {
+        onReader { composition?.session?.reader?.expectServer(expected) }
+    }
+
+    /**
+     * Calls [listener] on the main thread each time a reconnect finds the server there, before the
+     * open screens are read again; [reconnect]'s own completion comes after them. A retry the reader
+     * makes by itself is told here too. One listener: a later call replaces it.
+     */
+    public fun observeServerAnswers(listener: () -> Unit) {
+        onReader {
+            composition?.session?.reader?.serverAnswered = { onMain { if (!isClosed) listener() } }
+        }
+    }
+
+    /**
      * Local download promotion/removal: republishes playability without any server read. Every state a
      * download passes through calls this, and one pass republishes every open screen, so calls that
      * arrive while a pass is still queued are that pass: a library downloading in the background

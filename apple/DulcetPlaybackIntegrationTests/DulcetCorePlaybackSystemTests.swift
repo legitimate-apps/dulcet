@@ -3,6 +3,7 @@ import DulcetCore
 import Observation
 import MediaPlayer
 import AVFoundation
+import Network
 import XCTest
 
 /// The production controller driving a recording engine: gapless preload wiring (spec §12.8),
@@ -945,6 +946,253 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             XCTAssertNotEqual(recoveredAfterSkip, restartedA,
                 "explicit Next/Previous must reset the recovery count so the song can recover again")
         }
+    }
+
+    /// With nothing further on this phone, a song ending or a Next during a dropout ended the queue:
+    /// the music stopped for good and the server's return started nothing. The next song now waits
+    /// for the server and plays when it is back.
+    func testADropoutWithNothingSavedHoldsTheNextSongInsteadOfEndingTheQueue() async throws {
+        for bySkip in [false, true] {
+            let fixture = makeFixture(tracks: ["a", "b", "c"], downloadController: EmptyLocalDownloads())
+            let clock = VirtualRecoveryClock()
+            fixture.controller.routeRecoveryNow = { clock.now }
+            fixture.controller.routeRecoverySleep = { ms in
+                if ms > 0 { try await Task.sleep(for: .seconds(120)) }
+            }
+            fixture.controller.setServerAvailable(true)
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+
+            fixture.controller.setServerAvailable(false)
+            if bySkip { fixture.controller.send(.next) } else { fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120)) }
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.rawId == "b" }
+            let held = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession, "skip \(bySkip): the queue ended in the dropout")
+            XCTAssertEqual(held.rawId, "b")
+            // Its request, where it makes one, meets the same dropout.
+            await fixture.waitFor { fixture.engine.commands.contains { $0.kind == "prepare" && $0.title == "Track b" } }
+            if fixture.engine.commands.contains(where: { $0.kind == "prepare" && $0.title == "Track b" }) {
+                fixture.emit(.failedBeforeStart(attemptID: DulcetPlaybackAttemptID(held.attemptId), error: .transport))
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+            XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed, "skip \(bySkip)")
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.current.id, fixture.tracks[1].id)
+
+            let prepares = fixture.engine.count("prepare")
+            fixture.controller.setServerAvailable(true)
+            let resumed = try await fixture.waitForPrepare(rawID: "b", after: prepares)
+            fixture.emit(.ready(attemptID: resumed, duration: 120, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: resumed, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true, "skip \(bySkip)")
+            XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.queueEntryId, held.queueEntryId)
+        }
+    }
+
+    /// While the app signs in, a saved song plays and a streamed one is chosen: the saved one falls
+    /// silent, since the screen and Pause are about the new one. Next, a call, and a song that ends
+    /// by itself meanwhile do what they do for any song that is still opening.
+    func testASongThatWaitsForTheSignInSilencesTheOneBeforeItAndObeysNextAndACall() async throws {
+        enum Step { case tap, next, call, naturalEnd }
+        for step in [Step.tap, .next, .call, .naturalEnd] {
+            let downloads = try CacheBackedLocalDownloads(account: account(provider))
+            defer { downloads.close() }
+            try downloads.cache("saved")
+            let fixture = makeFixture(tracks: ["saved", "remote", "later"], downloadController: downloads, configuresAccount: false)
+            defer { fixture.controller.disconnect(); fixture.queue.close() }
+            fixture.controller.configureOffline(account: account(provider))
+            fixture.controller.setConnectionPending(true, triesAgain: false)
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let saved = try await fixture.waitForPrepare(rawID: "saved")
+            fixture.emit(.ready(attemptID: saved, duration: 120, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: saved, wallClock: Date(), mediaPosition: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+
+            let pauses = fixture.engine.count("pause")
+            if step == .naturalEnd { fixture.emit(.endedNaturally(attemptID: saved, finalPosition: 120)) }
+            else { fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 1)) }
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.rawId == "remote" }
+            XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.rawId, "remote", "\(step)")
+            XCTAssertGreaterThan(fixture.engine.count("pause"), pauses, "\(step): the saved song went on sounding")
+            XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed, "\(step)")
+
+            if step == .next {
+                fixture.controller.send(.next)
+                await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.rawId == "later" }
+            }
+            if step == .call {
+                // The engine still names the saved song, the only one it has.
+                fixture.emit(.interruptionBegan(attemptID: saved, shouldResume: false))
+                await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == false }
+            }
+            let expected = step == .next ? "later" : "remote"
+            let plays = fixture.engine.count("play")
+            fixture.controller.configure(account: account(provider))
+            fixture.controller.setConnectionPending(false, triesAgain: false)
+            let attempt = try await fixture.waitForPrepare(rawID: expected)
+            fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+            if step == .call {
+                await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .paused }
+                XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused)
+                XCTAssertEqual(fixture.engine.count("play"), plays, "the call ended with music nobody asked for")
+            } else {
+                await fixture.waitFor { fixture.engine.count("play") > plays }
+                XCTAssertGreaterThan(fixture.engine.count("play"), plays, "\(step)")
+            }
+        }
+    }
+
+    /// Play Next and Play Later while the server is away keep the song, as they say they did: the
+    /// controller allowed it, and the core's Apple face used to drop that permission on the way.
+    func testPlayNextAndPlayLaterDuringADropoutKeepTheirSongs() async throws {
+        let fixture = makeFixture(tracks: ["a", "b", "c"], downloadController: EmptyLocalDownloads())
+        fixture.controller.setServerAvailable(true)
+        fixture.controller.replaceQueueAndPlay(.init(tracks: [fixture.tracks[0]], sourceKind: .library, sourceID: nil,
+            sourceDisplayName: "System album", startIndex: 0, shuffle: false))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        fixture.controller.setServerAvailable(false)
+        XCTAssertTrue(fixture.controller.edit(.playLater(fixture.addition(["b"]))))
+        XCTAssertTrue(fixture.controller.edit(.playNext(fixture.addition(["c"]))))
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.entries.map(\.rawId), ["a", "c", "b"])
+    }
+
+    /// The app opens and signs in; a song tapped in that second or two waits and then plays. It
+    /// used to say the server could not be reached.
+    func testASongTappedWhileTheAppSignsInStartsWhenItHas() async throws {
+        enum Ending { case connects, pausedThenConnects, fails }
+        for ending in [Ending.connects, .pausedThenConnects, .fails] {
+            let fixture = makeFixture(tracks: ["a", "b"], downloadController: EmptyLocalDownloads(), configuresAccount: false)
+            fixture.controller.configureOffline(account: account(provider))
+            fixture.controller.setConnectionPending(true, triesAgain: false)
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .buffering }
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .buffering, "\(ending)")
+            XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.rawId, "a", "\(ending)")
+            XCTAssertNotEqual(fixture.controller.currentPresentation.status, .failed, "\(ending)")
+            XCTAssertEqual(fixture.engine.count("prepare"), 0, "\(ending): nothing may be asked before the sign-in")
+            if ending == .pausedThenConnects { fixture.controller.send(.pause) }
+            if ending == .fails {
+                fixture.controller.setConnectionPending(false, triesAgain: false)
+                await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+                XCTAssertEqual(fixture.controller.currentPresentation.status, .failed)
+                XCTAssertEqual(fixture.engine.count("prepare"), 0)
+                continue
+            }
+            fixture.controller.configure(account: account(provider))
+            fixture.controller.setConnectionPending(false, triesAgain: false)
+            let attempt = try await fixture.waitForPrepare(rawID: "a")
+            XCTAssertEqual(fixture.engine.count("prepare"), 1, "\(ending)")
+            fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+            if ending == .connects {
+                fixture.emit(.playbackProgressBegan(attemptID: attempt, wallClock: Date(), mediaPosition: 1))
+                await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+                XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
+            } else {
+                await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .paused }
+                XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused, "Pause while waiting is kept")
+            }
+        }
+    }
+
+    /// The app opens where the server does not answer, and signs in again by itself later. A song
+    /// that already waits goes on waiting through those tries (OBSERVED on an iPhone 2026-12-22: it
+    /// failed at the first, and nothing played once the connection was back). Next waits as it did.
+    func testAWaitingSongOutlastsASignInThatFoundNoServer() async throws {
+        enum Ending { case connects, previousThenConnects, nextThenConnects, jumpThenConnects, pausedThenConnects, podcastThenConnects, refused, tooLate }
+        for ending in [Ending.connects, .previousThenConnects, .nextThenConnects, .jumpThenConnects, .pausedThenConnects,
+                       .podcastThenConnects, .refused, .tooLate] {
+            let fixture = makeFixture(tracks: ["a", "b", "c"], downloadController: EmptyLocalDownloads(), configuresAccount: false)
+            defer { fixture.controller.disconnect(); fixture.queue.close() }
+            if ending == .tooLate { fixture.controller.routeRecoveryBudgetMilliseconds = 300 }
+            fixture.controller.configureOffline(account: account(provider))
+            fixture.controller.setConnectionPending(true, triesAgain: false)
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .buffering }
+            fixture.controller.setConnectionPending(false, triesAgain: true)
+            // The phone itself finds no network a little later, and what waits is not lost to that.
+            fixture.controller.setNetworkAvailable(false)
+            if ending != .tooLate { try await Task.sleep(for: .milliseconds(100)) }
+            else { await fixture.waitFor { fixture.controller.currentPresentation.status == .failed } }
+            // A song that waits is named and shown as opening.
+            XCTAssertEqual(fixture.controller.currentPresentation.status == .failed, ending == .tooLate, "\(ending)")
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, ending == .tooLate ? nil : .buffering, "\(ending)")
+            XCTAssertEqual(fixture.engine.count("prepare"), 0, "\(ending): nothing may be asked before the sign-in")
+            if ending == .tooLate {
+                // Hours later the server is back: a song nobody expects any more does not start by itself.
+                fixture.controller.setNetworkAvailable(true)
+                fixture.controller.configure(account: account(provider))
+                fixture.controller.setConnectionPending(false, triesAgain: false)
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertEqual(fixture.engine.count("play"), 0)
+                continue
+            }
+            if ending == .refused {
+                fixture.controller.setConnectionPending(false, triesAgain: false)
+                await fixture.waitFor { fixture.controller.currentPresentation.status == .failed }
+                XCTAssertEqual(fixture.controller.currentPresentation.status, .failed)
+                XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.rawId, "a", "the song that waited says so")
+                continue
+            }
+            if ending == .previousThenConnects {
+                fixture.controller.send(.previous)
+                XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .buffering, "still the song that waits")
+            }
+            if ending == .podcastThenConnects { fixture.controller.otherAudioIsPlaying = { true } }
+            let moves = ending == .nextThenConnects || ending == .jumpThenConnects
+            if moves {
+                if ending == .nextThenConnects { fixture.controller.send(.next) }
+                else if let second = fixture.queue.snapshot().snapshot?.entries[1] {
+                    XCTAssertTrue(fixture.controller.edit(.jump(.init(second.queueEntryId))))
+                }
+                await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.rawId == "b" }
+                XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.rawId, "b", "\(ending)")
+                XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .buffering, "\(ending): it waits too")
+            }
+            if ending == .pausedThenConnects { fixture.controller.send(.pause) }
+            fixture.controller.setNetworkAvailable(true)
+            fixture.controller.configure(account: account(provider))
+            fixture.controller.setConnectionPending(false, triesAgain: false)
+            let attempt = try await fixture.waitForPrepare(rawID: moves ? "b" : "a")
+            XCTAssertEqual(fixture.engine.count("prepare"), 1, "\(ending)")
+            fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+            if ending == .pausedThenConnects || ending == .podcastThenConnects {
+                await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .paused }
+                XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.phase, .paused, "\(ending)")
+                XCTAssertEqual(fixture.engine.count("play"), 0, "\(ending)")
+            } else {
+                await fixture.waitFor { fixture.engine.count("play") > 0 }
+                XCTAssertGreaterThan(fixture.engine.count("play"), 0, "\(ending)")
+            }
+        }
+    }
+
+    /// A song saved on the phone plays at once and ends the wait of the one before it. Once nothing
+    /// waits and the server is known to be away, a song that needs it changes nothing, then or later.
+    func testASavedSongEndsTheWaitAndNothingNewWaitsForAServerKnownToBeAway() async throws {
+        let downloads = try CacheBackedLocalDownloads(account: account(provider))
+        defer { downloads.close() }
+        try downloads.cache("saved")
+        let fixture = makeFixture(tracks: ["remote", "saved"], downloadController: downloads, configuresAccount: false)
+        defer { fixture.controller.disconnect(); fixture.queue.close() }
+        fixture.controller.configureOffline(account: account(provider))
+        fixture.controller.setConnectionPending(true, triesAgain: false)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.phase == .buffering }
+        fixture.controller.setConnectionPending(false, triesAgain: true)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 1))
+        _ = try await fixture.waitForPrepare(rawID: "saved")
+        fixture.controller.replaceQueueAndPlay(.init(tracks: [fixture.tracks[0]], sourceKind: .library, sourceID: nil,
+            sourceDisplayName: "System album", startIndex: 0, shuffle: false))
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.rawId, "saved")
+        fixture.controller.configure(account: account(provider))
+        fixture.controller.setConnectionPending(false, triesAgain: false)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.engine.count("prepare"), 1, "the song that waited first is not started over the saved one")
     }
 
     func testLongOutagePastSixtySecondsResumesAtConfirmedPositionWhenServerReturns() async throws {
@@ -2303,6 +2551,350 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             XCTAssertEqual(DulcetCoreStreamingQuality.presentation(core), choice)
         }
         XCTAssertEqual(StreamingQuality.entries.count, DulcetStreamingQuality.allCases.count)
+    }
+
+    func testDownloadQualityDefaultsToOriginalRejectsAutomaticAndRoundTripsWithCore() throws {
+        let suite = "dulcet.tests.download-quality.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let fresh = DulcetCoreDownloadQuality(defaults: defaults)
+        XCTAssertEqual(fresh.quality, .original)
+        XCTAssertNil(defaults.string(forKey: DulcetCoreDownloadQuality.defaultsKey))
+
+        defaults.set("automatic", forKey: DulcetCoreDownloadQuality.defaultsKey)
+        XCTAssertEqual(DulcetCoreDownloadQuality(defaults: defaults).quality, .original)
+
+        for choice in DulcetDownloadQuality.allCases {
+            let core = DulcetCoreDownloadQuality.core(choice)
+            XCTAssertEqual(core.wireName, choice.rawValue)
+            XCTAssertEqual(core.maxBitRateKbps?.intValue, choice.maxBitRateKbps)
+            XCTAssertEqual(DulcetCoreDownloadQuality.presentation(core), choice)
+
+            fresh.setQuality(choice)
+            XCTAssertEqual(defaults.string(forKey: DulcetCoreDownloadQuality.defaultsKey), choice.rawValue)
+            XCTAssertEqual(DulcetCoreDownloadQuality(defaults: defaults).quality, choice)
+        }
+        XCTAssertEqual(DownloadQuality.entries.count, DulcetDownloadQuality.allCases.count)
+    }
+
+    func testCappedDownloadRequestsPlaysOnlineAndOfflineShowsDeliveredFormatAndAppliesSettingChangesToQueuedOnly() async throws {
+        let mp3 = Data("ID3".utf8) + Data(repeating: 0x11, count: 253)
+        let flac = Data("fLaC".utf8) + Data(repeating: 0x22, count: 252)
+        let server = try DownloadQualityLoopbackServer(
+            mp3: mp3,
+            flac: flac,
+            bitRatesByID: ["hi": 960, "lo": 192, "next": 1000],
+            advertisesMp3Ranges: false,
+            mode: .chunkedNoLength
+        )
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-dlq-e2e-\(UUID().uuidString)")
+        let databaseName = "dulcet-dlq-e2e-\(UUID().uuidString).db"
+        let suite = "dulcet-dlq-e2e-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let downloadQuality = DulcetCoreDownloadQuality(defaults: defaults)
+        downloadQuality.setQuality(.kbps256)
+        let downloads = DulcetCoreDownloadController(
+            databaseName: databaseName,
+            downloadRootURL: root,
+            sessionConfiguration: .ephemeral,
+            defaults: defaults
+        )
+        downloads.downloadQuality = downloadQuality
+        let account = DulcetPlaybackAccount(
+            providerInstanceID: provider,
+            normalizedServerURL: server.baseURL.absoluteString,
+            username: "fixture",
+            password: "fixture",
+            allowLocalHTTP: true,
+            credentialGeneration: 1
+        )
+        downloads.configure(account: account)
+        downloads.setAutomaticDownloadsEnabled(false)
+        let fixture = makeFixture(
+            tracks: ["hi", "lo", "next"],
+            sourceContainer: .flac,
+            downloadController: downloads,
+            databaseName: databaseName,
+            serverURL: server.baseURL.absoluteString
+        )
+        let streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        streamingQuality.setNetwork(.unmetered)
+        streamingQuality.setPreference(.init(unmetered: .original, metered: .original))
+        fixture.controller.streamingQuality = streamingQuality
+        defer {
+            fixture.controller.disconnect()
+            downloads.disconnect()
+            server.stop()
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults().removePersistentDomain(forName: suite)
+        }
+
+        let hiTrack = try XCTUnwrap(fixture.tracks.first { $0.id.rawID == "hi" })
+        let loTrack = try XCTUnwrap(fixture.tracks.first { $0.id.rawID == "lo" })
+        let nextTrack = try XCTUnwrap(fixture.tracks.first { $0.id.rawID == "next" })
+
+        // 1. High-bitrate FLAC under 256 kbps cap asks for MP3 256 (chunked, no Content-Length) and promotes.
+        downloads.requestDownload(hiTrack)
+        await fixture.waitFor { downloads.status(for: hiTrack.id) == .downloaded }
+        let hiStreamQueries = server.streamQueries(for: "hi")
+        XCTAssertFalse(hiStreamQueries.isEmpty)
+        XCTAssertTrue(hiStreamQueries.allSatisfy { $0.contains("format=mp3") && $0.contains("maxBitRate=256") && !$0.contains("estimateContentLength") },
+                      "capped download must ask for MP3 at 256 kbps without estimateContentLength: \(hiStreamQueries)")
+        XCTAssertEqual(downloads.downloadedAudioFormat(for: hiTrack.id),
+                       DulcetDownloadedAudioFormat(container: .mp3, codec: "mp3", bitRateKbps: 256))
+
+        // 2. Song under the 256 kbps cap gets the original FLAC with format=raw.
+        downloads.requestDownload(loTrack)
+        await fixture.waitFor { downloads.status(for: loTrack.id) == .downloaded }
+        let loStreamQueries = server.streamQueries(for: "lo")
+        XCTAssertFalse(loStreamQueries.isEmpty)
+        XCTAssertTrue(loStreamQueries.allSatisfy { $0.contains("format=raw") && !$0.contains("maxBitRate=") },
+                      "song at or under cap must request the original file: \(loStreamQueries)")
+        XCTAssertEqual(downloads.downloadedAudioFormat(for: loTrack.id),
+                       DulcetDownloadedAudioFormat(container: .flac, codec: "flac", bitRateKbps: nil))
+
+        // 3. Changing setting to 128 kbps leaves finished hiTrack alone and applies to newly queued nextTrack.
+        downloadQuality.setQuality(.kbps128)
+        XCTAssertEqual(downloads.status(for: hiTrack.id), .downloaded)
+        XCTAssertEqual(downloads.downloadedAudioFormat(for: hiTrack.id)?.bitRateKbps, 256)
+
+        downloads.requestDownload(nextTrack)
+        await fixture.waitFor { downloads.status(for: nextTrack.id) == .downloaded }
+        let nextStreamQueries = server.streamQueries(for: "next")
+        XCTAssertTrue(nextStreamQueries.allSatisfy { $0.contains("format=mp3") && $0.contains("maxBitRate=128") },
+                      "changed setting must apply to queued transfers that start afterwards: \(nextStreamQueries)")
+        XCTAssertEqual(downloads.downloadedAudioFormat(for: nextTrack.id),
+                       DulcetDownloadedAudioFormat(container: .mp3, codec: "mp3", bitRateKbps: 128))
+        XCTAssertEqual(downloads.downloadedAudioFormat(for: hiTrack.id),
+                       DulcetDownloadedAudioFormat(container: .mp3, codec: "mp3", bitRateKbps: 256),
+                       "finished download must stay at 256 kbps after setting change")
+
+        // 4. Online playback prefers the 256 kbps download even with streaming quality = Original,
+        //    and Now Playing reports "MP3 256 kbps" (not "FLAC"), both while playing and at rest.
+        let streamsBeforePlay = server.streamQueries(for: "hi").count
+        let hiOnlyIntent = DulcetPlaybackQueueIntent(
+            tracks: [hiTrack],
+            sourceKind: .album,
+            sourceID: DulcetProviderItemID(providerInstanceID: provider, rawID: "dlq-album"),
+            sourceDisplayName: "Download Quality",
+            startIndex: 0,
+            shuffle: false
+        )
+        fixture.controller.replaceQueueAndPlay(hiOnlyIntent)
+        let onlineAttempt = try await fixture.waitForPrepare(rawID: "hi")
+        XCTAssertEqual(server.streamQueries(for: "hi").count, streamsBeforePlay,
+                       "downloaded 256 kbps song must play locally online without streaming")
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .mp3)
+        fixture.emit(.ready(attemptID: onlineAttempt, duration: 120, seekability: .seekable))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec == "MP3 256 kbps" }
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec, "MP3 256 kbps")
+
+        // Ended / at rest still shows the downloaded file's format.
+        fixture.emit(.endedNaturally(attemptID: onlineAttempt, finalPosition: 120))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.sessionID == nil }
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec, "MP3 256 kbps")
+
+        // 5. Offline playback plays the same 256 kbps download and shows "MP3 256 kbps".
+        fixture.controller.setNetworkAvailable(false)
+        fixture.controller.setServerAvailable(false)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let offlineAttempt = try await fixture.waitForPrepare(rawID: "hi")
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .mp3)
+        fixture.emit(.ready(attemptID: offlineAttempt, duration: 120, seekability: .seekable))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec == "MP3 256 kbps" }
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec, "MP3 256 kbps")
+
+        // Original FLAC download shows "FLAC".
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 1))
+        let loAttempt = try await fixture.waitForPrepare(rawID: "lo")
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .flac)
+        fixture.emit(.ready(attemptID: loAttempt, duration: 120, seekability: .seekable))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec == "FLAC" }
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec, "FLAC")
+
+        // 6. Remove Download cleans up file and row with nothing left behind.
+        fixture.controller.disconnect()
+        try? await Task.sleep(for: .milliseconds(50))
+        _ = downloads.removeDownload(hiTrack.id)
+        XCTAssertEqual(downloads.status(for: hiTrack.id), .notDownloaded)
+        XCTAssertNil(downloads.downloadedAudioFormat(for: hiTrack.id))
+        XCTAssertNil(downloads.offlinePlaybackAsset(for: hiTrack))
+    }
+
+    func testCappedDownloadRefusesTruncatedEnvelopeWrongContainerAndHonorsBusyRetryAfter() async throws {
+        let mp3 = Data("ID3".utf8) + Data(repeating: 0x11, count: 253)
+        let flac = Data("fLaC".utf8) + Data(repeating: 0x22, count: 252)
+        let cases: [(name: String, mode: DownloadQualityLoopbackServer.Mode)] = [
+            ("truncated", .truncatedExactLength),
+            ("jsonEnvelope", .jsonErrorEnvelope),
+            ("xmlEnvelope", .xmlErrorEnvelope),
+            ("wrongContainer", .wrongContainerFlac),
+            ("busy429", .http429RetryAfter(45)),
+        ]
+        for (name, mode) in cases {
+            let server = try DownloadQualityLoopbackServer(
+                mp3: mp3,
+                flac: flac,
+                bitRatesByID: [name: 960],
+                advertisesMp3Ranges: false,
+                mode: mode
+            )
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-dlq-refuse-\(name)-\(UUID().uuidString)")
+            let databaseName = "dulcet-dlq-refuse-\(name)-\(UUID().uuidString).db"
+            let suite = "dulcet-dlq-refuse-\(name)-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            let quality = DulcetCoreDownloadQuality(defaults: defaults)
+            quality.setQuality(.kbps256)
+            let downloads = DulcetCoreDownloadController(
+                databaseName: databaseName,
+                downloadRootURL: root,
+                sessionConfiguration: .ephemeral,
+                defaults: defaults
+            )
+            downloads.downloadQuality = quality
+            defer {
+                downloads.disconnect()
+                server.stop()
+                try? FileManager.default.removeItem(at: root)
+                UserDefaults().removePersistentDomain(forName: suite)
+            }
+            downloads.configure(account: DulcetPlaybackAccount(
+                providerInstanceID: provider,
+                normalizedServerURL: server.baseURL.absoluteString,
+                username: "fixture",
+                password: "fixture",
+                allowLocalHTTP: true,
+                credentialGeneration: 1
+            ))
+            downloads.setAutomaticDownloadsEnabled(false)
+            let track = DulcetTrack(
+                id: DulcetProviderItemID(providerInstanceID: provider, rawID: name),
+                title: name,
+                credits: [],
+                albumTitle: nil,
+                duration: .seconds(120),
+                sourceContainer: .flac,
+                mediaSourceID: nil,
+                artwork: DulcetArtwork(seed: name, palette: .indigoCoral)
+            )
+            downloads.requestDownload(track)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while ContinuousClock.now < deadline,
+                  ![DulcetDownloadState.interrupted, .failed, .downloaded].contains(downloads.status(for: track.id)) {
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertEqual(downloads.status(for: track.id), .interrupted, "case \(name) must be refused and interrupted")
+            XCTAssertNil(downloads.offlinePlaybackAsset(for: track), "case \(name) must not become playable")
+            XCTAssertEqual(downloads.offlineLibraryStorage.downloadBytes, 0, "case \(name) must store zero bytes")
+        }
+    }
+
+    func testInterruptedTranscodedDownloadOnlyResumesWhenServerAdvertisesMp3Ranges() async throws {
+        let mp3 = Data("ID3".utf8) + Data(repeating: 0x11, count: 253)
+        let flac = Data("fLaC".utf8) + Data(repeating: 0x22, count: 252)
+
+        for advertisesRanges in [false, true] {
+            let server = try DownloadQualityLoopbackServer(
+                mp3: mp3,
+                flac: flac,
+                bitRatesByID: ["r": 960],
+                advertisesMp3Ranges: advertisesRanges,
+                mode: .exactMp3
+            )
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-dlq-resume-\(advertisesRanges)-\(UUID().uuidString)")
+            let databaseName = "dulcet-dlq-resume-\(advertisesRanges)-\(UUID().uuidString).db"
+            let client = AppleDownloadClient(
+                account: PlaybackEndpointAccount(
+                    providerInstanceId: provider,
+                    normalizedBaseUrl: server.baseURL.absoluteString,
+                    username: "fixture",
+                    password: "fixture",
+                    allowLocalHttp: true
+                ),
+                databaseName: databaseName,
+                downloadRootPath: root.path
+            )
+            defer {
+                client.close()
+                server.stop()
+                try? FileManager.default.removeItem(at: root)
+            }
+            _ = client.reconcile(outstandingTaskIdentifiers: [], credentialGeneration: 1)
+            client.setDownloadQuality(qualityWireName: "256")
+            XCTAssertTrue(client.enqueueOriginalDownload(
+                rawId: "r",
+                sourceContainer: .flac,
+                durationMilliseconds: 120_000,
+                credentialGeneration: 1,
+                wallClockMilliseconds: 1_000,
+                downloadNow: true
+            ))
+            struct PreparedSummary: Sendable {
+                let downloadIdentifier: String
+                let url: String
+                let isTranscoded: Bool
+                let allowsResume: Bool
+            }
+            let dto: PreparedSummary? = await withCheckedContinuation { continuation in
+                _ = client.prepareNextDownload(
+                    wallClockMilliseconds: 1_000,
+                    diskBudgetBytes: 100_000_000,
+                    unknownLengthReservationBytes: 1_000_000,
+                    allowAutomaticDownloads: true,
+                    requireMeteredOverride: false,
+                    prioritizeMeteredOverride: false
+                ) { outcome in
+                    continuation.resume(returning: outcome.prepared.map {
+                        PreparedSummary(
+                            downloadIdentifier: $0.downloadIdentifier,
+                            url: $0.url,
+                            isTranscoded: $0.isTranscoded,
+                            allowsResume: $0.allowsResume
+                        )
+                    })
+                }
+            }
+            let prepared = try XCTUnwrap(dto)
+            XCTAssertTrue(prepared.isTranscoded)
+            XCTAssertEqual(prepared.allowsResume, advertisesRanges)
+            XCTAssertEqual(client.allowsResume(downloadIdentifier: prepared.downloadIdentifier), advertisesRanges)
+
+            let blob = Data("opaque-resume-blob".utf8)
+            _ = client.recordResumeData(downloadIdentifier: prepared.downloadIdentifier, data: blob, wallClockMilliseconds: 2_000)
+            let resume = client.resumeData(downloadIdentifier: prepared.downloadIdentifier, wallClockMilliseconds: 3_000)
+            if advertisesRanges {
+                XCTAssertFalse(resume.restartFromZero)
+                XCTAssertEqual(resume.data as Data?, blob)
+                // Changing quality before the next retry clears old resume data.
+                client.setDownloadQuality(qualityWireName: "128")
+                let retrySummary: PreparedSummary? = await withCheckedContinuation { continuation in
+                    _ = client.prepareNextDownload(
+                        wallClockMilliseconds: 60_000,
+                        diskBudgetBytes: 100_000_000,
+                        unknownLengthReservationBytes: 1_000_000,
+                        allowAutomaticDownloads: true,
+                        requireMeteredOverride: false,
+                        prioritizeMeteredOverride: false
+                    ) { outcome in
+                        continuation.resume(returning: outcome.prepared.map {
+                            PreparedSummary(
+                                downloadIdentifier: $0.downloadIdentifier,
+                                url: $0.url,
+                                isTranscoded: $0.isTranscoded,
+                                allowsResume: $0.allowsResume
+                            )
+                        })
+                    }
+                }
+                let retryDto = try XCTUnwrap(retrySummary)
+                XCTAssertTrue(retryDto.url.contains("maxBitRate=128"))
+                XCTAssertTrue(client.resumeData(downloadIdentifier: retryDto.downloadIdentifier, wallClockMilliseconds: 61_000).restartFromZero)
+            } else {
+                XCTAssertTrue(resume.restartFromZero)
+                XCTAssertNil(resume.data)
+            }
+        }
     }
 
     func testPreloadIsRegisteredAfterProgressAndTheBoundaryIsNotAStopOrAnEmptyScreen() async throws {
@@ -5658,5 +6250,155 @@ private final class VirtualRecoveryClock: @unchecked Sendable {
     var now: ContinuousClock.Instant { lock.withLock { instant } }
     func advance(milliseconds: Int64) {
         lock.withLock { instant = instant.advanced(by: .milliseconds(milliseconds)) }
+    }
+}
+
+private final class DownloadQualityLoopbackServer: @unchecked Sendable {
+    enum Mode {
+        case chunkedNoLength
+        case exactMp3
+        case truncatedExactLength
+        case jsonErrorEnvelope
+        case xmlErrorEnvelope
+        case wrongContainerFlac
+        case http429RetryAfter(Int)
+    }
+
+    private let mp3: Data
+    private let flac: Data
+    private let bitRatesByID: [String: Int]
+    private let advertisesMp3Ranges: Bool
+    private let mode: Mode
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "dulcet.test.dlq.loopback")
+    private let lock = NSLock()
+    private var queries: [String] = []
+    private(set) var baseURL: URL = URL(string: "http://127.0.0.1:1")!
+
+    init(
+        mp3: Data,
+        flac: Data,
+        bitRatesByID: [String: Int],
+        advertisesMp3Ranges: Bool,
+        mode: Mode
+    ) throws {
+        self.mp3 = mp3
+        self.flac = flac
+        self.bitRatesByID = bitRatesByID
+        self.advertisesMp3Ranges = advertisesMp3Ranges
+        self.mode = mode
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        listener = try NWListener(using: params)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { ready.signal() }
+            if case .failed = state { ready.signal() }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.handle(connection)
+        }
+        listener.start(queue: queue)
+        _ = ready.wait(timeout: .now() + 5)
+        guard let port = listener.port else {
+            listener.cancel()
+            throw URLError(.cannotConnectToHost)
+        }
+        baseURL = URL(string: "http://127.0.0.1:\(port.rawValue)")!
+    }
+
+    func stop() { listener.cancel() }
+
+    func streamQueries(for rawID: String) -> [String] {
+        lock.withLock {
+            queries.filter { $0.contains("/stream") && $0.contains("id=\(rawID)") }
+        }
+    }
+
+    private func handle(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        receive(connection, accumulated: Data())
+    }
+
+    private func receive(_ connection: NWConnection, accumulated: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            var buffer = accumulated
+            if let data { buffer.append(data) }
+            if buffer.range(of: Data("\r\n\r\n".utf8)) != nil {
+                respond(connection, requestData: buffer)
+            } else if error != nil || isComplete {
+                connection.cancel()
+            } else {
+                receive(connection, accumulated: buffer)
+            }
+        }
+    }
+
+    private func respond(_ connection: NWConnection, requestData: Data) {
+        let request = String(decoding: requestData, as: UTF8.self)
+        let target = request.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+        lock.withLock { queries.append(target) }
+        let path = target.split(separator: "?").first.map(String.init) ?? ""
+        let items = URLComponents(string: "http://127.0.0.1\(target)")?.queryItems ?? []
+        let queryMap = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, latest in latest })
+
+        let response: Data
+        if path.contains("ping") {
+            let body = Data(#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"test"}}"#.utf8)
+            response = httpResponse(status: "200 OK", contentType: "application/json", body: body)
+        } else if path.contains("getOpenSubsonicExtensions") {
+            let ext = advertisesMp3Ranges ? #"[{"name":"dulcetMp3Ranges","versions":[1]}]"# : "[]"
+            let body = Data(#"{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonic":true,"openSubsonicExtensions":\#(ext)}}"#.utf8)
+            response = httpResponse(status: "200 OK", contentType: "application/json", body: body)
+        } else if path.contains("getSong") {
+            let id = queryMap["id"] ?? ""
+            let rate = bitRatesByID[id] ?? 960
+            let body = Data(#"{"subsonic-response":{"status":"ok","version":"1.16.1","song":{"id":"\#(id)","bitRate":\#(rate)}}}"#.utf8)
+            response = httpResponse(status: "200 OK", contentType: "application/json", body: body)
+        } else if path.contains("stream") {
+            if queryMap["format"] == "raw" {
+                response = httpResponse(status: "200 OK", contentType: "audio/flac", body: flac)
+            } else {
+                switch mode {
+                case .chunkedNoLength:
+                    var chunked = Data("HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".utf8)
+                    chunked.append(Data("\(String(mp3.count, radix: 16))\r\n".utf8))
+                    chunked.append(mp3)
+                    chunked.append(Data("\r\n0\r\n\r\n".utf8))
+                    response = chunked
+                case .exactMp3:
+                    response = httpResponse(status: "200 OK", contentType: "audio/mpeg", body: mp3)
+                case .truncatedExactLength:
+                    var truncated = Data("HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: \(mp3.count + 200)\r\nConnection: close\r\n\r\n".utf8)
+                    truncated.append(mp3)
+                    response = truncated
+                case .jsonErrorEnvelope:
+                    let err = Data(#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"cannot transcode"}}}"#.utf8)
+                    response = httpResponse(status: "200 OK", contentType: "audio/mpeg", body: err)
+                case .xmlErrorEnvelope:
+                    let err = Data(#"<?xml version="1.0" encoding="UTF-8"?><subsonic-response status="failed" version="1.16.1"><error code="50" message="denied"/></subsonic-response>"#.utf8)
+                    response = httpResponse(status: "200 OK", contentType: "audio/mpeg", body: err)
+                case .wrongContainerFlac:
+                    response = httpResponse(status: "200 OK", contentType: "audio/flac", body: flac)
+                case let .http429RetryAfter(seconds):
+                    let err = Data(#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"busy"}}}"#.utf8)
+                    var busy = Data("HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: \(seconds)\r\nContent-Length: \(err.count)\r\nConnection: close\r\n\r\n".utf8)
+                    busy.append(err)
+                    response = busy
+                }
+            }
+        } else {
+            response = httpResponse(status: "404 Not Found", contentType: "text/plain", body: Data())
+        }
+        connection.send(content: response, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private func httpResponse(status: String, contentType: String, body: Data) -> Data {
+        var data = Data("HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
+        data.append(body)
+        return data
     }
 }

@@ -102,6 +102,7 @@ struct Outcome { var errorKind: String? = nil }
     var deliveryAuthorities: [Int: Int] = [:]
     var latestDeliveryTokens: [String: UUID] = [:]
     var authorizedTaskGenerations: [Int: Int] = [:]
+    var allowsResumeByTaskIdentifier: [Int: Bool] = [:]
     var pendingAutomaticDownloadsEnabled: Bool?
     var prepareOperations: [Int: Operation] = [:]
     var queuePrepareOperation: Operation?
