@@ -53,6 +53,7 @@ func focusSearchToolbarField(in window: NSWindow) async throws -> NSSearchField 
 final class HostedApp {
     let store: DulcetPresentationStore
     let streamingQuality: DulcetCoreStreamingQuality
+    let downloadQuality: DulcetCoreDownloadQuality
     let session: DulcetLibrarySession
     private let controller: DulcetCorePlaybackController
     let window: NSWindow
@@ -73,6 +74,8 @@ final class HostedApp {
         defaultsSuite = "dulcet-mac-hosted-\(run)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuite))
         streamingQuality = DulcetCoreStreamingQuality(defaults: defaults)
+        downloadQuality = DulcetCoreDownloadQuality(defaults: defaults)
+        (downloadController as? DulcetCoreDownloadController)?.downloadQuality = downloadQuality
         // Match production: offline queue eligibility reads the same durable download rows as
         // the library and download executor. A separate playback database sees no local music.
         controller = DulcetCorePlaybackController(databaseName: "dulcet-mac-hosted-reader-\(run).db", downloadController: downloadController,
@@ -93,6 +96,7 @@ final class HostedApp {
             librarySession: session
         ))
         store.streamingQualitySetting = streamingQuality
+        store.downloadQualitySetting = downloadQuality
         store.accountServerURL = serverURL
         store.accountUsername = username
         store.accountPassword = password

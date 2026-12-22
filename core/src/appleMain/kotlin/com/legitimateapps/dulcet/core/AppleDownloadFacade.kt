@@ -72,6 +72,8 @@ public class ApplePreparedDownloadDto internal constructor(
     public val routeGeneration: Long = -1,
     public val routeAttemptGeneration: Long = -1,
     public val isExplicit: Boolean = true,
+    public val isTranscoded: Boolean = false,
+    public val allowsResume: Boolean = true,
 ) {
     override fun toString(): String = "ApplePreparedDownloadDto(<redacted>)"
 }
@@ -114,9 +116,20 @@ public class AppleLocalPlaybackPlanDto internal constructor(
     public val expectedContainer: String get() = corePlan.container.name
     public val exactByteLength: Long get() = corePlan.exactByteLength
     public val filePath: String get() = corePlan.absolutePath
+    public val deliveredCodec: String? get() = corePlan.deliveredCodec
+    /** Delivered transcode cap in kbps, or -1 for an original (untranscoded) file. */
+    public val deliveredBitRateKbps: Int get() = corePlan.deliveredBitRateKbps ?: -1
 
     override fun toString(): String = "AppleLocalPlaybackPlanDto(<local-file>)"
 }
+
+/** Stored container, codec and bitrate of a completed download without opening its file. */
+public class AppleDownloadFormatDto internal constructor(
+    public val container: String,
+    public val codec: String?,
+    /** Delivered transcode cap in kbps, or -1 for an original file. */
+    public val bitRateKbps: Int,
+)
 
 public class AppleLocalPlaybackPlanOutcomeDto internal constructor(
     public val plan: AppleLocalPlaybackPlanDto?,
@@ -324,6 +337,8 @@ public class AppleDownloadClient(
     private var plannerDriver: SqlDriver? = null
     private var planner: OfflineLibraryReconcilePlanner? = null
     private var plannerClosed = false
+    private var downloadQuality: DownloadQuality = DownloadQuality.Original
+    private var openSubsonicExtensions: Map<String, Set<Int>>? = null
     private val identityAuthorization = AppleLibraryReaderIdentityAuthorization.capture(databaseName, account.providerInstanceId)
     private var identityRejected: Boolean
         get() = identityAuthorization.currentToken() == null
@@ -332,6 +347,47 @@ public class AppleDownloadClient(
 
     /** A known replacement stays closed until account negotiation constructs a new client. */
     public fun rejectServerIdentity() { identityRejected = true }
+
+    /** Sets the download quality applied to transfers that start afterwards; finished downloads stay as they are. */
+    public fun setDownloadQuality(qualityWireName: String) {
+        downloadQuality = DownloadQuality.decode(qualityWireName)
+    }
+
+    /** Stored format of a completed download without opening its file on disk. */
+    public fun downloadedFormat(rawId: String): AppleDownloadFormatDto? = try {
+        requireReconciled()
+        val policy = requireNotNull(engine)
+        val record = policy.record(originalIdentity(rawId))
+        if (record == null || policy.isCacheOnly(record.identity) ||
+            (record.state != DownloadState.Complete && record.state != DownloadState.Stale)
+        ) {
+            null
+        } else {
+            AppleDownloadFormatDto(
+                container = record.expectedContainer.name,
+                codec = record.deliveredCodec,
+                bitRateKbps = record.deliveredBitRateKbps ?: -1,
+            )
+        }
+    } catch (_: Throwable) { null }
+
+    /** Whether an interrupted transfer for [downloadIdentifier] may keep and reuse byte-range resume data. */
+    public fun allowsResume(downloadIdentifier: String): Boolean = try {
+        requireReconciled()
+        val row = requireNotNull(engine).record(DownloadId(downloadIdentifier)) ?: return false
+        val transcoded = row.transferQuality?.let(DownloadQuality::fromWireName)?.maxBitRateKbps != null
+        !transcoded || mp3RangesSupported()
+    } catch (_: Throwable) { false }
+
+    private fun mp3RangesSupported(): Boolean =
+        1 in openSubsonicExtensions?.get("dulcetMp3Ranges").orEmpty()
+
+    private suspend fun discoverExtensions(): Map<String, Set<Int>>? {
+        openSubsonicExtensions?.let { return it }
+        return requireNotNull(wireClient).readOpenSubsonicExtensionsOrNull()?.also {
+            openSubsonicExtensions = it
+        }
+    }
 
     public fun ownsDownloadTask(downloadIdentifier: String): Boolean = try {
         database?.database?.downloadsQueries?.selectDownloadById(downloadIdentifier)
@@ -793,7 +849,10 @@ public class AppleDownloadClient(
         requireReconciled()
         val policy = requireNotNull(engine)
         val downloadId = DownloadId(downloadIdentifier)
-        if (connectionsEnrolled) policy.clearResumeData(downloadId)
+        val row = policy.record(downloadId)
+        val transcodedWithoutRanges = row?.transferQuality?.let(DownloadQuality::fromWireName)?.maxBitRateKbps != null &&
+            !mp3RangesSupported()
+        if (connectionsEnrolled || transcodedWithoutRanges) policy.clearResumeData(downloadId)
         else policy.recordResumeData(downloadId, data.toDownloadByteArray(), wallClockMilliseconds)
         val retry = policy.recordFailure(
             downloadId,
@@ -845,16 +904,21 @@ public class AppleDownloadClient(
         wallClockMilliseconds: Long,
     ): AppleDownloadResumeOutcomeDto = try {
         requireReconciled()
+        val policy = requireNotNull(engine)
+        val downloadId = DownloadId(downloadIdentifier)
+        val transcodedWithoutRanges = policy.record(downloadId)?.transferQuality
+            ?.let(DownloadQuality::fromWireName)?.maxBitRateKbps != null && !mp3RangesSupported()
         // Foundation resume blobs include an opaque original URL. Phase 1 keeps
-        // intent and files but restarts enrolled transfers using a fresh lease.
-        if (ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username)) {
+        // intent and files but restarts enrolled transfers using a fresh lease, and
+        // transcoded transfers restart from zero unless the server serves MP3 ranges.
+        if (ConnectionRouteRegistry.isEnrolled(account.normalizedBaseUrl, account.username) || transcodedWithoutRanges) {
             // Preparation already marked this row Downloading. Clearing the opaque blob must
             // retain that state, otherwise the scheduler could deliver a concurrent writer.
-            requireNotNull(engine).clearResumeData(DownloadId(downloadIdentifier))
+            policy.clearResumeData(downloadId)
             AppleDownloadResumeOutcomeDto(null, restartFromZero = true, errorKind = null)
         } else when (
-            val decision = requireNotNull(engine).resumeDecision(
-                DownloadId(downloadIdentifier),
+            val decision = policy.resumeDecision(
+                downloadId,
                 wallClockMilliseconds,
             )
         ) {
@@ -1031,18 +1095,14 @@ public class AppleDownloadClient(
         }
     } catch (_: Throwable) { emptyList() }
 
-    private var mixAdvertised: Boolean? = null
-
     public fun prepareMix(rawId: String, completion: (ApplePreparedDownloadDto?) -> Unit): AppleDownloadOperation =
         AppleDownloadOperationImpl(scope) {
             val result = try {
                 requireReconciled()
-                if (mixAdvertised == null) {
-                    mixAdvertised = requireNotNull(wireClient).readOpenSubsonicExtensionsOrNull()?.let {
-                        AtmosAdvertisement.DULCET_ATMOS_VERSION in it[AtmosAdvertisement.DULCET_ATMOS_EXTENSION].orEmpty()
-                    }
+                val advertised = discoverExtensions()?.let {
+                    AtmosAdvertisement.DULCET_ATMOS_VERSION in it[AtmosAdvertisement.DULCET_ATMOS_EXTENSION].orEmpty()
                 }
-                if (mixAdvertised != true || validateServerIdentity() != null) null else {
+                if (advertised != true || validateServerIdentity() != null) null else {
                     requireReconciled()
                     val request = requireNotNull(requestClient).prepareGetRequest(
                         "stream", mapOf("id" to rawId, "rendition" to "atmos"))
@@ -1505,17 +1565,24 @@ public class AppleDownloadClient(
         }
         val sessionId = PlaybackSessionId("download-session:${secureRandomBytes(16).toLowerHex()}")
         val attemptId = AttemptId("download-attempt:${secureRandomBytes(16).toLowerHex()}")
+        val activeQuality = downloadQuality
+        val sourceContainer = database?.database?.seenCacheQueries
+            ?.selectTrack(account.providerInstanceId, row.identity.rawId)
+            ?.executeAsOneOrNull()
+            ?.source_container
+            ?.let { runCatching { audioContainerFromCacheWireName(it) }.getOrNull() }
+            ?: row.expectedContainer
         val resolution = requireNotNull(wireClient).resolve(
             PlaybackResolveRequest(
                 playbackSessionId = sessionId,
                 attemptId = attemptId,
                 itemId = ProviderItemId(account.providerInstanceId, row.identity.rawId),
-                sourceContainer = row.expectedContainer,
+                sourceContainer = sourceContainer,
                 supportsTranscodingExtension = false,
                 deviceProfile = downloadDeviceProfile(),
                 legacyPreference = LegacyPlaybackPreference(format = null, maxBitRateKbps = null),
                 legacyTimeOffset = null,
-            ),
+            ).withDownloadQuality(activeQuality),
         )
         requireReconciled() // The network suspension may have outlived this account binding.
         if (identityRejected) return AppleDownloadPreparationOutcomeDto(null, "interrupted", "serverIdentityChanged", null)
@@ -1535,12 +1602,28 @@ public class AppleDownloadClient(
                 failedRawId = row.identity.rawId,
             )
         }
-        val plan = (resolution as PlaybackResolutionResult.Resolved).plan.asOriginalFileDownload()
+        val resolvedPlan = (resolution as PlaybackResolutionResult.Resolved).plan
+        val isTranscoded = resolvedPlan.isTranscoded()
+        val plan = resolvedPlan.asDownload()
+        val effectiveQuality = if (isTranscoded) activeQuality else DownloadQuality.Original
+        val supportsByteRanges = if (!isTranscoded) {
+            true
+        } else {
+            val discovered = discoverExtensions()
+            requireReconciled()
+            if (identityRejected) return AppleDownloadPreparationOutcomeDto(null, "interrupted", "serverIdentityChanged", null)
+            1 in discovered?.get("dulcetMp3Ranges").orEmpty()
+        }
+        val policy = requireNotNull(engine)
+        policy.recordTransferQuality(row.downloadId, effectiveQuality)
+        if (!supportsByteRanges) {
+            policy.clearResumeData(row.downloadId)
+        }
         val prepared = requireNotNull(requestClient).prepareGetRequest(
             endpoint = plan.endpoint,
             parameters = plan.parameters,
         )
-        val isManual = requireNotNull(engine).isManualDownload(row.identity)
+        val isManual = policy.isManualDownload(row.identity)
         return AppleDownloadPreparationOutcomeDto(
             prepared = ApplePreparedDownloadDto(
                 downloadIdentifier = scheduled.platformTaskIdentifier,
@@ -1552,6 +1635,8 @@ public class AppleDownloadClient(
                 routeGeneration = prepared.routeGeneration ?: -1,
                 routeAttemptGeneration = prepared.routeAttemptGeneration ?: -1,
                 isExplicit = isManual,
+                isTranscoded = isTranscoded,
+                allowsResume = supportsByteRanges,
             ),
             terminalState = null,
             errorKind = null,

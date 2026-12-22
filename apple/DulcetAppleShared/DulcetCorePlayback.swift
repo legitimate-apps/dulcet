@@ -596,6 +596,49 @@ final class DulcetCoreStreamingQuality: DulcetStreamingQualitySetting {
     }
 }
 
+/// The device's download-quality setting (spec §12.5, §14.5): the person's choice for new
+/// downloads, saved per device beside streaming quality. Original is the default; Automatic is
+/// never offered or stored here.
+@MainActor
+final class DulcetCoreDownloadQuality: DulcetDownloadQualitySetting {
+    static let defaultsKey = "dulcet.downloadQuality"
+
+    private let defaults: UserDefaults
+    private(set) var quality: DulcetDownloadQuality
+    /// Called when the person changes the download quality.
+    var onQualityChange: (@MainActor (DulcetDownloadQuality) -> Void)?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let decoded = DownloadQuality.Companion.shared.decode(stored: defaults.string(forKey: Self.defaultsKey))
+        self.quality = Self.presentation(decoded)
+    }
+
+    var coreQuality: DownloadQuality { Self.core(quality) }
+
+    func setQuality(_ quality: DulcetDownloadQuality) {
+        let changed = self.quality != quality
+        self.quality = quality
+        defaults.set(Self.core(quality).wireName, forKey: Self.defaultsKey)
+        if changed { onQualityChange?(quality) }
+    }
+
+    static func presentation(_ quality: DownloadQuality) -> DulcetDownloadQuality {
+        DulcetDownloadQuality(rawValue: quality.wireName) ?? .original
+    }
+
+    static func core(_ quality: DulcetDownloadQuality) -> DownloadQuality {
+        switch quality {
+        case .original: .original
+        case .kbps320: .kbps320
+        case .kbps256: .kbps256
+        case .kbps192: .kbps192
+        case .kbps128: .kbps128
+        case .kbps96: .kbps96
+        }
+    }
+}
+
 /// The device's listening settings (spec §14.8 AutoPlay, §12.8 crossfade), saved on this device.
 /// AutoPlay is on until the person turns it off; crossfade is off until they choose a length.
 @MainActor

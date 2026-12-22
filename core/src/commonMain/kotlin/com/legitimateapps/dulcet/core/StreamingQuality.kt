@@ -6,7 +6,6 @@ import kotlin.concurrent.Volatile
  * How much of the original a stream may carry (spec §12.5): the original file, or a bitrate cap.
  * One preference, two encodings — the `ClientInfo` bitrate limits on the transcoding extension's
  * path and the `maxBitRate` hint on the legacy `stream` path ([PlaybackResolveRequest.withStreamingQuality]).
- * Never applied to a download, which is always the original file (spec §14.5).
  */
 public enum class StreamingQuality(
     /** The cap in kilobits per second; null for the original or an unresolved preference. */
@@ -38,6 +37,47 @@ public enum class StreamingQuality(
     public companion object {
         /** Null for a name this build does not know, so a caller keeps its own default. */
         public fun fromWireName(name: String?): StreamingQuality? = entries.firstOrNull { it.wireName == name }
+    }
+}
+
+/**
+ * How much of the original a new download may carry (spec §12.5, §14.5): the original file
+ * (default) or a bitrate cap. Automatic is never a download choice; an unknown or unreadable stored
+ * value falls back to [Default].
+ */
+public enum class DownloadQuality(
+    /** The cap in kilobits per second; null for the original file. */
+    public val maxBitRateKbps: Int?,
+    /** The stable wire name stored per device, shared with [StreamingQuality]. */
+    public val wireName: String,
+) {
+    Original(null, "original"),
+    Kbps320(320, "320"),
+    Kbps256(256, "256"),
+    Kbps192(192, "192"),
+    Kbps128(128, "128"),
+    Kbps96(96, "96"),
+    ;
+
+    public fun toStreamingQuality(): StreamingQuality = when (this) {
+        Original -> StreamingQuality.Original
+        Kbps320 -> StreamingQuality.Kbps320
+        Kbps256 -> StreamingQuality.Kbps256
+        Kbps192 -> StreamingQuality.Kbps192
+        Kbps128 -> StreamingQuality.Kbps128
+        Kbps96 -> StreamingQuality.Kbps96
+    }
+
+    public companion object {
+        public val Default: DownloadQuality = Original
+
+        /** Null for a name this build does not know (including `automatic`). */
+        public fun fromWireName(name: String?): DownloadQuality? =
+            entries.firstOrNull { it.wireName == name }
+
+        /** Decodes a stored wire name, falling back to [Default] when absent or unknown. */
+        public fun decode(stored: String?): DownloadQuality =
+            fromWireName(stored?.trim()) ?: Default
     }
 }
 

@@ -61,7 +61,8 @@ private struct DulcetPreloadInFlight {
     var resolve: (any ApplePlaybackWireOperation)?
     weak var resource: DulcetURLSessionPlaybackResource?
     var qualityRead: DulcetQualityRead?
-    var cachedCodec: String?
+    var localCodec: String?
+    var isStreamCache = false
     var corePlan: AppleRemotePlaybackPlanDto?
     /// Whether it was asked for in Dolby Atmos (spec §29.4), so a change of the setting or the
     /// output can tell whether it still says what the next song should be.
@@ -649,13 +650,41 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         return true
     }
 
-    // A server-away fallback may be a recording made under another fixed cap.
-    // Keep its actual container, and let the local file report its own seekability.
-    private func cachedCodec(_ asset: DulcetOfflinePlaybackAsset) -> String? {
-        guard asset.isStreamCache, let name = asset.cachedQuality,
-              let cap = DulcetStreamingQuality(rawValue: name)?.maxBitRateKbps else { return nil }
-        if cap == 256, asset.expectedContainer == .mp3 { return DulcetPlaybackStrings.automaticMP3 }
-        return asset.expectedContainer.displayName
+    private static func formattedAudioCodec(
+        container: DulcetAudioContainer,
+        codec: String?,
+        bitRateKbps: Int?
+    ) -> String {
+        let name: String = switch codec?.lowercased() {
+        case "mp3": "MP3"
+        case "flac": "FLAC"
+        case "aac", "adts_aac": "AAC"
+        case "mp4", "m4a": "M4A"
+        case "wav": "WAV"
+        case "ogg", "vorbis": "Ogg"
+        default: container.displayName
+        }
+        if let bitRateKbps, bitRateKbps > 0 {
+            return DulcetPlaybackStrings.audioFormatBitrate(codec: name, kbps: bitRateKbps)
+        }
+        return name
+    }
+
+    // A local file names what is on disk: for a downloaded transcode, MP3 <kbps> kbps rather than
+    // the server's FLAC; for a stream-cache copy, its recorded representation.
+    private func localCodec(_ asset: DulcetOfflinePlaybackAsset) -> String? {
+        if asset.isAtmos { return nil }
+        if asset.isStreamCache {
+            guard let name = asset.cachedQuality,
+                  let cap = DulcetStreamingQuality(rawValue: name)?.maxBitRateKbps else { return nil }
+            if cap == 256, asset.expectedContainer == .mp3 { return DulcetPlaybackStrings.automaticMP3 }
+            return asset.expectedContainer.displayName
+        }
+        return Self.formattedAudioCodec(
+            container: asset.expectedContainer,
+            codec: asset.deliveredCodec,
+            bitRateKbps: asset.deliveredBitRateKbps
+        )
     }
 
     private func displayedCodec(_ attempt: String, track: DulcetTrack) -> String {
@@ -681,8 +710,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func streamingQualityChanged() {
         discoverAutomaticQuality()
         successorChoice = nil
-        // A downloaded file's preload carries no server plan, so no quality to change.
-        guard let preload, preload.resolve != nil || preload.corePlan != nil || preload.cachedCodec != nil else { return }
+        // A downloaded file's preload carries no server plan and does not follow streaming quality.
+        guard let preload, preload.resolve != nil || preload.corePlan != nil || preload.isStreamCache else { return }
         // Once the engine is handing over to the preload, it IS the next item playing: discarding
         // it would resume the held end and prepare that same track again. It plays at the quality
         // it was resolved at, and the item after it at the new one.
@@ -1763,7 +1792,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             artworkFetchGate?.end(id: directive.attemptId)
             if offline.isAtmos { atmosAttempt = (directive.attemptId, track.id, false, offline.localMix) }
             currentRead = nil
-            cachedFormat = cachedCodec(offline).map { (directive.attemptId, $0) }
+            cachedFormat = localCodec(offline).map { (directive.attemptId, $0) }
             currentPlanIsTranscoded = false
             pendingStarts[directive.attemptId] = PendingStart(
                 shouldAutoPlay: shouldAutoPlay,
@@ -2200,11 +2229,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
            let currentPreload = preload,
            currentPreload.attemptID == newAttemptID.rawValue {
             currentResource = currentPreload.resource
-            currentRead = currentPreload.cachedCodec == nil ? currentPreload.qualityRead : nil
+            currentRead = currentPreload.localCodec == nil ? currentPreload.qualityRead : nil
             currentRead?.committed = true
             currentResource?.promoteFromPrefetch()
             if let currentRead { committedQuality = (currentPreload.sessionID, currentRead.quality) }
-            cachedFormat = currentPreload.cachedCodec.map { (newAttemptID.rawValue, $0) }
+            cachedFormat = currentPreload.localCodec.map { (newAttemptID.rawValue, $0) }
             currentSoundCheck = (currentPreload.sessionID, currentPreload.soundCheck)
             preloadLog.append("advanced")
             automaticPreloadFailuresByItem[currentPreload.track.id] = nil
@@ -2759,8 +2788,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             choiceStart = clock.now
         }
         if let offline, !inFlight.heldCache {
-            inFlight.cachedCodec = cachedCodec(offline)
-            if inFlight.cachedCodec == nil { inFlight.qualityRead = nil }
+            inFlight.isStreamCache = offline.isStreamCache
+            inFlight.localCodec = localCodec(offline)
+            if !offline.isStreamCache || inFlight.localCodec == nil { inFlight.qualityRead = nil }
             inFlight.localMix = offline.localMix
             preload = inFlight
             deliverPreload(DulcetPlaybackPlan(
@@ -3687,7 +3717,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 outputName: DulcetPlaybackStrings.thisDevice,
                 volume: 1,
                 audioFormat: DulcetAudioFormat(
-                    codec: current.sourceContainer?.displayName
+                    codec: downloadController?.downloadedAudioFormat(for: current.id).map {
+                        Self.formattedAudioCodec(container: $0.container, codec: $0.codec, bitRateKbps: $0.bitRateKbps)
+                    } ?? current.sourceContainer?.displayName
                         ?? DulcetPlaybackStrings.unknownAudioFormat,
                     sampleRateKilohertz: 0
                 ),

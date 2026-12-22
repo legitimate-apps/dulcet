@@ -3,6 +3,7 @@ import DulcetCore
 import Observation
 import MediaPlayer
 import AVFoundation
+import Network
 import XCTest
 
 /// The production controller driving a recording engine: gapless preload wiring (spec §12.8),
@@ -2303,6 +2304,350 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             XCTAssertEqual(DulcetCoreStreamingQuality.presentation(core), choice)
         }
         XCTAssertEqual(StreamingQuality.entries.count, DulcetStreamingQuality.allCases.count)
+    }
+
+    func testDownloadQualityDefaultsToOriginalRejectsAutomaticAndRoundTripsWithCore() throws {
+        let suite = "dulcet.tests.download-quality.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let fresh = DulcetCoreDownloadQuality(defaults: defaults)
+        XCTAssertEqual(fresh.quality, .original)
+        XCTAssertNil(defaults.string(forKey: DulcetCoreDownloadQuality.defaultsKey))
+
+        defaults.set("automatic", forKey: DulcetCoreDownloadQuality.defaultsKey)
+        XCTAssertEqual(DulcetCoreDownloadQuality(defaults: defaults).quality, .original)
+
+        for choice in DulcetDownloadQuality.allCases {
+            let core = DulcetCoreDownloadQuality.core(choice)
+            XCTAssertEqual(core.wireName, choice.rawValue)
+            XCTAssertEqual(core.maxBitRateKbps?.intValue, choice.maxBitRateKbps)
+            XCTAssertEqual(DulcetCoreDownloadQuality.presentation(core), choice)
+
+            fresh.setQuality(choice)
+            XCTAssertEqual(defaults.string(forKey: DulcetCoreDownloadQuality.defaultsKey), choice.rawValue)
+            XCTAssertEqual(DulcetCoreDownloadQuality(defaults: defaults).quality, choice)
+        }
+        XCTAssertEqual(DownloadQuality.entries.count, DulcetDownloadQuality.allCases.count)
+    }
+
+    func testCappedDownloadRequestsPlaysOnlineAndOfflineShowsDeliveredFormatAndAppliesSettingChangesToQueuedOnly() async throws {
+        let mp3 = Data("ID3".utf8) + Data(repeating: 0x11, count: 253)
+        let flac = Data("fLaC".utf8) + Data(repeating: 0x22, count: 252)
+        let server = try DownloadQualityLoopbackServer(
+            mp3: mp3,
+            flac: flac,
+            bitRatesByID: ["hi": 960, "lo": 192, "next": 1000],
+            advertisesMp3Ranges: false,
+            mode: .chunkedNoLength
+        )
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-dlq-e2e-\(UUID().uuidString)")
+        let databaseName = "dulcet-dlq-e2e-\(UUID().uuidString).db"
+        let suite = "dulcet-dlq-e2e-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let downloadQuality = DulcetCoreDownloadQuality(defaults: defaults)
+        downloadQuality.setQuality(.kbps256)
+        let downloads = DulcetCoreDownloadController(
+            databaseName: databaseName,
+            downloadRootURL: root,
+            sessionConfiguration: .ephemeral,
+            defaults: defaults
+        )
+        downloads.downloadQuality = downloadQuality
+        let account = DulcetPlaybackAccount(
+            providerInstanceID: provider,
+            normalizedServerURL: server.baseURL.absoluteString,
+            username: "fixture",
+            password: "fixture",
+            allowLocalHTTP: true,
+            credentialGeneration: 1
+        )
+        downloads.configure(account: account)
+        downloads.setAutomaticDownloadsEnabled(false)
+        let fixture = makeFixture(
+            tracks: ["hi", "lo", "next"],
+            sourceContainer: .flac,
+            downloadController: downloads,
+            databaseName: databaseName,
+            serverURL: server.baseURL.absoluteString
+        )
+        let streamingQuality = DulcetCoreStreamingQuality(defaults: defaults, monitorsNetwork: false)
+        streamingQuality.setNetwork(.unmetered)
+        streamingQuality.setPreference(.init(unmetered: .original, metered: .original))
+        fixture.controller.streamingQuality = streamingQuality
+        defer {
+            fixture.controller.disconnect()
+            downloads.disconnect()
+            server.stop()
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults().removePersistentDomain(forName: suite)
+        }
+
+        let hiTrack = try XCTUnwrap(fixture.tracks.first { $0.id.rawID == "hi" })
+        let loTrack = try XCTUnwrap(fixture.tracks.first { $0.id.rawID == "lo" })
+        let nextTrack = try XCTUnwrap(fixture.tracks.first { $0.id.rawID == "next" })
+
+        // 1. High-bitrate FLAC under 256 kbps cap asks for MP3 256 (chunked, no Content-Length) and promotes.
+        downloads.requestDownload(hiTrack)
+        await fixture.waitFor { downloads.status(for: hiTrack.id) == .downloaded }
+        let hiStreamQueries = server.streamQueries(for: "hi")
+        XCTAssertFalse(hiStreamQueries.isEmpty)
+        XCTAssertTrue(hiStreamQueries.allSatisfy { $0.contains("format=mp3") && $0.contains("maxBitRate=256") && !$0.contains("estimateContentLength") },
+                      "capped download must ask for MP3 at 256 kbps without estimateContentLength: \(hiStreamQueries)")
+        XCTAssertEqual(downloads.downloadedAudioFormat(for: hiTrack.id),
+                       DulcetDownloadedAudioFormat(container: .mp3, codec: "mp3", bitRateKbps: 256))
+
+        // 2. Song under the 256 kbps cap gets the original FLAC with format=raw.
+        downloads.requestDownload(loTrack)
+        await fixture.waitFor { downloads.status(for: loTrack.id) == .downloaded }
+        let loStreamQueries = server.streamQueries(for: "lo")
+        XCTAssertFalse(loStreamQueries.isEmpty)
+        XCTAssertTrue(loStreamQueries.allSatisfy { $0.contains("format=raw") && !$0.contains("maxBitRate=") },
+                      "song at or under cap must request the original file: \(loStreamQueries)")
+        XCTAssertEqual(downloads.downloadedAudioFormat(for: loTrack.id),
+                       DulcetDownloadedAudioFormat(container: .flac, codec: "flac", bitRateKbps: nil))
+
+        // 3. Changing setting to 128 kbps leaves finished hiTrack alone and applies to newly queued nextTrack.
+        downloadQuality.setQuality(.kbps128)
+        XCTAssertEqual(downloads.status(for: hiTrack.id), .downloaded)
+        XCTAssertEqual(downloads.downloadedAudioFormat(for: hiTrack.id)?.bitRateKbps, 256)
+
+        downloads.requestDownload(nextTrack)
+        await fixture.waitFor { downloads.status(for: nextTrack.id) == .downloaded }
+        let nextStreamQueries = server.streamQueries(for: "next")
+        XCTAssertTrue(nextStreamQueries.allSatisfy { $0.contains("format=mp3") && $0.contains("maxBitRate=128") },
+                      "changed setting must apply to queued transfers that start afterwards: \(nextStreamQueries)")
+        XCTAssertEqual(downloads.downloadedAudioFormat(for: nextTrack.id),
+                       DulcetDownloadedAudioFormat(container: .mp3, codec: "mp3", bitRateKbps: 128))
+        XCTAssertEqual(downloads.downloadedAudioFormat(for: hiTrack.id),
+                       DulcetDownloadedAudioFormat(container: .mp3, codec: "mp3", bitRateKbps: 256),
+                       "finished download must stay at 256 kbps after setting change")
+
+        // 4. Online playback prefers the 256 kbps download even with streaming quality = Original,
+        //    and Now Playing reports "MP3 256 kbps" (not "FLAC"), both while playing and at rest.
+        let streamsBeforePlay = server.streamQueries(for: "hi").count
+        let hiOnlyIntent = DulcetPlaybackQueueIntent(
+            tracks: [hiTrack],
+            sourceKind: .album,
+            sourceID: DulcetProviderItemID(providerInstanceID: provider, rawID: "dlq-album"),
+            sourceDisplayName: "Download Quality",
+            startIndex: 0,
+            shuffle: false
+        )
+        fixture.controller.replaceQueueAndPlay(hiOnlyIntent)
+        let onlineAttempt = try await fixture.waitForPrepare(rawID: "hi")
+        XCTAssertEqual(server.streamQueries(for: "hi").count, streamsBeforePlay,
+                       "downloaded 256 kbps song must play locally online without streaming")
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .mp3)
+        fixture.emit(.ready(attemptID: onlineAttempt, duration: 120, seekability: .seekable))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec == "MP3 256 kbps" }
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec, "MP3 256 kbps")
+
+        // Ended / at rest still shows the downloaded file's format.
+        fixture.emit(.endedNaturally(attemptID: onlineAttempt, finalPosition: 120))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.sessionID == nil }
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec, "MP3 256 kbps")
+
+        // 5. Offline playback plays the same 256 kbps download and shows "MP3 256 kbps".
+        fixture.controller.setNetworkAvailable(false)
+        fixture.controller.setServerAvailable(false)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let offlineAttempt = try await fixture.waitForPrepare(rawID: "hi")
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .mp3)
+        fixture.emit(.ready(attemptID: offlineAttempt, duration: 120, seekability: .seekable))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec == "MP3 256 kbps" }
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec, "MP3 256 kbps")
+
+        // Original FLAC download shows "FLAC".
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 1))
+        let loAttempt = try await fixture.waitForPrepare(rawID: "lo")
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "prepare" }?.container, .flac)
+        fixture.emit(.ready(attemptID: loAttempt, duration: 120, seekability: .seekable))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec == "FLAC" }
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.audioFormat.codec, "FLAC")
+
+        // 6. Remove Download cleans up file and row with nothing left behind.
+        fixture.controller.disconnect()
+        try? await Task.sleep(for: .milliseconds(50))
+        _ = downloads.removeDownload(hiTrack.id)
+        XCTAssertEqual(downloads.status(for: hiTrack.id), .notDownloaded)
+        XCTAssertNil(downloads.downloadedAudioFormat(for: hiTrack.id))
+        XCTAssertNil(downloads.offlinePlaybackAsset(for: hiTrack))
+    }
+
+    func testCappedDownloadRefusesTruncatedEnvelopeWrongContainerAndHonorsBusyRetryAfter() async throws {
+        let mp3 = Data("ID3".utf8) + Data(repeating: 0x11, count: 253)
+        let flac = Data("fLaC".utf8) + Data(repeating: 0x22, count: 252)
+        let cases: [(name: String, mode: DownloadQualityLoopbackServer.Mode)] = [
+            ("truncated", .truncatedExactLength),
+            ("jsonEnvelope", .jsonErrorEnvelope),
+            ("xmlEnvelope", .xmlErrorEnvelope),
+            ("wrongContainer", .wrongContainerFlac),
+            ("busy429", .http429RetryAfter(45)),
+        ]
+        for (name, mode) in cases {
+            let server = try DownloadQualityLoopbackServer(
+                mp3: mp3,
+                flac: flac,
+                bitRatesByID: [name: 960],
+                advertisesMp3Ranges: false,
+                mode: mode
+            )
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-dlq-refuse-\(name)-\(UUID().uuidString)")
+            let databaseName = "dulcet-dlq-refuse-\(name)-\(UUID().uuidString).db"
+            let suite = "dulcet-dlq-refuse-\(name)-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            let quality = DulcetCoreDownloadQuality(defaults: defaults)
+            quality.setQuality(.kbps256)
+            let downloads = DulcetCoreDownloadController(
+                databaseName: databaseName,
+                downloadRootURL: root,
+                sessionConfiguration: .ephemeral,
+                defaults: defaults
+            )
+            downloads.downloadQuality = quality
+            defer {
+                downloads.disconnect()
+                server.stop()
+                try? FileManager.default.removeItem(at: root)
+                UserDefaults().removePersistentDomain(forName: suite)
+            }
+            downloads.configure(account: DulcetPlaybackAccount(
+                providerInstanceID: provider,
+                normalizedServerURL: server.baseURL.absoluteString,
+                username: "fixture",
+                password: "fixture",
+                allowLocalHTTP: true,
+                credentialGeneration: 1
+            ))
+            downloads.setAutomaticDownloadsEnabled(false)
+            let track = DulcetTrack(
+                id: DulcetProviderItemID(providerInstanceID: provider, rawID: name),
+                title: name,
+                credits: [],
+                albumTitle: nil,
+                duration: .seconds(120),
+                sourceContainer: .flac,
+                mediaSourceID: nil,
+                artwork: DulcetArtwork(seed: name, palette: .indigoCoral)
+            )
+            downloads.requestDownload(track)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while ContinuousClock.now < deadline,
+                  ![DulcetDownloadState.interrupted, .failed, .downloaded].contains(downloads.status(for: track.id)) {
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertEqual(downloads.status(for: track.id), .interrupted, "case \(name) must be refused and interrupted")
+            XCTAssertNil(downloads.offlinePlaybackAsset(for: track), "case \(name) must not become playable")
+            XCTAssertEqual(downloads.offlineLibraryStorage.downloadBytes, 0, "case \(name) must store zero bytes")
+        }
+    }
+
+    func testInterruptedTranscodedDownloadOnlyResumesWhenServerAdvertisesMp3Ranges() async throws {
+        let mp3 = Data("ID3".utf8) + Data(repeating: 0x11, count: 253)
+        let flac = Data("fLaC".utf8) + Data(repeating: 0x22, count: 252)
+
+        for advertisesRanges in [false, true] {
+            let server = try DownloadQualityLoopbackServer(
+                mp3: mp3,
+                flac: flac,
+                bitRatesByID: ["r": 960],
+                advertisesMp3Ranges: advertisesRanges,
+                mode: .exactMp3
+            )
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("dulcet-dlq-resume-\(advertisesRanges)-\(UUID().uuidString)")
+            let databaseName = "dulcet-dlq-resume-\(advertisesRanges)-\(UUID().uuidString).db"
+            let client = AppleDownloadClient(
+                account: PlaybackEndpointAccount(
+                    providerInstanceId: provider,
+                    normalizedBaseUrl: server.baseURL.absoluteString,
+                    username: "fixture",
+                    password: "fixture",
+                    allowLocalHttp: true
+                ),
+                databaseName: databaseName,
+                downloadRootPath: root.path
+            )
+            defer {
+                client.close()
+                server.stop()
+                try? FileManager.default.removeItem(at: root)
+            }
+            _ = client.reconcile(outstandingTaskIdentifiers: [], credentialGeneration: 1)
+            client.setDownloadQuality(qualityWireName: "256")
+            XCTAssertTrue(client.enqueueOriginalDownload(
+                rawId: "r",
+                sourceContainer: .flac,
+                durationMilliseconds: 120_000,
+                credentialGeneration: 1,
+                wallClockMilliseconds: 1_000,
+                downloadNow: true
+            ))
+            struct PreparedSummary: Sendable {
+                let downloadIdentifier: String
+                let url: String
+                let isTranscoded: Bool
+                let allowsResume: Bool
+            }
+            let dto: PreparedSummary? = await withCheckedContinuation { continuation in
+                _ = client.prepareNextDownload(
+                    wallClockMilliseconds: 1_000,
+                    diskBudgetBytes: 100_000_000,
+                    unknownLengthReservationBytes: 1_000_000,
+                    allowAutomaticDownloads: true,
+                    requireMeteredOverride: false,
+                    prioritizeMeteredOverride: false
+                ) { outcome in
+                    continuation.resume(returning: outcome.prepared.map {
+                        PreparedSummary(
+                            downloadIdentifier: $0.downloadIdentifier,
+                            url: $0.url,
+                            isTranscoded: $0.isTranscoded,
+                            allowsResume: $0.allowsResume
+                        )
+                    })
+                }
+            }
+            let prepared = try XCTUnwrap(dto)
+            XCTAssertTrue(prepared.isTranscoded)
+            XCTAssertEqual(prepared.allowsResume, advertisesRanges)
+            XCTAssertEqual(client.allowsResume(downloadIdentifier: prepared.downloadIdentifier), advertisesRanges)
+
+            let blob = Data("opaque-resume-blob".utf8)
+            _ = client.recordResumeData(downloadIdentifier: prepared.downloadIdentifier, data: blob, wallClockMilliseconds: 2_000)
+            let resume = client.resumeData(downloadIdentifier: prepared.downloadIdentifier, wallClockMilliseconds: 3_000)
+            if advertisesRanges {
+                XCTAssertFalse(resume.restartFromZero)
+                XCTAssertEqual(resume.data as Data?, blob)
+                // Changing quality before the next retry clears old resume data.
+                client.setDownloadQuality(qualityWireName: "128")
+                let retrySummary: PreparedSummary? = await withCheckedContinuation { continuation in
+                    _ = client.prepareNextDownload(
+                        wallClockMilliseconds: 60_000,
+                        diskBudgetBytes: 100_000_000,
+                        unknownLengthReservationBytes: 1_000_000,
+                        allowAutomaticDownloads: true,
+                        requireMeteredOverride: false,
+                        prioritizeMeteredOverride: false
+                    ) { outcome in
+                        continuation.resume(returning: outcome.prepared.map {
+                            PreparedSummary(
+                                downloadIdentifier: $0.downloadIdentifier,
+                                url: $0.url,
+                                isTranscoded: $0.isTranscoded,
+                                allowsResume: $0.allowsResume
+                            )
+                        })
+                    }
+                }
+                let retryDto = try XCTUnwrap(retrySummary)
+                XCTAssertTrue(retryDto.url.contains("maxBitRate=128"))
+                XCTAssertTrue(client.resumeData(downloadIdentifier: retryDto.downloadIdentifier, wallClockMilliseconds: 61_000).restartFromZero)
+            } else {
+                XCTAssertTrue(resume.restartFromZero)
+                XCTAssertNil(resume.data)
+            }
+        }
     }
 
     func testPreloadIsRegisteredAfterProgressAndTheBoundaryIsNotAStopOrAnEmptyScreen() async throws {
@@ -5409,5 +5754,155 @@ private final class VirtualRecoveryClock: @unchecked Sendable {
     var now: ContinuousClock.Instant { lock.withLock { instant } }
     func advance(milliseconds: Int64) {
         lock.withLock { instant = instant.advanced(by: .milliseconds(milliseconds)) }
+    }
+}
+
+private final class DownloadQualityLoopbackServer: @unchecked Sendable {
+    enum Mode {
+        case chunkedNoLength
+        case exactMp3
+        case truncatedExactLength
+        case jsonErrorEnvelope
+        case xmlErrorEnvelope
+        case wrongContainerFlac
+        case http429RetryAfter(Int)
+    }
+
+    private let mp3: Data
+    private let flac: Data
+    private let bitRatesByID: [String: Int]
+    private let advertisesMp3Ranges: Bool
+    private let mode: Mode
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "dulcet.test.dlq.loopback")
+    private let lock = NSLock()
+    private var queries: [String] = []
+    private(set) var baseURL: URL = URL(string: "http://127.0.0.1:1")!
+
+    init(
+        mp3: Data,
+        flac: Data,
+        bitRatesByID: [String: Int],
+        advertisesMp3Ranges: Bool,
+        mode: Mode
+    ) throws {
+        self.mp3 = mp3
+        self.flac = flac
+        self.bitRatesByID = bitRatesByID
+        self.advertisesMp3Ranges = advertisesMp3Ranges
+        self.mode = mode
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        listener = try NWListener(using: params)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { ready.signal() }
+            if case .failed = state { ready.signal() }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.handle(connection)
+        }
+        listener.start(queue: queue)
+        _ = ready.wait(timeout: .now() + 5)
+        guard let port = listener.port else {
+            listener.cancel()
+            throw URLError(.cannotConnectToHost)
+        }
+        baseURL = URL(string: "http://127.0.0.1:\(port.rawValue)")!
+    }
+
+    func stop() { listener.cancel() }
+
+    func streamQueries(for rawID: String) -> [String] {
+        lock.withLock {
+            queries.filter { $0.contains("/stream") && $0.contains("id=\(rawID)") }
+        }
+    }
+
+    private func handle(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        receive(connection, accumulated: Data())
+    }
+
+    private func receive(_ connection: NWConnection, accumulated: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            var buffer = accumulated
+            if let data { buffer.append(data) }
+            if buffer.range(of: Data("\r\n\r\n".utf8)) != nil {
+                respond(connection, requestData: buffer)
+            } else if error != nil || isComplete {
+                connection.cancel()
+            } else {
+                receive(connection, accumulated: buffer)
+            }
+        }
+    }
+
+    private func respond(_ connection: NWConnection, requestData: Data) {
+        let request = String(decoding: requestData, as: UTF8.self)
+        let target = request.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+        lock.withLock { queries.append(target) }
+        let path = target.split(separator: "?").first.map(String.init) ?? ""
+        let items = URLComponents(string: "http://127.0.0.1\(target)")?.queryItems ?? []
+        let queryMap = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, latest in latest })
+
+        let response: Data
+        if path.contains("ping") {
+            let body = Data(#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"test"}}"#.utf8)
+            response = httpResponse(status: "200 OK", contentType: "application/json", body: body)
+        } else if path.contains("getOpenSubsonicExtensions") {
+            let ext = advertisesMp3Ranges ? #"[{"name":"dulcetMp3Ranges","versions":[1]}]"# : "[]"
+            let body = Data(#"{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonic":true,"openSubsonicExtensions":\#(ext)}}"#.utf8)
+            response = httpResponse(status: "200 OK", contentType: "application/json", body: body)
+        } else if path.contains("getSong") {
+            let id = queryMap["id"] ?? ""
+            let rate = bitRatesByID[id] ?? 960
+            let body = Data(#"{"subsonic-response":{"status":"ok","version":"1.16.1","song":{"id":"\#(id)","bitRate":\#(rate)}}}"#.utf8)
+            response = httpResponse(status: "200 OK", contentType: "application/json", body: body)
+        } else if path.contains("stream") {
+            if queryMap["format"] == "raw" {
+                response = httpResponse(status: "200 OK", contentType: "audio/flac", body: flac)
+            } else {
+                switch mode {
+                case .chunkedNoLength:
+                    var chunked = Data("HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".utf8)
+                    chunked.append(Data("\(String(mp3.count, radix: 16))\r\n".utf8))
+                    chunked.append(mp3)
+                    chunked.append(Data("\r\n0\r\n\r\n".utf8))
+                    response = chunked
+                case .exactMp3:
+                    response = httpResponse(status: "200 OK", contentType: "audio/mpeg", body: mp3)
+                case .truncatedExactLength:
+                    var truncated = Data("HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: \(mp3.count + 200)\r\nConnection: close\r\n\r\n".utf8)
+                    truncated.append(mp3)
+                    response = truncated
+                case .jsonErrorEnvelope:
+                    let err = Data(#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"cannot transcode"}}}"#.utf8)
+                    response = httpResponse(status: "200 OK", contentType: "audio/mpeg", body: err)
+                case .xmlErrorEnvelope:
+                    let err = Data(#"<?xml version="1.0" encoding="UTF-8"?><subsonic-response status="failed" version="1.16.1"><error code="50" message="denied"/></subsonic-response>"#.utf8)
+                    response = httpResponse(status: "200 OK", contentType: "audio/mpeg", body: err)
+                case .wrongContainerFlac:
+                    response = httpResponse(status: "200 OK", contentType: "audio/flac", body: flac)
+                case let .http429RetryAfter(seconds):
+                    let err = Data(#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"busy"}}}"#.utf8)
+                    var busy = Data("HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: \(seconds)\r\nContent-Length: \(err.count)\r\nConnection: close\r\n\r\n".utf8)
+                    busy.append(err)
+                    response = busy
+                }
+            }
+        } else {
+            response = httpResponse(status: "404 Not Found", contentType: "text/plain", body: Data())
+        }
+        connection.send(content: response, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private func httpResponse(status: String, contentType: String, body: Data) -> Data {
+        var data = Data("HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
+        data.append(body)
+        return data
     }
 }

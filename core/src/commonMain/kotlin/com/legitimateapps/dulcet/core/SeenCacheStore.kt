@@ -933,6 +933,16 @@ internal class BoundSeenCache internal constructor(
                     auth_generation = dl.auth_generation,
                     updated_at_wall_clock = dl.updated_at_wall_clock,
                 )
+                if (dl.delivered_codec != null || dl.delivered_bitrate_kbps != null) {
+                    downloadsQueries.updateDownloadDeliveredFormat(
+                        expected_container = dl.expected_container,
+                        delivered_codec = dl.delivered_codec,
+                        delivered_bitrate_kbps = dl.delivered_bitrate_kbps,
+                        server_id = serverId,
+                        raw_id = newTrack.rawId,
+                        transcode_profile = dl.transcode_profile,
+                    )
+                }
                 if (retention != null) {
                     offlineQueries.upsertRetention(
                         serverId,

@@ -131,6 +131,20 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private var routeBasesByTaskIdentifier: [Int: String] = [:]
     private var routeGenerationsByTaskIdentifier: [Int: Int64] = [:]
     private var routeAttemptsByTaskIdentifier: [Int: Int64] = [:]
+    private var allowsResumeByTaskIdentifier: [Int: Bool] = [:]
+    /// The device's download-quality setting (spec §14.5). Changes apply to transfers that start
+    /// afterwards; finished and in-flight downloads keep their own quality.
+    var downloadQuality: DulcetCoreDownloadQuality? {
+        didSet {
+            oldValue?.onQualityChange = nil
+            downloadQuality?.onQualityChange = { [weak self] quality in
+                self?.client?.setDownloadQuality(qualityWireName: quality.rawValue)
+            }
+            if let quality = downloadQuality?.quality {
+                client?.setDownloadQuality(qualityWireName: quality.rawValue)
+            }
+        }
+    }
     private struct DeliveryAuthority {
         let downloadIdentifier: String
         let token: UUID
@@ -524,6 +538,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         latestDeliveryTokens = [:]
         deferredPreparations = []
         authorizedTaskGenerations = [:]
+        allowsResumeByTaskIdentifier = [:]
         reconciled = false
         pendingAutomaticDownloadsEnabled = nil
         cacheWrites.values.forEach { client?.abortStreamingCache(writeId: $0.identifier) }
@@ -593,6 +608,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         latestDeliveryTokens = [:]
         deferredPreparations = []
         authorizedTaskGenerations = [:]
+        allowsResumeByTaskIdentifier = [:]
         let generation = reconciliationGeneration
         reconciled = false
         queuePrepareOperation?.cancel()
@@ -621,6 +637,9 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             databaseName: databaseName,
             downloadRootPath: downloadRootURL.path
         )
+        if let quality = downloadQuality?.quality {
+            client?.setDownloadQuality(qualityWireName: quality.rawValue)
+        }
         session.getAllTasks { [weak self] tasks in
             Task { @MainActor [weak self] in
                 guard let self, generation == reconciliationGeneration else { return }
@@ -859,6 +878,19 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         return parsed
     }
 
+    func downloadedAudioFormat(for id: DulcetProviderItemID) -> DulcetDownloadedAudioFormat? {
+        guard reconciled,
+              let account,
+              id.providerInstanceID == account.providerInstanceID,
+              let format = client?.downloadedFormat(rawId: id.rawID),
+              let container = DulcetAudioContainer(coreName: format.container) else { return nil }
+        return DulcetDownloadedAudioFormat(
+            container: container,
+            codec: format.codec,
+            bitRateKbps: format.bitRateKbps > 0 ? Int(format.bitRateKbps) : nil
+        )
+    }
+
     func offlinePlaybackAsset(for track: DulcetTrack) -> DulcetOfflinePlaybackAsset? {
         offlinePlaybackAsset(
             for: track,
@@ -918,7 +950,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             expectedContainer: container,
             exactByteLength: plan.exactByteLength,
             resource: cachingResource(resource, track: track, expectedContainer: container, cacheRemoteResponses: false),
-            isStreamCache: plan.isStreamCache, cachedQuality: plan.cachedQuality
+            isStreamCache: plan.isStreamCache,
+            cachedQuality: plan.cachedQuality,
+            deliveredCodec: plan.deliveredCodec,
+            deliveredBitRateKbps: plan.deliveredBitRateKbps > 0 ? Int(plan.deliveredBitRateKbps) : nil
         )
     }
 
@@ -1607,6 +1642,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         latestDeliveryTokens = [:]
         deferredPreparations = []
         authorizedTaskGenerations = [:]
+        allowsResumeByTaskIdentifier = [:]
         reconciled = false
         cacheWrites.values.forEach { client?.abortStreamingCache(writeId: $0.identifier) }
         cacheWrites = [:]
@@ -1643,6 +1679,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         latestDeliveryTokens = [:]
         deferredPreparations = []
         authorizedTaskGenerations = [:]
+        allowsResumeByTaskIdentifier = [:]
         let removalGeneration = reconciliationGeneration
         reconciled = false
         cacheWrites.values.forEach { client?.abortStreamingCache(writeId: $0.identifier) }
@@ -1994,11 +2031,16 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         request.allowsCellularAccess = !wifiOnly
         request.allowsExpensiveNetworkAccess = !wifiOnly
         request.allowsConstrainedNetworkAccess = !wifiOnly
-        // Resume blobs can embed an older request with different network permissions.
-        let resume = wifiOnly ? nil : client.resumeData(
+        // Resume blobs can embed an older request with different network permissions, and a
+        // transcoded download restarts from byte zero unless the server serves MP3 byte ranges.
+        let allowsResume = prepared.allowsResume
+        let resume = (wifiOnly || !allowsResume) ? nil : client.resumeData(
             downloadIdentifier: prepared.downloadIdentifier,
             wallClockMilliseconds: Date().downloadWallClockMilliseconds
         )
+        if !allowsResume {
+            client.discardResumeData(downloadIdentifier: prepared.downloadIdentifier)
+        }
         var resumableTask: URLSessionDownloadTask?
         if let resume, resume.errorKind == nil, let data = resume.data as Data? {
             let candidate = session.downloadTask(withResumeData: data)
@@ -2014,6 +2056,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let task = resumableTask ?? session.downloadTask(with: request)
         task.taskDescription = prepared.downloadIdentifier
         knownTasks[task.taskIdentifier] = task
+        allowsResumeByTaskIdentifier[task.taskIdentifier] = allowsResume
         routeBasesByTaskIdentifier[task.taskIdentifier] = prepared.routeBaseUrl
         routeGenerationsByTaskIdentifier[task.taskIdentifier] = prepared.routeGeneration
         routeAttemptsByTaskIdentifier[task.taskIdentifier] = prepared.routeAttemptGeneration
@@ -2354,6 +2397,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let capturedBase = routeBasesByTaskIdentifier[task.taskIdentifier]
         let capturedGeneration = routeGenerationsByTaskIdentifier[task.taskIdentifier]
         let capturedAttempt = routeAttemptsByTaskIdentifier[task.taskIdentifier]
+        let capturedAllowsResume = allowsResumeByTaskIdentifier.removeValue(forKey: task.taskIdentifier)
         authorizedTaskGenerations[task.taskIdentifier] = nil
         deliveryAuthorities[task.taskIdentifier] = nil
         redirectsByTaskIdentifier[task.taskIdentifier] = nil
@@ -2379,12 +2423,12 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 routeAttemptGeneration: capturedAttempt) { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, generation == self.reconciliationGeneration else { return }
-                    self.finishInterruptedTask(task: task, error: error)
+                    self.finishInterruptedTask(task: task, error: error, allowsResume: capturedAllowsResume)
                     self.drainPendingRouteStarts()
                 }
             }
         } else {
-            finishInterruptedTask(task: task, error: error)
+            finishInterruptedTask(task: task, error: error, allowsResume: capturedAllowsResume)
             drainPendingRouteStarts()
         }
     }
@@ -2410,9 +2454,10 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         }
     }
 
-    private func finishInterruptedTask(task: URLSessionTask, error: Error?) {
+    private func finishInterruptedTask(task: URLSessionTask, error: Error?, allowsResume: Bool? = nil) {
         guard let downloadIdentifier = task.taskDescription,
               let client else { return }
+        let canResume = allowsResume ?? client.allowsResume(downloadIdentifier: downloadIdentifier)
         probe("task-failed download=\(downloadIdentifier) error=\(error.map { "\(($0 as NSError).domain):\(($0 as NSError).code)" } ?? "none")")
         let target = client.fileTarget(downloadIdentifier: downloadIdentifier)
         guard target.errorKind == nil,
@@ -2446,7 +2491,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 publish(.queued, for: itemID)
                 scheduleNextDownload()
             }
-        } else if !requiresWiFi(downloadIdentifier), !client.connectionsEnrolled,
+        } else if canResume, !requiresWiFi(downloadIdentifier), !client.connectionsEnrolled,
            let resumeData = (error as NSError?)?.userInfo[NSURLSessionDownloadTaskResumeData] as? Data,
            !resumeData.isEmpty {
             let outcome = client.recordResumeData(

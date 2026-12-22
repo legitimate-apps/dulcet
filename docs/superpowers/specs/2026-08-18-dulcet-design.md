@@ -1918,8 +1918,16 @@ default. The preference is:
 - **A cap makes preloads transcoded.** A preload under a cap is a transcode, and it counts against
   the §12.8 budget. The first `Server.Busy` attributable to a preload stops transcoded preloads, and
   so gapless, for the rest of the session on that server.
-- **Downloads are never capped.** A download is always the original file (`format=raw`, §14.5), and
-  a capped plan cannot become one.
+- **Download quality is separate from streaming quality (§14.5, §28 2026-12-21).** Held per device
+  beside streaming quality (`Original` default, or 320, 256, 192, 128 or 96 kbps; never
+  *Automatic*). Settings groups them under one **Audio Quality** section: on iPhone and iPad,
+  *Cellular Streaming*, *Wi-Fi Streaming* and *Downloads*; on macOS, *On Most Networks*, *On Limited
+  Networks* and *Downloads*; Apple TV keeps its two streaming rows and offers no downloads. The
+  choice applies to transfers that start afterwards; songs already on the device stay as they are.
+  With *Original* (or when the device plays the source's container and its bitrate from `getSong`
+  is at or below the cap), the download requests `stream` with `format=raw`. Otherwise it requests
+  `stream` with `format=mp3&maxBitRate=<cap>` (never `estimateContentLength`). A capped streaming
+  plan still cannot pass `asOriginalFileDownload`.
 
 **OBSERVED 2026-09-30 by CONF-92 against the local disposable reference server** (FLAC source at
 123 kbps, 96 kbps cap), with the server's transcoding capability asserted first:
@@ -3342,22 +3350,34 @@ and reconciliation against a changed server item. The platform owns the **execut
 - **Atomic promotion:** bytes land in a temp file and the file is validated with the §12.4 validator
   table. When the server supplied `PlaybackContentLength.Exact`, its byte count is also required
   before the file is atomically renamed and the row marked complete. An estimated length is never an
-  integrity boundary, and no download request asks for one (a download is the original file, below).
-  A response that declared no length completes at the terminal response-body end plus successful
+  integrity boundary, and no download request asks for one.
+  A response that declared no length (such as a cold chunked transcode) completes at the terminal
+  response-body end (verified through strict HTTP framing on Apple) plus successful
   container/signature validation; the stored row records the observed file byte count as exact only
-  **after** the complete temp file closes. A crash between validation and rename
+  **after** the complete temp file closes, along with the delivered container, codec and bitrate cap
+  (schema v20). A crash between validation and rename
   leaves a temp file that reconciliation deletes. **Validation never reads a file whole (§28,
   2026-09-30, fix round):** the envelope and signature checks see a bounded prefix (64 KiB, widened
   only as far as a leading ID3v2 tag needs, to at most 16 MiB), and the exact length is compared with
   the file's length on disk. A whole-file read of a large FLAC exhausts a phone's heap.
-- **A download is the original file, requested as such.** It is the legacy `stream` request with
-  `format=raw`, the Subsonic API's explicit "no transcoding" (API 1.9.0). With no `format`, a server
-  applies a transcoding its administrator configured for the player, and every download of such an
-  account would then fail validation against the source container; the reference server's
-  `download` endpoint transcodes the same way when it is set to transcode downloads. **OBSERVED** in
-  the reference server's source (v0.63.2, `ResolveRequest`): `raw` returns before either the
-  player's transcoding or its bit-rate cap is applied. **ASSUMED** for other servers. Apple and
-  Android build the request from one core function.
+- **One copy per song; download quality is separate from streaming quality (§12.5, §28 2026-12-21).**
+  Retained downloads keep `DownloadIdentity.ORIGINAL_PROFILE` as their single per-song row identity
+  so every lookup, Automatic Downloads projection, playlist status, storage count, removal and Dolby
+  Atmos `.atmos.m4a` sidecar continues to see one copy per song; `download_policy_state` stores
+  `delivered_codec`, `delivered_bitrate_kbps` and in-flight `transfer_quality` beside it (schema
+  v20). When a transfer starts, `Original` (or a directly playable source whose `getSong` bitrate is
+  at or below the cap) sends legacy `stream` with `format=raw`, the Subsonic API's explicit "no
+  transcoding" (API 1.9.0; **OBSERVED** in Navidrome v0.63.2 `ResolveRequest`, **ASSUMED** for other
+  servers). A cap above the source's bitrate sends legacy `stream` with `format=mp3&maxBitRate=<cap>`
+  (never `estimateContentLength`) and validates the delivered file against MP3 (rejecting envelopes,
+  wrong containers and truncated exact-length responses under the normal refused-song retry rules,
+  and honoring HTTP 429 `Retry-After`). An interrupted transcoded download restarts from byte zero
+  unless the server advertises `dulcetMp3Ranges` v1, and any download-quality change before a retry
+  clears stale resume data. Whatever quality a song was downloaded at, it counts as downloaded
+  everywhere, plays on every network (online and offline), and Now Playing reports what is on disk
+  (for example, `MP3 256 kbps`, not `FLAC`). Changing the setting leaves finished downloads untouched
+  and applies to queued transfers that start afterwards. Apple and Android share the core policy;
+  Android download quality UI and executor wiring are not yet built.
 - **Partial files** keep platform-supplied resume data; resume data older than 7 days, or rejected by
   the platform, causes a restart from zero rather than a stuck row.
 - **Apple network policy.** With Download Over Cellular off, explicit and automatic downloads
@@ -8568,6 +8588,29 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-21 — Download quality, separate from streaming quality (§12.5, §14.5)**
+
+Downloads on Apple now have their own per-device quality preference (`DownloadQuality` in core,
+`DulcetCoreDownloadQuality` stored in `dulcet.downloadQuality` beside streaming quality, published
+through `DulcetPresentationStore`): Original (default), 320, 256, 192, 128 or 96 kbps, never
+Automatic. Settings groups streaming and download quality under one **Audio Quality** section
+(iPhone/iPad: Cellular Streaming, Wi-Fi Streaming, Downloads; macOS: On Most Networks, On Limited
+Networks, Downloads; Apple TV keeps its two streaming rows). Retained downloads keep one row per
+song under `DownloadIdentity.ORIGINAL_PROFILE` while `download_policy_state` (SQLDelight schema
+v20) stores `delivered_codec`, `delivered_bitrate_kbps` and in-flight `transfer_quality` beside it,
+preserving all download lookups, Automatic Downloads, storage counts, removal and `.atmos.m4a`
+sidecars. Transfers starting under a cap resolve through `PlaybackResolveRequest.withDownloadQuality`
+(fetching `format=raw` when the song's bitrate is at or below the cap, otherwise `stream` with
+`format=mp3&maxBitRate=<cap>` and no `estimateContentLength`), accept unknown-length strictly framed
+and estimated-length answers while rejecting envelopes, truncated exact lengths, wrong containers
+and 429 `Retry-After` under the existing refused-song retry rules, and restart interrupted
+transcodes from byte zero unless the server advertises `dulcetMp3Ranges` v1. Now Playing reports the
+downloaded file's codec and bitrate (for example, `MP3 256 kbps`, not `FLAC`) both while playing and
+at rest. **OBSERVED** in core `DownloadQualityTest` (JVM and `macosArm64Test`), `DulcetKitTests`
+(`StreamingQualityTests`), `DulcetCorePlaybackSystemTests` against a loopback HTTP fixture, and
+`migration_gate.py` v20. Simulator UI picker interaction and live-server download transcode
+measurement remain **ASSUMED**.
 
 **2026-12-21 — Per-user Library shows everything (`dulcetLibrary` v2, §29.9, §30)**
 

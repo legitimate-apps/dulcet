@@ -47,10 +47,39 @@ public protocol DulcetStreamingQualitySetting: AnyObject {
     func setPreference(_ preference: DulcetStreamingQualityPreference)
 }
 
-/// The Streaming Quality section of the settings screen: a choice for unmetered networks and one
-/// for metered ones. A phone or tablet names them Wi-Fi and cellular. Mac and Apple TV have no cellular radio,
-/// but their network monitors classify a personal hotspot (expensive) and Low Data Mode
-/// (constrained) as metered, so it names the two choices for those networks instead.
+/// How much of the original a new download may carry (spec §12.5, §14.5). Uses the same stored
+/// wire names and labels as ``DulcetStreamingQuality``, without Automatic.
+public enum DulcetDownloadQuality: String, CaseIterable, Sendable, Hashable, Identifiable {
+    case original
+    case kbps320 = "320"
+    case kbps256 = "256"
+    case kbps192 = "192"
+    case kbps128 = "128"
+    case kbps96 = "96"
+
+    public var id: String { rawValue }
+
+    /// The cap in kilobits per second; nil for the original file.
+    public var maxBitRateKbps: Int? { Int(rawValue) }
+
+    public var label: String {
+        guard let kbps = maxBitRateKbps else { return DulcetStrings.streamingQualityOriginal }
+        return DulcetStrings.streamingQualityKbps(kbps)
+    }
+}
+
+/// The device's download-quality setting, installed by the production composition on platforms
+/// that support downloads. Saving a choice applies to new downloads; finished downloads stay as
+/// they are.
+@MainActor
+public protocol DulcetDownloadQualitySetting: AnyObject {
+    var quality: DulcetDownloadQuality { get }
+    func setQuality(_ quality: DulcetDownloadQuality)
+}
+
+/// The Audio Quality section of the settings screen: streaming quality on unmetered and metered
+/// networks, and (on iOS, iPadOS and macOS) download quality. Apple TV has no downloads and keeps
+/// its two streaming rows.
 struct DulcetStreamingQualitySection: View {
     @Bindable var store: DulcetPresentationStore
     var inForm = false
@@ -59,30 +88,54 @@ struct DulcetStreamingQualitySection: View {
     private let unmeteredTitle = DulcetStrings.streamingQualityStandardNetworks
     private let meteredTitle = DulcetStrings.streamingQualityLimitedNetworks
     private let fixedFootnote = DulcetStrings.streamingQualityLimitedFootnote
+    private let fixedDownloadsFootnote = DulcetStrings.audioQualityLimitedDownloadsFootnote
 #else
     private let unmeteredTitle = DulcetStrings.streamingQualityUnmetered
     private let meteredTitle = DulcetStrings.streamingQualityMetered
     private let fixedFootnote = DulcetStrings.streamingQualityFootnote
+    private let fixedDownloadsFootnote = DulcetStrings.audioQualityDownloadsFootnote
 #endif
 
-    var body: some View {
-        if let preference = store.streamingQuality {
-            let footnote = preference.unmetered == .automatic || preference.metered == .automatic
-                ? DulcetStrings.streamingQualityAutomaticFootnote : fixedFootnote
+    private var downloadChoice: DulcetDownloadQuality? {
 #if os(tvOS)
-            DulcetTVFormSection(title: DulcetStrings.streamingQualityTitle, footnote: footnote) {
-                choices(preference)
+        nil
+#else
+        store.downloadQuality
+#endif
+    }
+
+    private func footnote(for preference: DulcetStreamingQualityPreference?, downloadQuality: DulcetDownloadQuality?) -> String {
+        guard let preference else {
+            return DulcetStrings.audioQualityOnlyDownloadsFootnote
+        }
+        let hasAutomatic = preference.unmetered == .automatic || preference.metered == .automatic
+        if downloadQuality != nil {
+            return hasAutomatic ? DulcetStrings.audioQualityAutomaticDownloadsFootnote : fixedDownloadsFootnote
+        }
+        return hasAutomatic ? DulcetStrings.streamingQualityAutomaticFootnote : fixedFootnote
+    }
+
+    var body: some View {
+        let preference = store.streamingQuality
+        let downloads = downloadChoice
+        if preference != nil || downloads != nil {
+            let footerText = footnote(for: preference, downloadQuality: downloads)
+#if os(tvOS)
+            if let preference {
+                DulcetTVFormSection(title: DulcetStrings.streamingQualityTitle, footnote: footerText) {
+                    choices(preference, downloadQuality: nil)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dulcet.streaming-quality")
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("dulcet.streaming-quality")
 #else
             if inForm {
                 Section {
-                    choices(preference)
+                    choices(preference, downloadQuality: downloads)
                 } header: {
                     Text(DulcetStrings.streamingQualityTitle)
                 } footer: {
-                    Text(footnote)
+                    Text(footerText)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("dulcet.streaming-quality")
@@ -91,8 +144,8 @@ struct DulcetStreamingQualitySection: View {
                     Text(DulcetStrings.streamingQualityTitle)
                         .font(.title3.weight(.semibold))
                         .accessibilityAddTraits(.isHeader)
-                    choices(preference)
-                    Text(footnote)
+                    choices(preference, downloadQuality: downloads)
+                    Text(footerText)
                         .font(.callout)
                         .dulcetForeground(.secondaryTextOnWindow)
                         .lineLimit(nil)
@@ -109,25 +162,68 @@ struct DulcetStreamingQualitySection: View {
     }
 
     @ViewBuilder
-    private func choices(_ preference: DulcetStreamingQualityPreference) -> some View {
-        choice(
-            unmeteredTitle,
-            identifier: "dulcet.streaming-quality.unmetered",
-            selection: preference.unmetered
-        ) { chosen in
-            var next = preference
-            next.unmetered = chosen
-            store.setStreamingQuality(next)
+    private func choices(
+        _ preference: DulcetStreamingQualityPreference?,
+        downloadQuality: DulcetDownloadQuality?
+    ) -> some View {
+        if let preference {
+#if os(iOS)
+            choice(
+                meteredTitle,
+                identifier: "dulcet.streaming-quality.metered",
+                selection: preference.metered
+            ) { chosen in
+                var next = preference
+                next.metered = chosen
+                store.setStreamingQuality(next)
+            }
+            choice(
+                unmeteredTitle,
+                identifier: "dulcet.streaming-quality.unmetered",
+                selection: preference.unmetered
+            ) { chosen in
+                var next = preference
+                next.unmetered = chosen
+                store.setStreamingQuality(next)
+            }
+#else
+            choice(
+                unmeteredTitle,
+                identifier: "dulcet.streaming-quality.unmetered",
+                selection: preference.unmetered
+            ) { chosen in
+                var next = preference
+                next.unmetered = chosen
+                store.setStreamingQuality(next)
+            }
+            choice(
+                meteredTitle,
+                identifier: "dulcet.streaming-quality.metered",
+                selection: preference.metered
+            ) { chosen in
+                var next = preference
+                next.metered = chosen
+                store.setStreamingQuality(next)
+            }
+#endif
         }
-        choice(
-            meteredTitle,
-            identifier: "dulcet.streaming-quality.metered",
-            selection: preference.metered
-        ) { chosen in
-            var next = preference
-            next.metered = chosen
-            store.setStreamingQuality(next)
+#if !os(tvOS)
+        if let downloadQuality {
+            LabeledContent(DulcetStrings.downloadQualityRow) {
+                Picker(DulcetStrings.downloadQualityRow, selection: Binding(
+                    get: { downloadQuality },
+                    set: { store.setDownloadQuality($0) }
+                )) {
+                    ForEach(DulcetDownloadQuality.allCases) { quality in
+                        Text(quality.label).tag(quality)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .accessibilityIdentifier("dulcet.streaming-quality.downloads")
+            }
         }
+#endif
     }
 
     @ViewBuilder
