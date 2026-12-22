@@ -100,6 +100,8 @@ extension DulcetMetrics {
     static let contextMenuArtistPreviewSize: CGFloat = 200
     /// A Mac song row's More button: a borderless glyph shown on hover and selection.
     static let macRowMoreButtonSize: CGFloat = 24
+    /// The fill behind the selected song in a Mac list.
+    static let macRowSelectionCornerRadius: CGFloat = 6
 
     /// The artist hero's Play glyph frame inside its glass circle, and Shuffle's beside it.
     static let heroPlayGlyphFrame: CGFloat = 40

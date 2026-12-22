@@ -97,12 +97,25 @@ struct DulcetReaderNavigationLink: View {
 #if os(iOS)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 #endif
+#if os(macOS)
+    @Environment(DulcetPresentationStore.self) private var store
+#endif
     let title: String
     let symbol: String
     let route: DulcetReaderRoute
     let identifier: String
     var body: some View {
-#if os(tvOS)
+#if os(macOS)
+        // The Mac's list keeps a navigation link's row selected after Back, and a click on the row it has
+        // selected already opens nothing.
+        Button { store.pushReaderPage(route) } label: {
+            destinationLabel
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+#elseif os(tvOS)
         NavigationLink(value: route) {
             HStack(spacing: 24) {
                 Image(systemName: symbol).frame(width: 40)
@@ -116,7 +129,6 @@ struct DulcetReaderNavigationLink: View {
             .accessibilityIdentifier(identifier)
 #else
         NavigationLink(value: DulcetStackRoute.reader(route)) {
-#if os(iOS)
             if dynamicTypeSize.isAccessibilitySize {
                 // At accessibility sizes, give the destination name the whole row.
                 // Inline glyphs can split a single word and leave its continuation
@@ -127,9 +139,6 @@ struct DulcetReaderNavigationLink: View {
             } else {
                 destinationLabel
             }
-#else
-            destinationLabel
-#endif
         }
         .accessibilityIdentifier(identifier)
 #endif

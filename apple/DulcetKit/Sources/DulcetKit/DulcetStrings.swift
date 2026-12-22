@@ -478,6 +478,7 @@ enum DulcetStrings {
     static let remainingTime = text("player.remaining", "Remaining")
     static let elapsedTime = text("player.elapsed", "Elapsed")
     static let menuSearch = text("menu.search", "Search Library")
+    static let menuGoToCurrentSong = text("menu.goToCurrentSong", "Go to Current Song")
     static let menuShowNowPlaying = text("menu.showNowPlaying", "Show Now Playing")
     static let menuGo = text("menu.go", "Go")
     static let menuBack = text("menu.back", "Back")

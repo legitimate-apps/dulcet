@@ -8608,6 +8608,18 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-22 — On the Mac a click selects a song and Space is always play and pause (§18.9).**
+Every song list outside Search's table played on one click, and a clicked row took Space as "play again", so
+Space restarted the song instead of pausing it (OBSERVED, macOS 26.7 and 27.3). A click now selects, a
+double click or Return plays once, and the arrow keys move the selection; the row under the pointer offers
+Play where its number or cover is. Space belongs to the Playback menu alone, which starts the selected song
+when nothing is loaded. The sidebar and Search's results took Space for their type-to-select, and with
+keyboard navigation on the button that got the keyboard as a page opened was pressed by it, so Space opened
+Now Playing or an album; the menu is now offered it first, and only a text field or a control reached with
+Tab keeps it. Command-L is Go to Current Song, as in Music: the playlist the song plays from, or its album,
+with the song selected and in view. Show Now Playing moves to Shift-Command-F. A Library row opens its page
+again after Back: the list kept a navigation link's row selected, and a click on it opened nothing.
+
 **2026-12-22 — Library lists all the music on every server**
 
 Where a server keeps no personal Library (`myLibrary` not advertised), Library showed only Playlists,

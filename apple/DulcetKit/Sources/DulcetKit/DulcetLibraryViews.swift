@@ -716,12 +716,15 @@ enum DulcetTrackRowSurface {
     case window
     case control
     case regularMaterial
+    /// The selected song's row on the Mac, filled with the accent colour.
+    case selection
 
     var primaryPair: DulcetRegisteredContrastPair {
         switch self {
         case .window: .primaryTextOnWindow
         case .control: .primaryTextOnControl
         case .regularMaterial: .primaryTextOnRegularMaterial
+        case .selection: .labelOnAccentFill
         }
     }
 
@@ -730,6 +733,7 @@ enum DulcetTrackRowSurface {
         case .window: .secondaryTextOnWindow
         case .control: .secondaryTextOnControl
         case .regularMaterial: .secondaryTextOnRegularMaterial
+        case .selection: .labelOnAccentFill
         }
     }
 
@@ -738,7 +742,7 @@ enum DulcetTrackRowSurface {
     var failurePair: DulcetRegisteredContrastPair {
         switch self {
         case .window: .dangerIconOnWindow
-        case .control, .regularMaterial: secondaryPair
+        case .control, .regularMaterial, .selection: secondaryPair
         }
     }
 }
@@ -864,6 +868,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     /// The Mac row shows its More on hover and while it has keyboard focus, as Music's rows do.
     @State private var hovering = false
     @FocusState private var rowFocused: Bool
+    @Environment(\.controlActiveState) private var controlActiveState
 #endif
     private var metrics = DulcetSongRowMetrics()
     private var extraMenuActions = AnyView(EmptyView())
@@ -1077,7 +1082,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .accessibilityIdentifier(selection.identifier)
             } else {
 #if os(macOS)
-                DulcetMacRowMore(title: track.title, visible: showsMacMore, pair: surface.secondaryPair,
+                DulcetMacRowMore(title: track.title, visible: showsMacMore, pair: drawnSurface.secondaryPair,
                                  identifier: moreIdentifier) {
                     trackMenuItems
                 }
@@ -1112,6 +1117,14 @@ struct DulcetTrackRow<Trailing: View>: View {
         }
 #if os(macOS)
         .onHover { hovering = $0 }
+        .background {
+            if isSelectedMacRow {
+                // Past the text on both sides, as Music draws it, so the row's columns do not move.
+                RoundedRectangle(cornerRadius: DulcetMetrics.macRowSelectionCornerRadius, style: .continuous)
+                    .fill(showsKeyboardSelection ? Color.dulcetAccent : Color.dulcetControl.opacity(0.52))
+                    .padding(.horizontal, -DulcetSpacing.xs)
+            }
+        }
 #endif
     }
 
@@ -1131,40 +1144,35 @@ struct DulcetTrackRow<Trailing: View>: View {
         } else if unavailableOffline, let onUnavailable {
             Button(action: onUnavailable) { rowContent.contentShape(Rectangle()) }
                 .dulcetRowButtonStyle()
-                .dulcetForeground(surface.primaryPair)
+                .dulcetForeground(drawnSurface.primaryPair)
                 .accessibilityLabel(rowAccessibilityLabel)
         } else if unavailableOffline && searchPresentation == nil {
             rowContent
                 .accessibilityElement(children: .ignore)
-                .dulcetForeground(surface.primaryPair)
+                .dulcetForeground(drawnSurface.primaryPair)
                 .accessibilityLabel(rowAccessibilityLabel)
                 .accessibilityHint(selection?.accessibilityHint ?? String())
         } else if onActivate == nil {
             rowContent
-                .dulcetForeground(surface.primaryPair)
+                .dulcetForeground(drawnSurface.primaryPair)
                 .accessibilityLabel(rowAccessibilityLabel)
         } else {
         #if os(macOS)
-            rowContent
-                .contentShape(Rectangle())
-                .gesture(
-                    TapGesture(count: 2)
-                        .exclusively(before: TapGesture(count: 1))
-                        .onEnded { _ in performActivation() }
-                )
-                .focusable()
-                .focused($rowFocused)
-                .onKeyPress(keys: [.return, .space]) { _ in
-                    performActivation()
-                    return .handled
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { performActivation() }
-                .dulcetForeground(surface.primaryPair)
-                .accessibilityLabel(rowAccessibilityLabel)
-                .accessibilityValue(rowAccessibilityValue)
-                .accessibilityHint(DulcetStrings.play)
+            if selection == nil {
+                playableMacRow
+            } else {
+                // A list to pick songs from: a click adds the song or takes it out.
+                rowContent
+                    .contentShape(Rectangle())
+                    .onTapGesture { performActivation() }
+                    .focusable()
+                    .focused($rowFocused)
+                    .onKeyPress(keys: [.return, .space]) { _ in
+                        performActivation()
+                        return .handled
+                    }
+                    .modifier(macRowAccessibility)
+            }
         #else
             if allowsTrackDrag && selection == nil {
                 touchActivation.dulcetQueueDragSource(
@@ -1180,6 +1188,54 @@ struct DulcetTrackRow<Trailing: View>: View {
         }
     }
 
+#if os(macOS)
+    private var macRow: DulcetMacSongSelection.Row { .init(song: track.id, index: index) }
+
+    private var isSelectedMacRow: Bool {
+        selection == nil && onActivate != nil && !managedByTable && store.songSelection.selected == macRow
+    }
+
+    private var playableMacRow: some View {
+        rowContent
+            .dulcetMacSongRow(macRow, in: store.songSelection, focus: $rowFocused, play: performActivation)
+            .modifier(macRowAccessibility)
+    }
+
+    private var macRowAccessibility: MacRowAccessibility {
+        MacRowAccessibility(
+            label: rowAccessibilityLabel, value: rowAccessibilityValue, pair: drawnSurface.primaryPair,
+            isSelected: isSelectedMacRow, activate: performActivation
+        )
+    }
+
+    private struct MacRowAccessibility: ViewModifier {
+        let label: String
+        let value: String
+        let pair: DulcetRegisteredContrastPair
+        let isSelected: Bool
+        let activate: () -> Void
+
+        func body(content: Content) -> some View {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { activate() }
+                .dulcetForeground(pair)
+                .accessibilityLabel(label)
+                .accessibilityValue(value)
+                .accessibilityHint(DulcetStrings.play)
+        }
+    }
+#endif
+
+    /// The selected row's text sits on the selection's fill, any other on the list's own surface.
+    private var drawnSurface: DulcetTrackRowSurface {
+#if os(macOS)
+        if isSelectedMacRow { return showsKeyboardSelection ? .selection : .control }
+#endif
+        return surface
+    }
+
 #if !os(macOS)
     private var touchActivation: some View {
         Button(action: performActivation) { rowContent }
@@ -1193,7 +1249,7 @@ struct DulcetTrackRow<Trailing: View>: View {
 #else
             .dulcetRowButtonStyle()
 #endif
-            .dulcetForeground(surface.primaryPair)
+            .dulcetForeground(drawnSurface.primaryPair)
             .accessibilityLabel(rowAccessibilityLabel)
             .accessibilityValue(rowAccessibilityValue)
             .accessibilityHint(selection?.accessibilityHint ?? DulcetStrings.play)
@@ -1290,21 +1346,56 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var numberColumn: some View {
         if DulcetSongRowMetrics.hasNumberColumn(showsIndex: showsIndex, showsArtwork: showsArtwork) {
             ZStack(alignment: .trailing) {
-                if isCurrent {
+                if showsHoverPlay {
+                    // The button fills what it is given: a cover, or this column.
+                    hoverPlay.frame(width: metrics.indexColumnWidth)
+                } else if isCurrent {
                     // Smaller than the numbers' font: wider than the column, it pushed its row's
                     // title out of line with the titles beside it.
                     Image(systemName: "speaker.wave.2.fill")
                         .font(.caption)
-                        .dulcetForeground(surface.primaryPair)
+                        .dulcetForeground(drawnSurface.primaryPair)
                 } else if showsIndex {
                     Text(String(track.trackNumber.map { showsArtwork ? index : $0 } ?? index))
                         .font(indexFont)
-                        .dulcetForeground(surface.secondaryPair)
+                        .dulcetForeground(drawnSurface.secondaryPair)
                 }
             }
             .frame(minWidth: metrics.indexColumnWidth, alignment: .trailing)
             .accessibilityHidden(true)
         }
+    }
+
+    /// On the Mac a click selects, so the row under the pointer offers Play where its number or cover
+    /// is, and Pause on the song that is playing.
+    private var showsHoverPlay: Bool {
+#if os(macOS)
+        hovering && selection == nil && onActivate != nil && !managedByTable && !unavailableOffline
+#else
+        false
+#endif
+    }
+
+    @ViewBuilder
+    private var hoverPlay: some View {
+#if os(macOS)
+        let isPlaying = store.playsTarget(.song(track.id))
+        Button {
+            if isCurrent {
+                store.sendPlaybackControl(isPlaying ? .pause : .play)
+            } else {
+                performActivation()
+            }
+        } label: {
+            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                .font(.callout)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .dulcetForeground(showsArtwork ? .primaryTextOnWindow : drawnSurface.primaryPair)
+        .accessibilityHidden(true)
+#endif
     }
 
     private var indexFont: Font {
@@ -1319,14 +1410,18 @@ struct DulcetTrackRow<Trailing: View>: View {
         )
         .opacity(unavailableOffline ? DulcetMetrics.unavailableArtworkOpacity : 1)
         .overlay {
-            if isCurrent {
+            if isCurrent || showsHoverPlay {
                 // The current song's mark sits on its artwork under a window-coloured scrim.
                 RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: metrics.artworkSize), style: .continuous)
                     .fill(Color.dulcetWindow.opacity(0.72))
                     .overlay {
-                        Image(systemName: "speaker.wave.2.fill")
-                            .font(.system(size: metrics.artworkSize * 0.36))
-                            .dulcetForeground(.primaryTextOnWindow)
+                        if showsHoverPlay {
+                            hoverPlay
+                        } else {
+                            Image(systemName: "speaker.wave.2.fill")
+                                .font(.system(size: metrics.artworkSize * 0.36))
+                                .dulcetForeground(.primaryTextOnWindow)
+                        }
                     }
                     .accessibilityHidden(true)
             }
@@ -1346,14 +1441,14 @@ struct DulcetTrackRow<Trailing: View>: View {
             if showsArtwork || showsArtistLine {
                 subtitleText
                     .font(.caption)
-                    .dulcetForeground(surface.secondaryPair)
+                    .dulcetForeground(drawnSurface.secondaryPair)
                     .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
             }
             searchPresentation?.lyric
             if !unavailableOffline, searchPresentation?.deviceOnly == true {
                 Text(DulcetStrings.readerSearchRowDevice)
                     .font(.caption2.weight(.medium))
-                    .dulcetForeground(surface.secondaryPair)
+                    .dulcetForeground(drawnSurface.secondaryPair)
             }
         }
     }
@@ -1400,7 +1495,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var styledTitle: some View {
         Text(track.title)
             .font(showsArtwork ? .callout.weight(.medium) : .body)
-            .dulcetForeground(unavailableOffline ? surface.secondaryPair : surface.primaryPair)
+            .dulcetForeground(unavailableOffline ? drawnSurface.secondaryPair : drawnSurface.primaryPair)
             .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
     }
 
@@ -1415,7 +1510,7 @@ struct DulcetTrackRow<Trailing: View>: View {
             ZStack(alignment: .trailing) {
                 if fixedColumn { Text(verbatim: "00:00").hidden() }
                 Text(track.duration.dulcetDuration)
-                    .dulcetForeground(surface.secondaryPair)
+                    .dulcetForeground(drawnSurface.secondaryPair)
             }
             .font(.subheadline.monospacedDigit())
             .fixedSize()
@@ -1517,16 +1612,19 @@ struct DulcetTrackRow<Trailing: View>: View {
     }
 
     private func downloadIndicatorPair(_ indicator: DulcetDownloadIndicator) -> DulcetRegisteredContrastPair {
-        if indicator.isFailure { return surface.failurePair }
+        if indicator.isFailure { return drawnSurface.failurePair }
 #if os(iOS)
-        if indicator == .downloaded, searchPresentation != nil { return surface.primaryPair }
+        if indicator == .downloaded, searchPresentation != nil { return drawnSurface.primaryPair }
 #endif
-        return surface.secondaryPair
+        return drawnSurface.secondaryPair
     }
 
 #if os(macOS)
+    /// Whether the selection takes the accent colour: the keyboard is in this row, in the front window.
+    private var showsKeyboardSelection: Bool { rowFocused && controlActiveState != .inactive }
+
     private var showsMacMore: Bool {
-        hovering || rowFocused || isCurrent || searchPresentation?.tableSelection == true
+        hovering || rowFocused || isSelectedMacRow || isCurrent || searchPresentation?.tableSelection == true
     }
 #endif
 
@@ -1571,12 +1669,12 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .accessibilityLabel(DulcetStrings.downloadAgain)
         case .downloaded:
             Image(systemName: "checkmark.circle.fill")
-                .dulcetForeground(surface.secondaryPair)
+                .dulcetForeground(drawnSurface.secondaryPair)
                 .help(DulcetStrings.downloaded)
                 .accessibilityLabel(DulcetStrings.downloaded)
         case .stale:
             Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
-                .dulcetForeground(surface.secondaryPair)
+                .dulcetForeground(drawnSurface.secondaryPair)
                 .help(DulcetStrings.downloadUpdateAvailable)
                 .accessibilityLabel(DulcetStrings.downloadUpdateAvailable)
         }

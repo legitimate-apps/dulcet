@@ -238,7 +238,12 @@ public final class DulcetPresentationStore {
     private var playingCollection: DulcetPlayTarget?
 
     public private(set) var selectedDestination: DulcetSidebarDestination {
-        didSet { navigationWrite(oldDestination: oldValue) }
+        didSet {
+            navigationWrite(oldDestination: oldValue)
+#if os(macOS)
+            if selectedDestination != oldValue { songSelection.clear() }
+#endif
+        }
     }
     /// Set by the search command and cleared by the search field once it has taken focus. A
     /// request, not a focus state: the field may not exist yet when the command arrives.
@@ -341,8 +346,17 @@ public final class DulcetPresentationStore {
         return result
     }
     public private(set) var readerPath: [DulcetReaderRoute] = [] {
-        didSet { navigationWrite(oldPath: String(describing: oldValue)) }
+        didSet {
+            navigationWrite(oldPath: String(describing: oldValue))
+#if os(macOS)
+            if readerPath != oldValue { songSelection.clear() }
+#endif
+        }
     }
+#if os(macOS)
+    /// The song selected on the page that is showing.
+    @ObservationIgnored let songSelection = DulcetMacSongSelection()
+#endif
     @ObservationIgnored private var navigationWriter = "initialization"
 
     private func navigationWrite(oldDestination: DulcetSidebarDestination? = nil,
@@ -925,6 +939,25 @@ public final class DulcetPresentationStore {
             readerPath = [route]
         }
     }
+
+#if os(macOS)
+    /// Music's Go to Current Song: the playlist the song is playing from, or else its album, with the
+    /// song selected and in view. Now Playing when neither can be opened.
+    func showPlayingSong() {
+        guard let playing = snapshot.nowPlaying else { return }
+        let route: DulcetReaderRoute
+        if let source = playing.source, source.kind == .playlist, let playlist = source.id {
+            route = .playlist(playlist)
+        } else if let album = libraryAlbumID(for: playing.current) {
+            route = .album(album)
+        } else {
+            selectDestination(.nowPlaying)
+            return
+        }
+        if !isReaderDestination || readerPath.last != route { showReaderPage(route) }
+        songSelection.reveal(playing.current.id)
+    }
+#endif
 
     /// Pushes a page on top of the showing destination's stack.
     public func pushReaderPage(_ route: DulcetReaderRoute) {

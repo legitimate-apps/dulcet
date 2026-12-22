@@ -302,7 +302,8 @@ private struct DulcetPlaylistPageContent: View {
             title: model.window?.header?.displayTitle ?? "",
             keepsTVNavigationBar: false,
             titleInHeader: true,
-            freshness: model.window?.freshness
+            freshness: model.window?.freshness,
+            songOrder: model.window?.items.map(\.id) ?? []
         ) { width in
             if let window = model.window {
                 // Gone from the server, or never read and offline, with nothing kept: the core has
