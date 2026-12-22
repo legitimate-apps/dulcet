@@ -173,7 +173,7 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
         LEFT JOIN library_item li ON li.user_id = ? AND li.item_type = 'album' AND li.item_id = al.id
     """.trimIndent()
 
-    fun albums(userId: String, where: String = "1=1", args: List<Any?> = emptyList(), order: String = "al.sort_name COLLATE NOCASE, al.id", limit: Int = -1, offset: Int = 0, elementName: String = "album", legacyChild: Boolean = false): List<Node> {
+    fun albums(userId: String, where: String = "1=1", args: List<Any?> = emptyList(), order: String = "al.name_order, al.id", limit: Int = -1, offset: Int = 0, elementName: String = "album", legacyChild: Boolean = false): List<Node> {
         data class AlbumRow(val v: Map<String, Any?>)
         val unrestricted = access.isUnrestricted(userId) && access.sourceIds(userId).isNotEmpty()
         val albumProjection = if (unrestricted) {
@@ -279,7 +279,7 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
 
     // ---- artists -----------------------------------------------------------------------------
 
-    fun artists(userId: String, where: String = "ar.album_count > 0", args: List<Any?> = emptyList(), order: String = "ar.sort_name COLLATE NOCASE, ar.id", limit: Int = -1, offset: Int = 0, elementName: String = "artist"): List<Node> = db.read {
+    fun artists(userId: String, where: String = "ar.album_count > 0", args: List<Any?> = emptyList(), order: String = "ar.name_order, ar.id", limit: Int = -1, offset: Int = 0, elementName: String = "artist"): List<Node> = db.read {
         val unrestricted = access.isUnrestricted(userId) && access.sourceIds(userId).isNotEmpty()
         val countProjection = if (unrestricted) {
             "ar.album_count AS visible_album_count, ar.song_count AS visible_song_count,"

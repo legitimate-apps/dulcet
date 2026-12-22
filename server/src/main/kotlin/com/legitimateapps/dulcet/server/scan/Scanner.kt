@@ -5,6 +5,7 @@ import com.legitimateapps.dulcet.server.media.artworkFileIdentity
 import com.legitimateapps.dulcet.server.media.trackFileIdentity
 import com.legitimateapps.dulcet.server.UNKNOWN_ALBUM
 import com.legitimateapps.dulcet.server.UNKNOWN_ARTIST
+import com.legitimateapps.dulcet.server.catalogSortKey
 import com.legitimateapps.dulcet.server.fold
 import com.legitimateapps.dulcet.server.sortName
 import kotlinx.serialization.json.JsonObject
@@ -525,13 +526,13 @@ class Scanner(
 
     private fun Db.Session.insertTrack(id: String, t: TrackInfo, created: Long, updated: Long) {
         execute(
-            """INSERT INTO track(measurement_key, id, path, folder_id, parent_dir, mtime, size, title, sort_title, album, album_id, artist, artist_id,
+            """INSERT INTO track(measurement_key, id, path, folder_id, parent_dir, mtime, size, title, sort_title, title_order, album, album_id, artist, artist_id,
                album_artist, album_artist_id, track_no, disc_no, disc_subtitle, year, release_date, genre, duration, bitrate,
                sample_rate, channels, bit_depth, codec, suffix, content_type, compilation, mbz_track_id, mbz_recording_id,
                mbz_album_id, mbz_artist_id, mbz_album_artist_id, has_embedded_art, lyrics_sidecar, embedded_lyrics, comment, bpm,
                rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, created, updated, search, mbz_release_group_id, mbz_artist_ids, mbz_album_artist_ids)
-               VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            id, t.path, 1, t.parentDir, t.mtime, t.size, t.title, t.sortTitle, t.album, t.albumId, t.artistDisplay, t.artists.first().id,
+               VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            id, t.path, 1, t.parentDir, t.mtime, t.size, t.title, t.sortTitle, catalogSortKey(t.title), t.album, t.albumId, t.artistDisplay, t.artists.first().id,
             t.albumArtistDisplay, t.albumArtists.first().id, t.trackNo, t.discNo, t.discSubtitle, t.year, t.releaseDate, t.genres.firstOrNull(),
             t.duration, t.bitRate, t.sampleRate, t.channels, t.bitDepth, t.codec, t.suffix, t.contentType, t.compilation, t.mbzTrackId,
             t.mbzRecordingId, t.mbzAlbumId, t.mbzArtistId, t.mbzAlbumArtistId, t.hasEmbeddedArt, t.lyricsSidecar,
@@ -614,8 +615,9 @@ class Scanner(
             fun artIn(dir: String): String? = folderArt[dir]?.takeIf(String::isNotEmpty)?.let { if (dir.isEmpty()) it else "$dir/$it" }
             // A multi-disc album keeps its cover one level up ("Album/cover.jpg" over "Album/Disc 1").
             album.folderArt = album.dirs.firstNotNullOfOrNull { dir -> artIn(dir) ?: dir.takeIf { '/' in it }?.let { artIn(it.substringBeforeLast('/')) } }
-            if (upsert("album", listOf("id","name","sort_name","album_artist","artist_id","year","genre","compilation","song_count","duration","size","created","mbz_album_id","art_track_id","folder_art","search"), listOf(
-                album.id, album.name, sortName(album.name), album.albumArtist, album.artistId, album.year, album.genre, album.compilation,
+            val albumSort = sortName(album.name)
+            if (upsert("album", listOf("id","name","sort_name","name_order","album_artist","artist_order","artist_id","year","genre","compilation","song_count","duration","size","created","mbz_album_id","art_track_id","folder_art","search"), listOf(
+                album.id, album.name, albumSort, catalogSortKey(albumSort), album.albumArtist, catalogSortKey(album.albumArtist), album.artistId, album.year, album.genre, album.compilation,
                 album.count, album.duration, album.size, album.created, album.mbz, album.artTrack, album.folderArt,
                 fold("${album.name} ${album.albumArtist}"),
             ))) changedAlbums.add(album.id)
@@ -648,8 +650,9 @@ class Scanner(
             }
         }
         for (artist in artists.values) {
-            if (upsert("artist", listOf("id","name","sort_name","mbz_artist_id","album_count","song_count","search"), listOf(
-                artist.id, artist.name, sortName(artist.name), artist.mbz, artist.albums.size, artist.songs, fold(artist.name),
+            val artistSort = sortName(artist.name)
+            if (upsert("artist", listOf("id","name","sort_name","name_order","mbz_artist_id","album_count","song_count","search"), listOf(
+                artist.id, artist.name, artistSort, catalogSortKey(artistSort), artist.mbz, artist.albums.size, artist.songs, fold(artist.name),
             ))) changedArtists.add(artist.id)
         }
         execute("DELETE FROM artist WHERE id NOT IN (SELECT artist_id FROM track_artist WHERE role IN ('artist','albumartist'))")

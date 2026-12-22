@@ -300,21 +300,21 @@ private fun albumList(ctx: ServerContext, call: Call, container: String, legacy:
         "highest" -> { where = "a.rating > 0"; "a.rating DESC, al.sort_name COLLATE NOCASE, al.id" }
         "frequent" -> { where = "a.play_count > 0"; "a.play_count DESC, al.id" }
         "recent" -> { where = "a.played IS NOT NULL"; "a.played DESC, al.id" }
-        "alphabeticalByName" -> "al.sort_name COLLATE NOCASE, al.id"
-        "alphabeticalByArtist" -> "al.album_artist COLLATE NOCASE, al.year, al.sort_name COLLATE NOCASE, al.id"
-        "starred" -> { where = "a.starred IS NOT NULL"; "al.sort_name COLLATE NOCASE, al.id" }
+        "alphabeticalByName" -> "al.name_order, al.id"
+        "alphabeticalByArtist" -> "al.artist_order, al.year, al.name_order, al.id"
+        "starred" -> { where = "a.starred IS NOT NULL"; "al.name_order, al.id" }
         "byYear" -> {
             val from = call.intOrNull("fromYear") ?: throw SubsonicError.missing("fromYear")
             val to = call.intOrNull("toYear") ?: throw SubsonicError.missing("toYear")
             where = "al.year BETWEEN ? AND ?"
             args.add(minOf(from, to)); args.add(maxOf(from, to))
-            if (from <= to) "al.year, al.sort_name COLLATE NOCASE, al.id" else "al.year DESC, al.sort_name COLLATE NOCASE, al.id"
+            if (from <= to) "al.year, al.name_order, al.id" else "al.year DESC, al.name_order, al.id"
         }
         "byGenre" -> {
             val genre = call.param("genre") ?: throw SubsonicError.missing("genre")
             where = "al.id IN (SELECT t.album_id FROM track t JOIN track_genre g ON g.track_id = t.id WHERE g.genre = ?)"
             args.add(genre)
-            "al.sort_name COLLATE NOCASE, al.id"
+            "al.name_order, al.id"
         }
         else -> throw SubsonicError(0, "Invalid list type: $type")
     }
@@ -370,7 +370,7 @@ private suspend fun search(ctx: ServerContext, call: Call, container: String): R
     val songCount = call.size("songCount", 20)
     val artists = if (artistCount == 0) emptyList() else ctx.catalog.artists(userId, "ar.album_count > 0 AND $artistWhere", artistArgs, limit = artistCount, offset = call.int("artistOffset", 0))
     val albums = if (albumCount == 0) emptyList() else ctx.catalog.albums(userId, albumWhere, albumArgs, limit = albumCount, offset = call.int("albumOffset", 0))
-    val songs = if (songCount == 0) emptyList() else ctx.catalog.songs(userId, songWhere, songArgs, order = "t.title COLLATE NOCASE, t.id", limit = songCount, offset = call.int("songOffset", 0))
+    val songs = if (songCount == 0) emptyList() else ctx.catalog.songs(userId, songWhere, songArgs, order = "t.title_order, t.id", limit = songCount, offset = call.int("songOffset", 0))
     if (words.isEmpty() && artistCount == 0 && albumCount == 0 && songCount > 0) {
         call.ktor.response.headers.append("X-Total-Count", ctx.catalog.countSongs(userId).toString())
     } else {

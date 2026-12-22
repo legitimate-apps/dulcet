@@ -145,8 +145,8 @@ class CatalogBrowseScaleTest {
                 val letter = ('A' + (i % 26))
                 val name = "$letter Artist %04d".format(i)
                 execute(
-                    "INSERT INTO artist(id,name,sort_name,mbz_artist_id,album_count,song_count,search) VALUES(?,?,?,?,?,?,?)",
-                    "ar-$i", name, name.lowercase(), null, albums / artists, tracks / artists, name.lowercase(),
+                    "INSERT INTO artist(id,name,sort_name,name_order,mbz_artist_id,album_count,song_count,search) VALUES(?,?,?,?,?,?,?,?)",
+                    "ar-$i", name, name.lowercase(), catalogSortKey(name), null, albums / artists, tracks / artists, name.lowercase(),
                 )
             }
             for (i in 0 until albums) {
@@ -156,8 +156,8 @@ class CatalogBrowseScaleTest {
                 val arName = "${'A' + (ar % 26)} Artist %04d".format(ar)
                 val g = genreNames[i % genres]
                 execute(
-                    "INSERT INTO album(id,name,sort_name,album_artist,artist_id,year,genre,compilation,song_count,duration,size,created,search) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    "al-$i", name, name.lowercase(), arName, "ar-$ar", 2000 + (i % 25), g, 0, tracks / albums, 2400.0, 50_000_000L, 1_700_000_000_000L + i, "$name $arName".lowercase(),
+                    "INSERT INTO album(id,name,sort_name,name_order,album_artist,artist_order,artist_id,year,genre,compilation,song_count,duration,size,created,search) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "al-$i", name, name.lowercase(), catalogSortKey(name), arName, catalogSortKey(arName), "ar-$ar", 2000 + (i % 25), g, 0, tracks / albums, 2400.0, 50_000_000L, 1_700_000_000_000L + i, "$name $arName".lowercase(),
                 )
                 execute("INSERT INTO album_artist(album_id,artist_id,name,position) VALUES(?,?,?,0)", "al-$i", "ar-$ar", arName)
             }
@@ -174,7 +174,7 @@ class CatalogBrowseScaleTest {
                 val g = genreNames[al % genres]
                 trackRows.add(listOf(
                     "tr-$i", "$arName/$alName/$i.flac", 1, "$arName/$alName", 1_700_000_000_000L, 30_000_000L,
-                    title, title.lowercase(), alName, "al-$al", arName, "ar-$ar", arName, "ar-$ar",
+                    title, title.lowercase(), catalogSortKey(title), alName, "al-$al", arName, "ar-$ar", arName, "ar-$ar",
                     (i % 10) + 1, 1, 2000 + (al % 25), g, 240.0, 900, "flac", "audio/flac",
                     if (i % 3 == 0) lyrics else null, 1_700_000_000_000L + i, 1_700_000_000_000L + i, "$title $alName $arName".lowercase(),
                 ))
@@ -183,7 +183,7 @@ class CatalogBrowseScaleTest {
                 trackGenreRows.add(listOf("tr-$i", g))
             }
             batch(
-                "INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,sort_title,album,album_id,artist,artist_id,album_artist,album_artist_id,track_no,disc_no,year,genre,duration,bitrate,suffix,content_type,embedded_lyrics,created,updated,search) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,sort_title,title_order,album,album_id,artist,artist_id,album_artist,album_artist_id,track_no,disc_no,year,genre,duration,bitrate,suffix,content_type,embedded_lyrics,created,updated,search) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 trackRows,
             )
             batch("INSERT INTO track_artist(track_id,role,artist_id,name,position) VALUES(?,?,?,?,?)", trackArtistRows)
