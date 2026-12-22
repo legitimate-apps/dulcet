@@ -1,0 +1,2 @@
+ALTER TABLE my_library_state ADD COLUMN shows_everything INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE my_library_state ADD COLUMN can_choose_shows INTEGER NOT NULL DEFAULT 0;

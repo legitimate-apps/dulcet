@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.v1
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.api.normalizedUserSettings
 import com.legitimateapps.dulcet.server.db.Db
 import io.ktor.server.application.*
 import io.ktor.server.routing.*
@@ -75,7 +76,7 @@ class ApiUsers(private val ctx: ServerContext) {
             j("id" to id, "username" to it.string("name"), "displayName" to (it.stringOrNull("display_name") ?: it.string("name")),
                 "roles" to if (it.bool("is_admin")) listOf("admin") else emptyList<String>(),
                 "permissions" to permissions(id), "sourceIds" to sourceIds(id),
-                "settings" to (it.stringOrNull("settings")?.let { value -> Json.parseToJsonElement(value) } ?: j("shareNowPlaying" to false)),
+                "settings" to normalizedUserSettings(it.stringOrNull("settings")),
                 "createdAt" to iso(it.long("created")))
         }
     }

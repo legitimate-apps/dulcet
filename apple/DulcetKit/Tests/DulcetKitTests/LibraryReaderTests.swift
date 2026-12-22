@@ -49,6 +49,13 @@ private class RecordingReader: DulcetLibraryReading, DulcetMyLibraryReading, Dul
         return RecordingCancellable { [weak self] in self?.libraryCancelled = true }
     }
     func refreshMyLibrary() { libraryRefreshes += 1 }
+    var libraryTakesShows = true
+    var libraryShowsAsked: [Bool] = []
+    func setMyLibraryShowsEverything(_ value: Bool, completion: @escaping @MainActor (Bool) -> Void) {
+        libraryShowsAsked.append(value)
+        if libraryTakesShows { libraryHandler?(DulcetMyLibrarySnapshot(availability: .available, showsEverything: value, canChooseShows: true)) }
+        completion(libraryTakesShows)
+    }
     func myLibraryMembership(_ target: DulcetFavouriteTarget) -> DulcetMyLibraryMembership {
         myLibraryMembership(target, albumRawID: nil)
     }
@@ -2729,6 +2736,39 @@ func editingASavedAccountPausesAutomaticRetriesAndRejectsLateCompletion() {
 }
 
 @Test @MainActor
+func aLibraryThatShowsEverythingOffersNothingToAddAndKeepsThePicks() throws {
+    let factory = RecordingReaderFactory()
+    let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener", password: "fixture-password", allowLocalHTTP: false)
+    let (store, session, _) = readerModeStore(persisted: saved, providerInstanceID: "provider-reader", factory: factory)
+    let reader = try #require(factory.made.first)
+    var answers: [Bool] = []
+
+    // A server that does not keep the choice is never asked.
+    reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
+    session.setMyLibraryShowsEverything(true) { answers.append($0) }
+    #expect(answers == [false] && reader.libraryShowsAsked.isEmpty)
+    #expect(store.libraryIsPicked && !store.libraryShowsEverything)
+
+    let pick = try #require(DulcetReaderItem(kind: "album", providerInstanceID: "provider-reader", rawID: "album", title: "Album",
+        artistName: nil, artistRawID: nil, albumTitle: nil, albumRawID: nil, year: nil, genre: nil, durationMilliseconds: nil,
+        songCount: 1, albumCount: nil, discNumber: nil, trackNumber: nil, sourceContainer: nil, artworkKey: nil, owner: nil,
+        favourite: nil, rating: nil, playCount: nil, playability: nil, detailComplete: false, metadataMissing: false))
+    reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available, albums: [pick], showsEverything: true, canChooseShows: true))
+    #expect(store.myLibraryAvailable && store.libraryShowsEverything && !store.libraryIsPicked)
+    #expect(session.myLibrary.albums == [pick], "what was added stays")
+    store.selectMyLibrarySection(.albums)
+    #expect(store.selectedDestination == .library, "Albums opens inside the Library")
+
+    // A refusal leaves the Library as it was.
+    reader.libraryTakesShows = false
+    session.setMyLibraryShowsEverything(false) { answers.append($0) }
+    #expect(answers == [false, false] && store.libraryShowsEverything)
+    reader.libraryTakesShows = true
+    session.setMyLibraryShowsEverything(false) { answers.append($0) }
+    #expect(answers.last == true && reader.libraryShowsAsked == [false, false] && store.libraryIsPicked)
+}
+
+@Test @MainActor
 func myLibraryCapabilityAddsBrowseAndKeepsEachNavigationStack() throws {
     let factory = RecordingReaderFactory()
     let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener", password: "fixture-password", allowLocalHTTP: false)
@@ -3164,6 +3204,34 @@ func shuffleResolutionWaitsForANewServerSampleRatherThanPlayingTheCachedQueue() 
     subscription.publish(window([item("track", "fresh-random-sample")], sequence: 2))
     #expect(delivered == ["fresh-random-sample"])
     #expect(subscription.events.contains("close"))
+}
+
+@Test @MainActor
+func shufflingAllSongsWithoutAServerPlaysEveryDownloadBeforeTheListedSongs() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let reader = try #require(factory.made.first)
+
+    // The server goes away while the sample is read: the downloads play instead.
+    session.shuffleLibrarySongs(using: store)
+    let first = reader.windows.last?.query
+    if first == .shuffleSongs { reader.windows.last?.publish(window([], freshness: .unavailable(.failed(.unreachable)))) }
+    #expect(reader.windows.last?.query == .downloaded)
+    reader.windows.last?.publish(window([item("track", "saved-far-down-the-list")]))
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["saved-far-down-the-list"])
+    #expect(source.queues.last?.shuffle == true)
+
+    // Nothing downloaded: the listed songs that play here.
+    session.shuffleLibrarySongs(using: store)
+    if reader.windows.last?.query == .shuffleSongs { reader.windows.last?.publish(window([], freshness: .unavailable(.failed(.unreachable)))) }
+    reader.windows.last?.publish(window([]))
+    #expect(reader.windows.last?.query == .songs)
+    reader.windows.last?.publish(window([item("track", "played-before")]))
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["played-before"])
+    #expect(source.queues.count == 2)
 }
 
 @Test @MainActor

@@ -448,6 +448,14 @@ adding an album to one user's library changes nothing for anyone else.
   clock forces a full re-read.
 - A batch of offline changes goes through `POST /me/batch`, each op with the time the person acted
   (`at`). A `libraryRemove` op without `user:delete` answers `403` for that op alone.
+- **What Library shows (`settings.libraryShows`).** Stored on the user's account settings
+  (`GET`/`PATCH /me`) as `added` (default) or `everything`, sharing one stored value with the
+  OpenSubsonic `dulcetLibrary` v2 extension (`getDulcetLibrary.shows` and `setDulcetLibraryShows`).
+  Switching to `everything` lets clients present all music on the server as Library without adding
+  `library_item` rows; what the user added stays stored and synced so switching back to `added`
+  shows it again. Counts, `/me/library`, `scope=library` and `userState.libraryAddedAt` keep meaning
+  what was added, in both settings, and changing `settings.libraryShows` advances the user's library
+  clock so `/rest` devices notice it.
 
 *Why first-class and not favourites or a playlist:* favourite means "I love this"; collecting
 means "this is mine to browse". People do one without the other. A playlist holds only tracks,

@@ -75,10 +75,20 @@ public extension DulcetLibrarySession {
         refreshLibraryDepth()
     }
 
+    /// Online, a fresh sample of the whole server. Offline, every song downloaded here, wherever it
+    /// stands in the list; only a device without downloads falls back to the listed songs that play.
     func shuffleLibrarySongs(using store: DulcetPresentationStore) {
-        let query: DulcetLibraryQuery = isOnline ? .shuffleSongs : .songs
-        resolveTracks(of: query, waitForFresh: isOnline) { [weak self, weak store] tracks, _ in
+        shuffleSongs(of: isOnline ? .shuffleSongs : .downloaded, using: store)
+    }
+
+    private func shuffleSongs(of query: DulcetLibraryQuery, using store: DulcetPresentationStore) {
+        resolveTracks(of: query, waitForFresh: query == .shuffleSongs) { [weak self, weak store] tracks, _ in
             guard let self, let store else { return }
+            // A server that went away mid-read leaves its sample empty, which is the offline case too.
+            if tracks.isEmpty, let next: DulcetLibraryQuery = query == .shuffleSongs ? .downloaded : query == .downloaded ? .songs : nil {
+                self.shuffleSongs(of: next, using: store)
+                return
+            }
             guard !tracks.isEmpty else {
                 self.post(DulcetStrings.readerPlaysOnReconnect)
                 return
@@ -161,7 +171,7 @@ struct DulcetLibraryDepthHome: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
             DulcetPinnedLibraryItems()
-            DulcetReaderHomeLink(title: store.myLibraryAvailable ? DulcetStrings.libraryServerSongs : DulcetStrings.librarySongs, symbolName: "music.note", identifier: "dulcet.library.songs") {
+            DulcetReaderHomeLink(title: store.libraryIsPicked ? DulcetStrings.libraryServerSongs : DulcetStrings.librarySongs, symbolName: "music.note", identifier: "dulcet.library.songs") {
                 store.pushReaderPage(.songs)
             }
             if store.downloadsEnabled {
@@ -169,7 +179,7 @@ struct DulcetLibraryDepthHome: View {
                     store.pushReaderPage(.downloaded)
                 }
             }
-            Button(store.myLibraryAvailable ? DulcetStrings.libraryShuffleServer : DulcetStrings.libraryShuffleAll, systemImage: "shuffle") {
+            Button(store.libraryIsPicked ? DulcetStrings.libraryShuffleServer : DulcetStrings.libraryShuffleAll, systemImage: "shuffle") {
                 store.librarySession?.shuffleLibrarySongs(using: store)
             }
             .buttonStyle(.dulcetProminent)
@@ -361,7 +371,7 @@ struct DulcetLibraryCategoryControls: View {
 struct DulcetLibrarySongsPage: View {
     @Environment(DulcetPresentationStore.self) private var store
     let downloaded: Bool
-    private var title: String { downloaded ? DulcetStrings.libraryDownloaded : store.myLibraryAvailable ? DulcetStrings.libraryServerSongs : DulcetStrings.librarySongs }
+    private var title: String { downloaded ? DulcetStrings.libraryDownloaded : store.libraryIsPicked ? DulcetStrings.libraryServerSongs : DulcetStrings.librarySongs }
 
     private var scrollsStatus: Bool {
 #if os(macOS)
@@ -403,7 +413,8 @@ struct DulcetLibrarySongsPage: View {
                         } else { store.librarySession?.shuffleLibrarySongs(using: store) }
                     }
                     .buttonStyle(.dulcetProminent)
-                    .disabled((downloaded || store.librarySession?.isOnline != true) && (model.window?.playableTracks.isEmpty ?? true))
+                    // Offline, the downloads may stand anywhere in the list, not only among the rows read so far.
+                    .disabled(downloaded && (model.window?.playableTracks.isEmpty ?? true))
                     .accessibilityIdentifier("dulcet.songs.shuffleAll")
                 }
 #if os(iOS)

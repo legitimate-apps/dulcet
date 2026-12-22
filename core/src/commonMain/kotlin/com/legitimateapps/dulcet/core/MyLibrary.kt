@@ -29,7 +29,7 @@ import kotlinx.coroutines.sync.withLock
  */
 internal const val DULCET_LIBRARY_EXTENSION = "dulcetLibrary"
 internal const val DULCET_IN_LIBRARY_ATTRIBUTE = "dulcetInLibrary"
-private val DULCET_LIBRARY_IMPLEMENTED_VERSIONS = setOf(1)
+private val DULCET_LIBRARY_IMPLEMENTED_VERSIONS = setOf(1, 2)
 
 /**
  * The `dulcetLibrary` version this client speaks with the server whose capabilities these are, or
@@ -73,12 +73,19 @@ internal data class MyLibraryPage(
     val albumCount: Int,
     val songCount: Int,
     val entities: CacheEntities,
+    val showsEverything: Boolean? = null,
 ) {
-    val witness: MyLibraryWitness get() = MyLibraryWitness(libraryClock, artistCount, albumCount, songCount)
+    val witness: MyLibraryWitness get() = MyLibraryWitness(libraryClock, artistCount, albumCount, songCount, showsEverything)
 }
 
 /** What must be the same on a read's first and last page for the read to be one state. */
-internal data class MyLibraryWitness(val libraryClock: String?, val artistCount: Int, val albumCount: Int, val songCount: Int)
+internal data class MyLibraryWitness(
+    val libraryClock: String?,
+    val artistCount: Int,
+    val albumCount: Int,
+    val songCount: Int,
+    val showsEverything: Boolean? = null,
+)
 
 /**
  * Every wire call My Library makes, behind one seam. Each throws [LibraryRequestFailure] (or its
@@ -94,6 +101,9 @@ internal interface MyLibraryTransport {
 
     /** Adds [target] to, or removes it from, this account's library. Idempotent on the server. */
     suspend fun setMembership(target: LibraryEntityRef, member: Boolean)
+
+    /** Sets whether this account's Library shows everything on the server (`dulcetLibrary` v2). */
+    suspend fun setShowsEverything(showsEverything: Boolean)
 }
 
 /** [MyLibraryTransport] over OpenSubsonic `/rest`, through the reader's own slots, issue order and offline rule. */
@@ -108,7 +118,7 @@ internal class OpenSubsonicMyLibraryTransport(private val reader: LibraryReader)
         }
         val sent = reader.sendChecked("getDulcetLibrary", parameters)
         val body = parseReaderDulcetLibrary(sent.response.body)
-        return MyLibraryPage(sent.issueSeq, body.libraryClock, body.artistCount, body.albumCount, body.songCount, body.entities)
+        return MyLibraryPage(sent.issueSeq, body.libraryClock, body.artistCount, body.albumCount, body.songCount, body.entities, body.showsEverything)
     }
 
     override suspend fun setMembership(target: LibraryEntityRef, member: Boolean) {
@@ -118,6 +128,10 @@ internal class OpenSubsonicMyLibraryTransport(private val reader: LibraryReader)
             LibraryEntityKind.Artist -> "artistId"
         }
         reader.sendChecked(if (member) "addToDulcetLibrary" else "removeFromDulcetLibrary", mapOf(parameter to target.rawId))
+    }
+
+    override suspend fun setShowsEverything(showsEverything: Boolean) {
+        reader.sendChecked("setDulcetLibraryShows", mapOf("shows" to if (showsEverything) "everything" else "added"))
     }
 }
 
@@ -137,6 +151,8 @@ internal data class MyLibraryState(
     val complete: Boolean,
     val readIssueSeq: Long,
     val readAtWall: Long?,
+    val showsEverything: Boolean = false,
+    val canChooseShows: Boolean = false,
 )
 
 internal data class MyLibraryMember(val kind: CacheItemKind, val rawId: String, val rank: Long)
@@ -151,12 +167,29 @@ internal class MyLibraryStore(private val database: DulcetDatabase, private val 
     private val serverId: String get() = cache.serverId
 
     fun state(): MyLibraryState? = queries.selectState(serverId).executeAsOneOrNull()?.let {
-        MyLibraryState(it.advertised?.let { flag -> flag == 1L }, it.library_clock, it.complete == 1L, it.read_issue_seq, it.read_at_wall)
+        MyLibraryState(
+            it.advertised?.let { flag -> flag == 1L },
+            it.library_clock,
+            it.complete == 1L,
+            it.read_issue_seq,
+            it.read_at_wall,
+            it.shows_everything == 1L,
+            it.can_choose_shows == 1L,
+        )
     }
 
-    fun setAdvertised(advertised: Boolean) = database.transaction {
+    fun setAdvertised(advertised: Boolean, canChooseShows: Boolean = false) = database.transaction {
         queries.ensureState(serverId)
-        queries.updateAdvertised(if (advertised) 1L else 0L, serverId)
+        queries.updateAdvertised(
+            advertised = if (advertised) 1L else 0L,
+            can_choose_shows = if (advertised && canChooseShows) 1L else 0L,
+            server_id = serverId,
+        )
+    }
+
+    fun setShowsEverything(showsEverything: Boolean) = database.transaction {
+        queries.ensureState(serverId)
+        queries.updateShowsEverything(if (showsEverything) 1L else 0L, serverId)
     }
 
     /** The server's membership of [target] as last read, and the issue of that read; null when unknown. */
@@ -212,7 +245,13 @@ internal class MyLibraryStore(private val database: DulcetDatabase, private val 
      * page that listed it; [firstIssueSeq] is the first page's. Members not listed, written by
      * anything issued before the read, are no longer members.
      */
-    fun applyFull(listed: Map<CacheItemKind, List<Pair<String, Long>>>, firstIssueSeq: Long, libraryClock: String?, wall: Long) =
+    fun applyFull(
+        listed: Map<CacheItemKind, List<Pair<String, Long>>>,
+        firstIssueSeq: Long,
+        libraryClock: String?,
+        wall: Long,
+        showsEverything: Boolean? = null,
+    ) =
         database.transaction {
             queries.ensureState(serverId)
             writeListed(listed)
@@ -222,14 +261,22 @@ internal class MyLibraryStore(private val database: DulcetDatabase, private val 
                 .forEach { queries.demoteItem(firstIssueSeq, serverId, it.item_kind, it.raw_id) }
             queries.deleteNonMembers(serverId, firstIssueSeq)
             queries.updateRead(libraryClock, 1L, firstIssueSeq, wall, serverId)
+            if (showsEverything != null) queries.updateShowsEverything(if (showsEverything) 1L else 0L, serverId)
         }
 
     /** An additions-only read the totals proved complete: [listed] are added; nothing is demoted. */
-    fun applyAdditions(listed: Map<CacheItemKind, List<Pair<String, Long>>>, firstIssueSeq: Long, libraryClock: String?, wall: Long) =
+    fun applyAdditions(
+        listed: Map<CacheItemKind, List<Pair<String, Long>>>,
+        firstIssueSeq: Long,
+        libraryClock: String?,
+        wall: Long,
+        showsEverything: Boolean? = null,
+    ) =
         database.transaction {
             queries.ensureState(serverId)
             writeListed(listed)
             queries.updateRead(libraryClock, 1L, maxOf(firstIssueSeq, state()?.readIssueSeq ?: 0L), wall, serverId)
+            if (showsEverything != null) queries.updateShowsEverything(if (showsEverything) 1L else 0L, serverId)
         }
 
     /**
@@ -312,6 +359,10 @@ internal data class MyLibrarySnapshot(
     val complete: Boolean,
     /** Effective member songs of each album, before any sort or filter: music only downloaded here is not counted. */
     val memberSongCounts: Map<String, Int> = emptyMap(),
+    /** True when the account chose Library to show everything on the server (`dulcetLibrary` v2). */
+    val showsEverything: Boolean = false,
+    /** True when the server advertises `dulcetLibrary` v2, so the person can choose what Library shows. */
+    val canChooseShows: Boolean = false,
 ) {
     /**
      * The albums to say an artist has. The server's count is of its whole discography; offline, or
@@ -500,6 +551,34 @@ internal class MyLibrary(
         }
     }
 
+    /**
+     * Sets whether this account's Library shows everything on the server (`dulcetLibrary` v2).
+     * Sends to the server, stores on success and publishes; answers false when it could not be
+     * sent (offline, server without v2, or request failure). Never queued offline.
+     */
+    suspend fun setShowsEverything(value: Boolean): Boolean {
+        reader.checkConfined()
+        return lock.withLock {
+            try {
+                if (!reader.canSend) return@withLock false
+                if (availability() != MyLibraryAvailability.Available || store.state()?.canChooseShows != true) {
+                    return@withLock false
+                }
+                transport.setShowsEverything(value)
+                store.setShowsEverything(value)
+                changed()
+                true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: LibraryRequestFailure) {
+                false
+            } catch (failure: Throwable) {
+                reader.uncaughtFailures += failure
+                false
+            }
+        }
+    }
+
     /** What the shells draw: every list sorted by [sort], and every item's membership. */
     fun snapshot(sort: MyLibrarySort): MyLibrarySnapshot {
         reader.checkConfined()
@@ -512,9 +591,11 @@ internal class MyLibrary(
 
     private suspend fun refreshLocked(): MyLibraryRefreshOutcome {
         if (!detectedThisConnection) {
-            val advertised = dulcetLibraryVersionIn(transport.advertisedVersions()) != null
+            val version = dulcetLibraryVersionIn(transport.advertisedVersions())
+            val advertised = version != null
+            val canChooseShows = (version ?: 0) >= 2
             val before = availability()
-            store.setAdvertised(advertised)
+            store.setAdvertised(advertised, canChooseShows)
             detectedThisConnection = true
             if (advertised) installSink() else reader.cache.membershipSink = null
             if (before != availability() && reader.canSend) {
@@ -527,6 +608,7 @@ internal class MyLibrary(
         val state = store.state()
         val probe = transport.page(0, 1, null)
         writePage(probe)
+        probe.showsEverything?.let { store.setShowsEverything(it) }
         if (state?.complete == true && state.libraryClock != null && probe.libraryClock == state.libraryClock) {
             return MyLibraryRefreshOutcome.Unchanged
         }
@@ -555,7 +637,7 @@ internal class MyLibrary(
         ) {
             return null
         }
-        store.applyAdditions(listed, pages.first().issueSeq, last.libraryClock, reader.cache.now())
+        store.applyAdditions(listed, pages.first().issueSeq, last.libraryClock, reader.cache.now(), last.showsEverything)
         return MyLibraryRefreshOutcome.Incremental(listed.values.sumOf { it.size })
     }
 
@@ -566,7 +648,8 @@ internal class MyLibrary(
             val read = readAll(sinceEpochMillis = null)
             if (read != null) {
                 val (pages, listed) = read
-                store.applyFull(listed, pages.first().issueSeq, pages.last().libraryClock, reader.cache.now())
+                val last = pages.last().witness
+                store.applyFull(listed, pages.first().issueSeq, last.libraryClock, reader.cache.now(), last.showsEverything)
                 return MyLibraryRefreshOutcome.Full(listed.values.sumOf { it.size }, stable = true)
             }
             if (attempt >= config.maxFullAttempts) {
@@ -766,6 +849,8 @@ internal class MyLibrary(
             tracksOfMemberAlbums = tracksOfMemberAlbums,
             memberSongCounts = memberSongsByAlbum.mapValues { it.value.size },
             complete = state?.complete == true,
+            showsEverything = availability == MyLibraryAvailability.Available && state?.canChooseShows == true && state.showsEverything,
+            canChooseShows = availability == MyLibraryAvailability.Available && state?.canChooseShows == true,
         )
     }
 

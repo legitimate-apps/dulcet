@@ -952,7 +952,7 @@ struct DulcetReaderTile: View {
 
     private var offersLibraryQuickAction: Bool {
 #if os(iOS)
-        showsLibraryQuickAction && store.myLibraryAvailable
+        showsLibraryQuickAction && store.libraryIsPicked
 #else
         false
 #endif
@@ -1671,7 +1671,7 @@ struct DulcetAlbumDownloadStatus: View {
             if downloadedCount == tracks.count {
                 statusLabel(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
             } else if waitingCount > 0 && activeCount == 0 {
-                statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "wifi")
+                statusLabel(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
             } else if activeCount > 0 {
                 statusLabel(
                     DulcetStrings.playlistDownloading(downloadedCount, of: tracks.count),
@@ -2097,6 +2097,7 @@ extension DulcetAlbumListType {
 
 /// The screen for one section, at the root of the Library stack.
 struct DulcetReaderSectionView: View {
+    @Environment(DulcetPresentationStore.self) private var store
     let section: DulcetLibrarySection
 
     var body: some View {
@@ -2107,7 +2108,7 @@ struct DulcetReaderSectionView: View {
 #if os(tvOS)
             DulcetReaderSimpleListView(query: .artists, title: section.title)
 #else
-            DulcetReaderSimpleListView(query: .artists, title: DulcetStrings.serverArtists)
+            DulcetReaderSimpleListView(query: .artists, title: store.libraryIsPicked ? DulcetStrings.serverArtists : section.title)
 #endif
         case .genres: DulcetReaderSimpleListView(query: .genres, title: section.title)
         case .playlists: DulcetPlaylistsView()
@@ -2315,7 +2316,7 @@ struct DulcetReaderAlbumsView: View {
 #if os(tvOS)
         DulcetStrings.readerAlbums
 #else
-        store.myLibraryAvailable ? DulcetStrings.serverAlbums : DulcetStrings.readerAlbums
+        store.libraryIsPicked ? DulcetStrings.serverAlbums : DulcetStrings.readerAlbums
 #endif
     }
 
@@ -2327,6 +2328,7 @@ struct DulcetReaderAlbumsView: View {
 
 /// One album list as a grid, with a sort picker when `sort` is given.
 struct DulcetReaderAlbumGridView: View {
+    @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showingSort = false
     let type: DulcetAlbumListType
@@ -2351,7 +2353,7 @@ struct DulcetReaderAlbumGridView: View {
 #endif
                 if let window = model.window, window.freshness == .loading,
                    window.order == .localView, window.hasContent {
-                    Text(DulcetStrings.loadingServerAlbums)
+                    Text(store.libraryIsPicked ? DulcetStrings.loadingServerAlbums : DulcetStrings.loadingAllAlbums)
                         .font(.footnote)
                         .dulcetForeground(.secondaryTextOnWindow)
                         .accessibilityIdentifier("dulcet.reader.albums.preview")
@@ -2838,7 +2840,7 @@ struct DulcetReaderTrackListPage: View {
     private func pageToolbar(_ window: DulcetLibraryWindow?) -> some ToolbarContent {
         if let item = window?.header {
 #if os(iOS)
-            if kind == .album, !openedFromDownloaded, store.myLibraryAvailable, let target = item.favouriteTarget {
+            if kind == .album, !openedFromDownloaded, store.libraryIsPicked, let target = item.favouriteTarget {
                 ToolbarItem(placement: .primaryAction) {
                     DulcetMyLibraryButton(target: target, style: .glyph, itemTitle: item.displayTitle)
                 }

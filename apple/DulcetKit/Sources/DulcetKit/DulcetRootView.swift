@@ -373,7 +373,7 @@ private struct DulcetTVSectionNavigation: View {
                     .background {
                         if store.selectedDestination == .library, store.readerPath.isEmpty,
                            let library = store.librarySession?.myLibrary,
-                           library.availability == .available, library.albums.isEmpty,
+                           library.availability == .available, !library.showsEverything, library.albums.isEmpty,
                            library.artists.isEmpty, library.songs.isEmpty {
                             DulcetTVStationaryTabBar()
                         }

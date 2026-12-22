@@ -55,6 +55,13 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
         guard let library = myLibraryClient else { return false }
         return added ? library.add(kind: target.kind.rawValue, rawId: target.id.rawID) : library.remove(kind: target.kind.rawValue, rawId: target.id.rawID, albumRawId: albumRawID)
     }
+    func setMyLibraryShowsEverything(_ value: Bool, completion: @escaping @MainActor (Bool) -> Void) {
+        guard let library = myLibraryClient else { completion(false); return }
+        _ = library.setShowsEverything(value: value) { ok in
+            let accepted = ok.boolValue
+            MainActor.assumeIsolated { completion(accepted) }
+        }
+    }
 
     func warmAutomaticDownloadDetails() {
         guard offlineHydrationOperation == nil, let details = offlineLibraryHydration(), details.enabled, let library = myLibraryClient else { return }
@@ -114,7 +121,9 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
                      trackGainDb: $0.trackGainDb?.doubleValue,
                      trackPeak: $0.trackPeak?.doubleValue)
             },
-            savedSongCounts: publication.memberSongCounts.mapValues { $0.intValue })
+            savedSongCounts: publication.memberSongCounts.mapValues { $0.intValue },
+            showsEverything: publication.showsEverything,
+            canChooseShows: publication.canChooseShows)
     }
 }
 

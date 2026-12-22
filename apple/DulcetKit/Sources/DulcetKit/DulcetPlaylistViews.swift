@@ -778,7 +778,7 @@ struct DulcetPlaylistDownloadStatus: View {
                 if download.isComplete {
                     Label(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
                 } else if download.isWaitingForWiFi {
-                    Label(DulcetStrings.downloadWaitingForWiFi, systemImage: "wifi")
+                    Label(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
                 } else if download.pendingCount > 0 || !download.songsKnown {
                     Label {
                         Text(download.songsKnown

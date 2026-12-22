@@ -26,6 +26,10 @@ enum DulcetStrings {
     static let myLibraryAlbums = text("myLibrary.albums", "Library Albums")
     static let myLibraryArtists = text("myLibrary.artists", "Library Artists")
     static let loadingServerAlbums = text("reader.loadingServerAlbums", "Loading all server albums…")
+    static let loadingAllAlbums = text("reader.loadingAllAlbums", "Loading all albums…")
+    static let libraryShows = text("myLibrary.shows", "Library Shows")
+    static let libraryShowsEverything = text("myLibrary.shows.everything", "All music on the server")
+    static let libraryShowsAdded = text("myLibrary.shows.added", "Music you added")
     static let serverAlbums = text("reader.serverAlbums", "Server Albums")
     static let browseServerAlbums = text("myLibrary.browseServerAlbums", "Browse Server Albums")
     static let serverArtists = text("myLibrary.serverArtists", "Server Artists")
@@ -66,14 +70,14 @@ enum DulcetStrings {
         if completed > 0 {
             return formatted(
                 "offline.downloadProgress.waitingForWiFi",
-                "%1$@ downloaded · %2$@ waiting for Wi-Fi",
+                "%1$@ downloaded · %2$@ to download on Wi-Fi",
                 groupedNumber(completed),
                 groupedNumber(waiting)
             )
         }
         return formatted(
             "offline.downloadProgress.waitingForWiFiOnly",
-            "Waiting for Wi-Fi · %@ remaining",
+            "%@ to download on Wi-Fi",
             groupedNumber(waiting)
         )
     }
@@ -202,7 +206,7 @@ enum DulcetStrings {
         formatted("download.playlist.progress", "Downloading %1$@ of %2$@", groupedNumber(completed), groupedNumber(total))
     }
     static let playlistDownloadWaiting = text("download.playlist.waiting", "Waiting to Download")
-    static let downloadWaitingForWiFi = text("download.state.waitingForWiFi", "Waiting for Wi-Fi")
+    static let downloadWaitingForWiFi = text("download.state.waitingForWiFi", "Downloads on Wi-Fi")
     static let downloadNow = text("action.download.now", "Download Now")
     static let downloadQueued = text("download.state.queued", "Queued")
     static let downloading = text("download.state.downloading", "Downloading")

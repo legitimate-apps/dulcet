@@ -73,7 +73,7 @@ struct DulcetMyLibraryButton: View {
     }
 
     var body: some View {
-        if let session = store.librarySession, session.myLibrary.availability == .available {
+        if let session = store.librarySession, store.libraryIsPicked {
             // Read the observable publication so a membership change invalidates this control.
             let _ = session.myLibrary
             let membership = session.myLibraryMembership(target, albumRawID: albumRawID)
@@ -329,6 +329,20 @@ struct DulcetMyLibrarySectionPage: View {
     }
 
     var body: some View {
+        if store.libraryShowsEverything {
+            switch section {
+            case .recent: DulcetReaderAlbumGridView(type: .newest, title: section.title)
+            case .artists: DulcetReaderSectionView(section: .artists)
+            case .albums: DulcetReaderSectionView(section: .albums)
+            case .songs: DulcetLibrarySongsPage(downloaded: false)
+            case .playlists: DulcetPlaylistsView()
+            }
+        } else {
+            picked
+        }
+    }
+
+    private var picked: some View {
         Group {
             if section == .playlists {
                 DulcetPlaylistsView()
@@ -614,15 +628,24 @@ struct DulcetMyLibraryView: View {
     private var compactHome: some View {
         DulcetReaderScreen(query: .playlists) { playlists in
             DulcetReaderScreen(query: .downloadedAlbums) { downloads in
-                homeList(playlists: playlists.window, downloads: store.downloadsEnabled ? downloads.window : nil)
+                if store.libraryShowsEverything {
+                    DulcetReaderScreen(query: .homeRow(.recentlyAdded)) { newest in
+                        homeList(playlists: playlists.window, downloads: store.downloadsEnabled ? downloads.window : nil,
+                                 newest: newest.window)
+                    }
+                } else {
+                    homeList(playlists: playlists.window, downloads: store.downloadsEnabled ? downloads.window : nil)
+                }
             }
         }
     }
 
-    private func homeList(playlists: DulcetLibraryWindow?, downloads: DulcetLibraryWindow?) -> some View {
+    private func homeList(playlists: DulcetLibraryWindow?, downloads: DulcetLibraryWindow?,
+                          newest: DulcetLibraryWindow? = nil) -> some View {
         GeometryReader { geometry in
             List {
                 Section {
+                    DulcetLibraryShowsMenu().dulcetHideListRowSeparator()
                     ForEach([DulcetMyLibrarySection.playlists, .artists, .albums, .songs]) { choice in
                         DulcetReaderNavigationLink(title: choice.title, symbol: choice.symbolName,
                             route: .myLibrarySection(choice), identifier: "dulcet.myLibrary.section.\(choice.rawValue)")
@@ -632,7 +655,14 @@ struct DulcetMyLibraryView: View {
                 if !(store.librarySession?.libraryDepth.pins.isEmpty ?? true) {
                     DulcetPinnedLibraryItems().dulcetHideListRowSeparator()
                 }
-                if let library = store.librarySession?.myLibrary {
+                if store.libraryShowsEverything {
+                    if let newest, newest.hasContent {
+                        homeShelf(DulcetStrings.recentlyAdded, identifier: "dulcet.myLibrary.section.recent",
+                            items: newest.items, width: geometry.size.width, observesWidth: true) {
+                            store.pushReaderPage(.myLibrarySection(.recent))
+                        }
+                    }
+                } else if let library = store.librarySession?.myLibrary {
                     let content = DulcetLibraryHomeContent.resolve(
                         library: library,
                         playlists: DulcetLibraryHomeContent.Shelf(playlists),
@@ -810,6 +840,51 @@ struct DulcetMyLibraryView: View {
     }
     private func refresh() { (store.librarySession?.reader as? any DulcetMyLibraryReading)?.refreshMyLibrary() }
 }
+/// Says which of the two a Library is, and changes it: all the music on the server, or what the
+/// person added. Shown only where the server keeps the choice.
+struct DulcetLibraryShowsMenu: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    /// What the last choice asked for, drawn until the server answers.
+    @State private var asked: Bool?
+
+    var body: some View {
+        if let session = store.librarySession, store.myLibraryAvailable, session.myLibrary.canChooseShows {
+            let everything = asked ?? session.myLibrary.showsEverything
+            Menu {
+                Picker(DulcetStrings.libraryShows, selection: Binding(get: { everything }, set: { choose($0, in: session) })) {
+                    Text(DulcetStrings.libraryShowsEverything).tag(true)
+                    Text(DulcetStrings.libraryShowsAdded).tag(false)
+                }
+                .pickerStyle(.inline)
+            } label: {
+                HStack(spacing: DulcetSpacing.xxs) {
+                    Text(everything ? DulcetStrings.libraryShowsEverything : DulcetStrings.libraryShowsAdded)
+                    Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+                }
+                .font(.subheadline)
+                .dulcetForeground(.secondaryTextOnWindow)
+#if os(iOS)
+                // The whole row answers a tap, as the rows below it do. A Mac menu opens as wide as its button.
+                .frame(maxWidth: .infinity, alignment: .leading)
+#endif
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .disabled(asked != nil)
+            .accessibilityLabel(DulcetStrings.libraryShows)
+            .accessibilityValue(everything ? DulcetStrings.libraryShowsEverything : DulcetStrings.libraryShowsAdded)
+            .accessibilityIdentifier("dulcet.myLibrary.shows")
+        }
+    }
+
+    private func choose(_ everything: Bool, in session: DulcetLibrarySession) {
+        guard everything != session.myLibrary.showsEverything else { return }
+        asked = everything
+        session.setMyLibraryShowsEverything(everything) { _ in asked = nil }
+    }
+}
+
 struct DulcetMyLibraryShuffle: View {
     @Environment(DulcetPresentationStore.self) private var store
     let songs: [DulcetReaderItem]
