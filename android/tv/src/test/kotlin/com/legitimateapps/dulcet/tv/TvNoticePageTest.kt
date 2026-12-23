@@ -10,16 +10,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.getBoundsInRoot
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import com.legitimateapps.dulcet.StoredAccount
+import com.legitimateapps.dulcet.core.AndroidLibraryCachedReason
+import com.legitimateapps.dulcet.core.AndroidLibraryFreshness
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
+import com.legitimateapps.dulcet.core.ListenNowShelf
+import com.legitimateapps.dulcet.library.LibraryConnectionState
 import com.legitimateapps.dulcet.library.LibraryLifecycle
 import com.legitimateapps.dulcet.library.LibrarySession
 import com.legitimateapps.dulcet.search.SearchAccount
@@ -59,6 +66,43 @@ class TvNoticePageTest {
         context.deleteDatabase("dulcet.db")
     }
 
+    /** Waits until the session is connected and the latest publication of every shelf is [atRest], so no read is left to move the page. */
+    private fun awaitShelves(what: String, atRest: (AndroidLibraryFreshness) -> Boolean) {
+        fun latest() = ListenNowShelf.home.associate { shelf ->
+            shelf.wireName to session!!.observation.value.surfaces["listenNow.${shelf.wireName}"]?.lastOrNull()?.freshness
+        }
+        try {
+            compose.waitUntil(60_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                session!!.connection.value is LibraryConnectionState.Online && latest().values.all { it != null && atRest(it) }
+            }
+        } catch (timeout: ComposeTimeoutException) {
+            throw AssertionError("$what: connection=${session!!.connection.value} shelves=${latest()}", timeout)
+        }
+        compose.waitForIdle()
+    }
+
+    /** Every tagged node's bounds from one fetch: a finder for each would idle in between, and the page could change under them. */
+    private fun places(): Map<String, List<DpRect>> {
+        val places = mutableMapOf<String, MutableList<DpRect>>()
+        fun visit(node: SemanticsNode) {
+            node.config.getOrNull(SemanticsProperties.TestTag)?.let { tag ->
+                val box = node.boundsInRoot
+                places.getOrPut(tag) { mutableListOf() } +=
+                    with(compose.density) { DpRect(box.left.toDp(), box.top.toDp(), box.right.toDp(), box.bottom.toDp()) }
+            }
+            node.children.forEach(::visit)
+        }
+        visit(compose.onRoot(useUnmergedTree = true).fetchSemanticsNode())
+        return places
+    }
+
+    private fun Map<String, List<DpRect>>.only(vararg tags: String): DpRect {
+        val found = tags.flatMap { get(it).orEmpty() }
+        assertEquals(1, found.size, "one ${tags.joinToString(" or ")} among $keys")
+        return found.single()
+    }
+
     @Test fun aNoticeShiftsTheWholePageAndKeepsItsHeaderRhythm() {
         compose.setContent {
             MaterialTheme {
@@ -69,31 +113,26 @@ class TvNoticePageTest {
                 LibraryLifecycle(current)
             }
         }
-        compose.waitUntil(60_000) {
-            shadowOf(Looper.getMainLooper()).idle()
-            compose.onAllNodes(hasTestTag(TILE), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.waitForIdle()
-        fun bounds(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true).getBoundsInRoot()
-        val initialSurface = bounds("listenNow.surface")
-        val initialTitle = bounds("listenNow.titleRow")
-        val initialShelf = bounds("listenNow.recent")
+        // Opening the page reads every shelf, and the connect that starts with the session reads them all again. A refresh made
+        // before that ends is overtaken by it: Recent goes back to reading and the notice passes to the next failed shelf.
+        awaitShelves("connected, with every shelf read") { it == AndroidLibraryFreshness.Live }
+        val initial = places()
+        val initialSurface = initial.only("listenNow.surface")
+        val initialTitle = initial.only("listenNow.titleRow")
+        val initialShelf = initial.only("listenNow.recent")
         server.failHome = true
         compose.runOnUiThread { session!!.refresh() }
-        // Cached failures and unavailable reads share the slot, body alignment and retry action.
-        val noticeBody = hasTestTag("listenNow.recent.freshness") or hasTestTag("listenNow.recent.unavailable")
-        compose.waitUntil(60_000) {
-            shadowOf(Looper.getMainLooper()).idle()
-            compose.onAllNodes(noticeBody, useUnmergedTree = true).fetchSemanticsNodes().size == 1 &&
-                compose.onAllNodes(hasTestTag("listenNow.recent.retry"), useUnmergedTree = true)
-                    .fetchSemanticsNodes().size == 1
+        awaitShelves("every shelf's refresh failed") {
+            it is AndroidLibraryFreshness.Unavailable ||
+                (it as? AndroidLibraryFreshness.Cached)?.reason is AndroidLibraryCachedReason.Failed
         }
-        compose.waitForIdle()
-        val surface = bounds("listenNow.surface")
-        val title = bounds("listenNow.titleRow")
-        val shelf = bounds("listenNow.recent")
-        val notice = compose.onNode(noticeBody, useUnmergedTree = true).getBoundsInRoot()
-        val action = bounds("listenNow.recent.retry")
+        val settled = places()
+        val surface = settled.only("listenNow.surface")
+        val title = settled.only("listenNow.titleRow")
+        val shelf = settled.only("listenNow.recent")
+        // Cached failures and unavailable reads share the slot, body alignment and retry action.
+        val notice = settled.only("listenNow.recent.freshness", "listenNow.recent.unavailable")
+        val action = settled.only("listenNow.recent.retry")
         assertEquals(TV_PAGE_TOP.value, (title.top - surface.top).value, 0.6f)
         assertEquals((initialTitle.top - initialSurface.top).value, (title.top - surface.top).value, 0.6f)
         assertEquals(TvSpacing.l.value, (shelf.top - title.bottom).value, 0.6f)
@@ -133,7 +172,6 @@ class TvNoticePageTest {
     }
 
     private companion object {
-        const val TILE = "listenNow.recent.item.0"
         val SERVER_ROW = StoredAccount("tv-notice-page", "Fixture server", "https://example.invalid", "u", "p", false)
     }
 

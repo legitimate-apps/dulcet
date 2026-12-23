@@ -3,9 +3,11 @@ import SwiftUI
 #if os(macOS)
 import AVKit
 
-/// Keep the system route picker and its menu, with the player's semantic control color.
+/// Keep the system route picker and its menu, in the colour of the controls beside it.
 /// The shared picker accepts a tint on iOS; AppKit exposes a separate per-state color API.
 struct DulcetPlayerRoutePicker: NSViewRepresentable {
+    var color = NSColor.white
+
     func makeNSView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
         view.isRoutePickerButtonBordered = false
@@ -16,10 +18,9 @@ struct DulcetPlayerRoutePicker: NSViewRepresentable {
     func updateNSView(_ view: AVRoutePickerView, context: Context) { apply(to: view) }
 
     private func apply(to view: AVRoutePickerView) {
-        view.setRoutePickerButtonColor(.white, for: .normal)
-        view.setRoutePickerButtonColor(.white, for: .normalHighlighted)
-        view.setRoutePickerButtonColor(.white, for: .active)
-        view.setRoutePickerButtonColor(.white, for: .activeHighlighted)
+        for state in [AVRoutePickerView.ButtonState.normal, .normalHighlighted, .active, .activeHighlighted] {
+            view.setRoutePickerButtonColor(color, for: state)
+        }
         view.setAccessibilityLabel(DulcetQueueStrings.airPlay)
         view.setAccessibilityIdentifier("dulcet.player.airPlay")
     }

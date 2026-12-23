@@ -535,6 +535,9 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case albums(DulcetAlbumListType)
     case artists
     case songs
+    /// The songs and the albums the server finds for what is typed on their pages.
+    case songsFound(String)
+    case albumsFound(String)
     case shuffleSongs
     case downloaded
     /// Downloaded, browsed by album, artist or playlist (spec §14.5.2).
@@ -547,7 +550,10 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case album(rawID: String)
     /// An album as Downloaded shows it: only its songs downloaded on this device (spec §14.5.2).
     case downloadedAlbum(rawID: String)
+    /// Every playlist; the filter typed on All Playlists hides nothing here.
     case playlists
+    /// All Playlists itself, with its filter.
+    case playlistsPage
     case playlist(rawID: String)
     case favourites
     case genres
@@ -570,6 +576,8 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case let .albums(type): ("albumList", nil, type.rawValue, nil)
         case .artists: ("artists", nil, nil, nil)
         case .songs: ("songs", nil, nil, nil)
+        case let .songsFound(text): ("songs.found", nil, nil, text)
+        case let .albumsFound(text): ("albums.found", nil, nil, text)
         case .shuffleSongs: ("shuffleSongs", nil, nil, nil)
         case .downloaded: ("downloaded", nil, nil, nil)
         case .downloadedAlbums: ("downloaded.albums", nil, nil, nil)
@@ -581,6 +589,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case let .album(rawID): ("album", rawID, nil, nil)
         case let .downloadedAlbum(rawID): ("album", rawID, "downloaded", nil)
         case .playlists: ("playlists", nil, nil, nil)
+        case .playlistsPage: ("playlists.page", nil, nil, nil)
         case let .playlist(rawID): ("playlist", rawID, nil, nil)
         case .favourites: ("starred", nil, nil, nil)
         case .genres: ("genres", nil, nil, nil)

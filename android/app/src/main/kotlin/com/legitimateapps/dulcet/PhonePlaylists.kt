@@ -148,7 +148,7 @@ internal fun PlaylistsList(
     onCreateOpenChange: (Boolean) -> Unit,
 ) {
     val controls = rememberLibraryCategory(session, "playlists")
-    val surface = rememberSurface(session, "playlists") { openPlaylists() }
+    val surface = rememberSurface(session, "playlists") { openPlaylistsPage() }
     val publication by surface.state.collectAsState()
     val current = publication
     val resources = libraryResources()

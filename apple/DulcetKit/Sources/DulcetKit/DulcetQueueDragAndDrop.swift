@@ -211,9 +211,9 @@ private struct DulcetQueueDropTarget: ViewModifier {
     }
 }
 
-#if os(iOS)
-/// The card under the finger while a track or album is dragged.
-private struct DulcetQueueDragPreview: View {
+#if !os(tvOS)
+/// The card under the finger or the pointer while a track or album is dragged.
+struct DulcetQueueDragPreview: View {
     let store: DulcetPresentationStore
     let artwork: DulcetArtwork
     let title: String

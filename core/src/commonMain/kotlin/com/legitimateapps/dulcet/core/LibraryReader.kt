@@ -960,7 +960,7 @@ internal class LibraryReader(
      */
     fun republishPlaylists(rawIds: Set<String>) {
         checkConfined()
-        visibleHandles().filter { it.query == LibraryQuery.Playlists || it.mentionsAny(rawIds) }.forEach { it.republish() }
+        visibleHandles().filter { it.query.serverList == LibraryQuery.Playlists || it.mentionsAny(rawIds) }.forEach { it.republish() }
     }
 
     /**
@@ -980,7 +980,7 @@ internal class LibraryReader(
             owedListRereads += query
             return
         }
-        val open = visibleHandles().filter { it.query == query }
+        val open = visibleHandles().filter { it.query.serverList == query }
         if (open.isNotEmpty()) {
             open.first().revalidate(RevalidateCause.Refresh)
             open.drop(1).forEach { it.republish() }
@@ -1601,6 +1601,10 @@ internal data class LibraryReaderConfig(
 
 // ---- Queries ------------------------------------------------------------------------------------------
 
+/** The query a re-read names: All Playlists and [LibraryQuery.Playlists] are one server list. */
+internal val LibraryQuery.serverList: LibraryQuery
+    get() = if (this == LibraryQuery.PlaylistsPage) LibraryQuery.Playlists else this
+
 /** The closed set of screens of spec §16.9. Search is not here: it is §16.15's. */
 internal sealed interface LibraryQuery {
     data class ListenNow(val shelf: ListenNowShelf, val seedRawId: String? = null) : LibraryQuery {
@@ -1626,11 +1630,18 @@ internal sealed interface LibraryQuery {
     data class Artist(val rawId: String) : LibraryQuery
     /** [downloadedOnly]: Downloaded's view of the album, only the songs downloaded here (§14.5.2). */
     data class Album(val rawId: String, val downloadedOnly: Boolean = false) : LibraryQuery
+    /** Every playlist, in the order All Playlists is in. What is typed there hides nothing here. */
     data object Playlists : LibraryQuery
+    /** All Playlists itself, with its filter (§18.6). The same server list as [Playlists]. */
+    data object PlaylistsPage : LibraryQuery
     data class Playlist(val rawId: String) : LibraryQuery
     data object ShuffleSongs : LibraryQuery
     data object Starred : LibraryQuery
     data class Songs(val sort: String = "title", val filter: String = "") : LibraryQuery
+    /** The songs the server finds for what is typed on Songs, all of them, in its order (§18.6). */
+    data class SongsFound(val text: String) : LibraryQuery
+    /** The albums the server finds for what is typed on Albums. */
+    data class AlbumsFound(val text: String) : LibraryQuery
     data object Downloaded : LibraryQuery
     /** Downloaded, browsed by album, artist or playlist: each derived from the downloaded songs. */
     data object DownloadedAlbums : LibraryQuery

@@ -9,13 +9,24 @@ public struct DulcetDiscoverSearchView: View {
     private var query: String { queryBinding.wrappedValue }
     private var queryBinding: Binding<String> { sharedQuery ?? $localQuery }
     private let openLibrary: (DulcetDiscoverLibraryRef) -> Void
+    /// Opens a result on the Mac in the window's own path, where Back, Command-[, the sidebar's Search
+    /// row and the player bar belong to every page.
+    private let openMetadata: (DulcetDiscoverDestination) -> Void
     public init(reader: any DulcetDiscoverReading, openLibrary: @escaping (DulcetDiscoverLibraryRef) -> Void,
-                query: Binding<String>? = nil) {
-        sharedQuery = query
+                openMetadata: @escaping (DulcetDiscoverDestination) -> Void, query: Binding<String>? = nil) {
+        sharedQuery = query; self.openMetadata = openMetadata
         _model = State(initialValue: DulcetDiscoverModel(reader: reader)); self.openLibrary = openLibrary
     }
+    @ViewBuilder
+    private func stack(@ViewBuilder _ page: () -> some View) -> some View {
+#if os(macOS)
+        page().dulcetNavigationTitle(DulcetStrings.search)
+#else
+        NavigationStack(root: page)
+#endif
+    }
     public var body: some View {
-        NavigationStack {
+        stack {
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
                 if !shellSearchField {
                 TextField(DulcetStrings.discoverSearchPrompt, text: queryBinding)
@@ -65,11 +76,6 @@ public struct DulcetDiscoverSearchView: View {
 #endif
             }
             .padding(DulcetSpacing.md)
-#if os(macOS)
-            .navigationDestination(for: DulcetDiscoverDestination.self) { destination in
-                DulcetDiscoverDetailView(reader: model.reader, destination: destination, openLibrary: openLibrary)
-            }
-#endif
         }
         .dulcetForeground(.primaryTextOnWindow)
         .onChange(of: query) { _, query in model.reader.setQuery(query) }
@@ -88,7 +94,7 @@ public struct DulcetDiscoverSearchView: View {
             DulcetDiscoverItemRow(item: item, reader: model.reader)
         }
 #else
-        NavigationLink(value: DulcetDiscoverDestination(item: item)) {
+        Button { openMetadata(DulcetDiscoverDestination(item: item)) } label: {
             DulcetDiscoverItemRow(item: item, reader: model.reader)
         }
 #endif
@@ -231,6 +237,10 @@ struct DulcetDiscoverDetailView: View {
             .padding(DulcetSpacing.md).frame(maxWidth: .infinity, alignment: .leading)
         }
         .dulcetForeground(.primaryTextOnWindow)
+#if os(macOS)
+        // The page shows its name itself; the window's menu entry and VoiceOver need it too.
+        .dulcetDetailNavigationTitle(item?.title ?? "", visible: false)
+#endif
         .onChange(of: presentationStore?.showsNowPlayingBar, initial: true) { _, required in
             DulcetUIProofMarkers.record("discover-player-bar-required:\(required == true)")
         }
@@ -271,7 +281,7 @@ struct DulcetDiscoverDetailView: View {
         guard let edition = album.editions.first(where: { $0.releaseId == releaseId }) else {
             return DulcetStrings.discoverUnknownDate
         }
-        return DulcetStrings.discoverEditionTitle(DulcetReleaseDatePresentation.originalDate(edition.releaseDate) ?? DulcetStrings.discoverUnknownDate, edition.trackCount)
+        return DulcetStrings.discoverEditionTitle(DulcetReleaseDatePresentation.text(edition.releaseDate) ?? DulcetStrings.discoverUnknownDate, edition.trackCount)
     }
 
     private func editionPicker(_ album: DulcetDiscoverAlbum) -> some View {
@@ -281,7 +291,7 @@ struct DulcetDiscoverDetailView: View {
             if case let .album(mbid, _) = destination { detail.loadAlbum(mbid, releaseId: releaseId) }
         })) {
             ForEach(album.editions, id: \.releaseId) { edition in
-                Text(DulcetStrings.discoverEditionTitle(DulcetReleaseDatePresentation.originalDate(edition.releaseDate) ?? DulcetStrings.discoverUnknownDate, edition.trackCount)).tag(edition.releaseId)
+                Text(DulcetStrings.discoverEditionTitle(DulcetReleaseDatePresentation.text(edition.releaseDate) ?? DulcetStrings.discoverUnknownDate, edition.trackCount)).tag(edition.releaseId)
             }
         }
     }

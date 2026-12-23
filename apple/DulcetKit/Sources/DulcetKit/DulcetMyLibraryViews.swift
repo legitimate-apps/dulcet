@@ -342,10 +342,24 @@ struct DulcetMyLibrarySectionPage: View {
         }
     }
 
+    /// The Mac has the artists beside the page of the one chosen.
+    private var artistsBesideTheirPages: [DulcetReaderItem]? {
+#if os(macOS)
+        guard section == .artists, let artists = store.librarySession?.myLibrary.artists, !artists.isEmpty else { return nil }
+        return artists
+#else
+        nil
+#endif
+    }
+
     private var picked: some View {
         Group {
             if section == .playlists {
                 DulcetPlaylistsView()
+            } else if let artists = artistsBesideTheirPages {
+#if os(macOS)
+                DulcetMacArtistColumns(artists: artists, title: title)
+#endif
             } else {
                 GeometryReader { geometry in
 #if os(iOS)

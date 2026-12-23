@@ -1809,7 +1809,9 @@ the session's strict transport is what reports a body whose zero chunk never arr
 reads as its end. A cold Navidrome transcode
 answers the loader's first ranged read with 200 and the whole representation, which the loader
 accepts as the resource only from byte 0 and only at the length the validator measured (§28,
-2026-10-02). `TranscodeDecision.LegacyHint` records that we are on this path so the UI never claims a
+2026-10-02). An original file read through the progressive loader has its opening range loaded once for a song
+(§28, 2026-12-23).
+`TranscodeDecision.LegacyHint` records that we are on this path so the UI never claims a
 negotiated result.
 
 **`transcodeOffset` applies to Path B. OBSERVED 2026-08-28 by CONF-14a against Navidrome 0.63.2 with
@@ -2215,15 +2217,20 @@ asked to play counts from the moment its item's type is known, which needs the i
 goes on counting while it waits for more (OBSERVED in iPhone logs of 2026-12-09 and 2026-12-20: the app went to Playing
 four times while its rate was still 0, and rate 0 for half a second at song boundaries changed
 nothing). So a song whose server is slow to answer reads as paused although it was asked to play. On
-iOS the engine therefore plays a silent file on a second player from 0.15 s after a wanted
+iOS the app therefore plays a silent file from 0.15 s after a wanted
 start until that song is Ready, and ends it at once at a Pause, a stop, a call, a lost output, a
 failure or when a preloaded song takes over. It never runs while nothing was asked to play. The file is
-part of the app, 150 s long, 44.1 kHz and 59 KB, so it outlasts the 120 s a start may take, and the player is made
+part of the app, 150 s long, 44.1 kHz and 59 KB, so it outlasts the 120 s a start may take, and its player is made
 on a queue of its own, not on the one that is opening the song. OBSERVED on an iPhone 11 Pro Max with
-iOS 27.2.1 on 2026-12-23, first bytes held back 6 to 14 s: the Lock Screen and Control Center offered
-Pause from the start until the song played, with no elapsed time until then; Pause turned to Play and
-Play back to Pause; the phone's own output stayed at 48 kHz before, during and after the silence.
-ASSUMED: that CarPlay follows the same record.
+iOS 27.2.1 on 2026-12-23, first bytes held back 7 to 14 s: the Lock Screen and CarPlay's Now Playing
+offered Pause while the song opened, with no elapsed time until then, and Play without the silence.
+
+**The silence is an `AVAudioPlayer`, never a second `AVPlayer`.** Over CarPlay every `AVPlayer` of an
+app sends its sound through one shared buffered output. OBSERVED on the same phone and day, with the
+phone's logging fully on so that it was busy: with an `AVPlayer` for the silence, 5 of 28 starts stood
+at 0:00 while showing Pause; the system's log ends with the silent player taking and leaving that output
+and never confirms the song's own start. With `AVAudioPlayer`, 0 of 24 did. On a quieter phone the
+`AVPlayer` stood still 2 times in about 100 starts, so a few good starts do not show this fault is gone.
 
 ### 12.11 External system surfaces
 
@@ -8720,6 +8727,77 @@ sync cursor describe one state. Answers that wait for a file, ffmpeg or another 
 pictures, lyrics, Discover, setting up a webhook) check again when that wait is over; audio already
 being sent is not cut off. A webhook asks a last time, after any revocation under way, before its body
 goes out.
+
+**2026-12-23 — On the Mac, Space presses the control with the focus ring (§18.9).** As in Music (OBSERVED,
+macOS 26.7, with no song to play: the ring was on the player bar's Lyrics button and Space pressed it). A
+control reached with Tab answers Space for as long as it has the keyboard, also after a click elsewhere or
+another key; everywhere else outside a text field Space is play and pause. A page opens without a ring: with
+keyboard navigation on, SwiftUI gave it to a button by itself when the view that had it went away, so Back
+after a click on a song put it on the first album. With VoiceOver on, whatever has the keyboard gets Space,
+and the ring stays where the system puts it.
+
+**2026-12-23 — On Apple an original file's first bytes are fetched once (§12.5).** AVFoundation asks for two
+bytes and then again from zero, and for an original file both questions fetched the same 256 KiB: 1.0 of the
+2.8 s to sound on "LTE" and 4 of 9 s on "3G" (OBSERVED for MP3 on an iPhone with iOS 27.2.1 and its Network
+Link Conditioner, in the app's log and a packet trace). The first answer is now kept for its song, as
+Automatic's light version already did, and a question that comes while it is still arriving joins it. It is
+handed out only after the response validator accepted it. Before every hand-out the route of the attempt it
+came from must still be admitted: otherwise whoever is waiting gets a transport failure, and the next question
+asks the server with an authorization of its own. The song itself must not have ended either: then the answer
+is "cancelled", or the failure it ended with. An answer longer than the range (a server that ignores it sends
+the whole file) is not kept. This covers originals that AVFoundation reads through the progressive loader. An
+original FLAC goes through the frame reader instead, which reads its header itself and keeps it by its own rules.
+
+A resource's failure is now written only by the attempt that is still wanted: a refusal that arrives for a read
+given up or replaced meanwhile no longer ends what came after it.
+
+**2026-12-23 — The silence that keeps Pause on offer is no longer a second `AVPlayer` (§12.10).** Over
+CarPlay it took the shared output from the song that was opening, which then stood at 0:00 for good.
+
+**2026-12-23 — Songs and albums are dragged onto a playlist in the Mac's sidebar (§18.6).** A song from any
+list, every song selected in Songs, or an album goes to the end of a playlist the person can change, as Add
+to Playlist does. Another person's playlist takes no drop. The drag holds a marker and nothing of the
+library, so another app gets nothing from it.
+
+**2026-12-23 — The Mac has a Mini Player (§12.10, §18.9).** Window > Mini Player (Option-Command-M) opens
+the player bar's controls in a small window with the cover, which a press makes large or small. Lyrics or
+Up Next opens beneath them. It stands over other windows unless Keep Mini Player on Top is off. Switch to
+Mini Player (Shift-Command-M) also puts the library's window away, and closing the Mini Player brings it
+back as it was left.
+
+**2026-12-23 — Typed letters go to a name on the Mac, and the A to Z strip is gone there (§16.9, §18.6).**
+As in Music, typing the start of a name in Songs, Artists or Albums goes to it, also straight after the page
+was chosen in the sidebar. In a list read a part at a time the reader finds the letter first. The strip of
+letters stays on iPhone and iPad.
+
+**2026-12-23 — Songs, Albums, Artists and All Playlists are searched on their own page on the Mac (§16.9,
+§18.6).** Each has a field in its toolbar, "Find in Songs", and Command-F goes there; on other pages it goes
+to Search. A row is found by every typed word, anywhere in the names it shows. Artists, All Playlists and a
+library's songs that are all here answer at once. Albums and a longer list of songs ask the server for its
+own search, read page after page to the last match, from the second letter on (OBSERVED: Navidrome 0.63.2
+answers one Latin letter with nothing). Without the server they look through what this Mac has seen.
+
+**2026-12-23 — All Playlists on the Mac is a grid of covers (§18.6).** The order is chosen in the toolbar,
+where New Playlist is too. The page reads every playlist: a filter saved by an earlier version hides nothing.
+
+**2026-12-23 — The Mac shows the artists beside the page of the one chosen (§16.9).** Artists is a list with
+the artist's own page next to it, as in Music. The arrow keys and typed letters move through the names, and
+the page follows once they rest, so the pages passed on the way are not read. The artist chosen is there
+again after another page and after a relaunch. An album opens over both, and Back returns to them.
+
+**2026-12-23 — What is typed on All Playlists hides playlists on that page only (§18.6).** The filter
+applied to every reader of the playlist list, so the Mac's sidebar, Add to Playlist, CarPlay, Siri and
+Android Auto lost the playlists it hid. The page now has a query of its own with the filter. Every other
+place reads the same server list whole, in the order chosen there.
+
+**2026-12-23 — The Mac's player bar, and Songs as a table (§12.10, §16.9, §18.6, §18.9).** The bar holds
+what Music's does, in its order: shuffle, previous, play, next, repeat, the song with its progress,
+lyrics, the queue, AirPlay and the volume. It stays with nothing playing. The volume is Dulcet's own: it
+sets the player's gain, is kept on this Mac, and never reads or sets the Mac's volume. Lyrics and Up Next
+open one at a time in a column beside the page, and the open one is there again after a relaunch. Songs is
+a table of title, time, artist, album and plays, with several songs selected at once and one menu for all
+of them. A heading sorts only a list that is read whole; on a longer one no heading can be pressed. There is
+no genre column: a song's genre is not stored.
 
 **2026-12-22 — An optional way to support Dulcet, on iPhone, iPad and Mac (§18.13).** Settings gains one row
 that opens a page with a one-time tip and three monthly amounts, sold through StoreKit 2. Nothing in the

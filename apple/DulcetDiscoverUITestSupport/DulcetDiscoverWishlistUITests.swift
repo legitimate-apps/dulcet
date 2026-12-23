@@ -142,7 +142,9 @@ import UIKit
         let reset = try control("reset", [:])
         XCTAssertEqual(reset["reset"] as? Bool, true)
     }
-    override func tearDownWithError() throws { XCUIApplication().terminate() }
+    override func tearDownWithError() throws { putWindowBack(); XCUIApplication().terminate() }
+    /// Runs after every test, failed ones too, while the app is still open.
+    func putWindowBack() {}
     func activate(_ element: XCUIElement) {
 #if os(macOS)
         element.click()
@@ -510,12 +512,18 @@ import UIKit
                     if visible.isEmpty {
                         scrollContent(up: target.midY > top, nodes: nodes)
                     } else {
-                        let origin = app.coordinate(withNormalizedOffset: .zero)
+                        // The snapshot counts from the window, and a resized iPad window can sit
+                        // anywhere on the screen, so the tap has to count from the window too.
+                        var base: XCUIElement = app
+#if os(iOS)
+                        if UIDevice.current.userInterfaceIdiom == .pad { base = app.windows.firstMatch }
+#endif
+                        let origin = base.coordinate(withNormalizedOffset: .zero)
                         origin.withOffset(CGVector(dx: visible.midX - root.frame.minX,
                                                    dy: visible.midY - root.frame.minY)).tap()
                     }
                 } else if libraryTabSelected,
-                          nodes.contains(where: { $0.elementType == .navigationBar && $0.identifier == "Library" }),
+                          nodes.contains(where: { $0.elementType == .navigationBar && ["Library", "My Library"].contains($0.identifier) }),
                           ProcessInfo.processInfo.systemUptime - started >= 5,
                           lazyRowScrolls < 6 {
                     // The Library Form only materializes nearby rows. Its reserved error status
@@ -954,16 +962,16 @@ import UIKit
         let edition = app.descendants(matching: .any)["discover.edition"].firstMatch
         XCTAssertTrue(edition.exists); activate(edition)
 #if os(macOS)
-        let later = app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "2026-02-01")).firstMatch
+        let later = app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "Feb 1, 2026")).firstMatch
 #else
-        let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "2026-02-01")).firstMatch
+        let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Feb\u{00A0}1,\u{00A0}2026")).firstMatch
 #endif
         XCTAssertTrue(later.waitForExistence(timeout: 10)); activate(later)
         for _ in 0..<30 {
-            if edition.value as? String == "2026-02-01 · 12 songs" { break }
+            if edition.value as? String == "Feb\u{00A0}1,\u{00A0}2026 · 12 songs" { break }
             Thread.sleep(forTimeInterval: 0.2)
         }
-        XCTAssertEqual(edition.value as? String, "2026-02-01 · 12 songs")
+        XCTAssertEqual(edition.value as? String, "Feb\u{00A0}1,\u{00A0}2026 · 12 songs")
         try capture("Album")
         let open = app.buttons["discover.openLibrary"].firstMatch
         reveal(open); XCTAssertTrue(open.exists); activate(open)
@@ -1275,10 +1283,10 @@ import UIKit
             XCTAssertFalse(wish.label.isEmpty)
             if variant == "largest" {
                 let edition = app.descendants(matching: .any)["discover.edition"].firstMatch
-                reveal(edition); XCTAssertTrue(edition.isHittable); activate(edition)
-                let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "2026-02-01")).firstMatch
+                reveal(edition, inViewport: true); XCTAssertTrue(edition.isHittable); activate(edition)
+                let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Feb\u{00A0}1,\u{00A0}2026")).firstMatch
                 XCTAssertTrue(later.waitForExistence(timeout: 10)); activate(later)
-                let selectedEdition = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "2026-02-01 · 12 songs"), object: edition)
+                let selectedEdition = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Feb\u{00A0}1,\u{00A0}2026 · 12 songs"), object: edition)
                 let editionResult = XCTWaiter.wait(for: [selectedEdition], timeout: 30)
                 if editionResult != .completed {
                     let hierarchy = XCTAttachment(string: app.debugDescription)
@@ -1337,9 +1345,48 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
 }
 @MainActor final class DulcetDiscoverWishlistIPadUITests: DulcetDiscoverWishlistProof {
     func testDiscoverShelvesEmptyCachedFailureAndNavidrome() throws { try shelvesEmptyFailureAndNavidrome() }
+    /// The simulator keeps a resized window for the next launch and the next test. A test that resizes it
+    /// calls this once its app is open: the test then starts full size, and puts that back however it ends.
+    private func useFullWindow() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        resizesWindow = true
+        widenWindow()
+    }
+    private var resizesWindow = false
+    override func putWindowBack() {
+        guard resizesWindow else { return }
+        if app.state != .runningForeground { app.activate() }
+        widenWindow()
+        XCUIDevice.shared.orientation = .portrait
+    }
+    /// Drags the bottom right corner to the screen's. The window grows evenly around its middle, so one
+    /// corner is enough. A window that is narrow in landscape looks full in portrait: turn first.
+    private func widenWindow() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        // SpringBoard reports the screen upright whichever way the device is turned.
+        let upright = XCUIApplication(bundleIdentifier: "com.apple.springboard").frame.size
+        let screen = CGSize(width: max(upright.width, upright.height), height: min(upright.width, upright.height))
+        let window = app.windows.firstMatch
+        let turned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.exists && window.frame.width > 0 && abs(window.frame.height - screen.height) <= 2
+        }, object: window)
+        _ = XCTWaiter.wait(for: [turned], timeout: 15)
+        for _ in 0..<3 where window.frame.width < screen.width - 2 {
+            let frame = window.frame
+            let origin = window.coordinate(withNormalizedOffset: .zero)
+            origin.withOffset(CGVector(dx: frame.width - 4, dy: frame.height - 4))
+                .press(forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: screen.width - 2 - frame.minX, dy: screen.height - 4 - frame.minY)))
+            let widened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in window.frame.width >= screen.width - 2 }, object: window)
+            _ = XCTWaiter.wait(for: [widened], timeout: 5)
+        }
+        XCTAssertGreaterThanOrEqual(window.frame.width, screen.width - 2, "The window must fill the screen again")
+        print("DISCOVER_FULL_WINDOW window=\(window.frame)")
+    }
     func testIPadDiscoverShelvesSidebarCompactResizeAndBack() throws {
         XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
-        XCUIDevice.shared.orientation = .landscapeLeft
+        useFullWindow()
         try shelvesMixedPagesPlaylistAndWishes()
         let id = "00000258-1111-4111-8111-111111111111"
         let window = app.windows.firstMatch
@@ -1364,7 +1411,7 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
     func testAccountSwitchAndIdentityReplacementFence() throws { try accountSwitchAndIdentityReplacementFence() }
     func testIPadSidebarSelectionSurvivesWishlistDetailAndResize() throws {
         XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
-        XCUIDevice.shared.orientation = .landscapeLeft
+        useFullWindow()
         try launch(navigationReceipts: true); try search(); activate(item("album", 200))
         _ = try scenario("offline")
         activate(app.buttons["discover.wish"].firstMatch)
@@ -1403,6 +1450,7 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
                       "A Wishlist metadata page keeps its native destination selected")
         let window = app.windows.firstMatch
         let original = window.frame
+        XCTAssertGreaterThan(original.width, 600, "The window must be wide here, or resizing it proves nothing")
         // Drag the native iPad window corner; a width assertion prevents rotation alone
         // from masquerading as a compact-window proof.
         let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -4, dy: -4))
@@ -1433,8 +1481,9 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         XCTAssertEqual(retained.identifier, pendingKey, "The same account's durable pending intent survives resize and Back")
         try capture("iPad-Compact-Wishlist")
         _ = try scenario("normal")
-        XCUIDevice.shared.orientation = .portrait
+        // Not turned first: the simulator keeps a size for each orientation, and upright it may be a wide one.
         try accessibilityVariants()
+        XCTAssertLessThanOrEqual(window.frame.width, 600, "The text sizes are for the narrow window")
     }
 }
 #endif
