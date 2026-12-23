@@ -93,6 +93,10 @@ struct DulcetPlaylistSongPicker: View {
             }
             .onChange(of: store.librarySession?.readerGeneration) { _, _ in openSearch() }
         }
+#if os(macOS)
+        // A Mac sheet is as tall as its content asks, and a list asks for nothing: no song showed.
+        .frame(minWidth: DulcetMetrics.macPickerSheetSize.width, minHeight: DulcetMetrics.macPickerSheetSize.height)
+#endif
     }
 
     private func openSearch() {

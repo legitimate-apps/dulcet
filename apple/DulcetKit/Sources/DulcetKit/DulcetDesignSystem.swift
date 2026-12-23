@@ -102,6 +102,8 @@ extension DulcetMetrics {
     static let macRowMoreButtonSize: CGFloat = 24
     /// The fill behind the selected song in a Mac list.
     static let macRowSelectionCornerRadius: CGFloat = 6
+    /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.
+    static let macPickerSheetSize = CGSize(width: 480, height: 520)
 
     /// The artist hero's Play glyph frame inside its glass circle, and Shuffle's beside it.
     static let heroPlayGlyphFrame: CGFloat = 40
