@@ -19,6 +19,8 @@ struct DulcetMacTypedWords: Equatable {
         isEmpty ? items : items.filter { matches(Self.names(of: $0)) }
     }
 
+    func matches(_ item: DulcetReaderItem) -> Bool { matches(Self.names(of: item)) }
+
     fileprivate func matches(_ names: String) -> Bool { words.allSatisfy { names.contains($0) } }
 
     fileprivate static func names(of item: DulcetReaderItem) -> String {
@@ -63,13 +65,14 @@ private struct DulcetMacFindField: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     @Binding var text: String
     let title: String
-    @State private var isPresented = false
+    @State private var requests = 0
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
         content
-            .searchable(text: $text, isPresented: $isPresented, placement: .toolbar, prompt: Text(title))
-            .onAppear { store.findInPage = DulcetMacFindInPage(id: id, title: title) { isPresented = true } }
+            .searchable(text: $text, placement: .toolbar, prompt: Text(title))
+            .background { DulcetMacToolbarFieldFocus(prompt: title, requests: requests) }
+            .onAppear { store.findInPage = DulcetMacFindInPage(id: id, title: title) { requests += 1 } }
             .onDisappear { if store.findInPage?.id == id { store.findInPage = nil } }
     }
 }
@@ -139,16 +142,30 @@ struct DulcetMacNothingFound: View {
 /// Songs on the Mac: the table, and in the toolbar the field that finds in it.
 struct DulcetMacSongsPage: View {
     let model: DulcetLibraryWindowModel
-    let window: DulcetLibraryWindow
+    let window: DulcetLibraryWindow?
     let title: String
     @State private var text = ""
     @State private var found = DulcetMacFoundSongs()
 
-    private var holdsEverySong: Bool { window.leadingOffset == 0 && !window.growsAtEnd }
+    /// Whether this is the page for `window`. Rows still on their way belong here too: the general list would
+    /// build its own toolbar and rows first, only for the table to replace them.
+    static func shows(_ window: DulcetLibraryWindow?) -> Bool {
+        guard let window else { return true }
+        return window.hasContent || window.freshness == .loading || window.itemsState == .loading
+    }
 
     var body: some View {
-        let typed = DulcetMacTypedWords(text)
         Group {
+            if let window, window.hasContent { songs(window) } else { DulcetMacRowsOnTheirWay() }
+        }
+        .dulcetMacTypingGoesToList()
+        .dulcetMacFind($text, title: DulcetStrings.findInSongs)
+    }
+
+    private func songs(_ window: DulcetLibraryWindow) -> some View {
+        let holdsEverySong = window.leadingOffset == 0 && !window.growsAtEnd
+        let typed = DulcetMacTypedWords(text)
+        return Group {
             if typed.isEmpty || (!holdsEverySong && !typed.isEnoughForServer) {
                 DulcetMacSongTable(model: model, window: window, sourceName: title)
             } else if holdsEverySong {
@@ -164,8 +181,22 @@ struct DulcetMacSongsPage: View {
                 }
             }
         }
-        .dulcetMacTypingGoesToList()
-        .dulcetMacFind($text, title: DulcetStrings.findInSongs)
+    }
+}
+
+/// Turns only when the rows take longer than a page change does, so an ordinary one shows no spinner.
+private struct DulcetMacRowsOnTheirWay: View {
+    @State private var takesLong = false
+
+    var body: some View {
+        Group {
+            if takesLong { ProgressView() } else { Color.clear }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            try? await Task.sleep(for: .milliseconds(400))
+            takesLong = !Task.isCancelled
+        }
     }
 }
 

@@ -1079,7 +1079,6 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         _ query: DulcetLibraryQuery,
         onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void
     ) -> any DulcetLibraryWindowSubscribing {
-        let fields = query.request
         let listener = DulcetCoreWindowListener { [weak self] publication in
             // Reconcile after live metadata changes; local download status publications do not
             // enqueue the whole personal library again.
@@ -1090,18 +1089,23 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
             onPublication(publication)
         }
         let subscription = client.subscribeLibraryWindow(
-            request: AppleLibraryWindowRequest(
-                kind: fields.kind,
-                rawId: fields.rawID,
-                listType: fields.listType,
-                genre: fields.genre,
-                fromYear: fields.listType == "byYear" ? 9999 : 0,
-                toYear: fields.listType == "byYear" ? 1 : 0,
-                musicFolderId: nil
-            ),
+            request: Self.request(query),
             listener: listener
         )
         return DulcetCoreWindowSubscription(subscription: subscription, listener: listener)
+    }
+
+    nonisolated fileprivate static func request(_ query: DulcetLibraryQuery) -> AppleLibraryWindowRequest {
+        let fields = query.request
+        return AppleLibraryWindowRequest(
+            kind: fields.kind,
+            rawId: fields.rawID,
+            listType: fields.listType,
+            genre: fields.genre,
+            fromYear: fields.listType == "byYear" ? 9999 : 0,
+            toYear: fields.listType == "byYear" ? 1 : 0,
+            musicFolderId: nil
+        )
     }
 
     func subscribeSearch(
@@ -1312,6 +1316,52 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
 
 // Unchecked: the closure is immutable and entered on the main thread, where the facade delivers
 // (spec §16.18); `rows` and `copies` are used only on the reader's thread; the lock guards the rest.
+extension DulcetCoreLibraryReader: DulcetStoredPageReading {
+    func readStoredPages(_ queries: [DulcetLibraryQuery]) -> DulcetStoredPages {
+        let pages = DulcetStoredPages(queries)
+        DulcetCoreStoredPageRead(client: client, pages: pages).open(queries, areLast: false)
+        return pages
+    }
+}
+
+/// One reading of the stored pages, on the reader's thread from its first answer to its last. The
+/// reader is offline then, so an open window answers once, from the device, and asks for nothing.
+private final class DulcetCoreStoredPageRead: @unchecked Sendable {
+    private let client: AppleLibraryReaderClient
+    private let pages: DulcetStoredPages
+    private let lock = NSLock()
+    private var subscriptions: [AppleLibraryWindowSubscription] = []
+
+    init(client: AppleLibraryReaderClient, pages: DulcetStoredPages) { self.client = client; self.pages = pages }
+
+    func open(_ queries: [DulcetLibraryQuery], areLast: Bool) {
+        for query in queries {
+            let listener = DulcetCoreStoredWindowListener { [self] window in
+                guard pages.take(window, for: query) else { return }
+                let artists = areLast ? [] : pages.cardArtists
+                if artists.isEmpty { finish() } else { pages.expect(artists); open(artists, areLast: true) }
+            }
+            let subscription = client.subscribeLibraryWindow(request: DulcetCoreLibraryReader.request(query), listener: listener)
+            lock.withLock { subscriptions.append(subscription) }
+        }
+    }
+
+    private func finish() {
+        pages.finish()
+        // The subscriptions hold this until they close.
+        Task { @MainActor [self] in
+            for subscription in lock.withLock({ defer { subscriptions = [] }; return subscriptions }) { subscription.close() }
+        }
+    }
+}
+
+private final class DulcetCoreStoredWindowListener: NSObject, AppleLibraryWindowListener, @unchecked Sendable {
+    private let handler: (DulcetLibraryWindow) -> Void
+    init(handler: @escaping (DulcetLibraryWindow) -> Void) { self.handler = handler }
+    func prepareWindowPublication(publication: AppleLibraryWindowPublication) { handler(DulcetCoreLibraryReader.copy(publication)) }
+    func onWindowPublication(publication: AppleLibraryWindowPublication) {}
+}
+
 private final class DulcetCoreWindowListener: NSObject, AppleLibraryWindowListener, @unchecked Sendable {
     private let handler: @MainActor (DulcetLibraryWindow) -> Void
     /// The last publication's rows and their copies. The core hands out the same object for a row

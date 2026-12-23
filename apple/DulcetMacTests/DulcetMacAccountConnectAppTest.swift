@@ -75,7 +75,7 @@ final class DulcetMacAccountConnectAppTest: XCTestCase {
         window.isReleasedWhenClosed = false
         window.toolbarStyle = .unifiedCompact
         window.contentView = hostingView
-        // Fit the runner display before the toolbar and the result table's first layout.
+        // Fit the runner display before the toolbar's first layout.
         window.setFrame(NSRect(x: 0, y: 60, width: 1024, height: 677), display: true)
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
@@ -113,7 +113,6 @@ final class DulcetMacAccountConnectAppTest: XCTestCase {
             "Threshold Boundary, Dulcet Fixtures, Album",
         ]
         hostingView.layoutSubtreeIfNeeded()
-        reportSearchRealization(root: hostingView, phase: "before-typing")
         try sendText(query, to: window)
         try await waitUntil(
             timeout: .seconds(5),
@@ -148,7 +147,6 @@ final class DulcetMacAccountConnectAppTest: XCTestCase {
         XCTAssertTrue(store.snapshot.searchResults.isEmpty,
             "Every row must come from the reader; the legacy search published \(store.snapshot.searchResults.map(\.title))")
         hostingView.layoutSubtreeIfNeeded()
-        reportSearchRealization(root: hostingView, phase: "results-without-recovery")
         let navigationSplit = try XCTUnwrap(
             accessibilityDescendants(in: hostingView).compactMap { $0 as? NSSplitView }.first,
             "The production navigation split must exist"
@@ -192,29 +190,26 @@ final class DulcetMacAccountConnectAppTest: XCTestCase {
         )
         XCTAssertEqual(playback.queueReplacementCount, 0,
             "Rendering the search results must not start a queue before activation")
-        let resultTable = try selectAccessibilityTableRow(rankedElements[canaryRank], in: window)
-        XCTAssertEqual(resultTable.numberOfRows, expectedLabels.count, "Rendered search table row count")
-        XCTAssertEqual(resultTable.selectedRow, canaryRank,
-            "Selecting dulcet.search.result.\(canaryRank) must select that rank's row, not another")
-        XCTAssertTrue(window.makeFirstResponder(resultTable),
-            "dulcet.search.result.\(canaryRank) table rejected focus; responder=\(String(describing: window.firstResponder))")
-        try sendKey(.returnKey, to: window)
+        let canary = try XCTUnwrap(rankedElements[canaryRank] as? NSObject)
+        let playRow = #selector(NSAccessibilityProtocol.accessibilityPerformPress)
+        XCTAssertTrue(canary.responds(to: playRow), "dulcet.search.result.\(canaryRank) does not answer AXPress")
+        _ = canary.perform(playRow)
         try await waitUntil(
             timeout: .seconds(10),
-            failureMessage: "Return on dulcet.search.result.\(canaryRank): queueReplacements=\(playback.queueReplacementCount) state=\(store.snapshot.state) nowPlaying=\(String(describing: store.snapshot.nowPlaying?.current.title)); expected one search queue and \(canaryTitle)"
+            failureMessage: "Pressing dulcet.search.result.\(canaryRank): queueReplacements=\(playback.queueReplacementCount) state=\(store.snapshot.state) nowPlaying=\(String(describing: store.snapshot.nowPlaying?.current.title)); expected one search queue and \(canaryTitle)"
         ) {
             store.snapshot.nowPlaying?.current.title == canaryTitle
         }
         // Playing leaves the results showing; the now-playing bar says what is playing.
         XCTAssertEqual(store.snapshot.selectedDestination, .search,
-            "Return on a result must play it without navigating away from the results")
+            "Pressing a result must play it without navigating away from the results")
         XCTAssertEqual(Set(renderedSearchLabels(in: hostingView)), expectedLabels,
             "Results stay on screen while playing")
 
         XCTAssertEqual(playback.queueReplacementCount, 1,
-            "Return on rank \(canaryRank) must replace/play exactly one queue")
+            "Pressing rank \(canaryRank) must replace/play exactly one queue")
         let intent = try XCTUnwrap(playback.lastIntent,
-            "Return on dulcet.search.result.\(canaryRank): no playback intent; queueReplacements=\(playback.queueReplacementCount)")
+            "Pressing dulcet.search.result.\(canaryRank): no playback intent; queueReplacements=\(playback.queueReplacementCount)")
         XCTAssertEqual(intent.sourceKind, .search, "Activated queue source kind")
         XCTAssertNil(intent.sourceID, "Search queue must not carry a container source ID")
         XCTAssertEqual(intent.sourceDisplayName, "Search", "Activated queue source display name")
@@ -262,7 +257,7 @@ final class DulcetMacAccountConnectAppTest: XCTestCase {
         XCTAssertEqual(accessibilityLabel(nowPlayingTitle), canaryTitle, "dulcet.now-playing.title rendered text")
         print(
             "MACOS SEARCH UI OBSERVED source=reader query=typed ranks=\(observedLabels)"
-                + " result-count=\(resultTable.numberOfRows) activated-rank=\(canaryRank) activation=return"
+                + " result-count=\(observedLabels.count) activated-rank=\(canaryRank) activation=press"
                 + " queue=\(intent.tracks.map(\.title)) start-index=\(startIndex)"
                 + " queue-replacements=\(playback.queueReplacementCount) source=search now-playing=\(canaryTitle)"
         )
@@ -1476,116 +1471,12 @@ final class DulcetMacAccountConnectAppTest: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         } while clock.now < deadline
         let elements = accessibilityDescendants(in: root)
-        reportSearchRealization(root: root, phase: "lookup-timeout")
         let diagnostic = elements.map {
             "\(type(of: $0)):id=\(accessibilityIdentifier($0) ?? "nil"):label=\(accessibilityLabel($0) ?? "nil")"
         }.joined(separator: "; ")
         throw SearchHostedAppTestError.missingAccessibilityElement(
-            "\(identifier); count=\(elements.count); geometry=\(realizationGeometryDiagnostic(root: root, elements: elements)); tree=\(diagnostic)"
+            "\(identifier); count=\(elements.count); window=\(root.window.map { "\($0.frame)" } ?? "no-window"); tree=\(diagnostic)"
         )
-    }
-
-    /// Compact legacy summary. See reportSearchRealization for native rows and ancestor clipping;
-    /// documentVisibleRect and the presence of AX row proxies do not establish realization.
-    private func realizationGeometryDiagnostic(root: NSView, elements: [Any]) -> String {
-        let table = elements.first {
-            String(describing: type(of: $0)).contains("OutlineTableView")
-        } as? NSTableView
-        let tableDescription: String
-        if let table {
-            let visible = table.enclosingScrollView?.documentVisibleRect ?? table.visibleRect
-            tableDescription = "tableFrame=\(table.frame) numberOfRows=\(table.numberOfRows)"
-                + " documentVisibleRect=\(visible)"
-        } else {
-            tableDescription = "no-table-resolved"
-        }
-        let realizedRanks = elements.compactMap { accessibilityIdentifier($0) }
-            .filter { $0.hasPrefix("dulcet.search.result.") }
-            .sorted()
-        return "window=\(root.window.map { "\($0.frame)" } ?? "no-window") hostingView=\(root.frame)"
-            + " backingScaleFactor=\(root.window?.backingScaleFactor ?? -1) \(tableDescription)"
-            + " realizedRanks=\(realizedRanks)"
-    }
-
-    /// Observation only: never ask AppKit to manufacture a row or cell. AX getters can themselves
-    /// materialize AX proxies, so native row/cell presence is sampled BEFORE walking those getters.
-    /// Keep row indices, object identities, and graph paths: the lookup walk's LIFO order is not
-    /// visual order, and an NSOutlineRow proxy alone does not prove a native row view exists.
-    private func reportSearchRealization(root: NSView, phase: String) {
-        func tag(_ value: Any) -> String {
-            "\(type(of: value))@\(ObjectIdentifier(value as AnyObject))"
-        }
-        func nativeViews(_ view: NSView) -> [NSView] {
-            [view] + view.subviews.flatMap { nativeViews($0) }
-        }
-        let prefix = "MACOS SEARCH PROBE \(phase)"
-        let window = root.window
-        print("\(prefix) os=\(ProcessInfo.processInfo.operatingSystemVersionString) window=\(String(describing: window?.frame)) root=\(root.frame) screen=\(String(describing: window?.screen?.frame)) screenVisible=\(String(describing: window?.screen?.visibleFrame)) scale=\(window?.backingScaleFactor ?? -1)")
-        let tables = nativeViews(root).compactMap { $0 as? NSTableView }
-        var nativeAnchors: [(Any, String)] = []
-        for table in tables {
-            print("\(prefix) TABLE \(tag(table)) rows=\(table.numberOfRows) columns=\(table.numberOfColumns) rowHeight=\(table.rowHeight) automaticHeights=\(table.usesAutomaticRowHeights) rowsInVisible=\(table.rows(in: table.visibleRect)) bounds=\(table.bounds) visible=\(table.visibleRect) documentVisible=\(String(describing: table.enclosingScrollView?.documentVisibleRect))")
-            var ancestor: NSView? = table
-            while let view = ancestor {
-                print("\(prefix) ANCESTOR \(tag(view)) frame=\(view.frame) bounds=\(view.bounds) visible=\(view.visibleRect) flipped=\(view.isFlipped) hidden=\(view.isHiddenOrHasHiddenAncestor) windowRect=\(view.convert(view.bounds, to: nil))")
-                ancestor = view.superview
-            }
-            for row in 0..<table.numberOfRows {
-                let rowView = table.rowView(atRow: row, makeIfNecessary: false)
-                if let rowView { nativeAnchors.append((rowView, "nativeTable[\(tag(table))].row[\(row)]")) }
-                let rect = table.rect(ofRow: row)
-                let screenRect = window?.convertToScreen(table.convert(rect, to: nil)) ?? .zero
-                print("\(prefix) ROW table=\(tag(table)) index=\(row) rect=\(rect) screenRect=\(screenRect) intersectsVisible=\(rect.intersects(table.visibleRect)) native=\(rowView.map { tag($0) } ?? "nil") group=\(String(describing: rowView?.isGroupRowStyle))")
-                for column in 0..<table.numberOfColumns {
-                    let cell = table.view(atColumn: column, row: row, makeIfNecessary: false)
-                    if let cell { nativeAnchors.append((cell, "nativeTable[\(tag(table))].row[\(row)].cell[\(column)]")) }
-                    print("\(prefix) CELL table=\(tag(table)) row=\(row) column=\(column) native=\(cell.map { tag($0) } ?? "nil")")
-                }
-            }
-        }
-        let original = accessibilityDescendants(in: root)
-        let before = original.compactMap { accessibilityIdentifier($0) }
-            .filter { $0.hasPrefix("dulcet.search.result.") }.sorted()
-        print("\(prefix) beforeGraphRanks=\(before)")
-        let originalIDs = Set(original.map { ObjectIdentifier($0 as AnyObject) })
-        // Retain objects throughout the traversal, preventing temporary proxy addresses from reuse.
-        var retained: [Any] = []
-        var visited = Set<ObjectIdentifier>()
-        var pending: [(Any, String)] = [(root, "root"), (NSApp, "application")]
-        pending += NSApp.windows.enumerated().map { ($0.element, "window[\($0.offset)]") }
-        pending += nativeAnchors
-        let edges = ["accessibilityChildren", "accessibilityRows", "accessibilityVisibleRows",
-                     "accessibilityColumns", "accessibilityContents"]
-        while let (current, path) = pending.popLast() {
-            guard visited.insert(ObjectIdentifier(current as AnyObject)).inserted else { continue }
-            retained.append(current)
-            let identifier = accessibilityIdentifier(current)
-            let label = accessibilityLabel(current)
-            let frame = (current as? NSAccessibilityElementProtocol)?.accessibilityFrame()
-            let parent = accessibilityObjectValue("accessibilityParent", of: current)
-            print("\(prefix) NODE \(tag(current)) path=\(path) inLookup=\(originalIDs.contains(ObjectIdentifier(current as AnyObject))) id=\(identifier ?? "nil") label=\(label ?? "nil") role=\(String(describing: accessibilityObjectValue("accessibilityRole", of: current))) frame=\(String(describing: frame)) parent=\(parent.map { tag($0) } ?? "nil")")
-            var links: [(Any, String)] = []
-            for edge in edges {
-                let children = accessibilityObjectValue(edge, of: current) as? [Any] ?? []
-                for (index, child) in children.enumerated() {
-                    print("\(prefix) EDGE \(tag(current)) \(edge)[\(index)]=\(tag(child))")
-                    links.append((child, "\(path).\(edge)[\(index)]"))
-                }
-            }
-            if let view = current as? NSView {
-                links += view.subviews.enumerated().map { ($0.element, "\(path).subviews[\($0.offset)]") }
-            }
-            pending.append(contentsOf: links.reversed())
-        }
-        let after = accessibilityDescendants(in: root).compactMap { accessibilityIdentifier($0) }
-            .filter { $0.hasPrefix("dulcet.search.result.") }.sorted()
-        print("\(prefix) END nodes=\(retained.count) afterProbeRanks=\(after)")
-        for table in tables {
-            let rows = (0..<table.numberOfRows).map {
-                "\($0):\(table.rowView(atRow: $0, makeIfNecessary: false).map { tag($0) } ?? "nil")"
-            }
-            print("\(prefix) afterProbeNative table=\(tag(table)) rows=\(rows)")
-        }
     }
 
     /// The accessibility labels of every rendered search row, in rank order.

@@ -26,6 +26,9 @@ public struct DulcetRootView: View {
             store.sidebarListsLibrary = true
             store.searchKeepsPages = true
         }
+#elseif os(iOS)
+        // A search result opens inside Search at every width, so a resized window keeps it.
+        if !store.searchKeepsPages { store.searchKeepsPages = true }
 #endif
     }
 
@@ -55,7 +58,7 @@ public struct DulcetRootView: View {
 
     public var body: some View {
 #if os(macOS)
-        Group {
+        DulcetMacSetSize(smallest: DulcetMetrics.macSmallestWindow) {
             if variant == .deliberatelyBadControl {
                 DulcetDeliberatelyBadControlView(snapshot: store.snapshot)
             } else {
@@ -66,7 +69,7 @@ public struct DulcetRootView: View {
                     } detail: {
                         // The Mac's now-playing bar floats over the detail column as glass, and
                         // the sidebar keeps the window's full height beside it.
-                        DulcetDestinationStack(store: store, barPlacement: .detailColumn)
+                        DulcetMacSetSize { DulcetDestinationStack(store: store, barPlacement: .detailColumn) }
                     }
                     .navigationSplitViewStyle(.balanced)
                     .modifier(DulcetMacSidePanelColumn(store: store))
@@ -79,7 +82,6 @@ public struct DulcetRootView: View {
         .preferredColorScheme(proofColorScheme)
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)
-        .frame(minWidth: 900, minHeight: 600)
         .background(DulcetMacSpaceKey(store: store))
         .modifier(DulcetMacPlaylistDialogs(store: store))
         .dulcetPlainWindowToolbar()
@@ -150,7 +152,10 @@ private struct DulcetLibrarySessionChrome: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+#if !os(macOS)
+            // The Mac draws them above the player bar, where they cover no title.
             .dulcetLibraryNotices(store: store, isActive: showsLibraryPresentations)
+#endif
             .dulcetSignOutOffer(store: store)
             .dulcetPlaylistSheets(store: store, isActive: showsLibraryPresentations)
             .alert(DulcetStrings.serverReplacementTitle, isPresented: Binding(
@@ -530,13 +535,6 @@ private struct DulcetIOSShell: View {
     static let places: [DulcetSidebarDestination] = [.listenNow, .browse, .radio, .library, .search]
 
     private var compact: Bool { horizontalSizeClass == .compact }
-    /// Whether each place is a tab with its own navigation stack, rather than the detail column
-    /// of a split view that follows the selection.
-    private var usesTabStacks: Bool {
-        if #available(iOS 18.0, *) { return true }
-        return compact
-    }
-    private var usesSystemAccessory: Bool { if #available(iOS 26.1, *) { true } else { false } }
 
     var body: some View {
         // A concrete container keeps the UIKit presenter alive when its shell child changes.
@@ -573,15 +571,6 @@ private struct DulcetIOSShell: View {
             }
         }
 #endif
-        // Split-view destinations inherit from the split presentation owner, which is above
-        // its detail stack. Keep the existing player action and chrome available there too.
-        .environment(\.dulcetPageNowPlayingBar, DulcetOptionalNowPlayingBar(
-            store: store,
-            placement: usesSystemAccessory ? nil : .floating,
-            isSuppressed: store.selectedDestination == .nowPlaying,
-            drawsNotices: true,
-            onOpen: openPlayer
-        ))
         .environment(\.dulcetPlayerTransition, playerTransition)
         .background {
             DulcetPlayerPresenter(
@@ -602,11 +591,10 @@ private struct DulcetIOSShell: View {
                 }
             )
         }
+        .onChange(of: playerTransition.isPresented) { _, covers in store.librarySession?.pagesCovered(covers) }
         // The player carries its own while it is up; this one speaks for the shell under it.
         .dulcetPlaybackFeedback(store: store, isActive: !playerTransition.isPresented)
         .onAppear { DulcetPlayerFrameProbe.startIfRequested(); absorbNowPlayingDestination() }
-        // A search result opens inside Search when Search is a tab with its own stack.
-        .onChange(of: usesTabStacks, initial: true) { _, tabs in store.searchKeepsPages = tabs }
         .onChange(of: store.selectedDestination) { _, _ in absorbNowPlayingDestination() }
         .background {
             DulcetKeyboardShortcuts(store: store, onShowNowPlaying: openPlayer)
@@ -972,8 +960,7 @@ private struct DulcetCompactShell: View {
 /// One navigation stack showing a destination, with library pages pushed onto it.
 ///
 /// In a tab, `tab` names the destination this stack belongs to. Listen Now, Library and Browse
-/// push reader pages, and so does Search where the store's `searchKeepsPages` is on (the tab
-/// bar): a result opens inside Search and Back returns to the same results. Each destination's
+/// push reader pages, and so does Search, whose store keeps its pages (`searchKeepsPages`): a result opens inside Search and Back returns to the same results. Each destination's
 /// stack is kept by the store (`readerPath(for:)`, or `libraryPath` without the reader), which
 /// outlives the stack: a tab switched away from and back, or a split view's detail rebuilt for
 /// another destination, shows the pages it was left on.
@@ -1079,8 +1066,6 @@ struct DulcetDestinationStack: View {
                 stackPage(path)
             }
         }
-        // Concrete NavigationLink destinations need the same page chrome as store routes.
-        .environment(\.dulcetPageNowPlayingBar, bar(drawsNotices: showing))
         // The split detail keeps its navigation owner when a destination changes. Recreating
         // it with an already-pushed path causes SwiftUI to write its initial [] over that push.
         .onAppear(perform: retainLibrary)
@@ -1216,38 +1201,6 @@ struct DulcetDestinationStack: View {
                 store.popLibrary(to: path)
             }
         )
-    }
-}
-
-private struct DulcetPageNowPlayingBarKey: EnvironmentKey {
-    static let defaultValue: DulcetOptionalNowPlayingBar? = nil
-}
-
-private extension EnvironmentValues {
-    var dulcetPageNowPlayingBar: DulcetOptionalNowPlayingBar? {
-        get { self[DulcetPageNowPlayingBarKey.self] }
-        set { self[DulcetPageNowPlayingBarKey.self] = newValue }
-    }
-}
-
-extension View {
-    /// Gives a concrete destination the shell's existing transport and player action.
-    func dulcetPageNowPlayingBar() -> some View {
-        modifier(DulcetInheritedNowPlayingBar())
-    }
-}
-
-private struct DulcetInheritedNowPlayingBar: ViewModifier {
-    @Environment(\.dulcetPageNowPlayingBar) private var bar
-
-    func body(content: Content) -> some View {
-        Group {
-            if let bar { content.modifier(bar) }
-            else { content }
-        }
-        .onChange(of: bar?.store.showsNowPlayingBar, initial: true) { _, required in
-            DulcetUIProofMarkers.detail("pageBar", context: "present=\(bar != nil) required=\(required == true) suppressed=\(bar?.isSuppressed == true) placement=\(String(describing: bar?.placement))")
-        }
     }
 }
 
@@ -1618,6 +1571,9 @@ private struct DulcetStateSurface: View {
                 focusRequested: store.searchFocusRequested,
                 onFocusRequestHandled: store.searchFocusRequestHandled
             )
+#if os(macOS)
+            .modifier(DulcetMacSearchField(text: $store.searchQuery) {})
+#endif
         case .nowPlaying:
             if snapshot.state == .nowPlaying, let player = snapshot.nowPlaying {
                 DulcetNowPlayingView(

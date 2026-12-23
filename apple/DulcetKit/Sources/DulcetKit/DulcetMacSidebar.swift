@@ -38,7 +38,11 @@ struct DulcetMacSidebar: View {
                 collapsed: collapsed,
                 rowHeight: rowHeight,
                 headingHeight: headingHeight,
-                onChoose: store.chooseSidebarRow,
+                onChoose: { row, byClick in
+                    // As in Music, a click on Search is ready for typing.
+                    if byClick, row == .destination(.search) { store.askForSearchFocus() }
+                    store.chooseSidebarRow(row)
+                },
                 onCollapse: collapse,
                 onDrop: { addition, playlist in store.playlistEditor?.perform(addition.edit(into: playlist.id.rawID)) }
             ) { section, entry, isLit in

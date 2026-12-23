@@ -3043,6 +3043,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         selectNowPlaying: Bool = false
     ) {
         latestPlaybackPresentation = presentation
+        presentation.nowPlaying.map { librarySession?.played($0) }
         let destination = selectNowPlaying ? .nowPlaying : currentSnapshot.selectedDestination
         let state: DulcetPresentationState
         if destination == .nowPlaying {
@@ -3212,6 +3213,28 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         guard reference.serverID == providerInstanceID, accountRemovalID == nil else { return nil }
         guard let key = pictureKey(for: reference, bucket: sizeBucket, otherSizes: allowingOtherSizes) else { return nil }
         return artworkMemoryCache.image(for: key, allowingOtherSizes: false)
+    }
+
+    public func bringStoredArtwork(_ pictures: [(reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket)], within limit: Duration) {
+        guard let providerInstanceID, accountRemovalID == nil, let fetcher = artworkFetcher as? any DulcetStoredArtworkReading else { return }
+        let keys = Set(pictures.compactMap { picture -> DulcetArtworkCacheKey? in
+            guard picture.reference.serverID == providerInstanceID,
+                  let key = picture.reference.artworkKey ?? picture.reference.owners.lazy.compactMap({ self.ownerArtworkKeys[$0] }).first
+            else { return nil }
+            return DulcetArtworkCacheKey(serverID: providerInstanceID, artworkKey: key, sizeBucket: picture.bucket)
+        }).filter { artworkMemoryCache.data(for: $0) == nil }
+        guard !keys.isEmpty else { return }
+        let read = fetcher.storedArtworkReader(serverID: providerInstanceID)
+        let found = DulcetStoredArtwork(count: keys.count)
+        for key in keys {
+            Task.detached(priority: .userInitiated) {
+                guard let data = await read(key),
+                      let image = await DulcetArtworkMemoryCache.decodeOffMain(data, maximumPixelSize: key.sizeBucket.rawValue)
+                else { return found.add(nil) }
+                found.add((key, data, image))
+            }
+        }
+        for (key, data, image) in found.pictures(within: limit) { artworkMemoryCache.insert(data, image: image, for: key) }
     }
 
     private func pictureKey(for reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket,

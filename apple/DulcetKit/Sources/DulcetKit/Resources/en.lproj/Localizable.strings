@@ -128,9 +128,8 @@
 "search.more.albums" = "More Albums";
 "search.more.artists" = "More Artists";
 "search.more.loading" = "Loading more…";
+"search.topResults" = "Top Results";
 "search.bestMatches" = "Best Matches";
-"search.column.result" = "Result";
-"search.column.type" = "Type";
 "search.kind.album" = "Album";
 "search.kind.artist" = "Artist";
 "search.kind.track" = "Song";
@@ -345,8 +344,10 @@
 "miniPlayer.largeCover" = "Show Large Cover";
 "miniPlayer.smallCover" = "Show Small Cover";
 "find.songs" = "Find in Songs";
+"find.album" = "Find in Album";
 "find.albums" = "Find in Albums";
 "find.artists" = "Find in Artists";
+"find.playlist" = "Find in Playlist";
 "find.playlists" = "Find in All Playlists";
 "reader.section.genres" = "Genres";
 "reader.section.playlists" = "Playlists";

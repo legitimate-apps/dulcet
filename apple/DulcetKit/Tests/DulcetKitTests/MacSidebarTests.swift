@@ -266,7 +266,7 @@ private final class Drag: NSObject, @preconcurrency NSDraggingInfo {
     window.isReleasedWhenClosed = false
     defer { window.close() }
     window.contentView = NSHostingView(rootView: DulcetMacSidebarOutline(
-        sections: content.sections, selection: nil, collapsed: [], rowHeight: 24, headingHeight: 24, onChoose: { _ in },
+        sections: content.sections, selection: nil, collapsed: [], rowHeight: 24, headingHeight: 24, onChoose: { _, _ in },
         onCollapse: { _, _ in }, onDrop: { addition, playlist in dropped.append("\(addition.id) \(playlist.id.rawID)") }
     ) { _, entry, _ in Text(entry?.title ?? "") })
     window.contentView?.layoutSubtreeIfNeeded()

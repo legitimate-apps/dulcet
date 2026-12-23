@@ -136,6 +136,12 @@ extension DulcetMetrics {
     /// The Mac's Songs table: rows and type as dense as Music's, before Dynamic Type scaling.
     static let macSongTableRowHeight: CGFloat = 22
     static let macSongTableFontSize: CGFloat = 12
+    /// A playlist's songs on the Mac, in columns once the page is wide enough: what Artist and Album take of
+    /// it. The system's list keeps `macListRowMargin` free on both sides of a row by itself.
+    static let macListColumnsMinWidth: CGFloat = 620
+    static let macListArtistShare: CGFloat = 0.22
+    static let macListAlbumShare: CGFloat = 0.28
+    static let macListRowMargin: CGFloat = 8
     /// Lyrics or Up Next beside a page on the Mac.
     static let macSidePanelMinWidth: CGFloat = 220
     static let macMiniPlayerWidth: CGFloat = 300
@@ -182,6 +188,16 @@ extension DulcetMetrics {
 
     /// A detail header's artwork beside its text at regular width (`DulcetDetailHeader`).
     static let detailHeaderArtworkSize: CGFloat = 220
+    /// The same on a Mac page at least `macWideDetailWidth` wide, as large as Music's.
+    static let macWideDetailArtworkSize: CGFloat = 270
+    static let macWideDetailWidth: CGFloat = 760
+    static let macSmallestWindow = CGSize(width: 900, height: 600)
+    /// An artist without a photo gets a band of colour across the Mac's page, and no less than that with one.
+    static let macArtistBandHeight: CGFloat = 240
+    /// How much of what a wide page cuts from an artist's photo comes off its top.
+    static let macArtistPhotoCutFromTop: CGFloat = 0.25
+    /// Play and Shuffle on a Mac detail page keep one width whatever they say.
+    static let macDetailActionMinWidth: CGFloat = 88
     /// The largest a stacked detail header's artwork grows, above its centred text.
     static let detailHeaderStackedArtworkMaxSize: CGFloat = 260
     /// The stacked artwork's cap at accessibility text sizes, so Play stays on a phone's first screen.
