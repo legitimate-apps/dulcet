@@ -1820,15 +1820,16 @@ itself; FLAC (§12.7) and a converted MP3 have sizes of their own.
   256 KiB, or 128 KiB when 256 KiB would take more than two seconds.
 - **The link** is judged by the last range of at least 64 KiB that came over the network, for a minute or until
   the network changes: how long it was until the answer began, and how fast the bytes then came. It is timed
-  where the bytes arrive, so what AVFoundation gets from memory does not count, and neither does a range that a
-  pause fell into or that was asked for on the network before.
+  where the bytes arrive, so what AVFoundation gets from memory does not count, and neither does a range that
+  met a pause, whether it was on its way or began then, or that was asked for on the network before.
 - **A later range** is the largest that is here within 1.5 s, or within the music still to come less two seconds,
   and at most twice as long as the one before; behind a quick opening it can be 1 MiB at once. The music still to
   come is counted from what the listener has really heard, and afresh after a jump. While nothing is known of the
   link, and for a song that is only being prepared on a slow one, it is 128 KiB.
-- **Before the first sound** the range behind the opening follows that rule, and every further one is twice as
-  long as the one before, whatever the link: a large cover comes first then, and small ranges would only make it
-  take longer.
+- **Before the first sound,** unless the listener has jumped, the range behind the opening follows that rule, and
+  every further one is at least twice as long as the one before, up to 1 MiB, whatever the link: a large cover
+  comes first then, and small ranges would only make it take longer. That holds as well for the index of an M4A
+  that stands behind the music, where AVFoundation asks for it at its own place, beginning with 128 KiB.
 - **No range is smaller than the smallest, up to 1 MiB, that lasts as long as it takes,** for the song would fall
   behind with every one of them; that can be more than twice the one before. Where none lasts that long, or
   where it would bring over 15 s more silence than a range of 256 KiB, it is at least 256 KiB. So on a link barely
