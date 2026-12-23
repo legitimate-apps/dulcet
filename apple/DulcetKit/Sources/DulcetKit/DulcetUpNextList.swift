@@ -6,6 +6,7 @@ enum DulcetQueueStrings {
     static let nothingUpNext = text("queue.nothingUpNext", "Nothing Up Next")
     static let clear = text("queue.clear", "Clear")
     static let remove = text("queue.remove", "Remove")
+    static let removeFromQueue = text("queue.removeFromQueue", "Remove from Queue")
     static let reorder = text("queue.reorder", "Reorder")
     static let playNow = text("queue.playNow", "Play Now")
     static let playNext = text("queue.playNext", "Play Next")
@@ -45,6 +46,10 @@ public struct DulcetUpNextSection: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let autoplay: DulcetAutoplayToggle?
     var showsEmptyState = true
+#if os(macOS)
+    /// The rows chosen in the list that holds this section, and what a chosen row stands on.
+    var chosen = DulcetMacQueueChoice()
+#endif
 #if os(iOS)
     @Environment(\.editMode) private var editMode
     /// The drag a row's handle is making, and every row's frame for it to measure against.
@@ -111,10 +116,9 @@ public struct DulcetUpNextSection: View {
             row(entry, offset: offset)
         }
         .onMove { source, destination in
-            if let intent = model.moveIntent(fromOffsets: source, toOffset: destination) {
-                DulcetHaptic.reorder.play()
-                onEdit(intent)
-            }
+            let moves = model.moveIntents(fromOffsets: source, toOffset: destination)
+            if !moves.isEmpty { DulcetHaptic.reorder.play() }
+            moves.forEach(onEdit)
         }
 #if os(macOS)
         .onDelete { offsets in
@@ -265,7 +269,13 @@ public struct DulcetUpNextSection: View {
             activationIdentifier: "dulcet.upNext.row.\(offset)",
             moreIdentifier: "dulcet.upNext.more.\(offset)",
             onActivate: { onEdit(model.jumpIntent(to: entry)) },
-            menuActions: { rowActions(entry, offset: offset) },
+            menuActions: {
+#if os(macOS)
+                DulcetMacQueueMenu(entries: [entry], removes: true, onEdit: onEdit)
+#else
+                rowActions(entry, offset: offset)
+#endif
+            },
             editingActions: {
                 HStack(spacing: DulcetSpacing.sm) {
                     Button(role: .destructive) { remove(entry.id) } label: {
@@ -295,6 +305,9 @@ public struct DulcetUpNextSection: View {
             },
             reorderHandle: platformReorderHandle(entryID: entry.id)
         )
+#if os(macOS)
+        .standing(on: chosen.surface(of: entry.id))
+#endif
         // Keep named moves available when a listener uses the row without its handle.
         // On iOS the swipe action exposes Remove, and Edit has its own removal button.
         .accessibilityActions {
@@ -348,6 +361,7 @@ public struct DulcetUpNextSection: View {
         }
     }
 
+#if !os(macOS)
     @ViewBuilder
     private func rowActions(_ entry: DulcetQueueEntry, offset: Int) -> some View {
             Button(DulcetQueueStrings.playNow) { onEdit(model.jumpIntent(to: entry)) }
@@ -367,6 +381,7 @@ public struct DulcetUpNextSection: View {
             }
             Button(DulcetQueueStrings.remove, role: .destructive) { remove(entry.id) }
     }
+#endif
 
     private func remove(_ id: DulcetQueueEntryID) {
         DulcetHaptic.remove.play()
@@ -523,6 +538,9 @@ struct DulcetAutoplaySection: View {
     private let model: DulcetUpNextModel
     private let toggle: DulcetAutoplayToggle
     private let onEdit: (DulcetQueueEditIntent) -> Void
+#if os(macOS)
+    var chosen = DulcetMacQueueChoice()
+#endif
 
     init(nowPlaying: DulcetNowPlaying?, toggle: DulcetAutoplayToggle, onEdit: @escaping (DulcetQueueEditIntent) -> Void) {
         model = DulcetUpNextModel(nowPlaying: nowPlaying)
@@ -585,11 +603,18 @@ struct DulcetAutoplaySection: View {
             moreIdentifier: "dulcet.upNext.autoplay.more.\(offset)",
             onActivate: { onEdit(model.jumpIntent(to: entry)) },
             menuActions: {
+#if os(macOS)
+                DulcetMacQueueMenu(entries: [entry], removes: true, onEdit: onEdit)
+#else
                 Button(DulcetQueueStrings.remove, role: .destructive) { removeAutoplay(offset: offset) }
+#endif
             },
             editingActions: { EmptyView() },
             reorderHandle: platformFlickArea(offset: offset)
         )
+#if os(macOS)
+        .standing(on: chosen.surface(of: entry.id))
+#endif
 #if os(iOS)
         .background {
             if !isEditing && !dynamicTypeSize.isAccessibilitySize {
@@ -676,6 +701,12 @@ public struct DulcetUpNextList: View {
     @State private var lift = DulcetQueueLift()
     @State private var listFrame: CGRect = .zero
 #endif
+#if os(macOS)
+    /// The rows chosen, as in Music's Playing Next: a click chooses one, Shift and Command several.
+    @State private var selection: Set<DulcetQueueEntryID> = []
+    @FocusState private var hasKeyboard: Bool
+    @Environment(\.controlActiveState) private var controlActiveState
+#endif
 
     public init(
         nowPlaying: DulcetNowPlaying?,
@@ -757,44 +788,37 @@ public struct DulcetUpNextList: View {
         }
     }
 
+#if os(macOS)
     private var list: some View {
-        List {
-            if showsCurrentTrack, let current = nowPlaying {
-                Section(DulcetStrings.nowPlaying) {
-                    HStack(spacing: DulcetSpacing.sm) {
-                        DulcetArtworkView(artwork: current.current.artwork, size: 48)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(current.current.title).font(.headline).lineLimit(2)
-                            Text(DulcetStrings.artistNames(current.current.artistNames))
-                                .font(.subheadline)
-                                .dulcetForeground(.primaryTextOnWindow)
-                                .lineLimit(2)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: current.isPlaying ? "waveform" : "play.fill")
-                            .accessibilityHidden(true)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.isSelected)
-                    .accessibilityIdentifier("dulcet.upNext.current")
-                    .listRowBackground(Color.clear)
-                    .dulcetQueueRowInsets()
+        let model = DulcetUpNextModel(nowPlaying: nowPlaying)
+        let entries = model.upcoming + model.autoplay + model.recentHistory
+        return List(selection: $selection) { sections }
+            .listStyle(.plain)
+            .background { DulcetMacListKeepsOwnFill() }
+            .focused($hasKeyboard)
+            .contextMenu(forSelectionType: DulcetQueueEntryID.self) { ids in
+                let chosen = entries.filter { ids.contains($0.id) }
+                if !chosen.isEmpty {
+                    DulcetMacQueueMenu(entries: chosen, removes: !chosen.contains(where: model.history.contains), onEdit: onEdit)
                 }
+            } primaryAction: { ids in
+                if let entry = entries.first(where: { ids.contains($0.id) }) { onEdit(model.jumpIntent(to: entry)) }
             }
-            upcomingSection
-                .listRowBackground(Color.clear)
-                .dulcetQueueRowInsets()
-            if let autoplay, autoplay.isOn {
-                DulcetAutoplaySection(nowPlaying: nowPlaying, toggle: autoplay, onEdit: onEdit)
-                    .listRowBackground(Color.clear)
-                    .dulcetQueueRowInsets()
+            .onDeleteCommand {
+                let removed = (model.upcoming + model.autoplay).filter { selection.contains($0.id) }
+                if !removed.isEmpty { DulcetHaptic.remove.play() }
+                removed.forEach { onEdit(.remove($0.id)) }
             }
-#if !os(tvOS)
-            DulcetQueueHistorySection(nowPlaying: nowPlaying, onEdit: onEdit)
-                .listRowBackground(Color.clear)
-                .dulcetQueueRowInsets()
-#endif
-        }
+            .onChange(of: entries.map(\.id)) { _, ids in selection.formIntersection(ids) }
+            .accessibilityIdentifier("dulcet.upNext")
+    }
+
+    private var chosen: DulcetMacQueueChoice {
+        DulcetMacQueueChoice(rows: selection, hasKeyboard: hasKeyboard && controlActiveState == .key)
+    }
+#else
+    private var list: some View {
+        List { sections }
         // Rows on the player's own background, as the system player's queue: the default style
         // drew an inset card in the dark appearance and bare rows in the light one.
 #if !os(tvOS)
@@ -807,6 +831,63 @@ public struct DulcetUpNextList: View {
 #endif
         .accessibilityIdentifier("dulcet.upNext")
     }
+#endif
+
+    @ViewBuilder private var sections: some View {
+        if showsCurrentTrack, let current = nowPlaying {
+            Section(DulcetStrings.nowPlaying) {
+                HStack(spacing: DulcetSpacing.sm) {
+                    DulcetArtworkView(artwork: current.current.artwork, size: 48)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(current.current.title).font(.headline).lineLimit(2)
+                        Text(DulcetStrings.artistNames(current.current.artistNames))
+                            .font(.subheadline)
+                            .dulcetForeground(.primaryTextOnWindow)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: current.isPlaying ? "waveform" : "play.fill")
+                        .accessibilityHidden(true)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isSelected)
+                .accessibilityIdentifier("dulcet.upNext.current")
+                .listRowBackground(Color.clear)
+                .dulcetQueueRowInsets()
+            }
+        }
+        upcomingSection
+            .listRowBackground(Color.clear)
+            .dulcetQueueRowInsets()
+        if let autoplay, autoplay.isOn {
+            autoplaySection(autoplay)
+                .listRowBackground(Color.clear)
+                .dulcetQueueRowInsets()
+        }
+#if !os(tvOS)
+        historySection
+            .listRowBackground(Color.clear)
+            .dulcetQueueRowInsets()
+#endif
+    }
+
+    private func autoplaySection(_ toggle: DulcetAutoplayToggle) -> DulcetAutoplaySection {
+        var section = DulcetAutoplaySection(nowPlaying: nowPlaying, toggle: toggle, onEdit: onEdit)
+#if os(macOS)
+        section.chosen = chosen
+#endif
+        return section
+    }
+
+#if !os(tvOS)
+    private var historySection: DulcetQueueHistorySection {
+        var section = DulcetQueueHistorySection(nowPlaying: nowPlaying, onEdit: onEdit)
+#if os(macOS)
+        section.chosen = chosen
+#endif
+        return section
+    }
+#endif
 
 #if os(iOS)
     /// The held row, where the finger holds it: its place when lifted, moved by the finger's
@@ -853,6 +934,9 @@ public struct DulcetUpNextList: View {
         section.lift = lift
         section.currentNowPlaying = currentNowPlaying
 #endif
+#if os(macOS)
+        section.chosen = chosen
+#endif
         // AutoPlay's rows answer an empty queue; with none, a list holding only Previously Played
         // or the current track still says so (OBSERVED on iPhone and iPad: a bare header).
         section.showsEmptyState = autoplay?.isOn != true || DulcetUpNextModel(nowPlaying: nowPlaying).autoplay.isEmpty
@@ -870,7 +954,13 @@ public struct DulcetUpNextList: View {
 struct DulcetQueueHistorySection: View {
     private let model: DulcetUpNextModel
     private let onEdit: (DulcetQueueEditIntent) -> Void
+#if os(macOS)
+    var chosen = DulcetMacQueueChoice()
+#endif
     @State private var expanded = false
+#if os(macOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+#endif
 
     init(nowPlaying: DulcetNowPlaying?, onEdit: @escaping (DulcetQueueEditIntent) -> Void) {
         model = DulcetUpNextModel(nowPlaying: nowPlaying)
@@ -883,6 +973,20 @@ struct DulcetQueueHistorySection: View {
                 // A disclosure group, so VoiceOver reads it as expanded or collapsed.
                 DisclosureGroup(isExpanded: $expanded) {
                     ForEach(Array(model.recentHistory.enumerated()), id: \.element.id) { offset, entry in
+#if os(macOS)
+                        DulcetPlayerQueueRow(
+                            track: entry.track,
+                            sourceDisplayName: model.sourceDisplayName,
+                            accessibilityLayout: dynamicTypeSize.isAccessibilitySize,
+                            isEditing: false,
+                            activationIdentifier: "dulcet.history.row.\(offset)",
+                            moreIdentifier: "dulcet.history.more.\(offset)",
+                            onActivate: { onEdit(model.jumpIntent(to: entry)) },
+                            menuActions: { DulcetMacQueueMenu(entries: [entry], removes: false, onEdit: onEdit) },
+                            editingActions: { EmptyView() }
+                        )
+                        .standing(on: chosen.surface(of: entry.id))
+#else
                         Button {
                             DulcetUIProofMarkers.record("history-jump:\(offset)")
                             onEdit(model.jumpIntent(to: entry))
@@ -902,6 +1006,7 @@ struct DulcetQueueHistorySection: View {
                         .dulcetHoverEffect()
                         .accessibilityHint(DulcetQueueStrings.playAgain)
                         .accessibilityIdentifier("dulcet.history.row.\(offset)")
+#endif
                     }
                 } label: {
                     Text(DulcetQueueStrings.previouslyPlayed)

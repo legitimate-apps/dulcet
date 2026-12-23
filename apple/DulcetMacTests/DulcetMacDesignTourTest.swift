@@ -431,7 +431,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
         }
         await step("first-run-search") {
             store.selectDestination(.search)
-            return (try? await waitForSearchToolbarItem(in: window)) != nil
+            return (try? await waitForSearchToolbarField(in: window)) != nil
         }
         await step("now-playing-empty") {
             store.selectDestination(.nowPlaying)
@@ -1200,7 +1200,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
         await step("search-landing") {
             store.selectDestination(.search)
             store.searchQuery = ""
-            return (try? await waitForSearchToolbarItem(in: window)) != nil
+            return (try? await waitForSearchToolbarField(in: window)) != nil
         }
         await step("search") {
             store.selectDestination(.search)

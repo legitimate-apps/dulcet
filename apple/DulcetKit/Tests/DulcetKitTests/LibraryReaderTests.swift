@@ -892,6 +892,52 @@ func anotherAccountsReaderIsMadeOnlyOnceTheOldOneHasStopped() throws {
     #expect(factory.made.last?.account == other)
 }
 
+#if os(macOS)
+/// A page opened again starts with the rows it last showed, and only for the account whose rows they are:
+/// the session names the next account while an open page still holds the last one's.
+@Test @MainActor
+func aPageLeftBeforeStartsWithItsLastRowsForItsOwnAccountOnly() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    let songs = [item("track", "t1"), item("track", "t2")]
+    func opened() -> DulcetLibraryWindowModel {
+        let model = DulcetLibraryWindowModel(query: .songs)
+        model.open(in: session)
+        return model
+    }
+    let left = opened()
+    #expect(left.window == nil)
+    reader.windows.last?.publish(window(songs))
+    left.close()
+
+    let again = opened()
+    #expect(again.window?.items.map(\.id.rawID) == ["t1", "t2"], "the page does not pass through an empty one")
+    reader.windows.last?.publish(window([], freshness: .loading, coverage: nil))
+    #expect(again.window?.items.count == 2, "a reader still looking has nothing better to show")
+    reader.windows.last?.publish(window([songs[1]], sequence: 2))
+    #expect(again.window?.items.map(\.id.rawID) == ["t2"])
+
+    let other = DulcetLibraryReaderAccount(
+        providerInstanceID: "provider-other", normalizedServerURL: "https://other.example.invalid",
+        username: "listener", password: "password", allowLocalHTTP: false)
+    session.open(account: other, mode: .connected)
+    again.close()
+    #expect(opened().window == nil, "one account's rows were kept for another")
+    reader.finishClose()
+    let page = opened()
+    factory.made.last?.windows.last?.publish(window(songs))
+    page.close()
+    let signedOut = try #require(factory.made.last)
+    session.close()
+    signedOut.finishClose()
+    session.open(account: other, mode: .connected)
+    #expect(session.account == other)
+    #expect(opened().window == nil, "an account signed out left its rows behind")
+}
+#endif
+
 @Test @MainActor
 func closeCompletesOnlyAfterTheReadersThreadStopped() throws {
     let factory = RecordingReaderFactory()
@@ -1778,6 +1824,38 @@ func backFromTheMenuBarLeavesOnePageAndOnlyOnTheLibrary() throws {
     #expect(!store.canGoBackInLibrary)
 }
 
+#if !os(tvOS)
+@Test @MainActor
+func searchKeepsItsScopeAndEverywherePagesUntilTheAccountChanges() throws {
+    let saved = DulcetAccountConnectRequest(
+        serverURL: "https://music.example.invalid",
+        username: "listener",
+        password: "fixture-password",
+        allowLocalHTTP: false
+    )
+    let (store, _, _) = readerModeStore(
+        persisted: saved, providerInstanceID: "provider-reader", factory: RecordingReaderFactory())
+    store.searchKeepsPages = true
+    #expect(store.searchScope == .server)
+    store.navigate(to: .search)
+    store.searchScope = .everywhere
+    store.searchQuery = "kali"
+    let artist = DulcetReaderRoute.discover(.artist(mbid: "artist-1"))
+    let album = DulcetReaderRoute.discover(.album(mbid: "album-1", releaseId: nil))
+    store.pushReaderPage(artist)
+    store.pushReaderPage(album)
+    #expect(store.selectedDestination == .search, "an Everywhere page opens inside Search")
+    store.navigate(to: .library)
+    store.navigate(to: .search)
+    #expect(store.readerPath(for: .search) == [artist, album])
+    #expect(store.searchScope == .everywhere)
+    #expect(store.searchQuery == "kali")
+    store.resetReaderNavigation()
+    #expect(store.readerPath(for: .search).isEmpty)
+    #expect(store.searchScope == .server, "another account starts on its own server")
+}
+#endif
+
 @Test @MainActor
 func aSearchResultOpensInsideSearchAndBackReturnsToTheSameResults() throws {
     let saved = DulcetAccountConnectRequest(
@@ -2628,6 +2706,121 @@ func theSavedHeartOfThePlayingTrackStaysFilledBetweenTheRepublicationAndTheOutco
         "saved: filled",
     ], "the heart of a saved track never shows hollow, at any step of the flush (\(screen))")
 }
+
+// MARK: - What was just played, on Home
+
+#if os(iOS) || os(macOS)
+/// Home on screen, as the server last answered it: album "old" was played last.
+@MainActor
+private final class HomeWhilePlaying {
+    let playback = HeartTestPlayback()
+    let store: DulcetPresentationStore
+    let page: DulcetShelfPageModel
+    private let reader: RecordingReader
+
+    init() throws {
+        let factory = RecordingReaderFactory()
+        let session = DulcetLibrarySession(factory: factory)
+        store = DulcetPresentationStore(source: DulcetAccountDataSource(
+            connector: ReaderTestConnector(),
+            credentialStore: ReaderTestCredentials(
+                persisted: DulcetAccountConnectRequest(serverURL: "https://music.example.invalid",
+                    username: "listener", password: "fixture-password", allowLocalHTTP: false),
+                providerInstanceID: "provider-reader"),
+            playbackController: playback, librarySession: session))
+        reader = try #require(factory.made.first)
+        page = try #require(session.homePage)
+        page.appear()
+        for shelf in DulcetListenNowShelf.allCases where shelf != .recent { answer(shelf, []) }
+        answer(.recent, ["old", "older"])
+    }
+
+    func answer(_ shelf: DulcetListenNowShelf, _ albums: [String], sequence: Int = 1) {
+        reader.windows.last { $0.query == .listenNow(shelf) }?
+            .publish(window(albums.map { item("album", $0) }, sequence: sequence))
+    }
+
+    func play(_ song: String, of album: String, at elapsed: Duration = .seconds(1), isPlaying: Bool = true) {
+        let track = DulcetTrack(
+            id: DulcetProviderItemID(providerInstanceID: "provider-reader", rawID: song), title: song,
+            credits: [], albumTitle: album, duration: .seconds(100), mediaSourceID: nil,
+            artwork: DulcetArtwork(seed: song, palette: .indigoCoral),
+            albumID: DulcetProviderItemID(providerInstanceID: "provider-reader", rawID: album))
+        playback.publish(DulcetPlaybackPresentation(status: .ready, nowPlaying: DulcetNowPlaying(
+            sessionID: DulcetPlaybackSessionID("session-" + song), current: track, queue: [track],
+            elapsed: elapsed, isPlaying: isPlaying, outputName: "Fixture output", volume: 1,
+            audioFormat: DulcetAudioFormat(codec: "MP3", sampleRateKilohertz: 44.1))))
+    }
+
+    var recent: [String] { page.drawn[.recent]?.items.map(\.id.rawID) ?? [] }
+    var jumpBackIn: String? { page.picks.first { $0.reason == .jumpBackIn }?.title }
+}
+
+/// One song ends and the next starts, and the server has not answered since.
+@Test @MainActor
+func whatWasJustPlayedLeadsHomeWhenTheListenerComesBack() throws {
+    let home = try HomeWhilePlaying()
+    #expect(home.recent == ["old", "older"])
+    let before = try #require(home.jumpBackIn)
+    home.page.disappear()
+    home.play("one", of: "new")
+    home.play("one", of: "new", at: .seconds(99))
+    home.play("two", of: "new")
+    home.page.appear()
+    #expect(home.recent == ["new", "old", "older"])
+    #expect(home.jumpBackIn == "new" && before != "new")
+}
+
+/// The player lies over Home, which stays on the screen all the while.
+@Test @MainActor
+func whatWasPlayedLeadsHomeWhenThePlayerCloses() throws {
+    let home = try HomeWhilePlaying()
+    home.page.wasTouched = true
+    let session = try #require(home.store.librarySession)
+    session.pagesCovered(true)
+    home.play("one", of: "new")
+    #expect(home.recent == ["new", "old", "older"] && home.jumpBackIn == "new")
+    session.pagesCovered(false)
+    #expect(home.recent.first == "new" && home.jumpBackIn == "new")
+}
+
+/// In sight only Recently Played follows, and only while nobody has touched the page.
+@Test(arguments: [false, true]) @MainActor
+func onScreenOnlyRecentlyPlayedFollows(touched: Bool) throws {
+    let home = try HomeWhilePlaying()
+    let before = home.jumpBackIn
+    home.page.wasTouched = touched
+    home.play("one", of: "new")
+    #expect(home.recent.first == (touched ? "old" : "new"))
+    #expect(home.jumpBackIn == before)
+    home.page.beginVisit()
+    #expect(home.recent.first == "new")
+}
+
+/// An answer from before the play does not undo it, and one that knows it ends the matter.
+@Test @MainActor
+func theServersOrderStandsOnceItKnowsThePlay() throws {
+    let home = try HomeWhilePlaying()
+    home.play("one", of: "new")
+    home.answer(.recent, ["old", "older"], sequence: 2)
+    #expect(home.recent == ["new", "old", "older"])
+    home.answer(.recent, ["new", "old", "older"], sequence: 3)
+    home.answer(.recent, ["elsewhere", "new", "old"], sequence: 4)
+    #expect(home.recent == ["elsewhere", "new", "old"])
+}
+
+/// A queue restored at launch is not a play, and a song skipped at once leaves no album behind.
+@Test @MainActor
+func whatWasNotPlayedDoesNotLead() throws {
+    let home = try HomeWhilePlaying()
+    home.play("one", of: "restored", isPlaying: false)
+    #expect(home.recent.first == "old")
+    home.play("two", of: "skipped")
+    home.play("three", of: "kept", at: .seconds(60))
+    home.play("four", of: "last")
+    #expect(home.recent == ["last", "kept", "old", "older"])
+}
+#endif
 
 // MARK: - A reader whose setup failed (§16.18, the Apple paragraph)
 

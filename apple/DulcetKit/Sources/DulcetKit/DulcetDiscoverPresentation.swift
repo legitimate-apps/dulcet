@@ -142,6 +142,7 @@ public struct DulcetDiscoverStatus: Sendable {
     @ObservationIgnored private var subscription: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored private var operations: [any DulcetLibraryReaderCancellable] = []
     @ObservationIgnored private var active = false
+    var isOpen: Bool { active }
     init(reader: any DulcetDiscoverReading, initialPublication: DulcetDiscoverPublication? = nil) {
         self.reader = reader
         self.publication = initialPublication
