@@ -2023,6 +2023,9 @@ On Apple the audible song also comes first on the link: while it waits for bytes
 jump or when its buffer ran dry, the prepared song finishes the range it is reading and asks for no
 further one (§28, 2026-12-23).
 
+What the preparation of an original file read on Apple is kept, up to 4 MiB. A Next starts that song
+afresh, as below, and goes on reading where the preparation stopped (§28, 2026-12-23).
+
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
 **two concurrent transcodes per client**. Against a per-user cap of 1, gapless preload is
@@ -8723,6 +8726,12 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-23 — On Apple, Next goes on reading where the preparation stopped (§12.8).** A Next begins a session
+and an attempt of its own, and read the prepared song again from its first byte. Now it is given what the
+preparation of an original file had read: only bytes the response validator accepted, and only while the route
+each came from is still admitted and the file has the same length. Otherwise the server is asked again. A
+transcode is not kept, for it need not come out the same twice.
 
 **2026-12-23 — On Apple the audible song comes first on the link (§12.8).** After a jump on "3G" the next song's
 preparation went on reading a 1 MiB range and took half of the link (OBSERVED in a packet trace on an iPhone

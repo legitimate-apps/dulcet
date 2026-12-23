@@ -2466,6 +2466,71 @@ extension PlaybackResourceLoadingTests {
     }
 }
 
+// MARK: What the next song's preparation read. A skip starts that song with a resource of its own.
+
+extension PlaybackResourceLoadingTests {
+    /// Prepares the next song: its opening and the piece after it.
+    private func prepare(_ server: OpeningServer, _ held: DulcetPlaybackHeldBytes, routes: OpeningRoutes = OpeningRoutes(),
+                         asPrefetch: Bool = true, laterFromFile length: Int = 960) async {
+        let resource = server.resource(routes: routes, isPrefetch: asPrefetch, heldBytes: held)
+        let opening = OpeningQuestion(resource)
+        await server.receives(1)
+        server.answer(0)
+        #expect(await opening.end == .loaded(OpeningServer.bytes))
+        let later = OpeningQuestion(resource, range: OpeningServer.later)
+        await server.receives(2)
+        server.answer(1, Data("-further".utf8), ofFile: length)
+        #expect(await later.end == .loaded(Data("-further".utf8)))
+    }
+
+    @Test
+    func aSkipGoesOnReadingWhereThePreparationStopped() async {
+        let server = OpeningServer(), held = DulcetPlaybackHeldBytes()
+        await prepare(server, held)
+        let resource = server.resource(heldBytes: held)
+        #expect(await OpeningQuestion(resource).end == .loaded(OpeningServer.bytes))
+        // It may ask for more than is here, and from the middle of a piece.
+        #expect(await OpeningQuestion(resource, range: .init(start: 4, endInclusive: 99)).end == .loaded(Data("open-further".utf8)))
+        #expect(await OpeningQuestion(resource, range: .init(start: 4, endInclusive: 9)).end == .loaded(Data("open-f".utf8)))
+        #expect(server.requests.count == 2)
+        let beyond = OpeningQuestion(resource, range: .init(start: 16, endInclusive: 23))
+        await server.receives(3)
+        server.answer(2)
+        #expect(await beyond.end == .loaded(OpeningServer.bytes))
+    }
+
+    enum NothingToHandOut: CaseIterable { case routeIsGone, fileIsAnother, songWasNotPrepared }
+
+    /// Where one session would have asked the server again, the next one does too.
+    @Test(arguments: NothingToHandOut.allCases)
+    func bytesReadUnderOtherConditionsAreAskedForAgain(reason: NothingToHandOut) async {
+        let server = OpeningServer(), held = DulcetPlaybackHeldBytes(), routes = OpeningRoutes()
+        await prepare(server, held, routes: routes, asPrefetch: reason != .songWasNotPrepared,
+                      laterFromFile: reason == .fileIsAnother ? 961 : 960)
+        if reason == .routeIsGone { routes.replace() }
+        let opening = OpeningQuestion(server.resource(routes: routes, heldBytes: held))
+        await server.receives(3)
+        server.answer(2)
+        #expect(await opening.end == .loaded(OpeningServer.bytes))
+        #expect(server.requests.count == 3)
+    }
+
+    /// A server that ignores the range sends the whole file; a refused read has nothing to keep.
+    @Test(arguments: [206, 401])
+    func onlyAnAcceptedPieceIsKept(status: Int) async {
+        let server = OpeningServer(), held = DulcetPlaybackHeldBytes()
+        let whole = OpeningServer.bytes + Data([0])
+        let first = OpeningQuestion(server.resource(isPrefetch: true, heldBytes: held))
+        await server.receives(1)
+        server.answer(0, status: status, whole)
+        #expect(await first.end == (status == 206 ? .loaded(whole) : .failed(.authentication, 0)))
+        let opening = OpeningQuestion(server.resource(heldBytes: held))
+        await server.receives(2)
+        server.answer(1)
+        #expect(await opening.end == .loaded(OpeningServer.bytes))
+    }
+}
+
 private func until(_ failure: Comment, _ condition: () -> Bool) async {
     let deadline = ContinuousClock.now + .seconds(10)
     while !condition() {
@@ -2548,17 +2613,18 @@ private final class OpeningServer: @unchecked Sendable {
     deinit { OpeningURLProtocol.arrives.withLock { $0[host] = nil } }
     var requests: [OpeningURLProtocol] { lock.withLock { held } }
 
-    func resource(routes: OpeningRoutes = OpeningRoutes(), validator: OpeningValidator = OpeningValidator()) -> DulcetURLSessionPlaybackResource {
+    func resource(routes: OpeningRoutes = OpeningRoutes(), validator: OpeningValidator = OpeningValidator(),
+                  isPrefetch: Bool = false, heldBytes: DulcetPlaybackHeldBytes? = nil) -> DulcetURLSessionPlaybackResource {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OpeningURLProtocol.self]
         return DulcetURLSessionPlaybackResource(expectedContainer: .mp3, authorizer: OpeningAuthorizer("https://\(host)", routes),
             validator: validator, redirectEvaluator: routes, sessionConfiguration: configuration,
-            transportRetry: .playback)
+            isPrefetch: isPrefetch, heldBytes: heldBytes, transportRetry: .playback)
     }
     func receives(_ count: Int) async { await until("request \(count) did not arrive") { requests.count >= count } }
-    func answer(_ number: Int, status: Int = 206, _ body: Data = OpeningServer.bytes) {
+    func answer(_ number: Int, status: Int = 206, _ body: Data = OpeningServer.bytes, ofFile length: Int = 960) {
         guard number < requests.count else { return }
-        requests[number].answer(status, body)
+        requests[number].answer(status, body, length)
     }
     func loseConnection(_ number: Int) {
         guard number < requests.count else { return }
@@ -2587,11 +2653,11 @@ private final class OpeningURLProtocol: URLProtocol, @unchecked Sendable {
             if !stopped { client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)) }
         }
     }
-    func answer(_ status: Int, _ body: Data) {
+    func answer(_ status: Int, _ body: Data, _ length: Int) {
         loop?.perform { [self] in
             guard !stopped else { return }
             var headers = ["Content-Type": "audio/mpeg", "Content-Length": "\(body.count)"]
-            if status == 206 { headers["Content-Range"] = "bytes 0-\(body.count - 1)/960" }
+            if status == 206 { headers["Content-Range"] = "bytes 0-\(body.count - 1)/\(length)" }
             if status == 429 { headers["Retry-After"] = "0" }
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
                 httpVersion: "HTTP/1.1", headerFields: headers)!, cacheStoragePolicy: .notAllowed)

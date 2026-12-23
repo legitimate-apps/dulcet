@@ -5444,6 +5444,50 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentIndex, 2)
     }
 
+    /// Next starts the prepared song in a session of its own. What the preparation read of an original
+    /// file is its beginning all the same, and the server isn't asked for it twice (spec §12.8).
+    func testNextGoesOnReadingWhereThePreparationStopped() async throws {
+        let file = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
+        let audio = try Data(contentsOf: file)
+        let server = try ProductionPathLoopbackServer(audio: audio)
+        defer { server.stop() }
+        let fixture = makeFixture(tracks: ["a", "b", "c"], serverURL: server.baseURL.absoluteString)
+        fixture.engine.keepsResources = true
+        func read(_ attempt: DulcetPlaybackAttemptID, _ start: Int64, _ end: Int64) async throws -> Data? {
+            let command = fixture.engine.commands.last { $0.attempt == attempt.rawValue && $0.resource != nil }
+            let resource = try XCTUnwrap(command?.resource as? any DulcetPlaybackResourceLoading)
+            var operation: (any DulcetPlaybackResourceLoadOperation)?
+            let outcome: DulcetPlaybackResourceLoadOutcome = await withCheckedContinuation { answer in
+                operation = resource.load(.init(range: .init(start: start, endInclusive: end),
+                    requiresAudioSignature: start == 0)) { answer.resume(returning: $0) }
+            }
+            withExtendedLifetime(operation) {}
+            guard case let .loaded(data, _) = outcome else { XCTFail("\(outcome)"); return nil }
+            return data
+        }
+        func asked() -> [String] { server.rangeHeaders.compactMap { $0 } }
+
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        let preload = try await fixture.waitForPreload(rawID: "b")
+        await fixture.waitFor { fixture.controller.preloadLog.contains("in-engine") }
+        let prepared = try await read(preload.attempt, 0, 131_071)
+        XCTAssertEqual(prepared, audio.prefix(131_072))
+
+        let before = fixture.engine.count("prepare")
+        fixture.controller.send(.next)
+        let next = try await fixture.waitForPrepare(rawID: "b", after: before)
+        XCTAssertNotEqual(next, preload.attempt)
+        let opening = try await read(next, 0, 262_143)
+        XCTAssertEqual(opening, audio.prefix(131_072))
+        XCTAssertEqual(asked(), ["bytes=0-131071"])
+        let further = try await read(next, 131_072, 262_143)
+        XCTAssertEqual(further, audio.dropFirst(131_072).prefix(131_072))
+        XCTAssertEqual(asked(), ["bytes=0-131071", "bytes=131072-262143"])
+    }
+
     func testFailedPreloadCannotDisableFreshRemoteContinuationWithLocalPlaybackEnabled() async throws {
         let fixture = makeFixture(tracks: ["a", "b"], downloadController: EmptyLocalDownloads())
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
@@ -6092,10 +6136,13 @@ private struct RecordedCommand: Sendable {
     var artwork: Data? = nil
     var gain: Float? = nil
     var soundCheck: DulcetSoundCheckSession? = nil
+    var resource: (any DulcetPlaybackResource)? = nil
 }
 
 /// Accepts every command; emits nothing on its own.
 private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked Sendable {
+    /// A resource in the record counts as in use: a download it reads from can't be removed.
+    nonisolated(unsafe) var keepsResources = false
     func stopForAccountChange() { execute(.stop(commandID: .init("binding-stop"))) { _ in } }
 
     private let lock = NSLock()
@@ -6186,7 +6233,8 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
                 recorded.append(.init(kind: "stop", attempt: nil, session: nil, title: nil))
                 recorded.append(.init(kind: "prepare", attempt: plan.attemptID.rawValue,
                                       session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
-                                      container: plan.expectedContainer, artwork: plan.artworkImageData, gain: plan.soundCheckGain))
+                                      container: plan.expectedContainer, artwork: plan.artworkImageData, gain: plan.soundCheckGain,
+                                      resource: keepsResources ? plan.resource : nil))
                 handOverPlaying.append(playing)
             }
             completion(.accepted(commandID: commandID))
@@ -6198,13 +6246,14 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
         case let .prepare(commandID, plan):
             entry = .init(kind: "prepare", attempt: plan.attemptID.rawValue,
                           session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
-                          container: plan.expectedContainer, artwork: plan.artworkImageData, gain: plan.soundCheckGain)
+                          container: plan.expectedContainer, artwork: plan.artworkImageData, gain: plan.soundCheckGain,
+                          resource: keepsResources ? plan.resource : nil)
             outcome = .accepted(commandID: commandID)
         case let .preloadNext(commandID, plan):
             entry = .init(kind: "preload", attempt: plan.attemptID.rawValue,
                           session: plan.playbackSessionID.rawValue, title: plan.metadata.title,
                           container: plan.expectedContainer, artwork: plan.artworkImageData, gain: plan.soundCheckGain,
-                          soundCheck: plan.soundCheckSession)
+                          soundCheck: plan.soundCheckSession, resource: keepsResources ? plan.resource : nil)
             outcome = .accepted(commandID: commandID)
         case let .discardPreloaded(commandID, attemptID):
             entry = .init(kind: "discard", attempt: attemptID.rawValue, session: nil, title: nil)

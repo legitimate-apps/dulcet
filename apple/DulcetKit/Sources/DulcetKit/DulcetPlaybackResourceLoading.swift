@@ -313,6 +313,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private var isPrefetch: Bool
     private let throughputSample: (@Sendable (Double, Int64) -> Void)?
     private let delivery: DulcetPlaybackDelivery?
+    private let heldBytes: DulcetPlaybackHeldBytes?
     private var rangeIdentity: RangeIdentity?
     private var openingBuffer: ProgressivePlaybackBuffer?
     /// The same for an original file, whose opening read is handed out only once it is complete.
@@ -382,6 +383,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         isPrefetch: Bool = false,
         throughputSample: (@Sendable (Double, Int64) -> Void)? = nil,
         delivery: DulcetPlaybackDelivery? = nil,
+        heldBytes: DulcetPlaybackHeldBytes? = nil,
         transportRetry: DulcetPlaybackTransportRetryPolicy = .none,
         monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
@@ -395,6 +397,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         self.isPrefetch = isPrefetch
         self.throughputSample = throughputSample
         self.delivery = delivery
+        self.heldBytes = streamsWholeResponses || automaticMP3 ? nil : heldBytes
         self.transportRetry = transportRetry
         self.monotonicNow = monotonicNow
         super.init()
@@ -604,6 +607,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
             resultHandler(.failed(error: .protocolViolation, refreshReason: nil), nil)
             return CompositePlaybackLoadOperation()
         }
+        if progressive == nil, let held = heldBytes?.read(request.range) {
+            resultHandler(held.outcome, held.admitted)
+            return CompositePlaybackLoadOperation()
+        }
         // A whole progressive representation cannot be asked for again from where it broke; the
         // engine owns that next attempt (a new remainder at the confirmed position).
         guard transportRetry.budget > 0 else {
@@ -779,14 +786,8 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     completion(.failed(error: .transport, refreshReason: nil))
                     return
                 }
-                let admitted: PlaybackAuthority = { [weak self] in
-                    guard let self else { return false }
-                    if let base = authorized.routeBaseURL, let generation = authorized.routeGeneration,
-                       let scoped = self.redirectEvaluator as? any DulcetPlaybackScopedRedirectEvaluating {
-                        return scoped.isCurrent(routeBaseURL: base, routeGeneration: generation)
-                    }
-                    return true
-                }
+                let isAdmitted = Self.authority(of: authorized, in: self.redirectEvaluator)
+                let admitted: PlaybackAuthority = { [weak self] in self != nil && isAdmitted() }
                 progressive?.setAuthority(admitted)
                 guard !self.lock.withLock({ self.playbackCancelled }) else { completion(.cancelled); return }
                 var mediaRequest = authorized.request
@@ -883,6 +884,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     ) {
                     case let .accepted(contentInformation):
                         guard self.automaticMP3 else {
+                            if Int64(body.count) <= request.range.length, self.lock.withLock({ self.isPrefetch }) {
+                                self.heldBytes?.keep(body, from: request.range.start, of: contentInformation,
+                                    admitted: isAdmitted)
+                            }
                             settle(.loaded(data: body, contentInformation: contentInformation), admitted)
                             return
                         }
@@ -927,6 +932,13 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         }
         operation.install(authorization: authorization)
         return operation
+    }
+
+    private static func authority(of authorized: DulcetPlaybackAuthorizedRequest,
+                                  in evaluator: any DulcetPlaybackRedirectEvaluating) -> PlaybackAuthority {
+        guard let base = authorized.routeBaseURL, let generation = authorized.routeGeneration,
+              let scoped = evaluator as? any DulcetPlaybackScopedRedirectEvaluating else { return { true } }
+        return { scoped.isCurrent(routeBaseURL: base, routeGeneration: generation) }
     }
 
     deinit {
@@ -1614,6 +1626,63 @@ private final class SharedOpeningRead: @unchecked Sendable {
         }
         running?.cancel()
         completion(.cancelled)
+    }
+}
+
+/// What the song prepared next has read of an original file so far, for the attempt that starts it by
+/// hand (spec §12.8): that one is a session of its own and would otherwise read the same bytes again.
+/// Every piece was accepted by the validator and keeps the authority of the read it came from. Once
+/// one of them has lost its route, or the file has another length, nothing here is handed out.
+public final class DulcetPlaybackHeldBytes: @unchecked Sendable {
+    private struct Piece {
+        let start: Int64
+        let data: Data
+        let admitted: @Sendable () -> Bool
+        var end: Int64 { start + Int64(data.count) }
+    }
+
+    private static let limit = 4 * 1024 * 1024
+    private let lock = NSLock()
+    private var pieces: [Piece] = []
+    private var information: DulcetPlaybackContentInformation?
+
+    public init() {}
+
+    func keep(_ data: Data, from start: Int64, of information: DulcetPlaybackContentInformation,
+              admitted: @escaping @Sendable () -> Bool) {
+        lock.withLock {
+            if self.information != information {
+                pieces.removeAll()
+                self.information = information
+            }
+            guard !data.isEmpty, !pieces.contains(where: { $0.start <= start && start < $0.end }),
+                  pieces.reduce(data.count, { $0 + $1.data.count }) <= Self.limit else { return }
+            pieces.append(Piece(start: start, data: data, admitted: admitted))
+        }
+    }
+
+    /// The bytes held from the start of `range` on, no further than its end; nil when there are none.
+    func read(_ range: DulcetPlaybackByteRange) -> (outcome: DulcetPlaybackResourceLoadOutcome, admitted: @Sendable () -> Bool)? {
+        let (held, information) = lock.withLock { (pieces, self.information) }
+        guard let information else { return nil }
+        var used: [Piece] = [], at = range.start
+        while at <= range.endInclusive, let piece = held.first(where: { $0.start <= at && at < $0.end }) {
+            used.append(piece)
+            at = piece.end
+        }
+        guard !used.isEmpty else { return nil }
+        let admitted: @Sendable () -> Bool = { [used] in used.allSatisfy { $0.admitted() } }
+        guard admitted() else {
+            lock.withLock { pieces.removeAll() }
+            return nil
+        }
+        var data = Data()
+        at = range.start
+        for piece in used {
+            data.append(piece.data.dropFirst(Int(at - piece.start)).prefix(Int(range.endInclusive + 1 - at)))
+            at = piece.end
+        }
+        return (.loaded(data: data, contentInformation: information), admitted)
     }
 }
 
