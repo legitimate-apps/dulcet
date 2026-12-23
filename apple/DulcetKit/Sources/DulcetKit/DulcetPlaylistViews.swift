@@ -645,7 +645,7 @@ private struct DulcetPlaylistPageContent: View {
                     // A quick flick takes the row away before it reports its last place.
                     .onAppear { editTitleRowShown = true }
                     .onDisappear { editTitleRowShown = false }
-                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
 #endif
@@ -685,7 +685,9 @@ private struct DulcetPlaylistPageContent: View {
         }
 #if os(iOS)
         .environment(\.editMode, .constant(.active))
-        .listSectionSpacing(DulcetSpacing.xs)
+        // As the playlist's own page and Music's: rows across the page. The system draws a held row
+        // square, which stuck out past the rounded corners of a grouped list.
+        .listStyle(.plain)
         .contentMargins(.top, 0, for: .scrollContent)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { editListTop = $0 }
         .navigationTitle(barTitle)
