@@ -1080,7 +1080,7 @@ class LibraryReaderScenarios<A : ComponentActivity>(
 
         // Create, from the list: the page opens on it at once and follows it to the server's id.
         openSection("library.view.playlists")
-        await("the playlists live") { frames("playlists").lastOrNull()?.freshness == AndroidLibraryFreshness.Live }
+        await("the playlists live") { frames("playlists.page").lastOrNull()?.freshness == AndroidLibraryFreshness.Live }
         compose.onNodeWithTag("library.playlists.new").performClick()
         compose.onNodeWithTag("library.playlists.name").performTextReplacement(PLAYLIST_EDIT)
         compose.onNodeWithTag("library.playlists.name.confirm").performClick()

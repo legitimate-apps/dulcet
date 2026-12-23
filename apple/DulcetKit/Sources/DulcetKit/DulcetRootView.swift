@@ -83,7 +83,7 @@ public struct DulcetRootView: View {
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)
         .frame(minWidth: 900, minHeight: 600)
-        .background(DulcetMacSpaceKey())
+        .background(DulcetMacSpaceKey(store: store))
         .modifier(DulcetMacPlaylistDialogs(store: store))
         .dulcetPlainWindowToolbar()
         .tint(.dulcetAccent)
@@ -686,6 +686,52 @@ private struct DulcetKeyboardShortcuts: View {
     }
 }
 
+/// The system's iPad sidebar is as wide at every text size. At the largest one "Search" and a chosen
+/// "Library" no longer fit its line and broke inside the word, so the sidebar stops one size below.
+/// SwiftUI takes only the name and symbol of a tab's label, so the limit goes on the system's list,
+/// which is a new one each time the sidebar opens.
+@available(iOS 18.0, *)
+private struct DulcetSidebarTextLimit: View {
+    @Environment(\.tabBarPlacement) private var placement
+
+    var body: some View {
+        if placement == .sidebar { DulcetSidebarTextLimitView() }
+    }
+}
+
+private struct DulcetSidebarTextLimitView: UIViewRepresentable {
+    func makeUIView(context: Context) -> LimitView { LimitView() }
+    func updateUIView(_ view: LimitView, context: Context) {}
+
+    final class LimitView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            limitSidebar()
+            // The list can arrive with the page or just after it.
+            DispatchQueue.main.async { [weak self] in self?.limitSidebar() }
+        }
+
+        private func limitSidebar() {
+            var responder: UIResponder? = self
+            while let current = responder, !(current is UITabBarController) { responder = current.next }
+            guard let tabs = responder as? UITabBarController else { return }
+            limitLists(in: tabs.view, outside: tabs.selectedViewController?.view)
+        }
+
+        private func limitLists(in view: UIView, outside page: UIView?) {
+            guard view !== page else { return }
+            guard let list = view as? UICollectionView else {
+                view.subviews.forEach { limitLists(in: $0, outside: page) }
+                return
+            }
+            guard list.maximumContentSizeCategory != .accessibilityExtraExtraLarge else { return }
+            list.maximumContentSizeCategory = .accessibilityExtraExtraLarge
+            list.collectionViewLayout.invalidateLayout()
+        }
+    }
+}
+
 /// Native tab chrome owns the accessory and adapts to a sidebar on iPad.
 private struct DulcetCompactShell: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -745,6 +791,7 @@ private struct DulcetCompactShell: View {
             ForEach(places.filter { $0 != .search }) { destination in
                 Tab(value: destination) {
                     tabPage(destination, systemAccessory: hasSystemAccessory)
+                        .background { DulcetSidebarTextLimit() }
                 } label: { tabLabel(destination) }
             }
             Tab(value: DulcetSidebarDestination.search, role: usesInlineSearch ? nil : .search) {
@@ -752,6 +799,7 @@ private struct DulcetCompactShell: View {
                     tabPage(.search, systemAccessory: hasSystemAccessory)
                 } else {
                     tabPage(.search, systemAccessory: hasSystemAccessory)
+                        .background { DulcetSidebarTextLimit() }
                         // The search field belongs to this stack. A searchable ancestor
                         // also installs an inactive field on restored content tabs.
                         .searchable(text: searchText, isPresented: $searchPresented,

@@ -1003,6 +1003,23 @@ private struct DulcetSearchResultMenuItems: View {
 }
 #endif
 
+#if !os(tvOS)
+/// A search result's picture: a circle for an artist, a cover for everything else.
+private struct DulcetSearchResultCover: View {
+    let result: DulcetSearchResult
+    let size: CGFloat
+    let muted: Bool
+
+    var body: some View {
+        DulcetArtworkView(artwork: result.artwork, size: size, muted: muted,
+                          role: result.kind == .artist ? .artist : .cover)
+            .clipShape(result.kind == .artist
+                ? AnyShape(Circle())
+                : AnyShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous)))
+    }
+}
+#endif
+
 #if os(iOS)
 /// One search result on a phone or tablet: artwork the size of the library's rows and a circle for
 /// an artist. At accessibility sizes the art sits over the
@@ -1028,11 +1045,7 @@ private struct DulcetSearchResultRowLabel: View {
         HStack(spacing: DulcetSpacing.xs) {
             layout {
                 // The song row's artwork column, so search rows and song rows share one anatomy.
-                DulcetArtworkView(artwork: result.artwork, size: metrics.artworkSize, muted: unavailableOffline,
-                                  role: result.kind == .artist ? .artist : .cover)
-                    .clipShape(result.kind == .artist
-                        ? AnyShape(Circle())
-                        : AnyShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: metrics.artworkSize), style: .continuous)))
+                DulcetSearchResultCover(result: result, size: metrics.artworkSize, muted: unavailableOffline)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(result.displayTitle)
                         .font(DulcetSongRowMetrics.coverRowTitleFont)
@@ -1094,12 +1107,7 @@ private struct DulcetSearchResultIdentity: View {
 
     private var identity: some View {
         HStack(alignment: .center, spacing: DulcetSpacing.xs) {
-            DulcetArtworkView(
-                artwork: result.artwork,
-                size: metrics.artworkSize,
-                muted: unavailableOffline,
-                role: result.kind == .artist ? .artist : .cover
-            )
+            DulcetSearchResultCover(result: result, size: metrics.artworkSize, muted: unavailableOffline)
 
             VStack(alignment: .leading, spacing: 0) {
                 Text(result.displayTitle)

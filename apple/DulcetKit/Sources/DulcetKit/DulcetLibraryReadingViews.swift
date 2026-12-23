@@ -3417,7 +3417,6 @@ private struct DulcetReaderTVSectionBar: View {
 /// Search while the reader draws it: its own subscription, fed the field's text from the first
 /// character (§16.15).
 struct DulcetReaderSearchScreen: View {
-    @Environment(\.dulcetShellSearchField) private var shellSearchField
     @Bindable var store: DulcetPresentationStore
     @State private var model = DulcetReaderSearchModel()
 
@@ -3426,15 +3425,6 @@ struct DulcetReaderSearchScreen: View {
     }
     /// The chosen scope, or the server while Everywhere can't be asked.
     private var scope: DulcetDiscoverSearchScope { discoverAvailable ? store.searchScope : .server }
-    /// Everywhere's field in the page writes the same query as the system's field: at the largest text a
-    /// change of width swaps one for the other.
-    private var sharedQuery: Binding<String>? {
-#if os(iOS)
-        $store.searchQuery
-#else
-        shellSearchField ? $store.searchQuery : nil
-#endif
-    }
     var body: some View {
 #if os(iOS) || os(macOS)
         VStack(spacing: 0) {
@@ -3446,7 +3436,7 @@ struct DulcetReaderSearchScreen: View {
             }
             if scope == .everywhere, let session = store.librarySession, let reader = session.discover {
                 DulcetDiscoverSearchView(reader: reader, openLibrary: store.openDiscoverLibrary,
-                    query: sharedQuery).id(session.readerGeneration)
+                    openMetadata: { store.pushReaderPage(.discover($0)) }, query: $store.searchQuery).id(session.readerGeneration)
             } else { serverSearch }
         }
         .onChange(of: scope) { _, scope in

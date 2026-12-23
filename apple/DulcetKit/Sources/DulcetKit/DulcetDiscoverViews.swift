@@ -3,50 +3,35 @@ import SwiftUI
 
 public struct DulcetDiscoverSearchView: View {
     @Environment(\.dulcetShellSearchField) private var shellSearchField
-    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
     @State private var model: DulcetDiscoverModel
-    @State private var localQuery = ""
-    private let sharedQuery: Binding<String>?
-    private var query: String { queryBinding.wrappedValue }
-    private var queryBinding: Binding<String> { sharedQuery ?? $localQuery }
+    /// The store's query, which outlives these views.
+    @Binding private var query: String
     private let openLibrary: (DulcetDiscoverLibraryRef) -> Void
+    /// Opens a result in the store's Search path, as every other page opens: Back, the player bar and, on
+    /// the Mac, Command-[ and the sidebar's Search row work there, and a window that changes width keeps it.
+    private let openMetadata: (DulcetDiscoverDestination) -> Void
     public init(reader: any DulcetDiscoverReading, openLibrary: @escaping (DulcetDiscoverLibraryRef) -> Void,
-                query: Binding<String>? = nil) {
-        sharedQuery = query
+                openMetadata: @escaping (DulcetDiscoverDestination) -> Void, query: Binding<String>) {
+        _query = query; self.openMetadata = openMetadata
         _model = State(initialValue: DulcetDiscoverModel(reader: reader)); self.openLibrary = openLibrary
     }
     public var body: some View {
-        content
+        results
         .dulcetForeground(.primaryTextOnWindow)
         .onChange(of: query) { _, query in model.reader.setQuery(query) }
         .onAppear { model.open(); model.reader.setQuery(query) }
-#if os(iOS)
         // A page opened from these results covers them. Keep the answer for the way back.
         .onDisappear { model.close() }
-#else
-        .onDisappear { model.close(); model.reader.setQuery("") }
-#endif
-    }
-    @ViewBuilder
-    private var content: some View {
-#if os(iOS)
-        // The results are Search's root. The pages they open belong to the store's Search path, as
-        // every other page does, so they stay open when the window changes width.
-        // No large title: its space would stay empty above the scopes while the field is in use.
-        results
-#else
-        NavigationStack {
-            results
-                .navigationDestination(for: DulcetDiscoverDestination.self) { destination in
-                    DulcetDiscoverDetailView(reader: model.reader, destination: destination, openLibrary: openLibrary)
-                }
-        }
+#if os(macOS)
+        // No large title on iPhone and iPad: its space would stay empty above the scopes while the field
+        // is in use.
+        .dulcetNavigationTitle(DulcetStrings.search)
 #endif
     }
     private var results: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
             if !shellSearchField {
-            TextField(DulcetStrings.discoverSearchPrompt, text: queryBinding)
+            TextField(DulcetStrings.discoverSearchPrompt, text: $query)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("discover.query")
             }
@@ -94,17 +79,10 @@ public struct DulcetDiscoverSearchView: View {
         }
         .padding(DulcetSpacing.md)
     }
-    @ViewBuilder
     private func metadataLink(_ item: DulcetDiscoverItem) -> some View {
-#if os(iOS)
-        Button { store?.pushReaderPage(.discover(DulcetDiscoverDestination(item: item))) } label: {
+        Button { openMetadata(DulcetDiscoverDestination(item: item)) } label: {
             DulcetDiscoverItemRow(item: item, reader: model.reader)
         }
-#else
-        NavigationLink(value: DulcetDiscoverDestination(item: item)) {
-            DulcetDiscoverItemRow(item: item, reader: model.reader)
-        }
-#endif
     }
 
     private func groupTitle(_ kind: String) -> String {
@@ -190,9 +168,9 @@ struct DulcetDiscoverDetailView: View {
     @Environment(DulcetPresentationStore.self) private var presentationStore: DulcetPresentationStore?
     let destination: DulcetDiscoverDestination
     let openLibrary: (DulcetDiscoverLibraryRef) -> Void
-    let openMetadata: ((DulcetDiscoverDestination) -> Void)?
+    let openMetadata: (DulcetDiscoverDestination) -> Void
     let wishSourceOverride: DulcetWishSource?
-    init(reader: any DulcetDiscoverReading, destination: DulcetDiscoverDestination, openLibrary: @escaping (DulcetDiscoverLibraryRef) -> Void, openMetadata: ((DulcetDiscoverDestination) -> Void)? = nil, wishSourceOverride: DulcetWishSource? = nil) {
+    init(reader: any DulcetDiscoverReading, destination: DulcetDiscoverDestination, openLibrary: @escaping (DulcetDiscoverLibraryRef) -> Void, openMetadata: @escaping (DulcetDiscoverDestination) -> Void, wishSourceOverride: DulcetWishSource? = nil) {
         _model = State(initialValue: DulcetDiscoverModel(reader: reader))
         _detail = State(initialValue: DulcetDiscoverDetailModel(reader: reader))
         self.destination = destination; self.openLibrary = openLibrary; self.openMetadata = openMetadata; self.wishSourceOverride = wishSourceOverride
@@ -244,6 +222,10 @@ struct DulcetDiscoverDetailView: View {
             .padding(DulcetSpacing.md).frame(maxWidth: .infinity, alignment: .leading)
         }
         .dulcetForeground(.primaryTextOnWindow)
+#if os(macOS)
+        // The page shows its name itself; the window's menu entry and VoiceOver need it too.
+        .dulcetDetailNavigationTitle(item?.title ?? "", visible: false)
+#endif
         .onChange(of: presentationStore?.showsNowPlayingBar, initial: true) { _, required in
             DulcetUIProofMarkers.record("discover-player-bar-required:\(required == true)")
         }
@@ -312,13 +294,7 @@ struct DulcetDiscoverDetailView: View {
     }
     private func detailLink(_ item: DulcetDiscoverItem) -> some View {
         let destination = DulcetDiscoverDestination(item: item, source: .init(type: sourceType, id: self.item?.id))
-        return Group {
-            if let openMetadata {
-                Button { openMetadata(destination) } label: { DulcetDiscoverItemRow(item: item, reader: model.reader) }
-            } else {
-                NavigationLink(value: destination) { DulcetDiscoverItemRow(item: item, reader: model.reader) }
-            }
-        }
+        return Button { openMetadata(destination) } label: { DulcetDiscoverItemRow(item: item, reader: model.reader) }
         .buttonStyle(.plain).accessibilityIdentifier("discover.item.\(item.id)")
         .accessibilityLabel(DulcetStrings.readerRowAccessibility(item.title, DulcetDiscoverItemPresentation(item: item).availabilityText))
     }
