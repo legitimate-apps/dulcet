@@ -3038,18 +3038,33 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
 
         let nowPlayingTitle = app.staticTexts["dulcet.now-playing.title"].firstMatch
         let markersBefore = proofMarkers(in: app)
-        bar.swipeLeft()
-        XCTAssertTrue(waitForLabelContaining(order[2], of: bar, timeout: 5),
-                      "A left swipe on the bar must skip to the next track; label=\(bar.label)")
-        XCTAssertFalse(nowPlayingTitle.exists, "A horizontal swipe must not open the player")
-        bar.swipeRight()
+        // Once a song has played for three seconds, going back restarts it, so the right swipe must
+        // follow at once: idle waits on a slow host outlast that.
+        let swipesStarted = ProcessInfo.processInfo.systemUptime
+        var rightSwipes = 1
+        withoutIdleWaits(app) {
+            bar.swipeLeft()
+            XCTAssertTrue(self.waitForLabelContaining(order[2], of: bar, timeout: 5),
+                          "A left swipe on the bar must skip to the next track; label=\(bar.label)")
+            bar.swipeRight()
+        }
+        let cameLate = ProcessInfo.processInfo.systemUptime - swipesStarted > 3
+        if cameLate, !waitForLabelContaining(order[1], of: bar, timeout: 5) {
+            // The host was too slow and the song restarted. Two swipes in a row restart it and go back.
+            print("DULCET SWIPE BACK came late; the song restarted")
+            rightSwipes += 2
+            withoutIdleWaits(app) {
+                bar.swipeRight()
+                bar.swipeRight()
+            }
+        }
         XCTAssertTrue(waitForLabelContaining(order[1], of: bar, timeout: 5),
                       "A right swipe on the bar must go back a track; label=\(bar.label)")
         XCTAssertFalse(nowPlayingTitle.exists, "A horizontal swipe must not open the player")
         let swiped = proofMarkers(in: app).dropFirst(markersBefore.count)
             .filter { $0.hasPrefix("mini-player-swipe:") || $0.hasPrefix("haptic:") }
-        XCTAssertEqual(Array(swiped), ["mini-player-swipe:next", "haptic:swipeSkip",
-                                       "mini-player-swipe:previous", "haptic:swipeSkip"],
+        XCTAssertEqual(Array(swiped), ["mini-player-swipe:next", "haptic:swipeSkip"]
+                       + (0..<rightSwipes).flatMap { _ in ["mini-player-swipe:previous", "haptic:swipeSkip"] },
                        "Each swipe must skip through the swipe handler, felt once")
 
         // The fixture's songs last half a minute: playing on through the two searches below reached
