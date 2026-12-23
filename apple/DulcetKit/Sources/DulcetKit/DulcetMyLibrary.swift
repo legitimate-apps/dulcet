@@ -1,6 +1,17 @@
 import Foundation
 
 public enum DulcetMyLibraryAvailability: String, Sendable { case unknown, available, unavailable }
+/// The two libraries: what the person added, and all the music on their server.
+public enum DulcetLibraryPlace: String, Sendable, CaseIterable {
+    case myLibrary, server
+
+    var title: String {
+        switch self {
+        case .myLibrary: DulcetStrings.myLibraryTitle
+        case .server: DulcetStrings.serverLibraryTitle
+        }
+    }
+}
 public enum DulcetMyLibrarySection: String, Sendable, CaseIterable, Identifiable {
     case recent, artists, albums, songs, playlists
     public var id: String { rawValue }

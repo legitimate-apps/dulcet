@@ -596,7 +596,7 @@ struct DulcetAccountConnectionView: View {
                 } header: {
                     if !connectionState.enrolled && routes.isEmpty { connectionsHeader(inline: inline) }
                 } footer: {
-                    Text(DulcetStrings.connectionsPrivacy)
+                    DulcetSettingNote(DulcetStrings.connectionsPrivacy)
                 }
             } else {
                 Section {
@@ -604,7 +604,7 @@ struct DulcetAccountConnectionView: View {
                 } header: {
                     connectionsHeader(inline: inline)
                 } footer: {
-                    Text(DulcetStrings.connectionsPrivacy)
+                    DulcetSettingNote(DulcetStrings.connectionsPrivacy)
                 }
             }
         }
@@ -940,18 +940,25 @@ struct DulcetAccountConnectionView: View {
                         }
                         .accessibilityIdentifier("dulcet.account.notConnected")
                     } footer: {
-                        Text(DulcetStrings.savedAccountReconnectBody)
+                        DulcetSettingNote(DulcetStrings.savedAccountReconnectBody)
                     }
                 }
                 savedServerSection
                 connectionsFormSection
                 Section {
                     connectionForm
+                } header: {
+#if !os(macOS)
+                    Text(DulcetStrings.accountDetails)
+                        .accessibilityIdentifier("dulcet.account-connect.title")
+#endif
                 } footer: {
                     VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                         if showsLocalHTTPConsent { Text(DulcetStrings.allowLocalHTTPHint) }
+#if os(macOS)
                         Text(DulcetStrings.accountShortFooter)
                             .accessibilityIdentifier("dulcet.account-connect.title")
+#endif
                     }
                 }
                 if case let .failed(failure) = store.snapshot.accountConnection,

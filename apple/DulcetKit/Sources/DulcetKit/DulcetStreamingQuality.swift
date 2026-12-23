@@ -135,7 +135,7 @@ struct DulcetStreamingQualitySection: View {
                 } header: {
                     Text(DulcetStrings.streamingQualityTitle)
                 } footer: {
-                    Text(footerText)
+                    DulcetSettingNote(footerText)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("dulcet.streaming-quality")
@@ -285,7 +285,7 @@ struct DulcetCrossfadeSection: View {
                 Section {
                     picker(listening.crossfadeSeconds)
                 } footer: {
-                    Text(DulcetStrings.crossfadeFootnote)
+                    DulcetSettingNote(DulcetStrings.crossfadeFootnote)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("dulcet.crossfade")

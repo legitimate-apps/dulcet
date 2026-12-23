@@ -146,7 +146,11 @@ struct DulcetReaderNavigationLink: View {
 
     private var destinationLabel: some View {
         Label { Text(title) } icon: {
+#if os(iOS)
+            Image(systemName: symbol).dulcetForeground(.primaryTextOnWindow)
+#else
             Image(systemName: symbol).dulcetForeground(.accentIconOnWindow)
+#endif
         }
     }
 }
@@ -551,6 +555,19 @@ private struct DulcetShelfHeaderAccessibility: ViewModifier {
         .accessibilityLabel(DulcetStrings.readerRowAccessibility(title, DulcetStrings.readerSeeAll))
         .accessibilityIdentifier(identifier ?? "dulcet.shelf.seeAll")
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// What a setting does, in a sentence, on the Mac alone: on iPhone and iPad its name says it.
+struct DulcetSettingNote: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+#if os(macOS)
+        Text(text)
+#endif
     }
 }
 

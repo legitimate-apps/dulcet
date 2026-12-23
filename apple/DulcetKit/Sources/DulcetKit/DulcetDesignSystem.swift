@@ -80,6 +80,12 @@ extension DulcetMetrics {
     static let rowArtworkSize: CGFloat = 48
 #endif
     static let rowArtworkMaxSize: CGFloat = 88
+    /// A playlist's cover in a list of playlists on iPhone and iPad.
+    static let playlistRowArtworkSize: CGFloat = 64
+    /// The circle at the top of the page of an artist without a photo.
+    static let artistPlainArtworkSize: CGFloat = 140
+    /// Play and Shuffle over a list keep to the width of a phone on iPad.
+    static let listActionsMaxWidth: CGFloat = 440
     /// Between the mark and the word of a collection's Play or Pause on iPhone and iPad. Grows with text.
     static let playLabelGap: CGFloat = 6
     /// A row's artwork when it stacks above the text at accessibility sizes.
@@ -122,6 +128,12 @@ extension DulcetMetrics {
     /// The Mac sidebar's symbol column, and a playlist's cover in it.
     static let macSidebarIconColumnWidth: CGFloat = 24
     static let macSidebarArtworkSize: CGFloat = 20
+    /// An artist's albums in My Library on the Mac: the cover above the songs, or, with this much room, beside them.
+    static let macLibraryArtistCover: CGFloat = 100
+    static let macLibraryArtistWideCover: CGFloat = 160
+    static let macLibraryArtistWideWidth: CGFloat = 600
+    /// The arrow that folds a list in the Mac sidebar, and the + beside it.
+    static let macSidebarControlWidth: CGFloat = 22
     /// The Mac's player bar, as wide and tall as Music's. Its song area keeps room for a few words.
     static let macPlayerBarMaxWidth: CGFloat = 700
     static let macPlayerBarButtonSize: CGFloat = 32

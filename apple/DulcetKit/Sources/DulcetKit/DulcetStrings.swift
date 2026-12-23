@@ -23,16 +23,14 @@ enum DulcetStrings {
         formatted("myLibrary.refreshFailed", "Couldn\u{2019}t refresh your library. %@", phrase)
     }
     static let myLibraryTitle = text("myLibrary.title", "My Library")
-    static let myLibraryAlbums = text("myLibrary.albums", "Library Albums")
-    static let myLibraryArtists = text("myLibrary.artists", "Library Artists")
-    static let loadingServerAlbums = text("reader.loadingServerAlbums", "Loading all server albums…")
+    static let serverLibraryTitle = text("serverLibrary.title", "Server Library")
+    static func libraryLine(_ library: String, _ count: String) -> String { formatted("library.line", "%1$@ \u{00B7} %2$@", library, count) }
+    static let showInServerLibrary = text("library.showInServer", "Show in Server Library")
+    static func albumsAndSongs(_ albums: String, _ songs: String) -> String { formatted("library.albumsAndSongs", "%1$@, %2$@", albums, songs) }
+    static func fold(_ list: String) -> String { formatted("library.fold", "Hide %@", list) }
+    static func unfold(_ list: String) -> String { formatted("library.unfold", "Show %@", list) }
     static let loadingAllAlbums = text("reader.loadingAllAlbums", "Loading all albums…")
-    static let libraryShows = text("myLibrary.shows", "Library Shows")
-    static let libraryShowsEverything = text("myLibrary.shows.everything", "All music on the server")
-    static let libraryShowsAdded = text("myLibrary.shows.added", "Music you added")
-    static let serverAlbums = text("reader.serverAlbums", "Server Albums")
     static let browseServerAlbums = text("myLibrary.browseServerAlbums", "Browse Server Albums")
-    static let serverArtists = text("myLibrary.serverArtists", "Server Artists")
     static let browseServerArtists = text("myLibrary.browseServerArtists", "Browse Server Artists")
     static let myLibraryAlbumHint = text("myLibrary.albumHint", "Albums you add show up here.")
     static let myLibrarySongHint = text("myLibrary.songHint", "Songs you add show up here.")
@@ -758,7 +756,6 @@ enum DulcetStrings {
     static let findInPlaylists = text("find.playlists", "Find in All Playlists")
     static let readerGenres = text("reader.section.genres", "Genres")
     static let readerPlaylists = text("reader.section.playlists", "Playlists")
-    static let playlistsAll = text("reader.playlists.all", "All Playlists")
     static let readerFavorites = text("reader.section.favorites", "Favorites")
     static let readerSongs = text("reader.section.songs", "Songs")
     static let readerRecentlyAdded = text("reader.home.recentlyAdded", "Recently Added")
@@ -881,6 +878,7 @@ enum DulcetStrings {
         case .artists: pluralized("reader.count.artists", fallback: "%d artists", count: count)
         case .tracks: pluralized("reader.count.tracks", fallback: "%d songs", count: count)
         case .playlists: pluralized("reader.count.playlists", fallback: "%d playlists", count: count)
+        case .genres: pluralized("reader.count.genres", fallback: "%d genres", count: count)
         case .items: pluralized("reader.count.items", fallback: "%d items", count: count)
         }
     }
@@ -1127,6 +1125,7 @@ enum DulcetReaderCountKind {
     case artists
     case tracks
     case playlists
+    case genres
     case items
 }
 
