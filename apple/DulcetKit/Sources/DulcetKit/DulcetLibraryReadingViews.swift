@@ -73,6 +73,7 @@ private struct DulcetReaderScreenBody<Content: View>: View {
             }
             .onAppear(perform: open)
             .onDisappear { model.close() }
+            .dulcetMacRefresh { store.librarySession?.reconnect() }
             // A different account's reader: the rows go, and the screen reads again.
             .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
     }

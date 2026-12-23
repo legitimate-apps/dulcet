@@ -333,7 +333,12 @@ struct DulcetMyLibrarySectionPage: View {
     var body: some View {
         if !store.libraryIsPicked {
             switch section {
-            case .recent: DulcetReaderAlbumGridView(type: .newest, title: section.title)
+            case .recent:
+#if os(macOS)
+                DulcetMacAlbumsPage(type: .newest, title: section.title, category: nil, find: DulcetStrings.findInRecentlyAdded)
+#else
+                DulcetReaderAlbumGridView(type: .newest, title: section.title)
+#endif
             case .artists: DulcetReaderSectionView(section: .artists)
             case .albums: DulcetReaderSectionView(section: .albums)
             case .songs: DulcetLibrarySongsPage(downloaded: false)

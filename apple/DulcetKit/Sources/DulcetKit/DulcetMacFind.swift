@@ -230,13 +230,16 @@ private struct DulcetMacRowsOnTheirWay: View {
 struct DulcetMacAlbumsPage: View {
     let type: DulcetAlbumListType
     let title: String
+    /// The list the Sort menu orders; nil for one with an order of its own.
+    var category: String? = "albums"
+    var find = DulcetStrings.findInAlbums
     @State private var text = ""
 
     var body: some View {
         let typed = DulcetMacTypedWords(text)
         Group {
             if typed.isEmpty || !typed.isEnoughForServer {
-                DulcetReaderAlbumGridView(type: type, title: title, category: "albums").id(type)
+                DulcetReaderAlbumGridView(type: type, title: title, category: category).id(type)
             } else {
                 DulcetMacServerFind(typed: typed, query: { .albumsFound($0) }) { model, _ in
                     DulcetReaderPage(title: title, windowModel: model) { width in
@@ -248,7 +251,7 @@ struct DulcetMacAlbumsPage: View {
             }
         }
         .dulcetNavigationTitle(title)
-        .dulcetMacFind($text, title: DulcetStrings.findInAlbums)
+        .dulcetMacFind($text, title: find)
     }
 }
 
