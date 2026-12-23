@@ -1027,6 +1027,10 @@ struct DulcetLibraryShelf: View {
 
     var body: some View {
         Section {
+#if os(iOS)
+            // A row, as the headings above it are: a list's own header would stay at the top with the covers under it.
+            header.dulcetHideListRowSeparator()
+#endif
             let grid = DulcetArtworkGrid(items: Array(items.prefix(limit)), width: width) { item, _, size in
                 DulcetReaderTile(item: item, width: size, showsLibraryButtonOnCover: offersAdd)
             }
@@ -1042,9 +1046,14 @@ struct DulcetLibraryShelf: View {
             .id(generation)
             .dulcetHideListRowSeparator()
         } header: {
-            DulcetShelfHeader(title: title, identifier: identifier, onSeeAll: seeAll)
-                .textCase(nil)
+#if !os(iOS)
+            header
+#endif
         }
+    }
+
+    private var header: some View {
+        DulcetShelfHeader(title: title, identifier: identifier, onSeeAll: seeAll).textCase(nil)
     }
 
     /// On iOS 27 a grid first laid out at another width keeps its old accessibility nodes, so it is
