@@ -1671,6 +1671,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         currentRead = next.localCodec == nil ? next.qualityRead : nil
         currentRead?.committed = true
         currentResource?.promoteFromPrefetch()
+        // It can have been prepared during a pause that nobody has ended for it since.
+        currentResource?.setPlaybackPaused(!routePlaybackWanted)
         if let currentRead { committedQuality = (next.sessionID, currentRead.quality) }
         cachedFormat = next.localCodec.map { (next.attemptID, $0) }
         currentSoundCheck = (next.sessionID, next.soundCheck)

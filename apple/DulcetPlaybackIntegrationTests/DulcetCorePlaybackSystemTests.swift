@@ -3055,8 +3055,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     /// The app can be asleep for most of a pause. What was on its way when the pause began, and what is
     /// asked for during it, says nothing about the link, whether for the paused song or the one behind it.
     func testNoTransferThatMeetsAPauseIsTimed() async throws {
-        let audio = (0..<100).reduce(into: Data()) { data, _ in data += Data([0xff, 0xfb, 0x90, 0]) + Data(count: 413) }
-        let server = try ProductionPathLoopbackServer(audio: audio, holdStreams: true)
+        let server = try ProductionPathLoopbackServer(audio: Self.shortMP3, holdStreams: true)
         addTeardownBlock { server.stop() }
         let fixture = makeFixture(tracks: ["a", "b"], serverURL: server.baseURL.absoluteString)
         fixture.engine.keepsResources = true
@@ -3094,6 +3093,65 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         read()
         await fixture.waitFor { ended.withLock { $0 } == 6 }
         XCTAssertEqual(timed.withLock { $0 }, [1, 1], "asked for with the music on again")
+    }
+
+    /// A song prepared during a pause is marked as paused with the one before it. Once it plays, its
+    /// transfers count, however the music came back and whichever way it became the current one.
+    func testASongPreparedDuringAPauseIsTimedOnceItPlays() async throws {
+        let server = try ProductionPathLoopbackServer(audio: Self.shortMP3)
+        addTeardownBlock { server.stop() }
+        for way in ["Next on the paused song, then Play", "Next once the music is back", "the paused song's end"] {
+            let fixture = makeFixture(tracks: ["a", "b", "c"], serverURL: server.baseURL.absoluteString)
+            fixture.engine.keepsResources = true
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            _ = try await fixture.waitForPreload(rawID: "b")
+            fixture.controller.send(.pause)
+            fixture.emit(.paused(attemptID: first, position: 1))
+            await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == false }
+            let entries = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying?.queueEntries)
+            fixture.controller.edit(.move(entries[2].id, toIndex: 1))
+            var attempt = try await fixture.waitForPreload(rawID: "c").attempt
+            fixture.engine.opens(attempt)
+            func timings() async throws -> Int {
+                let plan = fixture.engine.commands.last { $0.attempt == attempt.rawValue }
+                let resource = try XCTUnwrap(plan?.resource as? any DulcetPlaybackResourceLoading)
+                let timed = OSAllocatedUnfairLock(initialState: 0)
+                XCTAssertTrue(resource.observeTransfers { _ in timed.withLock { $0 += 1 } })
+                let end: DulcetPlaybackResourceLoadOutcome = await withCheckedContinuation { ended in
+                    _ = resource.load(.init(range: .init(start: 0, endInclusive: 4_095), requiresAudioSignature: true)) {
+                        ended.resume(returning: $0)
+                    }
+                }
+                guard case .loaded = end else { XCTFail("\(way): \(end)"); return 0 }
+                return timed.withLock { $0 }
+            }
+            let during = try await timings()
+            XCTAssertEqual(during, 0, "\(way): still paused")
+
+            if way.hasPrefix("Next on") {
+                fixture.controller.send(.next)
+                attempt = try await fixture.waitForPrepare(rawID: "c", after: 1)
+                fixture.controller.send(.play)
+            } else {
+                // The engine went on by itself: the time that moves is all the app hears of it.
+                fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 2))
+                await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+                if way.hasPrefix("Next once") { fixture.controller.send(.next) }
+                else { fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120)) }
+                fixture.emit(.advancedToPreloaded(oldAttemptID: first, newAttemptID: attempt))
+                XCTAssertEqual(fixture.engine.count("prepare"), 1, way)
+            }
+            await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.attemptId == attempt.rawValue }
+            let after = try await timings()
+            XCTAssertEqual(after, 1, way)
+        }
+    }
+
+    private static let shortMP3 = (0..<100).reduce(into: Data()) { data, _ in
+        data += Data([0xff, 0xfb, 0x90, 0]) + Data(count: 413)
     }
 
     /// A prepared song waits for its reads while the audible one needs the link. Once it is thrown away
