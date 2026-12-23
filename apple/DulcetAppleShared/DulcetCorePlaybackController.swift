@@ -641,6 +641,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         windows.removeAll()
         currentRead?.forgetOpening()
         currentResource?.discardMeasurementWindows()
+        preload?.resource?.discardMeasurementWindows()
     }
     private var cachedFormat: (attempt: String, codec: String)?
     private var deferredPreloadAttempt: String?

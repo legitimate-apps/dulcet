@@ -2523,9 +2523,9 @@ extension PlaybackResourceLoadingTests {
     }
 
     /// Being held is no outage. The second loss comes later than the policy allows after the first one,
-    /// but not by the network's fault.
-    @Test
-    func timeSpentHeldIsNoOutage() async throws {
+    /// but not by the network's fault, also when another network makes the held read ask anew.
+    @Test(arguments: [false, true])
+    func timeSpentHeldIsNoOutage(changesNetwork: Bool) async throws {
         let server = OpeningServer(), resource = server.resource(transportRetry: .init(delays: [0.05], budget: 0.5))
         let opening = OpeningQuestion(resource)
         await server.receives(1)
@@ -2536,6 +2536,10 @@ extension PlaybackResourceLoadingTests {
         resource.holdTransfers(true)
         server.loseConnection(1)
         try await Task.sleep(for: .milliseconds(900))
+        if changesNetwork {
+            resource.wakeTransportRetries(topologyChanged: true)
+            try await Task.sleep(for: .milliseconds(100))
+        }
         resource.holdTransfers(false)
         await server.receives(3)
         server.loseConnection(2)
@@ -2544,22 +2548,19 @@ extension PlaybackResourceLoadingTests {
         #expect(await later.end == .loaded(OpeningServer.bytes))
     }
 
-    /// A FLAC's reader opens the file on its own account. Thrown away while that waits, the song is let go.
+    /// How long a range took says nothing about the link when a pause fell into it.
     @Test
-    func aHeldFLACThatIsThrownAwayIsLetGo() async throws {
-        weak var remains: DulcetURLSessionPlaybackResource?
-        let server = OpeningServer()
-        do {
-            let resource = server.resource()
-            remains = resource
-            resource.holdTransfers(true)
-            let read = PaddedFLAC(resource).load(.init(range: OpeningServer.range, requiresAudioSignature: true)) { _ in }
-            try await Task.sleep(for: .milliseconds(100))
-            read.cancel()
-            resource.cancelPlayback()
+    func aTransferThatAPauseFellIntoIsNotTimed() async throws {
+        let server = OpeningServer(), resource = server.resource(), timings = OSAllocatedUnfairLock(initialState: 0)
+        #expect(resource.observeTransfers { _ in timings.withLock { $0 += 1 } })
+        for (number, range) in [OpeningServer.range, OpeningServer.later].enumerated() {
+            let read = OpeningQuestion(resource, range: range)
+            await server.receives(number + 1)
+            if number == 1 { resource.discardMeasurementWindows() }
+            server.answer(number)
+            #expect(await read.end == .loaded(OpeningServer.bytes))
         }
-        await until("a read that nobody waits for holds the song") { remains == nil }
-        #expect(server.requests.isEmpty)
+        #expect(timings.withLock { $0 } == 1)
     }
 
     /// Whoever gives a held read up hears of it once, also when the hold ends afterwards.

@@ -857,6 +857,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         context.systemDurationHint = pendingPausedSelection?.state.duration
         pendingPausedSelection = nil
         current = context
+        noteAudible(context)
         seedArtwork(from: plan)
         if usesAVFoundationMediaStack {
             player.removeAllItems()
@@ -1442,7 +1443,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func noteAudible(_ context: PlayerItemContext) {
-        if let duration = context.duration { context.loader.noteAudible(duration: duration, rate: Double(desiredRate)) }
+        context.loader.noteAudible(duration: context.duration, rate: Double(desiredRate))
     }
 
     /// Current playback comes before the preload (spec §12.8), on the link too. Everything that ends
@@ -1614,6 +1615,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         fresh.rebuilding = true
         fresh.previousSeekability = old.readyEmitted ? old.seekability : nil
         current = fresh
+        noteAudible(fresh)
         observePlayer()
         if old.playRequested {
             guard reactivateAudioSessionIfTakenAway() else { itemFailed(fresh, reported: .engine); return }

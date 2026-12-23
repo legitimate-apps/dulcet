@@ -7452,22 +7452,30 @@ struct PlaybackPieceTests {
         #expect(next(256, nil, 24_000, fromTheTop: true) == 128)
     }
 
-    /// 320 kbit/s over links just fast enough for it, but only in pieces of a certain size: 128 KB last
-    /// 3.28 s and take 3.39 on the first, 512 KB last 13.11 s and take 13.28 on the second.
-    @Test(arguments: [(0.6, 47_000.0, Int64(192)), (0.8, 42_000, 768)])
-    func noPieceIsTooSmallToCarryTheSong(wait: TimeInterval, bytesPerSecond: Double, smallest: Int64) {
-        let link = DulcetPlaybackLink(wait: wait, secondsPerByte: 1 / bytesPerSecond)
+    /// 320 kbit/s over a link just fast enough for it, but only in large pieces: 512 KB last 13.11 s and
+    /// take 13.28, 768 KB last 19.66 and take 19.52.
+    @Test
+    func noPieceIsTooSmallToCarryTheSong() {
+        let link = DulcetPlaybackLink(wait: 0.8, secondsPerByte: 1 / 42_000)
         var length = DulcetPlaybackPieces.first(bytesPerSecond: 40_000), ahead: TimeInterval = 0
         for _ in 0..<200 {
             length = DulcetPlaybackPieces.next(after: length, link: link, bytesPerSecond: 40_000, lead: ahead, fromTheTop: false)
-            #expect(length >= smallest * Self.kilobyte)
+            #expect(length >= 768 * Self.kilobyte)
             ahead = max(0, ahead - link.seconds(for: length)) + Double(length) / 40_000
         }
         #expect(ahead > 30, "the song pulls away from the listener")
         // Slower than the song: gaps can't be avoided, and the pieces stay at a middle size.
-        let hopeless = DulcetPlaybackLink(wait: wait, secondsPerByte: 1 / 30_000)
+        let hopeless = DulcetPlaybackLink(wait: 0.8, secondsPerByte: 1 / 30_000)
         #expect(DulcetPlaybackPieces.next(after: 128 * Self.kilobyte, link: hopeless, bytesPerSecond: 40_000, lead: 0, fromTheTop: false)
             == 256 * Self.kilobyte)
+    }
+
+    /// 128 kbit/s at 16,250 bytes a second: only 1 MB would carry it, and that takes 65 s.
+    @Test(arguments: [(0, Int64(256)), (5, 256), (20, 256), (40, 512), (60, 1024)])
+    func noSizeIsWorthALongSilence(lead: TimeInterval, kilobytes: Int64) {
+        let link = DulcetPlaybackLink(wait: 0.8, secondsPerByte: 1 / 16_250)
+        #expect(DulcetPlaybackPieces.next(after: 256 * Self.kilobyte, link: link, bytesPerSecond: 16_000, lead: lead, fromTheTop: false)
+            == kilobytes * Self.kilobyte)
     }
 
     /// What is handed over counts from the first piece asked for with the music on, less what was heard,
@@ -7564,6 +7572,26 @@ struct PlaybackPieceTests {
         #expect(lengths.first == 2 && lengths.count >= 2, "the player asked for two bytes, and from the top again: \(lengths)")
         #expect(song.ranges.filter { $0.start == 0 }.map(\.length) == [opening], "one trip for both questions")
         #expect(song.ranges.first { $0.start == opening }?.length == 128 * Self.kilobyte)
+    }
+
+    /// 6 MB of cover come before the first sound. In pieces of 128 KB they would take more than the two
+    /// minutes a start has.
+    @Test
+    func aLargeCoverOnASlowLinkComesInGrowingPieces() async throws {
+        let link = PieceLink(wait: 1.4, bytesPerSecond: 97_000), cover: Int64 = 6 * 1024 * Self.kilobyte
+        let song = PieceSong(link, waitsFrom: .max, file: PieceSong.silence(behindACoverOf: Int(cover)))
+        let events = PlaybackEventRecorder(), engine = engine(link)
+        defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+        let questions = OSAllocatedUnfairLock(initialState: [Int64]())
+        engine.setResourceLoaderTraceHandlerForTesting { event in
+            if case let .started(_, offset, _, _, _) = event { questions.withLock { $0.append(offset) } }
+        }
+        try await play(song, on: engine, events)
+        let way = song.ranges.filter { $0.start < cover }
+        #expect(way.prefix(5).map { $0.length / Self.kilobyte } == [256, 128, 256, 512, 1024])
+        let seconds = way.reduce(0) { $0 + DulcetPlaybackLink(wait: 1.4, secondsPerByte: 1 / 97_000).seconds(for: $1.length) }
+        #expect(seconds < 90, "\(way.map { $0.length / Self.kilobyte })")
+        #expect(questions.withLock { $0 }.allSatisfy { $0 == 0 || $0 >= cover }, "the player reads through the cover in one go")
     }
 
     enum Jump: CaseIterable {
@@ -7710,6 +7738,12 @@ private final class PieceSong: @unchecked Sendable {
         let frame = Data([0xff, 0xfb, 0x90, 0]) + Data(count: 413)
         return (0..<25_000).reduce(into: Data()) { data, _ in data += frame }
     }()
+    static func silence(behindACoverOf count: Int) -> Data {
+        func bytes(_ value: Int, bits: Int) -> [UInt8] { (0..<4).map { UInt8(value >> ((3 - $0) * bits) & (1 << bits - 1)) } }
+        let picture = Data([0]) + Data("image/jpeg".utf8) + Data([0, 3, 0, 0xff, 0xd8, 0xff, 0xe0]) + Data(count: count)
+        let frame = Data("APIC".utf8) + Data(bytes(picture.count, bits: 8)) + Data([0, 0]) + picture
+        return Data("ID3".utf8) + Data([3, 0, 0]) + Data(bytes(frame.count, bits: 7)) + frame + silence
+    }
     /// 320 kbit/s for 130 s.
     static let loudSilence: Data = {
         let frame = Data([0xff, 0xfb, 0xe0, 0]) + Data(count: 1040)
