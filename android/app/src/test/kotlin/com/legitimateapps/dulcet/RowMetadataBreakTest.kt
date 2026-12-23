@@ -138,7 +138,7 @@ class RowMetadataBreakTest {
             mediaSourceId = null, artworkKey = null)
         compose.setContent {
             FontTwo { MobileSearchResult(result, 0, com.legitimateapps.dulcet.search.SearchAccount("provider:fold", "http://127.0.0.1:9", "u", "p", true),
-                deviceOnly = false, unavailableOffline = false, onActivate = {}, onPlay = {}) }
+                unavailableOffline = false, onActivate = {}, onPlay = {}) }
         }
         compose.waitForIdle()
         val line = laidOut(compose.onNodeWithText("Song · Dulcet Fixtures", useUnmergedTree = true))
