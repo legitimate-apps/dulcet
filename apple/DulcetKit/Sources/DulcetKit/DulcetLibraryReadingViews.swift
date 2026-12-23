@@ -2738,8 +2738,7 @@ struct DulcetReaderFavouritesView: View {
             if let window = model.window, window.items.isEmpty,
                window.freshness != .loading, window.itemsState != .loading,
                !isUnavailable(window.freshness) {
-                DulcetStateMessage(symbol: "heart", title: DulcetStrings.readerNoFavorites,
-                                   message: DulcetStrings.readerAddFavoritesHint)
+                DulcetStateMessage(symbol: "heart", title: DulcetStrings.readerNoFavorites)
 #if os(tvOS)
                     // With nothing focusable, focus falls to the section bar, where Menu leaves
                     // the app and this pushed page can never be left.

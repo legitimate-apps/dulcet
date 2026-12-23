@@ -246,9 +246,6 @@ struct DulcetLibraryCategoryControls: View {
                             VStack(alignment: .leading) { sortPicker(sort); categoryFilter(filter) }
                         }
                     }
-                    if albumSort && sort.wrappedValue == "releaseDate" {
-                        Text(DulcetStrings.libraryUndatedAlbums).font(.caption).dulcetForeground(.secondaryTextOnWindow)
-                    }
                 }
 #if os(iOS)
                 // Inside a `List` cell a menu picker draws as a settings row, its label ("Sort
@@ -289,9 +286,6 @@ struct DulcetLibraryCategoryControls: View {
                     .accessibilityValue(filterTitle(filter.wrappedValue))
                     .accessibilityIdentifier("dulcet.library.\(category).filter")
                 }
-            }
-            if albumSort && sort.wrappedValue == "releaseDate" {
-                Text(DulcetStrings.libraryUndatedAlbums).font(.caption).dulcetForeground(.secondaryTextOnWindow)
             }
         }
         .focusSection()
@@ -614,7 +608,7 @@ struct DulcetDownloadedPage: View {
     }
 
     static let emptyState = DulcetReaderEmptyState(title: DulcetStrings.downloadedEmptyTitle,
-        hint: DulcetStrings.downloadedEmptyHint, systemImage: "arrow.down.circle")
+        hint: nil, systemImage: "arrow.down.circle")
 }
 
 /// Downloaded albums or playlists as tiles, artists as rows.
