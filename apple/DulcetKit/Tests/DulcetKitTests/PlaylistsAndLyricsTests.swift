@@ -858,12 +858,15 @@ func anInstrumentalGapShowsTheDotsWhereTheNextLineWillAppear() {
     let atThreshold = syncedDocument([("one", 4_000), ("two", 4_500)])
     #expect(DulcetLyricsPresentation.instrumentalGap(in: atThreshold, at: .zero) == 0)
 
-    // A blank line is itself the mark of a gap: no dots where one sits, and none on a gap it
-    // already holds (the fixture shape of "Thirty One Seconds": sung, blank, sung).
+    // A blank line marks where the singing ends (the fixture shape of "Thirty One Seconds": sung,
+    // blank, sung): the dots stand in its row from its start, and a short one keeps its ellipsis.
     let withBlank = syncedDocument([("one", 1_000), ("", 2_000), ("three", 12_000)])
-    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(1_000)) == nil)
-    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(3_000)) == nil)
-    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(11_000)) == nil)
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(1_999)) == nil)
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(2_000)) == 1)
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(11_999)) == 1)
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(12_000)) == nil)
+    let shortBlank = syncedDocument([("one", 1_000), ("", 2_000), ("three", 5_000)])
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: shortBlank, at: .milliseconds(3_000)) == nil)
 
     // Unsynced lyrics carry no starts and never show the dots.
     let plain = DulcetLyricsDocument(

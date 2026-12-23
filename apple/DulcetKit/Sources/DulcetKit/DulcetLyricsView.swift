@@ -178,28 +178,32 @@ extension DulcetLyricsPresentation {
     /// same order of gap; its exact threshold is ASSUMED, not measured).
     static let instrumentalGapThreshold: Duration = .seconds(4)
 
-    /// The index of the line the instrumental indicator sits above at `position`, or nil: the
-    /// system player parks its animated dots where the next line will appear during a long
-    /// instrumental. They wait until the line before has had its time (``sungTime(of:pace:)``): a
-    /// line's start says nothing about its end, and counted from the start nearly every line of a
-    /// slow song drew them while it was still being sung. A blank line is itself the mark of a gap (it is drawn as an ellipsis), so a
-    /// gap already holding one asks for no dots, and neither does a gap about to close on a blank
-    /// line. Unsynced lyrics never have one. A song ending in silence gets none either: with no
-    /// next line there is nothing for the dots to stand in for.
+    /// The row the instrumental indicator stands at during a long instrumental, or nil: above the line
+    /// about to be sung, as the system player parks its animated dots, or in a blank line's own row,
+    /// which marks where the singing ended. A gap too short for them keeps a blank line's ellipsis.
+    ///
+    /// After a sung line the dots wait until it has had its time (``sungTime(of:pace:)``): a line's start
+    /// says nothing about its end, and counted from the start nearly every line of a slow song drew
+    /// them while it was still being sung. Unsynced lyrics never have them, and neither has a song
+    /// ending in silence: with no next line there is nothing for the dots to stand in for.
     static func instrumentalGap(in document: DulcetLyricsDocument, at position: Duration) -> Int? {
         guard document.synced else { return nil }
-        let milliseconds = position.components.seconds * 1_000 + position.components.attoseconds / 1_000_000_000_000_000
-        let timed = document.lines.enumerated().compactMap { index, line -> (index: Int, start: Int64)? in
-            line.start.map { (index, $0.components.seconds * 1_000 + $0.components.attoseconds / 1_000_000_000_000_000) }
+        let milliseconds = position.wholeMilliseconds
+        let timed = document.lines.enumerated().compactMap { index, line in
+            line.start.map { (index: index, start: $0.wholeMilliseconds) }
         }
-        guard let next = timed.first(where: { $0.start > milliseconds }),
-              !document.lines[next.index].text.isEmpty else { return nil }
-        let previous = timed.last { $0.start <= milliseconds }
-        if let previous, document.lines[previous.index].text.isEmpty { return nil }
-        let gapStart = previous.map { $0.start + sungTime(of: document.lines[$0.index].text, pace: document.pace) } ?? 0
-        return milliseconds >= gapStart && next.start - gapStart >= Self.instrumentalGapThreshold.wholeMilliseconds
-            ? next.index
-            : nil
+        guard let next = timed.first(where: { $0.start > milliseconds && !document.lines[$0.index].text.isEmpty })
+        else { return nil }
+        // The silence starts with the first blank line after the last sung one, or once that is sung.
+        let earlier = timed.prefix { $0.index < next.index }
+        let sung = earlier.last { !document.lines[$0.index].text.isEmpty }
+        let blank = earlier.first { $0.index > (sung?.index ?? -1) }
+        let gapStart = blank?.start
+            ?? sung.map { $0.start + sungTime(of: document.lines[$0.index].text, pace: document.pace) } ?? 0
+        guard milliseconds >= gapStart,
+              next.start - gapStart >= Self.instrumentalGapThreshold.wholeMilliseconds else { return nil }
+        // Of several blank lines the current one holds the dots.
+        return earlier.last { $0.start <= milliseconds && document.lines[$0.index].text.isEmpty }?.index ?? next.index
     }
 
     /// How long a line is taken to be sung, in milliseconds: its length at the song's own pace.
@@ -343,6 +347,11 @@ private struct DulcetSyncedLyrics: View {
 
     private var following: Bool { follow.following(at: now) }
 
+    /// A blank line marks where the singing ends: the dots stand in its own row.
+    private var dotsTakeBlankLine: Bool {
+        gapIndex.map { document.lines[$0].text.isEmpty } ?? false
+    }
+
     var body: some View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
@@ -355,7 +364,7 @@ private struct DulcetSyncedLyrics: View {
                             Text(DulcetStrings.lyricsTrimmed).font(.caption).dulcetForeground(.secondaryTextOnWindow)
                         }
                         ForEach(Array(document.lines.enumerated()), id: \.offset) { index, line in
-                            if gapIndex == index {
+                            if gapIndex == index, !dotsTakeBlankLine {
                                 DulcetLyricsGapDots(reduceMotion: reduceMotion)
                                     .id(Self.gapDotsID)
                                     .transition(.opacity)
@@ -436,7 +445,7 @@ private struct DulcetSyncedLyrics: View {
 
     private func scrollToCurrentLine(proxy: ScrollViewProxy) {
         withAnimation(reduceMotion ? nil : Self.followAnimation) {
-            if gapIndex != nil {
+            if gapIndex != nil, !dotsTakeBlankLine {
                 proxy.scrollTo(Self.gapDotsID, anchor: followAnchor)
             } else {
                 proxy.scrollTo(cursor.index, anchor: followAnchor)
@@ -453,7 +462,16 @@ private struct DulcetSyncedLyrics: View {
         return DulcetLyricsDimming.opacity(distance: distance, following: following)
     }
 
+    @ViewBuilder
     private func lineRow(index: Int, line: DulcetLyricsLine) -> some View {
+        if gapIndex == index, dotsTakeBlankLine {
+            DulcetLyricsGapDots(reduceMotion: reduceMotion)
+        } else {
+            sungRow(index: index, line: line)
+        }
+    }
+
+    private func sungRow(index: Int, line: DulcetLyricsLine) -> some View {
         let lit = cursor.contains(index)
         let distance = DulcetLyricsDimming.distance(of: index, cursor: cursor)
 #if os(tvOS)

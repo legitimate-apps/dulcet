@@ -4468,11 +4468,12 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.35))
         }
 
-        // The blank line at 9.75 s is the interlude: nothing lit, the line drawn as an ellipsis.
+        // The blank line at 9.75 s is the interlude: nothing lit, and the dots in the line's row.
         guard poll(10, { !current.exists }) else {
             XCTFail("The blank line must begin an interlude (nothing lit): " + app.debugDescription)
             return
         }
+        XCTAssertTrue(dots.waitForExistence(timeout: 5), "The dots must stand in the interlude: " + app.debugDescription)
         frame("04-interlude", app)
 
         // Line four at 20 s, then a hand scroll: every line drawn plainly, follow paused.
