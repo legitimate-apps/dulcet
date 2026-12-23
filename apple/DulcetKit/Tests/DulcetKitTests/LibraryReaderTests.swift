@@ -892,6 +892,52 @@ func anotherAccountsReaderIsMadeOnlyOnceTheOldOneHasStopped() throws {
     #expect(factory.made.last?.account == other)
 }
 
+#if os(macOS)
+/// A page opened again starts with the rows it last showed, and only for the account whose rows they are:
+/// the session names the next account while an open page still holds the last one's.
+@Test @MainActor
+func aPageLeftBeforeStartsWithItsLastRowsForItsOwnAccountOnly() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let reader = try #require(factory.made.first)
+    let songs = [item("track", "t1"), item("track", "t2")]
+    func opened() -> DulcetLibraryWindowModel {
+        let model = DulcetLibraryWindowModel(query: .songs)
+        model.open(in: session)
+        return model
+    }
+    let left = opened()
+    #expect(left.window == nil)
+    reader.windows.last?.publish(window(songs))
+    left.close()
+
+    let again = opened()
+    #expect(again.window?.items.map(\.id.rawID) == ["t1", "t2"], "the page does not pass through an empty one")
+    reader.windows.last?.publish(window([], freshness: .loading, coverage: nil))
+    #expect(again.window?.items.count == 2, "a reader still looking has nothing better to show")
+    reader.windows.last?.publish(window([songs[1]], sequence: 2))
+    #expect(again.window?.items.map(\.id.rawID) == ["t2"])
+
+    let other = DulcetLibraryReaderAccount(
+        providerInstanceID: "provider-other", normalizedServerURL: "https://other.example.invalid",
+        username: "listener", password: "password", allowLocalHTTP: false)
+    session.open(account: other, mode: .connected)
+    again.close()
+    #expect(opened().window == nil, "one account's rows were kept for another")
+    reader.finishClose()
+    let page = opened()
+    factory.made.last?.windows.last?.publish(window(songs))
+    page.close()
+    let signedOut = try #require(factory.made.last)
+    session.close()
+    signedOut.finishClose()
+    session.open(account: other, mode: .connected)
+    #expect(session.account == other)
+    #expect(opened().window == nil, "an account signed out left its rows behind")
+}
+#endif
+
 @Test @MainActor
 func closeCompletesOnlyAfterTheReadersThreadStopped() throws {
     let factory = RecordingReaderFactory()
