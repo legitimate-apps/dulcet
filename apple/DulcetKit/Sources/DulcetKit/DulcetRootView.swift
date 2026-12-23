@@ -873,7 +873,8 @@ private struct DulcetCompactShell: View {
                 }
                 .modifier(DulcetTabSidebarProbe(store: store))
             } label: { tabLabel(.library) }
-            .defaultVisibility(listsLibrary ? .hidden : .automatic, for: .sidebar)
+            // Its default visibility in the sidebar would take it from the tab bar too (OBSERVED on iPadOS 27.0).
+            .hidden(store.sidebarListsLibrary)
             if listsLibrary {
                 ForEach(sidebar.sections.filter { $0.id != .places }) { section in
                     TabSection {

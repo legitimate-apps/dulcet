@@ -154,9 +154,11 @@ private struct DulcetPlaylistsListPage: View {
                 DulcetReaderListBody(model: model, emptyState: playlistsEmptyState) { window in
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                            DulcetReaderListRow(item: item, showsCounts: showsCounts, takesFocusOnArrival: index == 0)
+                            DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true, takesFocusOnArrival: index == 0)
                                 .dulcetReaderRow(index, in: model)
+#if !os(iOS)
                             DulcetTrackListSeparator()
+#endif
                         }
                     }
                 }
@@ -165,12 +167,14 @@ private struct DulcetPlaylistsListPage: View {
 #if os(iOS)
         .dulcetPageBarItem(.action, isShown: store.playlistEditor != nil) {
             Button(DulcetStrings.playlistNew, systemImage: "plus") { naming = true }
+                .dulcetToolbarMenuTint()
                 .accessibilityIdentifier("dulcet.playlists.new")
         }
         .dulcetPageBarItem(.sort) {
             Menu {
                 DulcetLibraryCategoryControls(category: "playlists", offersArtist: false, menuPresentation: true, offersFilter: false)
             } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+            .dulcetToolbarMenuTint()
             .accessibilityIdentifier("dulcet.library.playlists.sort")
         }
         .searchable(text: $typed, placement: .navigationBarDrawer(displayMode: .automatic), prompt: Text(DulcetStrings.findInPlaylists))

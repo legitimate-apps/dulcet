@@ -627,9 +627,11 @@ struct DulcetDownloadedCollection: View {
                 if section == .artists {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                            DulcetReaderListRow(item: item, showsCounts: false)
+                            DulcetReaderListRow(item: item, showsCounts: false, isSeparated: true)
                                 .dulcetReaderRow(index, in: model)
+#if !os(iOS)
                             DulcetTrackListSeparator()
+#endif
                         }
                     }
                 } else {

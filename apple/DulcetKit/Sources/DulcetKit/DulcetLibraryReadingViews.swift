@@ -1257,6 +1257,8 @@ struct DulcetReaderListRow: View {
     var rank: Int? = nil
     /// How much an artist or a playlist holds, under its name.
     var showsCounts = true
+    /// A line under the row that starts at the name, as Music's lists have it. Apple TV's rows have the whole line.
+    var isSeparated = false
 #if os(iOS)
     @State private var menuOpen = false
 #endif
@@ -1352,6 +1354,11 @@ struct DulcetReaderListRow: View {
             .accessibilityIdentifier("dulcet.library.\(item.kind.rawValue)")
         }
 #if os(iOS)
+        .overlay(alignment: .bottom) {
+            if isSeparated, !menuOpen {
+                Divider().padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : artworkSize + labelSpacing)
+            }
+        }
         // The lifted preview is the row itself (a drag source keeps the system preview), and a
         // row with no background lifted as a bare shadow behind its words. The platter reaches
         // past the words so art and chevron sit inside it, and at rest it is the page's own
@@ -2552,6 +2559,15 @@ struct DulcetReaderAlbumGridView: View {
     /// The Albums section's root keeps Apple TV's navigation bar; a pushed "See All" hides it.
     var keepsTVNavigationBar = true
 
+    /// On iPhone and iPad the artist alone, as in Music, and the year too where it is the order.
+    private var tileSubtitle: ((DulcetReaderItem) -> String?)? {
+#if os(iOS)
+        type == .byYear ? nil : \.artistName
+#else
+        nil
+#endif
+    }
+
     var body: some View {
         DulcetReaderScreen(query: .albums(type), showsDestinationStatus: true) { model in
             DulcetReaderPage(
@@ -2579,10 +2595,11 @@ struct DulcetReaderAlbumGridView: View {
                     } shuffle: {
                         store.librarySession?.shuffleLibrarySongs(using: store)
                     }
+                    .padding(.bottom, DulcetSpacing.xs)
                 }
 #endif
                 DulcetReaderListBody(model: model) { _ in
-                    DulcetReaderGrid(model: model, width: width, showsLibraryQuickActions: true)
+                    DulcetReaderGrid(model: model, width: width, tileSubtitle: tileSubtitle, showsLibraryQuickActions: true)
                 }
             }
 #if os(macOS)
@@ -2678,10 +2695,12 @@ struct DulcetReaderSimpleListView: View {
             DulcetReaderListBody(model: model) { window in
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                        DulcetReaderListRow(item: item, showsCounts: showsCounts, takesFocusOnArrival: index == 0)
+                        DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true, takesFocusOnArrival: index == 0)
                             .id(item.id)
                             .dulcetReaderRow(index, in: model)
+#if !os(iOS)
                         DulcetTrackListSeparator()
+#endif
                     }
                 }
             }
@@ -3358,21 +3377,30 @@ struct DulcetReaderArtistPage: View {
                 let albums = model.window?.items.filter { $0.kind == .album } ?? []
                 let playable = topSongs.window?.playableTracks ?? []
                 let hasMusic = !playable.isEmpty || !albums.isEmpty
+                let isPlaying = store.playsTarget(artistTarget)
+                let releases = DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount)
+                let play = {
+                    store.pressPlay(artistTarget) {
+                        store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: false)
+                    }
+                }
+                let shuffle = {
+                    store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: true)
+                }
                 DulcetArtistHero(
                     title: header.displayTitle,
-                    metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
+                    metadata: releases,
                     artwork: header.artwork,
                     fallback: DulcetArtistHeroLayout.newestAlbum(albums)?.artwork,
                     height: height,
-                    barBottom: barBottom
+                    barBottom: barBottom,
+                    withoutPhoto: AnyView(DulcetArtistPlainHeader(
+                        title: header.displayTitle, metadata: releases, artwork: header.artwork, barBottom: barBottom,
+                        actions: DulcetListPlayActions(identifier: "dulcet.artist", shuffleName: "shuffle", isEnabled: hasMusic,
+                                                       isPlaying: isPlaying, play: play, shuffle: shuffle)
+                    ))
                 ) {
-                    DulcetArtistHeroActions(isEnabled: hasMusic, isPlaying: store.playsTarget(artistTarget)) {
-                        store.pressPlay(artistTarget) {
-                            store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: false)
-                        }
-                    } shuffle: {
-                        store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: true)
-                    }
+                    DulcetArtistHeroActions(isEnabled: hasMusic, isPlaying: isPlaying, play: play, shuffle: shuffle)
                 }
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {

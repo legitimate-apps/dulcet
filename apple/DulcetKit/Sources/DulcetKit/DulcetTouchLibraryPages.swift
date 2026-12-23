@@ -4,7 +4,10 @@ import SwiftUI
 /// Play and Shuffle over a list of songs or albums: grey, and as wide as each other, as Music has them.
 struct DulcetListPlayActions: View {
     let identifier: String
+    var shuffleName = "shuffleAll"
     var isEnabled = true
+    /// Its own music is playing: Play reads Pause.
+    var isPlaying = false
     let play: () -> Void
     let shuffle: () -> Void
 
@@ -15,16 +18,16 @@ struct DulcetListPlayActions: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
-        .tint(.primary)
+        .tint(.secondary)
         .disabled(!isEnabled)
         .frame(maxWidth: DulcetMetrics.listActionsMaxWidth)
     }
 
     @ViewBuilder private var buttons: some View {
-        button(DulcetStrings.play, systemImage: "play.fill", action: play)
+        button(isPlaying ? DulcetStrings.pause : DulcetStrings.play, systemImage: isPlaying ? "pause.fill" : "play.fill", action: play)
             .accessibilityIdentifier("\(identifier).play")
         button(DulcetStrings.shuffle, systemImage: "shuffle", action: shuffle)
-            .accessibilityIdentifier("\(identifier).shuffleAll")
+            .accessibilityIdentifier("\(identifier).\(shuffleName)")
     }
 
     private func button(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
@@ -32,9 +35,47 @@ struct DulcetListPlayActions: View {
             Label(title, systemImage: systemImage)
                 .labelStyle(DulcetDetailHeaderLabelStyle())
                 .fontWeight(.semibold)
+                .dulcetForeground(isEnabled ? .primaryTextOnWindow : .secondaryTextOnWindow)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
         }
+    }
+}
+
+/// The top of the page of an artist without a photo, as Music's: a circle, the name under it, and grey
+/// Play and Shuffle, on the page's own colour.
+struct DulcetArtistPlainHeader: View {
+    let title: String
+    let metadata: String?
+    let artwork: DulcetArtwork
+    let barBottom: CGFloat
+    let actions: DulcetListPlayActions
+
+    var body: some View {
+        VStack(spacing: DulcetSpacing.xs) {
+            DulcetArtworkView(artwork: artwork, size: DulcetMetrics.artistPlainArtworkSize, role: .artist)
+                .clipShape(Circle())
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.title.weight(.bold))
+                .dulcetForeground(.primaryTextOnWindow)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("dulcet.artist.title")
+                .dulcetDetailTitleMarker()
+            if let metadata, !metadata.isEmpty {
+                Text(metadata)
+                    .font(.subheadline)
+                    .dulcetForeground(.secondaryTextOnWindow)
+            }
+            actions
+                .padding(.top, DulcetSpacing.xs)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, DulcetSpacing.md)
+        .padding(.top, barBottom)
+        .padding(.bottom, DulcetSpacing.xs)
     }
 }
 
@@ -70,7 +111,7 @@ struct DulcetDownloadedRoot: View {
         if albums.window?.hasContent == true {
             Section {
                 // An album opened here shows what is downloaded of it, as Music's Downloaded does.
-                DulcetReaderGrid(model: albums, width: width, opens: { .downloadedAlbum($0.id) })
+                DulcetReaderGrid(model: albums, width: width, tileSubtitle: \.artistName, opens: { .downloadedAlbum($0.id) })
                     .dulcetHideListRowSeparator()
             } header: {
                 Text(DulcetDownloadedSection.albums.title)

@@ -267,10 +267,7 @@ struct DulcetMyLibraryCollection: View {
         case .artists:
 #if os(iOS)
             ForEach(library.artists) { artist in
-                VStack(spacing: 0) {
-                    DulcetReaderListRow(item: artist, showsCounts: false)
-                    DulcetTrackListSeparator()
-                }
+                DulcetReaderListRow(item: artist, showsCounts: false, isSeparated: true)
             }
 #else
             tiles(library.artists)

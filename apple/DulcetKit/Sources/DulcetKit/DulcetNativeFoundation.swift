@@ -146,7 +146,11 @@ struct DulcetReaderNavigationLink: View {
 
     private var destinationLabel: some View {
         Label { Text(title) } icon: {
+#if os(iOS)
+            Image(systemName: symbol).dulcetForeground(.primaryTextOnWindow)
+#else
             Image(systemName: symbol).dulcetForeground(.accentIconOnWindow)
+#endif
         }
     }
 }
