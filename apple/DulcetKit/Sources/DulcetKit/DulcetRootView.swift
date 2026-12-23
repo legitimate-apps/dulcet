@@ -153,7 +153,10 @@ private struct DulcetLibrarySessionChrome: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+#if !os(macOS)
+            // The Mac draws them above the player bar, where they cover no title.
             .dulcetLibraryNotices(store: store, isActive: showsLibraryPresentations)
+#endif
             .dulcetSignOutOffer(store: store)
             .dulcetPlaylistSheets(store: store, isActive: showsLibraryPresentations)
             .alert(DulcetStrings.serverReplacementTitle, isPresented: Binding(

@@ -249,8 +249,14 @@ private struct DulcetMacListHeadings: View {
             Text(DulcetMacSongColumn.title.heading).frame(maxWidth: .infinity, alignment: .leading)
             Text(DulcetMacSongColumn.artist.heading).frame(width: columns.artist, alignment: .leading)
             Text(DulcetMacSongColumn.album.heading).frame(width: columns.album, alignment: .leading)
-            Text(DulcetMacSongColumn.time.heading)
-                .padding(.trailing, DulcetMetrics.macRowMoreButtonSize + DulcetSpacing.xxs)
+            // The rows' own columns after the album: the download's, the time's and the menu's.
+            Color.clear.frame(width: DulcetMetrics.trailingStatusSlotWidth, height: 0)
+            ZStack(alignment: .trailing) {
+                Text(verbatim: "00:00").font(.subheadline.monospacedDigit()).hidden()
+                Text(DulcetMacSongColumn.time.heading)
+            }
+            .fixedSize()
+            .padding(.trailing, DulcetMetrics.macRowMoreButtonSize + DulcetSpacing.xxs)
         }
         .font(.caption.weight(.medium))
         .dulcetForeground(.secondaryTextOnWindow)

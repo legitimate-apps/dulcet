@@ -3543,8 +3543,14 @@ private struct DulcetLibraryNoticeOverlay: ViewModifier {
     let isActive: Bool
     @Bindable var store: DulcetPresentationStore
 
+#if os(macOS)
+    private static let edge = Alignment.bottom
+#else
+    private static let edge = Alignment.top
+#endif
+
     func body(content: Content) -> some View {
-        content.overlay(alignment: .top) {
+        content.overlay(alignment: Self.edge) {
             if isActive, let notice = store.librarySession?.notice {
                 Text(notice.message)
                     .font(.callout.weight(.medium))
@@ -3557,10 +3563,10 @@ private struct DulcetLibraryNoticeOverlay: ViewModifier {
 #if os(iOS)
                     .padding(.top, DulcetSpacing.xxl + DulcetSpacing.xs)
 #else
-                    .padding(.top, DulcetSpacing.sm)
+                    .padding(.vertical, DulcetSpacing.sm)
 #endif
                     .padding(.horizontal, DulcetSpacing.md)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(.move(edge: Self.edge == .top ? .top : .bottom).combined(with: .opacity))
                     .onTapGesture { store.librarySession?.dismissNotice(notice.id) }
                     // A tap dismisses it, so VoiceOver must hear it as something to press.
                     .accessibilityAddTraits(.isButton)
