@@ -296,4 +296,58 @@ private final class Drag: NSObject, @preconcurrency NSDraggingInfo {
     #expect(dropped == ["songs:b,a mine"], "in the order they were dragged")
     #expect(try !drop(songs, on: "Mine"), "a drag is dropped once")
 }
+
+@Observable private final class ShownPage { var name = "songs" }
+
+/// Two pages of a stack, each with its own words typed into Find.
+private struct TwoPages: View {
+    struct Page: View {
+        let name: String
+        @State var typed = ""
+
+        var body: some View {
+            Color.clear
+                .dulcetPageBarItem(.sort) { Button(name, systemImage: "arrow.up.arrow.down") {} }
+                .transformPreference(DulcetMacPageBar.self) { $0.find = .init(text: $typed, title: "Find in \(name)") }
+        }
+    }
+
+    let shown: ShownPage
+
+    var body: some View {
+        NavigationStack {
+            ZStack { Page(name: shown.name, typed: shown.name == "songs" ? "aria" : "").id(shown.name) }
+                .modifier(DulcetMacShowsPageBar())
+        }
+    }
+}
+
+@MainActor
+@Test func theToolbarStaysWhenThePageChanges() async throws {
+    let shown = ShownPage()
+    let controller = NSHostingController(rootView: TwoPages(shown: shown))
+    controller.sceneBridgingOptions = [.toolbars]
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentViewController = controller
+    defer { window.close() }
+    func field(_ prompt: String) async -> NSSearchField? {
+        for _ in 0..<200 {
+            controller.view.layoutSubtreeIfNeeded()
+            if let found = window.toolbar?.items.lazy.compactMap(\.dulcetSearchField).first(where: { $0.placeholderString == prompt }) { return found }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return nil
+    }
+
+    let songs = try #require(await field("Find in songs"))
+    #expect(songs.stringValue == "aria")
+    let items = window.toolbar?.items ?? []
+
+    shown.name = "albums"
+    let albums = try #require(await field("Find in albums"))
+    #expect(albums === songs)
+    #expect(albums.stringValue.isEmpty)
+    #expect(window.toolbar?.items.elementsEqual(items, by: ===) == true)
+}
 #endif
