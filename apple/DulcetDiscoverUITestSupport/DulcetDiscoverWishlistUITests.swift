@@ -960,16 +960,16 @@ import UIKit
         let edition = app.descendants(matching: .any)["discover.edition"].firstMatch
         XCTAssertTrue(edition.exists); activate(edition)
 #if os(macOS)
-        let later = app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "2026-02-01")).firstMatch
+        let later = app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "Feb\u{00A0}1,\u{00A0}2026")).firstMatch
 #else
-        let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "2026-02-01")).firstMatch
+        let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Feb\u{00A0}1,\u{00A0}2026")).firstMatch
 #endif
         XCTAssertTrue(later.waitForExistence(timeout: 10)); activate(later)
         for _ in 0..<30 {
-            if edition.value as? String == "2026-02-01 · 12 songs" { break }
+            if edition.value as? String == "Feb\u{00A0}1,\u{00A0}2026 · 12 songs" { break }
             Thread.sleep(forTimeInterval: 0.2)
         }
-        XCTAssertEqual(edition.value as? String, "2026-02-01 · 12 songs")
+        XCTAssertEqual(edition.value as? String, "Feb\u{00A0}1,\u{00A0}2026 · 12 songs")
         try capture("Album")
         let open = app.buttons["discover.openLibrary"].firstMatch
         reveal(open); XCTAssertTrue(open.exists); activate(open)
@@ -1282,9 +1282,9 @@ import UIKit
             if variant == "largest" {
                 let edition = app.descendants(matching: .any)["discover.edition"].firstMatch
                 reveal(edition); XCTAssertTrue(edition.isHittable); activate(edition)
-                let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "2026-02-01")).firstMatch
+                let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Feb\u{00A0}1,\u{00A0}2026")).firstMatch
                 XCTAssertTrue(later.waitForExistence(timeout: 10)); activate(later)
-                let selectedEdition = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "2026-02-01 · 12 songs"), object: edition)
+                let selectedEdition = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Feb\u{00A0}1,\u{00A0}2026 · 12 songs"), object: edition)
                 let editionResult = XCTWaiter.wait(for: [selectedEdition], timeout: 30)
                 if editionResult != .completed {
                     let hierarchy = XCTAttachment(string: app.debugDescription)

@@ -4537,6 +4537,18 @@ func unavailableAlbumSongsUseTheDevicePathForTheirLabel() {
     #expect(try #require(album(year: 1994).displayReleaseYear) == 1994)
 }
 
+@Test func releaseDatesReadInThePersonsOwnFormatAndDoNotBreak() {
+    func text(_ date: String?, _ locale: String = "en_US") -> String? {
+        DulcetReleaseDatePresentation.text(date, locale: Locale(identifier: locale))
+    }
+    #expect(text("2026-02-01") == "Feb\u{00A0}1,\u{00A0}2026")
+    #expect(text("2026-02") == "Feb\u{00A0}2026")
+    #expect(text("2026") == "2026")
+    #expect(text("2026-02-01", "de_DE")?.hasPrefix("1.") == true)
+    #expect(text("2026-02-00") == "Feb\u{00A0}2026" && text("2026-00-00") == "2026" && text("2026-02-31") == "Feb\u{00A0}2026")
+    #expect(text("0001-01-01") == nil && text(nil) == nil)
+}
+
 @Test func aLeadingEmptyDateComponentIsNotAYear() {
     #expect(DulcetReleaseDatePresentation.originalDate("-1994-02-14") == nil)
     #expect(DulcetReleaseDatePresentation.year(nil, originalReleaseDate: "-1994-02-14") == nil)
