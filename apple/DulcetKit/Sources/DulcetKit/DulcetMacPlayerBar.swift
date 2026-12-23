@@ -14,7 +14,7 @@ struct DulcetMacPlayerBar: View {
     @State private var showsVolume = false
 
     /// What a narrow window leaves out, first to last.
-    private enum Fit: CaseIterable { case all, withoutModes, withoutCover }
+    private enum Fit: Int, CaseIterable { case all, withoutModes, withoutCover, withoutMenu }
 
     private var player: DulcetNowPlaying? { store.snapshot.playbackFailed ? nil : store.snapshot.nowPlaying }
 
@@ -39,7 +39,7 @@ struct DulcetMacPlayerBar: View {
             } else {
                 transport(showsModes: fit == .all)
             }
-            song(showsCover: fit != .withoutCover)
+            song(fit)
             HStack(spacing: 0) {
                 panelButton(.lyrics)
                 panelButton(.queue)
@@ -113,20 +113,19 @@ struct DulcetMacPlayerBar: View {
     // MARK: The song
 
     @ViewBuilder
-    private func song(showsCover: Bool) -> some View {
+    private func song(_ fit: Fit) -> some View {
         Group {
             if store.showsNowPlayingBar {
-                DulcetMacPlayerBarSong(store: store, showsCover: showsCover, isBuffering: bufferingCueShown, onOpen: onOpen)
+                DulcetMacPlayerBarSong(store: store, showsCover: fit.rawValue < Fit.withoutCover.rawValue,
+                                       showsMenu: fit != .withoutMenu, isBuffering: bufferingCueShown, onOpen: onOpen)
             } else {
                 Image(systemName: "music.note")
                     .font(.title2)
                     .dulcetForeground(.secondaryTextOnRegularMaterial)
-                    .frame(maxWidth: .infinity)
+                    .frame(idealWidth: DulcetMetrics.macPlayerBarWordsWidth, maxWidth: .infinity)
                     .accessibilityHidden(true)
             }
         }
-        .frame(minWidth: DulcetMetrics.macPlayerBarSongMinWidth, idealWidth: DulcetMetrics.macPlayerBarSongMinWidth,
-               maxWidth: .infinity)
         .frame(height: DulcetMetrics.macPlayerBarArtworkSize)
     }
 
@@ -178,6 +177,7 @@ struct DulcetMacPlayerBar: View {
 private struct DulcetMacPlayerBarSong: View {
     let store: DulcetPresentationStore
     let showsCover: Bool
+    let showsMenu: Bool
     let isBuffering: Bool
     let onOpen: () -> Void
     @State private var isHovering = false
@@ -218,12 +218,14 @@ private struct DulcetMacPlayerBarSong: View {
                 .accessibilityHint(DulcetStrings.openNowPlayingHint)
             }
             .frame(maxHeight: .infinity, alignment: .top)
+            .frame(minWidth: showsMenu ? DulcetMetrics.macPlayerBarWordsWidth : DulcetMetrics.macPlayerBarWordsMinWidth,
+                   idealWidth: DulcetMetrics.macPlayerBarWordsWidth, maxWidth: .infinity)
             .overlay(alignment: .bottom) {
                 if let player {
                     DulcetMacPlayerBarProgress(store: store, player: player, showsTimes: showsTimes, isScrubbing: $isScrubbing)
                 }
             }
-            if let player {
+            if showsMenu, let player {
                 DulcetNowPlayingMoreMenu(player: player, onNavigate: {}).equatable()
             }
         }

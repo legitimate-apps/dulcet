@@ -1023,9 +1023,14 @@ public final class DulcetPresentationStore {
 
 #if os(macOS)
     /// Music's Go to Current Song: the playlist the song is playing from, or else its album, with the
-    /// song selected and in view. Now Playing when neither can be opened.
+    /// song selected and in view. A song played from Songs stays there while Songs shows it. Now
+    /// Playing when none of them can be opened.
     func showPlayingSong() {
         guard let playing = snapshot.nowPlaying else { return }
+        if playing.source?.kind == .library, songSelection.tableHolds?(playing.current.id) == true {
+            songSelection.reveal(playing.current.id)
+            return
+        }
         let route: DulcetReaderRoute
         if let source = playing.source, source.kind == .playlist, let playlist = source.id {
             route = .playlist(playlist)

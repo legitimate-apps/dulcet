@@ -112,7 +112,9 @@ extension DulcetMetrics {
     static let macPlayerBarMaxWidth: CGFloat = 700
     static let macPlayerBarButtonSize: CGFloat = 32
     static let macPlayerBarArtworkSize: CGFloat = 36
-    static let macPlayerBarSongMinWidth: CGFloat = 130
+    /// The least room for the song's words before the bar leaves something out, and once nothing is left to leave out.
+    static let macPlayerBarWordsWidth: CGFloat = 110
+    static let macPlayerBarWordsMinWidth: CGFloat = 60
     static let macPlayerBarHairlineHeight: CGFloat = 2
     static let macPlayerBarScrubberHeight: CGFloat = 5
     static let macPlayerBarTimesHeight: CGFloat = 14

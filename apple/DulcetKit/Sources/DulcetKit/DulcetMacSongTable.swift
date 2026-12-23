@@ -58,10 +58,9 @@ enum DulcetMacSongColumn: String, CaseIterable {
 
     fileprivate var widths: (min: CGFloat, ideal: CGFloat, max: CGFloat) {
         switch self {
-        case .title: (140, 300, 2_000)
-        case .time: (48, 56, 80)
-        case .artist, .album: (90, 190, 2_000)
-        case .plays: (48, 56, 80)
+        case .title: (100, 300, 2_000)
+        case .artist, .album: (60, 190, 2_000)
+        case .time, .plays: (44, 56, 80)
         }
     }
 
@@ -151,6 +150,8 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
             tableColumn.title = column.heading
             tableColumn.headerCell.alignment = column.isNumber ? .right : .left
             (tableColumn.minWidth, tableColumn.width, tableColumn.maxWidth) = column.widths
+            // A narrower page takes its width from the words, not from the numbers.
+            if column.isNumber { tableColumn.resizingMask = .userResizingMask }
             table.addTableColumn(tableColumn)
         }
         // The columns keep the widths and the order the person gives them.
@@ -224,6 +225,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         table.onReturn = { [weak self] in self?.playSelection() }
         table.menuForRow = { [weak self] row, event in self?.menu(forRow: row, event: event) }
         scroll.addSubview(menuHost, positioned: .below, relativeTo: nil)
+        store.songSelection.tableHolds = { [weak self] song in self?.items.contains { $0.id == song } ?? false }
         scroll.contentView.postsBoundsChangedNotifications = true
         scroll.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(resized),
@@ -235,6 +237,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     fileprivate func detach() {
         NotificationCenter.default.removeObserver(self)
         menuHost.rootView = AnyView(EmptyView())
+        store.songSelection.tableHolds = nil
     }
 
     // MARK: Following the reader
