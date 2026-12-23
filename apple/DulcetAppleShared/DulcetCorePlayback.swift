@@ -148,8 +148,6 @@ enum DulcetCorePlaybackPlanFactory {
         fixtureRequestOrigin: String? = nil,
         qualityRead: DulcetQualityRead? = nil,
         prefetch: Bool = false,
-        heldBytes: DulcetPlaybackHeldBytes? = nil,
-        keptBytes: DulcetPlaybackKeptBytes? = nil,
         onResource: (DulcetURLSessionPlaybackResource) -> Void = { _ in },
         wrapResource: (@MainActor (any DulcetPlaybackResourceLoading, DulcetAudioContainer) -> any DulcetPlaybackResourceLoading)? = nil
     ) -> DulcetPlaybackPlan {
@@ -176,9 +174,7 @@ enum DulcetCorePlaybackPlanFactory {
             automaticMP3: qualityRead?.quality == .kbps256 && corePlan.isTranscoded,
             prefetch: prefetch,
             sample: qualityRead?.sample,
-            delivery: qualityRead?.delivery,
-            heldBytes: heldBytes,
-            keptBytes: keptBytes
+            delivery: qualityRead?.delivery
         )
         onResource(resource.sessionResource)
         return DulcetPlaybackPlan(
@@ -206,9 +202,7 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
         automaticMP3: Bool,
         prefetch: Bool,
         sample: (@Sendable (Double, Int64) -> Void)?,
-        delivery: DulcetPlaybackDelivery?,
-        heldBytes: DulcetPlaybackHeldBytes?,
-        keptBytes: DulcetPlaybackKeptBytes?
+        delivery: DulcetPlaybackDelivery?
     ) {
         self.source = source
         // The collaborators never retain this resource: otherwise resource -> session ->
@@ -224,8 +218,6 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
             isPrefetch: prefetch,
             throughputSample: sample,
             delivery: delivery,
-            heldBytes: heldBytes,
-            keptBytes: keptBytes,
             // A short network loss mid-song is ridden out from the buffer (spec §12.9).
             transportRetry: .playback
         )

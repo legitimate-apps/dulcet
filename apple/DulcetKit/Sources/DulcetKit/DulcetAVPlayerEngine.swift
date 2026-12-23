@@ -418,6 +418,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     /// Wakes any active resource byte-range read that is waiting out a network loss.
     public func wakeTransportRetries(topologyChanged: Bool) {
+        if topologyChanged { linkPace.networkChanged() }
         enqueue { engine in
             (engine.current?.plan.resource as? any DulcetPlaybackResourceLoading)?
                 .wakeTransportRetries(topologyChanged: topologyChanged)
@@ -764,6 +765,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             if let overlap, overlap.player.rate > 0 { overlap.player.rate = desiredRate }
             if let current {
                 current.rate = rate
+                current.loader.noteRate(rate)
                 emit(.rateChanged(attemptID: current.plan.attemptID, rate: rate))
                 updateSystemTransport(for: current, isPlaying: current.playRequested)
             }
@@ -1070,6 +1072,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         context.seekBytes = context.resourceBytes
         context.seekStarted = clock.monotonicNow
         context.seekSample = nil
+        context.loader.noteJump()
         updateSystemTransport(for: context, isPlaying: context.playRequested)
         removeCrossfadeTimeObserver()
         if context.plan.expectedContainer == .flac {
@@ -1436,7 +1439,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func noteAudible(_ context: PlayerItemContext) {
-        if let duration = context.duration { context.loader.noteAudible(duration: duration) }
+        if let duration = context.duration { context.loader.noteAudible(duration: duration, rate: Double(desiredRate)) }
     }
 
     /// Current playback comes before the preload (spec §12.8), on the link too. Everything that ends
@@ -2673,7 +2676,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         context.stallSince = nil
         context.stallReasserted = false
-        context.loader.notePlayed(position - context.lastSampledPosition, rate: Double(desiredRate))
+        context.loader.notePlayed(position - context.lastSampledPosition)
         #if DEBUG
         if !context.progressBegan || lastProgressLog.map({
             sample.monotonicTime.uptimeNanoseconds >= $0.uptimeNanoseconds + 15_000_000_000

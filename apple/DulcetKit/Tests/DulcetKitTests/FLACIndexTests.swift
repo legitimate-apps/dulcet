@@ -82,6 +82,8 @@ struct FLACOpeningTests {
         var frames = 30
         /// Reads up to the first audio. A file without a cover takes two.
         let reads: Int
+        /// Those of them that fetch only the next header.
+        var headers = 0
     }
     static let comments = (type: UInt8(4), length: 300), padding = (type: UInt8(1), length: 8192)
     static let cover = (type: UInt8(6), length: 200_000)
@@ -94,9 +96,8 @@ struct FLACOpeningTests {
         .init(testDescription: "two covers", blocks: [comments, cover, cover, padding], reads: 3),
         .init(testDescription: "long lyrics, then a cover", blocks: [(4, 12_000), cover, padding], reads: 3),
         .init(testDescription: "cover above 8 MB", blocks: [(6, 9_000_000), comments, padding], reads: 2),
-        // More padding than there is room for behind a cover, and more covers than are read ahead for.
-        .init(testDescription: "a cover and 64 KB of padding", blocks: [comments, cover, (1, 65_536)], reads: 3),
-        .init(testDescription: "six covers", blocks: Array(repeating: cover, count: 6), reads: 7),
+        // More of them than are read ahead for: behind the fifth only the header, and then the audio.
+        .init(testDescription: "six covers", blocks: Array(repeating: cover, count: 6), reads: 7, headers: 1),
         .init(testDescription: "little audio behind the cover", blocks: [cover, comments], frames: 3, reads: 2),
     ]
 
@@ -107,7 +108,7 @@ struct FLACOpeningTests {
         guard case let .loaded(data, _) = await Self.read(view, 0, 42 + 8201) else { Issue.record("no audio"); return }
         #expect(data.count == 42 + 8201)
         #expect(source.ranges.count == shape.reads, "\(source.ranges)")
-        #expect(source.ranges.allSatisfy { $0.length >= 8192 || $0.length == 4 || $0.endInclusive == Int64(file.count - 1) })
+        #expect(source.ranges.filter { $0.length < 8192 && $0.endInclusive < file.count - 1 }.map(\.length) == Array(repeating: 4, count: shape.headers))
     }
 
     /// Whatever stands before the audio and however the server cuts its answers: the same music.

@@ -210,8 +210,8 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     /// Room for the block headers behind a cover and the usual 8 KB of padding. More of either costs a
     /// trip of its own.
     private static let metadataBehindCover = 32768
-    /// Covers in one file whose surroundings are read ahead. Behind any further block, only its header.
-    private static let coversReadAhead = 4
+    /// So many reads of that size, whatever kind of block they lie behind. After them, only the next header.
+    private static let readsAhead = 4
     private static func opening(_ pitch: Int) -> Int { max(131072, 2 * pitch + 32) }
     private var trailerStarted = false
 
@@ -362,7 +362,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
                     if let last = behind.last, at+4 <= last.start+last.bytes.count {
                         h = Array(last.bytes[(at-last.start)...].prefix(4))
                     } else {
-                        let ahead = behind.count < Self.coversReadAhead ? Self.opening(format.pitch) + Self.metadataBehindCover : 4
+                        let ahead = behind.count < Self.readsAhead ? Self.opening(format.pitch) + Self.metadataBehindCover : 4
                         let count = min(ahead, Int(info.contentLength)-at)
                         let (more, now) = try await fetch(at, count)
                         guard more.count >= 4, more.count <= count else { break }

@@ -2466,182 +2466,13 @@ extension PlaybackResourceLoadingTests {
     }
 }
 
-// MARK: What the next song's preparation read. A skip starts that song with a resource of its own.
-
+/// While the audible song waits, the one prepared behind it starts no transfer (spec §12.8).
 extension PlaybackResourceLoadingTests {
-    private static let further = Data("-further".utf8), behind = Data("-behind-".utf8)
-
-    /// Prepares the next song, its opening and the piece after it, and hands over what is kept of it.
-    private func prepared(_ server: OpeningServer, routes: OpeningRoutes = OpeningRoutes(), tag: String? = "\"v1\"",
-                          file length: Int = 960) async -> DulcetPlaybackKeptBytes? {
-        let held = DulcetPlaybackHeldBytes()
-        let resource = server.resource(routes: routes, isPrefetch: true, heldBytes: held)
-        let opening = OpeningQuestion(resource)
-        await server.receives(1)
-        server.answer(0, ofFile: length, tag: tag)
-        #expect(await opening.end == .loaded(OpeningServer.bytes))
-        let later = OpeningQuestion(resource, range: OpeningServer.later)
-        await server.receives(2)
-        server.answer(1, Self.further, ofFile: length, tag: tag)
-        #expect(await later.end == .loaded(Self.further))
-        return held.take()
-    }
-
-    /// The first answer behind the kept bytes shows that the file is still the same. Its head is enough,
-    /// and its bytes are not asked for a second time.
-    @Test
-    func aSkipGoesOnReadingWhereThePreparationStopped() async throws {
-        let server = OpeningServer(), kept = try #require(await prepared(server))
-        let resource = server.resource(keptBytes: kept)
-        let opening = OpeningQuestion(resource)
-        await server.receives(3)
-        #expect(server.requests[2].range == "bytes=16-959")
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(!opening.hasEnded, "not before the server has named the file")
-        server.answerHead(2, bytes: 8)
-        #expect(await opening.end == .loaded(OpeningServer.bytes))
-        #expect(await OpeningQuestion(resource, range: .init(start: 4, endInclusive: 9)).end == .loaded(Data("open-f".utf8)))
-        let next = OpeningQuestion(resource, range: .init(start: 16, endInclusive: 23))
-        server.answerBody(2, Self.behind)
-        #expect(await next.end == .loaded(Self.behind))
-        #expect(server.requests.count == 3)
-    }
-
-    enum NoProof: CaseIterable { case anotherFile, anotherLength, noTag, weakTag, wholeFile, anotherRange, routeIsGone }
-
-    /// Whatever keeps the server from naming the same file: not one kept byte is played, and the song is
-    /// asked for from the top.
-    @Test(arguments: NoProof.allCases)
-    func keptBytesOfAFileThatMayBeAnotherAreDropped(reason: NoProof) async throws {
-        let server = OpeningServer(), routes = OpeningRoutes(), kept = try #require(await prepared(server, routes: routes))
-        let resource = server.resource(routes: routes, keptBytes: kept)
-        let opening = OpeningQuestion(resource)
-        await server.receives(3)
-        switch reason {
-        case .anotherFile: server.answer(2, Self.behind, tag: "\"v2\"")
-        case .anotherLength: server.answer(2, Self.behind, ofFile: 961)
-        case .noTag: server.answer(2, Self.behind, tag: nil)
-        case .weakTag: server.answer(2, Self.behind, tag: "W/\"v1\"")
-        case .wholeFile: server.answer(2, status: 200, Self.behind)
-        case .anotherRange: server.answer(2, Self.behind, range: "bytes 24-31/960")
-        case .routeIsGone:
-            routes.replace()
-            server.answer(2, Self.behind)
-        }
-        await server.receives(4)
-        #expect(server.requests[3].range == "bytes=0-7")
-        let new = Data("ID3-NEW!".utf8)
-        server.answer(3, new, tag: "\"v2\"")
-        #expect(await opening.end == .loaded(new))
-        let later = OpeningQuestion(resource, range: OpeningServer.later)
-        await server.receives(5)
-        server.answer(4, tag: "\"v2\"")
-        #expect(await later.end == .loaded(OpeningServer.bytes))
-    }
-
-    @Test(arguments: [nil, "W/\"v1\""] as [String?])
-    func nothingIsKeptOfAFileWithoutAStrongTag(tag: String?) async {
-        #expect(await prepared(OpeningServer(), tag: tag) == nil)
-    }
-
-    /// Once kept bytes were heard, what comes after them has to be of the same file.
-    @Test
-    func aFileReplacedBehindTheKeptBytesEndsTheAttempt() async throws {
-        let server = OpeningServer(), resource = server.resource(keptBytes: try #require(await prepared(server)))
-        let opening = OpeningQuestion(resource)
-        await server.receives(3)
-        server.answer(2, Self.behind)
-        #expect(await opening.end == .loaded(OpeningServer.bytes))
-        let later = OpeningQuestion(resource, range: .init(start: 24, endInclusive: 31))
-        await server.receives(4)
-        server.answer(3, tag: "\"v2\"")
-        #expect(await later.end == .failed(.protocolViolation, 0))
-    }
-
-    /// A song that is here to its end is asked about with one byte.
-    @Test
-    func aSongKeptWholeStillNeedsItsProof() async throws {
-        let server = OpeningServer(), kept = try #require(await prepared(server, file: 16))
-        let opening = OpeningQuestion(server.resource(keptBytes: kept))
-        await server.receives(3)
-        #expect(server.requests[2].range == "bytes=15-15")
-        server.answer(2, Data("r".utf8), ofFile: 16)
-        #expect(await opening.end == .loaded(OpeningServer.bytes))
-    }
-
-    @Test
-    func aRefusedProofRefusesTheSong() async throws {
-        let server = OpeningServer(), kept = try #require(await prepared(server))
-        let opening = OpeningQuestion(server.resource(keptBytes: kept))
-        await server.receives(3)
-        server.answer(2, status: 401)
-        #expect(await opening.end == .failed(.authentication, 0))
-        #expect(server.requests.count == 3)
-    }
-
-    enum BadAnswer: CaseIterable { case wrongStart, tooLong, cutShort, errorInAGoodAnswer, refusal }
-
-    /// What the check refuses is not kept.
-    @Test(arguments: BadAnswer.allCases)
-    func onlyAnAcceptedPieceIsKept(answer: BadAnswer) async {
-        let server = OpeningServer(), held = DulcetPlaybackHeldBytes()
-        let resource = server.resource(isPrefetch: true, heldBytes: held)
-        let later = OpeningQuestion(resource, range: OpeningServer.later)
-        await server.receives(1)
-        switch answer {
-        case .wrongStart: server.answer(0, range: "bytes 0-7/960")
-        case .tooLong: server.answer(0, OpeningServer.bytes + Data([0]))
-        case .cutShort: server.answer(0, Data(OpeningServer.bytes.dropLast()), range: "bytes 8-15/960")
-        case .errorInAGoodAnswer: server.answer(0, Data("{\"subsonic-response\":{\"status\":\"failed\"}}".utf8), range: "bytes 8-15/960")
-        case .refusal: server.answer(0, status: 401)
-        }
-        #expect(await later.end == .failed(answer == .refusal ? .authentication : .protocolViolation, 0))
-        #expect(held.take() == nil)
-    }
-
-    /// The next song is given up while the check looks at its bytes: nothing of them is left behind.
-    @Test
-    func aPreparationThatWasGivenUpKeepsNothingMore() async {
-        let server = OpeningServer(), held = DulcetPlaybackHeldBytes(), validator = OpeningValidator()
-        let first = OpeningQuestion(server.resource(validator: validator, isPrefetch: true, heldBytes: held))
-        await server.receives(1)
-        validator.hold.close()
-        server.answer(0)
-        await until("the answer was not looked at") { validator.hold.isWaiting }
-        first.cancel()
-        validator.hold.open()
-        #expect(await first.end == .cancelled(0))
-        try? await Task.sleep(for: .milliseconds(50))
-        #expect(held.take() == nil)
-    }
-
-    @Test
-    func keptPiecesNeitherOverlapNorLeaveOutWhatIsNew() throws {
-        let file = Data((0..<100).map { UInt8($0) })
-        func kept(_ ranges: [Range<Int>]) -> DulcetPlaybackKeptBytes {
-            ranges.reduce(DulcetPlaybackKeptBytes(version: .init(tag: "\"v1\"", length: 100),
-                information: .init(contentLength: 100, supportsByteRanges: true))) {
-                $0.adding(file[$1], from: Int64($1.lowerBound), admitted: { true })
-            }
-        }
-        for order in [[0..<20, 10..<30], [10..<30, 0..<20], [0..<30, 5..<10], [5..<10, 0..<30]] {
-            let bytes = kept(order)
-            #expect(bytes.count == 30)
-            guard case let .loaded(data, _) = try #require(bytes.read(.init(start: 0, endInclusive: 99))).outcome else { return }
-            #expect(data == file.prefix(30))
-        }
-        let hole = kept([0..<10, 20..<60, 95..<100])
-        #expect(hole.read(.init(start: 12, endInclusive: 30)) == nil)
-        #expect(hole.gap(in: .init(start: 12, endInclusive: 30)) == .init(start: 12, endInclusive: 19))
-        #expect(hole.end == 60, "how far the song itself was read, not its last bytes")
-        #expect(hole.proofRange(from: 0) == .init(start: 60, endInclusive: 94))
-    }
-
     /// No transfer starts while the audible song waits. The one under way goes on, and one that is
     /// given up while it waits is over at once.
     @Test
     func aHeldSongStartsNoTransfer() async throws {
-        let server = OpeningServer(), resource = server.resource(isPrefetch: true)
+        let server = OpeningServer(), resource = server.resource()
         let opening = OpeningQuestion(resource)
         await server.receives(1)
         resource.holdTransfers(true)
@@ -2667,6 +2498,82 @@ extension PlaybackResourceLoadingTests {
         server.answer(2)
         #expect(await later.end == .loaded(OpeningServer.bytes))
         #expect(server.requests.count == 3)
+    }
+
+    /// The next hold can come while the reads the last one kept back are on their way out, and while one
+    /// is being authorized. None of them starts then.
+    @Test
+    func aReadLetGoMeetsTheNextHold() async throws {
+        let server = OpeningServer(), routes = OpeningRoutes(), resource = server.resource(routes: routes)
+        defer { routes.authorizes.open() }
+        resource.holdTransfers(true)
+        let reads = [OpeningServer.later, .init(start: 16, endInclusive: 23)].map { OpeningQuestion(resource, range: $0) }
+        routes.authorizes.close()
+        resource.holdTransfers(false)
+        await until("the first read did not go on") { routes.authorizes.isWaiting }
+        resource.holdTransfers(true)
+        routes.authorizes.open()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(server.requests.isEmpty)
+        resource.holdTransfers(false)
+        await server.receives(2)
+        for number in 0..<2 { server.answer(number) }
+        for read in reads { #expect(await read.end == .loaded(OpeningServer.bytes)) }
+        #expect(server.requests.count == 2)
+    }
+
+    /// Being held is no outage. The second loss comes later than the policy allows after the first one,
+    /// but not by the network's fault.
+    @Test
+    func timeSpentHeldIsNoOutage() async throws {
+        let server = OpeningServer(), resource = server.resource(transportRetry: .init(delays: [0.05], budget: 0.5))
+        let opening = OpeningQuestion(resource)
+        await server.receives(1)
+        server.answer(0)
+        #expect(await opening.end == .loaded(OpeningServer.bytes))
+        let later = OpeningQuestion(resource, range: OpeningServer.later)
+        await server.receives(2)
+        resource.holdTransfers(true)
+        server.loseConnection(1)
+        try await Task.sleep(for: .milliseconds(900))
+        resource.holdTransfers(false)
+        await server.receives(3)
+        server.loseConnection(2)
+        await server.receives(4)
+        server.answer(3)
+        #expect(await later.end == .loaded(OpeningServer.bytes))
+    }
+
+    /// A FLAC's reader opens the file on its own account. Thrown away while that waits, the song is let go.
+    @Test
+    func aHeldFLACThatIsThrownAwayIsLetGo() async throws {
+        weak var remains: DulcetURLSessionPlaybackResource?
+        let server = OpeningServer()
+        do {
+            let resource = server.resource()
+            remains = resource
+            resource.holdTransfers(true)
+            let read = PaddedFLAC(resource).load(.init(range: OpeningServer.range, requiresAudioSignature: true)) { _ in }
+            try await Task.sleep(for: .milliseconds(100))
+            read.cancel()
+            resource.cancelPlayback()
+        }
+        await until("a read that nobody waits for holds the song") { remains == nil }
+        #expect(server.requests.isEmpty)
+    }
+
+    /// Whoever gives a held read up hears of it once, also when the hold ends afterwards.
+    @Test
+    func aHeldReadThatWasGivenUpEndsOnce() async throws {
+        let server = OpeningServer(), resource = server.resource(transportRetry: .none)
+        resource.holdTransfers(true)
+        let later = OpeningQuestion(resource, range: OpeningServer.later)
+        later.cancel()
+        #expect(await later.end == .cancelled(0))
+        resource.holdTransfers(false)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await later.end == .cancelled(0))
+        #expect(server.requests.isEmpty)
     }
 }
 
@@ -2722,7 +2629,6 @@ private final class OpeningQuestion: @unchecked Sendable {
             })
     }
     func cancel() { operation?.cancel() }
-    var hasEnded: Bool { lock.withLock { !ends.isEmpty } }
 
     var end: End? {
         get async {
@@ -2754,29 +2660,17 @@ private final class OpeningServer: @unchecked Sendable {
     var requests: [OpeningURLProtocol] { lock.withLock { held } }
 
     func resource(routes: OpeningRoutes = OpeningRoutes(), validator: OpeningValidator = OpeningValidator(),
-                  isPrefetch: Bool = false, heldBytes: DulcetPlaybackHeldBytes? = nil,
-                  keptBytes: DulcetPlaybackKeptBytes? = nil) -> DulcetURLSessionPlaybackResource {
+                  transportRetry: DulcetPlaybackTransportRetryPolicy = .playback) -> DulcetURLSessionPlaybackResource {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OpeningURLProtocol.self]
         return DulcetURLSessionPlaybackResource(expectedContainer: .mp3, authorizer: OpeningAuthorizer("https://\(host)", routes),
             validator: validator, redirectEvaluator: routes, sessionConfiguration: configuration,
-            isPrefetch: isPrefetch, heldBytes: heldBytes, keptBytes: keptBytes, transportRetry: .playback)
+            transportRetry: transportRetry)
     }
     func receives(_ count: Int) async { await until("request \(count) did not arrive") { requests.count >= count } }
-    /// `range` in place of the one that was asked for.
-    func answer(_ number: Int, status: Int = 206, _ body: Data = OpeningServer.bytes, ofFile length: Int = 960,
-                tag: String? = "\"v1\"", range: String? = nil) {
-        answerHead(number, status: status, bytes: body.count, ofFile: length, tag: tag, range: range)
-        answerBody(number, body)
-    }
-    func answerHead(_ number: Int, status: Int = 206, bytes: Int, ofFile length: Int = 960, tag: String? = "\"v1\"",
-                    range: String? = nil) {
+    func answer(_ number: Int, status: Int = 206, _ body: Data = OpeningServer.bytes) {
         guard number < requests.count else { return }
-        requests[number].answerHead(status, bytes, length, tag, range)
-    }
-    func answerBody(_ number: Int, _ body: Data) {
-        guard number < requests.count else { return }
-        requests[number].answerBody(body)
+        requests[number].answer(status, body)
     }
     func loseConnection(_ number: Int) {
         guard number < requests.count else { return }
@@ -2806,23 +2700,17 @@ private final class OpeningURLProtocol: URLProtocol, @unchecked Sendable {
             if !stopped { client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)) }
         }
     }
-    func answerHead(_ status: Int, _ count: Int, _ length: Int, _ tag: String?, _ given: String?) {
+    func answer(_ status: Int, _ body: Data) {
         loop?.perform { [self] in
             guard !stopped else { return }
-            var headers = ["Content-Type": "audio/mpeg", "Content-Length": "\(count)"]
+            var headers = ["Content-Type": "audio/mpeg", "Content-Length": "\(body.count)"]
             if status == 206 {
                 let start = range.flatMap { Int($0.dropFirst(6).prefix { $0 != "-" }) } ?? 0
-                headers["Content-Range"] = given ?? "bytes \(start)-\(start + count - 1)/\(length)"
+                headers["Content-Range"] = "bytes \(start)-\(start + body.count - 1)/960"
             }
-            headers["ETag"] = tag
             if status == 429 { headers["Retry-After"] = "0" }
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
                 httpVersion: "HTTP/1.1", headerFields: headers)!, cacheStoragePolicy: .notAllowed)
-        }
-    }
-    func answerBody(_ body: Data) {
-        loop?.perform { [self] in
-            guard !stopped else { return }
             client?.urlProtocol(self, didLoad: body)
             client?.urlProtocolDidFinishLoading(self)
         }
@@ -2838,6 +2726,7 @@ private final class OpeningAuthorizer: DulcetPlaybackRequestAuthorizing, @unchec
         completion: @escaping @Sendable (Result<DulcetPlaybackAuthorizedRequest, DulcetPlaybackFailure>) -> Void
     ) -> any DulcetPlaybackResourceLoadOperation {
         let generation = routes.generation
+        routes.authorizes.pass()
         var request = URLRequest(url: URL(string: "\(base)/stream")!, timeoutInterval: 10)
         request.setValue("\(generation)", forHTTPHeaderField: "X-Test-Route")
         request.setValue("bytes=\(range.start)-\(range.endInclusive)", forHTTPHeaderField: "Range")
@@ -2855,36 +2744,10 @@ private final class OpeningValidator: DulcetPlaybackResponseValidating, @uncheck
     func validate(response: DulcetPlaybackHTTPResponse, expectedContainer: DulcetAudioContainer,
         requestedRange: DulcetPlaybackByteRange, requiresAudioSignature: Bool) -> DulcetPlaybackResponseValidation {
         hold.pass()
-        return RangeCheck().validate(response: response, expectedContainer: expectedContainer,
-            requestedRange: requestedRange, requiresAudioSignature: requiresAudioSignature)
-    }
-}
-
-/// What the core checks of an answer before a byte of it is used: a refusal, an error the server wrote
-/// into a good answer, that the bytes are the range that was asked for, and how a song begins.
-final class RangeCheck: DulcetPlaybackResponseValidating {
-    func validate(response: DulcetPlaybackHTTPResponse, expectedContainer: DulcetAudioContainer,
-        requestedRange: DulcetPlaybackByteRange, requiresAudioSignature: Bool) -> DulcetPlaybackResponseValidation {
         if response.statusCode == 401 { return .rejected(error: .authentication, refreshReason: .unauthorized) }
-        let refused = DulcetPlaybackResponseValidation.rejected(error: .protocolViolation, refreshReason: .validationFailed)
-        if response.body.prefix(64).range(of: Data("subsonic-response".utf8)) != nil { return refused }
-        let length: Int64
-        switch response.statusCode {
-        case 206:
-            guard let match = response.contentRange?.wholeMatch(of: #/bytes (\d+)-(\d+)\/(\d+)/#), let start = Int64(match.1),
-                  let end = Int64(match.2), let total = Int64(match.3), start == requestedRange.start,
-                  end <= requestedRange.endInclusive, end - start + 1 == Int64(response.body.count), total > end else { return refused }
-            length = total
-        case 200:
-            guard requestedRange.start == 0, response.contentLength ?? Int64(response.body.count) == Int64(response.body.count) else { return refused }
-            length = Int64(response.body.count)
-        default: return refused
+        guard !requiresAudioSignature || response.body.starts(with: Data("ID3".utf8)), let length = response.contentLength else {
+            return .rejected(error: .undecodable, refreshReason: nil)
         }
-        let signature = switch expectedContainer {
-        case .flac: response.body.starts(with: Data("fLaC".utf8))
-        default: response.body.starts(with: Data("ID3".utf8)) || response.body.starts(with: [0xff, 0xfb])
-        }
-        guard !requiresAudioSignature || signature else { return .rejected(error: .undecodable, refreshReason: nil) }
         return .accepted(contentInformation: .init(contentLength: length, supportsByteRanges: response.statusCode == 206,
             container: expectedContainer))
     }
@@ -2894,6 +2757,8 @@ final class RangeCheck: DulcetPlaybackResponseValidating {
 private final class OpeningRoutes: DulcetPlaybackScopedRedirectEvaluating, @unchecked Sendable {
     /// Holds back an answer that was already found.
     let hold = OpeningGate()
+    /// Holds back an authorization that was asked for.
+    let authorizes = OpeningGate()
     private let lock = NSLock()
     private var current: Int64 = 1
     private var finished = 0

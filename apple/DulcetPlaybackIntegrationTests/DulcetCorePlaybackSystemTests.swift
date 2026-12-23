@@ -3053,11 +3053,14 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
 
     func testAnEditThatChangesWhatPlaysNextRemovesTheEnginePreloadAndPreloadsTheNewNext() async throws {
         let fixture = makeFixture(tracks: ["a", "b", "c"])
+        fixture.engine.keepsResources = true
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         let first = try await fixture.waitForPrepare(rawID: "a")
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
         let preloadB = try await fixture.waitForPreload(rawID: "b")
+        let prepared = fixture.engine.commands.last { $0.attempt == preloadB.attempt.rawValue }?.resource
+        let resourceB = try XCTUnwrap(prepared as? any DulcetPlaybackResourceLoading)
 
         // Through the presentation store, the route the UI uses.
         let entries = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying?.queueEntries)
@@ -3073,6 +3076,13 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         )
         let preloadC = try await fixture.waitForPreload(rawID: "c")
         XCTAssertNotEqual(preloadC.attempt, preloadB.attempt)
+        // Nobody listens to B any more: it asks the server for nothing, and says so at once.
+        let answer: DulcetPlaybackResourceLoadOutcome = await withCheckedContinuation { answered in
+            _ = resourceB.load(.init(range: .init(start: 0, endInclusive: 7), requiresAudioSignature: true)) {
+                answered.resume(returning: $0)
+            }
+        }
+        guard case .cancelled = answer else { return XCTFail("\(answer)") }
 
         // An edit that does not change what plays next leaves the preload alone.
         let discardsBefore = fixture.engine.count("discard")
@@ -5442,83 +5452,6 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         fixture.controller.send(.next)
         _ = try await fixture.waitForPrepare(rawID: "c", after: before)
         XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentIndex, 2)
-    }
-
-    /// Next starts the prepared song in a session of its own. What the preparation read of an original
-    /// file is its beginning all the same, and the server isn't asked for it twice (spec §12.8).
-    func testNextGoesOnReadingWhereThePreparationStopped() async throws {
-        let next = try await nextAfterPreparing(tag: "\"one\"") { _, _ in }
-        let opening = try await next.read(0, 262_143)
-        XCTAssertEqual(opening, next.audio.prefix(131_072))
-        XCTAssertEqual(next.asked(), ["bytes=0-131071", "bytes=131072-262143"])
-        let further = try await next.read(131_072, 262_143)
-        XCTAssertEqual(further, next.audio.dropFirst(131_072).prefix(131_072))
-        XCTAssertEqual(next.asked().count, 2)
-    }
-
-    /// The song was exchanged on the server after it was prepared. It is as long as before, so only its
-    /// entity tag tells, or that it has none.
-    func testNextPlaysNothingOfAFileThatWasReplacedMeanwhile() async throws {
-        for (old, new) in [("\"one\"", "\"two\""), (nil, nil), ("\"one\"", nil), ("W/\"one\"", "W/\"one\"")] as [(String?, String?)] {
-            var replaced = Data()
-            let next = try await nextAfterPreparing(tag: old) { server, audio in
-                replaced = Data(audio.enumerated().map { $0.offset < 4096 ? $0.element : $0.element ^ 0x55 })
-                server.serves(replaced, tag: new)
-            }
-            let opening = try await next.read(0, 262_143)
-            XCTAssertEqual(opening, replaced.prefix(262_144), "\(old ?? "-") \(new ?? "-")")
-            let further = try await next.read(262_144, 393_215)
-            XCTAssertEqual(further, replaced.dropFirst(262_144).prefix(131_072), "\(old ?? "-") \(new ?? "-")")
-        }
-    }
-
-    private struct PreparedNext {
-        let audio: Data
-        let asked: () -> [String]
-        let read: (Int64, Int64) async throws -> Data?
-    }
-
-    /// Plays one song, reads the first 128 KB of the next as its preparation does, and presses Next once
-    /// `meanwhile` is through.
-    private func nextAfterPreparing(tag: String?, meanwhile: (ProductionPathLoopbackServer, Data) -> Void) async throws -> PreparedNext {
-        let file = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
-        let audio = try Data(contentsOf: file)
-        let server = try ProductionPathLoopbackServer(audio: audio)
-        addTeardownBlock { server.stop() }
-        server.serves(audio, tag: tag)
-        let fixture = makeFixture(tracks: ["a", "b", "c"], serverURL: server.baseURL.absoluteString)
-        fixture.engine.keepsResources = true
-        func read(_ attempt: DulcetPlaybackAttemptID, _ start: Int64, _ end: Int64) async throws -> Data? {
-            let command = fixture.engine.commands.last { $0.attempt == attempt.rawValue && $0.resource != nil }
-            let resource = try XCTUnwrap(command?.resource as? any DulcetPlaybackResourceLoading)
-            var operation: (any DulcetPlaybackResourceLoadOperation)?
-            let outcome: DulcetPlaybackResourceLoadOutcome = await withCheckedContinuation { answer in
-                operation = resource.load(.init(range: .init(start: start, endInclusive: end),
-                    requiresAudioSignature: start == 0)) { answer.resume(returning: $0) }
-            }
-            withExtendedLifetime(operation) {}
-            guard case let .loaded(data, _) = outcome else { XCTFail("\(outcome)"); return nil }
-            return data
-        }
-
-        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
-        let first = try await fixture.waitForPrepare(rawID: "a")
-        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
-        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
-        let preload = try await fixture.waitForPreload(rawID: "b")
-        await fixture.waitFor { fixture.controller.preloadLog.contains("in-engine") }
-        let prepared = try await read(preload.attempt, 0, 131_071)
-        XCTAssertEqual(prepared, audio.prefix(131_072))
-        meanwhile(server, audio)
-
-        let before = fixture.engine.count("prepare")
-        fixture.controller.send(.next)
-        let next = try await fixture.waitForPrepare(rawID: "b", after: before)
-        XCTAssertNotEqual(next, preload.attempt)
-        return PreparedNext(audio: audio, asked: { server.rangeHeaders.compactMap { $0 } }) { [fixture] start, end in
-            _ = fixture
-            return try await read(next, start, end)
-        }
     }
 
     func testFailedPreloadCannotDisableFreshRemoteContinuationWithLocalPlaybackEnabled() async throws {

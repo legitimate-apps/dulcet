@@ -1814,15 +1814,18 @@ accepts as the resource only from byte 0 and only at the length the validator me
 
 On Apple a range reaches AVFoundation only when all of it has arrived, and each one is a connection of
 its own. So the first range at a new place is small: 128 KiB, and up to 256 KiB for a song of more than
-262 kbit/s, which plays through 128 KiB in under four seconds. What follows rests on the last range of at
-least 64 KiB that came over the network, for a minute: how long it was until the answer began, and how fast
-the bytes then came. It is timed where the bytes arrive, so what AVFoundation gets from memory does not
-count. The opening asks for 256 KiB, or 128 KiB when 256 KiB would take more than two seconds. Every later
-range is the largest that is here within 1.5 s, or within the music still to come less two seconds, and at
-most twice as long as the one before; behind a quick opening it can be 1 MiB at once. The music still to
-come is counted from what the listener has really heard. No range is smaller than the smallest that lasts as
-long as it takes, up to 512 KiB, or the song would fall behind with every one of them. While nothing is known
-of the link, and for a song that is only being prepared on a slow one, it is 128 KiB (§28, 2026-12-23).
+262 kbit/s, counted at the speed it is played with, which plays through 128 KiB in under four seconds. What
+follows rests on the last range of at least 64 KiB that came over the network, for a minute or until the
+network changes: how long it was until the answer began, and how fast the bytes then came. It is timed where
+the bytes arrive, so what AVFoundation gets from memory does not count, and neither does a range that was
+asked for on the network before. The opening asks for 256 KiB, or 128 KiB when 256 KiB would take more than two
+seconds. A later range is the largest that is here within 1.5 s, or within the music still to come less two
+seconds, and at most twice as long as the one before; behind a quick opening it can be 1 MiB at once. The music
+still to come is counted from what the listener has really heard, and afresh after a jump. But no range is
+smaller than the smallest, up to 1 MiB, that lasts as long as it takes, for the song would fall behind with
+every one of them; that can be more than twice the one before. Where none lasts that long it is at least 256
+KiB. While nothing is known of the link, and for a song that is only being prepared on a slow one, it is 128
+KiB (§28, 2026-12-23).
 `TranscodeDecision.LegacyHint` records that we are on this path so the UI never claims a
 negotiated result.
 
@@ -1998,9 +2001,10 @@ The header is read with the file's first 8 KiB. A metadata block that ends
 beyond them, usually a cover, is skipped. The read behind it takes the first
 audio, 128 KiB or two of the longest frames, and 32 KiB for the remaining
 block headers. More padding than fits there costs one more read, and so does
-every further large block; behind the fourth only the next header is read. A
-file with an ID3 tag in front of `fLaC` is not covered: it uses its original bytes, or is
-refused when the tag is longer than the first 8 KiB.
+every further block that ends beyond what was read. After four such reads,
+only the next header is read each time. A file with an ID3 tag in front of
+`fLaC` is not covered: it uses its original bytes, or is refused when the tag
+is longer than the first 8 KiB.
 
 Continue sequential reads from the previous frame. For jumps and tail reads,
 verify seek-table hints or narrow the byte interval by frame number.
@@ -2031,15 +2035,9 @@ foreground windows since preparation all select the other quality.
 
 On Apple the audible song also comes first on the link: while it waits for bytes, at its opening, after a
 jump or when its buffer ran dry, the prepared song finishes the range it is reading and starts no
-further transfer, whoever asks for it: the player, the FLAC reader or the repetition of a lost one. The
-wait ends when the player says so or when the song's time moves (§28, 2026-12-23).
-
-What the preparation of a song read on Apple is kept, up to 4 MiB, when it was no transcode the client
-asked for and the server named the file's version with a strong entity tag. A Next starts that song afresh,
-as below, and asks for the first range behind what is kept. Only when that answer names the same tag and
-length are the kept bytes played, from its first header on, and every later range of the attempt has to name
-them too. Without a tag, with a weak one or another one they are dropped and the song is asked for from the
-top. They go with the song when it leaves the queue, and under memory pressure (§28, 2026-12-23).
+further transfer, whoever asks for it: the player, the FLAC reader or the repetition of a lost one. One that
+is still being authorized waits too. The time it waits is no part of an outage (§12.9). The wait ends when the
+player says so or when the song's time moves (§28, 2026-12-23).
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
@@ -8749,13 +8747,6 @@ an iPhone with iOS 27.2.1 and its Network Link Conditioner, against a local Dulc
 block now takes the remaining headers, the usual 8 KiB of padding and the first audio in one trip. A second large
 block, or padding beyond 32 KiB, costs one more read. The bytes handed to the decoder and the metadata read later
 for a complete copy are the same as before.
-
-**2026-12-23 — On Apple, Next goes on reading where the preparation stopped, once the file is proven the same
-(§12.8).** A Next begins a session and an attempt of its own, and read the prepared song again from its first
-byte. Now it may use what the preparation had read. A file can be replaced under its id between the two, at the
-same length, so neither the id nor the length is proof: the strong entity tag in the answer to the next range is.
-Where a server sends none, Next reads from the top as before. Whether the client asked for the original with
-`format=raw` does not matter, because the tag names the bytes themselves.
 
 **2026-12-23 — On Apple the audible song comes first on the link (§12.8).** After a jump on "3G" the next song's
 preparation went on reading a 1 MiB range and took half of the link (OBSERVED in a packet trace on an iPhone
