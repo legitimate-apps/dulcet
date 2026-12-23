@@ -2218,9 +2218,12 @@ nothing). So a song whose server is slow to answer reads as paused although it w
 iOS the engine therefore plays a silent file on a second player from 0.15 s after a wanted
 start until that song is Ready, and ends it at once at a Pause, a stop, a call, a lost output, a
 failure or when a preloaded song takes over. It never runs while nothing was asked to play. The file is
-part of the app, 150 s long and 19 KB, so it outlasts the 120 s a start may take, and the player is made
-on a queue of its own, not on the one that is opening the song. ASSUMED until a device log shows it: that the silent
-player is counted, and that both surfaces then offer Pause.
+part of the app, 150 s long, 44.1 kHz and 59 KB, so it outlasts the 120 s a start may take, and the player is made
+on a queue of its own, not on the one that is opening the song. OBSERVED on an iPhone 11 Pro Max with
+iOS 27.2.1 on 2026-12-23, first bytes held back 6 to 14 s: the Lock Screen and Control Center offered
+Pause from the start until the song played, with no elapsed time until then; Pause turned to Play and
+Play back to Pause; the phone's own output stayed at 48 kHz before, during and after the silence.
+ASSUMED: that CarPlay follows the same record.
 
 ### 12.11 External system surfaces
 
@@ -3220,7 +3223,8 @@ the queue is the same, every snapshot carries the same list of entries, and Appl
 `entriesRevision`: a shell maps the entries again only when that changed (2026-12-22).
 
 **What a tap in Songs queues (2026-12-22).** The tapped song with those around it in the list's order:
-up to 100 before it and 499 after. Songs may hold 10,000, and a queue is written whole. Every other
+up to 100 before it and 499 after, of those that can play now. Songs may hold 10,000, and a queue is
+written whole. It is the same in Songs of a picked library. Every other
 list plays all it shows: an album, a playlist, an artist, a genre, Favorites, Downloaded. Shuffle All
 is a server sample of 500 songs, or offline every downloaded song.
 
@@ -8673,8 +8677,14 @@ waited for Ready; a restart that recovery made by itself showed as playing; and 
 10 s long, shorter than a slow start. OBSERVED: `SongsOrderTest`, `AppleReaderRowsTest`,
 `PlaybackQueueControllerTest`, `aTapInSongsQueuesABoundedRunAroundTheSong`,
 `theElapsedTimeStandsUntilTheFirstProgress`, `testPlayAfterAPauseWhileASongOpensReachesTheEngineBeforeReady`,
-`theOpeningSilenceOutlastsTheLongestStart`. Not yet measured on a device: the time on the main thread, and
-from the tap to the sound.
+`theOpeningSilenceOutlastsTheLongestStart`. OBSERVED on 2026-12-23 on an iPhone 11 Pro Max, Release
+builds, 9,912 songs, before and after. The longest gap between frames when a star showed: 105 to 147 ms,
+then at most 101. While the last 14 of 50 downloads arrived: 17 publications with gaps of 68 to 303 ms,
+then 5, one with 113 and the others under 60. A position sample in a queue started from Songs: 91 ms,
+then under 1.5. From a tap in Songs to the song playing: 1.1 to 2.2 s, then 0.6 to 0.7. From a tap on an
+album's song nothing changed: medians of 599 and 593 ms, 23 starts each, the two builds in turn. A
+playlist of 5,000 songs is still queued whole: one Play took 2.7 s, then 3.1, with the main thread held
+for a second in both.
 
 **2026-12-22 — Playlists are in the order their menu names from the start (§16.9, §18.6).** The menu
 said Title before anyone had chosen, while the rows kept the order of `getPlaylists`, which promises

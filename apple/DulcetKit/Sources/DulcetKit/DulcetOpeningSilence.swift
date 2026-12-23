@@ -13,7 +13,7 @@ protocol DulcetOpeningSilencing: AnyObject, Sendable {
 /// connection took. A second player on a silent file counts at once. The engine runs it only
 /// between a wanted start and that song's Ready, never while nothing was asked to play.
 final class DulcetOpeningSilence: DulcetOpeningSilencing, @unchecked Sendable {
-    /// 150 seconds of silence at the music's usual rate, 19 KB: longer than the 120 a start may
+    /// 150 seconds of silence at 44.1 kHz, as most music is, 59 KB: longer than the 120 a start may
     /// take (`startupRecoveryVerdictBudget`), so it never ends before the song opens or fails.
     static let file = Bundle.module.url(forResource: "OpeningSilence", withExtension: "m4a")
 

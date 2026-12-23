@@ -110,13 +110,14 @@ public fun playTracks(
 
 /**
  * What a tap in Songs queues: the tapped song with those around it in list order, up to 100 before
- * it and 499 after (spec §14.1). Songs may hold 10,000, and every change to a queue that long is
- * written whole.
+ * it and 499 after, of those that can play now (spec §14.1). Songs may hold 10,000, and every change
+ * to a queue that long is written whole.
  */
-public fun <T : AndroidLibraryItem> songsRun(songs: List<T>, trackRawId: String): List<T> {
-    val index = songs.indexOfFirst { it.rawId == trackRawId }
-    if (index < 0) return songs
-    return songs.subList(maxOf(0, index - 100), minOf(songs.size, index + 500))
+public fun songsRun(songs: List<AndroidLibraryItem.Track>, trackRawId: String): List<AndroidLibraryItem.Track> {
+    val playable = songs.filter { it.canBeQueued() }
+    val index = playable.indexOfFirst { it.rawId == trackRawId }
+    if (index < 0) return emptyList()
+    return playable.subList(maxOf(0, index - 100), minOf(playable.size, index + 500))
 }
 
 /*
