@@ -122,11 +122,11 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         }
     }
     private func reveal(_ title: String, in app: HostedApp, where matches: (Any) -> Bool) async throws -> Any {
-        for delta in [Int32(-500), Int32(500)] {
-            for _ in 0..<14 {
+        for delta in [Int32(-400), Int32(400)] {
+            for _ in 0..<18 {
                 if let element = app.firstElement(where: matches) {
                     let frame = try app.frame(element)
-                    if app.contentScreenFrame.contains(NSPoint(x: frame.midX, y: frame.midY)) { return element }
+                    if app.reachableScreenFrame.contains(NSPoint(x: frame.midX, y: frame.midY)) { return element }
                 }
                 try await app.scrollDetail(by: delta)
                 try await Task.sleep(for: .milliseconds(150))
@@ -200,7 +200,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         try await open("Fixture Album 00", in: app)
         _ = try await app.element(identifiedBy: "discover.album.title", timeout: .seconds(20))
         let editionHold = try await scenario("held-detail")
-        try await app.chooseMenuItem("Feb\u{00A0}1,\u{00A0}2026 · 12 songs", described: "edition") { try await self.press("discover.edition", in: app) }
+        try await app.chooseMenuItem("Feb 1, 2026 · 12 songs", described: "edition") { try await self.press("discover.edition", in: app) }
         try await effect("held-detail", revision: editionHold, flag: "held")
         let heldAction = try await app.element(identifiedBy: "discover.openLibrary", timeout: .seconds(10))
         XCTAssertFalse(app.isAccessibilityEnabled(heldAction), "Edition loading must disable the held library action")
@@ -672,9 +672,9 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
             let selector = NSSelectorFromString("isAccessibilityFocused")
             return current.responds(to: selector) && (current.value(forKey: "accessibilityFocused") as? Bool == true)
         }
-        func send(_ characters: String, code: UInt16) throws {
+        func send(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) throws {
             for type in [NSEvent.EventType.keyDown, .keyUp] {
-                let event = try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: app.window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+                let event = try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: app.window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
                 NSApp.sendEvent(event)
             }
         }
@@ -687,6 +687,12 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         guard current.responds(to: setter) else { throw HostedAppError.unexpected("keyboard focus unavailable") }
         current.setValue(true, forKey: "accessibilityFocused")
         try await waitUntil(timeout: .seconds(3), "Native keyboard focus must reach \(identifier)") { focused() }
+        // Space is play and pause everywhere but on a control Tab reached (spec §18.9), so arrive the
+        // way a person does: back to the control before this one, then onto it with Tab.
+        try send("\u{19}", code: 48, modifiers: .shift)
+        try await waitUntil(timeout: .seconds(3), "Shift-Tab must leave \(identifier)") { !focused() }
+        try send("\t", code: 48)
+        try await waitUntil(timeout: .seconds(3), "Tab must reach \(identifier)") { focused() }
         print("DISCOVER_MAC_KEYBOARD identifier=\(identifier) focused=\(focused()) keyWindow=\(NSApp.keyWindow === app.window) responder=\(String(describing: app.window.firstResponder))")
         try send(key, code: code)
     }

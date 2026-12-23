@@ -660,6 +660,16 @@ final class HostedApp {
     /// The window's content area in screen coordinates, the space `frame(_:)` reports in.
     var contentScreenFrame: NSRect { window.convertToScreen(window.contentLayoutRect) }
 
+    /// The part of it a click reaches on the page: the player bar floats over the bottom.
+    var reachableScreenFrame: NSRect {
+        var area = contentScreenFrame
+        guard let bar = firstElement(where: { self.identifier($0) == "dulcet.mini-player" }),
+              let top = (try? frame(bar))?.maxY, top > area.minY, top < area.maxY else { return area }
+        area.size.height = area.maxY - top
+        area.origin.y = top
+        return area
+    }
+
     func frame(_ element: Any) throws -> NSRect {
         let accessible = try XCTUnwrap(element as? any NSAccessibilityElementProtocol, "no frame on \(type(of: element))")
         return accessible.accessibilityFrame()

@@ -234,7 +234,7 @@ final class DulcetMacRatingsAndPlaylistsAppTest: XCTestCase {
     /// Every playlist edit the Mac offers, made through the rendered views and read back from the
     /// disposable server after each step:
     ///
-    /// 1. New Playlist… in the Playlists list and its name alert create an empty playlist;
+    /// 1. New Playlist… in All Playlists and its name alert create an empty playlist;
     /// 2. an album tile's context menu, Add to Playlist… and the chooser append the album's tracks
     ///    in album order;
     /// 3. a track row's context menu adds one track, though the playlist already holds it;
@@ -269,7 +269,8 @@ final class DulcetMacRatingsAndPlaylistsAppTest: XCTestCase {
 
         // 1. Create.
         try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.section.playlists")
-        let new = try await app.element(identifiedBy: "dulcet.playlists.new", timeout: .seconds(15))
+        // In the window's toolbar, beside the page's order and its find field.
+        let new = try await app.windowElement(identifiedBy: "dulcet.playlists.new", timeout: .seconds(15))
         try app.press(new, named: "dulcet.playlists.new")
         try await app.answerAlert(typing: name, pressing: "Create", described: "New Playlist")
         let playlistID = try await awaitPlaylist(named: name, on: server)
@@ -476,11 +477,11 @@ final class DulcetMacRatingsAndPlaylistsAppTest: XCTestCase {
     /// as a person scrolls to an album before clicking it. The accessibility tree also holds
     /// elements below the fold, and a click at their centre reaches nothing.
     private func revealedForSecondaryClick(_ description: String, in app: HostedApp, where matches: (Any) -> Bool) async throws -> Any {
-        for delta in [Int32(-500), Int32(500)] {
-            for _ in 0..<14 {
+        for delta in [Int32(-400), Int32(400)] {
+            for _ in 0..<18 {
                 if let element = app.firstElement(where: matches) {
                     let frame = try app.frame(element)
-                    if app.contentScreenFrame.contains(NSPoint(x: frame.midX, y: frame.midY)) { return element }
+                    if app.reachableScreenFrame.contains(NSPoint(x: frame.midX, y: frame.midY)) { return element }
                 }
                 try await app.scrollDetail(by: delta)
                 try await Task.sleep(for: .milliseconds(150))
