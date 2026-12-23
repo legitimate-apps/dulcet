@@ -138,6 +138,7 @@ extension DulcetMetrics {
     /// The Mac's Songs table: rows and type as dense as Music's, before Dynamic Type scaling.
     static let macSongTableRowHeight: CGFloat = 22
     static let macSongTableFontSize: CGFloat = 12
+    static let macFavoriteTileWidth: CGFloat = 150
     static let macPageHeadingSize: CGFloat = 34
     /// How far a page's heading reaches up into the page's margin, to stand as close under the toolbar as Music's.
     static let macPageHeadingRise: CGFloat = 24

@@ -2625,18 +2625,34 @@ struct DulcetReaderFavouritesView: View {
                     .dulcetNavigationTitle(DulcetStrings.readerFavorites, keepsTVNavigationBar: true)
                     .dulcetReaderFreshness(window.freshness)
             } else {
-                DulcetReaderListPage(title: DulcetStrings.readerFavorites, freshness: model.window?.freshness) { width in
-#if os(iOS)
-                    DulcetReaderListRows(model: model) { window in
-                        favouritesRows(window, model: model)
-                    }
-#else
-                    DulcetReaderListBody(model: model) { window in
-                        favouritesRows(window, model: model)
-                    }
-#endif
-                }
+                favourites(model)
             }
+        }
+    }
+
+    @ViewBuilder private func favourites(_ model: DulcetLibraryWindowModel) -> some View {
+#if os(macOS)
+        if let window = model.window, !window.items.isEmpty {
+            DulcetMacFavoritesPage(model: model, window: window)
+        } else {
+            list(model)
+        }
+#else
+        list(model)
+#endif
+    }
+
+    private func list(_ model: DulcetLibraryWindowModel) -> some View {
+        DulcetReaderListPage(title: DulcetStrings.readerFavorites, freshness: model.window?.freshness) { width in
+#if os(iOS)
+            DulcetReaderListRows(model: model) { window in
+                favouritesRows(window, model: model)
+            }
+#else
+            DulcetReaderListBody(model: model) { window in
+                favouritesRows(window, model: model)
+            }
+#endif
         }
     }
 
