@@ -57,6 +57,11 @@ struct DulcetListenNowHero: View {
             let cardWidth = DulcetListenNowHeroMetrics.cardWidth(pageWidth: width, inset: inset,
                 accessibilityText: dynamicTypeSize.isAccessibilitySize)
             let motion = !reduceMotion
+#if os(macOS)
+            let rest = DulcetSpacing.md + DulcetMacPageHeading.height
+#else
+            let rest = DulcetSpacing.md
+#endif
             VStack(alignment: .leading, spacing: 0) {
                 Text(DulcetStrings.homeTopPicks)
                     .font(.title2.bold())
@@ -78,7 +83,7 @@ struct DulcetListenNowHero: View {
             // Pulled down, the cards grow toward the pull; scrolled away, they fade under the
             // page instead of sliding off as flat paper.
             .visualEffect { content, proxy in
-                let offset = proxy.frame(in: .named("dulcet.detail.scroll")).minY - DulcetSpacing.md
+                let offset = proxy.frame(in: .named("dulcet.detail.scroll")).minY - rest
                 return content
                     .scaleEffect(motion ? DulcetListenNowHeroMetrics.stretchScale(offset: offset) : 1, anchor: .bottom)
                     .opacity(motion ? DulcetListenNowHeroMetrics.scrolledOpacity(offset: offset) : 1)

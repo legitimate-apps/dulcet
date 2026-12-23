@@ -83,24 +83,52 @@ enum DulcetMacSongColumn: String, CaseIterable {
 struct DulcetMacSongTable: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let model: DulcetLibraryWindowModel
-    let window: DulcetLibraryWindow
+    /// The reader's window, which can hold a part of the list. My Library's songs are all here and have none.
+    private let model: DulcetLibraryWindowModel?
+    private let window: DulcetLibraryWindow?
+    private let items: [DulcetReaderItem]
+    private let order: DulcetSongsOrder?
+    /// The list whose order a heading changes.
+    private let category: String
     /// What the queue says it plays from.
-    let sourceName: String
-    /// The window's songs that the typed words are in, while something is typed.
-    var found: [DulcetReaderItem]? = nil
-    var typed = String()
+    private let sourceName: String
+    private let typed: String
     @ScaledMetric(relativeTo: .callout) private var rowHeight = DulcetMetrics.macSongTableRowHeight
     @ScaledMetric(relativeTo: .callout) private var fontSize = DulcetMetrics.macSongTableFontSize
+
+    /// `found` holds the window's songs that the typed words are in, while something is typed.
+    init(model: DulcetLibraryWindowModel, window: DulcetLibraryWindow, sourceName: String,
+         found: [DulcetReaderItem]? = nil, typed: String = "") {
+        self.model = model
+        self.window = window
+        items = found ?? window.items
+        order = window.songsOrder
+        category = "songs"
+        self.sourceName = sourceName
+        self.typed = typed
+    }
+
+    /// Songs that are all here, in the order chosen for `category`.
+    init(songs: [DulcetReaderItem], sort: String, category: String, sourceName: String, typed: String = "") {
+        model = nil
+        window = nil
+        items = songs
+        order = DulcetSongsOrder(shown: sort, choosable: true, whole: true)
+        self.category = category
+        self.sourceName = sourceName
+        self.typed = typed
+    }
 
     var body: some View {
         GeometryReader { geometry in
             DulcetMacSongTableView(
                 model: model,
                 window: window,
-                items: found ?? window.items,
+                items: items,
+                order: order,
+                category: category,
                 typed: typed,
-                anchorRequest: model.anchorRequest,
+                anchorRequest: model?.anchorRequest,
                 store: store,
                 sourceName: sourceName,
                 marks: .init(playing: store.snapshot.nowPlaying?.current.id,
@@ -126,9 +154,11 @@ private struct DulcetMacSongMarks: Equatable {
 }
 
 private struct DulcetMacSongTableView: NSViewRepresentable {
-    let model: DulcetLibraryWindowModel
-    let window: DulcetLibraryWindow
+    let model: DulcetLibraryWindowModel?
+    let window: DulcetLibraryWindow?
     let items: [DulcetReaderItem]
+    let order: DulcetSongsOrder?
+    let category: String
     let typed: String
     let anchorRequest: DulcetListAnchorRequest?
     let store: DulcetPresentationStore
@@ -186,8 +216,9 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
         }
         let coordinator = context.coordinator
         coordinator.sourceName = sourceName
+        coordinator.category = category
         coordinator.dynamicTypeSize = dynamicTypeSize
-        coordinator.show(window, items: items, typed: typed, marks: marks, rowHeight: rowHeight, fontSize: fontSize)
+        coordinator.show(window, items: items, order: order, typed: typed, marks: marks, rowHeight: rowHeight, fontSize: fontSize)
         coordinator.follow(anchorRequest)
         coordinator.reveal(songToReveal)
     }
@@ -199,15 +230,17 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
 
 @MainActor
 final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-    private let model: DulcetLibraryWindowModel
+    private let model: DulcetLibraryWindowModel?
     private let store: DulcetPresentationStore
     fileprivate var sourceName = String()
+    fileprivate var category = "songs"
     fileprivate var dynamicTypeSize = DynamicTypeSize.large
 
     private weak var table: DulcetMacSongNSTableView?
     private weak var scroll: NSScrollView?
     private let menuHost = DulcetMacSongMenuHost(rootView: AnyView(EmptyView()))
     private var window: DulcetLibraryWindow?
+    private var order: DulcetSongsOrder?
     private var typed = String()
     private var items: [DulcetReaderItem] = []
     private var marks = DulcetMacSongMarks()
@@ -220,7 +253,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     /// A letter was typed for a name that is not read yet: the row the reader finds takes the selection.
     private var awaitsLetter = false
 
-    init(model: DulcetLibraryWindowModel, store: DulcetPresentationStore) {
+    init(model: DulcetLibraryWindowModel?, store: DulcetPresentationStore) {
         self.model = model
         self.store = store
     }
@@ -252,7 +285,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     // MARK: Following the reader
 
-    fileprivate func show(_ window: DulcetLibraryWindow, items: [DulcetReaderItem], typed: String,
+    fileprivate func show(_ window: DulcetLibraryWindow?, items: [DulcetReaderItem], order: DulcetSongsOrder?, typed: String,
                           marks: DulcetMacSongMarks, rowHeight: CGFloat, fontSize: CGFloat) {
         guard let table else { return }
         isMatching = true
@@ -262,12 +295,13 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         self.fontSize = fontSize
         if table.rowHeight != rowHeight { table.rowHeight = rowHeight }
 
-        if self.window != window || self.typed != typed {
-            let order = self.window?.songsOrder?.shown
-            let startsOver = (order != nil && order != window.songsOrder?.shown) || self.typed != typed
+        // A window says itself when it changed; a list without one is compared.
+        if self.window != window || self.typed != typed || self.order != order || (window == nil && self.items != items) {
+            let startsOver = (self.order != nil && self.order?.shown != order?.shown) || self.typed != typed
             self.window = window
+            self.order = order
             self.typed = typed
-            showSort(window.songsOrder)
+            showSort(order)
             place(items, startsOver: startsOver)
         }
         if redraws { redrawVisibleRows() }
@@ -347,7 +381,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     @objc private func scrolled() {
         guard let table, let rows = Range(table.rows(in: table.visibleRect)), !rows.isEmpty else { return }
-        model.showsRows(rows)
+        model?.showsRows(rows)
     }
 
     /// The columns fill the page, and all of them stay in view when it gets narrower.
@@ -441,7 +475,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         guard !isMatching, let sort = tableView.sortDescriptors.first.flatMap(DulcetMacSongColumn.sort(for:)) else { return }
-        store.librarySession?.setLibraryCategory("songs", sort: sort)
+        store.librarySession?.setLibraryCategory(category, sort: sort)
     }
 
     @objc private func doubleClicked() {
@@ -494,7 +528,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         if let window, window.growsAtEnd || window.leadingOffset > 0, let letter = searchString.first,
            DulcetCatalogIndex.isAvailable(for: .songs, songsSort: window.songsOrder?.shown ?? "title") {
             awaitsLetter = true
-            model.jumpToLetter(letter.isLetter ? String(letter).folding(options: .diacriticInsensitive, locale: nil).uppercased() : "#")
+            model?.jumpToLetter(letter.isLetter ? String(letter).folding(options: .diacriticInsensitive, locale: nil).uppercased() : "#")
         }
         return -1
     }

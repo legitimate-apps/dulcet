@@ -73,6 +73,7 @@ private struct DulcetReaderScreenBody<Content: View>: View {
             }
             .onAppear(perform: open)
             .onDisappear { model.close() }
+            .dulcetMacRefresh { store.librarySession?.reconnect() }
             // A different account's reader: the rows go, and the screen reads again.
             .onChange(of: store.librarySession?.readerGeneration) { _, _ in open() }
     }
@@ -1203,7 +1204,13 @@ struct DulcetReaderTile: View {
 
     private var defaultSubtitle: String {
         switch item.kind {
-        case .album: item.albumSubtitle
+        case .album:
+#if os(macOS)
+            // The artist alone, as in Music; the album's page has the year.
+            item.artistName ?? String()
+#else
+            item.albumSubtitle
+#endif
         case .artist: item.albumCount.map(DulcetStrings.artistReleaseCount) ?? ""
         case .playlist: item.songCount.map { DulcetStrings.readerCount(.tracks, $0) } ?? ""
         case .genre: DulcetStrings.readerGenreSummary(albums: item.albumCount, songs: item.songCount)
@@ -2102,6 +2109,8 @@ struct DulcetReaderPage<Content: View>: View {
     var windowModel: DulcetLibraryWindowModel? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
     var songOrder: [DulcetProviderItemID] = []
+    /// On the Mac the title stands large in the page and leaves with it, as in Music's Home; the toolbar has none.
+    var titleHeadsPage = false
     @State private var titleAboveViewport = false
 #if os(tvOS)
     @State private var tvContentScrolled = false
@@ -2122,6 +2131,9 @@ struct DulcetReaderPage<Content: View>: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: sectionSpacing) {
+#if os(macOS)
+                        if titleHeadsPage { DulcetMacPageHeading(title: title) }
+#endif
                         content(max(0, geometry.size.width - indexReserve))
                     }
                     .padding(.leading, horizontalInset)
@@ -2166,6 +2178,8 @@ struct DulcetReaderPage<Content: View>: View {
 #else
         if titleInHeader {
             page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport)
+        } else if titleHeadsPage {
+            page.dulcetNavigationTitle(title).dulcetMacTitleHeadsPage()
         } else {
             page.dulcetNavigationTitle(title, keepsTVNavigationBar: keepsTVNavigationBar)
         }
@@ -2637,18 +2651,34 @@ struct DulcetReaderFavouritesView: View {
                     .dulcetNavigationTitle(DulcetStrings.readerFavorites, keepsTVNavigationBar: true)
                     .dulcetReaderFreshness(window.freshness)
             } else {
-                DulcetReaderListPage(title: DulcetStrings.readerFavorites, freshness: model.window?.freshness) { width in
-#if os(iOS)
-                    DulcetReaderListRows(model: model) { window in
-                        favouritesRows(window, model: model)
-                    }
-#else
-                    DulcetReaderListBody(model: model) { window in
-                        favouritesRows(window, model: model)
-                    }
-#endif
-                }
+                favourites(model)
             }
+        }
+    }
+
+    @ViewBuilder private func favourites(_ model: DulcetLibraryWindowModel) -> some View {
+#if os(macOS)
+        if let window = model.window, !window.items.isEmpty {
+            DulcetMacFavoritesPage(model: model, window: window)
+        } else {
+            list(model)
+        }
+#else
+        list(model)
+#endif
+    }
+
+    private func list(_ model: DulcetLibraryWindowModel) -> some View {
+        DulcetReaderListPage(title: DulcetStrings.readerFavorites, freshness: model.window?.freshness) { width in
+#if os(iOS)
+            DulcetReaderListRows(model: model) { window in
+                favouritesRows(window, model: model)
+            }
+#else
+            DulcetReaderListBody(model: model) { window in
+                favouritesRows(window, model: model)
+            }
+#endif
         }
     }
 
@@ -2746,7 +2776,12 @@ struct DulcetReaderRouteView: View {
         case let .discoverPage(route): DulcetDiscoverHomeDestination(route: route)
 #endif
         case .songs: DulcetLibrarySongsPage(downloaded: false)
-        case .downloaded: DulcetDownloadedPage()
+        case .downloaded:
+#if os(macOS)
+            DulcetMacDownloadedPage()
+#else
+            DulcetDownloadedPage()
+#endif
         case let .listenNowShelf(shelf): DulcetListenNowShelfPage(shelf: shelf)
         case let .section(section): DulcetReaderSectionView(section: section)
         case let .album(id): DulcetReaderTrackListPage(query: .album(rawID: id.rawID), kind: .album, id: id)
