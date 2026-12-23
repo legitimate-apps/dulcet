@@ -97,31 +97,20 @@ enum DulcetResponsiveGridLayout {
         }
     }
 
-    /// The content width excludes the page's equal side insets. Divide the entire proposal,
-    /// including fractional points, so the final cover ends at the trailing content edge.
-    /// The smallest regular-width cover and the space between two. The Mac has Music's: four covers
-    /// of about 212 points in a window 1,180 points wide, five at 1,518. iPad keeps 180.
-#if os(macOS)
-    static let platformRegularMinimum: CGFloat = 200
-    static let platformSpacing: CGFloat = 20
-#else
-    static let platformRegularMinimum: CGFloat = 180
-    static let platformSpacing: CGFloat = 16
-#endif
-
     /// The covers of a page of albums or playlists on this platform.
     static func covers(availableWidth: CGFloat, compact: Bool, accessibility: Bool) -> AlbumGeometry {
 #if os(macOS)
         // Two still stand side by side in the smallest window at the largest text.
-        let largeText = accessibility && !compact
+        let minimum = accessibility ? DulcetMetrics.macLargeTextCoverMinWidth : DulcetMetrics.macCoverMinWidth
         return albums(availableWidth: availableWidth, compact: compact, accessibility: accessibility && compact,
-                      spacing: platformSpacing, regularMinimum: largeText ? 220 : platformRegularMinimum)
+                      spacing: DulcetMetrics.macCoverSpacing, regularMinimum: minimum)
 #else
-        return albums(availableWidth: availableWidth, compact: compact, accessibility: accessibility,
-                      spacing: platformSpacing, regularMinimum: platformRegularMinimum)
+        return albums(availableWidth: availableWidth, compact: compact, accessibility: accessibility)
 #endif
     }
 
+    /// The content width excludes the page's equal side insets. Divide the entire proposal,
+    /// including fractional points, so the final cover ends at the trailing content edge.
     static func albums(
         availableWidth: CGFloat,
         compact: Bool,
