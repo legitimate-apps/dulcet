@@ -68,62 +68,10 @@ public struct DulcetPlaybackCommands: Commands {
     }
 
     public var body: some Commands {
+        // The items are a view, so SwiftUI reads their titles and enabled states again whenever the
+        // store they use changes.
         CommandMenu(DulcetStrings.playbackMenu) {
-            Button(playPauseTitle) {
-                perform(.playPause)
-            }
-            .keyboardShortcut(.space, modifiers: [])
-            .disabled(!state.isEnabled(.playPause))
-
-            Divider()
-
-            // Command-arrow, as the system's own music player uses. A bare arrow key belongs to
-            // whatever list or text field has focus.
-            Button(DulcetStrings.next) {
-                perform(.next)
-            }
-            .keyboardShortcut(.rightArrow, modifiers: [.command])
-            .disabled(!state.isEnabled(.next))
-
-            Button(DulcetStrings.previous) {
-                perform(.previous)
-            }
-            .keyboardShortcut(.leftArrow, modifiers: [.command])
-            .disabled(!state.isEnabled(.previous))
-
-            Divider()
-
-            Button(shuffleTitle) {
-                perform(.toggleShuffle)
-            }
-            .disabled(!state.isEnabled(.toggleShuffle))
-
-            Button(repeatTitle) {
-                perform(.cycleRepeat)
-            }
-            .disabled(!state.isEnabled(.cycleRepeat))
-
-            Divider()
-
-            Button(DulcetStrings.seekForward15Seconds) {
-                perform(.seekForward)
-            }
-            .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-            .disabled(!state.isEnabled(.seekForward))
-
-            Button(DulcetStrings.seekBackward15Seconds) {
-                perform(.seekBackward)
-            }
-            .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-            .disabled(!state.isEnabled(.seekBackward))
-
-            Divider()
-
-            Button(DulcetStrings.menuShowNowPlaying) {
-                store.selectDestination(.nowPlaying)
-            }
-            .keyboardShortcut("l", modifiers: [.command])
-            .disabled(store.snapshot.nowPlaying == nil)
+            DulcetPlaybackMenuItems(store: store)
         }
 
         CommandGroup(after: .textEditing) {
@@ -133,9 +81,93 @@ public struct DulcetPlaybackCommands: Commands {
             .keyboardShortcut("f", modifiers: [.command])
         }
     }
+}
+
+private struct DulcetPlaybackMenuItems: View {
+    let store: DulcetPresentationStore
+
+    var body: some View {
+        Button(playPauseTitle) {
+            if state.isEnabled(.playPause) { perform(.playPause) } else { playSelected() }
+        }
+        .keyboardShortcut(.space, modifiers: [])
+        .disabled(!state.isEnabled(.playPause) && !canPlaySelected)
+
+        Divider()
+
+        // Command-arrow, as the system's own music player uses. A bare arrow key belongs to
+        // whatever list or text field has focus.
+        Button(DulcetStrings.next) {
+            perform(.next)
+        }
+        .keyboardShortcut(.rightArrow, modifiers: [.command])
+        .disabled(!state.isEnabled(.next))
+
+        Button(DulcetStrings.previous) {
+            perform(.previous)
+        }
+        .keyboardShortcut(.leftArrow, modifiers: [.command])
+        .disabled(!state.isEnabled(.previous))
+
+#if os(macOS)
+        Button(DulcetStrings.menuGoToCurrentSong) {
+            store.showPlayingSong()
+        }
+        .keyboardShortcut("l", modifiers: [.command])
+        .disabled(store.nowPlayingTrackID == nil)
+#endif
+
+        Divider()
+
+        Button(shuffleTitle) {
+            perform(.toggleShuffle)
+        }
+        .disabled(!state.isEnabled(.toggleShuffle))
+
+        Button(repeatTitle) {
+            perform(.cycleRepeat)
+        }
+        .disabled(!state.isEnabled(.cycleRepeat))
+
+        Divider()
+
+        Button(DulcetStrings.seekForward15Seconds) {
+            perform(.seekForward)
+        }
+        .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+        .disabled(!state.isEnabled(.seekForward))
+
+        Button(DulcetStrings.seekBackward15Seconds) {
+            perform(.seekBackward)
+        }
+        .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+        .disabled(!state.isEnabled(.seekBackward))
+
+        Divider()
+
+        Button(DulcetStrings.menuShowNowPlaying) {
+            store.selectDestination(.nowPlaying)
+        }
+        .keyboardShortcut("f", modifiers: [.command, .shift])
+        .disabled(store.nowPlayingTrackID == nil)
+    }
 
     private var state: DulcetPlaybackMenuState {
         DulcetPlaybackMenuState(nowPlaying: store.snapshot.nowPlaying)
+    }
+
+    private var canPlaySelected: Bool {
+#if os(macOS)
+        store.songSelection.canPlaySelected
+#else
+        false
+#endif
+    }
+
+    private func playSelected() {
+#if os(macOS)
+        store.songSelection.playSelected()
+#endif
     }
 
     private var playPauseTitle: String {

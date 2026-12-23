@@ -6756,6 +6756,46 @@ private CA at the macOS operating-system level. Raw paths, queries, credentials,
 exception detail remain unavailable to presentation. Other platform presentation mappings remain
 future work. "Unknown error" is not a permitted terminal state.
 
+### 18.13 Supporting Dulcet
+
+Dulcet is free and complete. Someone who likes it can leave a one-time tip or support it monthly, on
+iPhone, iPad and Mac. Neither unlocks anything, and no other code may ask whether someone has paid.
+
+- **Where it lives.** One row near the end of Settings (a pane of the Settings window on a Mac), present
+  once a server has been connected and for as long as one is saved, whatever its connection is doing.
+  Someone with a plan or a remembered tip keeps the row with no server at all. Never a popup, badge,
+  banner or reminder. Apple TV has none.
+- **What it offers.** Four App Store products named after the build's own bundle identifier: `.tip`
+  (consumable) and `.support.monthly.small`, `.medium` and `.large` (one subscription group). Names,
+  prices and periods are read from the App Store and never written in the app. While it lists nothing,
+  the row is absent and no error is shown, except to someone with a plan, who always keeps it.
+- **After someone supports.** With a monthly plan running, the row reads "Thank You" and its page shows
+  the plan, when it renews or ends, and the way to manage or cancel it, with nothing to buy. The price
+  beside the plan is the one its own transaction records, and what comes next is the App Store's renewal
+  product and renewal price, shown when either differs. Today's list price never stands for either. When
+  the plan ends or is refunded the choices return. A tip leaves no entitlement, so its transaction id is
+  kept on the device; the row then reads "Thank You" there too, and the choices stay on the page. A
+  refund takes back only its own tip. From iOS 18 and macOS 15 the App Store's history lists tips too
+  (`SKIncludeConsumableInAppPurchaseHistory`), so a tip left on another device or before a reinstall is
+  known here, and a refund is seen the next time the app comes back. On older systems a standing tip is
+  known only where it was left.
+- **Just bought.** The App Store's list can trail a purchase, so a plan bought or approved is kept until
+  the list has it or something later, or until it expires, is refunded, is upgraded away or is reported
+  over. What ended is matched by when its period was bought, so an old ending never clears a newer plan
+  for the same amount.
+- **A payment that fails.** While the App Store retries a card after any grace period, nothing is
+  running: the page gives no thanks, says there is a payment problem with the plan, keeps Manage
+  Subscription and sells nothing. In a grace period the thanks stay beside the same notice.
+- **Waiting for approval.** The page names what was asked for, and that row cannot be bought again. Only
+  that product's own purchase clears the wait, never a renewal. The App Store never reports a refusal, so
+  the notice says "if", the row can be tapped again once the page is opened anew, and the wait is not kept
+  across launches.
+- **Purchases.** Dulcet listens for transactions from launch, so one that is approved, renewed or refunded
+  elsewhere is recorded with Settings closed. Every verified transaction is finished. One whose signature
+  does not check out is neither thanked for nor finished. Cancelling says nothing.
+- **What stays private.** The purchase is between the person and Apple. Dulcet sends nothing about it
+  anywhere.
+
 ---
 
 ## 19. `FEATURES.yml` — the parity gate and the delegate brief format
@@ -7274,7 +7314,7 @@ nothing while carrying the fork-PR exposure that made §21.3 hard.
 | `parity-gate.yml` | `ubuntu-latest` | the `FEATURES.yml` gate (§19.3) |
 | `android-test-soak.yml` | `ubuntu-latest` | `workflow_dispatch` only: repeats one `--tests` filter of an Android host-test task N times, counting each repetition from its JUnit XML; fails on any failing repetition or on a filter that executes zero tests. A measurement instrument, never a gate |
 | `apple-core-test-soak.yml` | `xcode-27` | `workflow_dispatch` only: the same instrument for a Kotlin/Native core test task (default `:core:macosArm64Test`) on apple-ci's macOS image, with optional busy loops (`cpu_load`) because apple-ci runs these tests while linking every framework. A measurement instrument, never a gate |
-| `apple-test-by-hand.yml` | `ubuntu-latest` for the request check, `xcode-27` for the tests | `workflow_dispatch` only: runs the named iPhone, iPad, Mac or Apple TV test classes or methods of any pushed branch or commit, 1 to 20 times, with the disposable server on request, and uploads the result bundle and the pictures; refuses a request it cannot run before a Mac is asked for, and fails when a named class or method executes no test. An instrument, never a gate or `FEATURES.yml` evidence |
+| `apple-test-by-hand.yml` | `ubuntu-latest` for the request check, `xcode-27` for the tests | `workflow_dispatch` only: runs the named iPhone, iPad, Mac or Apple TV test classes or methods of any pushed branch or commit, 1 to 20 times, against no server, the pinned Navidrome, Dulcet Server beside it or the Discover fixture, and uploads the result bundle and the pictures; refuses a request it cannot run before a Mac is asked for, and fails when a named class or method executes no test. An instrument, never a gate or `FEATURES.yml` evidence |
 | `release.yml` | `xcode-27` (standard) | archive + TestFlight upload for **both channels** (§22.6). `workflow_dispatch` only, in the approval-gated `release` environment; DEV is dispatched on significant merges, PROD from a `v<version>`-tagged commit. Before any secret is read it requires every required check and every `apple-ci` leg green on the commit it archives (§21.6). The only workflow able to read signing secrets |
 
 **Note on the Linux-only claim:** GitHub Actions **service containers** require a Linux runner, so the
@@ -8609,6 +8649,11 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-22 — An optional way to support Dulcet, on iPhone, iPad and Mac (§18.13).** Settings gains one row
+that opens a page with a one-time tip and three monthly amounts, sold through StoreKit 2. Nothing in the
+app depends on it. The row is absent where the App Store lists no products and turns into "Thank You" once
+someone supports. Tests buy from a local StoreKit file that `validate-app-bundle` refuses to ship.
+
 **2026-12-22 — A wish can be added or removed while the server does not answer**
 
 When re-reading the server's features failed, the apps switched off adding and removing wishes, although both
@@ -8623,6 +8668,18 @@ ping decides: refused too, everything waits; answered, it counts against that wi
 (codes 50 and 70, an invalid request, a conflict) ends it. Any other answer counts, and three in a row end the
 wish; meanwhile wishes for other items go ahead. An ended wish says "Not saved" on its row and can be removed
 there. An add taken back before it was sent ends on the device, and a refused removal never lets its add go out.
+
+**2026-12-22 — On the Mac a click selects a song and Space is always play and pause (§18.9).**
+Every song list outside Search's table played on one click, and a clicked row took Space as "play again", so
+Space restarted the song instead of pausing it (OBSERVED, macOS 26.7 and 27.3). A click now selects, a
+double click or Return plays once, and the arrow keys move the selection; the row under the pointer offers
+Play where its number or cover is. Space belongs to the Playback menu alone, which starts the selected song
+when nothing is loaded. The sidebar and Search's results took Space for their type-to-select, and with
+keyboard navigation on the button that got the keyboard as a page opened was pressed by it, so Space opened
+Now Playing or an album; the menu is now offered it first, and only a text field or a control reached with
+Tab keeps it. Command-L is Go to Current Song, as in Music: the playlist the song plays from, or its album,
+with the song selected and in view. Show Now Playing moves to Shift-Command-F. A Library row opens its page
+again after Back: the list kept a navigation link's row selected, and a click on it opened nothing.
 
 **2026-12-22 — Library lists all the music on every server**
 

@@ -100,6 +100,10 @@ extension DulcetMetrics {
     static let contextMenuArtistPreviewSize: CGFloat = 200
     /// A Mac song row's More button: a borderless glyph shown on hover and selection.
     static let macRowMoreButtonSize: CGFloat = 24
+    /// The fill behind the selected song in a Mac list.
+    static let macRowSelectionCornerRadius: CGFloat = 6
+    /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.
+    static let macPickerSheetSize = CGSize(width: 480, height: 520)
 
     /// The artist hero's Play glyph frame inside its glass circle, and Shuffle's beside it.
     static let heroPlayGlyphFrame: CGFloat = 40
@@ -110,6 +114,9 @@ extension DulcetMetrics {
     static let minimumTouchTarget: CGFloat = 44
     /// An Up Next row lifted by its reorder handle: the card it floats on while it moves.
     static let liftedRowCornerRadius: CGFloat = 12
+    /// The app's own icon at the head of the support page, and its corner on iPhone and iPad.
+    static let appIconSize: CGFloat = 64
+    static let appIconCornerRadius: CGFloat = 14
     /// A list's leading icon column (settings rows, menus), before Dynamic Type scaling.
     static let listIconColumnWidth: CGFloat = 28
     /// A shelf tile on iPhone. Regular widths use an adaptive grid of `gridTileMinimumWidth`.
@@ -174,6 +181,8 @@ extension Color {
     static let dulcetOnline = Color(nsColor: DulcetContrastColor.online)
     static let dulcetWindow = Color(nsColor: .windowBackgroundColor)
     static let dulcetControl = Color(nsColor: .controlBackgroundColor)
+    /// The system's grey for a selection while the keyboard is elsewhere.
+    static let dulcetUnfocusedSelection = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
     static let dulcetSeparator = Color(nsColor: .separatorColor)
 #elseif os(iOS)
     static let dulcetAccent = Color(uiColor: DulcetContrastColor.accent)
@@ -290,6 +299,11 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     /// is light on the dark accent of light mode and dark on the light accent of dark mode --
     /// the ancestor's primary-text style would otherwise paint it black on blue.
     case labelOnAccentFill = "label/accent-fill"
+#if os(macOS)
+    /// The selected song's row while the keyboard is elsewhere.
+    case primaryTextOnUnfocusedSelection = "primary-text/unfocused-selection"
+    case secondaryTextOnUnfocusedSelection = "secondary-text/unfocused-selection"
+#endif
     case primaryTextOnOfflineTint = "primary-text/offline-tint"
     case secondaryTextOnOfflineTint = "secondary-text/offline-tint"
     case offlineIconOnTint = "offline-icon/offline-tint"
@@ -318,6 +332,12 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             .dulcetAccent
         case .labelOnAccentFill:
             .dulcetWindow
+#if os(macOS)
+        case .primaryTextOnUnfocusedSelection:
+            .primary
+        case .secondaryTextOnUnfocusedSelection:
+            .dulcetSecondaryText
+#endif
         case .offlineIconOnTint:
             .dulcetOffline
         case .dangerIconOnTint, .dangerIconOnWindow:
@@ -354,6 +374,10 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(.regularMaterial)]
         case .labelOnAccentFill:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetAccent)]
+#if os(macOS)
+        case .primaryTextOnUnfocusedSelection, .secondaryTextOnUnfocusedSelection:
+            [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetUnfocusedSelection)]
+#endif
         case .offlineIconOnTint:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetOffline.opacity(0.10))]
         case .primaryTextOnOfflineTint, .secondaryTextOnOfflineTint:

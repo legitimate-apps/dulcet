@@ -354,11 +354,13 @@ public enum DulcetSettingsPane: String, CaseIterable, Hashable, Sendable {
     case account
     case playback
     case downloadsStorage
+    case support
 }
 
-/// The Mac's Settings window (Dulcet > Settings…): Account, Playback and Downloads & Storage as
-/// the window's own panes. Each pane is a toolbar item that shows itself selected; none pushes
-/// another, so the window never shows a back button.
+/// The Mac's Settings window (Dulcet > Settings…): Account, Playback, Downloads & Storage and,
+/// where the App Store has something to offer, Support as the window's own panes. Each pane is a
+/// toolbar item that shows itself selected; none pushes another, so the window never shows a back
+/// button.
 public struct DulcetSettingsView: View {
     @Bindable var store: DulcetPresentationStore
     @State private var selectedPane: DulcetSettingsPane
@@ -392,9 +394,20 @@ public struct DulcetSettingsView: View {
                 .frame(width: Self.paneWidth)
                 .tabItem { Label(DulcetStrings.downloadsStorage, systemImage: "arrow.down.circle") }
                 .tag(DulcetSettingsPane.downloadsStorage)
+            if let support = store.settingsSupport, let row = support.row {
+                DulcetSupportPage(support: support)
+                    .frame(width: Self.paneWidth)
+                    .tabItem { Label(row.title, systemImage: row.symbol) }
+                    .tag(DulcetSettingsPane.support)
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
         .environment(store)
+        .modifier(DulcetSupportRefresh(support: store.support))
+        .onChange(of: store.settingsSupport?.row) { _, row in
+            // The pane goes when there is nothing left to show in it; never leave it selected.
+            if row == nil, selectedPane == .support { selectedPane = .account }
+        }
     }
 
     /// Wide enough for a labelled field and its value side by side, as System Settings panes are.

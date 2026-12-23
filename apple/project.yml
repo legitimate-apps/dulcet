@@ -68,6 +68,8 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        # The App Store's history then lists tips, so a second device knows of one and a refund is seen.
+        SKIncludeConsumableInAppPurchaseHistory: true
         LSApplicationCategoryType: public.app-category.music
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         NSHumanReadableCopyright: "Copyright © 2026 Legitimate LLC. All rights reserved."
@@ -186,6 +188,8 @@ targets:
         # that disagreed with MARKETING_VERSION. Bind them to the build settings instead.
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        # The App Store's history then lists tips, so a second device knows of one and a refund is seen.
+        SKIncludeConsumableInAppPurchaseHistory: true
         LSApplicationCategoryType: public.app-category.music
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         NSHumanReadableCopyright: "Copyright © 2026 Legitimate LLC. All rights reserved."
@@ -406,6 +410,8 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSRequiresIPhoneOS: true
+        # The App Store's history then lists tips, so a second device knows of one and a refund is seen.
+        SKIncludeConsumableInAppPurchaseHistory: true
         # Without `audio` iOS suspends playback when the screen locks or the app leaves the
         # foreground.
         UIApplicationSceneManifest:
@@ -614,6 +620,10 @@ targets:
       - DulcetMyLibraryUITestSupport
       - DulcetWindowUITestSupport
       - DulcetDiscoverUITestSupport
+      # The App Store the support proof buys from. Test bundles and the DEV Run schemes use it;
+      # no app target may, and tools/release/validate-app-bundle refuses an app that carries one.
+      - path: DulcetStoreKit/Dulcet.storekit
+        buildPhase: resources
     dependencies:
       - target: DulcetiOS
     settings:
@@ -871,6 +881,7 @@ schemes:
         DulcetiOS: all
     run:
       config: Debug
+      storeKitConfiguration: DulcetStoreKit/Dulcet.storekit
     test:
       targets:
         - DulcetKitIOSTests
@@ -895,6 +906,9 @@ schemes:
       targets:
         DulcetMac: all
         DulcetMacTests: [test]
+    run:
+      config: Debug
+      storeKitConfiguration: DulcetStoreKit/Dulcet.storekit
     test:
       targets:
         - DulcetMacTests
