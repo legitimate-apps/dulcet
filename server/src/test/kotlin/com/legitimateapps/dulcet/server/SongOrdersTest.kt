@@ -140,6 +140,31 @@ class SongOrdersTest {
         } finally { ctx.close() }
     }
 
+    @Test fun genresAreCountedOnceForAScanAndForWhatAnAccountMaySee() {
+        val ctx = context(createTempDirectory("dulcet-genre-counts"))
+        try {
+            val user = ctx.users.create("reader", "reader-password", false).id
+            val other = ctx.users.create("other", "other-password", false).id
+            fun genres(id: String) = ctx.genreCounts.of(id).joinToString(" ") { "${it.name}:${it.songs}/${it.albums}" }
+            ctx.db.write {
+                listOf("s1" to "Rock", "s4" to "Rock", "s2" to "Pop", "s5" to "Pop").forEach { (song, genre) ->
+                    execute("INSERT INTO track_genre(track_id,genre) VALUES(?,?)", song, genre)
+                }
+            }
+            assertEquals("Pop:2/2 Rock:2/1", genres(user))
+            assertEquals("Pop:2/2 Rock:2/1", genres(other))
+            assertEquals(1, ctx.genreCounts.made, "both see the same songs")
+
+            ctx.db.write { execute("INSERT INTO api_user_access(user_id,source_ids,permissions) VALUES(?,'[\"1\"]','{}')", other) }
+            assertEquals("Pop:1/1 Rock:2/1", genres(other), "a folder taken away is out of the very next count")
+            assertEquals("Pop:2/2 Rock:2/1", genres(user))
+
+            ctx.db.write { execute("INSERT INTO track_genre(track_id,genre) VALUES('s3','Chanson')"); scanned("two") }
+            assertEquals("Chanson:1/1 Pop:2/2 Rock:2/1", genres(user))
+            assertEquals(3, ctx.genreCounts.made)
+        } finally { ctx.close() }
+    }
+
     @Test fun whoeverAsksWhileAnOrderIsBeingMadeWaitsForIt() {
         val ctx = context(createTempDirectory("dulcet-song-orders"))
         val pool = Executors.newFixedThreadPool(6)
