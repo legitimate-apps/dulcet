@@ -69,6 +69,7 @@ public struct DulcetRootView: View {
                         DulcetDestinationStack(store: store, barPlacement: .detailColumn)
                     }
                     .navigationSplitViewStyle(.balanced)
+                    .modifier(DulcetMacSidePanelColumn(store: store))
                     .dulcetForeground(.primaryTextOnWindow)
                     .dulcetPlaybackFeedback(store: store)
                 }

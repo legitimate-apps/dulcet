@@ -17,6 +17,8 @@ final class DulcetMacSongSelection {
     private(set) var selected: Row?
     /// The song Go to Current Song asked for. The first row that shows it takes the selection.
     private(set) var songToReveal: DulcetProviderItemID?
+    /// Whether the Songs table is on screen and has read this song.
+    @ObservationIgnored var tableHolds: ((DulcetProviderItemID) -> Bool)?
     @ObservationIgnored private var play: (() -> Void)?
     @ObservationIgnored private let anchors = NSHashTable<DulcetMacSongRowAnchorView>.weakObjects()
 

@@ -349,6 +349,9 @@ enum DulcetAppleProduction {
         store.likeCommandDriver = DulcetLikeCommandDriver(store: store)
         store.connectionsManager = connections
         store.streamingQualitySetting = streamingQuality
+        #if os(macOS)
+        store.playerVolume.apply = { [weak playbackController] in playbackController?.setOutputGain($0) }
+        #endif
         #if os(macOS) || os(iOS)
         store.downloadQualitySetting = downloadQuality
         store.support = makeSupport()

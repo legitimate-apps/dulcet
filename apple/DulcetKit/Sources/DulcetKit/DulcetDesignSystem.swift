@@ -110,6 +110,26 @@ extension DulcetMetrics {
     /// The Mac sidebar's symbol column, and a playlist's cover in it.
     static let macSidebarIconColumnWidth: CGFloat = 24
     static let macSidebarArtworkSize: CGFloat = 20
+    /// The Mac's player bar, as wide and tall as Music's. Its song area keeps room for a few words.
+    static let macPlayerBarMaxWidth: CGFloat = 700
+    static let macPlayerBarButtonSize: CGFloat = 32
+    static let macPlayerBarArtworkSize: CGFloat = 36
+    /// The least room for the song's words before the bar leaves something out, and once nothing is left to leave out.
+    static let macPlayerBarWordsWidth: CGFloat = 110
+    static let macPlayerBarWordsMinWidth: CGFloat = 60
+    static let macPlayerBarHairlineHeight: CGFloat = 2
+    static let macPlayerBarScrubberHeight: CGFloat = 5
+    static let macPlayerBarTimesHeight: CGFloat = 14
+    /// A mode that is off, or a control with nothing to act on, in the Mac's player bar.
+    static let macPlayerBarOffOpacity: Double = 0.4
+    static let macVolumeSliderWidth: CGFloat = 200
+    /// The Mac's Songs table: rows and type as dense as Music's, before Dynamic Type scaling.
+    static let macSongTableRowHeight: CGFloat = 22
+    static let macSongTableFontSize: CGFloat = 12
+    /// Lyrics or Up Next beside a page on the Mac.
+    static let macSidePanelMinWidth: CGFloat = 220
+    static let macSidePanelMaxWidth: CGFloat = 360
+    static let macSidePanelShare: CGFloat = 0.21
     /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
 

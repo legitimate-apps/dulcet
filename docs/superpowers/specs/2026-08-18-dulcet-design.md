@@ -8704,6 +8704,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — The Mac's player bar, and Songs as a table (§12.10, §16.9, §18.6, §18.9).** The bar holds
+what Music's does, in its order: shuffle, previous, play, next, repeat, the song with its progress,
+lyrics, the queue, AirPlay and the volume. It stays with nothing playing. The volume is Dulcet's own: it
+sets the player's gain, is kept on this Mac, and never reads or sets the Mac's volume. Lyrics and Up Next
+open one at a time in a column beside the page, and the open one is there again after a relaunch. Songs is
+a table of title, time, artist, album and plays, with several songs selected at once and one menu for all
+of them. A heading sorts only a list that is read whole; on a longer one no heading can be pressed. There is
+no genre column: a song's genre is not stored.
+
 **2026-12-22 — An optional way to support Dulcet, on iPhone, iPad and Mac (§18.13).** Settings gains one row
 that opens a page with a one-time tip and three monthly amounts, sold through StoreKit 2. Nothing in the
 app depends on it. The row is absent where the App Store lists no products and turns into "Thank You" once

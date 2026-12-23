@@ -23,6 +23,7 @@ struct DulcetMacApp: App {
 #endif
         let composition = DulcetMacProduction.makeComposition()
         composition.store.sidebarMemory = DulcetMacSidebarMemory()
+        composition.store.playerVolume.remember(in: .standard)
         _presentation = State(initialValue: composition.store)
         downloadController = composition.downloads
 #if DEBUG
@@ -58,6 +59,7 @@ struct DulcetMacApp: App {
         .commands {
             DulcetPlaybackCommands(store: presentation)
             DulcetLibraryCommands(store: presentation)
+            DulcetMacSidePanelCommands(store: presentation)
         }
         .backgroundTask(.urlSession(
             DulcetCoreDownloadController.productionBackgroundSessionIdentifier

@@ -424,6 +424,8 @@ private struct DulcetQueueHeader: View {
                 Button(DulcetQueueStrings.clear) { confirmingClear = true }
 #if os(tvOS)
                     .buttonStyle(DulcetTVActionButtonStyle())
+#elseif os(macOS)
+                    .fixedSize()
 #endif
                     .accessibilityIdentifier("dulcet.upNext.clear")
                     .confirmationDialog(DulcetQueueStrings.clear, isPresented: $confirmingClear) {

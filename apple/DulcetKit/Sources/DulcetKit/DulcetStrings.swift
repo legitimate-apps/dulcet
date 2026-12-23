@@ -480,6 +480,8 @@ enum DulcetStrings {
     static let elapsedTime = text("player.elapsed", "Elapsed")
     static let menuSearch = text("menu.search", "Search Library")
     static let menuGoToCurrentSong = text("menu.goToCurrentSong", "Go to Current Song")
+    static let menuVolumeUp = text("menu.volumeUp", "Increase Volume")
+    static let menuVolumeDown = text("menu.volumeDown", "Decrease Volume")
     static let menuShowNowPlaying = text("menu.showNowPlaying", "Show Now Playing")
     static let menuGo = text("menu.go", "Go")
     static let menuBack = text("menu.back", "Back")
@@ -748,6 +750,9 @@ enum DulcetStrings {
     static let readerMostPlayed = text("reader.home.mostPlayed", "Most Played")
     static let readerSortBy = text("reader.sort", "Sort By")
     static let readerSortTitle = text("reader.sort.title", "Title")
+    static let songColumnTime = text("songs.column.time", "Time")
+    static let songColumnPlays = text("songs.column.plays", "Plays")
+    static func songColumnReversed(_ heading: String) -> String { formatted("songs.column.reversed", "%@, Reversed", heading) }
     static let readerSortName = text("reader.sort.name", "Name")
     static let readerSortArtist = text("reader.sort.artist", "Artist")
     static let readerSortRecentlyAdded = text("reader.sort.recentlyAdded", "Recently Added")

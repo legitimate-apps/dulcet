@@ -160,17 +160,28 @@ internal fun sortLibraryItems(items: List<LibraryItem>, sort: String, filter: St
         is LibraryItem.Track -> catalogSortKey(item.artistName.orEmpty(), stripArticles = false)
         else -> sortKey(item)
     }
-    if (sort.lowercase() == "recentlyadded") return filtered
+    val order = sort.lowercase()
+    if (order == "recentlyadded") return filtered
     // Each key is made once a row, not once a comparison: Songs can hold ten thousand rows.
     class Row(val item: LibraryItem) {
         val name = sortKey(item)
-        val artist = if (sort.lowercase() in setOf("artist", "alphabeticalbyartist")) artistSortKey(item) else ""
+        val artist = if (order in setOf("artist", "artistdescending", "alphabeticalbyartist")) artistSortKey(item) else ""
+        val song = item as? LibraryItem.Track
+        val album = if (order in setOf("album", "albumdescending")) catalogSortKey(song?.albumTitle.orEmpty(), stripArticles = true) else ""
+        val plays = song?.playCount ?: (item as? LibraryItem.Album)?.playCount ?: 0
     }
-    val comparator = when (sort.lowercase()) {
+    val comparator = when (order) {
         "titledescending" -> compareByDescending<Row> { it.name }
         "artist", "alphabeticalbyartist" -> compareBy<Row> { it.artist }.thenBy { it.name }
-        "mostplayed", "frequent" -> compareByDescending<Row> { when (val item = it.item) { is LibraryItem.Track -> item.playCount ?: 0; is LibraryItem.Album -> item.playCount ?: 0; else -> 0 } }
-            .thenBy { it.name }
+        "mostplayed", "frequent" -> compareByDescending<Row> { it.plays }.thenBy { it.name }
+        // Asked for by the headings of a table of songs.
+        "leastplayed" -> compareBy<Row> { it.plays }.thenBy { it.name }
+        "artistdescending" -> compareByDescending<Row> { it.artist }.thenBy { it.name }
+        "time" -> compareBy<Row> { it.song?.durationMilliseconds ?: 0 }.thenBy { it.name }
+        "timedescending" -> compareByDescending<Row> { it.song?.durationMilliseconds ?: 0 }.thenBy { it.name }
+        // An album's songs stay together and in the album's own order, whichever way the albums run.
+        "album", "albumdescending" -> (if (order == "album") compareBy<Row> { it.album } else compareByDescending { it.album })
+            .thenBy { it.song?.albumRawId.orEmpty() }.thenBy { it.song?.discNumber ?: 0 }.thenBy { it.song?.trackNumber ?: 0 }
         "year", "releasedate", "byyear" -> compareByDescending<Row> { (it.item as? LibraryItem.Album)?.originalReleaseDate ?: (it.item as? LibraryItem.Album)?.year?.toString().orEmpty() }
         else -> compareBy<Row> { it.name }
     }

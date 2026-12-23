@@ -301,6 +301,8 @@
 "player.elapsed" = "Elapsed";
 "menu.search" = "Search Library";
 "menu.goToCurrentSong" = "Go to Current Song";
+"menu.volumeUp" = "Increase Volume";
+"menu.volumeDown" = "Decrease Volume";
 "menu.showNowPlaying" = "Show Now Playing";
 "menu.go" = "Go";
 "menu.back" = "Back";
@@ -326,6 +328,7 @@
 "player.skipped.track" = "Couldn’t play “%@”. Skipped.";
 "queue.drag.refused" = "Can’t be added to Up Next";
 "lyrics.instrumental" = "Instrumental";
+"lyrics.nothingPlaying" = "Play a song to see its lyrics.";
 "library.album.hint" = "Opens the album";
 "reader.untitled" = "Untitled";
 "reader.track.durationUnknown" = "–";
@@ -342,6 +345,9 @@
 "reader.home.mostPlayed" = "Most Played";
 "reader.sort" = "Sort By";
 "reader.sort.title" = "Title";
+"songs.column.time" = "Time";
+"songs.column.plays" = "Plays";
+"songs.column.reversed" = "%@, Reversed";
 "reader.sort.name" = "Name";
 "reader.sort.artist" = "Artist";
 "reader.sort.recentlyAdded" = "Recently Added";

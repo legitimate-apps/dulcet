@@ -88,9 +88,10 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
     /// A phone's queue is read down a long list, as the system player's Playing Next is: a row is
     /// its title and artist on one line each beside a small cover, about 56 points, so a 14-song
     /// queue shows seven rows where it showed four and a half (OBSERVED on iPhone, 2026-11-28: three
-    /// lines and a 48-point cover made a 90-point row). The album is spoken, not shown. Elsewhere,
-    /// and at accessibility sizes, the row keeps every line.
-#if os(iOS)
+    /// lines and a 48-point cover made a 90-point row). The Mac's narrow column beside the page reads
+    /// the same way. The album is spoken, not shown. On Apple TV, and at accessibility sizes, the row
+    /// keeps every line.
+#if os(iOS) || os(macOS)
     static var isCompact: Bool { true }
     static var compactArtworkSize: CGFloat { 40 }
     static var compactVerticalPadding: CGFloat { 0 }
@@ -131,6 +132,8 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
         .buttonStyle(.plain)
 #if os(iOS)
         .accessibilityValue(spokenDetails)
+#elseif os(macOS)
+        .accessibilityValue(compact ? albumLine ?? String() : String())
 #endif
         .accessibilityIdentifier(activationIdentifier)
     }
