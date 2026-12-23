@@ -5753,7 +5753,7 @@ every result carries a scope — `serverAndDevice`, `deviceWhileServerPending`, 
   wrong letter or a swap of two neighbours; words of up to three letters allow none, four to seven
   one, longer ones two, numbers none. The last word may be the start of one. The words need not stand in one field,
   so a song and its artist typed together are found on the device too. The device compares against the
-  distinct words of the names it has seen, held in memory. Guesses it made alone are dropped when the
+  words of the distinct names it has seen, held in memory, and reads the rows of the nearest names by index. Guesses it made alone are dropped when the
   server's answer brings three real matches. A guess leads only when nothing matches as typed.
 - **Merging:** identity is the opaque id, so a server result **replaces** the local row of the same id
   (refreshing the cached object) rather than appearing twice. In the core's publication late rows never reorder

@@ -111,7 +111,9 @@ internal class SeenCacheSearch(
         tracks.forEach { userStates[CacheListMember(CacheItemKind.Track, it.rawId)] = it.userState }
         val typed = artists + albums + tracks.mapNotNull { it.record?.toSearchResult(provider) }
         val found = if (typed.size >= SearchTypos.ENOUGH_ROWS) typed else {
-            typed + mistyped(trimmed, typed.mapTo(HashSet()) { it.id.rawId }, userStates, checkCurrent)
+            // Also the copies collapsed above: they are the same songs, not further ones.
+            val already = typed.mapTo(HashSet()) { it.id.rawId }.apply { matches.mapTo(this) { it.rawId } }
+            typed + mistyped(trimmed, already, userStates, checkCurrent)
         }
         return Matches(
             rankResultsStably(trimmed, found) { id ->
@@ -122,9 +124,9 @@ internal class SeenCacheSearch(
     }
 
     /**
-     * What a search that found hardly anything may have meant: names that hold every typed word,
-     * each as typed or a typing mistake away ([SearchTypos]). The nearest known words are looked up
-     * like typed ones, for the one typed word the fewest names hold; [TypedName] checks the rest.
+     * What a search that found hardly anything may have meant: rows that hold every typed word,
+     * each as typed or a typing mistake away ([SearchTypos]). The names holding the typed word that
+     * the fewest names hold are read; [TypedName] checks the other words.
      */
     private fun mistyped(
         query: String,
@@ -133,44 +135,40 @@ internal class SeenCacheSearch(
         checkCurrent: () -> Unit,
     ): List<SearchResultItem> {
         val typed = TypedName(query)
-        while (cache.learnSearchWords()) checkCurrent()
-        val known = cache.searchWords
-        val found = LinkedHashMap<ProviderItemId, SearchResultItem>()
-        fun lookUp(correctKnownWords: Boolean) {
-            val meant = typed.words.mapIndexed { at, word ->
+        while (cache.learnSearchNames()) checkCurrent()
+        val known = cache.searchNames
+        val provider = cache.serverId
+        fun lookUp(correctKnownWords: Boolean): List<SearchResultItem> {
+            val narrowest = typed.words.mapIndexed { at, word ->
                 val uses = known.uses(word)
-                val itself = listOfNotNull(word.takeIf { uses > 0 })
-                val rare = uses < SearchTypos.ENOUGH_ROWS
-                if (rare || correctKnownWords) itself + known.near(word, last = at == typed.words.lastIndex, limit = NEAREST_WORDS) else itself
+                val itself = if (uses > 0) listOf(word) else emptyList()
+                if (uses >= SearchTypos.ENOUGH_ROWS && !correctKnownWords) itself
+                else itself + known.near(word, last = at == typed.words.lastIndex, limit = NEAREST_WORDS)
+            }.filter { it.isNotEmpty() }.minByOrNull { it.sumOf(known::uses) } ?: return emptyList()
+            val names = known.holding(narrowest, limit = NEAREST_NAMES)
+            checkCurrent()
+            fun means(item: SearchResultItem) = item.id.rawId !in already && typed.rank(item) != null
+            val artists = cache.artistsNamed(names).mapNotNull { artist ->
+                artist.record.toSearchResult(provider).takeIf(::means)?.also {
+                    userStates[CacheListMember(CacheItemKind.Artist, it.id.rawId)] = artist.record.userState
+                }
             }
-            // A last word of up to three letters is a word start still being typed; it narrows nothing.
-            val anchors = meant.filter { it.isNotEmpty() }.minByOrNull { words -> words.sumOf(known::uses) } ?: return
-            val provider = cache.serverId
-            val downloaded by lazy(LazyThreadSafetyMode.NONE) {
+            val albums = cache.albumsNamed(names).mapNotNull { album ->
+                album.record.toSearchResult(provider).takeIf(::means)?.also {
+                    userStates[CacheListMember(CacheItemKind.Album, it.id.rawId)] = album.record.userState
+                }
+            }
+            val songs = cache.tracksNamed(names, checkCurrent).filter { it.record?.toSearchResult(provider)?.let(::means) == true }
+            val downloaded = if (songs.isEmpty()) emptySet() else {
                 runCatching { downloads.localTrackRawIds(cache.serverId) }.getOrDefault(emptySet())
             }
-            for (word in anchors) {
-                checkCurrent()
-                val needle = NameQuery(word)
-                fun keep(kind: CacheItemKind, item: SearchResultItem, state: CacheUserState): Boolean {
-                    if (item.id.rawId in already || typed.rank(item) == null) return false
-                    found[item.id] = item
-                    userStates[CacheListMember(kind, item.id.rawId)] = state
-                    return true
-                }
-                cache.searchArtists(needle).forEach { keep(CacheItemKind.Artist, it.record.toSearchResult(provider), it.record.userState) }
-                cache.searchAlbums(needle, checkCurrent).forEach { keep(CacheItemKind.Album, it.record.toSearchResult(provider), it.record.userState) }
-                val songs = cache.searchTracks(needle, checkCurrent).filter { song ->
-                    song.record?.toSearchResult(provider)?.let { typed.rank(it) } != null
-                }
-                collapseDuplicateRecordings(songs, if (songs.isEmpty()) emptySet() else downloaded, provider)
-                    .forEach { song -> song.record?.let { keep(CacheItemKind.Track, it.toSearchResult(provider), song.userState) } }
-            }
+            val tracks = collapseDuplicateRecordings(songs, downloaded, provider)
+            tracks.forEach { userStates[CacheListMember(CacheItemKind.Track, it.rawId)] = it.userState }
+            return artists + albums + tracks.mapNotNull { it.record?.toSearchResult(provider) }
         }
-        lookUp(correctKnownWords = false)
+        val found = lookUp(correctKnownWords = false)
         // "john lenin": both words exist, together they name nothing.
-        if (found.isEmpty() && already.isEmpty() && typed.words.size > 1) lookUp(correctKnownWords = true)
-        return found.values.toList()
+        return if (found.isEmpty() && already.isEmpty() && typed.words.size > 1) lookUp(correctKnownWords = true) else found
     }
 
     /**
@@ -238,6 +236,7 @@ internal class SeenCacheSearch(
 }
 
 private const val NEAREST_WORDS = 3
+private const val NEAREST_NAMES = 250
 
 // One mapping from a cached record to a search row, used for BOTH halves: a server row and the
 // local row it replaces are built by the same code from the same fields, so replacing one with the

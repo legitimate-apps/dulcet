@@ -119,46 +119,68 @@ internal class TypedName(query: String) {
 }
 
 /**
- * The distinct words of every name this device has seen, in memory, so a mistyped word is compared
- * with some tens of thousands of words instead of every row of the library. Filled from the
- * seen-cache in steps ([BoundSeenCache.learnSearchWords]) and kept up with it by row id.
+ * Every distinct name this device has seen, in memory, and the words they are made of. A mistyped
+ * word is compared with the words, not with every row of the library, and the names that hold the
+ * words it may stand for are then read by index. Filled from the seen-cache in steps
+ * ([BoundSeenCache.learnSearchNames]) and kept up with it by row id.
+ *
+ * Names are in the form the cache's normalized columns hold ([normalizeSearchText]).
  */
-internal class SearchWords {
+internal class SearchNames {
+    private val names = ArrayList<String>()
+    private val seen = HashSet<String>()
     private val places = HashMap<String, Int>()
     private val words = ArrayList<String>()
     private var letters = LongArray(1024)
-    private var uses = IntArray(1024)
+    private val holders = ArrayList<IntArray>()
+    private var holderCounts = IntArray(1024)
 
-    val size: Int get() = words.size
+    val isEmpty: Boolean get() = names.isEmpty()
+    val wordCount: Int get() = words.size
 
-    fun add(name: String, count: Int = 1) {
+    fun add(name: String) {
+        if (!seen.add(name)) return
+        val index = names.size
+        names += name
         for (word in nameSearchKey(name).split(' ')) {
             if (word.isEmpty()) continue
-            val known = places[word]
-            if (known != null) {
-                uses[known] += count
-                continue
+            val place = places.getOrPut(word) {
+                if (words.size == letters.size) {
+                    letters = letters.copyOf(words.size * 2)
+                    holderCounts = holderCounts.copyOf(words.size * 2)
+                }
+                letters[words.size] = lettersOf(word)
+                words += word
+                holders += IntArray(1)
+                words.lastIndex
             }
-            val place = words.size
-            if (place == letters.size) {
-                letters = letters.copyOf(place * 2)
-                uses = uses.copyOf(place * 2)
+            val count = holderCounts[place]
+            var held = holders[place]
+            if (count > 0 && held[count - 1] == index) continue // "New York, New York"
+            if (count == held.size) {
+                held = held.copyOf(count * 2)
+                holders[place] = held
             }
-            places[word] = place
-            words += word
-            letters[place] = lettersOf(word)
-            uses[place] = count
+            held[count] = index
+            holderCounts[place] = count + 1
         }
     }
 
-    /** A row already read got this name: its new words count, those it had are not counted again. */
-    fun renamed(name: String) {
-        if (size == 0) return // Not read yet; the read will find it.
-        for (word in nameSearchKey(name).split(' ')) if (word.isNotEmpty() && word !in places) add(word)
-    }
-
     /** How many names hold [word]. */
-    fun uses(word: String): Int = places[word]?.let { uses[it] } ?: 0
+    fun uses(word: String): Int = places[word]?.let { holderCounts[it] } ?: 0
+
+    /** Up to [limit] names that hold one of [among], artists' names first: they are read first. */
+    fun holding(among: List<String>, limit: Int): List<String> {
+        val found = LinkedHashSet<Int>()
+        for (word in among) {
+            val place = places[word] ?: continue
+            for (at in 0 until holderCounts[place]) {
+                if (found.size == limit) break
+                found += holders[place][at]
+            }
+        }
+        return found.map(names::get)
+    }
 
     /** The known words nearest to a mistyped one: fewest mistakes, whole words before word starts, then the most used. */
     fun near(typed: String, last: Boolean, limit: Int): List<String> {
@@ -167,17 +189,17 @@ internal class SearchWords {
         val typedLetters = lettersOf(typed)
         val found = ArrayList<IntArray>()
         for (place in words.indices) {
-            val word = words[place]
             // Every typed letter the word lacks is a mistake of its own; this rules out almost all words.
+            if ((typedLetters and letters[place].inv()).countOneBits() > allowed) continue
+            val word = words[place]
             if (word.length < typed.length - allowed || word.length <= 3 ||
-                (typedLetters and letters[place].inv()).countOneBits() > allowed ||
                 !last && word.length > typed.length + allowed || word == typed
             ) continue
             val whole = SearchTypos.mistakes(typed, word, allowed)
             val mistakes = whole ?: (if (last) SearchTypos.mistakes(typed, word, allowed, asPrefix = true) else null) ?: continue
             found += intArrayOf(mistakes, if (whole != null) 0 else 1, place)
         }
-        return found.sortedWith(compareBy({ it[0] }, { it[1] }, { -uses[it[2]] }, { words[it[2]] }))
+        return found.sortedWith(compareBy({ it[0] }, { it[1] }, { -holderCounts[it[2]] }, { words[it[2]] }))
             .take(limit).map { words[it[2]] }
     }
 

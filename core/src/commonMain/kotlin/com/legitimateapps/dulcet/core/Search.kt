@@ -389,7 +389,8 @@ internal class LibrarySearchSession(
     private var lyricOnly: Set<ProviderItemId> = emptySet()
     private var lyricLines: Map<ProviderItemId, String> = emptyMap()
     private var serverIds: Set<ProviderItemId> = emptySet()
-    private val wordsJob: Job = reader.scope.launch { while (cache.learnSearchWords()) yield() }
+    /** Reads the names a mistyped search needs, a step at a time, before someone mistypes. */
+    private val namesJob: Job = reader.scope.launch { while (cache.learnSearchNames()) yield() }
 
     /** The last `search3` failed as unreachable, and none has succeeded since. */
     private var serverUnreachable = false
@@ -672,7 +673,7 @@ internal class LibrarySearchSession(
         reader.checkConfined()
         if (closed) return
         closed = true
-        wordsJob.cancel()
+        namesJob.cancel()
         cancelServerRead()
         try {
             onClose()

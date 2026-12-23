@@ -747,7 +747,7 @@ WHERE server_id = :server_id AND gone = 0 AND metadata_missing = 0
   ))
 ORDER BY album_title COLLATE NOCASE, disc_number, track_number, title COLLATE NOCASE, raw_id;
 
--- The names behind the search's list of known words, in steps by row id. The unary plus keeps SQLite
+-- The names a mistyped search is compared with, in steps by row id. The unary plus keeps SQLite
 -- on the row id: through the account's index it would sort every row again for each step.
 selectArtistNamesAfter:
 SELECT rowid AS row, normalized_name AS name FROM cache_artist
@@ -758,12 +758,37 @@ SELECT rowid AS row, normalized_title AS name FROM cache_album
 WHERE rowid > :after AND +server_id = :server_id ORDER BY rowid LIMIT :limit;
 
 selectTrackNamesAfter:
-SELECT rowid AS row, normalized_title AS name, normalized_album_title AS album FROM cache_track
+SELECT rowid AS row, normalized_title AS name FROM cache_track
 WHERE rowid > :after AND +server_id = :server_id ORDER BY rowid LIMIT :limit;
 
 selectCreditNamesAfter:
 SELECT rowid AS row, normalized_name AS name FROM cache_credit
 WHERE rowid > :after AND +server_id = :server_id ORDER BY rowid LIMIT :limit;
+
+-- What carries one of a mistyped search's possible names, by index.
+selectArtistsNamed:
+SELECT * FROM cache_artist WHERE server_id = :server_id AND normalized_name IN :names AND gone = 0;
+
+selectAlbumIdsNamed:
+SELECT raw_id FROM cache_album WHERE server_id = :server_id AND normalized_title IN :names
+UNION SELECT owner_raw_id FROM cache_credit
+WHERE server_id = :server_id AND normalized_name IN :names AND owner_kind = 'album';
+
+selectTrackIdsNamed:
+SELECT raw_id FROM cache_track WHERE server_id = :server_id AND normalized_title IN :names
+UNION SELECT owner_raw_id FROM cache_credit
+WHERE server_id = :server_id AND normalized_name IN :names AND owner_kind = 'track'
+UNION SELECT raw_id FROM cache_track WHERE server_id = :server_id AND album_raw_id IN (
+  SELECT raw_id FROM cache_album WHERE server_id = :server_id AND normalized_title IN :names
+);
+
+selectAlbumsForSearch:
+SELECT * FROM cache_album WHERE server_id = :server_id AND raw_id IN :raw_ids AND gone = 0 ORDER BY raw_id;
+
+selectTracksForSearch:
+SELECT * FROM cache_track
+WHERE server_id = :server_id AND raw_id IN :raw_ids AND gone = 0 AND metadata_missing = 0
+ORDER BY raw_id;
 
 -- Normalization backfill for rows seeded on upgrade (§16.17) ---------------------------------------
 
