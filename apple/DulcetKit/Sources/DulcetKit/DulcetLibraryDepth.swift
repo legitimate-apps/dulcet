@@ -195,6 +195,8 @@ struct DulcetLibraryCategoryControls: View {
     var albumSort = false
     var offersArtist = true
     var menuPresentation = false
+    /// Without the filter, a menu holds the orders themselves.
+    var offersFilter = true
     /// Songs: the order its rows are in. Where no other can be had, it is the only choice.
     var songsOrder: DulcetSongsOrder? = nil
 
@@ -209,7 +211,9 @@ struct DulcetLibraryCategoryControls: View {
 #if os(tvOS)
             tvControls(sort: sort, filter: filter)
 #else
-            if menuPresentation {
+            if menuPresentation, !offersFilter {
+                sortChoices(sort).pickerStyle(.inline).labelsHidden()
+            } else if menuPresentation {
                 // The menu already says what it holds; an inline picker's own label would repeat
                 // it as a header inside (Music's Sort menu has none).
                 Menu {
@@ -421,7 +425,7 @@ struct DulcetLibrarySongsPage: View {
         DulcetReaderScreen(query: downloaded ? .downloaded : .songs, showsDestinationStatus: !scrollsStatus) { model in
 #if os(macOS)
             if !downloaded, let window = model.window, window.hasContent {
-                DulcetMacSongTable(model: model, window: window, sourceName: title)
+                DulcetMacSongsPage(model: model, window: window, title: title)
                     .dulcetNavigationTitle(title)
                     .toolbar {
                         ToolbarItem(placement: .primaryAction) { shuffleAll(model).labelStyle(.iconOnly) }
@@ -805,10 +809,9 @@ struct DulcetArtistDiscography: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .focusSection()
 #else
-                let grid = DulcetResponsiveGridLayout.albums(
+                let grid = DulcetResponsiveGridLayout.covers(
                     availableWidth: width - DulcetLibraryMetrics.horizontalInset(forWidth: width) * 2,
-                    compact: width < 600, accessibility: dynamicTypeSize.isAccessibilitySize,
-                    regularMinimum: DulcetResponsiveGridLayout.platformRegularMinimum
+                    compact: width < 600, accessibility: dynamicTypeSize.isAccessibilitySize
                 )
                 LazyVGrid(columns: grid.gridItems, alignment: .leading, spacing: DulcetSpacing.md) {
                     ForEach(albums) { item in

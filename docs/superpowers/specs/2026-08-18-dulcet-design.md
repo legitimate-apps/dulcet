@@ -8704,6 +8704,42 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — Songs and albums are dragged onto a playlist in the Mac's sidebar (§18.6).** A song from any
+list, every song selected in Songs, or an album goes to the end of a playlist the person can change, as Add
+to Playlist does. Another person's playlist takes no drop. The drag holds a marker and nothing of the
+library, so another app gets nothing from it.
+
+**2026-12-23 — The Mac has a Mini Player (§12.10, §18.9).** Window > Mini Player (Option-Command-M) opens
+the player bar's controls in a small window with the cover, which a press makes large or small. Lyrics or
+Up Next opens beneath them. It stands over other windows unless Keep Mini Player on Top is off. Switch to
+Mini Player (Shift-Command-M) also puts the library's window away, and closing the Mini Player brings it
+back as it was left.
+
+**2026-12-23 — Typed letters go to a name on the Mac, and the A to Z strip is gone there (§16.9, §18.6).**
+As in Music, typing the start of a name in Songs, Artists or Albums goes to it, also straight after the page
+was chosen in the sidebar. In a list read a part at a time the reader finds the letter first. The strip of
+letters stays on iPhone and iPad.
+
+**2026-12-23 — Songs, Albums, Artists and All Playlists are searched on their own page on the Mac (§16.9,
+§18.6).** Each has a field in its toolbar, "Find in Songs", and Command-F goes there; on other pages it goes
+to Search. A row is found by every typed word, anywhere in the names it shows. Artists, All Playlists and a
+library's songs that are all here answer at once. Albums and a longer list of songs ask the server for its
+own search, read page after page to the last match, from the second letter on (OBSERVED: Navidrome 0.63.2
+answers one Latin letter with nothing). Without the server they look through what this Mac has seen.
+
+**2026-12-23 — All Playlists on the Mac is a grid of covers (§18.6).** The order is chosen in the toolbar,
+where New Playlist is too. The page reads every playlist: a filter saved by an earlier version hides nothing.
+
+**2026-12-23 — The Mac shows the artists beside the page of the one chosen (§16.9).** Artists is a list with
+the artist's own page next to it, as in Music. The arrow keys and typed letters move through the names, and
+the page follows once they rest, so the pages passed on the way are not read. The artist chosen is there
+again after another page and after a relaunch. An album opens over both, and Back returns to them.
+
+**2026-12-23 — What is typed on All Playlists hides playlists on that page only (§18.6).** The filter
+applied to every reader of the playlist list, so the Mac's sidebar, Add to Playlist, CarPlay, Siri and
+Android Auto lost the playlists it hid. The page now has a query of its own with the filter. Every other
+place reads the same server list whole, in the order chosen there.
+
 **2026-12-23 — The Mac's player bar, and Songs as a table (§12.10, §16.9, §18.6, §18.9).** The bar holds
 what Music's does, in its order: shuffle, previous, play, next, repeat, the song with its progress,
 lyrics, the queue, AirPlay and the volume. It stays with nothing playing. The volume is Dulcet's own: it

@@ -43,21 +43,29 @@ struct DulcetMacSidePanelColumn: ViewModifier {
             content.frame(maxWidth: .infinity)
             if let panel {
                 Divider().ignoresSafeArea()
-                Group {
-                    switch panel {
-                    case .lyrics: lyrics
-                    case .queue: queue
-                    }
-                }
-                .frame(width: min(DulcetMetrics.macSidePanelMaxWidth,
-                                  max(DulcetMetrics.macSidePanelMinWidth, available * DulcetMetrics.macSidePanelShare)))
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("dulcet.side-panel.\(panel.rawValue)")
+                DulcetMacPanelContent(store: store, panel: panel)
+                    .frame(width: min(DulcetMetrics.macSidePanelMaxWidth,
+                                      max(DulcetMetrics.macSidePanelMinWidth, available * DulcetMetrics.macSidePanelShare)))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("dulcet.side-panel.\(panel.rawValue)")
             }
         }
         .background(Color.dulcetWindow)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
         .onAppear { if store.sidePanel == nil { store.sidePanel = store.sidebarMemory?.sidePanel } }
+    }
+}
+
+/// What a panel holds.
+struct DulcetMacPanelContent: View {
+    let store: DulcetPresentationStore
+    let panel: DulcetMacSidePanel
+
+    var body: some View {
+        switch panel {
+        case .lyrics: lyrics
+        case .queue: queue
+        }
     }
 
     @ViewBuilder private var lyrics: some View {

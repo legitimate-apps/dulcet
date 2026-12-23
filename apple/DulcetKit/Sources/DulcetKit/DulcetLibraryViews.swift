@@ -97,19 +97,23 @@ enum DulcetResponsiveGridLayout {
         }
     }
 
+    /// The covers of a page of albums or playlists on this platform.
+    static func covers(availableWidth: CGFloat, compact: Bool, accessibility: Bool) -> AlbumGeometry {
+#if os(macOS)
+        // The nearest size rather than a smallest one: a page a few points too narrow for a column more
+        // would draw covers half as large again, and scroll bars that are always shown take that much.
+        let width = max(0, availableWidth), spacing = DulcetMetrics.macCoverSpacing
+        let cover = accessibility ? DulcetMetrics.macLargeTextCoverWidth : DulcetMetrics.macCoverWidth
+        let columns = max(1, Int(((width + spacing) / (cover + spacing)).rounded()))
+        return AlbumGeometry(columns: columns, tileWidth: max(0, (width - CGFloat(columns - 1) * spacing) / CGFloat(columns)),
+                             spacing: spacing)
+#else
+        return albums(availableWidth: availableWidth, compact: compact, accessibility: accessibility)
+#endif
+    }
+
     /// The content width excludes the page's equal side insets. Divide the entire proposal,
     /// including fractional points, so the final cover ends at the trailing content edge.
-    /// The smallest regular-width cover. A Mac window adds columns from a desktop-sized tile
-    /// rather than growing tablet-sized covers (Music on the Mac keeps roughly 160-190 point
-    /// covers); iPad keeps 180.
-    static let platformRegularMinimum: CGFloat = {
-#if os(macOS)
-        160
-#else
-        180
-#endif
-    }()
-
     static func albums(
         availableWidth: CGFloat,
         compact: Bool,
@@ -229,12 +233,10 @@ struct DulcetLibraryBrowseView: View {
                             .font(.title2.weight(.semibold))
                             .accessibilityAddTraits(.isHeader)
 
-                        let grid = DulcetResponsiveGridLayout.albums(
+                        let grid = DulcetResponsiveGridLayout.covers(
                             availableWidth: geometry.size.width - insets * 2,
                             compact: geometry.size.width < 600,
-                            accessibility: dynamicTypeSize.isAccessibilitySize,
-                            spacing: DulcetSpacing.md,
-                            regularMinimum: DulcetResponsiveGridLayout.platformRegularMinimum
+                            accessibility: dynamicTypeSize.isAccessibilitySize
                         )
                         LazyVGrid(
                             columns: grid.gridItems,
@@ -815,28 +817,20 @@ enum DulcetDownloadIndicator: Equatable {
 }
 
 #if os(macOS)
+/// A row's menu button, there on every row as in Music: shown only under the pointer it left its column
+/// empty, and the times beside it looked out of line.
 struct DulcetMacRowMore<Items: View>: View {
     let title: String
-    let visible: Bool
     let pair: DulcetRegisteredContrastPair
     let identifier: String
     @ViewBuilder let items: () -> Items
 
     var body: some View {
         Menu(content: items) {
-            // Only the glyph comes and goes: the menu keeps its clear frame, so it stays in
-            // place and in the accessibility tree and VoiceOver and keyboard users reach it on
-            // every row. A label whose only content has zero opacity drops the whole menu from
-            // the accessibility tree on macOS 27.0 (probe in run 44538942142).
-            ZStack {
-                Color.clear
-                if visible {
-                    Image(systemName: "ellipsis")
-                        .font(.body)
-                }
-            }
-            .frame(width: DulcetMetrics.macRowMoreButtonSize, height: DulcetMetrics.macRowMoreButtonSize)
-            .contentShape(Rectangle())
+            Image(systemName: "ellipsis")
+                .font(.body)
+                .frame(width: DulcetMetrics.macRowMoreButtonSize, height: DulcetMetrics.macRowMoreButtonSize)
+                .contentShape(Rectangle())
         }
         // A plain button-style menu preserves SwiftUI label opacity when AppKit paints it.
         .menuStyle(.button)
@@ -893,7 +887,6 @@ struct DulcetTrackRow<Trailing: View>: View {
     @State private var trackMenuPresented = false
 #endif
 #if os(macOS)
-    /// The Mac row shows its More on hover and while it has keyboard focus, as Music's rows do.
     @State private var hovering = false
     @FocusState private var rowFocused: Bool
     @Environment(\.controlActiveState) private var controlActiveState
@@ -1110,7 +1103,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .accessibilityIdentifier(selection.identifier)
             } else {
 #if os(macOS)
-                DulcetMacRowMore(title: track.title, visible: showsMacMore, pair: drawnSurface.secondaryPair,
+                DulcetMacRowMore(title: track.title, pair: drawnSurface.secondaryPair,
                                  identifier: moreIdentifier) {
                     trackMenuItems
                 }
@@ -1223,10 +1216,17 @@ struct DulcetTrackRow<Trailing: View>: View {
         selection == nil && onActivate != nil && !managedByTable && store.songSelection.selected == macRow
     }
 
+    @ViewBuilder
     private var playableMacRow: some View {
-        rowContent
+        let row = rowContent
             .dulcetMacSongRow(macRow, in: store.songSelection, focus: $rowFocused, play: performActivation)
-            .modifier(macRowAccessibility)
+        if allowsTrackDrag {
+            row.dulcetMacPlaylistDragSource(store: store, id: track.id, artwork: track.artwork,
+                                            addition: .songs([track.id.rawID], title: track.title))
+                .modifier(macRowAccessibility)
+        } else {
+            row.modifier(macRowAccessibility)
+        }
     }
 
     private var macRowAccessibility: MacRowAccessibility {
@@ -1646,10 +1646,6 @@ struct DulcetTrackRow<Trailing: View>: View {
 #if os(macOS)
     /// Whether the selection takes the accent colour: the keyboard is in this row, in the front window.
     private var showsKeyboardSelection: Bool { rowFocused && controlActiveState != .inactive }
-
-    private var showsMacMore: Bool {
-        hovering || rowFocused || isSelectedMacRow || isCurrent || searchPresentation?.tableSelection == true
-    }
 #endif
 
     #if os(macOS)
@@ -2582,9 +2578,6 @@ private struct DulcetGoToArtistMenuItems: View {
                 }
             }
         }
-        if let target = targets.first {
-            DulcetCreateStationButton(artistID: target.id, name: target.name, onStart: onNavigate)
-        }
     }
 }
 
@@ -2599,12 +2592,10 @@ struct DulcetArtistDetailView: View {
     var body: some View {
         GeometryReader { geometry in
             let insets = DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width)
-            let grid = DulcetResponsiveGridLayout.albums(
+            let grid = DulcetResponsiveGridLayout.covers(
                 availableWidth: geometry.size.width - insets * 2,
                 compact: geometry.size.width < 600,
-                accessibility: dynamicTypeSize.isAccessibilitySize,
-                spacing: DulcetSpacing.md,
-                regularMinimum: DulcetResponsiveGridLayout.platformRegularMinimum
+                accessibility: dynamicTypeSize.isAccessibilitySize
             )
             ScrollView {
                 VStack(alignment: .leading, spacing: DulcetSpacing.lg) {

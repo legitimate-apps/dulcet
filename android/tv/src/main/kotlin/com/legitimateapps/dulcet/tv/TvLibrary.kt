@@ -2205,7 +2205,7 @@ internal fun tvTrackSupportingLine(detail: String?, duration: Long?): String =
 @Composable
 private fun TvPlaylistsGrid(account: SearchAccount, session: LibrarySession, navigator: TvNavigator) {
     EnterRoute()
-    val surface = rememberSurface(session, ROUTE_PLAYLISTS) { openPlaylists() }
+    val surface = rememberSurface(session, ROUTE_PLAYLISTS) { openPlaylistsPage() }
     val filters = com.legitimateapps.dulcet.library.rememberLibraryCategory(session, "playlists")
     var creating by remember { mutableStateOf(false) }
     if (creating) {

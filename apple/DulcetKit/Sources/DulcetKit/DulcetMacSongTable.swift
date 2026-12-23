@@ -87,6 +87,9 @@ struct DulcetMacSongTable: View {
     let window: DulcetLibraryWindow
     /// What the queue says it plays from.
     let sourceName: String
+    /// The window's songs that the typed words are in, while something is typed.
+    var found: [DulcetReaderItem]? = nil
+    var typed = String()
     @ScaledMetric(relativeTo: .callout) private var rowHeight = DulcetMetrics.macSongTableRowHeight
     @ScaledMetric(relativeTo: .callout) private var fontSize = DulcetMetrics.macSongTableFontSize
 
@@ -95,6 +98,8 @@ struct DulcetMacSongTable: View {
             DulcetMacSongTableView(
                 model: model,
                 window: window,
+                items: found ?? window.items,
+                typed: typed,
                 anchorRequest: model.anchorRequest,
                 store: store,
                 sourceName: sourceName,
@@ -123,6 +128,8 @@ private struct DulcetMacSongMarks: Equatable {
 private struct DulcetMacSongTableView: NSViewRepresentable {
     let model: DulcetLibraryWindowModel
     let window: DulcetLibraryWindow
+    let items: [DulcetReaderItem]
+    let typed: String
     let anchorRequest: DulcetListAnchorRequest?
     let store: DulcetPresentationStore
     let sourceName: String
@@ -145,6 +152,8 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
         table.allowsColumnSelection = false
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.intercellSpacing = NSSize(width: DulcetSpacing.sm, height: 0)
+        table.setDraggingSourceOperationMask(.copy, forLocal: true)
+        table.setDraggingSourceOperationMask([], forLocal: false)
         for column in DulcetMacSongColumn.allCases {
             let tableColumn = NSTableColumn(identifier: .init(column.rawValue))
             tableColumn.title = column.heading
@@ -178,7 +187,7 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.sourceName = sourceName
         coordinator.dynamicTypeSize = dynamicTypeSize
-        coordinator.show(window, marks: marks, rowHeight: rowHeight, fontSize: fontSize)
+        coordinator.show(window, items: items, typed: typed, marks: marks, rowHeight: rowHeight, fontSize: fontSize)
         coordinator.follow(anchorRequest)
         coordinator.reveal(songToReveal)
     }
@@ -199,6 +208,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     private weak var scroll: NSScrollView?
     private let menuHost = DulcetMacSongMenuHost(rootView: AnyView(EmptyView()))
     private var window: DulcetLibraryWindow?
+    private var typed = String()
     private var items: [DulcetReaderItem] = []
     private var marks = DulcetMacSongMarks()
     private var fontSize: CGFloat = 0
@@ -242,7 +252,8 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     // MARK: Following the reader
 
-    fileprivate func show(_ window: DulcetLibraryWindow, marks: DulcetMacSongMarks, rowHeight: CGFloat, fontSize: CGFloat) {
+    fileprivate func show(_ window: DulcetLibraryWindow, items: [DulcetReaderItem], typed: String,
+                          marks: DulcetMacSongMarks, rowHeight: CGFloat, fontSize: CGFloat) {
         guard let table else { return }
         isMatching = true
         defer { isMatching = false }
@@ -251,11 +262,13 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         self.fontSize = fontSize
         if table.rowHeight != rowHeight { table.rowHeight = rowHeight }
 
-        if self.window != window {
+        if self.window != window || self.typed != typed {
             let order = self.window?.songsOrder?.shown
+            let startsOver = (order != nil && order != window.songsOrder?.shown) || self.typed != typed
             self.window = window
+            self.typed = typed
             showSort(window.songsOrder)
-            place(window.items, startsOver: order != nil && order != window.songsOrder?.shown)
+            place(items, startsOver: startsOver)
         }
         if redraws { redrawVisibleRows() }
         // The rows in view can change without a scroll: a first page, a taller window, a new sort.
@@ -453,11 +466,27 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
                                sourceKind: .library, sourceID: nil, sourceName: sourceName)
     }
 
+    // MARK: Dragging to a playlist
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
+        guard items.indices.contains(row), let track = items[row].playableTrack,
+              store.playlistEditor != nil, store.isSessionItem(track.id) else { return nil }
+        return DulcetMacPlaylistDrag.pasteboardItem()
+    }
+
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
+                   forRowIndexes rows: IndexSet) {
+        let tracks = rows.compactMap { items.indices.contains($0) ? items[$0].playableTrack : nil }
+        let title = tracks.count == 1 ? tracks[0].title : DulcetStrings.trackCount(tracks.count)
+        DulcetMacPlaylistDrag.begin(.songs(tracks.map(\.id.rawID), title: title))
+    }
+
     // MARK: Typing a name
 
     func tableView(_ tableView: NSTableView, nextTypeSelectMatchFromRow startRow: Int, toRow endRow: Int,
                    for searchString: String) -> Int {
-        let rows = startRow <= endRow ? Array(startRow..<endRow) : Array(startRow..<items.count) + Array(0..<endRow)
+        // With nothing selected both are the first row, and the search goes all the way round.
+        let rows = startRow < endRow ? Array(startRow..<endRow) : Array(startRow..<items.count) + Array(0..<endRow)
         let options: String.CompareOptions = [.anchored, .caseInsensitive, .diacriticInsensitive]
         let found = rows.first { items.indices.contains($0) && items[$0].displayTitle.range(of: searchString, options: options) != nil }
         if let found { return found }

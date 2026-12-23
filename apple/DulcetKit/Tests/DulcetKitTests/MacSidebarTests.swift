@@ -1,5 +1,6 @@
 #if os(macOS)
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import DulcetKit
 
@@ -77,12 +78,12 @@ private func connect(_ store: DulcetPresentationStore) {
 
 private func id(_ raw: String) -> DulcetProviderItemID { .init(providerInstanceID: account, rawID: raw) }
 
-private func item(_ kind: String, _ raw: String, title: String, local: Bool = false) -> DulcetReaderItem {
+private func item(_ kind: String, _ raw: String, title: String, local: Bool = false, editable: Bool = false) -> DulcetReaderItem {
     DulcetReaderItem(kind: kind, providerInstanceID: account, rawID: raw, title: title, artistName: nil, artistRawID: nil,
                      albumTitle: nil, albumRawID: kind == "track" ? "album-of-\(raw)" : nil, year: nil, genre: nil,
                      durationMilliseconds: nil, songCount: nil, albumCount: nil, discNumber: nil, trackNumber: nil,
                      sourceContainer: nil, artworkKey: nil, owner: nil, favourite: nil, rating: nil, playCount: nil,
-                     playability: nil, detailComplete: true, metadataMissing: false, local: local)!
+                     playability: nil, detailComplete: true, metadataMissing: false, editable: editable, local: local)!
 }
 
 private let albums = DulcetReaderRoute.myLibrarySection(.albums)
@@ -199,6 +200,9 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
     #expect(memory.row(account: "another") == nil, "another account has no such playlist")
     memory.collapsed = [.playlists]
     #expect(DulcetMacSidebarMemory(defaults: defaults).collapsed == [.playlists])
+    let artist = DulcetProviderItemID(providerInstanceID: "server", rawID: "ar-1")
+    memory.artist = artist
+    #expect(DulcetMacSidebarMemory(defaults: defaults).artist == artist, "the artist whose page was open")
 }
 
 @MainActor
@@ -231,5 +235,65 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
     let other = Presentation.Request(context: "songs", path: ["song album"])
     #expect(presentation.displayedPath(for: other).isEmpty)
     #expect(presentation.displayedPath(for: other, showsAnyContextAtOnce: true) == ["song album"])
+}
+
+@MainActor
+private final class Drag: NSObject, @preconcurrency NSDraggingInfo {
+    let draggingPasteboard = NSPasteboard.withUniqueName()
+    var draggingLocation = NSPoint.zero
+    var draggingDestinationWindow: NSWindow?
+    let draggingSourceOperationMask = NSDragOperation.copy
+    var draggedImageLocation: NSPoint { draggingLocation }
+    let draggedImage: NSImage? = nil
+    let draggingSource: Any? = nil
+    let draggingSequenceNumber = 1
+    var draggingFormation = NSDraggingFormation.default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    let springLoadingHighlight = NSSpringLoadingHighlight.none
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    func resetSpringLoading() {}
+}
+
+@MainActor
+@Test func draggedSongsAreAddedOnlyToAPlaylistThePersonCanChange() throws {
+    let content = DulcetMacSidebarContent(playlists: [item("playlist", "mine", title: "Mine", editable: true), item("playlist", "theirs", title: "Theirs")])
+    var dropped: [String] = []
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 240, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    window.contentView = NSHostingView(rootView: DulcetMacSidebarOutline(
+        sections: content.sections, selection: nil, collapsed: [], rowHeight: 24, headingHeight: 24, onChoose: { _ in },
+        onCollapse: { _, _ in }, onDrop: { addition, playlist in dropped.append("\(addition.id) \(playlist.id.rawID)") }
+    ) { _, entry, _ in Text(entry?.title ?? "") })
+    window.contentView?.layoutSubtreeIfNeeded()
+    func outline(in view: NSView?) -> NSOutlineView? { (view as? NSOutlineView) ?? view?.subviews.lazy.compactMap(outline(in:)).first }
+    let sidebar = try #require(outline(in: window.contentView))
+    let source = try #require(sidebar.dataSource)
+
+    func drop(_ drag: Drag, on title: String) throws -> Bool {
+        let row = try #require((0..<sidebar.numberOfRows).first {
+            sidebar.delegate?.outlineView?(sidebar, typeSelectStringFor: nil, item: sidebar.item(atRow: $0) as Any) == title
+        })
+        let middle = sidebar.rect(ofRow: row)
+        drag.draggingLocation = sidebar.convert(NSPoint(x: middle.midX, y: middle.midY), to: nil)
+        guard source.outlineView?(sidebar, validateDrop: drag, proposedItem: nil, proposedChildIndex: 0) == .copy else { return false }
+        return source.outlineView?(sidebar, acceptDrop: drag, item: sidebar.item(atRow: row), childIndex: -1) == true
+    }
+
+    let songs = Drag()
+    songs.draggingPasteboard.writeObjects([DulcetMacPlaylistDrag.pasteboardItem()])
+    DulcetMacPlaylistDrag.begin(.songs(["b", "a"], title: "2 songs"))
+    #expect(try !drop(songs, on: "Theirs"))
+    #expect(try !drop(songs, on: "Songs"))
+    let text = Drag()
+    text.draggingPasteboard.setString("b", forType: .string)
+    #expect(try !drop(text, on: "Mine"), "what another app drags is not a song")
+    #expect(try drop(songs, on: "Mine"))
+    #expect(dropped == ["songs:b,a mine"], "in the order they were dragged")
+    #expect(try !drop(songs, on: "Mine"), "a drag is dropped once")
 }
 #endif

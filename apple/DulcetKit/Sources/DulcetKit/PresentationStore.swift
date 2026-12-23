@@ -415,6 +415,7 @@ public final class DulcetPresentationStore {
 #if os(macOS)
     /// The song selected on the page that is showing.
     @ObservationIgnored let songSelection = DulcetMacSongSelection()
+    var findInPage: DulcetMacFindInPage?
     /// What the menu bar and the sidebar ask for a playlist, answered by the window's dialogs.
     @ObservationIgnored let playlistDialogs = DulcetMacPlaylistDialogState()
     /// Dulcet's own volume on the Mac.
@@ -1229,9 +1230,16 @@ public final class DulcetPresentationStore {
         (source as? any DulcetLibraryNavigating)?.queueEditingEnabled == true
     }
 
-    /// ⌘F: go to Search, and ask its field for focus where the platform lets the shell move
+    /// ⌘F: on the Mac the page's own find field, where it has one. Otherwise go to Search, and ask
+    /// its field for focus where the platform lets the shell move
     /// focus into it (iOS; the Mac field deliberately carries no focus binding).
     public func focusSearch() {
+#if os(macOS)
+        if let findInPage, selectedDestination != .nowPlaying {
+            findInPage.focus()
+            return
+        }
+#endif
         if selectedDestination != .search {
             selectDestination(.search)
         }

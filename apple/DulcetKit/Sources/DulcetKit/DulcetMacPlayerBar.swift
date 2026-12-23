@@ -11,12 +11,9 @@ struct DulcetMacPlayerBar: View {
     let onOpen: () -> Void
 
     @State private var bufferingCueShown = false
-    @State private var showsVolume = false
 
     /// What a narrow window leaves out, first to last.
     private enum Fit: Int, CaseIterable { case all, withoutModes, withoutCover, withoutMenu }
-
-    private var player: DulcetNowPlaying? { store.snapshot.playbackFailed ? nil : store.snapshot.nowPlaying }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -34,79 +31,9 @@ struct DulcetMacPlayerBar: View {
 
     private func row(_ fit: Fit) -> some View {
         HStack(spacing: DulcetSpacing.md) {
-            if store.snapshot.playbackFailed {
-                failureActions
-            } else {
-                transport(showsModes: fit == .all)
-            }
+            DulcetMacPlayerTransport(store: store, showsModes: fit == .all)
             song(fit)
-            HStack(spacing: 0) {
-                panelButton(.lyrics)
-                panelButton(.queue)
-                DulcetPlayerRoutePicker(color: .labelColor)
-                    .frame(width: DulcetMetrics.macPlayerBarButtonSize, height: DulcetMetrics.macPlayerBarButtonSize)
-                    .help(DulcetQueueStrings.airPlay)
-                volumeButton
-            }
-        }
-    }
-
-    // MARK: Transport
-
-    private func transport(showsModes: Bool) -> some View {
-        HStack(spacing: 0) {
-            if showsModes {
-                // A station has its own order.
-                button("shuffle", DulcetStrings.shuffle, id: "shuffle", font: .callout.weight(.semibold),
-                       enabled: player != nil && player?.stationID == nil, isOn: player?.shuffleEnabled ?? false) {
-                    store.sendPlaybackControl(.setShuffle(player?.shuffleEnabled != true))
-                }
-            }
-            button("backward.fill", DulcetStrings.previous, id: "previous", font: .title3,
-                   enabled: player?.canGoPrevious == true) { store.sendPlaybackControl(.previous) }
-            button(player?.isPlaying == true ? "pause.fill" : "play.fill",
-                   player?.isPlaying == true ? DulcetStrings.pause : DulcetStrings.play, id: "play-pause", font: .title,
-                   enabled: player != nil || canPlaySelected) {
-                if let player { store.sendPlaybackControl(player.isPlaying ? .pause : .play) } else { store.songSelection.playSelected() }
-            }
-            button("forward.fill", DulcetStrings.next, id: "next", font: .title3,
-                   enabled: player?.canGoNext == true) { store.sendPlaybackControl(.next) }
-            if showsModes {
-                button(player?.repeatMode == .one ? "repeat.1" : "repeat", DulcetStrings.repeatMode, id: "repeat",
-                       font: .callout.weight(.semibold), enabled: player != nil, isOn: (player?.repeatMode ?? .off) != .off,
-                       value: repeatValue) { store.sendPlaybackControl(.cycleRepeat) }
-            }
-        }
-    }
-
-    /// With nothing loaded, Play starts the selected song, as the menu's does.
-    private var canPlaySelected: Bool { store.snapshot.nowPlaying == nil && store.songSelection.canPlaySelected }
-
-    private var repeatValue: String {
-        switch player?.repeatMode ?? .off {
-        case .off: DulcetStrings.repeatOff
-        case .all: DulcetStrings.repeatAll
-        case .one: DulcetStrings.repeatOne
-        }
-    }
-
-    /// Try Again, Skip and Dismiss take the transport's place while the track has failed.
-    private var failureActions: some View {
-        let failure = store.snapshot.playbackFailure ?? .undescribed
-        return HStack(spacing: 0) {
-            if failure.canRetry {
-                button("arrow.clockwise", DulcetStrings.playbackRetry, id: "retry", font: .title3) {
-                    store.sendPlaybackControl(.retry)
-                }
-            }
-            if failure.canSkip {
-                button("forward.end.fill", DulcetStrings.playbackSkip, id: "skip", font: .title3) {
-                    store.sendPlaybackControl(.next)
-                }
-            }
-            button("xmark", DulcetStrings.playbackFailureDismiss, id: "dismiss", font: .title3) {
-                store.dismissPlaybackFailure()
-            }
+            DulcetMacPlayerExtras(store: store, openPanel: store.sidePanel, onPanel: store.toggleSidePanel)
         }
     }
 
@@ -128,18 +55,113 @@ struct DulcetMacPlayerBar: View {
         }
         .frame(height: DulcetMetrics.macPlayerBarArtworkSize)
     }
+}
 
-    // MARK: What opens beside the page
+/// How the queue runs and the transport, or what can be done about a song that failed.
+struct DulcetMacPlayerTransport: View {
+    let store: DulcetPresentationStore
+    var showsModes = true
+    /// The Mini Player puts more air between the buttons than the bar can.
+    var spacing: CGFloat = 0
+    var identifier = DulcetNowPlayingBar.identifier
+
+    private var player: DulcetNowPlaying? { store.snapshot.playbackFailed ? nil : store.snapshot.nowPlaying }
+
+    var body: some View {
+        HStack(spacing: spacing) {
+            if store.snapshot.playbackFailed { failureActions } else { transport }
+        }
+    }
+
+    @ViewBuilder private var transport: some View {
+        if showsModes {
+            // A station has its own order.
+            button("shuffle", DulcetStrings.shuffle, id: "shuffle", font: .callout.weight(.semibold),
+                   enabled: player != nil && player?.stationID == nil, isOn: player?.shuffleEnabled ?? false) {
+                store.sendPlaybackControl(.setShuffle(player?.shuffleEnabled != true))
+            }
+        }
+        button("backward.fill", DulcetStrings.previous, id: "previous", font: .title3,
+               enabled: player?.canGoPrevious == true) { store.sendPlaybackControl(.previous) }
+        button(player?.isPlaying == true ? "pause.fill" : "play.fill",
+               player?.isPlaying == true ? DulcetStrings.pause : DulcetStrings.play, id: "play-pause", font: .title,
+               enabled: player != nil || canPlaySelected) {
+            if let player { store.sendPlaybackControl(player.isPlaying ? .pause : .play) } else { store.songSelection.playSelected() }
+        }
+        button("forward.fill", DulcetStrings.next, id: "next", font: .title3,
+               enabled: player?.canGoNext == true) { store.sendPlaybackControl(.next) }
+        if showsModes {
+            button(player?.repeatMode == .one ? "repeat.1" : "repeat", DulcetStrings.repeatMode, id: "repeat",
+                   font: .callout.weight(.semibold), enabled: player != nil, isOn: (player?.repeatMode ?? .off) != .off,
+                   value: repeatValue) { store.sendPlaybackControl(.cycleRepeat) }
+        }
+    }
+
+    /// With nothing loaded, Play starts the selected song, as the menu's does.
+    private var canPlaySelected: Bool { store.snapshot.nowPlaying == nil && store.songSelection.canPlaySelected }
+
+    private var repeatValue: String {
+        switch player?.repeatMode ?? .off {
+        case .off: DulcetStrings.repeatOff
+        case .all: DulcetStrings.repeatAll
+        case .one: DulcetStrings.repeatOne
+        }
+    }
+
+    /// Try Again, Skip and Dismiss take the transport's place while the track has failed.
+    @ViewBuilder private var failureActions: some View {
+        let failure = store.snapshot.playbackFailure ?? .undescribed
+        if failure.canRetry {
+            button("arrow.clockwise", DulcetStrings.playbackRetry, id: "retry", font: .title3) {
+                store.sendPlaybackControl(.retry)
+            }
+        }
+        if failure.canSkip {
+            button("forward.end.fill", DulcetStrings.playbackSkip, id: "skip", font: .title3) {
+                store.sendPlaybackControl(.next)
+            }
+        }
+        button("xmark", DulcetStrings.playbackFailureDismiss, id: "dismiss", font: .title3) {
+            store.dismissPlaybackFailure()
+        }
+    }
+
+    private func button(_ symbol: String, _ label: String, id: String, font: Font, enabled: Bool = true, isOn: Bool = true,
+                        value: String = String(), action: @escaping () -> Void) -> some View {
+        DulcetMacPlayerButton(symbol: symbol, label: label, id: "\(identifier).\(id)", font: font, enabled: enabled, isOn: isOn,
+                              isMode: ["shuffle", "repeat"].contains(id), value: value, action: action)
+    }
+}
+
+/// Lyrics, the queue, AirPlay and the volume.
+struct DulcetMacPlayerExtras: View {
+    let store: DulcetPresentationStore
+    let openPanel: DulcetMacSidePanel?
+    let onPanel: (DulcetMacSidePanel) -> Void
+    var spacing: CGFloat = 0
+    var identifier = DulcetNowPlayingBar.identifier
+    @State private var showsVolume = false
+
+    var body: some View {
+        HStack(spacing: spacing) {
+            panelButton(.lyrics)
+            panelButton(.queue)
+            DulcetPlayerRoutePicker(color: .labelColor)
+                .frame(width: DulcetMetrics.macPlayerBarButtonSize, height: DulcetMetrics.macPlayerBarButtonSize)
+                .help(DulcetQueueStrings.airPlay)
+            volumeButton
+        }
+    }
 
     private func panelButton(_ panel: DulcetMacSidePanel) -> some View {
-        let isOpen = store.sidePanel == panel
-        return button(panel.symbol(isOpen: isOpen), isOpen ? panel.hideTitle : panel.showTitle, id: panel.rawValue,
-                      font: .title3, isOn: isOpen, tintsWhenOn: true) { store.toggleSidePanel(panel) }
+        let isOpen = openPanel == panel
+        return DulcetMacPlayerButton(symbol: panel.symbol(isOpen: isOpen), label: isOpen ? panel.hideTitle : panel.showTitle,
+                                     id: "\(identifier).\(panel.rawValue)", font: .title3, isOn: isOpen, tintsWhenOn: true) { onPanel(panel) }
     }
 
     private var volumeButton: some View {
-        button(store.playerVolume.symbol, DulcetQueueStrings.volume, id: "volume", font: .title3,
-               value: DulcetStrings.volumeValue(store.playerVolume.level)) { showsVolume.toggle() }
+        DulcetMacPlayerButton(symbol: store.playerVolume.symbol, label: DulcetQueueStrings.volume, id: "\(identifier).volume", font: .title3,
+                              value: DulcetStrings.volumeValue(store.playerVolume.level)) { showsVolume.toggle() }
             .popover(isPresented: $showsVolume, arrowEdge: .top) {
                 DulcetPlayerVolumeControl()
                     .environment(store)
@@ -147,11 +169,22 @@ struct DulcetMacPlayerBar: View {
                     .padding(DulcetSpacing.md)
             }
     }
+}
 
-    /// Off, a mode's button is faint, as in Music; an open panel's button takes the accent.
-    private func button(_ symbol: String, _ label: String, id: String, font: Font, enabled: Bool = true,
-                        isOn: Bool = true, tintsWhenOn: Bool = false, value: String = String(),
-                        action: @escaping () -> Void) -> some View {
+/// Off, a mode's button is faint, as in Music; an open panel's button takes the accent.
+private struct DulcetMacPlayerButton: View {
+    let symbol: String
+    let label: String
+    let id: String
+    let font: Font
+    var enabled = true
+    var isOn = true
+    var isMode = false
+    var tintsWhenOn = false
+    var value = String()
+    let action: () -> Void
+
+    var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(font)
@@ -167,8 +200,8 @@ struct DulcetMacPlayerBar: View {
         .help(label)
         .accessibilityLabel(label)
         .accessibilityValue(value)
-        .accessibilityAddTraits(isOn && (tintsWhenOn || ["shuffle", "repeat"].contains(id)) ? .isSelected : [])
-        .accessibilityIdentifier("\(DulcetNowPlayingBar.identifier).\(id)")
+        .accessibilityAddTraits(isOn && (tintsWhenOn || isMode) ? .isSelected : [])
+        .accessibilityIdentifier(id)
     }
 }
 
@@ -267,10 +300,11 @@ private struct DulcetMacPlayerBarSong: View {
 }
 
 /// It reads the live position itself, so each playback tick redraws only this.
-private struct DulcetMacPlayerBarProgress: View {
+struct DulcetMacPlayerBarProgress: View {
     let store: DulcetPresentationStore
     let player: DulcetNowPlaying
     let showsTimes: Bool
+    var identifier = DulcetNowPlayingBar.identifier
     @Binding var isScrubbing: Bool
     @State private var preview: Double?
 
@@ -306,7 +340,7 @@ private struct DulcetMacPlayerBarProgress: View {
                 .accessibilityLabel(DulcetStrings.nowPlaying)
                 .accessibilityValue(DulcetStrings.playbackProgress(
                     elapsed: Duration.seconds(elapsed).dulcetDuration, duration: player.duration.dulcetDuration))
-                .accessibilityIdentifier("\(DulcetNowPlayingBar.identifier).progress")
+                .accessibilityIdentifier("\(identifier).progress")
         }
     }
 

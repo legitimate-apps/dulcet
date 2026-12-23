@@ -75,11 +75,25 @@ public struct DulcetPlaybackCommands: Commands {
         }
 
         CommandGroup(after: .textEditing) {
-            Button(DulcetStrings.menuSearch) {
-                store.focusSearch()
-            }
-            .keyboardShortcut("f", modifiers: [.command])
+            DulcetFindMenuItem(store: store)
         }
+    }
+}
+
+/// Command-F finds in the page where it has a field for that, and otherwise goes to Search.
+private struct DulcetFindMenuItem: View {
+    let store: DulcetPresentationStore
+
+    var body: some View {
+        Button(title) { store.focusSearch() }
+            .keyboardShortcut("f", modifiers: [.command])
+    }
+
+    private var title: String {
+#if os(macOS)
+        if store.selectedDestination != .nowPlaying, let find = store.findInPage { return find.title }
+#endif
+        return DulcetStrings.menuSearch
     }
 }
 

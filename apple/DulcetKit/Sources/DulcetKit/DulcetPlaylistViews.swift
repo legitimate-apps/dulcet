@@ -118,11 +118,22 @@ struct DulcetTrackCollectionActions: View {
 // MARK: - The Playlists section
 
 struct DulcetPlaylistsView: View {
+    var body: some View {
+#if os(macOS)
+        DulcetMacPlaylistsPage()
+#else
+        DulcetPlaylistsListPage()
+#endif
+    }
+}
+
+#if !os(macOS)
+private struct DulcetPlaylistsListPage: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var naming = false
 
     var body: some View {
-        DulcetReaderScreen(query: .playlists, showsDestinationStatus: true) { model in
+        DulcetReaderScreen(query: .playlistsPage, showsDestinationStatus: true) { model in
             DulcetReaderPage(title: DulcetStrings.readerPlaylists) { _ in
                 if !isEmptyAndUnfiltered(model.window) {
                     DulcetLibraryCategoryControls(category: "playlists", offersArtist: false)
@@ -153,7 +164,7 @@ struct DulcetPlaylistsView: View {
     /// With no playlists at all there is nothing to sort or filter. A filter that matched nothing
     /// keeps its controls, or there would be no way back.
     private func isEmptyAndUnfiltered(_ window: DulcetLibraryWindow?) -> Bool {
-#if os(tvOS) || os(macOS)
+#if os(tvOS)
         guard let window, window.items.isEmpty, window.freshness != .loading, window.itemsState != .loading else { return false }
         return (store.librarySession?.libraryDepth.filters["playlists"] ?? "all") == "all"
 #else
@@ -162,7 +173,7 @@ struct DulcetPlaylistsView: View {
     }
 
     private var playlistsEmptyState: DulcetReaderEmptyState? {
-#if os(tvOS) || os(macOS)
+#if os(tvOS)
         guard (store.librarySession?.libraryDepth.filters["playlists"] ?? "all") == "all" else { return nil }
         return DulcetReaderEmptyState(title: DulcetStrings.readerNoPlaylists, hint: DulcetStrings.readerAddPlaylistsHint,
                                       systemImage: "music.note.list")
@@ -171,6 +182,7 @@ struct DulcetPlaylistsView: View {
 #endif
     }
 }
+#endif
 
 // MARK: - A playlist's page
 

@@ -286,6 +286,18 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
     override fun setViewport(firstIndex: Int, lastIndex: Int) { reader.checkConfined() }
 }
 
+/** Whether every word of [text] is somewhere in the names a row shows, as the server's search matches them. */
+internal fun LibraryItem.hasEveryWordOf(text: String): Boolean {
+    val names = normalizeSearchText(when (this) {
+        is LibraryItem.Track -> listOfNotNull(title, artistName, albumTitle).joinToString("\n")
+        is LibraryItem.Album -> listOfNotNull(title, artistName).joinToString("\n")
+        is LibraryItem.Artist -> name
+        is LibraryItem.Playlist -> name
+        is LibraryItem.Genre -> rawId
+    })
+    return normalizeSearchText(text).split(' ').all { it in names }
+}
+
 internal fun String.isReleaseDateSort(): Boolean = lowercase() in setOf("year", "releasedate", "byyear")
 
 /** The sort and filter in force for [category]: the person's saved choice, or what the screen opened with. */
@@ -303,12 +315,18 @@ internal fun LibraryReader.applyCategory(
     preserveServerTitleOrder: Boolean = false,
     /** The list is not all here, so a sort would be of the rows read so far: only the filter applies. */
     keepsOrder: Boolean = false,
+    /** Another place showing the category's list: it takes the order, never the filter. */
+    hidesNothing: Boolean = false,
 ): List<LibraryItem> {
     val saved = cache.depthValue("category", category.lowercase())
     if (saved == null && fallbackSort == null && fallbackFilter in setOf("", "all")) return items
     val state = cache.libraryDepthState()
     val sort = if (saved != null) state.sort(category) else fallbackSort ?: "recentlyAdded"
-    val chosen = if (saved != null) state.filter(category) else fallbackFilter
+    val chosen = when {
+        hidesNothing -> "all"
+        saved != null -> state.filter(category)
+        else -> fallbackFilter
+    }
     // Playlists are filtered by typed text alone: "favorites" there is part of a name.
     val filter = if (category.lowercase() == "playlists" && chosen.lowercase() !in setOf("", "all")) {
         "text:" + chosen.removePrefix("text:")

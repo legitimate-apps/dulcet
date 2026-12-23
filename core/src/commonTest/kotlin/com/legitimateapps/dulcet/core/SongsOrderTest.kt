@@ -95,6 +95,39 @@ class SongsOrderTest {
         assertEquals(sent, env.server.log.size, "a list held whole needs no request to be searched or extended")
     }
 
+    /** Too many songs to hold: what is typed on Songs is found by the server, page after page to the last. */
+    @Test fun whatIsTypedIsFoundInEverySongOfALongList() = readerTest { env ->
+        env.serveSongs({ added })
+        val reader = env.reader(config = LibraryReaderConfig(pageSize = 2, wholeSongsLimit = 4, wholeSongsPageSize = 3))
+        open(env, reader)
+        val all = env.server.responseOverride
+        env.server.responseOverride = { request ->
+            if (request.endpoint == "search3" && request.parameters["query"] == "night owl") {
+                val found = (1..5).map { Song("n$it", "Night Owl $it", albumId = "al-new") }
+                val offset = request.parameters.getValue("songOffset").toInt()
+                answer(""""searchResult3":{"song":[${found.drop(offset).take(request.parameters.getValue("songCount").toInt()).joinToString(",", transform = ::json)}]}""")
+            } else all?.invoke(request)
+        }
+        val pubs = Publications(env.server)
+        val window = reader.open(LibraryQuery.SongsFound("night owl"), pubs)
+        advanceUntilIdle()
+        repeat(2) {
+            window.setViewport(pubs.ids().size - 1, pubs.ids().size - 1)
+            window.loadMore()
+            advanceUntilIdle()
+        }
+        assertEquals((1..5).map { "n$it" }, pubs.ids())
+        assertEquals(LibraryCoverage.Complete, pubs.last.coverage)
+        assertNull(pubs.last.songsOrder, "the server's order, which no heading changes")
+
+        // Offline, a text never asked for is found among the songs seen here: every word, in any of the names.
+        reader.setOnline(false)
+        val here = Publications(env.server)
+        reader.open(LibraryQuery.SongsFound("OWL broke"), here)
+        advanceUntilIdle()
+        assertEquals(listOf("s1"), here.ids())
+    }
+
     @Test fun everyOtherOrderIsOfEverySong() = readerTest { env ->
         env.serveSongs({ added })
         val reader = env.reader(config = whole)

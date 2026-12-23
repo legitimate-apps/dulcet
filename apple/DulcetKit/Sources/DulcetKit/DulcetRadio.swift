@@ -5,27 +5,6 @@ import UIKit
 import AppKit
 #endif
 
-/// Create Station in a song's or an artist's menu (§29.4): plays that artist's station. Shown only
-/// where the server can be asked; Apple TV has no Radio.
-struct DulcetCreateStationButton: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    let artistID: DulcetProviderItemID
-    let name: String
-    var onStart: () -> Void = {}
-
-    var body: some View {
-#if !os(tvOS)
-        if store.librarySession?.radio != nil, store.librarySession?.isOnline != false {
-            Button(DulcetStrings.radioCreateStation, systemImage: "dot.radiowaves.left.and.right") {
-                onStart()
-                DulcetStationStarter.shared.play(.artist(id: artistID.rawID, name: name), store: store)
-            }
-            .accessibilityIdentifier("dulcet.createStation")
-        }
-#endif
-    }
-}
-
 /// Which station a queue is: an id means something only with its source ("1990" can be an artist's
 /// id and a decade's).
 public struct DulcetStationKey: Sendable, Hashable {
@@ -78,12 +57,6 @@ public struct DulcetRadioStation: Sendable, Hashable, Identifiable {
     }
 
     public var key: DulcetStationKey { DulcetStationKey(source: source, id: id) }
-
-    /// Create Station: an artist's station, from the server's own where it has one.
-    public static func artist(id: String, name: String) -> Self {
-        Self(id: id, title: name, kind: "artist", source: "artist", artworkKey: nil, artistID: id,
-             queueTitle: name.hasSuffix("Station") ? name : "\(name) Station")
-    }
 }
 
 public struct DulcetRadioSection: Sendable, Hashable, Identifiable {
@@ -130,7 +103,7 @@ extension DulcetLibrarySession {
 
 // MARK: - Starting a station
 
-/// Starts stations for the Radio page and the Create Station menus, one at a time: a second tap
+/// Starts stations for the Radio page, one at a time: a second tap
 /// takes over from a first that has not answered.
 @MainActor @Observable
 final class DulcetStationStarter {

@@ -28,6 +28,16 @@ enum DulcetSpacing {
 
 enum DulcetMetrics {
     static let sidebarMinWidth: CGFloat = 210
+    /// The Mac's list of artists beside an artist's page.
+    static let macArtistListWidth: CGFloat = 256
+    static let macArtistRowArtworkSize: CGFloat = 36
+    static let macArtistListLargeTextWidth: CGFloat = 340
+    static let macArtistListMinWidth: CGFloat = 180
+    /// The width a page's covers are kept near. Music's: four across in a window 1,180 points wide, five
+    /// at 1,518, and three in the smallest.
+    static let macCoverWidth: CGFloat = 220
+    static let macLargeTextCoverWidth: CGFloat = 260
+    static let macCoverSpacing: CGFloat = 20
     static let artworkCornerRadius: CGFloat = 12
     static let denseRowArtworkSize: CGFloat = 28
     static let denseRowSeparatorInset: CGFloat = 36
@@ -128,6 +138,10 @@ extension DulcetMetrics {
     static let macSongTableFontSize: CGFloat = 12
     /// Lyrics or Up Next beside a page on the Mac.
     static let macSidePanelMinWidth: CGFloat = 220
+    static let macMiniPlayerWidth: CGFloat = 300
+    static let macMiniPlayerCoverSize: CGFloat = 48
+    static let macMiniPlayerPanelHeight: CGFloat = 320
+    static let macMiniPlayerWindowButtonSize: CGFloat = 26
     static let macSidePanelMaxWidth: CGFloat = 360
     static let macSidePanelShare: CGFloat = 0.21
     /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.

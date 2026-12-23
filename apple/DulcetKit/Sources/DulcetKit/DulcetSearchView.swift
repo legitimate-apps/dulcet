@@ -577,8 +577,7 @@ struct DulcetSearchView: View {
                         .environment(store)
                     } else {
                         DulcetSearchResultIdentity(
-                            result: result, rank: rank, readerRow: readerRow(result.id),
-                            selected: selectedResultID == row.id
+                            result: result, rank: rank, readerRow: readerRow(result.id)
                         ) {
                             activate(result.id)
                         }
@@ -1072,9 +1071,7 @@ private struct DulcetSearchResultIdentity: View {
     let result: DulcetSearchResult
     let rank: Int
     let readerRow: DulcetReaderSearchRow?
-    let selected: Bool
     let onActivate: () -> Void
-    @State private var hovering = false
     private var metrics = DulcetSongRowMetrics()
 
     private var unavailableOffline: Bool { readerRow?.isUnavailableOffline == true }
@@ -1085,7 +1082,7 @@ private struct DulcetSearchResultIdentity: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(accessibilityLabel)
             DulcetMacRowMore(
-                title: result.displayTitle, visible: hovering || selected, pair: .secondaryTextOnWindow,
+                title: result.displayTitle, pair: .secondaryTextOnWindow,
                 identifier: "dulcet.search.more.\(rank)"
             ) {
                 DulcetSearchResultMenuItems(result: result, readerRow: readerRow, onActivate: onActivate)
@@ -1093,7 +1090,6 @@ private struct DulcetSearchResultIdentity: View {
             }
         }
         .frame(minHeight: DulcetMetrics.rowMinHeight(artwork: true))
-        .onHover { hovering = $0 }
     }
 
     private var identity: some View {
