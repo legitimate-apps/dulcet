@@ -7,6 +7,7 @@ import com.legitimateapps.dulcet.server.db.Db
 import io.ktor.http.ContentType
 import io.ktor.server.application.*
 import io.ktor.server.response.respondOutputStream
+import java.io.BufferedWriter
 import java.nio.file.Files
 import io.ktor.server.routing.*
 import kotlinx.serialization.json.*
@@ -173,9 +174,12 @@ class ApiUserData(private val ctx: ServerContext) {
         // Streamed from a file, so it answers for itself.
         route.get("/me/export") {
             val asked=call.principal(ctx,"user:read")
-            val lines=db.read {
+            val file=Files.createTempFile(ctx.config.dataFolder,"api-export-",".ndjson")
+            try {
+            db.read {
             val p=ctx.apiAuth.live(asked,"user:read")
-            val records=RecordSink()
+            Files.newBufferedWriter(file).use { writer ->
+            val records=RecordSink(writer)
             records+=j("kind" to "header","standard" to "dulcet","apiVersion" to "1.0","exportedAt" to stamp(System.currentTimeMillis()),"userId" to p.user.id)
             db.read { query("SELECT item_id FROM annotation WHERE user_id=? UNION SELECT item_id FROM library_item WHERE user_id=?",p.user.id,p.user.id) { it.string("item_id") } }.forEach { id ->
                 val state=itemState(id,p)
@@ -199,11 +203,7 @@ class ApiUserData(private val ctx: ServerContext) {
                     records+=JsonObject(play+j("kind" to "play","externalIds" to externalIds("track",play["trackId"]!!.jsonPrimitive.content,p)))
                 } }
             }
-            records.lines
-            }
-            val file=Files.createTempFile(ctx.config.dataFolder,"api-export-",".ndjson")
-            try {
-            Files.write(file,lines)
+            } }
             call.header("Cache-Control","private, no-store")
             call.respondOutputStream(ContentType.parse("application/x-ndjson")) {
                 try { Files.newInputStream(file).use { it.copyTo(this) } } finally { Files.deleteIfExists(file) }
@@ -436,9 +436,8 @@ class ApiUserData(private val ctx: ServerContext) {
         }
     }
 
-    private class RecordSink {
-        val lines=ArrayList<String>()
-        operator fun plusAssign(record:JsonObject) { lines.add(record.toString()) }
+    private class RecordSink(private val writer:BufferedWriter) {
+        operator fun plusAssign(record:JsonObject) { writer.write(record.toString()); writer.newLine() }
     }
 
     private fun Db.Session.externalIds(type:String,id:String,p:Principal):JsonObject? {

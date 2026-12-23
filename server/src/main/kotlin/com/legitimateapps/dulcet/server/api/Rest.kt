@@ -212,7 +212,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
                 // write follows from what the caller may do when it is made. A read that writes after all
                 // is run again as a write. Nothing in it may change threads, hence runBlocking.
                 else -> RequestFiles.answer {
-                    fun transaction() = runBlocking { answer() }.also { RequestFiles.requireReady() }
+                    fun transaction() = RequestFiles.attempt { runBlocking { answer() } }
                     if (method in WRITING) db.write { transaction() } else db.read { transaction() }
                 }
             }

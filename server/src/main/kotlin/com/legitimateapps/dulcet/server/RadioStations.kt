@@ -2,6 +2,9 @@ package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.RadioLibrary.Pick
 import com.legitimateapps.dulcet.server.RadioLibrary.Song
+import com.legitimateapps.dulcet.server.media.RequestFiles
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
@@ -66,24 +69,44 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
     // ---- the library ---------------------------------------------------------------------------
 
     private class Held(val library: RadioLibrary, val catalog: String, val figures: String, val at: Long)
+    private val building = HashMap<String, CompletableDeferred<Unit>>()
     private val held = object : LinkedHashMap<String, Held>(8, 0.75f, true) { override fun removeEldestEntry(eldest: Map.Entry<String, Held>) = size > 4 }
 
     /**
      * The songs of the folders [user] may read. Kept until a scan changes them; new popularity figures
      * and release dates, which arrive a few at a time for a while after startup, wait for an hour to pass.
      */
-    private fun library(user: String): RadioLibrary = ctx.db.read {
-        val visible = ctx.access.catalogPredicate(user, "track", "t")
-        val (catalog, figures) = ctx.db.read {
-            "${string("SELECT value FROM meta WHERE key='last_scan'")} ${long("SELECT COUNT(*) FROM track")}" to
-                "${long("SELECT SUM(listeners) FROM track_popularity")} ${long("SELECT COUNT(compilation) FROM album_first_release")}"
-        }
-        synchronized(held) {
-            held[visible]?.takeIf { it.catalog == catalog && (it.figures == figures || System.currentTimeMillis() - it.at < FIGURES_AGE) }?.let { return@read it.library }
-        }
-        RadioLibrary.read(ctx, visible).also {
-            it.prepare()
-            synchronized(held) { held[visible] = Held(it, catalog, figures, System.currentTimeMillis()) }
+    private fun library(user: String): RadioLibrary {
+        while (true) {
+            lateinit var ready: CompletableDeferred<Unit>
+            val library = ctx.db.read {
+                val visible = ctx.access.catalogPredicate(user, "track", "t")
+                val catalog = "${string("SELECT value FROM meta WHERE key='last_scan'")} ${long("SELECT COUNT(*) FROM track")}"
+                val figures = "${long("SELECT SUM(listeners) FROM track_popularity")} ${long("SELECT COUNT(compilation) FROM album_first_release")}"
+                synchronized(held) {
+                    held[visible]?.takeIf { it.catalog == catalog && (it.figures == figures || System.currentTimeMillis() - it.at < FIGURES_AGE) }?.let { return@read it.library }
+                    building[visible]?.let {
+                        ready = it
+                        return@read null
+                    }
+                    ready = CompletableDeferred()
+                    building[visible] = ready
+                }
+                try {
+                    RadioLibrary.read(ctx, visible).also {
+                        it.prepare()
+                        synchronized(held) { held[visible] = Held(it, catalog, figures, System.currentTimeMillis()) }
+                    }
+                } finally {
+                    synchronized(held) { building.remove(visible) }
+                    ready.complete(Unit)
+                }
+            }
+            if (library != null) return library
+            // A request must unwind its outer transaction too. Recheck visibility on retry.
+            RequestFiles.current?.waitFor(ready) { ready.await() }
+            check(!ctx.db.heldByCurrentThread())
+            runBlocking { ready.await() }
         }
     }
 

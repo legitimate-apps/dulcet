@@ -26,7 +26,7 @@ internal suspend fun <T> ServerContext.whole(write: Boolean, block: suspend () -
     if (db.heldByCurrentThread()) return block()
     return apiMedia.withCovers {
         // What a write did for an answer that still lacks covers goes back, and is done again with them.
-        fun answer() = runBlocking { block() }.also { RequestFiles.requireReady() }
+        fun answer() = RequestFiles.attempt { runBlocking { block() } }
         if (write) db.write { answer() } else db.read { answer() }
     }
 }
