@@ -2019,6 +2019,10 @@ For a remote successor with unknown bitrate, ask getSong in the background befor
 it. Apply §12.5 once. Change that choice at most once before handover, only if three fresh
 foreground windows since preparation all select the other quality.
 
+On Apple the audible song also comes first on the link: while it waits for bytes, at its opening, after a
+jump or when its buffer ran dry, the prepared song finishes the range it is reading and asks for no
+further one (§28, 2026-12-23).
+
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
 **two concurrent transcodes per client**. Against a per-user cap of 1, gapless preload is
@@ -8719,6 +8723,11 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-23 — On Apple the audible song comes first on the link (§12.8).** After a jump on "3G" the next song's
+preparation went on reading a 1 MiB range and took half of the link (OBSERVED in a packet trace on an iPhone
+with iOS 27.2.1 and its Network Link Conditioner). It now asks for no further range while the audible song
+waits. The range under way is not cancelled.
 
 **2026-12-23 — On Apple a jump asks for 128 KiB first (§12.5).** It asked for 1 MiB, which the decoder gets
 only in full: 11 s on "3G" with the link to itself, more than 20 s beside a preparation (OBSERVED on an iPhone

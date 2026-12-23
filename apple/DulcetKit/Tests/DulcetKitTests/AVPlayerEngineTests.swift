@@ -7429,6 +7429,32 @@ struct PlaybackPieceTests {
         #expect(!opening.isEmpty && opening.allSatisfy { $0 == 128 * Self.kilobyte })
     }
 
+    /// The audible song has nothing to play after a jump: the one prepared behind it finishes the piece
+    /// it is reading and asks for nothing more until the music is back.
+    @Test
+    func theNextSongLeavesTheLinkToASongThatWaitsForItsBytes() async throws {
+        let link = PieceLink(secondsPerAnswer: 0.5)
+        let first = PieceSong(link, waitsFrom: Self.gate), second = PieceSong(link, waitsFrom: 0)
+        let events = PlaybackEventRecorder(), engine = engine(link)
+        defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+        try await play(first, on: engine, events)
+        _ = await execute(engine, .preloadNext(commandID: .init("preload"),
+            plan: plan(resource: second, expectedContainer: .mp3, session: "next", attempt: "next")))
+        try await waitUntil("the next song was not prepared", engine: engine) { second.waits }
+        async let jump = execute(engine, .seek(commandID: .init("jump"), position: 400))
+        try await waitUntil("the jump asked for nothing", engine: engine) { !first.rangesAfterTheJump.isEmpty }
+
+        second.answersEverything()
+        // Long enough for a dozen pieces, had it gone on.
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(second.ranges.count == 1)
+        #expect(second.cancelled == 0, "the piece under way is not thrown away")
+
+        first.answersEverything()
+        #expect(await jump == .completed(commandID: .init("jump"), result: .withoutData))
+        try await waitUntil("the next song did not go on", engine: engine) { second.ranges.count > 1 }
+        #expect(second.cancelled == 0)
+    }
 }
 
 private final class PieceLink: @unchecked Sendable {

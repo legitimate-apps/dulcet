@@ -1889,6 +1889,8 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     /// The same for every read from the top, so that they share one answer.
     private var openingLength: Int64?
     private var audible: (duration: TimeInterval, since: ContinuousClock.Instant)?
+    private var isHeld = false
+    private var parked: [LoadingContext] = []
 
     public var latestContentInformation: DulcetPlaybackContentInformation? {
         lock.lock()
@@ -1956,6 +1958,27 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         lock.withLock { audible = (duration, audible?.since ?? now) }
     }
 
+    /// The audible song comes first (spec §12.8): while it waits for bytes, the song prepared behind it
+    /// asks for no further piece. The one under way is left to finish, and nothing is thrown away.
+    func setHeld(_ held: Bool) {
+        let released = lock.withLock { () -> [LoadingContext] in
+            isHeld = held
+            guard !held else { return [] }
+            defer { parked.removeAll() }
+            return parked
+        }
+        guard !released.isEmpty else { return }
+        // Not on the caller's queue: a reply under way may hold `replies` for a while.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            for context in released {
+                self.replies.lock()
+                if self.owns(context) { self.ask(context) }
+                self.replies.unlock()
+            }
+        }
+    }
+
     // Only after detach. Old replies no longer own a context. Answers whether a read was refused
     // since the last decoder: AVFoundation then fails the opening of that whole asset, for every
     // item made from it, so the next decoder needs its own.
@@ -1978,7 +2001,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         replies.lock()
         retired = true
         let pending = lock.withLock {
-            defer { contexts.removeAll() }
+            defer { contexts.removeAll(); parked.removeAll() }
             return Array(contexts.values)
         }
         if !pending.isEmpty { refusedRead = true }
@@ -2076,6 +2099,16 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     private func loadNextChunk(_ context: LoadingContext) {
         guard !context.isCancelled else { return }
         if sizesPieces { size(context) }
+        ask(context)
+    }
+
+    private func ask(_ context: LoadingContext) {
+        guard !context.isCancelled else { return }
+        let waits = lock.withLock { () -> Bool in
+            if isHeld { parked.append(context) }
+            return isHeld
+        }
+        guard !waits else { return }
         guard let range = Self.nextRange(
             offset: context.nextOffset,
             requestedEndExclusive: context.requestedEndExclusive,
@@ -2315,7 +2348,9 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     ) -> LoadingContext? {
         lock.lock()
         defer { lock.unlock() }
-        return contexts.removeValue(forKey: ObjectIdentifier(request))
+        let context = contexts.removeValue(forKey: ObjectIdentifier(request))
+        parked.removeAll { $0 === context }
+        return context
     }
 }
 

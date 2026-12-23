@@ -918,6 +918,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         let context = makeContext(plan: plan, resource: resource, isPreloaded: true)
         if let previous, previous.readyEmitted { context.previousSeekability = previous.seekability }
         preloaded = context
+        settlePreparation()
         seedArtwork(from: plan)
         if usesAVFoundationMediaStack {
             attachWhenMixed(context)
@@ -1054,6 +1055,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         endOverlap()
         context.cancelPendingSeek()
         context.pendingSeek = PendingSeek(id: commandID, target: position, completion: completion)
+        settlePreparation()
         // Ready may have reached the controller just before a reset. The replacement
         // consumes the same pending command in restoreCheckpoint when it becomes ready.
         if context.readyEmitted { issueSeek(context) }
@@ -1437,6 +1439,17 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         if let duration = context.duration { context.loader.noteAudible(duration: duration) }
     }
 
+    /// Current playback comes before the preload (spec §12.8), on the link too. Everything that ends
+    /// the wait is an event, so ``emit(_:)`` settles this each time.
+    private func settlePreparation() {
+        guard let preloaded else { return }
+        let waits = current.map {
+            $0.playRequested && !$0.endEmitted && !$0.failureEmitted &&
+                ($0.isSeeking || !$0.readyEmitted || $0.buffering)
+        } ?? false
+        preloaded.loader.setHeld(waits)
+    }
+
     private func durationChanged(_ context: PlayerItemContext) {
         guard isActive(context), let duration = finiteSeconds(context.item.duration) else { return }
         updateDuration(context, duration: duration, seekability: seekability(context))
@@ -1760,6 +1773,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         if incoming.playRequested { requestStartupPlayback(incoming) }
         current = incoming
         preloaded = nil
+        incoming.loader.setHeld(false)
         noteAudible(incoming)
         artworkBySession = artworkBySession.filter { $0.key == incoming.plan.playbackSessionID }
         activeAudioSessionID = incoming.plan.playbackSessionID
@@ -2301,6 +2315,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         interruptionWasPlaying = false
         endOverlap()
         context.playRequested = false
+        settlePreparation()
         crossfadeStartRequest = nil
         context.cancelStartupRecovery()
         pausePlayer()
@@ -2760,6 +2775,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func emit(_ event: DulcetPlaybackEvent) {
+        settlePreparation()
         dispatchPrecondition(condition: .onQueue(queue))
         if Self.describesPlayback(event), context(for: event.attemptID)?.failureEmitted == true {
             // A failed attempt is over. The player's status goes on changing after the item
