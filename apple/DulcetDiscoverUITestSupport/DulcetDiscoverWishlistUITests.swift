@@ -1366,13 +1366,20 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
         XCUIDevice.shared.orientation = .landscapeLeft
         try launch(navigationReceipts: true); try search(); activate(item("album", 200))
-        let offline = try scenario("offline")
+        _ = try scenario("offline")
         activate(app.buttons["discover.wish"].firstMatch)
         XCTAssertTrue(app.staticTexts["Not synced yet"].waitForExistence(timeout: 15))
         wishlist()
-        // The wish must stay removable after the app has asked for the server's features and
-        // got no answer, so wait for that failed request before looking at the row.
-        try effect("offline", revision: offline, endpoint: "getOpenSubsonicExtensions", timeout: 90)
+        // The wish must stay removable when the server's features can't be read again. Coming back to
+        // the app makes it reconnect, which forgets the features and pings first. With that ping
+        // unanswered, the read that Refresh starts can only fail.
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 30) || app.state == .runningBackgroundSuspended)
+        let away = try scenario("offline")
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        try effect("offline", revision: away, endpoint: "ping", timeout: 60)
+        activate(app.buttons["wishlist.refresh"].firstMatch)
         let sidebar = app.descendants(matching: .any)["wishlist.destination"].firstMatch
         let detail = app.buttons["wishlist.refresh"].firstMatch
         if sidebar.exists, sidebar.isSelected {
