@@ -200,7 +200,8 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         try await open("Fixture Album 00", in: app)
         _ = try await app.element(identifiedBy: "discover.album.title", timeout: .seconds(20))
         let editionHold = try await scenario("held-detail")
-        try await app.chooseMenuItem("Feb\u{00A0}1,\u{00A0}2026 · 12 songs", described: "edition") { try await self.press("discover.edition", in: app) }
+        // The date's spaces do not break, but AppKit gives a menu item's title ordinary ones.
+        try await app.chooseMenuItem("Feb 1, 2026 · 12 songs", described: "edition") { try await self.press("discover.edition", in: app) }
         try await effect("held-detail", revision: editionHold, flag: "held")
         let heldAction = try await app.element(identifiedBy: "discover.openLibrary", timeout: .seconds(10))
         XCTAssertFalse(app.isAccessibilityEnabled(heldAction), "Edition loading must disable the held library action")
