@@ -677,6 +677,11 @@ extension View {
 
 /// The song row's scaled columns, shared with its separator so the hairline meets the title.
 struct DulcetSongRowMetrics: DynamicProperty {
+    /// The title of a row that leads with a cover, and the line under it: songs in a list, every
+    /// kind of search result, and a playlist's songs while it is edited.
+    static let coverRowTitleFont: Font = .callout.weight(.medium)
+    static let coverRowDetailFont: Font = .caption
+
     @ScaledMetric(relativeTo: .body) private var scaledArtworkSize = DulcetMetrics.rowArtworkSize
     @ScaledMetric(relativeTo: .callout) private var scaledIndexColumnWidth = DulcetMetrics.songRowIndexColumnWidth
     @ScaledMetric(relativeTo: .caption) private var scaledStatusGlyphSize = DulcetMetrics.songRowStatusGlyphSize
@@ -709,6 +714,19 @@ struct DulcetSongRowMetrics: DynamicProperty {
         }
         // Stacked rows put their artwork above the title, on the same leading edge.
         return dynamicTypeSize.isAccessibilitySize ? 0 : artworkSize + DulcetSpacing.xs
+    }
+}
+
+/// The height and touch area of a song row, shared by the albums and artists listed among songs.
+struct DulcetSongRowHeight: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let artwork: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? DulcetSpacing.xs : DulcetMetrics.denseRowVerticalPadding)
+            .frame(minHeight: DulcetMetrics.rowMinHeight(artwork: artwork))
+            .contentShape(Rectangle())
     }
 }
 
@@ -1292,9 +1310,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         }
         // No horizontal padding: the row's first column starts on the page's content margin,
         // with the headers and section titles above it.
-        .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? DulcetSpacing.xs : DulcetMetrics.denseRowVerticalPadding)
-        .frame(minHeight: DulcetMetrics.rowMinHeight(artwork: showsArtwork))
-        .contentShape(Rectangle())
+        .modifier(DulcetSongRowHeight(artwork: showsArtwork))
     }
 
     private var inlineRowContent: some View {
@@ -1450,7 +1466,7 @@ struct DulcetTrackRow<Trailing: View>: View {
             }
             if showsArtwork || showsArtistLine {
                 subtitleText
-                    .font(.caption)
+                    .font(DulcetSongRowMetrics.coverRowDetailFont)
                     .dulcetForeground(drawnSurface.secondaryPair)
                     .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
             }
@@ -1504,7 +1520,7 @@ struct DulcetTrackRow<Trailing: View>: View {
 
     private var styledTitle: some View {
         Text(track.title)
-            .font(showsArtwork ? .callout.weight(.medium) : .body)
+            .font(showsArtwork ? DulcetSongRowMetrics.coverRowTitleFont : .body)
             .dulcetForeground(unavailableOffline ? drawnSurface.secondaryPair : drawnSurface.primaryPair)
             .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
     }
@@ -1624,11 +1640,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     }
 
     private func downloadIndicatorPair(_ indicator: DulcetDownloadIndicator) -> DulcetRegisteredContrastPair {
-        if indicator.isFailure { return drawnSurface.failurePair }
-#if os(iOS)
-        if indicator == .downloaded, searchPresentation != nil { return drawnSurface.primaryPair }
-#endif
-        return drawnSurface.secondaryPair
+        indicator.isFailure ? drawnSurface.failurePair : drawnSurface.secondaryPair
     }
 
 #if os(macOS)

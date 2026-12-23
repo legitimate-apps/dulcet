@@ -19,7 +19,8 @@ public enum DulcetCatalogIndex {
         return letters[index]
     }
 
-    /// Whether an A-Z scrubber applies to `query` under the current Songs and Artists sorts.
+    /// Whether an A-Z scrubber applies to `query` under the current Songs and Artists sorts. For
+    /// Songs, `songsSort` is the order the rows are in, which is not always the one chosen.
     public nonisolated static func isAvailable(
         for query: DulcetLibraryQuery,
         songsSort: String = "title",

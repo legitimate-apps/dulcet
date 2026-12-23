@@ -73,7 +73,7 @@ struct DulcetSupportPage: View {
         .modifier(DulcetSupportRefresh(support: support))
         .onAppear { support.pageOpened() }
         .alert(
-            support.message?.title ?? "",
+            support.message?.title ?? DulcetStrings.supportFailedTitle,
             isPresented: Binding(get: { support.message != nil }, set: { if !$0 { support.message = nil } }),
             presenting: support.message
         ) { _ in
@@ -269,7 +269,7 @@ private struct DulcetSupportOfferRow: View {
         LabeledContent(offer.name) {
             HStack(spacing: DulcetSpacing.xs) {
                 Button(action: buy) { price }
-                    .accessibilityLabel("\(offer.name), \(offer.priceLine)")
+                    .accessibilityLabel(offer.spokenLine)
                 if let period = offer.period {
                     Text(period).dulcetForeground(.secondaryTextOnControl).accessibilityHidden(true)
                 }
@@ -305,7 +305,7 @@ private struct DulcetSupportOfferRow: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("\(offer.name), \(offer.priceLine)")
+        .accessibilityLabel(offer.spokenLine)
 #endif
     }
 

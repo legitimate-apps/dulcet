@@ -1071,6 +1071,11 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     A page that builds its shelves at once has the same cost without a lazy grid: its tiles never
     disappear, so `onDisappear` releases nothing. Listen Now on the Mac held 82 covers where about 20
     fit. `DulcetViewportReach` drops those more than half a viewport away.
+    Dropping the picture must not change the row's layout. OBSERVED 2026-12-23 on iPadOS 27: a
+    `LazyVStack` dropped the row past the bottom edge, the cover swapped its picture for the
+    placeholder, the stack laid itself out for that, took the row back in, and the returning picture
+    did the same again. The page used a whole processor core and stopped scrolling. A picture drawn in
+    an `overlay` of a fixed square (`DulcetPictureSquare`) lays out nothing around it.
 
 88. **A successful FLAC seek can play the wrong samples.** The default Apple
     decoder estimates a byte offset from average bitrate. Zero tolerance and

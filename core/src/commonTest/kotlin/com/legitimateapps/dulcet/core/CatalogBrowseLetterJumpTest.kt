@@ -73,7 +73,7 @@ class CatalogBrowseLetterJumpTest {
             }
         }
 
-        val reader = env.reader(noLookAhead)
+        val reader = env.reader(noLookAhead, dulcetServer = true)
         reader.connect()
         val pubs = Publications(env.server)
         val handle = reader.open(LibraryQuery.Songs(), pubs)
@@ -158,7 +158,7 @@ class CatalogBrowseLetterJumpTest {
             }
         }
 
-        val reader = env.reader(noLookAhead)
+        val reader = env.reader(noLookAhead, dulcetServer = true)
         reader.connect()
         val pubs = Publications(env.server)
         val handle = reader.open(LibraryQuery.Songs(), pubs)

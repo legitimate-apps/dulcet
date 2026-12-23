@@ -68,6 +68,8 @@ extension DulcetMetrics {
     static let rowArtworkSize: CGFloat = 48
 #endif
     static let rowArtworkMaxSize: CGFloat = 88
+    /// Between the mark and the word of a collection's Play or Pause on iPhone and iPad. Grows with text.
+    static let playLabelGap: CGFloat = 6
     /// A row's artwork when it stacks above the text at accessibility sizes.
     static let stackedRowArtworkSize: CGFloat = 64
 
@@ -102,6 +104,12 @@ extension DulcetMetrics {
     static let macRowMoreButtonSize: CGFloat = 24
     /// The fill behind the selected song in a Mac list.
     static let macRowSelectionCornerRadius: CGFloat = 6
+    /// The Mac sidebar's rows and headings, as tall as Music's, before Dynamic Type scaling.
+    static let macSidebarRowHeight: CGFloat = 32
+    static let macSidebarHeadingHeight: CGFloat = 24
+    /// The Mac sidebar's symbol column, and a playlist's cover in it.
+    static let macSidebarIconColumnWidth: CGFloat = 24
+    static let macSidebarArtworkSize: CGFloat = 20
     /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
 
@@ -183,6 +191,9 @@ extension Color {
     static let dulcetControl = Color(nsColor: .controlBackgroundColor)
     /// The system's grey for a selection while the keyboard is elsewhere.
     static let dulcetUnfocusedSelection = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+    /// The sidebar's lit row as AppKit draws it, sampled on macOS 27.3. Only its text's contrast is
+    /// measured against this; nothing is filled with it.
+    static let dulcetSidebarSelection = Color(nsColor: DulcetContrastColor.sidebarSelection)
     static let dulcetSeparator = Color(nsColor: .separatorColor)
 #elseif os(iOS)
     static let dulcetAccent = Color(uiColor: DulcetContrastColor.accent)
@@ -246,6 +257,12 @@ enum DulcetContrastColor {
         dark: NSColor(red: 0.30, green: 0.84, blue: 0.42, alpha: 1)
     )
 
+    static let sidebarSelection = adaptive(
+        name: "DulcetSidebarSelection",
+        light: NSColor(red: 0.90, green: 0.91, blue: 0.91, alpha: 1),
+        dark: NSColor(red: 0.18, green: 0.18, blue: 0.19, alpha: 1)
+    )
+
     private static func adaptive(name: String, light: NSColor, dark: NSColor) -> NSColor {
         NSColor(name: NSColor.Name(name)) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
@@ -303,6 +320,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     /// The selected song's row while the keyboard is elsewhere.
     case primaryTextOnUnfocusedSelection = "primary-text/unfocused-selection"
     case secondaryTextOnUnfocusedSelection = "secondary-text/unfocused-selection"
+    /// The lit row of the sidebar.
+    case accentTextOnSidebarSelection = "accent-text/sidebar-selection"
 #endif
     case primaryTextOnOfflineTint = "primary-text/offline-tint"
     case secondaryTextOnOfflineTint = "secondary-text/offline-tint"
@@ -337,6 +356,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             .primary
         case .secondaryTextOnUnfocusedSelection:
             .dulcetSecondaryText
+        case .accentTextOnSidebarSelection:
+            .dulcetAccent
 #endif
         case .offlineIconOnTint:
             .dulcetOffline
@@ -377,6 +398,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
 #if os(macOS)
         case .primaryTextOnUnfocusedSelection, .secondaryTextOnUnfocusedSelection:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetUnfocusedSelection)]
+        case .accentTextOnSidebarSelection:
+            [AnyShapeStyle(Color.dulcetSidebarSelection)]
 #endif
         case .offlineIconOnTint:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetOffline.opacity(0.10))]
@@ -971,6 +994,23 @@ enum DulcetViewportReach {
     }
 }
 
+/// A square whose picture can come and go without anything around it being laid out again.
+///
+/// A cover gives its picture back when its row leaves the screen. While the picture was part of the
+/// row's layout, a lazy stack that had just dropped a row past the edge laid itself out again for
+/// that change, took the row back in, was changed again by the picture returning, dropped the row,
+/// and never came to rest: one processor core for as long as the page was open.
+struct DulcetPictureSquare<Picture: View>: View {
+    let size: CGFloat
+    @ViewBuilder let picture: Picture
+
+    var body: some View {
+        Color.clear
+            .frame(width: size, height: size)
+            .overlay { ZStack { picture } }
+    }
+}
+
 /// Draw real server art, or Dulcet's designed placeholder while it loads or when only a stock note exists.
 struct DulcetArtworkSurface: View {
     let artwork: DulcetArtwork
@@ -979,7 +1019,7 @@ struct DulcetArtworkSurface: View {
     var role: DulcetArtworkView.Role = .cover
 
     var body: some View {
-        ZStack {
+        DulcetPictureSquare(size: size) {
             if let image {
                 image
                     .resizable()
@@ -992,7 +1032,6 @@ struct DulcetArtworkSurface: View {
                 placeholder
             }
         }
-        .frame(width: size, height: size)
     }
 
     /// An artist with no picture: the system's grey and a dim silhouette, quieter than anything

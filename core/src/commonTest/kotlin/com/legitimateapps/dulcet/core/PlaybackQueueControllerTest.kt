@@ -5,7 +5,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -27,6 +29,24 @@ class PlaybackQueueControllerTest {
             assertEquals(true, fixture.controller.acceptsCommand(started.playbackSessionId))
             fixture.driver.close()
         }
+    }
+
+    /** A shell compares the list object and copies nothing: a queue may hold thousands of entries. */
+    @Test
+    fun aPositionReportCarriesTheSameEntriesObjectAndAnEditANewOne() {
+        val fixture = fixture()
+        val started = fixture.controller.replaceAndStart(request(listOf("a", "b", "c"), startIndex = 0))
+        val attempt = assertNotNull(started.startDirective).attemptId
+        fixture.controller.recordPlaybackEvent(PlaybackEngineEvent.Ready(attempt, 180.seconds, PlaybackSeekability.Seekable))
+        val entries = fixture.controller.snapshot().entries
+        val later = fixture.controller.recordPlaybackEvent(PlaybackEngineEvent.PositionChanged(attempt, 5.seconds, PlaybackMonotonicTime(5.seconds)))
+        assertEquals(5.seconds, later.snapshot.currentSession?.currentAttempt?.position)
+        assertSame(entries, later.snapshot.entries)
+
+        val edited = fixture.controller.move(entries[2].queueEntryId, 1)
+        assertEquals(listOf("a", "c", "b"), edited.snapshot.rawIds())
+        assertNotSame(entries, edited.snapshot.entries)
+        fixture.driver.close()
     }
 
     @Test

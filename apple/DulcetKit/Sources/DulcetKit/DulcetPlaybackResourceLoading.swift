@@ -1657,6 +1657,7 @@ enum DulcetPlaybackResourceLoaderTraceEvent: Sendable {
 
 public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate,
     @unchecked Sendable {
+    private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "PlaybackResource")
     public static let scheme = "dulcet-stream"
     static let initialChunkLength: Int64 = 256 * 1024
     public static let maximumChunkLength: Int64 = 1024 * 1024
@@ -1992,8 +1993,11 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         with information: DulcetPlaybackContentInformation
     ) {
         lock.lock()
+        let isFirst = contentInformation == nil
         contentInformation = information
         lock.unlock()
+        // Before this a slow start is the server's or the network's; after it, the player's.
+        if isFirst { Self.log.notice("start stage first bytes") }
         guard let target = loadingRequest.contentInformationRequest else { return }
         target.contentType = (information.container ?? expectedContainer).uniformTypeIdentifier
         target.contentLength = information.contentLength
