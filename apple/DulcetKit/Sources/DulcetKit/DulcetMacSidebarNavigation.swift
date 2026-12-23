@@ -1,7 +1,7 @@
-#if os(macOS)
 import Foundation
 import SwiftUI
 
+#if os(macOS) || os(iOS)
 extension DulcetPresentationStore {
     /// The sidebar row that is lit. The player covers the place it was opened from, whose row stays lit.
     var sidebarRow: DulcetMacSidebarRow? {
@@ -31,9 +31,12 @@ extension DulcetPresentationStore {
         guard case let .page(row) = sidebarRow, before.contains(row), !now.contains(row) else { return }
         openLibraryRow(.myLibrarySection(.playlists), atFirstPage: true)
     }
+}
+#endif
 
-    // MARK: Between launches
-
+#if os(macOS)
+/// What the window comes back to at the next launch.
+extension DulcetPresentationStore {
     /// Opens the row the window was left on, once, when the library it belongs to is there.
     func restoreSidebarRow() {
         guard !hasRestoredSidebar, readerOwnsLibrary, let sidebarMemory else { return }

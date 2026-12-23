@@ -6,7 +6,7 @@ extension View {
     /// Elsewhere the menu keeps what it had.
     @ViewBuilder
     func dulcetToolbarMenuTint() -> some View {
-#if os(macOS)
+#if os(macOS) || os(iOS)
         tint(.primary)
 #else
         self

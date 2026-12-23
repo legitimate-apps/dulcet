@@ -1,6 +1,6 @@
-#if os(macOS)
 import SwiftUI
 
+#if os(macOS)
 /// The Mac window's sidebar: the places, then Library's pages, then the person's pins and playlists by
 /// name, in Music's order.
 struct DulcetMacSidebar: View {
@@ -90,8 +90,12 @@ struct DulcetMacSidebar: View {
     }
 }
 
+#endif
+
 // MARK: - What it lists
 
+#if os(macOS) || os(iOS)
+/// What the Mac's and the iPad's sidebars list.
 struct DulcetMacSidebarContent {
     var hasLibrary = true
     /// The Library holds what the person added: the server's genres are then in New.
@@ -151,6 +155,12 @@ struct DulcetMacSidebarContent {
             + (offersWishlist ? [.wishlist] : [])
     }
 
+    /// The entry that stands for `row`. A pinned playlist is in two sections: the one it was chosen in keeps it.
+    func entry(for row: DulcetMacSidebarRow, chosen: DulcetMacSidebarEntry.ID?) -> DulcetMacSidebarEntry.ID? {
+        let entries = sections.flatMap(\.entries).map(\.id).filter { $0.row == row }
+        return entries.first { $0 == chosen } ?? entries.last
+    }
+
     static let playlistRoutes: [DulcetReaderRoute] = [.myLibrarySection(.playlists), .section(.favourites)]
 
     /// The server's playlists. One not there yet only changes its id when it is.
@@ -198,8 +208,11 @@ struct DulcetMacSidebarContent {
     }
 }
 
+#endif
+
 // MARK: - Its rows
 
+#if os(macOS)
 private struct DulcetMacSidebarLabel: View {
     let entry: DulcetMacSidebarEntry
     let isLit: Bool
@@ -231,32 +244,6 @@ private struct DulcetMacSidebarLabel: View {
             row.help(entry.title).contextMenu { DulcetMacSidebarItemMenu(item: item) }
         } else {
             row
-        }
-    }
-}
-
-private struct DulcetMacSidebarItemMenu: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    let item: DulcetReaderItem
-
-    var body: some View {
-        switch item.kind {
-        case .playlist:
-            DulcetPlaylistMenuItems(
-                item: item,
-                addSongs: { store.playlistDialogs.addsSongsTo = item.id },
-                rename: { store.playlistDialogs.renames = item },
-                delete: { store.librarySession?.playlists?.requestDeletion(of: item.id.rawID, named: item.displayTitle) }
-            )
-        case .track:
-            if let track = item.playableTrack {
-                Button(DulcetStrings.play, systemImage: "play") {
-                    store.playReaderTracks([track], sourceKind: .library, sourceID: nil, sourceName: DulcetStrings.libraryPinned)
-                }
-            }
-            DulcetLibraryPinControl(item: item, menu: true)
-        default:
-            DulcetReaderItemMenuItems(item: item)
         }
     }
 }
@@ -295,6 +282,35 @@ private struct DulcetMacSidebarHeading: View {
             }
         default:
             heading
+        }
+    }
+}
+#endif
+
+#if os(macOS) || os(iOS)
+/// The menu of a playlist or pinned item in the sidebar.
+struct DulcetMacSidebarItemMenu: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let item: DulcetReaderItem
+
+    var body: some View {
+        switch item.kind {
+        case .playlist:
+            DulcetPlaylistMenuItems(
+                item: item,
+                addSongs: { store.playlistDialogs.addsSongsTo = item.id },
+                rename: { store.playlistDialogs.renames = item },
+                delete: { store.librarySession?.playlists?.requestDeletion(of: item.id.rawID, named: item.displayTitle) }
+            )
+        case .track:
+            if let track = item.playableTrack {
+                Button(DulcetStrings.play, systemImage: "play") {
+                    store.playReaderTracks([track], sourceKind: .library, sourceID: nil, sourceName: DulcetStrings.libraryPinned)
+                }
+            }
+            DulcetLibraryPinControl(item: item, menu: true)
+        default:
+            DulcetReaderItemMenuItems(item: item)
         }
     }
 }

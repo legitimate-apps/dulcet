@@ -146,6 +146,8 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     case listenNowShelf(DulcetListenNowShelf)
     case songs
     case downloaded
+    /// One of the lists Downloaded opens on iPhone and iPad.
+    case downloadedSection(DulcetDownloadedSection)
     /// A My Library section, pushed by the compact Library root's rows.
     case myLibrarySection(DulcetMyLibrarySection)
     /// The same section of everything on the server.
@@ -291,6 +293,25 @@ public final class DulcetPresentationStore {
             }
         }
     }
+#if os(macOS) || os(iOS)
+    /// The iPad's sidebar opened, or folded into the tab bar, whose Library is a page of its own. The
+    /// page showing stays: a row's page is one step into Library there, and Library's own first page
+    /// already shows what Recently Added does.
+    func sidebarBeganListingLibrary(_ lists: Bool) {
+        guard lists != sidebarListsLibrary, readerOwnsLibrary || !lists else { return }
+        let previousWriter = navigationWriter
+        navigationWriter = "sidebarBeganListingLibrary"
+        defer { navigationWriter = previousWriter }
+        let recent = DulcetReaderRoute.myLibrarySection(.recent)
+        let path = selectedDestination == .library ? readerPath : savedReaderPaths[.library] ?? []
+        let kept = lists
+            ? (path.first.map(\.isSidebarPage) == true ? path : [recent] + path)
+            : (path.first == recent ? Array(path.dropFirst()) : path)
+        if !lists { libraryRowPaths = [:] }
+        if selectedDestination == .library { readerPath = kept } else { savedReaderPaths[.library] = kept }
+        sidebarListsLibrary = lists
+    }
+#endif
     /// The pages left open on the sidebar's Library rows, by the page each row opens.
     private var libraryRowPaths: [DulcetReaderRoute: [DulcetReaderRoute]] = [:]
     /// The place the player was opened from, while it shows.
@@ -422,8 +443,6 @@ public final class DulcetPresentationStore {
         pageWillShow?()
     }
     var findInPage: DulcetMacFindInPage?
-    /// What the menu bar and the sidebar ask for a playlist, answered by the window's dialogs.
-    @ObservationIgnored let playlistDialogs = DulcetMacPlaylistDialogState()
     /// Dulcet's own volume on the Mac.
     @ObservationIgnored public let playerVolume = DulcetMacPlayerVolume()
     /// What the player bar has open beside the page.
@@ -431,6 +450,10 @@ public final class DulcetPresentationStore {
     /// What the window remembers between launches, installed by the app that keeps it.
     @ObservationIgnored public var sidebarMemory: DulcetMacSidebarMemory?
     @ObservationIgnored var hasRestoredSidebar = false
+#endif
+#if os(macOS) || os(iOS)
+    /// What the menu bar and the sidebar ask for a playlist, answered by the window's dialogs.
+    @ObservationIgnored let playlistDialogs = DulcetMacPlaylistDialogState()
 #endif
     @ObservationIgnored private var navigationWriter = "initialization"
 

@@ -264,7 +264,14 @@ struct DulcetMyLibraryCollection: View {
             tiles(library.artists)
             tracks(library.songs)
         case .albums: tiles(library.albums)
-        case .artists: tiles(library.artists)
+        case .artists:
+#if os(iOS)
+            ForEach(library.artists) { artist in
+                DulcetReaderListRow(item: artist, showsCounts: false, isSeparated: true)
+            }
+#else
+            tiles(library.artists)
+#endif
         case .songs: tracks(library.songs)
         case .playlists: EmptyView()
         }
@@ -359,8 +366,14 @@ struct DulcetMyLibrarySectionPage: View {
                         Group {
                             if let library = store.librarySession?.myLibrary {
                                 if section == .songs && !library.songs.isEmpty {
-                                    DulcetMyLibraryShuffle(songs: library.songs)
-                                        .padding(.bottom, DulcetSpacing.md)
+                                    let songs = library.songs.compactMap(\.playableTrack).filter { $0.availability == .playable }
+                                    DulcetListPlayActions(identifier: "dulcet.myLibrary", isEnabled: !songs.isEmpty) {
+                                        if let first = songs.first { store.playSong(first, inSongs: songs, sourceName: DulcetStrings.library) }
+                                    } shuffle: {
+                                        store.playReaderTracks(songs, shuffle: true, sourceKind: .library, sourceID: nil,
+                                                               sourceName: DulcetStrings.libraryPersonalTitle)
+                                    }
+                                    .padding(.bottom, DulcetSpacing.md)
                                 }
                                 collection(library, width: max(0, geometry.size.width - inset * 2))
                             }
@@ -403,6 +416,7 @@ struct DulcetMyLibrarySectionPage: View {
         }
         .dulcetForeground(.primaryTextOnWindow)
         .dulcetNavigationTitle(title, keepsTVNavigationBar: section == .songs)
+        .modifier(DulcetLargePageTitle())
         .accessibilityIdentifier("dulcet.myLibrary.sectionPage.\(section.rawValue)")
         .dulcetPageBarItem(.sort, isShown: section != .recent && section != .playlists) {
             Menu {

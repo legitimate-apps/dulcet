@@ -4181,6 +4181,65 @@ func anArtistsPlayFromAlbumsQueuesAsTheArtist() async throws {
     #expect(intent.sourceID == artist)
 }
 
+// Play on Albums and Songs starts at the top of the whole list, even after a jump to a letter.
+@Test @MainActor
+func playOnAListOfAlbumsKeepsTheirOrderWhicheverIsReadFirst() async throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let reader = try #require(factory.made.first)
+    let model = DulcetLibraryWindowModel(query: .albums(.alphabeticalByName))
+    model.open(in: session)
+    let list = try #require(reader.windows.last)
+    let albums = (1...12).map { item("album", "album-\($0)") }
+
+    list.publish(window(albums))
+    var before = reader.windows.count
+    store.playAlbums(from: model, sourceName: "Albums")
+    let reads = Array(reader.windows[before...])
+    #expect(reads.count == DulcetPresentationStore.playedAlbumsLimit)
+    for (index, read) in reads.enumerated().reversed() {
+        #expect(source.queues.isEmpty, "nothing plays until every album is read")
+        read.publish(window([item("track", "t\(index + 1)")]))
+    }
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == (1...10).map { "t\($0)" })
+    #expect(source.queues.last?.sourceKind == .library)
+
+    list.publish(window([albums[11]], sequence: 2, leadingOffset: 11))
+    before = reader.windows.count
+    store.playAlbums(from: model, sourceName: "Albums")
+    #expect(reader.windows.count == before + 1, "moved down the list, it first reads the top again")
+    try #require(reader.windows.last).publish(window([albums[0]]))
+    try #require(reader.windows.last).publish(window([item("track", "top")]))
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["top"])
+}
+
+@Test @MainActor
+func playOnSongsStartsAtTheFirstSongAfterAJump() async throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .connected)
+    let source = SystemActionTestSource(session)
+    let store = DulcetPresentationStore(source: source)
+    let reader = try #require(factory.made.first)
+    let model = DulcetLibraryWindowModel(query: .songs)
+    model.open(in: session)
+    let list = try #require(reader.windows.last)
+
+    list.publish(window([item("track", "a"), item("track", "b")]))
+    store.playSongs(from: model, sourceName: "Songs")
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b"])
+
+    list.publish(window([item("track", "p")], sequence: 2, leadingOffset: 700))
+    let queued = source.queues.count
+    store.playSongs(from: model, sourceName: "Songs")
+    #expect(source.queues.count == queued, "the letter's own songs are not the start of the list")
+    try #require(reader.windows.last).publish(window([item("track", "a"), item("track", "b")]))
+    #expect(source.queues.last?.tracks.map(\.id.rawID) == ["a", "b"])
+}
+
 @Test
 func aPlaylistDownloadIsCompleteOnlyWhenEveryKnownSongIsHere() {
     #expect(DulcetPlaylistDownload(wanted: true, songCount: 3, downloadedCount: 3).isComplete)
