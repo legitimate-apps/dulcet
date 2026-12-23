@@ -148,6 +148,8 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     case downloaded
     /// A My Library section, pushed by the compact Library root's rows.
     case myLibrarySection(DulcetMyLibrarySection)
+    /// The same section of everything on the server.
+    case serverSection(DulcetMyLibrarySection)
 #if !os(tvOS)
     case wishlist
     case discover(DulcetDiscoverDestination)
@@ -363,12 +365,8 @@ public final class DulcetPresentationStore {
 #endif
     }
     public var myLibraryAvailable: Bool { librarySession?.myLibrary.availability == .available }
-    /// The Library is all the music on the server: nothing to add, nothing apart from it.
-    public var libraryShowsEverything: Bool { myLibraryAvailable && librarySession?.myLibrary.showsEverything == true }
-    /// The server lets the person choose between the two.
-    var offersLibraryShows: Bool { myLibraryAvailable && librarySession?.myLibrary.canChooseShows == true }
-    /// The Library holds what the person added, so the server's music is named and added apart.
-    public var libraryIsPicked: Bool { myLibraryAvailable && !libraryShowsEverything }
+    /// There are two libraries, the person's own and the server's, so the server's music is named and added apart.
+    public var libraryIsPicked: Bool { myLibraryAvailable }
     /// Whether Search asks the person's server or Everywhere. Kept here with the query, because a
     /// window that changes width can rebuild Search's views.
     var searchScope = DulcetDiscoverSearchScope.server

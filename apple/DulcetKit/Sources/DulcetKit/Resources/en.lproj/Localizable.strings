@@ -453,16 +453,11 @@
 "action.library.removeAlbum" = "Remove Album from Library";
 "myLibrary.songs" = "Songs";
 "myLibrary.title" = "My Library";
+"serverLibrary.title" = "Server Library";
 "myLibrary.albums" = "Library Albums";
 "myLibrary.artists" = "Library Artists";
-"reader.loadingServerAlbums" = "Loading all server albums…";
 "reader.loadingAllAlbums" = "Loading all albums…";
-"myLibrary.shows" = "Library Shows";
-"myLibrary.shows.everything" = "All music on the server";
-"myLibrary.shows.added" = "Music you added";
-"reader.serverAlbums" = "Server Albums";
 "myLibrary.browseServerAlbums" = "Browse Server Albums";
-"myLibrary.serverArtists" = "Server Artists";
 "myLibrary.browseServerArtists" = "Browse Server Artists";
 "myLibrary.albumHint" = "Albums you add show up here.";
 "myLibrary.songHint" = "Songs you add show up here.";
@@ -611,8 +606,6 @@
 "libraryDepth.searchSeeAll" = "%@ (%ld) · See All";
 "libraryDepth.undatedAlbums" = "Release Date uses the server’s year ordering. Albums without a year are available in Title order.";
 "libraryDepth.localOrder" = "Sorted and filtered on this device";
-"libraryDepth.serverSongs" = "Server Songs";
-"libraryDepth.shuffleServer" = "Shuffle Server Songs";
 "libraryDepth.loadMore" = "Load More";
 "libraryDepth.loadedScope" = "Showing %ld loaded items. Scroll or choose Load More to continue.";
 

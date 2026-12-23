@@ -2250,7 +2250,7 @@ struct DulcetReaderSectionView: View {
 #if os(tvOS)
             DulcetReaderSimpleListView(query: .artists, title: section.title)
 #else
-            DulcetReaderSimpleListView(query: .artists, title: store.libraryIsPicked ? DulcetStrings.serverArtists : section.title)
+            DulcetReaderSimpleListView(query: .artists, title: section.title)
 #endif
         case .genres: DulcetReaderSimpleListView(query: .genres, title: section.title)
         case .playlists: DulcetPlaylistsView()
@@ -2458,7 +2458,7 @@ struct DulcetReaderAlbumsView: View {
 #if os(tvOS)
         DulcetStrings.readerAlbums
 #else
-        store.libraryIsPicked ? DulcetStrings.serverAlbums : DulcetStrings.readerAlbums
+        DulcetStrings.readerAlbums
 #endif
     }
 
@@ -2499,7 +2499,7 @@ struct DulcetReaderAlbumGridView: View {
 #endif
                 if let window = model.window, window.freshness == .loading,
                    window.order == .localView, window.hasContent {
-                    Text(store.libraryIsPicked ? DulcetStrings.loadingServerAlbums : DulcetStrings.loadingAllAlbums)
+                    Text(DulcetStrings.loadingAllAlbums)
                         .font(.footnote)
                         .dulcetForeground(.secondaryTextOnWindow)
                         .accessibilityIdentifier("dulcet.reader.albums.preview")
@@ -2744,6 +2744,7 @@ struct DulcetReaderRouteView: View {
         case let .genre(name): DulcetReaderTrackListPage(query: .songsByGenre(name), kind: .genre, id: nil, genreName: name)
         case let .albumList(type): DulcetReaderAlbumGridView(type: type, title: type.title)
         case let .myLibrarySection(section): DulcetMyLibrarySectionPage(section: section)
+        case let .serverSection(section): DulcetServerSectionPage(section: section)
         }
     }
 }

@@ -3259,7 +3259,7 @@ func editingASavedAccountPausesAutomaticRetriesAndRejectsLateCompletion() {
 }
 
 @Test @MainActor
-func aLibraryThatShowsEverythingOffersNothingToAddAndKeepsThePicks() throws {
+func whateverTheListsWereSetToShowThereAreTwoLibraries() throws {
     let factory = RecordingReaderFactory()
     let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener", password: "fixture-password", allowLocalHTTP: false)
     let (store, session, _) = readerModeStore(persisted: saved, providerInstanceID: "provider-reader", factory: factory)
@@ -3270,14 +3270,14 @@ func aLibraryThatShowsEverythingOffersNothingToAddAndKeepsThePicks() throws {
     reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
     session.setMyLibraryShowsEverything(true) { answers.append($0) }
     #expect(answers == [false] && reader.libraryShowsAsked.isEmpty)
-    #expect(store.libraryIsPicked && !store.libraryShowsEverything)
+    #expect(store.libraryIsPicked)
 
     let pick = try #require(DulcetReaderItem(kind: "album", providerInstanceID: "provider-reader", rawID: "album", title: "Album",
         artistName: nil, artistRawID: nil, albumTitle: nil, albumRawID: nil, year: nil, genre: nil, durationMilliseconds: nil,
         songCount: 1, albumCount: nil, discNumber: nil, trackNumber: nil, sourceContainer: nil, artworkKey: nil, owner: nil,
         favourite: nil, rating: nil, playCount: nil, playability: nil, detailComplete: false, metadataMissing: false))
     reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available, albums: [pick], showsEverything: true, canChooseShows: true))
-    #expect(store.myLibraryAvailable && store.libraryShowsEverything && !store.libraryIsPicked)
+    #expect(store.myLibraryAvailable && store.libraryIsPicked)
     #expect(session.myLibrary.albums == [pick], "what was added stays")
     store.selectMyLibrarySection(.albums)
     #expect(store.selectedDestination == .library, "Albums opens inside the Library")
@@ -3285,10 +3285,10 @@ func aLibraryThatShowsEverythingOffersNothingToAddAndKeepsThePicks() throws {
     // A refusal leaves the Library as it was.
     reader.libraryTakesShows = false
     session.setMyLibraryShowsEverything(false) { answers.append($0) }
-    #expect(answers == [false, false] && store.libraryShowsEverything)
+    #expect(answers == [false, false])
     reader.libraryTakesShows = true
     session.setMyLibraryShowsEverything(false) { answers.append($0) }
-    #expect(answers.last == true && reader.libraryShowsAsked == [false, false] && store.libraryIsPicked)
+    #expect(answers.last == true && reader.libraryShowsAsked == [false, false])
 }
 
 @Test @MainActor

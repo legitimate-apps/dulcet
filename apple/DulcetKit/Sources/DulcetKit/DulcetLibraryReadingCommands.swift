@@ -44,10 +44,6 @@ private struct DulcetLibraryMenuItems: View {
         ForEach(content.libraryRoutes, id: \.self, content: page)
         Divider()
         ForEach(DulcetMacSidebarContent.playlistRoutes, id: \.self, content: page)
-        if store.offersLibraryShows {
-            Divider()
-            DulcetLibraryShowsPicker().environment(store)
-        }
 
         Divider()
 

@@ -878,7 +878,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
 
         let began = ProcessInfo.processInfo.systemUptime
         activate(browse)
-        XCTAssertTrue(app.navigationBars["Server Albums"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.navigationBars["Albums"].firstMatch.waitForExistence(timeout: 30))
         let firstTile = app.buttons["dulcet.library.album"].firstMatch
         XCTAssertTrue(firstTile.waitForExistence(timeout: 30))
         print("R9 FIRST CATALOG TILE observedAfterShortcutSeconds=\(ProcessInfo.processInfo.systemUptime - began)")
@@ -893,7 +893,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(add.label.contains("Add to Library"), add.label)
         activate(add)
         awaitLabel(add, "Remove from Library, " + album.title)
-        XCTAssertTrue(app.navigationBars["Server Albums"].exists)
+        XCTAssertTrue(app.navigationBars["Albums"].exists)
         try capture("r9-03-catalog-album-added")
 
         try select("library")

@@ -293,8 +293,6 @@ private struct DulcetMacSidebarHeading: View {
             heading.contextMenu {
                 Button(DulcetStrings.playlistNewEllipsis, systemImage: "plus") { store.playlistDialogs.namesNew = true }
             }
-        case .library where store.offersLibraryShows:
-            heading.contextMenu { DulcetLibraryShowsPicker() }
         default:
             heading
         }
