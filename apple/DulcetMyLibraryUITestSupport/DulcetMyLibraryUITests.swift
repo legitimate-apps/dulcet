@@ -526,20 +526,26 @@ final class DulcetMyLibraryUITests: XCTestCase {
 #endif
     }
 #if os(iOS)
-    /// Taps the address field unless it has the keyboard, up to three times. Entry asks again right
-    /// before it types: iOS takes the keyboard away from an app that has not answered it for five to
-    /// six seconds, which a loaded runner reached while this field was being read (TRAPS 89).
+    /// Gives the address field the keyboard and returns once it has kept it for two seconds. iOS takes
+    /// the keyboard from an app that has not answered it for five to six seconds, and the app reports
+    /// focus for up to a second after it runs again, so one look is not enough (TRAPS 89). A look that
+    /// took so long that it could hide such a pause does not count either.
     private func connectionsFocusAddress(_ field: XCUIElement) {
+        func hasFocus() -> Bool { field.value(forKey: "hasKeyboardFocus") as? Bool == true }
         let focused = NSPredicate(format: "hasKeyboardFocus == true")
-        for attempt in 1...3 {
-            if field.value(forKey: "hasKeyboardFocus") as? Bool == true { return }
-            print("DULCET MP09 ADDRESS TAP attempt=\(attempt)")
-            withoutIdleWaits { [self] in
-                XCTAssertTrue(activateDestination(field), "The HTTPS input must be visible and enabled")
+        for attempt in 1...4 {
+            if !hasFocus() {
+                print("DULCET MP09 ADDRESS TAP attempt=\(attempt)")
+                withoutIdleWaits { [self] in
+                    XCTAssertTrue(activateDestination(field), "The HTTPS input must be visible and enabled")
+                }
+                _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: field)], timeout: 10)
             }
-            if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: field)], timeout: 10) == .completed { return }
+            let start = ProcessInfo.processInfo.systemUptime
+            Thread.sleep(forTimeInterval: 2)
+            if hasFocus(), ProcessInfo.processInfo.systemUptime - start < 5 { return }
         }
-        XCTFail("The HTTPS input must own the native keyboard before entry")
+        XCTAssertTrue(hasFocus(), "The HTTPS input must own the native keyboard before entry")
     }
 #endif
     private func connectionsEnterAddress(_ value: String) throws {
