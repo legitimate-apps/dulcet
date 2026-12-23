@@ -45,6 +45,14 @@ licensee {
     allowUrl("https://opensource.org/license/mit")
 }
 
+// The names a mistyped search has to find are one table for the apps and the server (spec §18.1).
+// It is only text, so the server's tests compile the core's copy instead of depending on the core.
+val sharedSearchCases by tasks.registering(Sync::class) {
+    from(rootProject.file("core/src/commonTest/kotlin/com/legitimateapps/dulcet/core/SearchTypoCases.kt"))
+    into(layout.buildDirectory.dir("generated/shared-test-cases"))
+}
+kotlin.sourceSets.test { kotlin.srcDir(sharedSearchCases) }
+
 tasks.test {
     useJUnitPlatform()
     // Tests make their own folders with createTempDirectory. They live here so a run leaves nothing

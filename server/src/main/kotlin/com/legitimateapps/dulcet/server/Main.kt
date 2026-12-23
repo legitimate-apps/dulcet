@@ -120,7 +120,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         }
     }
     // Before the journal, which may forget rows in the same commit.
-    private val nameSearch = com.legitimateapps.dulcet.server.api.NameSearch(db)
+    internal val knownWords = com.legitimateapps.dulcet.server.api.NameSearch(db).words
     val users = Users(db, PasswordVault(key))
     val journal = com.legitimateapps.dulcet.server.v1.Journal(db, config.dataFolder)
     val connections = Connections(this)

@@ -345,32 +345,39 @@ private fun starred(ctx: ServerContext, call: Call, container: String): Reply {
  * under the database lock): the artist's MusicBrainz id comes from one short read, then the cache is asked per artist.
  */
 private suspend fun withListens(ctx: ServerContext, songs: List<Node>) {
-    val byArtist = songs.filter { it["artistId"] is String }.groupBy { it["artistId"] as String }
-    if (byArtist.isEmpty()) return
-    val mbids = ctx.db.read {
-        val marks = byArtist.keys.joinToString(",") { "?" }
-        query("SELECT id, lower(mbz_artist_id) AS mbid FROM artist WHERE id IN ($marks) AND mbz_artist_id IS NOT NULL AND mbz_artist_id != ''", *byArtist.keys.toTypedArray()) { it.string("id") to it.string("mbid") }
-    }.toMap()
-    for ((artistId, rows) in byArtist) {
-        val popular = mbids[artistId]?.let { ctx.artistPopularity.cachedTopRecordings(it) }?.takeIf { it.isNotEmpty() } ?: continue
-        val listens = TopSongs.listensFor(rows.map { TopSongs.SongRef(it["id"] as String, it["title"] as? String ?: "", (it["musicBrainzId"] as? String)?.ifEmpty { null }) }, popular)
-        rows.forEach { row -> listens[row["id"] as String]?.takeIf { it > 0 }?.let { row["dulcetListens"] = it } }
+    val byArtist = songs.filter { it["artistId"] is String }.groupBy({ it["artistId"] as String }) {
+        TopSongs.SongRef(it["id"] as String, it["title"] as? String ?: "", (it["musicBrainzId"] as? String)?.ifEmpty { null })
     }
+    val listens = listensOf(ctx, byArtist)
+    songs.forEach { song -> listens[song["id"] as String]?.let { song["dulcetListens"] = it } }
 }
 
 private suspend fun search(ctx: ServerContext, call: Call, container: String): Reply {
     val raw = (call.param("query") ?: "").trim().removeSurrounding("\"").trim()
     val words = nameWords(raw)
     val userId = call.user.id
-    val (artistWhere, artistArgs) = nameClause("artist", "ar", words)
-    val (albumWhere, albumArgs) = nameClause("album", "al", words)
-    val (songWhere, songArgs) = nameClause("track", "t", words)
     val artistCount = call.size("artistCount", 20)
     val albumCount = call.size("albumCount", 20)
     val songCount = call.size("songCount", 20)
-    val artists = if (artistCount == 0) emptyList() else ctx.catalog.artists(userId, "ar.album_count > 0 AND $artistWhere", artistArgs, limit = artistCount, offset = call.int("artistOffset", 0))
-    val albums = if (albumCount == 0) emptyList() else ctx.catalog.albums(userId, albumWhere, albumArgs, limit = albumCount, offset = call.int("albumOffset", 0))
-    val songs = if (songCount == 0) emptyList() else ctx.catalog.songs(userId, songWhere, songArgs, order = "t.title_order, t.id", limit = songCount, offset = call.int("songOffset", 0))
+    val artistOffset = call.int("artistOffset", 0)
+    val albumOffset = call.int("albumOffset", 0)
+    val songOffset = call.int("songOffset", 0)
+    val artists: List<Node>
+    val albums: List<Node>
+    val songs: List<Node>
+    if (words.isEmpty()) {
+        // No search at all: the whole library in its own order, page by page.
+        artists = if (artistCount == 0) emptyList() else ctx.catalog.artists(userId, limit = artistCount, offset = artistOffset)
+        albums = if (albumCount == 0) emptyList() else ctx.catalog.albums(userId, limit = albumCount, offset = albumOffset)
+        songs = if (songCount == 0) emptyList() else ctx.catalog.songs(userId, order = "t.title_order, t.id", limit = songCount, offset = songOffset)
+    } else {
+        val finder = NameFinder(ctx, userId, words)
+        suspend fun page(table: String, count: Int, offset: Int) =
+            if (count == 0) emptyList() else finder.ids(table, offset + count).drop(offset).take(count)
+        artists = ctx.catalog.artistsById(userId, page("artist", artistCount, artistOffset))
+        albums = ctx.catalog.albumsById(userId, page("album", albumCount, albumOffset))
+        songs = ctx.catalog.songsById(userId, page("track", songCount, songOffset), elementName = "song")
+    }
     if (words.isEmpty() && artistCount == 0 && albumCount == 0 && songCount > 0) {
         call.ktor.response.headers.append("X-Total-Count", ctx.catalog.countSongs(userId).toString())
     } else {
