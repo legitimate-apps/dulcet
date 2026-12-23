@@ -1779,6 +1779,36 @@ func backFromTheMenuBarLeavesOnePageAndOnlyOnTheLibrary() throws {
 }
 
 @Test @MainActor
+func searchKeepsItsScopeAndEverywherePagesUntilTheAccountChanges() throws {
+    let saved = DulcetAccountConnectRequest(
+        serverURL: "https://music.example.invalid",
+        username: "listener",
+        password: "fixture-password",
+        allowLocalHTTP: false
+    )
+    let (store, _, _) = readerModeStore(
+        persisted: saved, providerInstanceID: "provider-reader", factory: RecordingReaderFactory())
+    store.searchKeepsPages = true
+    #expect(store.searchScope == .server)
+    store.navigate(to: .search)
+    store.searchScope = .everywhere
+    store.searchQuery = "kali"
+    let artist = DulcetReaderRoute.discover(.artist(mbid: "artist-1"))
+    let album = DulcetReaderRoute.discover(.album(mbid: "album-1", releaseId: nil))
+    store.pushReaderPage(artist)
+    store.pushReaderPage(album)
+    #expect(store.selectedDestination == .search, "an Everywhere page opens inside Search")
+    store.navigate(to: .library)
+    store.navigate(to: .search)
+    #expect(store.readerPath(for: .search) == [artist, album])
+    #expect(store.searchScope == .everywhere)
+    #expect(store.searchQuery == "kali")
+    store.resetReaderNavigation()
+    #expect(store.readerPath(for: .search).isEmpty)
+    #expect(store.searchScope == .server, "another account starts on its own server")
+}
+
+@Test @MainActor
 func aSearchResultOpensInsideSearchAndBackReturnsToTheSameResults() throws {
     let saved = DulcetAccountConnectRequest(
         serverURL: "https://music.example.invalid",
