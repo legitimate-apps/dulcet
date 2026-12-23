@@ -2185,9 +2185,13 @@ artwork must not gate the entry's existence.
 Late duration and seekability update both the system entry and the core observation. Release
 withdraws the entry at once; a stop first marks it paused and withdraws it only if no `prepare`
 follows within the 2 s handover (§12.9), so the next start replaces the entry instead of leaving
-"Not Playing". A skip while playing, and Play on a new queue from its start (2026-12-09), is one
-engine command, `handOver`, that stops and prepares in a single step, asks the new item to play at
-once and never marks the outgoing entry paused. Transport samples restore an evicted system dictionary from retained
+"Not Playing". Every start asked to play from the beginning is one engine command, `handOver`, that
+stops and prepares in a single step, asks the new item to play at once and never marks the outgoing
+entry paused: a skip while playing, Play on a new queue, a song chosen in Up Next, the next song
+after an end, Try Again, and a song that waited for the sign-in (2026-12-22). A restart that route
+recovery makes by itself is not one of them: against a server that is away it may be one of many, and
+each would read as a song playing. It opens paused and is played at Ready. A Pause and then Play while
+such a start opens asks the engine at once, not at Ready. Transport samples restore an evicted system dictionary from retained
 metadata. Commands arriving for a stale session are rejected, not applied to the current one.
 
 **Revision 106.** Rating and like are **not registered** with the system command centre until a
@@ -2202,8 +2206,21 @@ shell already holds in its plan, so the new entry's first publication shows it (
 when the transport changes (play, pause, seek, rate, buffering) or when the system's own
 extrapolation has drifted by more than 0.75 s, not on every position sample; while **buffering**
 after playback has begun the entry stays "playing" with rate 0, so the lock-screen scrubber does not
-run ahead of the audio. Before the first progress a wanted start keeps its rate: iOS derives the
-system's Playing or Paused from the rate alone, so a rate of zero shows Play (2026-12-08).
+run ahead of the audio. The system counts the elapsed time up at the published rate by itself, so
+every write before the first progress has a rate of zero too: a song that is opening stands at its start.
+
+Whether iOS offers Play or Pause on the Lock Screen, in Control Center and in CarPlay follows neither
+the entry's rate nor `playbackState`. It follows the system's own record of the app's players: one
+asked to play counts from the moment its item's type is known, which needs the item's first bytes, and
+goes on counting while it waits for more (OBSERVED in iPhone logs of 2026-12-09 and 2026-12-20: the app went to Playing
+four times while its rate was still 0, and rate 0 for half a second at song boundaries changed
+nothing). So a song whose server is slow to answer reads as paused although it was asked to play. On
+iOS the engine therefore plays a silent file on a second player from 0.15 s after a wanted
+start until that song is Ready, and ends it at once at a Pause, a stop, a call, a lost output, a
+failure or when a preloaded song takes over. It never runs while nothing was asked to play. The file is
+part of the app, 150 s long and 19 KB, so it outlasts the 120 s a start may take, and the player is made
+on a queue of its own, not on the one that is opening the song. ASSUMED until a device log shows it: that the silent
+player is counted, and that both surfaces then offer Pause.
 
 ### 12.11 External system surfaces
 
@@ -3198,7 +3215,14 @@ every database opened through `DulcetDatabaseStore.open` counts its committed wr
 tables, and the store counts its own. Account removal deletes those tables through another
 composition's database (§14.7), and that counts too. A write that bypassed both (raw SQL on a driver
 not opened through `DulcetDatabaseStore.open`) would leave the snapshot stale, so the queue tables
-are written only through the store and `removeAccountData`. No other process opens the database.
+are written only through the store and `removeAccountData`. No other process opens the database. While
+the queue is the same, every snapshot carries the same list of entries, and Apple's the same
+`entriesRevision`: a shell maps the entries again only when that changed (2026-12-22).
+
+**What a tap in Songs queues (2026-12-22).** The tapped song with those around it in the list's order:
+up to 100 before it and 499 after. Songs may hold 10,000, and a queue is written whole. Every other
+list plays all it shows: an album, a playlist, an artist, a genre, Favorites, Downloaded. Shuffle All
+is a server sample of 500 songs, or offline every downloaded song.
 
 **Editing (revision 106).** Every edit names a `QueueEntryId`, never a track, because a track may
 be queued twice. *Play Next* inserts immediately after the current entry in the order given; *Play
@@ -3460,7 +3484,9 @@ and reconciliation against a changed server item. The platform owns the **execut
 
 ### 14.5.1 Automatic Downloads and streaming retention
 
-Automatic Downloads is a per-account setting, enabled when its settings are first created. My
+Automatic Downloads is a per-account setting. It starts on with Dulcet Server, whose Library holds what
+the person added, and off with every other server, where it would keep each playlist the server lists
+though nobody chose one (2026-12-22); an existing setting is never changed. My
 Library starts empty; adding songs, albums or playlists retains their original files through the existing §14.5 executor,
 network policy, retry boundaries, disk budget and relaunch reconciliation. A saved-account launch
 holds new automatic transfers behind the existing account contact gate (§13.1); previously queued
@@ -4331,6 +4357,7 @@ of the key.
 | one playlist | `getPlaylist?id=` | one response | playlist entity + ordered entries (duplicates kept, §18.6) |
 | favourites | `getStarred2` | one response | list + entities |
 | genres | `getGenres` | one response | list |
+| songs | `search3?query=""&songCount=&songOffset=`, albums and artists 0 | whole, 500 a page, up to 10,000 songs; above that windowed, `songCount=100`, in the server's order (rule below) | list window + track entities |
 | songs of a genre | `getSongsByGenre?genre=&count=&offset=` | windowed, `count=100` | list window + track entities |
 | music folders | `getMusicFolders` | one response | part of the catalog epoch (§16.11) |
 | home (§ below) | one activity-ordered or `newest` list per row, plus `getStarred2` | each row a single page | one list window per row |
@@ -4349,6 +4376,22 @@ Rules the table does not show:
 - **One-response lists need no window rule.** A single response is one server read (§16.12).
   `getArtists` is unpaged by protocol; at a large artist count it is one large response, which is
   still one request. OBSERVED 2026-09-22 (fixture configuration, `PurgeMissing = "always"`), 100 artists: 41,761 bytes, 3.4 ms over loopback.
+- **Songs claims only an order it has** (2026-12-22). OpenSubsonic has no list of all songs by title:
+  an empty `search3` answers in an order of the server's own (Navidrome: the order it added them). So
+  up to 10,000 songs are read whole, two pages at a time, between one `getScanStatus` reading before the
+  first page and one after the last (§16.12), and sorted on the device; every sort, filter and letter is
+  then of every song. One request beside the first page asks for the row past the limit, so a larger
+  library costs that one request and no more. OBSERVED 2026-12-22 on Navidrome 0.63.2 with 12,000
+  generated songs: 500 songs are 566 KB, 53 KB compressed, so 10,000 songs are 21 pages and about 1.1 MB. A
+  longer list is paged in the server's order: the sort control says Server's Order and offers nothing
+  else, and there are no letters. Its Favorites and Downloaded filters still show every such song, from
+  `getStarred2` and from the device. Dulcet Server lists songs by title and stays paged for that order;
+  it is read whole for another sort or a filter, under the same limit, and above it only Title is offered.
+  A list held whole is read again as often as the stamp itself (§16.11), not every 60 seconds, and by
+  that age alone from a server without a stamp. A read that failed part way goes on from the page that
+  failed, for as long as the stamp is the same and no older than that. With Dulcet Server and another
+  sort or filter saved, the first read is already the whole list, so the first rows shown are in the
+  order the menu names.
 - **Responses are compared by parsed value, never by bytes.** OBSERVED 2026-09-22 by an independent
   review run (`PurgeMissing` unset): the order of an artist's `roles` array in `getArtists` varies
   from call to call with no catalog change. OBSERVED again 2026-09-24 on Navidrome 0.63.2 by a
@@ -5406,6 +5449,13 @@ retires `DulcetKit`'s `browse` completion, which is invoked twice for one open (
   with a generic payload crosses. No SQLDelight entity, no `Flow`, no generic repository crosses.
 - `DulcetKit` copies each publication into hand-written Swift structs — `DulcetLibraryWindow`,
   `DulcetFreshness`, `DulcetCoverage`, `DulcetPlayability` — with a Swift copy test per type (§7.1).
+- **A list is copied as far as it changed, and not on the main thread (2026-12-22).** Songs may hold
+  10,000 rows, and every star, finished download and re-read publishes the list again. A row that did
+  not change keeps its object from one publication to the next, wherever it moved. The listener is
+  first called on the reader's thread (`prepareWindowPublication`), where the shell copies the rows
+  whose object is new; `onWindowPublication` then takes the finished window on the main thread. A
+  finished download shows at once in a list of up to 1,000 rows; in a longer one the first shows at
+  once and those after it together, once a second.
 - Listener calls are on the main thread; `close()` is idempotent and cancels in-flight reads; no
   Kotlin exception crosses; the generated Objective-C header diff is reviewed (§20.5).
 - The presentation protocols `DulcetLibraryBrowsing`, `DulcetCommittedLibraryBrowsing` and
@@ -7274,6 +7324,7 @@ nothing while carrying the fork-PR exposure that made §21.3 hard.
 | `parity-gate.yml` | `ubuntu-latest` | the `FEATURES.yml` gate (§19.3) |
 | `android-test-soak.yml` | `ubuntu-latest` | `workflow_dispatch` only: repeats one `--tests` filter of an Android host-test task N times, counting each repetition from its JUnit XML; fails on any failing repetition or on a filter that executes zero tests. A measurement instrument, never a gate |
 | `apple-core-test-soak.yml` | `xcode-27` | `workflow_dispatch` only: the same instrument for a Kotlin/Native core test task (default `:core:macosArm64Test`) on apple-ci's macOS image, with optional busy loops (`cpu_load`) because apple-ci runs these tests while linking every framework. A measurement instrument, never a gate |
+| `apple-test-by-hand.yml` | `ubuntu-latest` for the request check, `xcode-27` for the tests | `workflow_dispatch` only: runs the named iPhone, iPad, Mac or Apple TV test classes or methods of any pushed branch or commit, 1 to 20 times, with the disposable server on request, and uploads the result bundle and the pictures; refuses a request it cannot run before a Mac is asked for, and fails when a named class or method executes no test. An instrument, never a gate or `FEATURES.yml` evidence |
 | `release.yml` | `xcode-27` (standard) | archive + TestFlight upload for **both channels** (§22.6). `workflow_dispatch` only, in the approval-gated `release` environment; DEV is dispatched on significant merges, PROD from a `v<version>`-tagged commit. Before any secret is read it requires every required check and every `apple-ci` leg green on the commit it archives (§21.6). The only workflow able to read signing secrets |
 
 **Note on the Linux-only claim:** GitHub Actions **service containers** require a Linux runner, so the
@@ -8620,6 +8671,62 @@ Tab keeps it. Command-L is Go to Current Song, as in Music: the playlist the son
 with the song selected and in view. Show Now Playing moves to Shift-Command-F. A Library row opens its page
 again after Back: the list kept a navigation link's row selected, and a click on it opened nothing.
 
+**2026-12-22 — A list of 10,000 songs costs what changed in it, and an opening song stands at zero
+(§12.10, §14.1, §16.9, §16.18).** Songs may hold 10,000 rows since the entries below, and a review
+found what that did. A tap queued every row; it now queues the song with up to 100 before it and 499
+after. Every star, finished download and re-read copied every row on the main thread; now only the
+rows that changed are copied, on the reader's thread, and a burst of downloads shows in a long list
+once a second. Every position sample mapped the whole queue twice; now only a queue that changed is
+mapped. From a server without a scan stamp Songs was read again at every open; the five-minute age rule
+now holds there too, and a read that failed part way goes on where it stopped. On Dulcet Server with
+another sort saved and nothing cached, the first rows came by title under a menu that said otherwise.
+In playback, the elapsed time counted up before there was sound; Pause and then Play while a song opened
+waited for Ready; a restart that recovery made by itself showed as playing; and the silent file was
+10 s long, shorter than a slow start. OBSERVED: `SongsOrderTest`, `AppleReaderRowsTest`,
+`PlaybackQueueControllerTest`, `aTapInSongsQueuesABoundedRunAroundTheSong`,
+`theElapsedTimeStandsUntilTheFirstProgress`, `testPlayAfterAPauseWhileASongOpensReachesTheEngineBeforeReady`,
+`theOpeningSilenceOutlastsTheLongestStart`. Not yet measured on a device: the time on the main thread, and
+from the tap to the sound.
+
+**2026-12-22 — Playlists are in the order their menu names from the start (§16.9, §18.6).** The menu
+said Title before anyone had chosen, while the rows kept the order of `getPlaylists`, which promises
+none; choosing Title again changed nothing, being chosen already. OBSERVED: one server answered Sunday
+Morning, Night Drive, Focus; Navidrome 0.63.2 and Dulcet Server answer by name, with accented letters
+last. The whole list comes in one response, so it is now sorted on the device until another order is
+chosen, on every server. Its filter is typed text alone: "favorites" or "downloaded" there finds a
+playlist of that name, where it used to hide every playlist.
+OBSERVED: `playlistsAreInTheOrderTheMenuNamesFromTheStart`.
+
+**2026-12-22 — Songs is sorted by an order it has, on every server (§16.9).** On a server other than
+Dulcet Server, Songs was headed Title while its rows came in the order the server had added them, and
+its letters searched a list that was not sorted. Artist, Release Date and Most Played arranged only the
+rows read so far, on Dulcet Server as well. Up to 10,000 songs are now read whole and sorted on the
+device; a longer list says Server's Order, without letters or another sort. At the limit that is 21
+pages and about 1.1 MB, compressed. OBSERVED: `SongsOrderTest`.
+
+**2026-12-22 — A new account on another server downloads nothing unasked (§14.5.1).** OBSERVED on a
+fresh install against a server without a Library of its own: songs nobody had downloaded wore the
+downloaded mark. They were the songs of every playlist on that server, which Automatic Downloads, on by
+default, had kept. Without a Library to add music to, the setting can only mean every playlist, so it
+now starts off for an account on such a server, and the mark means that somebody asked. An account that
+already has the setting keeps it, and with Dulcet Server it still starts on. A streamed copy never wore
+the mark. OBSERVED: `aNewAccountOnAnotherServerDownloadsOnlyWhatIsAskedFor`.
+
+**2026-12-22 — A song that is still opening is offered Pause (§12.10).** OBSERVED on an iPhone in
+CarPlay: the first song tapped showed its title and Play for about ten seconds while the app said it was
+buffering; Apple Music shows Pause. iOS takes Playing or Paused from the app's players, and a player
+counts only once its item's first bytes have arrived, so nothing written to the Now Playing entry
+could change it, and the claim that the rate decides is withdrawn. Two changes. Every start asked to
+play from the beginning is now one `handOver`; a jump in Up Next, a song that follows an end without a
+preload, Try Again and a start that waited for the sign-in used to open paused until Ready. A restart
+recovery makes by itself still does: a server that is away must not show as a song playing. And on iOS
+a silent file, longer than a start may take, plays on a second player while a wanted start has no bytes
+yet. The elapsed time stands at the start until the first progress. A start at a saved
+position still opens paused until Ready. OBSERVED: `aSongSlowToOpenHoldsTheSystemPlayingUntilTheWaitEnds`,
+`testASongFromUpNextAndOneAfterANaturalEndAreHandedOverPlaying`. Not yet observed on a device: the icon itself.
+The log names each stage of a start, now with the arrival of the first bytes, so a slow one can be
+told apart: the server or the network before that line, the player after it.
+
 **2026-12-22 — Library lists all the music on every server**
 
 Where a server keeps no personal Library (`myLibrary` not advertised), Library showed only Playlists,
@@ -9053,8 +9160,9 @@ explicit and two automatic downloads, two cached streams, one stream still writi
 test iPhone a Next pressed while music played showed Play on the Lock Screen for about 1.5 s before
 the new track sounded, about 1.9 s after the press (OBSERVED in the device log: the app published
 rate 0 at the press, the system logged Playing to Paused 0.35 s later and Paused to Playing 1.47 s
-after that). iOS ignores a third-party app's playback state and derives Playing or Paused from the
-Now Playing rate. Three writes put a zero there: the stop before every start marked the outgoing
+after that). iOS ignores a third-party app's playback state. This entry first said that iOS derives
+Playing or Paused from the Now Playing rate; the logs contradict that (§12.10, 2026-12-22): what
+shortened the pause was asking the new item to play at once. Three writes put a zero rate there: the stop before every start marked the outgoing
 entry paused; the new entry was published before its start was asked to play; and buffering before
 the first progress published rate 0. A skip that keeps playing (§14.1) is now one engine command,
 `handOver(plan, playing: true)`: it stops the current attempt and prepares the next in one step,

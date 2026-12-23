@@ -38,6 +38,42 @@ class PlaylistDownloadTest {
         assertEquals(setOf("s1", "s2", "s3"), f.ids())
     }
 
+    /**
+     * A new account on a server without a library of its own used to download every playlist the
+     * server listed, so songs nobody chose wore the downloaded mark (spec §14.5.1).
+     */
+    @Test fun aNewAccountOnAnotherServerDownloadsOnlyWhatIsAskedFor() = fixture { f ->
+        ServerIdentityStore(f.database.database).accept("a", ServerIdentityPolicy.identity("navidrome"))
+        f.index("mix", "other")
+        f.detail("mix", "s1", "s2")
+        f.detail("other", "o1")
+        f.policy.reconcileFromSeenCache("a", 1, 1)
+        assertTrue(f.ids().isEmpty(), "nobody asked for a playlist")
+        assertFalse(f.policy.settings("a").automaticDownloadsEnabled)
+
+        f.policy.setPlaylistDownload("a", "mix", true, 10)
+        f.policy.reconcileFromSeenCache("a", 1, 10)
+        assertEquals(setOf("s1", "s2"), f.ids())
+
+        // The setting stays the person's: on keeps every playlist, as it did.
+        f.policy.setAutomaticDownloadsEnabled("a", true)
+        f.policy.reconcileFromSeenCache("a", 1, 11)
+        assertEquals(setOf("s1", "s2", "o1"), f.ids())
+    }
+
+    @Test fun automaticDownloadsStartOnWithDulcetServerAndStayAsTheyWereForAnOlderAccount() {
+        fixture { f ->
+            ServerIdentityStore(f.database.database).accept("a", ServerIdentityPolicy.identity("dulcet", "lineage"))
+            assertTrue(f.policy.settings("a").automaticDownloadsEnabled)
+        }
+        fixture { f ->
+            // Settings created before the account's kind was known, as every older build did.
+            assertTrue(f.policy.settings("a").automaticDownloadsEnabled)
+            ServerIdentityStore(f.database.database).accept("a", ServerIdentityPolicy.identity("navidrome"))
+            assertTrue(f.policy.settings("a").automaticDownloadsEnabled, "an existing choice is left alone")
+        }
+    }
+
     @Test fun removingAPlaylistDownloadReleasesItsSongsButNeverAnExplicitDownload() = fixture { f ->
         f.policy.setAutomaticDownloadsEnabled("a", false)
         f.index("mix")

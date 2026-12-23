@@ -243,7 +243,7 @@ def repository_python(tokens: list[str]) -> list[str] | None:
         arguments = tokens[1:]
     else:
         return None
-    if not tool.startswith("tools/") or ".." in Path(tool).parts:
+    if not tool.startswith(("tools/", ".github/scripts/")) or ".." in Path(tool).parts:
         return None
     path = REPO / tool
     if not path.is_file():

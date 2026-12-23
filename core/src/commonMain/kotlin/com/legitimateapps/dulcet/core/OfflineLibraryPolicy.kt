@@ -113,9 +113,20 @@ internal class OfflineLibraryPolicy(
     fun settings(serverId: String): OfflineLibrarySettings {
         require(serverId.isNotBlank())
         engine.requireMediaBinding(serverId)
-        queries.ensureSettings(serverId)
+        queries.ensureSettings(serverId, if (startsWithAutomaticDownloads(serverId)) 1 else 0)
         val row = queries.selectSettings(serverId).executeAsOne()
         return OfflineLibrarySettings(row.automatic_downloads == 1L, row.cache_budget_bytes)
+    }
+
+    /**
+     * Whether an account's settings start with Automatic Downloads on (spec §14.5.1). On a server
+     * without a library to add music to, all it could keep is every playlist the server lists:
+     * music nobody here chose, marked as downloaded from the first minute. The account's kind is
+     * stored before its downloads open; one stored before kinds were keeps the older default.
+     */
+    private fun startsWithAutomaticDownloads(serverId: String): Boolean {
+        val identity = ServerIdentityStore(database).read(serverId)
+        return identity.isEmpty() || ServerIdentityPolicy.isDulcetServer(identity)
     }
 
     fun setAutomaticDownloadsEnabled(serverId: String, enabled: Boolean): OfflineLibraryReconciliation {

@@ -233,7 +233,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var presentationAccount: DulcetPlaybackAccount?
     /// tvOS has no download owner; retain only aliases authenticated during this playback binding.
     private var authenticatedUsernameAliases: Set<String> = []
-    private var catalog: [DulcetProviderItemID: DulcetTrack] = [:]
+    private var catalog: [DulcetProviderItemID: DulcetTrack] = [:] {
+        didSet { catalogRevision &+= 1 }
+    }
+    private var catalogRevision = 0
     private var progressingSessions: Set<String> = []
     private var restoredPausedSessions: Set<String> = []
     /// The attempt waiting for the download store to read this device's files (see `start`).
@@ -1179,7 +1182,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // A new queue opens playing in one engine step, as a skip does (`handOver`): no separate
         // stop to wait for first, and the engine plays as soon as the item can, rather than
         // after Ready reaches the main actor and an autoplay goes back to the engine.
-        start(transition.startDirective, allowsUnavailableServerProbe: permitsRemoteProbe, handsOverPlayback: true)
+        start(transition.startDirective, allowsUnavailableServerProbe: permitsRemoteProbe)
     }
 
     /// Restores the saved queue from the tracks the library can currently speak for.
@@ -1618,8 +1621,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let plays = transition.startDirective?.shouldAutoPlay == true
         start(transition.startDirective, allowsUnavailableServerProbe: asksServer && permitsRemoteProbe,
             presentsPausedSelection: transition.startDirective?.shouldAutoPlay == false,
-            continuingAtBoundary: asksServer && plays && !serverAvailable,
-            handsOverPlayback: plays)
+            continuingAtBoundary: asksServer && plays && !serverAvailable)
     }
 
     // MARK: Queue editing (spec §14.1, §14.2)
@@ -1767,11 +1769,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard let nowPlaying = currentPresentation.nowPlaying,
               let shown = nowPlaying.currentEntryIndex, nowPlaying.queueEntries.indices.contains(shown),
               let snapshot = queueClient.snapshot().snapshot else { return }
-        let (queueEntries, currentEntryIndex) = presentedEntries(snapshot)
-        guard let current = currentEntryIndex,
-              queueEntries[current].id == nowPlaying.queueEntries[shown].id else { return }
+        let queue = presentedQueue(snapshot)
+        guard let current = queue.currentEntryIndex,
+              queue.entries[current].id == nowPlaying.queueEntries[shown].id else { return }
         emitPresentation(.init(status: currentPresentation.status,
-            nowPlaying: nowPlaying.withQueueRows(queueEntries, currentEntryIndex: current)))
+            nowPlaying: nowPlaying.withQueueRows(queue.entries, currentEntryIndex: current)))
     }
 
     private func isCurrentStart(_ attemptID: String) -> Bool {
@@ -1781,7 +1783,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private func start(_ directive: ApplePlaybackStartDirectiveDto?, allowsUnavailableServerProbe: Bool = false,
         preservingRouteRecovery: Bool = false, presentsPausedSelection: Bool = false,
-        continuingAtBoundary: Bool = false, handsOverPlayback: Bool = false) {
+        continuingAtBoundary: Bool = false) {
         let waiting = startAwaitingConnection, settling = attemptAwaitingLocalMedia
         followsWaitingSong = waiting != nil
         attemptAwaitingLocalMedia = nil
@@ -1871,7 +1873,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 Self.log.notice("queue metadata recovered for start")
                 startKnownTrack(track, directive: directive, shouldAutoPlay: pending.shouldAutoPlay,
                     allowsUnavailableServerProbe: allowsUnavailableServerProbe,
-                    presentsPausedSelection: presentsPausedSelection, handsOverPlayback: handsOverPlayback)
+                    presentsPausedSelection: presentsPausedSelection)
             }
             guard let operation = lookupQueuedTrack?(trackID, complete) else {
                 complete(nil)
@@ -1893,19 +1895,20 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         startKnownTrack(track, directive: directive, shouldAutoPlay: shouldAutoPlay,
-            allowsUnavailableServerProbe: allowsUnavailableServerProbe, presentsPausedSelection: presentsPausedSelection,
-            handsOverPlayback: handsOverPlayback)
+            allowsUnavailableServerProbe: allowsUnavailableServerProbe, presentsPausedSelection: presentsPausedSelection)
     }
 
     private func startKnownTrack(_ track: DulcetTrack, directive: ApplePlaybackStartDirectiveDto,
-        shouldAutoPlay: Bool, allowsUnavailableServerProbe: Bool, presentsPausedSelection: Bool,
-        handsOverPlayback: Bool = false) {
-        // A skip while playing (spec §14.1), or a new queue started with Play: the engine replaces
-        // its item in one step and plays it as soon as it can, so the system never sees the old
-        // entry paused or the new one opening paused. For attenuation the engine loads tracks
+        shouldAutoPlay: Bool, allowsUnavailableServerProbe: Bool, presentsPausedSelection: Bool) {
+        // Every start that is to play, whatever it follows -- a tap, a skip, a sign-in, the song
+        // before it (spec §14.1): the engine replaces its item in one step and plays it as soon as
+        // it can, so the system never sees the old entry paused, nor the new one paused for as
+        // long as it opens. For attenuation the engine loads tracks
         // and installs the audio mix on the main actor before attaching the item.
-        // Only from the top: a resumed start must not sound its first moments before the seek.
-        let handOverPlaying = handsOverPlayback && shouldAutoPlay && directive.resumePositionMilliseconds <= 0
+        // Only from the top: a resumed start must not sound its first moments before the seek. And
+        // not a restart that route recovery makes by itself: it may be one of many against a server
+        // that is away, and the system must not show each of them as a song playing.
+        let handOverPlaying = shouldAutoPlay && directive.resumePositionMilliseconds <= 0 && routeRecoveryBegan == nil
         routePlaybackWanted = shouldAutoPlay
         let staged = presentsPausedSelection && !shouldAutoPlay && presentPausedSelection(track, directive: directive)
         if staged {
@@ -2007,8 +2010,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 self.start(directive, allowsUnavailableServerProbe: allowsUnavailableServerProbe,
                            preservingRouteRecovery: self.routeRecoveryBegan != nil,
                            presentsPausedSelection: presentsPausedSelection,
-                           continuingAtBoundary: self.boundaryTransportRecoveryAttempt == directive.attemptId,
-                           handsOverPlayback: handsOverPlayback)
+                           continuingAtBoundary: self.boundaryTransportRecoveryAttempt == directive.attemptId)
             }
             downloads.whenLocalMediaSettles(resume)
             let limit = localMediaSettleLimit
@@ -2205,6 +2207,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func prepare(_ plan: DulcetPlaybackPlan, for track: DulcetTrack) {
         Self.startLog.notice("start stage prepare")
         let plan = configuredPlan(plan, for: track, isAtmos: atmosAttempt?.attemptID == plan.attemptID.rawValue)
+        pendingStarts[plan.attemptID.rawValue]?.isInEngine = true
         execute(.prepare(commandID: commandID("prepare"), plan: plan)) { [weak self] outcome in
             guard case .accepted = outcome else {
                 self?.pendingStarts[plan.attemptID.rawValue] = nil
@@ -2221,6 +2224,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         Self.startLog.notice("start stage handover")
         let plan = configuredPlan(plan, for: track, isAtmos: atmosAttempt?.attemptID == plan.attemptID.rawValue)
         pendingStarts[plan.attemptID.rawValue]?.engineAutoplays = true
+        pendingStarts[plan.attemptID.rawValue]?.isInEngine = true
         execute(.handOver(commandID: commandID("skip"), plan: plan, playing: true)) { [weak self] outcome in
             guard case .accepted = outcome else {
                 self?.pendingStarts[plan.attemptID.rawValue] = nil
@@ -3422,13 +3426,21 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         return true
     }
 
-    /// A Play while the current entry's media is still opening: the start plays it once Ready.
+    /// A Play while the current entry's media is still opening. From the top the engine plays it as
+    /// soon as it can, as a start that was never paused; a resumed one plays from its position once
+    /// Ready, and one whose media is still being asked for when it reaches the engine.
     private func resumePendingStart(_ session: ApplePlaybackCoreSessionDto) -> Bool {
         guard pendingStarts[session.attemptId] != nil,
               session.phase != Self.failedPhase, session.phase != Self.stoppedPhase else { return false }
         pendingStarts[session.attemptId]?.shouldAutoPlay = true
         restoredPausedSessions.remove(session.playbackSessionId)
         publishPreparing()
+        if let pending = pendingStarts[session.attemptId], pending.isInEngine, pending.resumePositionMilliseconds <= 0 {
+            pendingStarts[session.attemptId]?.engineAutoplays = true
+            execute(.play(commandID: commandID("play"))) { [weak self] outcome in
+                self?.withdrawRefusedPlay(outcome)
+            }
+        }
         return true
     }
 
@@ -3437,6 +3449,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// presentation's buffering cue.
     private func withdrawRefusedPlay(_ outcome: DulcetPlaybackCommandOutcome) {
         guard case .rejected(_, .failed(.engine)) = outcome else { return }
+        // Refused while the song was still opening: Ready must not play it either.
+        if let session = queueClient.snapshot().snapshot?.currentSession, pendingStarts[session.attemptId]?.shouldAutoPlay == true {
+            pendingStarts[session.attemptId]?.shouldAutoPlay = false
+            _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: session.attemptId)
+        }
         routePlaybackWanted = false
         routeRecoveryTask?.cancel(); routeRecoveryTask = nil
         publish(queueClient.snapshot())
@@ -3791,21 +3808,20 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         isPlaying: Bool,
         progressBegan: Bool
     ) -> DulcetNowPlaying {
-        let (queueEntries, currentEntryIndex) = presentedEntries(snapshot)
+        let queue = presentedQueue(snapshot)
         let repeatMode = DulcetRepeatMode(rawValue: snapshot.repeatMode) ?? .off
         let index = Int(snapshot.currentIndex)
+        let selected = queue.all.indices.contains(index) ? queue.all[index] : nil
         return DulcetNowPlaying(
             sessionID: DulcetPlaybackSessionID(session.playbackSessionId),
             current: current,
             // The rows and the current row's place among them, as every other publication gives
             // them: an entry the catalog cannot name yet is left out, so the snapshot's index would
             // mark a later row whenever one before the current entry is unnamed.
-            queue: queueEntries.map(\.track),
-            currentIndex: currentEntryIndex ?? index,
-            sourceDisplayName: snapshot.entries.indices.contains(index)
-                ? snapshot.entries[index].sourceDisplayName
-                : nil,
-            source: snapshot.entries.indices.contains(index) ? Self.source(of: snapshot.entries[index]) : nil,
+            queue: queue.tracks,
+            currentIndex: queue.currentEntryIndex ?? index,
+            sourceDisplayName: selected?.sourceDisplayName,
+            source: selected.flatMap(Self.source(of:)),
             elapsed: presentedElapsed(session),
             decodedDuration: session.durationMilliseconds > 0 ? .milliseconds(session.durationMilliseconds) : nil,
             isPlaying: isPlaying,
@@ -3822,11 +3838,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             repeatMode: repeatMode,
             shuffleEnabled: snapshot.shuffleEnabled,
             canGoNext: index >= 0 && (
-                index + 1 < snapshot.entries.count || repeatMode == .all
+                index + 1 < queue.all.count || repeatMode == .all
             ),
             canGoPrevious: previousAction(for: session) != "none",
-            queueEntries: queueEntries,
-            currentEntryIndex: currentEntryIndex,
+            queueEntries: queue.entries,
+            currentEntryIndex: queue.currentEntryIndex,
             autoplayActive: snapshot.autoplayActive,
             sleepTimer: sleepTimerState,
             stationID: snapshot.station.map { DulcetStationKey(source: $0.source, id: $0.id) }
@@ -3865,15 +3881,34 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         publish(queueClient.snapshot())
     }
 
-    /// Entry identities aligned with the tracks the catalog can speak for. An entry the catalog
-    /// cannot resolve is left out of BOTH lists, so an index into one is never an index into a
-    /// different entry of the other.
-    private func presentedEntries(
-        _ snapshot: ApplePlaybackQueueSnapshotDto
-    ) -> ([DulcetQueueEntry], Int?) {
+    /// The queue as it is shown. Every position report presents it again, about twice a second, and
+    /// it may hold thousands of entries, so it is made only when the queue, the catalog or the
+    /// current entry changed.
+    private struct PresentedQueue {
+        let entriesRevision: Int64
+        let catalogRevision: Int
+        let currentIndex: Int32
+        /// Every entry, as the core holds them.
+        let all: [ApplePlaybackQueueEntryDto]
+        /// Entry identities aligned with the tracks the catalog can speak for. An entry the catalog
+        /// cannot resolve is left out of BOTH lists, so an index into one is never an index into a
+        /// different entry of the other.
+        let entries: [DulcetQueueEntry]
+        let tracks: [DulcetTrack]
+        let currentEntryIndex: Int?
+    }
+
+    private var lastPresentedQueue: PresentedQueue?
+
+    private func presentedQueue(_ snapshot: ApplePlaybackQueueSnapshotDto) -> PresentedQueue {
+        if let last = lastPresentedQueue, last.entriesRevision == snapshot.entriesRevision,
+           last.catalogRevision == catalogRevision, last.currentIndex == snapshot.currentIndex {
+            return last
+        }
+        let all = snapshot.entries
         var entries: [DulcetQueueEntry] = []
         var currentEntryIndex: Int?
-        for (offset, entry) in snapshot.entries.enumerated() {
+        for (offset, entry) in all.enumerated() {
             guard let track = catalog[DulcetProviderItemID(
                 providerInstanceID: entry.providerInstanceId,
                 rawID: entry.rawId
@@ -3885,7 +3920,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 isAutoplay: entry.isAutoplay
             ))
         }
-        return (entries, currentEntryIndex)
+        let presented = PresentedQueue(entriesRevision: snapshot.entriesRevision, catalogRevision: catalogRevision,
+            currentIndex: snapshot.currentIndex, all: all, entries: entries, tracks: entries.map(\.track),
+            currentEntryIndex: currentEntryIndex)
+        lastPresentedQueue = presented
+        return presented
     }
 
     /// A session whose attempt is over: stopped, or ended (a held end for a preload is never
@@ -3919,25 +3958,25 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// cannot name, nothing is playing.
     private func publishWithoutSession(_ snapshot: ApplePlaybackQueueSnapshotDto) {
         let index = Int(snapshot.currentIndex)
-        guard snapshot.entries.indices.contains(index),
+        let queue = presentedQueue(snapshot)
+        guard queue.all.indices.contains(index),
               let current = catalog[DulcetProviderItemID(
-                  providerInstanceID: snapshot.entries[index].providerInstanceId,
-                  rawID: snapshot.entries[index].rawId
+                  providerInstanceID: queue.all[index].providerInstanceId,
+                  rawID: queue.all[index].rawId
               )] else {
             publishUnavailable()
             return
         }
         let repeatMode = DulcetRepeatMode(rawValue: snapshot.repeatMode) ?? .off
-        let (queueEntries, currentEntryIndex) = presentedEntries(snapshot)
         emitPresentation(.init(
             status: .ready,
             nowPlaying: DulcetNowPlaying(
                 sessionID: nil,
                 current: current,
-                queue: queueEntries.map(\.track),
-                currentIndex: currentEntryIndex ?? index,
-                sourceDisplayName: snapshot.entries[index].sourceDisplayName,
-                source: Self.source(of: snapshot.entries[index]),
+                queue: queue.tracks,
+                currentIndex: queue.currentEntryIndex ?? index,
+                sourceDisplayName: queue.all[index].sourceDisplayName,
+                source: Self.source(of: queue.all[index]),
                 elapsed: unreportedStart(of: snapshot.currentSession) ?? Self.restartPosition(of: snapshot.currentSession),
                 isPlaying: false,
                 outputName: DulcetPlaybackStrings.thisDevice,
@@ -3956,8 +3995,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 shuffleEnabled: snapshot.shuffleEnabled,
                 canGoNext: Self.hasEntryAfterCurrent(snapshot),
                 canGoPrevious: snapshot.currentSession.map { previousAction(for: $0) != "none" } ?? true,
-                queueEntries: queueEntries,
-                currentEntryIndex: currentEntryIndex,
+                queueEntries: queue.entries,
+                currentEntryIndex: queue.currentEntryIndex,
                 autoplayActive: snapshot.autoplayActive,
                 sleepTimer: sleepTimerState,
                 stationID: snapshot.station.map { DulcetStationKey(source: $0.source, id: $0.id) }
@@ -4513,6 +4552,8 @@ private struct PendingStart {
     /// The engine was handed this start playing (`handOver`), so it sounds without waiting for
     /// the autoplay after Ready, and a Pause while it opens must reach the engine.
     var engineAutoplays = false
+    /// The engine was given this start's media, playing or not, so a Play can reach it there.
+    var isInEngine = false
 }
 
 private final class DulcetCoreRemoteCommandBridge: DulcetRemotePlaybackCommandRouting,
