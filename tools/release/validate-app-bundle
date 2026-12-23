@@ -127,7 +127,9 @@ COMMON = {
 }
 # The PROD allowlists, OBSERVED on Release builds of DulcetMacRelease and DulcetiOSRelease. The macOS
 # list once lacked NSLocalNetworkUsageDescription, which the PROD plist has always declared, so a
-# prod/macos archive would have been refused. There is no PROD tvOS target, so no tvOS list.
+# prod/macos archive would have been refused; the iOS list lacked CarPlay's UIApplicationSceneManifest
+# the same way. tools/verify_release_policy.py now holds each list against its PROD plist. There is no
+# PROD tvOS target, so no tvOS list.
 PROD_KEYS = {
     "macos": COMMON | {
         "CFBundleIconFile", "CFBundleIconName", "LSApplicationCategoryType", "LSMinimumSystemVersion",
@@ -137,7 +139,7 @@ PROD_KEYS = {
         "LSRequiresIPhoneOS", "UIBackgroundModes", "UILaunchScreen",
         "UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations~ipad",
         "CFBundleIcons", "CFBundleIcons~ipad", "MinimumOSVersion", "UIDeviceFamily",
-        "UIRequiredDeviceCapabilities", "UTExportedTypeDeclarations",
+        "UIRequiredDeviceCapabilities", "UTExportedTypeDeclarations", "UIApplicationSceneManifest",
         "SKIncludeConsumableInAppPurchaseHistory",
     },
 }

@@ -387,7 +387,8 @@ def without(document: dict, *path: str) -> dict:
 
 
 IOS_PROD = {**STAMPED, **IOS_ICONS, "LSRequiresIPhoneOS": True, "UIBackgroundModes": ["audio"], "UILaunchScreen": {},
-            "MinimumOSVersion": "17.0", "UIDeviceFamily": [1, 2]}
+            "MinimumOSVersion": "17.0", "UIDeviceFamily": [1, 2],
+            "UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": True}}
 TV_DEV = {**STAMPED, **TV_ICONS, "UIBackgroundModes": ["audio"], "UIDeviceFamily": [3]}
 VALIDATIONS = [
     # (label, platform, channel, info, files, expected rc, reason in stderr)
