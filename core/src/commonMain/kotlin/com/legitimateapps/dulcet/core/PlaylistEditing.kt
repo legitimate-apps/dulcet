@@ -1185,6 +1185,7 @@ internal class PlaylistEditor(
             val twoLibraries = reader.playlistLibraries() != null
             item.copy(
                 editable = editable(record),
+                own = own,
                 twoLibraries = twoLibraries,
                 // A row read before the server said whose library it is in: one's own always is.
                 inMyLibrary = !twoLibraries || (pending?.inLibrary ?: record.inLibrary ?: own),
@@ -1257,6 +1258,7 @@ internal class PlaylistEditor(
         editable = true,
         pendingChanges = true,
         local = true,
+        own = true,
         twoLibraries = guarded(null) { reader.playlistLibraries() } != null,
         mayRename = true,
         mayPublish = guarded(null) { reader.playlistLibraries() }?.publishes == true,

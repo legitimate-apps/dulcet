@@ -1637,7 +1637,7 @@ internal data class LibraryReaderConfig(
 /** The query a re-read names: every list of playlists is a view of one server list. */
 internal val LibraryQuery.serverList: LibraryQuery
     get() = when (this) {
-        LibraryQuery.PlaylistsPage, LibraryQuery.MyPlaylists, LibraryQuery.ServerPlaylists -> LibraryQuery.Playlists
+        is LibraryQuery.PlaylistList -> LibraryQuery.Playlists
         else -> this
     }
 
@@ -1666,14 +1666,15 @@ internal sealed interface LibraryQuery {
     data class Artist(val rawId: String) : LibraryQuery
     /** [downloadedOnly]: Downloaded's view of the album, only the songs downloaded here (§14.5.2). */
     data class Album(val rawId: String, val downloadedOnly: Boolean = false) : LibraryQuery
-    /** Every playlist, in the order All Playlists is in. What is typed there hides nothing here. */
-    data object Playlists : LibraryQuery
-    /** All Playlists itself, with its filter (§18.6). The same server list as [Playlists]. */
-    data object PlaylistsPage : LibraryQuery
-    /** Playlists in My Library (§29.9): the person's own, those shared with them and those they kept. Where the server has one list, all of it. */
-    data object MyPlaylists : LibraryQuery
-    /** Playlists in the Server Library: what somebody put there for everyone. */
-    data object ServerPlaylists : LibraryQuery
+    /** A list of playlists. [isPage]: the page itself, which alone hides what the text typed there doesn't match (§18.6). */
+    sealed interface PlaylistList : LibraryQuery { val isPage: Boolean }
+    /** Every playlist the server answers. */
+    data object Playlists : PlaylistList { override val isPage = false }
+    data object PlaylistsPage : PlaylistList { override val isPage = true }
+    /** In My Library (§29.9): the person's own, those shared with them and those they kept. Where the server has one list, all of it. */
+    data class MyPlaylists(override val isPage: Boolean = false) : PlaylistList
+    /** In the Server Library: what somebody put there for everyone. */
+    data class ServerPlaylists(override val isPage: Boolean = false) : PlaylistList
     data class Playlist(val rawId: String) : LibraryQuery
     data object ShuffleSongs : LibraryQuery
     data object Starred : LibraryQuery
@@ -1956,6 +1957,8 @@ internal sealed interface LibraryItem {
         val local: Boolean = false,
         /** The maker's name as people know them; [owner] is the account's. */
         val ownerName: String? = null,
+        /** The person signed in made it. */
+        val own: Boolean = false,
         /** This server keeps playlists in two libraries (§29.9): the person's, and the one everybody has. */
         val twoLibraries: Boolean = false,
         /** It is in the person's My Library: theirs, shared with them by name, or kept. Every playlist is, where there is one list. */

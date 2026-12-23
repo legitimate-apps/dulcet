@@ -123,7 +123,9 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
             },
             savedSongCounts: publication.memberSongCounts.mapValues { $0.intValue },
             showsEverything: publication.showsEverything,
-            canChooseShows: publication.canChooseShows)
+            canChooseShows: publication.canChooseShows,
+            hasServerPlaylists: publication.playlistLibraries,
+            publishesPlaylists: publication.publishesPlaylists)
     }
 }
 

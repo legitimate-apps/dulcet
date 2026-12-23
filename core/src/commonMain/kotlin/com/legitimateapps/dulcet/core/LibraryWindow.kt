@@ -456,7 +456,7 @@ internal data class ListRequestSpec(
                 val artists = parseReaderArtists(it)
                 ParsedList(artists.map { a -> CacheListMember(CacheItemKind.Artist, a.rawId) }, CacheEntities(artists = artists))
             }
-            LibraryQuery.Playlists, LibraryQuery.PlaylistsPage, LibraryQuery.MyPlaylists, LibraryQuery.ServerPlaylists -> whole("getPlaylists", emptyMap()) {
+            is LibraryQuery.PlaylistList -> whole("getPlaylists", emptyMap()) {
                 val playlists = parseReaderPlaylists(it)
                 ParsedList(playlists.map { p -> CacheListMember(CacheItemKind.Playlist, p.rawId) }, CacheEntities(playlists = playlists))
             }
@@ -987,13 +987,13 @@ internal class ListWindow(
         playlistsListed = read.mapTo(mutableSetOf()) { it.rawId }
         val all = reader.playlistOverlay.overlayList(read)
         val shown = when (query) {
-            LibraryQuery.MyPlaylists -> all.filter { it is LibraryItem.Playlist && it.inMyLibrary }
-            LibraryQuery.ServerPlaylists -> all.filter { it is LibraryItem.Playlist && it.inServerLibrary }
+            is LibraryQuery.MyPlaylists -> all.filter { it is LibraryItem.Playlist && it.inMyLibrary }
+            is LibraryQuery.ServerPlaylists -> all.filter { it is LibraryItem.Playlist && it.inServerLibrary }
             else -> all
         }
         return reader.applyCategory(
-            shown, if (query == LibraryQuery.ServerPlaylists) "server.playlists" else "playlists", fallbackSort = "title",
-            hidesNothing = query == LibraryQuery.Playlists,
+            shown, if (query is LibraryQuery.ServerPlaylists) "server.playlists" else "playlists", fallbackSort = "title",
+            hidesNothing = (query as? LibraryQuery.PlaylistList)?.isPage != true,
         )
     }
 
@@ -1860,7 +1860,7 @@ internal class ListWindow(
         // Pending playlist creates, deletes and renames are overlaid like a pending star (§18.6).
         val items = when (val current = query) {
             // Sorted here from the start: `getPlaylists` promises no order, and the list is all here.
-            LibraryQuery.Playlists, LibraryQuery.PlaylistsPage, LibraryQuery.MyPlaylists, LibraryQuery.ServerPlaylists -> playlistsShown(read)
+            is LibraryQuery.PlaylistList -> playlistsShown(read)
             is LibraryQuery.Artists -> reader.applyCategory(read, "artists", preserveServerTitleOrder = true)
             is LibraryQuery.AlbumList -> reader.applyCategory(read, "albums", preserveServerTitleOrder = true)
             is LibraryQuery.Songs -> reader.applyCategory(
@@ -1986,7 +1986,7 @@ internal class ListWindow(
                     if (current is LibraryQuery.SongsFound) songs.filter { it.hasEveryWordOf(current.text) } else songs
                 }
                 // Never read, offline: only playlists created on this device can be shown.
-                LibraryQuery.Playlists, LibraryQuery.PlaylistsPage, LibraryQuery.MyPlaylists, LibraryQuery.ServerPlaylists -> playlistsShown(emptyList())
+                is LibraryQuery.PlaylistList -> playlistsShown(emptyList())
                 else -> emptyList()
             }
         } else {

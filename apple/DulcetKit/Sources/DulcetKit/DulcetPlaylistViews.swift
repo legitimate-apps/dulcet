@@ -117,34 +117,49 @@ struct DulcetTrackCollectionActions: View {
 
 // MARK: - The Playlists section
 
+/// The playlists in one library. Where the server has one list, My Library's page holds all of it.
 struct DulcetPlaylistsView: View {
+    var library: DulcetLibraryPlace = .myLibrary
     var body: some View {
 #if os(macOS)
-        DulcetMacPlaylistsPage()
+        DulcetMacPlaylistsPage(library: library)
 #else
-        DulcetPlaylistsListPage()
+        DulcetPlaylistsListPage(library: library)
 #endif
+    }
+}
+
+extension DulcetLibraryPlace {
+    /// Each library's page of playlists keeps its own order.
+    var playlistsCategory: String { self == .server ? "server.playlists" : "playlists" }
+}
+
+extension DulcetPresentationStore {
+    /// Whether New Playlist is on a library's page: in the Server Library only for those who may add there.
+    func offersNewPlaylist(in library: DulcetLibraryPlace) -> Bool {
+        playlistEditor != nil && (library == .myLibrary || publishesPlaylists)
     }
 }
 
 #if !os(macOS)
 private struct DulcetPlaylistsListPage: View {
     @Environment(DulcetPresentationStore.self) private var store
+    let library: DulcetLibraryPlace
     @State private var naming = false
 #if os(iOS)
     @State private var typed = ""
 #endif
 
-    private var showsCounts: Bool {
+    private var query: DulcetLibraryQuery {
 #if os(tvOS)
-        true
+        .playlistsPage
 #else
-        false
+        .playlistsIn(library, isPage: true)
 #endif
     }
 
     var body: some View {
-        DulcetReaderScreen(query: .playlistsPage, showsDestinationStatus: true) { model in
+        DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
             DulcetReaderPage(title: DulcetStrings.readerPlaylists) { _ in
 #if os(tvOS)
                 if !isEmptyAndUnfiltered(model.window) {
@@ -154,7 +169,7 @@ private struct DulcetPlaylistsListPage: View {
                 DulcetReaderListBody(model: model, emptyState: playlistsEmptyState) { window in
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                            DulcetReaderListRow(item: item, showsCounts: showsCounts, isSeparated: true, takesFocusOnArrival: index == 0)
+                            DulcetReaderListRow(item: item, library: library, isSeparated: true, takesFocusOnArrival: index == 0)
                                 .dulcetReaderRow(index, in: model)
 #if !os(iOS)
                             DulcetTrackListSeparator()
@@ -165,26 +180,26 @@ private struct DulcetPlaylistsListPage: View {
             }
         }
 #if os(iOS)
-        .dulcetPageBarItem(.action, isShown: store.playlistEditor != nil) {
+        .dulcetPageBarItem(.action, isShown: store.offersNewPlaylist(in: library)) {
             Button(DulcetStrings.playlistNew, systemImage: "plus") { naming = true }
                 .dulcetToolbarMenuTint()
                 .accessibilityIdentifier("dulcet.playlists.new")
         }
         .dulcetPageBarItem(.sort) {
             Menu {
-                DulcetLibraryCategoryControls(category: "playlists", offersArtist: false, menuPresentation: true, offersFilter: false)
+                DulcetLibraryCategoryControls(category: library.playlistsCategory, offersArtist: false, menuPresentation: true, offersFilter: false)
             } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
             .dulcetToolbarMenuTint()
-            .accessibilityIdentifier("dulcet.library.playlists.sort")
+            .accessibilityIdentifier("dulcet.library.\(library.playlistsCategory).sort")
         }
         .searchable(text: $typed, placement: .navigationBarDrawer(displayMode: .automatic), prompt: Text(DulcetStrings.findInPlaylists))
         .onChange(of: typed, initial: true) { _, typed in
             // Marked as text, so that a name typed here -- "all", "favorites" -- is never a choice.
-            store.librarySession?.setLibraryCategory("playlists", filter: typed.isEmpty ? "all" : "text:" + typed)
+            store.librarySession?.setLibraryCategory(library.playlistsCategory, filter: typed.isEmpty ? "all" : "text:" + typed)
         }
 #endif
         .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate) { name in
-            store.playlistEditor?.createPlaylist(named: name, with: nil)
+            store.playlistEditor?.createPlaylist(named: name, with: nil, inServerLibrary: library == .server)
         }
     }
 
@@ -207,7 +222,7 @@ private struct DulcetPlaylistsListPage: View {
 #else
         guard typed.isEmpty else { return nil }
         return DulcetReaderEmptyState(title: DulcetStrings.readerNoPlaylists, hint: nil, systemImage: "music.note.list",
-            action: store.playlistEditor == nil ? nil : DulcetStateAction(DulcetStrings.playlistNew) { naming = true })
+            action: store.offersNewPlaylist(in: library) ? DulcetStateAction(DulcetStrings.playlistNew) { naming = true } : nil)
 #endif
     }
 }
@@ -314,7 +329,7 @@ private struct DulcetPlaylistPageContent: View {
                     .lineLimit(nil)
             }
             if let item, let status = DulcetPlaylistPresentation.status(of: item) {
-                Label(status, systemImage: item.isEditable ? "arrow.triangle.2.circlepath" : "person")
+                Label(status, systemImage: item.hasPendingChanges || item.isLocalPlaylist ? "arrow.triangle.2.circlepath" : "person")
                     .font(.caption)
                     .dulcetForeground(.secondaryTextOnWindow)
                     .accessibilityIdentifier("dulcet.playlist.status")
@@ -449,7 +464,7 @@ private struct DulcetPlaylistPageContent: View {
             EmptyView()
         } accessory: {
             if let item, let status = DulcetPlaylistPresentation.status(of: item) {
-                Label(status, systemImage: item.isEditable ? "arrow.triangle.2.circlepath" : "person")
+                Label(status, systemImage: item.hasPendingChanges || item.isLocalPlaylist ? "arrow.triangle.2.circlepath" : "person")
                     .font(.caption)
                     .dulcetForeground(.secondaryTextOnWindow)
                     .accessibilityIdentifier("dulcet.playlist.status")
@@ -481,6 +496,9 @@ private struct DulcetPlaylistPageContent: View {
     private func pageToolbar(_ window: DulcetLibraryWindow) -> some ToolbarContent {
         if let item = window.header {
             if showsEdit(window) { ToolbarItem(placement: .primaryAction) { editButton(window) } }
+            if item.keepTarget != nil {
+                ToolbarItem(placement: .primaryAction) { DulcetPlaylistKeepButton(item: item, style: .glyph) }
+            }
             ToolbarItem(placement: .primaryAction) { moreMenu(item) }
         }
     }
@@ -857,17 +875,21 @@ struct DulcetPlaylistMenuItems: View {
     let delete: () -> Void
 
     var body: some View {
-        let editable = item.isEditable && store.playlistEditor != nil
-        if editable {
+        let edits = store.playlistEditor != nil
+        if edits, item.isEditable || item.standing.mayRename {
             Section {
-                Button(DulcetStrings.playlistAddSongs, systemImage: "plus", action: addSongs)
-                    .accessibilityIdentifier("dulcet.playlist.addSongs")
-                Button(DulcetStrings.playlistRenameEllipsis, systemImage: "character.cursor.ibeam", action: rename)
-                    .accessibilityIdentifier("dulcet.playlist.rename")
+                if item.isEditable {
+                    Button(DulcetStrings.playlistAddSongs, systemImage: "plus", action: addSongs)
+                        .accessibilityIdentifier("dulcet.playlist.addSongs")
+                }
+                if item.standing.mayRename {
+                    Button(DulcetStrings.playlistRenameEllipsis, systemImage: "character.cursor.ibeam", action: rename)
+                        .accessibilityIdentifier("dulcet.playlist.rename")
+                }
             }
         }
-        DulcetReaderItemMenuItems(item: item, offersPlaylistDeletion: false)
-        if editable {
+        DulcetReaderItemMenuItems(item: item, offersPlaylistChanges: false)
+        if edits, item.standing.mayDelete {
             Section {
                 Button(DulcetStrings.playlistDelete, systemImage: "trash", role: .destructive, action: delete)
                     .accessibilityIdentifier("dulcet.playlist.delete")
@@ -877,13 +899,13 @@ struct DulcetPlaylistMenuItems: View {
 }
 #endif
 
-/// Delete for the person's own playlist -- confirmed first, by the same dialog as its page -- and
-/// Add to Playlist for an album. Rename is on the playlist's page. Nothing for another user's
-/// playlist, which has no edit affordance at all (§18.6).
+/// Rename and Delete for the person's own playlist -- Delete confirmed first, by the same dialog as its
+/// page -- and Add to Playlist for an album. Nothing for another user's playlist, which has no edit
+/// affordance at all (§18.6).
 struct DulcetPlaylistItemMenuItems: View {
     @Environment(DulcetPresentationStore.self) private var store
     let item: DulcetReaderItem
-    var offersDeletion = true
+    var offersChanges = true
 
     var body: some View {
         if let editor = store.playlistEditor, store.isSessionItem(item.id) {
@@ -892,14 +914,45 @@ struct DulcetPlaylistItemMenuItems: View {
                 Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {
                     editor.addition = .album(item.id.rawID, title: item.displayTitle)
                 }
-            case .playlist where item.isEditable && offersDeletion:
-                Button(DulcetStrings.playlistDelete, systemImage: "trash", role: .destructive) {
-                    // Recorded only once the person confirms (dulcetPlaylistSheets).
-                    editor.requestDeletion(of: item.id.rawID, named: item.displayTitle)
+            case .playlist where offersChanges:
+#if !os(tvOS)
+                if item.standing.mayRename {
+                    Button(DulcetStrings.playlistRenameEllipsis, systemImage: "character.cursor.ibeam") {
+                        store.playlistDialogs.renames = item
+                    }
+                    .accessibilityIdentifier("dulcet.playlist.rename")
                 }
-                .accessibilityIdentifier("dulcet.playlist.delete")
+#endif
+                if item.standing.mayDelete {
+                    Button(DulcetStrings.playlistDelete, systemImage: "trash", role: .destructive) {
+                        // Recorded only once the person confirms (dulcetPlaylistSheets).
+                        editor.requestDeletion(of: item.id.rawID, named: item.displayTitle)
+                    }
+                    .accessibilityIdentifier("dulcet.playlist.delete")
+                }
             default:
                 EmptyView()
+            }
+        }
+    }
+}
+
+/// Which library a playlist is in (spec §29.9): somebody else's is kept in My Library or let go, one's own is
+/// put in the Server Library or taken out, by those who may. It is one playlist wherever it is listed.
+struct DulcetPlaylistLibraryMenuItems: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let item: DulcetReaderItem
+
+    var body: some View {
+        if item.kind == .playlist {
+            DulcetPlaylistKeepButton(item: item)
+            if item.standing.mayPublish, let editor = store.playlistEditor, store.isSessionItem(item.id) {
+                let isIn = item.standing.inServerLibrary
+                Button(isIn ? DulcetStrings.playlistUnpublish : DulcetStrings.playlistPublish,
+                       systemImage: isIn ? "minus.circle" : "server.rack") {
+                    editor.perform(.publish(playlistID: item.id.rawID, inServerLibrary: !isIn))
+                }
+                .accessibilityIdentifier("dulcet.playlist.publish")
             }
         }
     }

@@ -36,16 +36,22 @@ public struct DulcetMyLibrarySnapshot: Sendable {
     public var showsEverything: Bool
     /// The server keeps that choice.
     public var canChooseShows: Bool
+    /// The server keeps playlists in both libraries, so each has a list of its own (spec §29.9).
+    public var hasServerPlaylists: Bool
+    /// This account may put playlists in the Server Library.
+    public var publishesPlaylists: Bool
 
     public init(availability: DulcetMyLibraryAvailability = .unknown, syncState: String = "never",
                 error: DulcetReaderErrorKind? = nil, lastReadAt: Date? = nil,
                 albums: [DulcetReaderItem] = [], artists: [DulcetReaderItem] = [], songs: [DulcetReaderItem] = [], savedSongCounts: [String: Int] = [:],
-                showsEverything: Bool = false, canChooseShows: Bool = false) {
+                showsEverything: Bool = false, canChooseShows: Bool = false,
+                hasServerPlaylists: Bool = false, publishesPlaylists: Bool = false) {
         self.availability = availability; self.syncState = syncState
         self.error = error; self.lastReadAt = lastReadAt
         self.albums = albums; self.artists = artists; self.songs = songs
         self.savedSongCounts = savedSongCounts
         self.showsEverything = showsEverything; self.canChooseShows = canChooseShows
+        self.hasServerPlaylists = hasServerPlaylists; self.publishesPlaylists = publishesPlaylists
     }
 }
 

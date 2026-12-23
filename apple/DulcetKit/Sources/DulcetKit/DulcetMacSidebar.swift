@@ -8,7 +8,7 @@ struct DulcetMacSidebar: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var rowHeight = DulcetMetrics.macSidebarRowHeight
     @ScaledMetric(relativeTo: .subheadline) private var headingHeight = DulcetMetrics.macSidebarHeadingHeight
-    @State private var playlists = DulcetLibraryWindowModel(query: .playlists)
+    @State private var playlists = DulcetLibraryWindowModel(query: .playlistsIn(.myLibrary))
     @State private var pinned = DulcetLibraryWindowModel(query: .pinned)
 
     /// The column takes more room at the accessibility text sizes: at the default width the rows'
@@ -94,6 +94,8 @@ struct DulcetMacSidebarContent {
     var hasLibrary = true
     /// The server keeps a library of the person's own, so there are two: theirs and all of the server's.
     var hasMyLibrary = false
+    /// Server Library has playlists of its own.
+    var hasServerPlaylists = false
     var offersDownloads = false
     var offersWishlist = false
     var playlists: [DulcetReaderItem] = []
@@ -103,6 +105,7 @@ struct DulcetMacSidebarContent {
         let session = store.librarySession
         hasLibrary = store.readerOwnsLibrary
         hasMyLibrary = store.myLibraryAvailable
+        hasServerPlaylists = store.hasServerPlaylists
         offersDownloads = store.downloadsEnabled
         offersWishlist = store.hasRequests
         // A list read for one account is never shown under another.
@@ -112,10 +115,11 @@ struct DulcetMacSidebarContent {
             ? pinned.filter { $0.id.providerInstanceID == account } : []
     }
 
-    init(hasLibrary: Bool = true, hasMyLibrary: Bool = false, offersDownloads: Bool = false, offersWishlist: Bool = false,
+    init(hasLibrary: Bool = true, hasMyLibrary: Bool = false, hasServerPlaylists: Bool = false, offersDownloads: Bool = false, offersWishlist: Bool = false,
          playlists: [DulcetReaderItem] = [], pinned: [DulcetReaderItem] = []) {
         self.hasLibrary = hasLibrary
         self.hasMyLibrary = hasMyLibrary
+        self.hasServerPlaylists = hasServerPlaylists
         self.offersDownloads = offersDownloads
         self.offersWishlist = offersWishlist
         self.playlists = playlists
@@ -157,7 +161,9 @@ struct DulcetMacSidebarContent {
 
     /// The pages of everything on the server, where the person has a library beside it.
     var serverRoutes: [DulcetReaderRoute] {
-        hasMyLibrary ? [.serverSection(.artists), .serverSection(.albums), .serverSection(.songs), .section(.genres)] : []
+        guard hasMyLibrary else { return [] }
+        return (hasServerPlaylists ? [.serverSection(.playlists)] : [])
+            + [.serverSection(.artists), .serverSection(.albums), .serverSection(.songs), .section(.genres)]
     }
 
     /// The entry that stands for `row`. A pinned playlist is in two sections: the one it was chosen in keeps it.

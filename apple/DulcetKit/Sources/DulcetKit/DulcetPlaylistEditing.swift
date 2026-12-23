@@ -21,13 +21,16 @@ public enum DulcetPlaylistChangeKind: String, Sendable, Hashable, CaseIterable {
 /// One edit, as the person made it. Positions are into `expected`, the entry ids of the
 /// publication the person acted on -- never a server position (§18.6).
 public enum DulcetPlaylistEdit: Sendable, Hashable {
-    case create(name: String, songs: [String])
+    /// `inServerLibrary`: everyone on the server has it from the start (spec §29.9).
+    case create(name: String, songs: [String], inServerLibrary: Bool = false)
     case rename(playlistID: String, name: String)
     case append(playlistID: String, songs: [String])
     case appendAlbum(playlistID: String, albumID: String)
     case remove(playlistID: String, indices: [Int], expected: [String])
     case move(playlistID: String, from: Int, to: Int, expected: [String])
     case delete(playlistID: String)
+    /// Puts it in the Server Library, where everyone on the server has it, or takes it out. It stays the same playlist.
+    case publish(playlistID: String, inServerLibrary: Bool)
     case withdraw(playlistID: String, change: DulcetPlaylistChangeKind)
     case chooseCreated(localID: String, playlistID: String?)
 }
@@ -241,7 +244,10 @@ public enum DulcetPlaylistPresentation {
         }
         switch result.record {
         case .pending, .compactedAway, .unchanged, .none:
-            if case let .create(name, _) = edit, result.record == .pending { return DulcetStrings.playlistCreated(name) }
+            if case let .create(name, _, _) = edit, result.record == .pending { return DulcetStrings.playlistCreated(name) }
+            if case let .publish(_, isIn) = edit, result.record != .none, result.record != .unchanged {
+                return isIn ? DulcetStrings.playlistPublished : DulcetStrings.playlistUnpublished
+            }
             if case .append = edit, result.record == .pending { return DulcetStrings.playlistAdded }
             if case .appendAlbum = edit, result.record == .pending { return DulcetStrings.playlistAdded }
             return nil
@@ -249,7 +255,9 @@ public enum DulcetPlaylistPresentation {
             if case .create = edit { return DulcetStrings.playlistNameRequired }
             if case .rename = edit { return DulcetStrings.playlistNameRequired }
             return DulcetStrings.playlistEditInvalid
-        case .notEditable: return DulcetStrings.playlistNotEditable
+        case .notEditable:
+            if case .publish = edit { return DulcetStrings.playlistPublishRefused }
+            return DulcetStrings.playlistNotEditable
         case .notCached: return DulcetStrings.playlistNotCached
         case .staleView: return DulcetStrings.playlistStaleView
         case .deleted: return DulcetStrings.playlistDeleted
@@ -288,7 +296,7 @@ public enum DulcetPlaylistPresentation {
         let playlistID: String
         switch edit {
         case let .rename(id, _), let .append(id, _), let .appendAlbum(id, _), let .remove(id, _, _),
-             let .move(id, _, _, _), let .delete(id):
+             let .move(id, _, _, _), let .delete(id), let .publish(id, _):
             playlistID = id
         case .create, .withdraw, .chooseCreated:
             return nil
@@ -413,10 +421,20 @@ public enum DulcetPlaylistPresentation {
         } else if item.hasPendingChanges {
             parts.append(DulcetStrings.playlistChangesPending)
         }
-        if !item.isEditable, let owner = item.owner, !owner.isEmpty {
-            parts.append(DulcetStrings.playlistOwnedBy(owner))
+        if !item.standing.isOwn, let maker = item.makerName {
+            parts.append(DulcetStrings.playlistOwnedBy(maker))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
+    }
+
+    /// The line under a playlist's name in a library's list: who made it, how many songs, and what has yet to
+    /// reach the server. Server Library names every maker, My Library only other people.
+    static func line(for item: DulcetReaderItem, in library: DulcetLibraryPlace) -> String {
+        let maker = library == .server || !item.standing.isOwn ? item.makerName : nil
+        let waits = item.isLocalPlaylist ? DulcetStrings.playlistNotYetOnServer
+            : item.hasPendingChanges ? DulcetStrings.playlistChangesPending : nil
+        return [maker, item.songCount.map { DulcetStrings.readerCount(.tracks, $0) }, waits]
+            .compactMap { $0 }.joined(separator: " \u{00B7} ")
     }
 }
 
@@ -608,19 +626,19 @@ public final class DulcetPlaylistEditor {
 
     /// Makes a playlist holding what the chooser is adding, and closes the chooser. As with `add`,
     /// only the chooser on screen can make one; with no addition this is the plain New Playlist.
-    public func createPlaylist(named name: String, with addition: DulcetPlaylistAddition?) {
+    public func createPlaylist(named name: String, with addition: DulcetPlaylistAddition?, inServerLibrary: Bool = false) {
         if let addition, self.addition != addition { return }
         self.addition = nil
         switch addition {
         case let .songs(songs, _):
-            perform(.create(name: name, songs: songs))
+            perform(.create(name: name, songs: songs, inServerLibrary: inServerLibrary))
         case let .album(album, _):
-            perform(.create(name: name, songs: [])) { [weak self] result in
+            perform(.create(name: name, songs: [], inServerLibrary: inServerLibrary)) { [weak self] result in
                 guard result.record == .pending, let localID = result.localID else { return }
                 self?.perform(.appendAlbum(playlistID: localID, albumID: album))
             }
         case nil:
-            perform(.create(name: name, songs: []))
+            perform(.create(name: name, songs: [], inServerLibrary: inServerLibrary))
         }
     }
 
@@ -683,6 +701,8 @@ extension DulcetReaderItem {
     /// A playlist the person can edit: their own, or one the server says is not read-only.
     public var isEditable: Bool { kind == .playlist && editable }
     public var isLocalPlaylist: Bool { kind == .playlist && local }
+    /// Who made it, as people know them; the account's name where the server gives no other.
+    var makerName: String? { [standing.ownerName, owner].compactMap { $0 }.first { !$0.isEmpty } }
     /// A pending create has a device cache ID until the server returns its real identity.
     /// Keep its display source, but never report that cache key as a server playlist context.
     var playbackSourceID: DulcetProviderItemID? { isLocalPlaylist ? nil : id }
@@ -703,6 +723,11 @@ extension DulcetStrings {
     static let playlistRename = dynamicText("playlist.rename", fallback: "Rename")
     static let playlistRenameEllipsis = dynamicText("playlist.rename.ellipsis", fallback: "Rename\u{2026}")
     static let playlistDelete = dynamicText("playlist.delete", fallback: "Delete Playlist")
+    static let playlistPublish = dynamicText("playlist.publish", fallback: "Add to Server Library")
+    static let playlistUnpublish = dynamicText("playlist.unpublish", fallback: "Remove from Server Library")
+    static let playlistPublished = dynamicText("playlist.published", fallback: "Added to Server Library.")
+    static let playlistUnpublished = dynamicText("playlist.unpublished", fallback: "Removed from Server Library.")
+    static let playlistPublishRefused = dynamicText("playlist.publish.refused", fallback: "Your account can\u{2019}t add playlists to Server Library.")
     static let playlistDeleteConfirm = dynamicText("playlist.delete.confirm", fallback: "This also deletes it from your server.")
     static func playlistDeleteQuestion(_ name: String?) -> String {
         guard let name, !name.isEmpty else { return playlistDelete }

@@ -807,7 +807,7 @@ private struct DulcetCompactShell: View {
     /// Set when a regular-width submission ends presentation, until the field is presented again.
     @State private var retainsSubmittedSearch = false
     @FocusState private var searchFieldFocused: Bool
-    @State private var sidebarPlaylists = DulcetLibraryWindowModel(query: .playlists)
+    @State private var sidebarPlaylists = DulcetLibraryWindowModel(query: .playlistsIn(.myLibrary))
     @State private var sidebarPinned = DulcetLibraryWindowModel(query: .pinned)
     @State private var chosenEntry: DulcetMacSidebarEntry.ID?
     private var places: [DulcetSidebarDestination] { store.destinations(DulcetIOSShell.places) }

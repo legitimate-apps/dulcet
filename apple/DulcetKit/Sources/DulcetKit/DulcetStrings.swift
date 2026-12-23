@@ -752,7 +752,7 @@ enum DulcetStrings {
     static let findInArtists = text("find.artists", "Find in Artists")
     static let findInFavorites = text("find.favorites", "Find in Favorites")
     static let findInPlaylist = text("find.playlist", "Find in Playlist")
-    static let findInPlaylists = text("find.playlists", "Find in All Playlists")
+    static let findInPlaylists = text("find.playlists", "Find in Playlists")
     static let readerGenres = text("reader.section.genres", "Genres")
     static let readerPlaylists = text("reader.section.playlists", "Playlists")
     static let readerFavorites = text("reader.section.favorites", "Favorites")

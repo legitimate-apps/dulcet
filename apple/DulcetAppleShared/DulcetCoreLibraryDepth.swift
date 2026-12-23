@@ -5,7 +5,7 @@ import Foundation
 extension DulcetCoreLibraryReader: DulcetLibraryDepthReading {
     func readLibraryDepth(_ completion: @escaping @MainActor (DulcetLibraryDepthState) -> Void) {
         client.libraryDepthState { state in
-            let categories = ["albums", "artists", "songs", "playlists", "downloaded", "myLibrary.recent", "myLibrary.albums", "myLibrary.artists", "myLibrary.songs", "myLibrary.playlists"]
+            let categories = ["albums", "artists", "songs", "playlists", "server.playlists", "downloaded", "myLibrary.recent", "myLibrary.albums", "myLibrary.artists", "myLibrary.songs", "myLibrary.playlists"]
             var pins = Set<String>()
             for index in 0..<state.pinCount {
                 pins.insert("\(state.pinKind(index: index))\u{0}\(state.pinRawId(index: index))")

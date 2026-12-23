@@ -6324,6 +6324,7 @@ with the artist's own songs. Album and playlist headers use the same own-collect
   `getPlaylist`, one response each, cached as seen with the entries in the server's order. A
   playlist's header carries its owner, song count, duration, cover art, comment, visibility, and
   whether this account may edit it.
+  A server with a list in each library (§29.9) also says whose library a playlist is in and who may do what.
 
 **Adding songs in one pass.** Add Songs holds an ordered pending selection while the person searches and switches
 between Search and Library. Activating a song toggles it: a picked row shows a check and speaks Added, and activating
@@ -8760,6 +8761,16 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-23 — Playlists stand in My Library and in the Server Library (`dulcetLibrary` v3, §18.6, §29.9).**
+A Dulcet Server that advertises version 3 says of every playlist whose library it is in. My Library lists the
+person's own, those shared with them by name and those they kept with +; the Server Library lists what somebody
+put there for everyone (`public`), with the maker's name. It is one playlist in either: keeping one, letting it
+go, putting it on the server and taking it out never makes a copy. Who may change the songs, the name, the
+visibility and who may delete is the server's answer per playlist and person, and the app does not work it out.
+Servers without version 3 keep the one list. In the core (SQLDelight schema v22) the six facts stand on
+`cache_playlist`, and `my_library_state` holds whether the server keeps two lists and whether the account may
+publish. **OBSERVED** in `PlaylistLibrariesTest`, against an in-process server that answers by the wire contract.
 
 **2026-12-23 — Home stands with held places from its first frame at a cold start (§16.9, §16.14).** Home's
 stored shelves are read first and by themselves; New's, and the artists of its cards, follow. OBSERVED on an
@@ -17777,6 +17788,20 @@ defines 70 as requested data not found and 0 as generic; 0 does not establish en
 A server advertising only a later version is treated as not advertising one this client
 implements. `CapabilitySet.dulcetLibraryVersion()`
 gives the same answer from a negotiated capability set.
+
+**Playlists in both libraries (version 3).** The app reads `getPlaylists` once and shows views of it:
+`playlists.mine`, `playlists.server`, and all of it where a person picks a playlist to add to. `.page` after a
+name is the list's own page, the only one that follows the text typed there. On each playlist the server states,
+for the person asking: `dulcetInLibrary` (own, shared with them by name, or kept), `dulcetShared`,
+`dulcetOwnerName`, `readonly` (the songs), `dulcetMayRename`, `dulcetMayDelete`, and `dulcetMayPublish`, which
+is whether they may flip `public` from what it is now. A field left out is false. `getDulcetLibrary` answers
+`publishesPlaylists` for an account that may put playlists in the Server Library. Somebody else's playlist is
+kept and let go with `addToDulcetLibrary` and `removeFromDulcetLibrary` and `playlistId`; its change waits in
+the favourites outbox with every other add and remove, under a key of its own, because keys that begin with
+`playlist.` are playlist edits. `public` is an ordinary detail of a playlist edit. A playlist is never listed by
+`getDulcetLibrary`, never a favourite and never rated. The first time a server says it keeps both lists, and
+whenever the right or the library clock moves, the list is read again; until then one's own playlists are
+taken to be in My Library.
 
 **One seam for the wire.** Detection, paging and add/remove go through `MyLibraryTransport`.
 `OpenSubsonicMyLibraryTransport` is the only implementation; another protocol can replace it
