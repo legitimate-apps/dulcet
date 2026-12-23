@@ -929,12 +929,6 @@ struct DulcetAccountConnectionView: View {
                 }
 #endif
                 savedServerSection
-#if os(iOS)
-                supportRow
-#endif
-                Section {
-                    signOutButton
-                }
             } else {
                 if savedServerName != nil && !isConnecting {
                     Section {
@@ -981,9 +975,15 @@ struct DulcetAccountConnectionView: View {
                     } footer: { Text(failure.recovery) }
                 }
                 if isConnecting { ProgressView(DulcetStrings.connecting).id(Self.progressRowID) }
+            }
 #if os(iOS)
-                supportRow
+            // Outside the branches above: as one row in both, going on or offline leaves its page open.
+            if store.snapshot.accountRemoval == .idle { supportRow }
 #endif
+            if store.snapshot.accountRemoval == .idle, case .connected = store.snapshot.accountConnection {
+                Section {
+                    signOutButton
+                }
             }
         }
         .formStyle(.grouped)

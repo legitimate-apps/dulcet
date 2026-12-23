@@ -131,13 +131,14 @@ COMMON = {
 PROD_KEYS = {
     "macos": COMMON | {
         "CFBundleIconFile", "CFBundleIconName", "LSApplicationCategoryType", "LSMinimumSystemVersion",
-        "NSHumanReadableCopyright",
+        "NSHumanReadableCopyright", "SKIncludeConsumableInAppPurchaseHistory",
     },
     "ios": COMMON | {
         "LSRequiresIPhoneOS", "UIBackgroundModes", "UILaunchScreen",
         "UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations~ipad",
         "CFBundleIcons", "CFBundleIcons~ipad", "MinimumOSVersion", "UIDeviceFamily",
         "UIRequiredDeviceCapabilities", "UTExportedTypeDeclarations",
+        "SKIncludeConsumableInAppPurchaseHistory",
     },
 }
 

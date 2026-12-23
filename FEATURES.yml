@@ -8134,7 +8134,7 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "reason": "DulcetSupportTests (DulcetKit, 9 tests against a scripted App Store) cover a missing store list, a purchase, cancel, failure, an unverified answer, approval that comes later, expiry, a tip remembered across launches, and its refund as an event or from the history. The Settings pane was looked at in light and dark in a native window with scripted products. No purchase has been made in the Mac app.",
+          "reason": "DulcetSupportTests (DulcetKit, 17 tests against a scripted App Store) cover a missing store list, a purchase the store's list trails, cancel, failure, an unverified answer, approval that comes later, expiry, an old ending beside a newer plan, a failed payment, a tip remembered across launches, its refund as an event or from the history, and the row while a saved server reconnects or fails. The Settings pane was looked at in light and dark in a native window with scripted products. No purchase has been made in the Mac app.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "support-store-purchase",
@@ -8143,7 +8143,7 @@
         },
         "ios": {
           "status": "partial",
-          "reason": "DulcetSupportTests (DulcetKit, 9 tests against a scripted App Store) cover a missing store list, a purchase, cancel, failure, an unverified answer, approval that comes later, expiry, a tip remembered across launches, and its refund as an event or from the history. DulcetSupportUITests passed step by step on an iPhone 18 Pro simulator, buying from a local store file: the row, names and prices, a monthly plan and its thank-you, a plan that ended, and a tip that waited for approval; with a store that lists nothing there is no row. A refund is not proven in the app, because the local store does not report one to it.",
+          "reason": "DulcetSupportTests (DulcetKit, 17 tests against a scripted App Store) cover a missing store list, a purchase the store's list trails, cancel, failure, an unverified answer, approval that comes later, expiry, an old ending beside a newer plan, a failed payment, a tip remembered across launches, its refund as an event or from the history, and the row while a saved server reconnects or fails. DulcetSupportUITests passed step by step on an iPhone 18 Pro simulator, buying from a local store file: the row, names and prices, a monthly plan and its thank-you, a plan that ended, and a tip that waited for approval; with a store that lists nothing there is no row. The same run showed a tip refunded and the ask back, a smaller plan picked for next month with both prices, and a failed payment with nothing on sale beside it, before and after a new launch.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "support-store-purchase",
@@ -8152,7 +8152,7 @@
         },
         "ipados": {
           "status": "partial",
-          "reason": "DulcetSupportTests (DulcetKit, 9 tests against a scripted App Store) cover a missing store list, a purchase, cancel, failure, an unverified answer, approval that comes later, expiry, a tip remembered across launches, and its refund as an event or from the history. DulcetSupportUITests passed step by step on an iPad Pro 11-inch (M5) simulator, buying from a local store file: the row, names and prices, a monthly plan and its thank-you, a plan that ended, and a tip that waited for approval; with a store that lists nothing there is no row. A refund is not proven in the app, because the local store does not report one to it.",
+          "reason": "DulcetSupportTests (DulcetKit, 17 tests against a scripted App Store) cover a missing store list, a purchase the store's list trails, cancel, failure, an unverified answer, approval that comes later, expiry, an old ending beside a newer plan, a failed payment, a tip remembered across launches, its refund as an event or from the history, and the row while a saved server reconnects or fails. DulcetSupportUITests passed step by step on an iPad Pro 11-inch (M5) simulator, buying from a local store file: the row, names and prices, a monthly plan and its thank-you, a plan that ended, and a tip that waited for approval; with a store that lists nothing there is no row. That run came before the refund, changed-plan and failed-payment steps were added, which have passed on iPhone only.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "support-store-purchase",

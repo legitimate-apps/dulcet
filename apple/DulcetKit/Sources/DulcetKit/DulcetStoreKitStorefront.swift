@@ -32,27 +32,43 @@ public final class DulcetStoreKitStorefront: DulcetSupportStorefront {
                   productIDs.monthly.contains(transaction.productID),
                   transaction.revocationDate == nil, !transaction.isUpgraded else { continue }
             if let end = latest?.periodEnds, end >= transaction.expirationDate ?? .distantPast { continue }
-            var renews = true
-            if let status = await transaction.subscriptionStatus {
-                guard Self.isInForce(status.state) else { continue }
-                if case let .verified(renewal) = status.renewalInfo { renews = renewal.willAutoRenew }
-            }
-            latest = DulcetSupportPlan(
-                productID: transaction.productID, periodEnds: transaction.expirationDate, renews: renews
-            )
+            let status = await transaction.subscriptionStatus
+            if let status, !Self.isInForce(status.state) { continue }
+            latest = Self.plan(transaction, status: status, styles: priceStyles)
         }
-        return latest
+        if let latest { return latest }
+        return await planBeingRetried()
     }
 
-    public func refundedTips() async -> Set<String> {
-        var refunded: Set<String> = []
-        // The history leaves out a finished tip unless it was refunded or revoked.
-        for await result in StoreKit.Transaction.all {
-            guard case let .verified(transaction) = result, transaction.productID == productIDs.tip,
-                  transaction.revocationDate != nil else { continue }
-            refunded.insert(String(transaction.id))
+    /// The entitlements leave out a plan whose payment failed, so its status is asked for.
+    private func planBeingRetried() async -> DulcetSupportPlan? {
+        for productID in productIDs.monthly {
+            guard case let .verified(transaction) = await StoreKit.Transaction.latest(for: productID),
+                  let status = await transaction.subscriptionStatus, status.state == .inBillingRetryPeriod,
+                  case let .verified(unpaid) = status.transaction else { continue }
+            return Self.plan(unpaid, status: status, styles: priceStyles)
         }
-        return refunded
+        return nil
+    }
+
+    public func hasEnded(_ purchase: DulcetSupportTransaction) async -> Bool {
+        guard case let .verified(latest) = await StoreKit.Transaction.latest(for: purchase.productID) else { return false }
+        if String(latest.id) == purchase.id, latest.revocationDate != nil || latest.isUpgraded { return true }
+        // Just after someone returns, the status can still be that of their earlier plan.
+        guard let status = await latest.subscriptionStatus, case let .verified(judged) = status.transaction,
+              String(judged.id) == purchase.id else { return false }
+        return !Self.isInForce(status.state)
+    }
+
+    public func tipHistory() async -> DulcetSupportTipHistory {
+        var history = DulcetSupportTipHistory()
+        // Finished tips are in it because Info.plist sets SKIncludeConsumableInAppPurchaseHistory.
+        for await result in StoreKit.Transaction.all {
+            guard case let .verified(transaction) = result, transaction.productID == productIDs.tip else { continue }
+            let id = String(transaction.id)
+            if transaction.revocationDate == nil { history.standing.insert(id) } else { history.refunded.insert(id) }
+        }
+        return history
     }
 
     public func purchase(
@@ -62,7 +78,7 @@ public final class DulcetStoreKitStorefront: DulcetSupportStorefront {
         do {
             let result = if let action { try await action(product) } else { try await product.purchase() }
             switch result {
-            case let .success(.verified(transaction)): return .completed(Self.recorded(transaction))
+            case let .success(.verified(transaction)): return .completed(Self.recorded(transaction, styles: priceStyles))
             case .success(.unverified): return .unverified
             case .pending: return .pending
             case .userCancelled: return .cancelled
@@ -90,7 +106,10 @@ public final class DulcetStoreKitStorefront: DulcetSupportStorefront {
             let statuses = Task {
                 for await status in Product.SubscriptionInfo.Status.updates {
                     if case let .verified(transaction) = status.transaction, !Self.isInForce(status.state) {
-                        continuation.yield(.planEnded(transaction.productID))
+                        let isRetrying = status.state == .inBillingRetryPeriod
+                        continuation.yield(.planEnded(
+                            Self.recorded(transaction), retrying: isRetrying ? Self.plan(transaction, status: status) : nil
+                        ))
                     } else {
                         continuation.yield(.planChanged)
                     }
@@ -105,6 +124,39 @@ public final class DulcetStoreKitStorefront: DulcetSupportStorefront {
 
     private nonisolated static func isInForce(_ state: Product.SubscriptionInfo.RenewalState) -> Bool {
         state == .subscribed || state == .inGracePeriod
+    }
+
+    private typealias PriceStyles = [String: Decimal.FormatStyle.Currency]
+
+    /// How the App Store writes each product's price, so a charged price reads like a listed one.
+    private var priceStyles: PriceStyles { products.mapValues(\.priceFormatStyle) }
+
+    private nonisolated static func price(
+        _ amount: Decimal?, in currency: Locale.Currency?, of productID: String, styles: PriceStyles
+    ) -> String? {
+        guard let amount, let currency else { return nil }
+        if let style = styles[productID], style.currencyCode == currency.identifier { return amount.formatted(style) }
+        return amount.formatted(.currency(code: currency.identifier))
+    }
+
+    private nonisolated static func plan(
+        _ transaction: StoreKit.Transaction, status: Product.SubscriptionInfo.Status?, styles: PriceStyles = [:]
+    ) -> DulcetSupportPlan {
+        var renewal = DulcetSupportPlan.Renewal.unknown
+        if case let .verified(info) = status?.renewalInfo {
+            let next = info.autoRenewPreference ?? transaction.productID
+            renewal = info.willAutoRenew
+                ? .renews(productID: next, price: price(info.renewalPrice, in: info.currency, of: next, styles: styles))
+                : .ends
+        }
+        return DulcetSupportPlan(
+            productID: transaction.productID, purchased: transaction.purchaseDate,
+            periodEnds: transaction.expirationDate,
+            price: price(transaction.price, in: transaction.currency, of: transaction.productID, styles: styles),
+            renewal: renewal,
+            hasPaymentProblem: status?.state == .inGracePeriod || status?.state == .inBillingRetryPeriod,
+            isInForce: status.map { isInForce($0.state) } ?? true
+        )
     }
 
     private nonisolated static func offer(_ product: Product) -> DulcetSupportOffer {
@@ -135,10 +187,14 @@ public final class DulcetStoreKitStorefront: DulcetSupportStorefront {
         }
     }
 
-    private nonisolated static func recorded(_ transaction: StoreKit.Transaction) -> DulcetSupportTransaction {
+    private nonisolated static func recorded(
+        _ transaction: StoreKit.Transaction, styles: PriceStyles = [:]
+    ) -> DulcetSupportTransaction {
         DulcetSupportTransaction(
-            id: String(transaction.id), productID: transaction.productID, expires: transaction.expirationDate,
-            isRevoked: transaction.revocationDate != nil, isUpgraded: transaction.isUpgraded,
+            id: String(transaction.id), productID: transaction.productID, purchased: transaction.purchaseDate,
+            expires: transaction.expirationDate,
+            price: price(transaction.price, in: transaction.currency, of: transaction.productID, styles: styles),
+            isRenewal: transaction.reason == .renewal, isRevoked: transaction.revocationDate != nil, isUpgraded: transaction.isUpgraded,
             finish: { await transaction.finish() }
         )
     }

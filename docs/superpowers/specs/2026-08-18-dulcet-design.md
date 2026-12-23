@@ -6762,16 +6762,34 @@ Dulcet is free and complete. Someone who likes it can leave a one-time tip or su
 iPhone, iPad and Mac. Neither unlocks anything, and no other code may ask whether someone has paid.
 
 - **Where it lives.** One row near the end of Settings (a pane of the Settings window on a Mac), present
-  once a server has been connected. Never a popup, badge, banner or reminder. Apple TV has none.
+  once a server has been connected and for as long as one is saved, whatever its connection is doing.
+  Someone with a plan or a remembered tip keeps the row with no server at all. Never a popup, badge,
+  banner or reminder. Apple TV has none.
 - **What it offers.** Four App Store products named after the build's own bundle identifier: `.tip`
   (consumable) and `.support.monthly.small`, `.medium` and `.large` (one subscription group). Names,
   prices and periods are read from the App Store and never written in the app. While it lists nothing,
-  the row is absent and no error is shown.
+  the row is absent and no error is shown, except to someone with a plan, who always keeps it.
 - **After someone supports.** With a monthly plan running, the row reads "Thank You" and its page shows
-  the plan, when it renews or ends, and the way to manage or cancel it, with nothing to buy. When the plan
-  ends or is refunded the choices return. A tip leaves no entitlement, so its transaction id is
+  the plan, when it renews or ends, and the way to manage or cancel it, with nothing to buy. The price
+  beside the plan is the one its own transaction records, and what comes next is the App Store's renewal
+  product and renewal price, shown when either differs. Today's list price never stands for either. When
+  the plan ends or is refunded the choices return. A tip leaves no entitlement, so its transaction id is
   kept on the device; the row then reads "Thank You" there too, and the choices stay on the page. A
-  refund takes back only its own tip.
+  refund takes back only its own tip. From iOS 18 and macOS 15 the App Store's history lists tips too
+  (`SKIncludeConsumableInAppPurchaseHistory`), so a tip left on another device or before a reinstall is
+  known here, and a refund is seen the next time the app comes back. On older systems a standing tip is
+  known only where it was left.
+- **Just bought.** The App Store's list can trail a purchase, so a plan bought or approved is kept until
+  the list has it or something later, or until it expires, is refunded, is upgraded away or is reported
+  over. What ended is matched by when its period was bought, so an old ending never clears a newer plan
+  for the same amount.
+- **A payment that fails.** While the App Store retries a card after any grace period, nothing is
+  running: the page gives no thanks, says there is a payment problem with the plan, keeps Manage
+  Subscription and sells nothing. In a grace period the thanks stay beside the same notice.
+- **Waiting for approval.** The page names what was asked for, and that row cannot be bought again. Only
+  that product's own purchase clears the wait, never a renewal. The App Store never reports a refusal, so
+  the notice says "if", the row can be tapped again once the page is opened anew, and the wait is not kept
+  across launches.
 - **Purchases.** Dulcet listens for transactions from launch, so one that is approved, renewed or refunded
   elsewhere is recorded with Settings closed. Every verified transaction is finished. One whose signature
   does not check out is neither thanked for nor finished. Cancelling says nothing.

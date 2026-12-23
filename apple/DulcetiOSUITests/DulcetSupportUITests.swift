@@ -34,9 +34,9 @@ final class DulcetSupportUITests: XCTestCase {
         return session
     }
 
-    /// The whole life of the page: the ask, a monthly plan, its end while the app is away, and a tip
-    /// that waits for approval. A refund is not here: the local store marks the tip refunded but
-    /// tells the app nothing, neither as an update nor in its history.
+    /// The whole life of the page: the ask, a monthly plan, its end while the app is away, a tip that
+    /// waits for approval, and its refund. The local store sends the app nothing for a refund; it is
+    /// read from the purchase history when the app comes back.
     @MainActor
     func testSupportingDulcetFromSettings() async throws {
         let app = Self.launchSignedIn()
@@ -74,30 +74,89 @@ final class DulcetSupportUITests: XCTestCase {
         try session.expireSubscription(productIdentifier: "com.legitimateapps.dulcet.dev.support.monthly.small")
         // The local store tells the running app nothing, and its entitlements trail by some seconds.
         // The app reads them each time it comes back, so come back until it has heard.
-        XCTAssertTrue(comesBackToTheChoices(app), "A plan that ended must bring the choices back when the app is opened again")
+        XCTAssertTrue(comesBack(app, to: app.navigationBars["Support Dulcet"]), "A plan that ended must bring the choices back when the app is opened again")
 
         session.askToBuyEnabled = true
         let tip = app.buttons["dulcet.support.offer.tip"].firstMatch
         try await reveal(tip, in: app)
         tip.tap()
         XCTAssertTrue(app.descendants(matching: .any)["dulcet.support.waiting"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertFalse(tip.isEnabled, "A tip that waits must not be asked for twice")
         capture("waiting")
         let asked = try XCTUnwrap(session.allTransactions().first { $0.pendingAskToBuyConfirmation })
         try session.approveAskToBuyTransaction(identifier: asked.identifier)
         XCTAssertTrue(app.navigationBars["Thank You"].waitForExistence(timeout: 20), "An approved tip must be thanked for")
         capture("tipped")
+
+        let given = try XCTUnwrap(session.allTransactions().first { $0.productIdentifier == "com.legitimateapps.dulcet.dev.tip" })
+        try session.refundTransaction(identifier: given.identifier)
+        XCTAssertTrue(comesBack(app, to: app.navigationBars["Support Dulcet"]), "A refunded tip must bring the ask back")
+        capture("refunded")
     }
 
-    /// Leaves the app and returns, up to five times, until its page asks again.
+    /// A smaller plan picked for next month, then a payment the App Store cannot take. The first page
+    /// has to say what will really be charged; the second must neither thank nor sell again.
     @MainActor
-    private func comesBackToTheChoices(_ app: XCUIApplication) -> Bool {
-        let choices = app.navigationBars["Support Dulcet"]
-        for _ in 0..<5 where !choices.exists {
+    func testAPlanThatChangesAndThenCannotBePaid() async throws {
+        let ids = "com.legitimateapps.dulcet.dev.support.monthly."
+        try await session.buyProduct(identifier: ids + "medium")
+        let app = Self.launchSignedIn()
+        openSettings(in: app)
+        let row = app.descendants(matching: .any)["dulcet.account.support"].firstMatch
+        try await reveal(row, in: app)
+        row.tap()
+        let manage = app.buttons["dulcet.support.manage"].firstMatch
+        XCTAssertTrue(manage.waitForExistence(timeout: 20))
+
+        try await session.buyProduct(identifier: ids + "small")
+        let next = app.descendants(matching: .any)["dulcet.support.next.plan"].firstMatch
+        XCTAssertTrue(comesBack(app, to: next), "A smaller plan for next month must be named")
+        capture("downgrade")
+        XCTAssertTrue(says(app, "dulcet.support.plan", "Medium Monthly Support"))
+        XCTAssertTrue(says(app, "dulcet.support.plan", "$4.99 per month"), "The plan in force keeps its own price")
+        XCTAssertTrue(says(app, "dulcet.support.next.plan", "Small Monthly Support"))
+        XCTAssertTrue(says(app, "dulcet.support.next.price", "$0.99 per month"))
+
+        session.shouldEnterBillingRetryOnRenewal = true
+        try session.forceRenewalOfSubscription(productIdentifier: ids + "medium")
+        let problem = app.descendants(matching: .any)["dulcet.support.problem"].firstMatch
+        XCTAssertTrue(comesBack(app, to: problem), "A payment being retried must be shown")
+        capture("payment-problem")
+        XCTAssertTrue(app.navigationBars["Support Dulcet"].exists)
+        XCTAssertTrue(manage.exists)
+        for offer in ["tip", "small", "medium", "large"] {
+            XCTAssertFalse(app.buttons["dulcet.support.offer.\(offer)"].exists, "\(offer) must not be sold beside an unpaid plan")
+        }
+
+        // A new launch has only the App Store's own record to go by.
+        app.terminate()
+        let relaunched = Self.launchSignedIn(["-dulcet-debug-dark-mode"])
+        openSettings(in: relaunched)
+        let again = relaunched.descendants(matching: .any)["dulcet.account.support"].firstMatch
+        try await reveal(again, in: relaunched)
+        XCTAssertEqual(again.label, "Support Dulcet")
+        again.tap()
+        XCTAssertTrue(relaunched.descendants(matching: .any)["dulcet.support.problem"].firstMatch.waitForExistence(timeout: 20))
+        capture("payment-problem-dark")
+    }
+
+    /// Whether a row of the plan reads `text`; the system may merge a row's name and value.
+    @MainActor
+    private func says(_ app: XCUIApplication, _ row: String, _ text: String) -> Bool {
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND (label CONTAINS %@ OR value CONTAINS %@)", row, text, text
+        )).firstMatch.exists
+    }
+
+    /// Leaves the app and returns, up to five times, until its page shows `element`.
+    @MainActor
+    private func comesBack(_ app: XCUIApplication, to element: XCUIElement) -> Bool {
+        for _ in 0..<5 where !element.exists {
             XCUIDevice.shared.press(.home)
             app.activate()
-            _ = choices.waitForExistence(timeout: 6)
+            _ = element.waitForExistence(timeout: 6)
         }
-        return choices.exists
+        return element.exists
     }
 
     /// A build whose store record lists nothing shows no trace.

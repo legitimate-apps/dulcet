@@ -144,6 +144,7 @@ PROD_TARGETS = {
         "keys": BUNDLE_KEYS | {
             "CFBundleIconFile", "CFBundleIconName", "LSApplicationCategoryType",
             "LSMinimumSystemVersion", "NSHumanReadableCopyright",
+            "SKIncludeConsumableInAppPurchaseHistory",
         },
         "settings": SIGNING_SETTINGS | {
             "PRODUCT_MODULE_NAME", "CODE_SIGN_ENTITLEMENTS", "ENABLE_HARDENED_RUNTIME",
@@ -157,6 +158,7 @@ PROD_TARGETS = {
             "LSRequiresIPhoneOS", "UIBackgroundModes", "UILaunchScreen",
             "UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations~ipad",
             "UTExportedTypeDeclarations", "UIApplicationSceneManifest",
+            "SKIncludeConsumableInAppPurchaseHistory",
         },
         "settings": SIGNING_SETTINGS | {"TARGETED_DEVICE_FAMILY", "DULCET_SYSTEM_ENTITLEMENTS_FILE", "CODE_SIGN_ENTITLEMENTS", "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]"},
     },

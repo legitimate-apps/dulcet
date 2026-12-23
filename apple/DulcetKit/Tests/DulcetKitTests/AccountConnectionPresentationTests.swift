@@ -2028,7 +2028,7 @@ func aRowsDownloadStateFollowsTheControllerAndIsRedrawnWhenItChanges() {
 }
 
 @MainActor
-private final class ControlledAccountConnector: DulcetAccountConnecting {
+final class ControlledAccountConnector: DulcetAccountConnecting {
     let operation = ControlledAccountOperation()
     private(set) var requests: [DulcetAccountConnectRequest] = []
     private var completion: (@MainActor (DulcetAccountConnectOutcome) -> Void)?
@@ -2049,7 +2049,7 @@ private final class ControlledAccountConnector: DulcetAccountConnecting {
 }
 
 @MainActor
-private final class ControlledAccountOperation: DulcetAccountConnectOperation {
+final class ControlledAccountOperation: DulcetAccountConnectOperation {
     private(set) var cancelCount = 0
 
     func cancel() {
