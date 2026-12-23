@@ -637,7 +637,9 @@ final class DulcetShelfPageModel {
         showsLate = nil
         store.bringArtwork(stored?.pictures ?? [])
         store.bringStoredArtwork(pictures(width: width, scale: scale, accessibilityText: accessibilityText),
-                                 within: DulcetShelfPageMetrics.firstPicturesLimit)
+                                 // The file's own pictures are in memory by now. One it lacks comes in its
+                                 // place: the first frame of the app is not held back for it.
+                                 within: stored?.pictures.isEmpty == false ? .zero : DulcetShelfPageMetrics.firstPicturesLimit)
         show(store: store, width: width, scale: scale)
     }
 

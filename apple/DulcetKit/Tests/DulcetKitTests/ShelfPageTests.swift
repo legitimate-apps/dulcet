@@ -161,7 +161,8 @@ struct ShelfPageModelTests {
         let page = try #require(next.homePage)
         #expect(!page.isReady && !page.layout.held.isEmpty)
         page.showStored(store: store, width: 402, scale: 3, accessibilityText: false)
-        #expect(page.isReady)
+        // Read on a thread of its own; the page never waits for it.
+        try await wait { page.isReady }
         #expect(page.layout.shown == shown.layout.shown && page.picks == shown.picks)
         #expect(page.drawn.mapValues(\.items) == shown.drawn.mapValues(\.items))
 
