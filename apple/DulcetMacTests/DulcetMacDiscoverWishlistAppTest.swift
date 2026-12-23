@@ -103,8 +103,6 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     }
     private func search(_ query: String = "Fixture", in app: HostedApp) async throws {
         try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.search")
-        // Switching scopes also returns a retained metadata page to the query root.
-        if let local = app.firstElement(where: { app.label($0) == "Your server" }) { try app.press(local, named: "Your server") }
         let everywhere = try await app.element(timeout: .seconds(15), described: "Everywhere") { app.label($0) == "Everywhere" }
         try app.press(everywhere, named: "Everywhere")
         try await type(query, in: app)
@@ -678,7 +676,11 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         // way a person does: back to the control before this one, then onto it with Tab.
         try send("\u{19}", code: 48, modifiers: .shift)
         try await waitUntil(timeout: .seconds(3), "Shift-Tab must leave \(identifier)") { !focused() }
-        try send("\t", code: 48)
+        // Before a page's first control stand the window's own: from the sidebar the toolbar comes first.
+        for _ in 0..<12 where !focused() {
+            try send("\t", code: 48)
+            try await Task.sleep(for: .milliseconds(100))
+        }
         try await waitUntil(timeout: .seconds(3), "Tab must reach \(identifier)") { focused() }
         print("DISCOVER_MAC_KEYBOARD identifier=\(identifier) focused=\(focused()) keyWindow=\(NSApp.keyWindow === app.window) responder=\(String(describing: app.window.firstResponder))")
         try send(key, code: code)

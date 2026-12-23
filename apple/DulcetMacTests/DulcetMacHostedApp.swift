@@ -358,7 +358,14 @@ final class HostedApp {
             return
         }
         let row = ["albums", "artists", "playlists"].contains(section) ? "dulcet.sidebar.myLibrary.\(section)" : identifier
-        _ = try selectTableRow(try await element(identifiedBy: row, timeout: .seconds(10)))
+        let found = try await element(identifiedBy: row, timeout: .seconds(10))
+        // Selecting the lit row again tells the app nothing; a click on it returns to its first page.
+        let lit = store.sidebarRow
+        _ = try selectTableRow(found)
+        if store.sidebarRow == lit, store.selectedDestination != .library, !store.readerPath.isEmpty {
+            let place = try frame(found)
+            try click(atScreenPoint: NSPoint(x: place.midX, y: place.midY))
+        }
         if store.selectedDestination == .library { try await goBack(toPageWith: nil) }
     }
 
