@@ -262,6 +262,12 @@ struct DulcetSystemScrollChrome: ViewModifier {
     }
 }
 
+/// The room a page ends with for the status that floats at its foot.
+private struct DulcetPageStatusRoom: View {
+    @ScaledMetric(relativeTo: .subheadline) private var height = DulcetSpacing.xxl
+    var body: some View { Color.clear.frame(height: height).accessibilityHidden(true).allowsHitTesting(false) }
+}
+
 /// The account's status (offline, connection failed) as a bar over the page's top edge. On the
 /// 26 systems content starts below it and scrolls under it with the native scroll-edge effect;
 /// earlier systems inset the page the same way, under an opaque status.
@@ -315,6 +321,18 @@ extension View {
     /// condition and offers its retry, so the page says it once.
     func dulcetAccountStatusBar(serverReadFailed: Bool = false, floats: Bool = false) -> some View {
         modifier(DulcetAccountStatusBar(serverReadFailed: serverReadFailed, floats: floats))
+    }
+
+    /// A line about the page that comes and goes by itself. Where fingers and pointers aim at the
+    /// rows it floats at the page's foot, so it moves none of them, and the page always ends with
+    /// room for it. Apple TV, which has a focus and no pointer, states it above the page.
+    func dulcetPageStatus<Status: View>(keepsRoom: Bool = true, @ViewBuilder _ status: () -> Status) -> some View {
+#if os(tvOS)
+        safeAreaInset(edge: .top, spacing: 0, content: status)
+#else
+        safeAreaInset(edge: .bottom, spacing: 0) { if keepsRoom { DulcetPageStatusRoom() } }
+            .overlay(alignment: .bottom, content: status)
+#endif
     }
 }
 

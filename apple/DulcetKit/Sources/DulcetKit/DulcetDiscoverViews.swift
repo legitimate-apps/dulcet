@@ -17,6 +17,9 @@ public struct DulcetDiscoverSearchView: View {
     }
     public var body: some View {
         results
+        .dulcetDiscoverConnection(model.publication.map(status) ?? .init(age: nil, error: nil, connection: "online")) {
+            model.reader.setQuery(query)
+        }
         .dulcetForeground(.primaryTextOnWindow)
         .onChange(of: query) { _, query in model.reader.setQuery(query) }
         .onAppear { model.open(); model.reader.setQuery(query) }
@@ -27,6 +30,15 @@ public struct DulcetDiscoverSearchView: View {
         // is in use.
         .dulcetNavigationTitle(DulcetStrings.search)
 #endif
+    }
+    private func status(_ publication: DulcetDiscoverPublication) -> DulcetDiscoverStatus {
+        let statuses = publication.groups.map {
+            DulcetDiscoverStatus(age: $0.page?.age, error: $0.error, connection: publication.connection)
+        }
+        return statuses.first(where: \.serverReadFailed)
+            ?? statuses.first(where: { $0.error?.code == "rate-limited" })
+            ?? statuses.first(where: { $0.notice != nil || $0.ageText != nil })
+            ?? DulcetDiscoverStatus(age: nil, error: nil, connection: publication.connection)
     }
     private var results: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
@@ -39,14 +51,7 @@ public struct DulcetDiscoverSearchView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: DulcetSpacing.md) {
                     if let publication = model.publication {
-                        let statuses = publication.groups.map {
-                            DulcetDiscoverStatus(age: $0.page?.age, error: $0.error, connection: publication.connection)
-                        }
-                        let status = statuses.first(where: \.serverReadFailed)
-                            ?? statuses.first(where: { $0.error?.code == "rate-limited" })
-                            ?? statuses.first(where: { $0.notice != nil || $0.ageText != nil })
-                            ?? DulcetDiscoverStatus(age: nil, error: nil, connection: publication.connection)
-                        DulcetDiscoverStatusView(status: status) { model.reader.setQuery(query) }
+                        DulcetDiscoverStatusView(status: status(publication)) { model.reader.setQuery(query) }
                         ForEach(publication.groups, id: \.kind) { group in
                             VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
                                 Text(groupTitle(group.kind)).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
@@ -129,13 +134,9 @@ struct DulcetDiscoverStatusView: View {
     }
 
     var body: some View {
-        if let store, let indicator = store.readerConnectionIndicator(serverReadFailed: status.serverReadFailed) {
-            DulcetConnectionStatus(indicator: indicator, identifier: prefix + ".connection",
-                retryIdentifier: prefix + ".retry", retry: {
-                    if store.readerConnectionIndicator() != nil {
-                        dulcetReaderRetry(store)
-                    } else { retry() }
-                })
+        // The connection has its line at the page's foot (`dulcetDiscoverConnection`).
+        if store?.readerConnectionIndicator(serverReadFailed: status.serverReadFailed) != nil {
+            EmptyView()
         } else if current.showsRefreshStatus(isSettlingConnection: store?.librarySession?.isSettlingConnection == true) {
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                 if let notice = current.notice {
@@ -160,6 +161,31 @@ struct DulcetDiscoverStatusView: View {
     }
 }
 
+private struct DulcetDiscoverConnectionLine: View {
+    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
+    let status: DulcetDiscoverStatus
+    let prefix: String
+    let retry: () -> Void
+
+    var body: some View {
+        if let store {
+            DulcetConnectionStatus(indicator: store.readerConnectionIndicator(serverReadFailed: status.serverReadFailed),
+                identifier: prefix + ".connection", retryIdentifier: prefix + ".retry", retry: {
+                    if store.readerConnectionIndicator() != nil {
+                        dulcetReaderRetry(store)
+                    } else { retry() }
+                }, accountBannerStyle: .page)
+        }
+    }
+}
+
+extension View {
+    func dulcetDiscoverConnection(_ status: DulcetDiscoverStatus, prefix: String = "discover",
+                                  retry: @escaping () -> Void) -> some View {
+        dulcetPageStatus { DulcetDiscoverConnectionLine(status: status, prefix: prefix, retry: retry) }
+    }
+}
+
 struct DulcetDiscoverDetailView: View {
     @State private var model: DulcetDiscoverModel
     @State private var detail: DulcetDiscoverDetailModel
@@ -181,11 +207,14 @@ struct DulcetDiscoverDetailView: View {
     private var item: DulcetDiscoverItem? {
         switch destination { case .artist: detail.artist?.item; case .album: detail.album?.item; case let .item(item, _): item }
     }
+    private var status: DulcetDiscoverStatus {
+        .init(age: detail.artist?.albums.age ?? detail.album?.tracks.age, error: detail.error,
+              connection: model.publication?.connection ?? "online")
+    }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DulcetSpacing.md) {
-                DulcetDiscoverStatusView(status: .init(age: detail.artist?.albums.age ?? detail.album?.tracks.age,
-                    error: detail.error, connection: model.publication?.connection ?? "online")) { detail.load(destination) }
+                DulcetDiscoverStatusView(status: status) { detail.load(destination) }
                 if let item {
 #if os(macOS)
                     header(item)
@@ -230,6 +259,7 @@ struct DulcetDiscoverDetailView: View {
 #endif
             .padding(DulcetSpacing.md).frame(maxWidth: .infinity, alignment: .leading)
         }
+        .dulcetDiscoverConnection(status) { detail.load(destination) }
         .dulcetForeground(.primaryTextOnWindow)
 #if os(macOS)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
