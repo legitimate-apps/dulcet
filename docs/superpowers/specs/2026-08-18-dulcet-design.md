@@ -8711,7 +8711,7 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
-**2026-12-23 — Dulcet Server lists every song in any order (§29.4).** Beyond 10,000 songs a client had only
+**2026-12-23 — Dulcet Server lists every song in any order (§29.1).** Beyond 10,000 songs a client had only
 the server's title order. `dulcetSongSort` version 1 adds `dulcetSort` to the `search3` request that lists
 every song: title, time, artist, album, genre, plays and last played, each both ways. The server works an
 order out once, keeps the songs' row numbers in memory and cuts every page from them. An order is kept for
