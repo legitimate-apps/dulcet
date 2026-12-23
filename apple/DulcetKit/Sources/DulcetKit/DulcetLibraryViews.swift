@@ -741,6 +741,8 @@ enum DulcetTrackRowSurface {
 #if os(macOS)
     /// The same row while the keyboard is elsewhere.
     case unfocusedSelection
+    /// Search's best matches and recent searches.
+    case plate
 #endif
 
     var primaryPair: DulcetRegisteredContrastPair {
@@ -751,6 +753,7 @@ enum DulcetTrackRowSurface {
         case .selection: .labelOnAccentFill
 #if os(macOS)
         case .unfocusedSelection: .primaryTextOnUnfocusedSelection
+        case .plate: .primaryTextOnPlate
 #endif
         }
     }
@@ -763,6 +766,7 @@ enum DulcetTrackRowSurface {
         case .selection: .labelOnAccentFill
 #if os(macOS)
         case .unfocusedSelection: .secondaryTextOnUnfocusedSelection
+        case .plate: .secondaryTextOnPlate
 #endif
         }
     }

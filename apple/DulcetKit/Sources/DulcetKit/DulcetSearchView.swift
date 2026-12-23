@@ -840,7 +840,7 @@ struct DulcetSearchView: View {
         let row = readerRow(result.id)
         let downloadState = store.downloadState(for: track)
 #if os(macOS)
-        let surface: DulcetTrackRowSurface = isCard ? .unfocusedSelection : .window
+        let surface: DulcetTrackRowSurface = isCard ? .plate : .window
 #else
         let surface = DulcetTrackRowSurface.window
 #endif
@@ -1181,10 +1181,10 @@ private struct DulcetSearchResultIdentity: View {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(result.displayTitle)
                             .font(DulcetSongRowMetrics.coverRowTitleFont)
-                            .dulcetForeground(DulcetTrackRowSurface.unfocusedSelection.primaryPair)
+                            .dulcetForeground(DulcetTrackRowSurface.plate.primaryPair)
                         Text(subtitle)
                             .font(DulcetSongRowMetrics.coverRowDetailFont)
-                            .dulcetForeground(DulcetTrackRowSurface.unfocusedSelection.secondaryPair)
+                            .dulcetForeground(DulcetTrackRowSurface.plate.secondaryPair)
                     }
                     .lineLimit(1)
                     Spacer(minLength: 0)
@@ -1195,7 +1195,7 @@ private struct DulcetSearchResultIdentity: View {
             .accessibilityLabel(DulcetStrings.searchResultAccessibility(
                 title: result.displayTitle, subtitle: result.spokenSubtitle, kind: result.kind.displayTitle))
             .accessibilityIdentifier("dulcet.search.top.\(place)")
-            DulcetMacRowMore(title: result.displayTitle, pair: DulcetTrackRowSurface.unfocusedSelection.secondaryPair, identifier: "dulcet.search.more.\(place)") {
+            DulcetMacRowMore(title: result.displayTitle, pair: DulcetTrackRowSurface.plate.secondaryPair, identifier: "dulcet.search.more.\(place)") {
                 menuItems
             }
         }

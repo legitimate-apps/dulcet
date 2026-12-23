@@ -49,9 +49,11 @@ struct DulcetMacShowsPageBar: ViewModifier {
         content.backgroundPreferenceValue(DulcetMacPageBar.self) { bar in
             ZStack {
                 Color.clear.toolbar {
-                    if let item = bar.items[.action] { ToolbarItem(placement: .primaryAction) { item } }
-                    if let item = bar.items[.sort] { ToolbarItem(placement: .primaryAction) { item } }
-                    if let item = bar.items[.refresh] { ToolbarItem(placement: .primaryAction) { item } }
+                    // On the right on every page: where a page hides its title, its buttons went to the left edge.
+                    ToolbarItem(placement: .primaryAction) { Spacer() }
+                    if let item = bar.items[.action] { ToolbarItem(placement: .primaryAction) { DulcetMacPageBarSlot(item: item) } }
+                    if let item = bar.items[.sort] { ToolbarItem(placement: .primaryAction) { DulcetMacPageBarSlot(item: item) } }
+                    if let item = bar.items[.refresh] { ToolbarItem(placement: .primaryAction) { DulcetMacPageBarSlot(item: item) } }
                 }
                 if let find = bar.find {
                     Color.clear.searchable(text: find.text, placement: .toolbar, prompt: Text(find.title))
@@ -60,6 +62,14 @@ struct DulcetMacShowsPageBar: ViewModifier {
             }
         }
     }
+}
+
+/// One item of the bar, whatever stands in it. SwiftUI makes a new item for another type of view, looking also
+/// inside `AnyView` but not into a stack (OBSERVED on macOS 26.7: Albums and Artists did not share their sort
+/// button).
+private struct DulcetMacPageBarSlot: View {
+    let item: AnyView
+    var body: some View { ZStack { item } }
 }
 
 /// Takes the keyboard out of the find field when another page has it: it was there for what the page before listed.

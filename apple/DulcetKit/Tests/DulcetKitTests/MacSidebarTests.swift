@@ -299,15 +299,20 @@ private final class Drag: NSObject, @preconcurrency NSDraggingInfo {
 
 @Observable private final class ShownPage { var name = "songs" }
 
-/// Two pages of a stack, each with its own words typed into Find.
+/// Two pages of a stack, each with its own words typed into Find. The second hides its title, as an album does.
 private struct TwoPages: View {
     struct Page: View {
         let name: String
         @State var typed = ""
 
-        var body: some View {
+        @ViewBuilder var body: some View {
+            if name == "songs" { bar(Button(name, systemImage: "arrow.up.arrow.down") {}) } else { bar(Text(name)) }
+        }
+
+        private func bar(_ sort: some View) -> some View {
             Color.clear
-                .dulcetPageBarItem(.sort) { Button(name, systemImage: "arrow.up.arrow.down") {} }
+                .dulcetDetailNavigationTitle(name, visible: name == "songs")
+                .dulcetPageBarItem(.sort) { sort }
                 .transformPreference(DulcetMacPageBar.self) { $0.find = .init(text: $typed, title: "Find in \(name)") }
         }
     }
@@ -315,9 +320,11 @@ private struct TwoPages: View {
     let shown: ShownPage
 
     var body: some View {
-        NavigationStack {
-            ZStack { Page(name: shown.name, typed: shown.name == "songs" ? "aria" : "").id(shown.name) }
-                .modifier(DulcetMacShowsPageBar())
+        NavigationSplitView { Color.clear } detail: {
+            NavigationStack {
+                ZStack { Page(name: shown.name, typed: shown.name == "songs" ? "aria" : "").id(shown.name) }
+                    .modifier(DulcetMacShowsPageBar())
+            }
         }
     }
 }
@@ -326,7 +333,7 @@ private struct TwoPages: View {
 @Test func theToolbarStaysWhenThePageChanges() async throws {
     let shown = ShownPage()
     let controller = NSHostingController(rootView: TwoPages(shown: shown))
-    controller.sceneBridgingOptions = [.toolbars]
+    controller.sceneBridgingOptions = [.toolbars, .title]
     let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentViewController = controller
@@ -349,5 +356,8 @@ private struct TwoPages: View {
     #expect(albums === songs)
     #expect(albums.stringValue.isEmpty)
     #expect(window.toolbar?.items.elementsEqual(items, by: ===) == true)
+    #expect(window.titleVisibility == .hidden)
+    let page = items.drop { $0.itemIdentifier != .sidebarTrackingSeparator }.map(\.itemIdentifier)
+    #expect(page.dropFirst().first == .flexibleSpace, "without a title the buttons would go to the left: \(page.map(\.rawValue))")
 }
 #endif
