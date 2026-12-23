@@ -117,23 +117,9 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         try app.sendText(text)
     }
     private func item(_ title: String, in app: HostedApp) async throws -> Any {
-        try await reveal(title, in: app) {
+        try await app.reveal(title) {
             (app.identifier($0) ?? "").hasPrefix("discover.item.") && (app.label($0) ?? "").hasPrefix(title)
         }
-    }
-    private func reveal(_ title: String, in app: HostedApp, where matches: (Any) -> Bool) async throws -> Any {
-        for delta in [Int32(-400), Int32(400)] {
-            for _ in 0..<18 {
-                if let element = app.firstElement(where: matches) {
-                    let frame = try app.frame(element)
-                    if app.reachableScreenFrame.contains(NSPoint(x: frame.midX, y: frame.midY)) { return element }
-                }
-                try await app.scrollDetail(by: delta)
-                try await Task.sleep(for: .milliseconds(150))
-            }
-        }
-        XCTFail("Could not reveal \(title) through the native detail scroll view")
-        throw HostedAppError.unexpected(title)
     }
     private func open(_ title: String, in app: HostedApp) async throws {
         try app.press(try await item(title, in: app), named: title)
@@ -157,7 +143,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         XCTFail("Server wish \(title) did not reach count \(count)"); throw HostedAppError.unexpected(title)
     }
     private func row(_ title: String, in app: HostedApp) async throws -> Any {
-        try await reveal("Wishlist row \(title)", in: app) {
+        try await app.reveal("Wishlist row \(title)") {
             (app.identifier($0) ?? "").hasPrefix("wishlist.row.") && app.containsLabel(title, in: $0)
         }
     }
@@ -370,7 +356,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         _ = try await item("Fixture Album 00", in: app)
         let busy = try await scenario("rate-limit-120")
         try await type("Fixture new", in: app)
-        let retry = try await reveal("rate-limit Retry", in: app) { app.identifier($0) == "discover.retry" }
+        let retry = try await app.reveal("rate-limit Retry") { app.identifier($0) == "discover.retry" }
         XCTAssertFalse(app.isAccessibilityEnabled(retry)); try await effect("rate-limit-120", revision: busy)
         try await capture("Search-Busy", app); app.close(); try await scenario("normal")
         let baseline = try await control("baseline")
@@ -482,7 +468,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     }
 
     private func shelfElement(_ id: String, in app: HostedApp) async throws -> Any {
-        try await reveal(id, in: app) { app.identifier($0) == id }
+        try await app.reveal(id) { app.identifier($0) == id }
     }
     /// `launch` ends on Albums, a page of New, and choosing New again keeps that page open.
     private func newRoot(_ app: HostedApp) async throws {
@@ -522,7 +508,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         try await capture("Shelves-Mixed", app)
         try app.press(try await shelfElement("discover.shelf.trendingArtists.all", in: app), named: "See all artists")
         _ = try await app.element(identifiedBy: "discover.shelfList.trendingArtists", timeout: .seconds(20))
-        let wish = try await reveal("shelf wish", in: app) {
+        let wish = try await app.reveal("shelf wish") {
             (app.identifier($0) ?? "").hasPrefix("discover.shelfList.trendingArtists.item.") && (app.identifier($0) ?? "").hasSuffix(".wish")
         }
         try app.press(wish, named: "Wish for artist")
@@ -538,7 +524,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         } while ContinuousClock.now < deadline
         XCTAssertTrue(rows.contains { ($0["source"] as? [String: Any])?["type"] as? String == "shelf" && ($0["source"] as? [String: Any])?["id"] as? String == "trendingArtists" })
         try app.press(try await shelfElement("discover.shelfList.trendingArtists.more", in: app), named: "Load more artists")
-        _ = try await reveal("artist tail", in: app) { (app.label($0) ?? "").hasPrefix("Fixture Artist 23") }
+        _ = try await app.reveal("artist tail") { (app.label($0) ?? "").hasPrefix("Fixture Artist 23") }
         XCTAssertNil(app.firstElement { app.identifier($0) == "discover.shelfList.trendingArtists.more" })
         try await capture("Shelves-Artists-Tail", app)
         print("DISCOVER_SHELVES_MAC mixed=true shelfPaging=24 shelfSource=trendingArtists")
@@ -550,7 +536,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         let id = "00000258-1111-4111-8111-111111111111"
         _ = try await app.element(identifiedBy: "discover.playlists.item." + id, timeout: .seconds(30))
         try app.press(try await shelfElement("discover.playlists.more", in: app), named: "Load more public playlists")
-        _ = try await reveal("public playlist tail", in: app) { (app.label($0) ?? "").contains("Fixture Public Mix 23") }
+        _ = try await app.reveal("public playlist tail") { (app.label($0) ?? "").contains("Fixture Public Mix 23") }
         XCTAssertNil(app.firstElement { app.identifier($0) == "discover.playlists.more" })
         try await capture("Shelves-Public-Playlists-Tail", app)
         let summary = try await shelfElement("discover.playlists.item." + id, in: app)

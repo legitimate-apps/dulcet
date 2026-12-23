@@ -616,30 +616,62 @@ final class HostedApp {
         descendants(of: element).first { identifier($0) == id }
     }
 
+    /// Scrolls the page down to its end and back up, as a person looks for something, until the element
+    /// stands clear of the player bar. A page still waiting for its server has nothing to scroll yet, so
+    /// the search goes on until the time is up.
+    func reveal(_ description: String, timeout: Duration = .seconds(30), where matches: (Any) -> Bool) async throws -> Any {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        var found: Any?
+        func shows() -> Bool {
+            found = firstElement(where: matches).flatMap { element in
+                guard let frame = try? frame(element),
+                      reachableScreenFrame.contains(NSPoint(x: frame.midX, y: frame.midY)) else { return nil }
+                return element
+            }
+            return found != nil
+        }
+        repeat {
+            for step in [Int32(-400), Int32(400)] {
+                repeat {
+                    if await poll(for: .milliseconds(150), shows), let found { return found }
+                } while try await scrollDetail(by: step) && ContinuousClock.now < deadline
+            }
+        } while ContinuousClock.now < deadline
+        XCTFail("Could not reveal \(description) through the native detail scroll view")
+        throw HostedAppError.unexpected(description)
+    }
+
     /// Deliver the same wheel event the detail's native scroll view receives from a person.
     /// Lazy SwiftUI groups do not enter the accessibility tree until they approach the viewport.
-    func scrollDetail(by pixels: Int32) async throws {
+    /// Whether the page moved: it doesn't at its end.
+    @discardableResult
+    func scrollDetail(by pixels: Int32) async throws -> Bool {
         let content = try XCTUnwrap(window.contentView)
         let point = NSPoint(x: content.bounds.minX + content.bounds.width * 0.75, y: content.bounds.midY)
-        func detailScrollView() -> NSScrollView? {
-            sequence(first: content.hitTest(point), next: { $0?.superview })
-                .lazy.compactMap { $0 as? NSScrollView }.first
+        func detailScrollViews() -> [NSScrollView] {
+            sequence(first: content.hitTest(point), next: { $0?.superview }).compactMap { $0 as? NSScrollView }
         }
         // A destination's toolbar can be accessible before its asynchronously loaded body.
         // Keep the native hit-test requirement, but let the actual scroll view register before
         // delivering a wheel event. A loading hosting container cannot receive that event.
         try await waitUntil(timeout: .seconds(10), "The visible detail must register its native scroll view") {
-            detailScrollView() != nil
+            !detailScrollViews().isEmpty
         }
         let hit = content.hitTest(point)
-        let scroll = try XCTUnwrap(detailScrollView(),
+        let hits = detailScrollViews()
+        let scroll = try XCTUnwrap(hits.first,
             "The visible detail must hit a scroll view; hit \(hit.map { String(describing: type(of: $0)) } ?? "nil")")
-        let before = scroll.contentView.bounds.origin
+        // A shelf under the pointer scrolls sideways and passes the wheel on to the page.
+        let page = (hits.first { ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height } ?? scroll).contentView
+        let before = page.bounds.origin
         let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                       wheel1: pixels, wheel2: 0, wheel3: 0))
         scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: cg)))
+        // The page follows the wheel on a later turn of the run loop.
+        let moved = await poll(for: .milliseconds(400)) { page.bounds.origin != before }
         hostingView.layoutSubtreeIfNeeded()
-        print("OBSERVED Mac detail wheel \(pixels): \(before) -> \(scroll.contentView.bounds.origin)")
+        print("OBSERVED Mac detail wheel \(pixels): \(before) -> \(page.bounds.origin)")
+        return moved
     }
 
     func press(_ element: Any, named name: String) throws {
