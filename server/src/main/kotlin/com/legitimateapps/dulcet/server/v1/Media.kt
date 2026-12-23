@@ -32,7 +32,7 @@ import javax.crypto.spec.SecretKeySpec
 import javax.imageio.ImageIO
 
 class ApiMedia(private val ctx:ServerContext) {
-    private companion object { const val COVER_ROUNDS=3 }
+    private companion object { const val COVER_ROUNDS=3;const val RETRY_NANOS=60_000_000_000L }
     private val key=PasswordVault.keyFromDataFolder(ctx.config.dataFolder)
     private val artRoot=ctx.config.dataFolder.resolve("cache/api-artwork")
     init {
@@ -47,8 +47,11 @@ class ApiMedia(private val ctx:ServerContext) {
     private class Art(val id:String,val mime:String)
     private class Bounded<K,V>(private val limit:Int):LinkedHashMap<K,V>(16,0.75f,true) { override fun removeEldestEntry(eldest:Map.Entry<K,V>)=size>limit }
     private val known:MutableMap<String,Art> = java.util.Collections.synchronizedMap(Bounded(50_000))
-    /** What each picture was given out for lately, because saying so in the database waits until nobody is writing. */
-    private val given:MutableMap<String,Map<Pair<String,String>,String>> = java.util.Collections.synchronizedMap(Bounded(20_000))
+    /** The placeholder for a picture that could not be read just now, so that the next few answers do not each try. */
+    private val unreadable:MutableMap<String,Pair<Art,Long>> = java.util.Collections.synchronizedMap(Bounded(10_000))
+    private fun ready(key:String):Art? = (known[key] ?: unreadable[key]?.takeIf { System.nanoTime()<it.second }?.first)?.takeIf(::kept)
+    /** What each picture was given out for that the database does not say yet: that waits until nobody is writing. */
+    private val given:MutableMap<String,java.util.concurrent.ConcurrentHashMap<Pair<String,String>,String>> = java.util.Collections.synchronizedMap(Bounded(20_000))
     /** Pictures an answer needs that nobody has read yet, and what became of them. */
     private class Covers { val unread=LinkedHashMap<String,Artwork.Original>();val read=java.util.concurrent.ConcurrentHashMap<String,Art>() }
     private val covers=ThreadLocal<Covers>()
@@ -66,7 +69,7 @@ class ApiMedia(private val ctx:ServerContext) {
             val result=try { Result.success(answer()) } catch(_:CoversUnread) { null } finally { this.covers.remove() }
             if(result!=null && covers.unread.isEmpty()) return result.getOrThrow()
             coroutineScope {
-                covers.unread.map { (key,original) -> async(Dispatchers.IO) { reading.withPermit { covers.read[key]=known[key]?.takeIf(::kept) ?: keep(original) } } }.awaitAll()
+                covers.unread.map { (key,original) -> async(Dispatchers.IO) { reading.withPermit { covers.read[key]=ready(key) ?: keep(original) } } }.awaitAll()
             }
             covers.unread.clear()
         }
@@ -85,21 +88,22 @@ class ApiMedia(private val ctx:ServerContext) {
             val tmp=Files.createTempFile(artRoot,"art-",".tmp")
             try { Files.write(tmp,image.bytes);Files.move(tmp,path,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE) } finally { Files.deleteIfExists(tmp) }
         }
-        if(found && image.contentType.startsWith("image/")) known[original.key]=art
+        if(found && image.contentType.startsWith("image/")) known[original.key]=art else unreadable[original.key]=art to System.nanoTime()+RETRY_NANOS
         return art
     }
 
     fun artworkRef(id:String,p:Principal):JsonObject? {
         val original=ctx.artwork.original(id,p.user) ?: return null
         val waiting=covers.get()
-        val art=known[original.key]?.takeIf(::kept) ?: waiting?.read?.get(original.key)
+        val art=ready(original.key) ?: waiting?.read?.get(original.key)
             ?: if(waiting==null) keep(original) else { waiting.unread[original.key]=original;return null }
         if(!art.mime.startsWith("image/")) return null
         val type=ctx.apiCatalog.kind(id) ?: return null
         val item=type to id
-        if(given[art.id]?.containsKey(item)!=true) {
-            given.merge(art.id,mapOf(item to art.mime)) { old,new -> old+new }
-            if(ctx.db.read { long("SELECT COUNT(*) FROM api_artwork_item WHERE artwork_id=? AND type=? AND item_id=?",art.id,type,id) }==0L) ctx.db.later("artwork" to (art.id to item)) {
+        if(ctx.db.read { long("SELECT COUNT(*) FROM api_artwork_item WHERE artwork_id=? AND type=? AND item_id=?",art.id,type,id) }>0) given[art.id]?.remove(item)
+        else {
+            given.computeIfAbsent(art.id) { java.util.concurrent.ConcurrentHashMap() }[item]=art.mime
+            ctx.db.later("artwork" to (art.id to item)) {
                 // Cache files can outlive a rolled-back transaction; restore their database metadata.
                 execute("INSERT OR IGNORE INTO api_artwork VALUES(?,?)",art.id,art.mime)
                 execute("INSERT OR IGNORE INTO api_artwork_item VALUES(?,?,?)",art.id,type,id)

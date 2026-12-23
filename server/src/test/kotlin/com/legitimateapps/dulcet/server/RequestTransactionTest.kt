@@ -25,7 +25,6 @@ import java.nio.file.Path
 import java.sql.DriverManager
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
@@ -100,7 +99,6 @@ class RequestTransactionTest {
     }
 
     private fun Db.writers() = Db::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(this) as ReentrantLock
-    private fun Db.freeReaders() = (Db::class.java.getDeclaredField("readerSlots").apply { isAccessible = true }.get(this) as Semaphore).availablePermits()
     private fun awaitThat(what: String, condition: () -> Boolean) {
         val until = System.nanoTime() + 60_000_000_000L
         while (!condition()) { check(System.nanoTime() < until) { "Timed out: $what" }; Thread.sleep(2) }
@@ -371,7 +369,7 @@ class RequestTransactionTest {
             val answers = albums.map { id -> CompletableFuture.supplyAsync({ ask("GET", "/dulcet/v1/albums/$id", token) }, { thread(isDaemon = true, block = it::run) }) }
             try {
                 fun reading() = Files.list(started).use { it.count() }
-                awaitThat("covers are being read") { reading() == 8L || (reading() == 4L && db.freeReaders() == 8) }
+                awaitThat("covers are being read") { reading() == 4L }
                 assertEquals("listener", promptly { db.read { string("SELECT name FROM user WHERE id=?", listener.id) } })
             } finally { Files.writeString(go, "") }
             // Writing does not wait either, and what is written is written once.
@@ -392,6 +390,22 @@ class RequestTransactionTest {
             assertEquals(1, db.read { long("SELECT COUNT(*) FROM playlist") })
             val covers = answers.map { it.get(60, TimeUnit.SECONDS).json["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content }
             assertEquals(200, ask("GET", "/dulcet/v1/artwork/${covers.first()}", token).status)
+        }
+    }
+
+    /** An album page used to look at every song there is while it held a reader. */
+    @Test fun anAlbumPageReadsItsOwnSongsOnly() = serving {
+        db.write { for (i in 1..300) execute("""INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,album_artist,album_artist_id,duration,bitrate,suffix,content_type,created,updated,search)
+            VALUES(?,?,1,'',0,10,'Other','Other','other','Other','other','Other','other',60,100000,'flac','audio/flac',1,1,'other')""", "o$i", "o$i.flac") }
+        val token = token(listener)
+        for (path in listOf("/albums/album", "/tracks?albumId=album", "/tracks?artistId=artist", "/tracks?ids=t1,t2", "/albums?artistId=artist")) {
+            ask("GET", "/dulcet/v1$path", token)
+            var statements = 0
+            db.workObserver = object : Db.WorkObserver { override fun transaction(write: Boolean) = Unit; override fun statement(sql: String) { statements++ } }
+            val answer = try { ask("GET", "/dulcet/v1$path", token) } finally { db.workObserver = null }
+            assertEquals(200, answer.status, path)
+            assertTrue(statements < 300, "$path: $statements statements")
+            if ("tracks" in path) assertEquals(if ("ids" in path) 2 else 3, answer.json["total"]!!.jsonPrimitive.int) else assertTrue("\"album\"" in answer.text)
         }
     }
 

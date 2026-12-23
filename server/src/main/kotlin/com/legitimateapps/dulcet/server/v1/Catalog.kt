@@ -56,10 +56,22 @@ class ApiCatalog(private val ctx: ServerContext) {
             else -> null
         }
     }
-    fun ids(type:String,p:Principal):List<String> = ctx.db.read {
+    /**
+     * What [p] may see. With the parameters of a page it leaves out most of what cannot be on it, so that one
+     * album's songs do not take a walk through the whole catalog; [page] still decides on each.
+     */
+    fun ids(type:String,p:Principal,params:Map<String,String> = emptyMap()):List<String> = ctx.db.read {
+        val role=params["role"]?.takeIf { it!="albumArtist" }
+        val narrow=when {
+            params["ids"]!=null -> "id IN (SELECT value FROM json_each(?))" to json(params["ids"]!!.split(',').distinct()).toString()
+            type=="track" && params["albumId"]!=null -> "album_id=?" to params["albumId"]
+            type=="track" && params["artistId"]!=null -> "id IN (SELECT track_id FROM track_artist WHERE artist_id=?)" to params["artistId"]
+            type=="album" && params["artistId"]!=null && role==null -> "id IN (SELECT album_id FROM album_artist WHERE artist_id=?)" to params["artistId"]
+            else -> null
+        }
         when(type) {
             "playlist" -> query("SELECT id FROM playlist WHERE owner_id=? OR public=1 ORDER BY id",p.user.id) { it.string("id") }
-            "artist","album","track" -> query("SELECT id FROM $type item WHERE ${ctx.access.catalogPredicate(p.user.id,type,"item")} ORDER BY id") { it.string("id") }
+            "artist","album","track" -> query("SELECT id FROM $type item WHERE ${ctx.access.catalogPredicate(p.user.id,type,"item")}${narrow?.let { " AND item.${it.first}" }.orEmpty()} ORDER BY id",*listOfNotNull(narrow?.second).toTypedArray()) { it.string("id") }
             "genre" -> query("SELECT DISTINCT genre FROM track_genre ORDER BY genre") { it.string("genre") }.map(::genreId).filter { ctx.access.canReadCatalog(p.user.id,"genre",it) }
             "source" -> ctx.access.sourceIds(p.user.id).filter { ctx.access.canReadCatalog(p.user.id,"source",it) }
             else -> emptyList()
@@ -143,7 +155,7 @@ class ApiCatalog(private val ctx: ServerContext) {
         if (unfiltered) {
             indexedPage(type, sort, p, limit, query, seed, after)?.let { return it }
         }
-        val entries=ids(type,p).mapNotNull { id ->
+        val entries=ids(type,p,params).mapNotNull { id ->
             if(wanted!=null && id !in wanted) return@mapNotNull null
             val value=candidate(type,id,p,sort in setOf("-playCount","-lastPlayedAt","-libraryAddedAt","-favoritedAt")) ?: return@mapNotNull null
             if(params["scope"]=="library" && !inLibrary(type,id,p)) return@mapNotNull null
