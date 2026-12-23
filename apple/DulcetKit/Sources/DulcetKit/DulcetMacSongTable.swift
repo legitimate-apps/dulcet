@@ -343,6 +343,8 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         fittedWidth = width
         table.sizeToFit()
         scrolled()
+        // The page is still being laid out here, with a scroller for the width the columns had before.
+        Task { [weak scroll] in scroll?.tile() }
     }
 
     /// Goes to a letter the reader found. Holding a place is this table's own work.
