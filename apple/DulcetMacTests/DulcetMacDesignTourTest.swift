@@ -363,7 +363,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
             }
             await step("library") {
                 store.navigate(to: .library)
-                return await self.find(nativeAccount ? "dulcet.reader.section.favourites" : "dulcet.reader.home.recentlyAdded.all") != nil
+                return await self.find("dulcet.library.album") != nil
             }
             if nativeAccount {
                 await step("browse") {

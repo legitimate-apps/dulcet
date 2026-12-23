@@ -75,6 +75,7 @@ struct DulcetMacSidebarOutline<Label: View>: NSViewRepresentable {
         scroll.documentView = outline
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
         context.coordinator.outline = outline
         return scroll
     }
@@ -158,13 +159,10 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 
     private func select(_ selection: DulcetMacSidebarRow?, in outline: NSOutlineView) {
         if let selected = node(atRow: outline.selectedRow)?.entryID, selected.row == selection { return }
-        guard let selection, let entry = sections.lazy.flatMap(\.entries).first(where: { $0.id.row == selection }) else {
-            outline.deselectAll(nil)
-            return
-        }
-        let row = outline.row(forItem: entryNode(entry.id))
-        // Its section is closed: nothing is lit until it opens, as in Music.
-        guard row >= 0 else {
+        let rows = sections.lazy.flatMap(\.entries).filter { $0.id.row == selection }
+            .map { outline.row(forItem: self.entryNode($0.id)) }
+        // Nothing is lit while the row's section is closed, as in Music.
+        guard let row = rows.first(where: { $0 >= 0 }) else {
             outline.deselectAll(nil)
             return
         }
@@ -231,6 +229,13 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
         proposed.isEmpty ? outlineView.selectedRowIndexes : proposed
     }
 
+    /// Typing a name goes to its row.
+    func outlineView(_ outlineView: NSOutlineView, typeSelectStringFor tableColumn: NSTableColumn?, item: Any) -> String? {
+        (item as? DulcetMacSidebarNode)?.entryID.flatMap { entries[$0]?.title }
+    }
+
+    fileprivate func clickBegins() { clickChangedRow = false }
+
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isMatching, let outline, let entry = node(atRow: outline.selectedRow)?.entryID else { return }
         clickChangedRow = NSApp.currentEvent?.type == .leftMouseDown
@@ -239,7 +244,6 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 
     /// The end of a click on any row. One on the row that was already lit returns it to its first page.
     @objc fileprivate func clicked(_ sender: NSOutlineView) {
-        defer { clickChangedRow = false }
         guard !clickChangedRow, let entry = node(atRow: sender.clickedRow)?.entryID,
               sender.clickedRow == sender.selectedRow else { return }
         onChoose(entry.row)
@@ -255,6 +259,11 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 }
 
 final class DulcetMacSidebarOutlineView: NSOutlineView {
+    override func mouseDown(with event: NSEvent) {
+        (delegate as? DulcetMacSidebarCoordinator)?.clickBegins()
+        super.mouseDown(with: event)
+    }
+
     /// A row's menu is the one its label carries, asked for from the label's middle so that a click
     /// beside the label opens it too.
     override func menu(for event: NSEvent) -> NSMenu? {

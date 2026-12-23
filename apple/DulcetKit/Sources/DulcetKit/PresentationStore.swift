@@ -279,6 +279,58 @@ public final class DulcetPresentationStore {
     private var savedReaderPaths: [DulcetSidebarDestination: [DulcetReaderRoute]] = [:] {
         didSet { navigationWrite(oldSavedPaths: String(describing: oldValue)) }
     }
+    /// Whether a sidebar lists Library's own pages, as the Mac's does. Library then has no page of
+    /// its own: its path starts with the chosen row's page and is never empty, each row keeps the
+    /// pages opened on it, and the player covers the place it was opened from.
+    public var sidebarListsLibrary = false {
+        didSet {
+            if sidebarListsLibrary, selectedDestination == .library, readerPath.isEmpty {
+                readerPath = storedReaderPath(.library)
+            }
+        }
+    }
+    /// The pages left open on the sidebar's Library rows, by the page each row opens.
+    private var libraryRowPaths: [DulcetReaderRoute: [DulcetReaderRoute]] = [:]
+    /// The place the player was opened from, while it shows.
+    public private(set) var placeBehindPlayer: DulcetSidebarDestination?
+
+    private func storedReaderPath(_ destination: DulcetSidebarDestination) -> [DulcetReaderRoute] {
+        if let path = savedReaderPaths[destination] { return path }
+        return destination == .library && sidebarListsLibrary ? [.myLibrarySection(.recent)] : []
+    }
+
+    /// The sidebar row Library is showing, which is the first page of its stack.
+    var libraryRow: DulcetReaderRoute? {
+        sidebarListsLibrary && readerOwnsLibrary ? readerPath(for: .library).first : nil
+    }
+
+    /// How many of the showing destination's pages Back leaves alone.
+    private var firstPageCount: Int { sidebarListsLibrary && selectedDestination == .library ? 1 : 0 }
+
+    /// Opens a row the sidebar lists under Library: with the pages left open on it, or at its first
+    /// page when it is the row already showing or `atFirstPage` asks for that.
+    func openLibraryRow(_ row: DulcetReaderRoute, atFirstPage: Bool = false) {
+        guard !isApplyingSourceSnapshot else { return }
+        let previousWriter = navigationWriter
+        navigationWriter = "openLibraryRow"
+        defer { navigationWriter = previousWriter }
+        let returnsToFirstPage = atFirstPage || (selectedDestination == .library && readerPath.first == row)
+        if selectedDestination != .library { selectDestination(.library) }
+        if let left = readerPath.first, left != row { libraryRowPaths[left] = readerPath }
+        if returnsToFirstPage {
+            readerPath = [row]
+        } else if readerPath.first != row {
+            readerPath = libraryRowPaths[row] ?? [row]
+        }
+        readerReturn = nil
+        readerArrival = nil
+    }
+
+    /// Leaves the player for the place it was opened from, as it was left.
+    func leavePlayer() {
+        guard selectedDestination == .nowPlaying else { return }
+        selectDestination(placeBehindPlayer ?? .listenNow)
+    }
     var discoverNavigation = DulcetDiscoverNavigation()
     var wishlistScrollKey: String?
     #if !os(tvOS)
@@ -298,24 +350,31 @@ public final class DulcetPresentationStore {
         discoverLibraryLookup?.cancel(); discoverLibraryLookup = nil
         myLibrarySection = .recent
         librarySection = .home
-        readerPath = []
         savedReaderPaths = [:]
+        libraryRowPaths = [:]
+        readerPath = storedReaderPath(selectedDestination)
         readerReturn = nil
         readerArrival = nil
         requestedBrowse = false
         if selectedDestination == .browse { selectDestination(.library) }
+#if os(macOS)
+        restoreSidebarRow()
+#endif
     }
     public var myLibraryAvailable: Bool { librarySession?.myLibrary.availability == .available }
     /// The Library is all the music on the server: nothing to add, nothing apart from it.
     public var libraryShowsEverything: Bool { myLibraryAvailable && librarySession?.myLibrary.showsEverything == true }
+    /// The server lets the person choose between the two.
+    var offersLibraryShows: Bool { myLibraryAvailable && librarySession?.myLibrary.canChooseShows == true }
     /// The Library holds what the person added, so the server's music is named and added apart.
     public var libraryIsPicked: Bool { myLibraryAvailable && !libraryShowsEverything }
     /// Whether Search keeps its own stack of reader pages, as a phone's tab does: a result opens
     /// inside Search, Back returns to the same results, and the pages stay when the person goes
     /// to another tab and comes back. Set by the shell that gives each tab its own stack (the
-    /// iPhone and iPad tab bar). Where one detail column follows the selection -- the Mac's
-    /// split view, an iOS 17 iPad's, Apple TV's section bar -- it stays off and a result opens in
-    /// Library, whose stack that column already shows.
+    /// iPhone and iPad tab bar), and by the Mac's window, whose Library opens on its rows' pages.
+    /// Where one detail column follows the selection otherwise -- an iOS 17 iPad's, Apple TV's
+    /// section bar -- it stays off and a result opens in Library, whose stack that column already
+    /// shows.
     public var searchKeepsPages = false {
         didSet {
             guard searchKeepsPages != oldValue, !searchKeepsPages else { return }
@@ -356,6 +415,11 @@ public final class DulcetPresentationStore {
 #if os(macOS)
     /// The song selected on the page that is showing.
     @ObservationIgnored let songSelection = DulcetMacSongSelection()
+    /// What the menu bar and the sidebar ask for a playlist, answered by the window's dialogs.
+    @ObservationIgnored let playlistDialogs = DulcetMacPlaylistDialogState()
+    /// What the sidebar remembers between launches, installed by the app that keeps it.
+    @ObservationIgnored public var sidebarMemory: DulcetMacSidebarMemory?
+    @ObservationIgnored var hasRestoredSidebar = false
 #endif
     @ObservationIgnored private var navigationWriter = "initialization"
 
@@ -377,7 +441,7 @@ public final class DulcetPresentationStore {
     /// Hidden tabs keep their own path, so switching away does not pop their destination views.
     func readerPath(for destination: DulcetSidebarDestination) -> [DulcetReaderRoute] {
         guard keepsReaderPages(destination) else { return [] }
-        return selectedDestination == destination ? readerPath : savedReaderPaths[destination] ?? []
+        return selectedDestination == destination ? readerPath : storedReaderPath(destination)
     }
     /// The library section at the root of the reader's stack: the sidebar's and the TV bar's
     /// selection. The phone's root is always Home, with the other sections pushed from it.
@@ -585,13 +649,21 @@ public final class DulcetPresentationStore {
             return
         }
 #endif
-        if isReaderDestination { savedReaderPaths[selectedDestination] = readerPath }
-        if keepsReaderPages(destination) {
-            readerPath = savedReaderPaths[destination] ?? []
-        }
+        leavePlace(for: destination)
         requestedBrowse = destination == .browse
         selectedDestination = destination
         source.send(.selectDestination(destination == .browse ? .library : destination))
+    }
+
+    /// Keeps the showing destination's pages and brings back the ones `destination` was left with.
+    private func leavePlace(for destination: DulcetSidebarDestination) {
+        if isReaderDestination { savedReaderPaths[selectedDestination] = readerPath }
+        if keepsReaderPages(destination) { readerPath = storedReaderPath(destination) }
+        if destination != .nowPlaying {
+            placeBehindPlayer = nil
+        } else if selectedDestination != .nowPlaying {
+            placeBehindPlayer = selectedDestination
+        }
     }
 
     /// Chooses a top-level destination the way a tab bar or a sidebar does. Coming back to
@@ -610,7 +682,7 @@ public final class DulcetPresentationStore {
         if keepsReaderPages(destination), readerOwnsLibrary {
             // The reader's pages are the store's own; the source is told only the destination.
             if selectedDestination == destination {
-                readerPath = []
+                readerPath = Array(readerPath.prefix(firstPageCount))
                 readerReturn = nil
                 readerArrival = nil
             }
@@ -923,9 +995,14 @@ public final class DulcetPresentationStore {
         let previousWriter = navigationWriter
         navigationWriter = "showReaderPage"
         defer { navigationWriter = previousWriter }
+        if sidebarListsLibrary, selectedDestination == .nowPlaying { leavePlayer() }
         readerReturn = nil
         readerArrival = route
 #if !os(tvOS)
+        if route == .wishlist, sidebarListsLibrary {
+            openLibraryRow(.wishlist, atFirstPage: true)
+            return
+        }
         if route == .wishlist {
             if selectedDestination != .library { selectDestination(.library) }
             readerPath = [.wishlist]
@@ -936,7 +1013,7 @@ public final class DulcetPresentationStore {
             if readerPath.last != route { readerPath.append(route) }
         } else {
             selectDestination(.library)
-            readerPath = [route]
+            readerPath = readerPath.prefix(firstPageCount) + [route]
         }
     }
 
@@ -1007,6 +1084,11 @@ public final class DulcetPresentationStore {
         defer { navigationWriter = previousWriter }
         guard path.count < readerPath.count,
               Array(readerPath.prefix(path.count)) == path else { return }
+        if path.count < firstPageCount {
+            // What the row opened is gone, a playlist deleted from its own page.
+            openLibraryRow(.myLibrarySection(.playlists), atFirstPage: true)
+            return
+        }
         readerReturn = DulcetReaderReturn(page: path.last, opened: readerPath[path.count])
         readerArrival = nil
         readerPath = path
@@ -1036,14 +1118,21 @@ public final class DulcetPresentationStore {
     }
 
     /// Whether Back has a page to leave: a destination with its own stack is showing and a page
-    /// is pushed on it.
+    /// is pushed on it, or the player covers the place it was opened from.
     public var canGoBackInLibrary: Bool {
-        isReaderDestination && readerOwnsLibrary && !readerPath.isEmpty
+        playerCoversPlace || (isReaderDestination && readerOwnsLibrary && readerPath.count > firstPageCount)
     }
+
+    /// Whether Back leaves the player, which has no sidebar row of its own to leave it by.
+    var playerCoversPlace: Bool { sidebarListsLibrary && selectedDestination == .nowPlaying }
 
     /// Back from the keyboard or the menu bar: the same one step the back button takes.
     public func goBackInLibrary() {
         guard canGoBackInLibrary else { return }
+        if playerCoversPlace {
+            leavePlayer()
+            return
+        }
         popReader(to: Array(readerPath.dropLast()))
     }
 
@@ -1085,6 +1174,11 @@ public final class DulcetPresentationStore {
         let previousWriter = navigationWriter
         navigationWriter = "selectLibrarySection"
         defer { navigationWriter = previousWriter }
+        if sidebarListsLibrary, let row = libraryRow(for: section) {
+            librarySection = section
+            openLibraryRow(row, atFirstPage: true)
+            return
+        }
         let destination: DulcetSidebarDestination = (section == .favourites || section == .playlists) ? .library : .browse
         if selectedDestination != destination {
             selectDestination(destination)
@@ -1093,6 +1187,19 @@ public final class DulcetPresentationStore {
         readerPath = section == .home ? [] : [.section(section)]
         readerReturn = nil
         readerArrival = nil
+    }
+
+    /// The sidebar row for a section. The server's albums, artists and genres have none while the
+    /// Library holds what the person added: they are in New.
+    private func libraryRow(for section: DulcetLibrarySection) -> DulcetReaderRoute? {
+        switch section {
+        case .home: nil
+        case .albums: libraryIsPicked ? nil : .myLibrarySection(.albums)
+        case .artists: libraryIsPicked ? nil : .myLibrarySection(.artists)
+        case .genres: libraryIsPicked ? nil : .section(.genres)
+        case .playlists: .myLibrarySection(.playlists)
+        case .favourites: .section(.favourites)
+        }
     }
 
     /// Plays tracks a reader screen resolved.
@@ -1233,10 +1340,7 @@ public final class DulcetPresentationStore {
             // A destination change the source makes on its own -- playback moving the app to Now
             // Playing -- saves and restores the reader's stacks exactly as a choice on the bar
             // does, or Library loses the page it was left on.
-            if isReaderDestination { savedReaderPaths[selectedDestination] = readerPath }
-            if keepsReaderPages(destination) {
-                readerPath = savedReaderPaths[destination] ?? []
-            }
+            leavePlace(for: destination)
         }
         selectedDestination = destination
         searchQuery = snapshot.searchQuery

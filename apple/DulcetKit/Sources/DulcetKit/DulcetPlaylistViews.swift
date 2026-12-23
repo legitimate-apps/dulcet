@@ -436,26 +436,10 @@ private struct DulcetPlaylistPageContent: View {
 #endif
 
 #if !os(tvOS)
-    /// The page's More: Rename and Delete for the person's own playlist, around the actions every
-    /// playlist's menu offers. Delete here is the page's own, which closes the page once confirmed.
-    @ViewBuilder
+    /// The page's More. Delete here is the page's own, which closes the page once confirmed.
     private func playlistMenuItems(_ item: DulcetReaderItem) -> some View {
-        let editable = item.isEditable && store.playlistEditor != nil
-        if editable {
-            Section {
-                Button(DulcetStrings.playlistAddSongs, systemImage: "plus") { addingSongs = true }
-                    .accessibilityIdentifier("dulcet.playlist.addSongs")
-                Button(DulcetStrings.playlistRenameEllipsis, systemImage: "character.cursor.ibeam") { renaming = true }
-                    .accessibilityIdentifier("dulcet.playlist.rename")
-            }
-        }
-        DulcetReaderItemMenuItems(item: item, offersPlaylistDeletion: false)
-        if editable {
-            Section {
-                Button(DulcetStrings.playlistDelete, systemImage: "trash", role: .destructive) { confirmingDelete = true }
-                    .accessibilityIdentifier("dulcet.playlist.delete")
-            }
-        }
+        DulcetPlaylistMenuItems(item: item, addSongs: { addingSongs = true }, rename: { renaming = true },
+                                delete: { confirmingDelete = true })
     }
 #endif
 
@@ -709,6 +693,37 @@ struct DulcetPlaylistEditContext: Equatable {
 }
 
 // MARK: - Context menus
+
+#if !os(tvOS)
+/// A playlist's own menu, on its page and in the Mac's sidebar: Add Songs, Rename and Delete for the
+/// person's own playlist, around the actions every playlist's menu offers.
+struct DulcetPlaylistMenuItems: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let item: DulcetReaderItem
+    let addSongs: () -> Void
+    let rename: () -> Void
+    let delete: () -> Void
+
+    var body: some View {
+        let editable = item.isEditable && store.playlistEditor != nil
+        if editable {
+            Section {
+                Button(DulcetStrings.playlistAddSongs, systemImage: "plus", action: addSongs)
+                    .accessibilityIdentifier("dulcet.playlist.addSongs")
+                Button(DulcetStrings.playlistRenameEllipsis, systemImage: "character.cursor.ibeam", action: rename)
+                    .accessibilityIdentifier("dulcet.playlist.rename")
+            }
+        }
+        DulcetReaderItemMenuItems(item: item, offersPlaylistDeletion: false)
+        if editable {
+            Section {
+                Button(DulcetStrings.playlistDelete, systemImage: "trash", role: .destructive, action: delete)
+                    .accessibilityIdentifier("dulcet.playlist.delete")
+            }
+        }
+    }
+}
+#endif
 
 /// Delete for the person's own playlist -- confirmed first, by the same dialog as its page -- and
 /// Add to Playlist for an album. Rename is on the playlist's page. Nothing for another user's

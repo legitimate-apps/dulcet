@@ -1,9 +1,9 @@
 #if os(macOS)
 import SwiftUI
 
-/// The Mac's Library menu: every library section by Command-number, in sidebar order, Back by
-/// Command-[ as in any browser of pages, and the playing song's heart. Each item does exactly
-/// what its on-screen counterpart does, and is disabled when that counterpart is absent.
+/// The Mac's Library menu: the sidebar's rows in its order, by Command-number, Back by Command-[ as in
+/// any browser of pages, and the playing song's heart; and New Playlist in the File menu. Each item
+/// does exactly what its on-screen counterpart does, and is disabled when that counterpart is absent.
 public struct DulcetLibraryCommands: Commands {
     private let store: DulcetPresentationStore
 
@@ -13,9 +13,22 @@ public struct DulcetLibraryCommands: Commands {
 
     public var body: some Commands {
         // In views of their own, so they follow the store (see `DulcetPlaybackCommands`).
+        CommandGroup(replacing: .newItem) {
+            DulcetNewPlaylistMenuItem(store: store)
+        }
         CommandMenu(DulcetStrings.library) {
             DulcetLibraryMenuItems(store: store)
         }
+    }
+}
+
+private struct DulcetNewPlaylistMenuItem: View {
+    let store: DulcetPresentationStore
+
+    var body: some View {
+        Button(DulcetStrings.playlistNewEllipsis) { store.playlistDialogs.namesNew = true }
+            .keyboardShortcut("n", modifiers: .command)
+            .disabled(store.librarySession?.playlists == nil)
     }
 }
 
@@ -23,12 +36,17 @@ private struct DulcetLibraryMenuItems: View {
     let store: DulcetPresentationStore
 
     var body: some View {
-        ForEach(Array(DulcetLibrarySection.allCases.enumerated()), id: \.element) { index, section in
-            Button(section.title) {
-                store.selectLibrarySection(section)
-            }
-            .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
-            .disabled(!store.readerOwnsLibrary)
+        let content = DulcetMacSidebarContent(store: store, playlists: [], pinned: [])
+        ForEach([DulcetSidebarDestination.listenNow, .browse, .radio], id: \.self) { place in
+            item(place.windowTitle, .destination(place))
+        }
+        Divider()
+        ForEach(content.libraryRoutes, id: \.self, content: page)
+        Divider()
+        ForEach(DulcetMacSidebarContent.playlistRoutes, id: \.self, content: page)
+        if store.offersLibraryShows {
+            Divider()
+            DulcetLibraryShowsPicker().environment(store)
         }
 
         Divider()
@@ -48,6 +66,23 @@ private struct DulcetLibraryMenuItems: View {
         }
         .disabled(favourite == nil)
     }
+
+    private func page(_ route: DulcetReaderRoute) -> some View {
+        item(DulcetMacSidebarContent.name(of: route).title, .page(route))
+    }
+
+    private func item(_ title: String, _ row: DulcetMacSidebarRow) -> some View {
+        Button(title) { store.chooseSidebarRow(row) }
+            .keyboardShortcut(Self.numbered.firstIndex(of: row).map { KeyboardShortcut(KeyEquivalent(Character(String($0 + 1)))) })
+            .disabled(!store.readerOwnsLibrary)
+    }
+
+    /// A row keeps its number when another is not offered.
+    private static let numbered: [DulcetMacSidebarRow] = [
+        .destination(.listenNow), .destination(.browse), .destination(.radio),
+        .page(.myLibrarySection(.recent)), .page(.myLibrarySection(.artists)), .page(.myLibrarySection(.albums)),
+        .page(.myLibrarySection(.songs)), .page(.section(.genres)), .page(.downloaded),
+    ]
 
     private var favourite: (target: DulcetFavouriteTarget, isFavourite: Bool)? {
         store.playingTrackFavourite
