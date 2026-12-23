@@ -4300,18 +4300,36 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             XCTFail("The live account connection must succeed first")
             return
         }
-        guard playFromSearch("Thirty One Seconds", in: app, compact: compact),
+        // Paused before anything else: on a slow runner the song was over before its lyrics were open.
+        guard playFromSearch("Thirty One Seconds", in: app, compact: compact) else { return }
+        let transport = app.buttons["dulcet.mini-player.play-pause"].firstMatch
+        guard transport.waitForExistence(timeout: 20), waitForLabel("Pause", of: transport, timeout: 10) else {
+            XCTFail("The song must start: " + app.debugDescription)
+            return
+        }
+        transport.tap()
+        guard waitForLabel("Play", of: transport, timeout: 10),
               openNowPlayingFromBar(in: app, expectingTitle: "Thirty One Seconds"),
-              openLyricsPanel(in: app) != nil else { return }
+              openLyricsPanel(in: app) != nil else {
+            XCTFail("The paused song must show its lyrics: " + app.debugDescription)
+            return
+        }
         let current = app.staticTexts["dulcet.lyrics.line.current"].firstMatch
         let dots = app.descendants(matching: .any)["dulcet.lyrics.instrumental"].firstMatch
         let lineOne = app.staticTexts.matching(NSPredicate(format: "label == %@", "Dulcet synced line one")).firstMatch
-        XCTAssertTrue(lineOne.waitForExistence(timeout: 20) && lineOne.isHittable,
-            "Line one must be on screen: " + app.debugDescription)
+        guard lineOne.waitForExistence(timeout: 20) else {
+            XCTFail("Line one must be on screen: " + app.debugDescription)
+            return
+        }
         lineOne.tap()
         XCTAssertTrue(current.waitForExistence(timeout: 5), "The tap must light a line: " + app.debugDescription)
         XCTAssertFalse(dots.exists, "No dots while a line is sung: " + app.debugDescription)
         attachScreenshot(named: "lyrics-line-sung", app: app)
+        guard let play = visiblePlayerButton("Play", in: app) else {
+            XCTFail("The paused player must offer Play: " + app.debugDescription)
+            return
+        }
+        play.tap()
         XCTAssertTrue(dots.waitForExistence(timeout: 20), "The dots must stand in the long gap: " + app.debugDescription)
         XCTAssertFalse(current.exists, "No line may be lit beside the dots: " + app.debugDescription)
         attachScreenshot(named: "lyrics-long-gap", app: app)
@@ -5141,7 +5159,6 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             return false
         }
         capturePrevious?(previous == "1")
-        reportReach(of: close, "before AutoPlay", in: app)
         let expected = enabled ? "1" : "0"
         if previous != expected {
             // The native Switch's AX frame includes its label and the gap before the thumb.
@@ -5159,32 +5176,15 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             XCTFail("The player must stay open while choosing AutoPlay")
             return false
         }
-        // A touch where the control stands, and the player gone after it, is the proof. `isHittable` said
-        // no on iPad for a control in plain view, which a touch does close.
-        reportReach(of: close, "after AutoPlay", in: app)
+        // A touch where the control stands, and the player gone after it, is the proof. On iPad `isHittable`
+        // is false for it (OBSERVED on iPadOS 27.0, before and after the switch) though it is in plain view,
+        // no other control lies over it, and the touch works.
         close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         guard close.waitForNonExistence(timeout: 5) else {
             XCTFail("The player must close before returning to the lyrics fixture")
             return false
         }
         return true
-    }
-
-    /// Prints whether XCTest would tap `control` and, when it would not, every element at its centre.
-    @MainActor
-    private func reportReach(of control: XCUIElement, _ moment: String, in app: XCUIApplication) {
-        let hittable = playerElementIsHittable(control)
-        print("DULCET CONTROL REACH \(moment) hittable=\(hittable) frame=\(control.frame) app=\(app.frame)")
-        guard !hittable, let root = try? app.snapshot() else { return }
-        let centre = CGPoint(x: control.frame.midX, y: control.frame.midY)
-        func walk(_ element: XCUIElementSnapshot, _ depth: Int) {
-            if element.frame.contains(centre) {
-                print("DULCET CONTROL REACH   \(depth) type=\(element.elementType.rawValue) id=\(element.identifier) "
-                    + "label=\(element.label) enabled=\(element.isEnabled) frame=\(element.frame)")
-            }
-            element.children.forEach { walk($0, depth + 1) }
-        }
-        walk(root, 0)
     }
 
     @MainActor
