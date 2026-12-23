@@ -6,8 +6,8 @@ enum DulcetPageBarPlace: Int, CaseIterable { case action, sort, more, refresh }
 extension View {
     /// A library page's own control in the toolbar.
     ///
-    /// On the Mac the page only says what it has, and its stack shows it: AppKit took 55 to 70 ms of each
-    /// page change to take one page's toolbar out and build the next one's (OBSERVED on macOS 26.7).
+    /// On the Mac the page only says what it has, and its stack shows it, so the toolbar and its buttons
+    /// stay while the page changes.
     func dulcetPageBarItem<Item: View>(_ place: DulcetPageBarPlace, isShown: Bool = true,
                                        @ViewBuilder _ item: () -> Item) -> some View {
 #if os(macOS)
