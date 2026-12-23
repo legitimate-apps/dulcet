@@ -18,6 +18,42 @@ struct ShelfPageHostingTests {
 
     @Test(arguments: 0..<4)
     func noShelfMovesOnceItIsShown(_ order: Int) async throws {
+        try await withPage { source, hosting in
+            var places: [DulcetListenNowShelf: Int] = [:]
+            for shelf in Self.orders[order] {
+                source.reader.answer(shelf)
+                for _ in 0..<2 { try await settle(hosting) }
+                for (shown, place) in try positions(in: hosting) {
+                    if let before = places[shown] {
+                        #expect(abs(before - place) <= 1, "\(shown) moved from \(before) to \(place) when \(shelf) answered")
+                    }
+                    places[shown] = place
+                }
+            }
+            // Seeing nothing would pass too.
+            #expect(places.count >= 2, "the page drew \(places)")
+        }
+    }
+
+    /// The line about the connection comes and goes by itself, so it may not push the page either.
+    @Test func theConnectionMessageMovesNoShelf() async throws {
+        try await withPage { source, hosting in
+            for shelf in Self.orders[0] { source.reader.answer(shelf) }
+            for _ in 0..<3 { try await settle(hosting) }
+            let before = try positions(in: hosting)
+            #expect(before.count >= 2, "the page drew \(before)")
+            source.reader.refusesConnections = true
+            source.librarySession?.reconnect()
+            for _ in 0..<5 { try await settle(hosting) }
+            #expect(source.librarySession?.connectionIndicator()?.cause == .connectionFailed)
+            let after = try positions(in: hosting)
+            for (shelf, place) in before {
+                #expect(abs((after[shelf] ?? -1) - place) <= 1, "\(shelf) moved from \(place) to \(after[shelf] ?? -1)")
+            }
+        }
+    }
+
+    private func withPage(_ body: (ShelfPageSource, NSView) async throws -> Void) async throws {
         let source = ShelfPageSource()
         let store = DulcetPresentationStore(source: source)
         let hosting = NSHostingView(rootView: DulcetStorefrontView().environment(store))
@@ -30,20 +66,7 @@ struct ShelfPageHostingTests {
         defer { window.close(); source.librarySession?.close() }
         for _ in 0..<100 where source.reader.windows.count < 8 { try await settle(hosting) }
         try #require(source.reader.windows[.random] != nil)
-
-        var places: [DulcetListenNowShelf: Int] = [:]
-        for shelf in Self.orders[order] {
-            source.reader.answer(shelf)
-            for _ in 0..<2 { try await settle(hosting) }
-            for (shown, place) in try positions(in: hosting) {
-                if let before = places[shown] {
-                    #expect(abs(before - place) <= 1, "\(shown) moved from \(before) to \(place) when \(shelf) answered")
-                }
-                places[shown] = place
-            }
-        }
-        // Seeing nothing would pass too.
-        #expect(places.count >= 2, "the page drew \(places)")
+        try await body(source, hosting)
     }
 
     private func settle(_ view: NSView) async throws {
@@ -121,6 +144,7 @@ private final class ShelfPageSource: DulcetDataSource, DulcetLibrarySessionProvi
 @MainActor
 private final class ShelfPageReader: DulcetLibraryReaderMaking, DulcetLibraryReading {
     private(set) var windows: [DulcetListenNowShelf: @MainActor (DulcetLibraryWindow) -> Void] = [:]
+    var refusesConnections = false
 
     func makeReader(account: DulcetLibraryReaderAccount, foreground: Bool) -> any DulcetLibraryReading { self }
 
@@ -148,7 +172,8 @@ private final class ShelfPageReader: DulcetLibraryReaderMaking, DulcetLibraryRea
     func subscribeFavouriteOutcomes(_ handler: @escaping @MainActor (DulcetFavouriteOutcome) -> Void) -> any DulcetLibraryReaderCancellable { ShelfPageNothing() }
     func pendingChangeCount(completion: @escaping @MainActor (DulcetPendingChanges) -> Void) -> any DulcetLibraryReaderCancellable { ShelfPageNothing() }
     func connect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
-        completion(DulcetReaderConnection(epochKnown: true, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: nil))
+        completion(DulcetReaderConnection(epochKnown: !refusesConnections, serverReportsNoEpoch: false, discardedPendingChanges: 0,
+            errorKind: refusesConnections ? "authentication" : nil))
         return ShelfPageNothing()
     }
     func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable { connect(completion: completion) }

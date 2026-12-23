@@ -158,6 +158,15 @@ final class DulcetShelfPageModel {
         }
     }
 
+    /// Whether there is something on the page that the account's status may not push down.
+    var statusFloats: Bool {
+#if os(tvOS)
+        false
+#else
+        !layout.isComplete || !layout.shown.isEmpty
+#endif
+    }
+
     // MARK: The stored page
 
     /// The page starts from what `pages` finds. Taken while the page is first drawn, or when it is
@@ -661,6 +670,13 @@ private struct DulcetShelfPageLifecycle: ViewModifier {
         opened = next
         next?.appear()
     }
+}
+
+/// Room at the end of the page for the account's status, which floats there when there is one. Always
+/// kept: nothing moves when the status comes or goes, and the last row can be read above it.
+struct DulcetShelfPageFoot: View {
+    @ScaledMetric(relativeTo: .subheadline) private var height = DulcetSpacing.xxl
+    var body: some View { Color.clear.frame(height: height).accessibilityHidden(true) }
 }
 
 /// Where the page's top is, so that a visit knows whether the page is at rest.

@@ -170,7 +170,7 @@ struct DulcetReaderStatusView: View {
             reconnectAvailable: reconnectAvailable)
         if let indicator = plan.indicator {
             DulcetConnectionStatus(indicator: indicator, identifier: "dulcet.reader.status.connection",
-                retry: { dulcetReaderRetry(store) }, accountBannerOpaque: true)
+                retry: { dulcetReaderRetry(store) }, accountBannerStyle: .opaque)
         } else if !plan.isEmpty {
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                 ForEach(plan.lines, id: \.self) { line in
@@ -266,7 +266,7 @@ struct DulcetConnectionStatus: View {
     var identifier = "dulcet.destination.status"
     var retryIdentifier = "dulcet.reader.retry"
     let retry: () -> Void
-    var accountBannerOpaque: Bool? = nil
+    var accountBannerStyle: DulcetAccountBannerStyle? = nil
     var freshness: String? = nil
     var offlineTitle: String? = nil
     @State private var isShown = false
@@ -276,9 +276,10 @@ struct DulcetConnectionStatus: View {
             if let indicator, indicator.presentationDelay == .zero || isShown {
                 let title = indicator.cause == .deviceOffline ? offlineTitle ?? indicator.title : indicator.title
                 let status = DulcetDestinationStatus(title: title, symbol: indicator.symbol, identifier: identifier,
-                    retryIdentifier: retryIdentifier, retry: indicator.offersRetry ? retry : nil)
-                if let accountBannerOpaque {
-                    status.modifier(DulcetAccountBannerFrame(opaque: accountBannerOpaque))
+                    retryIdentifier: retryIdentifier, fillsWidth: accountBannerStyle != .floating,
+                    retry: indicator.offersRetry ? retry : nil)
+                if let accountBannerStyle {
+                    status.modifier(DulcetAccountBannerFrame(style: accountBannerStyle))
                 } else { status }
             } else if indicator == nil, let freshness {
                 Text(freshness)
@@ -303,7 +304,7 @@ struct DulcetConnectionStatus: View {
 /// Connection state at the top of a landing page, including a failed read by a shelf.
 struct DulcetReaderAccountBanner: View {
     @Environment(DulcetPresentationStore.self) private var store
-    var opaque = true
+    var style = DulcetAccountBannerStyle.opaque
     var serverReadFailed = false
 
     var body: some View {
@@ -311,7 +312,7 @@ struct DulcetReaderAccountBanner: View {
         DulcetConnectionStatus(indicator: store.readerConnectionIndicator(serverReadFailed: serverReadFailed),
             identifier: deviceOnly ? "dulcet.reader.deviceOnly" : "dulcet.destination.status",
             retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
-            retry: { dulcetReaderRetry(store) }, accountBannerOpaque: opaque)
+            retry: { dulcetReaderRetry(store) }, accountBannerStyle: style)
     }
 }
 
@@ -321,19 +322,46 @@ struct DulcetReaderServerFailure: PreferenceKey {
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
+enum DulcetAccountBannerStyle { case opaque, clear, floating }
+
 /// The account banner's place over the page: on the content margin, `DulcetSpacing.xs` above and
 /// below, so the page's own top inset brings the first row `DulcetSpacing.lg` under the status.
 private struct DulcetAccountBannerFrame: ViewModifier {
-    let opaque: Bool
-    func body(content: Content) -> some View {
+    let style: DulcetAccountBannerStyle
+    @ViewBuilder func body(content: Content) -> some View {
+        if style == .floating {
+            content
+                .padding(.vertical, DulcetSpacing.xs)
+                .padding(.horizontal, DulcetSpacing.md)
+                .modifier(DulcetStatusGlass())
+                .padding(.bottom, DulcetSpacing.xs)
+                .padding(.horizontal, DulcetSpacing.md)
+        } else {
+            across(content)
+        }
+    }
+
+    private func across(_ content: Content) -> some View {
         content
             .padding(.vertical, DulcetSpacing.xs)
             .dulcetContentMarginPadding()
 #if os(tvOS)
             .background(Color.dulcetWindow, ignoresSafeAreaEdges: [])
 #else
-            .background(opaque ? AnyShapeStyle(.background) : AnyShapeStyle(.clear), ignoresSafeAreaEdges: [])
+            .background(style == .opaque ? AnyShapeStyle(.background) : AnyShapeStyle(.clear), ignoresSafeAreaEdges: [])
 #endif
+    }
+}
+
+/// System glass where the system has it. Earlier systems take the regular material.
+private struct DulcetStatusGlass: ViewModifier {
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: DulcetSpacing.lg, style: .continuous) }
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.regularMaterial, in: shape)
+        }
     }
 }
 
@@ -3473,7 +3501,7 @@ struct DulcetReaderSearchScreen: View {
                     indicator: store.readerConnectionIndicator(serverReadFailed: model.current?.scope.isConnectionFailure == true),
                     identifier: "dulcet.search.connection",
                     retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
-                    retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerOpaque: true,
+                    retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerStyle: .opaque,
                     offlineTitle: DulcetStrings.readerSearchServerOffline)
             }
         }

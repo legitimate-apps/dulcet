@@ -99,9 +99,8 @@ struct DulcetListenNowView: View {
         }
 #endif
         .accessibilityIdentifier("dulcet.listenNow")
-        // Content passes under the account's status as it does under the bars, and starts below
-        // it at rest: an overlay drew the status over the first shelf's heading.
-        .dulcetAccountStatusBar(serverReadFailed: page?.serverReadFailed == true)
+        // The status comes by itself, so over shelves it floats. A Home with none says it at the top.
+        .dulcetAccountStatusBar(serverReadFailed: page?.serverReadFailed == true, floats: page?.statusFloats == true)
         .environment(\.dulcetAccountMessageShown,
             store.readerConnectionIndicator(serverReadFailed: page?.serverReadFailed == true) != nil)
     }
@@ -143,6 +142,7 @@ struct DulcetListenNowView: View {
 #if !os(tvOS)
             DulcetShelfPagePlaceholders(page: page, width: width)
             Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
+            DulcetShelfPageFoot()
 #endif
         }
     }

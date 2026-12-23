@@ -155,7 +155,7 @@ struct DulcetStorefrontView: View {
         }
 #endif
         .accessibilityIdentifier("dulcet.new")
-        .dulcetAccountStatusBar(serverReadFailed: page?.serverReadFailed == true)
+        .dulcetAccountStatusBar(serverReadFailed: page?.serverReadFailed == true, floats: true)
         .environment(\.dulcetAccountMessageShown,
             store.readerConnectionIndicator(serverReadFailed: page?.serverReadFailed == true) != nil)
     }
@@ -181,6 +181,7 @@ struct DulcetStorefrontView: View {
             // Where the page's shelves end. Until every one has been decided they may still go on.
             Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
             if page.layout.isComplete { explore }
+            DulcetShelfPageFoot()
         }
     }
 

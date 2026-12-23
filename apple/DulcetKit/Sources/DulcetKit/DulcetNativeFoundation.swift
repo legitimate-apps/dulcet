@@ -239,16 +239,29 @@ struct DulcetSystemScrollChrome: ViewModifier {
 /// The account's status (offline, connection failed) as a bar over the page's top edge. On the
 /// 26 systems content starts below it and scrolls under it with the native scroll-edge effect;
 /// earlier systems inset the page the same way, under an opaque status.
+///
+/// `floats`: the page has content the status may not push down when it comes by itself. It then
+/// stands on glass at the page's foot, above the player and the tabs, and takes no room of its own.
 private struct DulcetAccountStatusBar: ViewModifier {
     let serverReadFailed: Bool
+    let floats: Bool
     func body(content: Content) -> some View {
+        inset(content)
+            .overlay(alignment: .bottom) {
+                if floats {
+                    DulcetReaderAccountBanner(style: .floating, serverReadFailed: serverReadFailed)
+                }
+            }
+    }
+
+    @ViewBuilder private func inset(_ content: Content) -> some View {
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, *) {
             content.safeAreaBar(edge: .top, spacing: 0) {
-                DulcetReaderAccountBanner(opaque: false, serverReadFailed: serverReadFailed)
+                if !floats { DulcetReaderAccountBanner(style: .clear, serverReadFailed: serverReadFailed) }
             }
         } else {
             content.safeAreaInset(edge: .top, spacing: 0) {
-                DulcetReaderAccountBanner(serverReadFailed: serverReadFailed)
+                if !floats { DulcetReaderAccountBanner(serverReadFailed: serverReadFailed) }
             }
         }
     }
@@ -273,8 +286,8 @@ struct DulcetEdgeToEdgeShelf: ViewModifier {
 extension View {
     /// `hidden` while the page shows a `DulcetStateMessage` that already states the account's
     /// condition and offers its retry, so the page says it once.
-    func dulcetAccountStatusBar(serverReadFailed: Bool = false) -> some View {
-        modifier(DulcetAccountStatusBar(serverReadFailed: serverReadFailed))
+    func dulcetAccountStatusBar(serverReadFailed: Bool = false, floats: Bool = false) -> some View {
+        modifier(DulcetAccountStatusBar(serverReadFailed: serverReadFailed, floats: floats))
     }
 }
 
@@ -358,6 +371,8 @@ struct DulcetDestinationStatus: View {
     var identifier = "dulcet.destination.status"
     var retryIdentifier = "dulcet.destination.retry"
     var retryEnabled = true
+    /// Across the page, or only as wide as its words.
+    var fillsWidth = true
     var retry: (() -> Void)?
     var body: some View {
         Group {
@@ -373,7 +388,7 @@ struct DulcetDestinationStatus: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
