@@ -1917,6 +1917,9 @@ internal sealed interface LibraryItem {
         val atmos: Boolean = false,
         val trackGainDb: Double? = null,
         val trackPeak: Double? = null,
+        val genre: String? = null,
+        /** When this account last played it, in ISO 8601, as the server last said. */
+        val played: String? = null,
     ) : LibraryItem
 
     data class Playlist(

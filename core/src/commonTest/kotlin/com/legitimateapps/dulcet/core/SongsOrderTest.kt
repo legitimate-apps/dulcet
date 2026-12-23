@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class SongsOrderTest {
     private class Song(val id: String, val title: String, val artist: String = "Artist", val albumId: String = "al-1", val plays: Int = 0, val starred: Boolean = false,
-        val seconds: Int = 180, val track: Int = 1)
+        val seconds: Int = 180, val track: Int = 1, val genre: String? = null, val played: String? = null)
 
     /** In the order a server without a title order would hold them: as they were added. */
     private val added = listOf(
@@ -48,7 +48,7 @@ class SongsOrderTest {
     }
 
     private fun json(song: Song) = """{"id":"${song.id}","title":"${song.title}","album":"${song.albumId}","albumId":"${song.albumId}",""" +
-        """"artist":"${song.artist}","artistId":"ar-${song.artist}","duration":${song.seconds},"track":${song.track},"suffix":"flac","playCount":${song.plays}${if (song.starred) ""","starred":"2026-01-01T00:00:00Z"""" else ""}}"""
+        """"artist":"${song.artist}","artistId":"ar-${song.artist}","duration":${song.seconds},"track":${song.track},"suffix":"flac","playCount":${song.plays}${song.genre?.let { ""","genre":"$it"""" }.orEmpty()}${song.played?.let { ""","played":"$it"""" }.orEmpty()}${if (song.starred) ""","starred":"2026-01-01T00:00:00Z"""" else ""}}"""
 
     private fun answer(payload: String) =
         LibraryEndpointResponse(200, """{"subsonic-response":{"status":"ok",$payload}}""", "<redacted>")
@@ -170,6 +170,32 @@ class SongsOrderTest {
         assertEquals(listOf("n1", "n2", "o1", "o2"), sort("timeDescending"))
         assertEquals(listOf("n1", "n2", "o1", "o2"), sort("album"))
         assertEquals(listOf("o1", "o2", "n1", "n2"), sort("albumDescending"))
+    }
+
+    @Test fun genreAndLastPlayedAreKeptWithTheSongAndSortIt() = readerTest { env ->
+        env.serveSongs({ listOf(
+            Song("a", "Alone", genre = "Rock", played = "2026-12-20T10:00:00Z"),
+            Song("b", "Bird"),
+            Song("c", "Cloud", genre = "Électro", played = "2026-12-22T08:30:00.250Z"),
+            Song("d", "Day", genre = "dream pop"),
+        ) })
+        val reader = env.reader(config = whole)
+        val (_, pubs) = open(env, reader)
+        suspend fun sort(sort: String): List<String> {
+            reader.changeLibraryDepth { it.cache.setLibraryCategory("songs", sort, "all") }
+            advanceUntilIdle()
+            return pubs.ids()
+        }
+        assertEquals(listOf("d", "c", "a", "b"), sort("genre"))
+        assertEquals(listOf("a", "c", "d", "b"), sort("genreDescending"), "songs without a genre are last either way")
+        assertEquals(listOf("c", "a", "b", "d"), sort("lastPlayed"))
+        assertEquals(listOf("b", "d", "a", "c"), sort("lastPlayedAscending"))
+
+        reader.setOnline(false)
+        val offline = Publications(env.server)
+        env.reader(config = whole).also { it.setOnline(false) }.open(LibraryQuery.Songs(), offline)
+        val song = offline.last.items.single { it.rawId == "c" } as LibraryItem.Track
+        assertEquals("Électro" to "2026-12-22T08:30:00.250Z", song.genre to song.played)
     }
 
     @Test fun tooManySongsStayInTheServersOrderAndSaySo() = readerTest { env ->

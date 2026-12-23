@@ -764,7 +764,9 @@ enum DulcetStrings {
     static let readerSortBy = text("reader.sort", "Sort By")
     static let readerSortTitle = text("reader.sort.title", "Title")
     static let songColumnTime = text("songs.column.time", "Time")
+    static let songColumnGenre = text("songs.column.genre", "Genre")
     static let songColumnPlays = text("songs.column.plays", "Plays")
+    static let songColumnLastPlayed = text("songs.column.lastPlayed", "Last Played")
     static func songColumnReversed(_ heading: String) -> String { formatted("songs.column.reversed", "%@, Reversed", heading) }
     static let readerSortName = text("reader.sort.name", "Name")
     static let readerSortArtist = text("reader.sort.artist", "Artist")
