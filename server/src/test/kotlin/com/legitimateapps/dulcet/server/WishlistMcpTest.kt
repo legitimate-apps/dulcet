@@ -65,7 +65,7 @@ class WishlistMcpTest {
     @Test fun enabledSearchUsesFixtureAndDisabledCallIsUnavailable() = testApplication {
         FixtureDiscoverUpstream().use { f ->
             val template=Fixtures.context(Files.createTempDirectory("wish-mcp-search"));val config=template.config.copy(discover=DiscoverSettings(musicBrainzUrl=f.baseUrl,musicBrainzMinGapMillis=0,coverArtArchiveUrl=f.baseUrl,listenBrainzUrl=f.baseUrl,listenBrainzLabsUrl=f.baseUrl,wishlistEnabled=false));template.close();template.db.close()
-            val ctx=ServerContext(config,com.legitimateapps.dulcet.server.db.Db.inMemory())
+            val ctx=ServerContext(config,com.legitimateapps.dulcet.server.db.Db.temporary())
             try {
                 val user=ctx.users.create("user","password",false);val token=ctx.apiAuth.bootstrapPersonal(user,setOf("catalog:read","user:write"));application{dulcetModule(ctx)}
                 f.json("/ws/2/artist","""{"count":1,"artists":[{"id":"$id","name":"Artist"}]}""")

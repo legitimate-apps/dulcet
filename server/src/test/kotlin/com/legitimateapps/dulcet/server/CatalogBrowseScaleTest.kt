@@ -104,7 +104,7 @@ class CatalogBrowseScaleTest {
             )
             Fixtures.track(config.musicFolder.resolve("Hit/Album/01.flac"), tags = mapOf("title" to "One", "album" to "Album", "artist" to "Hit Artist", "album_artist" to "Hit Artist", "MUSICBRAINZ_ARTISTID" to hitMbid))
             Fixtures.track(config.musicFolder.resolve("Miss/Album/01.flac"), tags = mapOf("title" to "Two", "album" to "Album Two", "artist" to "Miss Artist", "album_artist" to "Miss Artist", "MUSICBRAINZ_ARTISTID" to missMbid))
-            val ctx = ServerContext(config, com.legitimateapps.dulcet.server.db.Db.inMemory())
+            val ctx = ServerContext(config, com.legitimateapps.dulcet.server.db.Db.temporary())
             try {
                 ctx.scanner.scan()
                 ctx.users.create("reader", "reader-password", false)

@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.v1
 
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.catalogSortKey
 import com.legitimateapps.dulcet.server.fold
@@ -56,10 +57,22 @@ class ApiCatalog(private val ctx: ServerContext) {
             else -> null
         }
     }
-    fun ids(type:String,p:Principal):List<String> = ctx.db.read {
+    /**
+     * What [p] may see. With the parameters of a page it leaves out most of what cannot be on it, so that one
+     * album's songs do not take a walk through the whole catalog; [page] still decides on each.
+     */
+    fun ids(type:String,p:Principal,params:Map<String,String> = emptyMap()):List<String> = ctx.db.read {
+        val role=params["role"]?.takeIf { it!="albumArtist" }
+        val narrow=when {
+            params["ids"]!=null -> "id IN (SELECT value FROM json_each(?))" to json(params["ids"]!!.split(',').distinct()).toString()
+            type=="track" && params["albumId"]!=null -> "album_id=?" to params["albumId"]
+            type=="track" && params["artistId"]!=null -> "id IN (SELECT track_id FROM track_artist WHERE artist_id=?)" to params["artistId"]
+            type=="album" && params["artistId"]!=null && role==null -> "id IN (SELECT album_id FROM album_artist WHERE artist_id=?)" to params["artistId"]
+            else -> null
+        }
         when(type) {
             "playlist" -> query("SELECT id FROM playlist WHERE owner_id=? OR public=1 ORDER BY id",p.user.id) { it.string("id") }
-            "artist","album","track" -> query("SELECT id FROM $type item WHERE ${ctx.access.catalogPredicate(p.user.id,type,"item")} ORDER BY id") { it.string("id") }
+            "artist","album","track" -> query("SELECT id FROM $type item WHERE ${ctx.access.catalogPredicate(p.user.id,type,"item")}${narrow?.let { " AND item.${it.first}" }.orEmpty()} ORDER BY id",*listOfNotNull(narrow?.second).toTypedArray()) { it.string("id") }
             "genre" -> query("SELECT DISTINCT genre FROM track_genre ORDER BY genre") { it.string("genre") }.map(::genreId).filter { ctx.access.canReadCatalog(p.user.id,"genre",it) }
             "source" -> ctx.access.sourceIds(p.user.id).filter { ctx.access.canReadCatalog(p.user.id,"source",it) }
             else -> emptyList()
@@ -125,7 +138,7 @@ class ApiCatalog(private val ctx: ServerContext) {
         val cursor=params["cursor"]?.let(codec::decode)
         if(cursor!=null && cursor["order"]?.jsonPrimitive?.intOrNull!=CATALOG_ORDER_VERSION) throw ApiProblem(410,"cursor-expired")
         if(cursor!=null && cursor["query"]?.jsonPrimitive?.content!=query) throw ApiProblem(400,"invalid-request","Cursor query mismatch")
-        val seed=cursor?.get("seed")?.jsonPrimitive?.content ?: UUID.randomUUID().toString()
+        val seed=cursor?.get("seed")?.jsonPrimitive?.content ?: RequestFiles.current?.seed ?: UUID.randomUUID().toString()
         val yearRange=params["year"]?.let { raw ->
             val parts=raw.split("..")
             if(parts.size !in 1..2) throw ApiProblem(400,"invalid-request","Invalid year")
@@ -143,7 +156,7 @@ class ApiCatalog(private val ctx: ServerContext) {
         if (unfiltered) {
             indexedPage(type, sort, p, limit, query, seed, after)?.let { return it }
         }
-        val entries=ids(type,p).mapNotNull { id ->
+        val entries=ids(type,p,params).mapNotNull { id ->
             if(wanted!=null && id !in wanted) return@mapNotNull null
             val value=candidate(type,id,p,sort in setOf("-playCount","-lastPlayedAt","-libraryAddedAt","-favoritedAt")) ?: return@mapNotNull null
             if(params["scope"]=="library" && !inLibrary(type,id,p)) return@mapNotNull null
@@ -202,7 +215,8 @@ class ApiCatalog(private val ctx: ServerContext) {
             else -> false
         }
     }
-    fun install(route:Route) {
+    fun install(plain:Route) {
+        val route=plain.whole(ctx)
         for((type,path) in listOf("artist" to "artists","album" to "albums","track" to "tracks","genre" to "genres","source" to "sources")) {
             route.get("/$path") {
                 val p=call.principal(ctx,"catalog:read")
@@ -227,7 +241,7 @@ class ApiCatalog(private val ctx: ServerContext) {
                         val visible=ctx.db.read { query("SELECT source_id FROM api_catalog_visibility WHERE type=? AND id=?",type,id) { it.string("source_id") }.any { ctx.access.canReadSource(p.user.id,it) } }
                         if(!visible) throw ApiProblem(404,"not-found")
                         val replacements=JsonArray(liveReplacements(type,gone.second?.let { Json.parseToJsonElement(it).jsonArray.map { value -> value.jsonPrimitive.content } } ?: emptyList()).filter { ctx.access.canReadCatalog(p.user.id,type,it) }.map(::JsonPrimitive))
-                        if(gone.first=="merged" && replacements.size==1) { call.response.headers.append("Location",call.apiLocation("/dulcet/v1/$path/${replacements[0].jsonPrimitive.content}")); call.respond(io.ktor.http.HttpStatusCode.PermanentRedirect) }
+                        if(gone.first=="merged" && replacements.size==1) { call.header("Location",call.apiLocation("/dulcet/v1/$path/${replacements[0].jsonPrimitive.content}")); call.send(JsonNull,308) }
                         else throw ApiProblem(410,"gone",extra=j("replacedBy" to replacements))
                     } else throw ApiProblem(404,"not-found")
                 } else call.send(value)
@@ -253,11 +267,12 @@ class ApiCatalog(private val ctx: ServerContext) {
                 }.toTypedArray())
             };call.send(result)
         }
-        route.get("/tracks/{id}/lyrics") {
-            val p=call.principal(ctx,"catalog:read");val id=call.parameters["id"]!!
+        // May ask a lyrics service, so it holds no transaction meanwhile: the cursor is taken before, the permission asked again after.
+        plain.get("/tracks/{id}/lyrics") {
+            val p=call.principal(ctx,"catalog:read");val id=call.parameters["id"]!!;call.stamp(ctx,p)
             if(resource("track",id,p)==null) throw ApiProblem(404,"not-found")
             val texts=ctx.lyrics.forTrack(id).orEmpty()
-            call.stamp(ctx,p)
+            ctx.db.read { if(!ctx.access.canReadCatalog(ctx.apiAuth.live(p,"catalog:read").user.id,"track",id)) throw ApiProblem(404,"not-found") }
             call.send(j("trackId" to id,"documents" to texts.map { text -> j("kind" to "main","synced" to text.synced,"language" to text.language,"offsetMs" to text.offsetMillis,"source" to text.source,"lines" to text.lines.map { line -> optional("text" to line.text,"startMs" to line.startMillis) }) }))
         }
     }

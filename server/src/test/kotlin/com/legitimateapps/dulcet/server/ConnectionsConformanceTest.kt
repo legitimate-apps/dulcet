@@ -26,7 +26,7 @@ class ConnectionsConformanceTest {
         discover = com.legitimateapps.dulcet.server.discover.DiscoverSettings(enabled = false),
     )
     private fun context(routes: List<ClientRoute> = listOf(home, remote)): ServerContext =
-        ServerContext(config(Files.createTempDirectory("connections-server"), routes), Db.inMemory())
+        ServerContext(config(Files.createTempDirectory("connections-server"), routes), Db.temporary())
     private fun form(vararg values: Pair<String, String>) = FormDataContent(Parameters.build { values.forEach { (key, value) -> append(key, value) } })
     private fun auth(password: String = "fixture-secret"): FormDataContent {
         val salt = "f0e1d2c3b4a59687"
@@ -144,7 +144,7 @@ class ConnectionsConformanceTest {
     @Test fun `MP11 code issuer stays pinned and refresh rotates across explicitly authorized aliases`() = testApplication {
         val root = Files.createTempDirectory("connections-oauth")
         val resourceOnly = ClientRoute("resource", "https://resource.example.test/music", authAlias = false)
-        val ctx = ServerContext(config(root, listOf(home, remote, resourceOnly)).copy(testMode = true), Db.inMemory())
+        val ctx = ServerContext(config(root, listOf(home, remote, resourceOnly)).copy(testMode = true), Db.temporary())
         val user = ctx.users.create("member", "fixture-secret", false)
         val cid = "https://client.example.test/client.json"; val redirect = "com.example.player:/oauth/callback"
         ctx.testing.replace(j("autoApprove" to listOf(j("clientId" to cid, "userId" to user.id)),
@@ -283,7 +283,7 @@ class ConnectionsConformanceTest {
         }
         assertEquals(listOf("http://legacy.example.test:4533/music"),
             parseLegacyAnchors("""["http://LEGACY.example.test:4533/music/"]"""))
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val settings = config(Files.createTempDirectory("connections-invalid-anchor"))
                 .copy(legacyOwnershipAnchors = listOf("https://old.example.test/music"))
             assertFailsWith<IllegalArgumentException> { ServerContext(settings, db) }

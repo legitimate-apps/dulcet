@@ -36,7 +36,7 @@ class DbCheckpointTest {
 
     @Test fun inMemoryCheckpointCanBeReplacedAndRestored() {
         val backup = createTempDirectory("dulcet-checkpoint").resolve("checkpoint.db")
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             db.write { execute("INSERT INTO music_folder VALUES(1,'First','music')") }
             db.checkpoint(backup)
             db.write { execute("UPDATE music_folder SET name='Second'") }

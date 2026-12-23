@@ -476,13 +476,9 @@ internal fun LibrarySearchPublication.toApple(): AppleLibrarySearchPublication {
         is SearchScope.DeviceServerFailed -> scope.seen
         SearchScope.ServerAndDevice, SearchScope.DeviceWhileServerPending -> null
     }
-    // Keep the reader's stable publication order for its consumers. The mixed Apple search list
-    // can opt into relevance across device and server results, including server-only matches.
-    val ordinary = rows.takeWhile { !it.lyricOnly }
-    val rankById = (rankResultsStably(query.trim(), ordinary.map(LibrarySearchRow::item)) +
-        rows.drop(ordinary.size).map(LibrarySearchRow::item))
-        .mapIndexed { index, item -> item.id to index }
-        .toMap()
+    // Keep the reader's stable publication order for its consumers. The lists people see go by
+    // relevance across device and server results, including server-only matches.
+    val rankById = rankedRows().mapIndexed { index, row -> row.item.id to index }.toMap()
     return AppleLibrarySearchPublication(
         query = query,
         sequence = sequence,

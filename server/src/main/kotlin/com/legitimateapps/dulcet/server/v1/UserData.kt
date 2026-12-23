@@ -7,8 +7,8 @@ import com.legitimateapps.dulcet.server.db.Db
 import io.ktor.http.ContentType
 import io.ktor.server.application.*
 import io.ktor.server.response.respondOutputStream
-import java.nio.file.Files
 import java.io.BufferedWriter
+import java.nio.file.Files
 import io.ktor.server.routing.*
 import kotlinx.serialization.json.*
 import java.time.Instant
@@ -55,7 +55,7 @@ class ApiUserData(private val ctx: ServerContext) {
         }
     }
 
-    fun install(route: Route) = with(route) {
+    fun install(route: Route) = with(route.whole(ctx)) {
         get("/me/library") {
             val p = call.principal(ctx, "user:read")
             val page = members(call, p, true)
@@ -133,7 +133,7 @@ class ApiUserData(private val ctx: ServerContext) {
         post("/playlists") {
             val p=call.principal(ctx,"user:write")
             val result=createPlaylist(p,call.body())
-            call.response.headers.append("Location",call.apiLocation("/dulcet/v1/playlists/${result["id"]!!.jsonPrimitive.content}"))
+            call.header("Location",call.apiLocation("/dulcet/v1/playlists/${result["id"]!!.jsonPrimitive.content}"))
             call.send(result,201,tag(result))
         }
         get("/playlists/{playlistId}") { val p=call.principal(ctx,"user:read"); val result=db.read { val row=resource("playlist",call.parameters["playlistId"]!!,p) ?: throw ApiProblem(404,"not-found"); call.stamp(ctx,p); row }; call.send(result,etag=tag(result)) }
@@ -156,7 +156,7 @@ class ApiUserData(private val ctx: ServerContext) {
         }
         get("/playlists/{playlistId}/items") {
             val p=call.principal(ctx,"user:read"); val id=call.parameters["playlistId"]!!
-            val result=db.write {
+            val result=db.read {
                 val playlist=resource("playlist",id,p) ?: throw ApiProblem(404,"not-found")
                 val revision=playlist["revision"]!!.jsonPrimitive.content
                 val items=entries(id).mapIndexed { i,e ->
@@ -171,18 +171,20 @@ class ApiUserData(private val ctx: ServerContext) {
         post("/playlists/{playlistId}/items") { mutateEntries(call,"insert") }
         patch("/playlists/{playlistId}/items/{entryId}") { mutateEntries(call,"move") }
         delete("/playlists/{playlistId}/items/{entryId}") { mutateEntries(call,"remove") }
-        get("/me/export") {
-            val p=call.principal(ctx,"user:read")
+        // Streamed from a file, so it answers for itself.
+        route.get("/me/export") {
+            val asked=call.principal(ctx,"user:read")
             val file=Files.createTempFile(ctx.config.dataFolder,"api-export-",".ndjson")
             try {
-            db.write {
+            db.read {
+            val p=ctx.apiAuth.live(asked,"user:read")
             Files.newBufferedWriter(file).use { writer ->
             val records=RecordSink(writer)
             records+=j("kind" to "header","standard" to "dulcet","apiVersion" to "1.0","exportedAt" to stamp(System.currentTimeMillis()),"userId" to p.user.id)
             db.read { query("SELECT item_id FROM annotation WHERE user_id=? UNION SELECT item_id FROM library_item WHERE user_id=?",p.user.id,p.user.id) { it.string("item_id") } }.forEach { id ->
                 val state=itemState(id,p)
                 val type=state["itemType"]!!.jsonPrimitive.content
-                val external=if(type=="playlist") null else ctx.apiCatalog.resource(type,id,p)?.get("externalIds")
+                val external=if(type=="playlist") null else externalIds(type,id,p)
                 val base=j("itemId" to id,"itemType" to type,"externalIds" to external)
                 records+=JsonObject(state+j("kind" to "itemState","externalIds" to external))
                 if(state["favoritedAt"]!=JsonNull) records+=JsonObject(base+j("kind" to "favorite","favoritedAt" to state["favoritedAt"]))
@@ -190,7 +192,7 @@ class ApiUserData(private val ctx: ServerContext) {
                 if(state["libraryAddedAt"]!=JsonNull) records+=JsonObject(base+j("kind" to "libraryMember","libraryAddedAt" to state["libraryAddedAt"]))
             }
             db.read { query("SELECT id FROM playlist WHERE owner_id=? ORDER BY id",p.user.id) { it.string("id") } }.forEach { id ->
-                val pl=resource("playlist",id,p)!!; val items=db.write { entries(id).map { j("entryId" to it.id,"itemId" to it.track,"addedAt" to stamp(it.added)) } }
+                val pl=resource("playlist",id,p)!!; val items=db.read { entries(id).map { j("entryId" to it.id,"itemId" to it.track,"addedAt" to stamp(it.added)) } }
                 records+=JsonObject(pl+mapOf("kind" to JsonPrimitive("playlist"),"items" to JsonArray(items)))
             }
             ctx.apiUsers.resource(p.user.id)?.let { records+=JsonObject(it+j("kind" to "account")) }
@@ -198,11 +200,11 @@ class ApiUserData(private val ctx: ServerContext) {
                 statement.setString(1,p.user.id)
                 statement.executeQuery().use { rows -> while(rows.next()) {
                     val play=Json.parseToJsonElement(rows.getString("payload")).jsonObject
-                    records+=JsonObject(play+j("kind" to "play","externalIds" to ctx.apiCatalog.resource("track",play["trackId"]!!.jsonPrimitive.content,p)?.get("externalIds")))
+                    records+=JsonObject(play+j("kind" to "play","externalIds" to externalIds("track",play["trackId"]!!.jsonPrimitive.content,p)))
                 } }
             }
             } }
-            call.response.headers.append("Cache-Control","private, no-store")
+            call.header("Cache-Control","private, no-store")
             call.respondOutputStream(ContentType.parse("application/x-ndjson")) {
                 try { Files.newInputStream(file).use { it.copyTo(this) } } finally { Files.deleteIfExists(file) }
             }
@@ -311,15 +313,23 @@ class ApiUserData(private val ctx: ServerContext) {
             else query("SELECT item_type,item_id,starred AS at FROM annotation WHERE user_id=? AND starred IS NOT NULL ORDER BY starred DESC,item_id",p.user.id) { Triple(apiType(it.string("item_type")),it.string("item_id"),it.long("at")) }
         }
         val items=rows.filter { types==null || it.first in types }.mapNotNull { (type,id,at) ->
-            val item=if(type=="playlist") resource(type,id,p) else ctx.apiCatalog.resource(type,id,p)
-            item?.let { j("item" to j("id" to id,"type" to type,"name" to (it[if(type=="track" || type=="album") "title" else "name"] ?: it["name"])),(if(library) "libraryAddedAt" else "favoritedAt") to stamp(at)) }
+            val name=when {
+                type=="playlist" -> string("SELECT name FROM playlist WHERE id=? AND (owner_id=? OR public=1)",id,p.user.id)
+                !ctx.access.canReadCatalog(p.user.id,type,id) -> null
+                type=="track" -> string("SELECT title FROM track WHERE id=?",id)
+                type=="artist" || type=="album" -> string("SELECT name FROM $type WHERE id=?",id)
+                else -> null
+            }
+            name?.let { j("item" to j("id" to id,"type" to type,"name" to it),(if(library) "libraryAddedAt" else "favoritedAt") to stamp(at)) }
         }
         val result=page(p,if(library) "library" else "favorites",items,params=params)
         if(library) JsonObject(result+mapOf("counts" to j("artist" to rows.count { it.first=="artist" },"album" to rows.count { it.first=="album" },"track" to rows.count { it.first=="track" }))) else result
     }
 
+    /** Sharing takes the owner's wish and their permission to, both as they are now. */
     private fun visibleNowPlaying(p:Principal,includeAdmin:Boolean=true):List<JsonObject> = db.read {
         query("SELECT n.payload FROM api_now_playing n LEFT JOIN api_profile profile ON profile.user_id=n.user_id WHERE n.expires_at>? AND (n.user_id=? OR ?=1 OR json_extract(profile.settings,'$.shareNowPlaying')=1)",System.currentTimeMillis(),p.user.id,includeAdmin && p.user.isAdmin) { Json.parseToJsonElement(it.string("payload")).jsonObject }
+            .filter { row -> val owner=row["userId"]?.jsonPrimitive?.contentOrNull;owner==p.user.id || (includeAdmin && p.user.isAdmin) || (owner!=null && ctx.access.share(owner)) }
     }
 
     private fun createPlaylist(p:Principal,body:JsonObject):JsonObject {
@@ -429,15 +439,33 @@ class ApiUserData(private val ctx: ServerContext) {
     private class RecordSink(private val writer:BufferedWriter) {
         operator fun plusAssign(record:JsonObject) { writer.write(record.toString()); writer.newLine() }
     }
+
+    private fun Db.Session.externalIds(type:String,id:String,p:Principal):JsonObject? {
+        if(!ctx.access.canReadCatalog(p.user.id,type,id)) return null
+        return when(type) {
+            "artist" -> string("SELECT mbz_artist_id FROM artist WHERE id=?",id)?.takeIf(String::isNotEmpty)?.let { j("musicbrainzArtistId" to it) }
+            "album" -> string("SELECT mbz_album_id FROM album WHERE id=?",id)?.takeIf(String::isNotEmpty)?.let { j("musicbrainzReleaseId" to it) }
+            "track" -> single("SELECT mbz_track_id,mbz_recording_id FROM track WHERE id=?",id) {
+                buildJsonObject {
+                    it.stringOrNull("mbz_track_id")?.takeIf(String::isNotEmpty)?.let { put("musicbrainzTrackId",it) }
+                    it.stringOrNull("mbz_recording_id")?.takeIf(String::isNotEmpty)?.let { put("musicbrainzRecordingId",it) }
+                }
+            }
+            else -> null
+        }
+    }
     private data class Entry(val id:String,val track:String,val added:Long)
     /** Reconcile legacy rewrites by occurrence, retaining identities for surviving duplicate tracks. */
     private fun Db.Session.entries(id:String):MutableList<Entry> {
-        val old=query("SELECT entry_id,track_id,added FROM api_playlist_entry WHERE playlist_id=? ORDER BY position",id) { Entry(it.string("entry_id"),it.string("track_id"),it.long("added")) }.toMutableList()
+        val stored=query("SELECT entry_id,track_id,added FROM api_playlist_entry WHERE playlist_id=? ORDER BY position",id) { Entry(it.string("entry_id"),it.string("track_id"),it.long("added")) }
+        val old=stored.toMutableList()
         val now=System.currentTimeMillis()
         val result=query("SELECT track_id FROM playlist_track WHERE playlist_id=? ORDER BY position",id) { it.string("track_id") }.map { track ->
             val index=old.indexOfFirst { it.track==track }
             if(index>=0) old.removeAt(index) else Entry(UUID.randomUUID().toString(),track,now)
         }.toMutableList()
+        // Written only when `/rest` changed the list since: reading it does not wait for a writer otherwise.
+        if(result==stored) return result
         execute("DELETE FROM api_playlist_entry WHERE playlist_id=?",id)
         result.forEachIndexed { i,e -> execute("INSERT INTO api_playlist_entry VALUES (?,?,?,?,?)",id,i,e.track,e.id,e.added) }
         return result
