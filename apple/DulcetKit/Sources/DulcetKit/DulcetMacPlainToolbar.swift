@@ -70,7 +70,9 @@ final class DulcetPlainToolbarView: NSView {
     }
 
     static func makePlain(_ item: NSToolbarItem) {
-        guard !(item is NSSearchToolbarItem), item.isBordered else { return }
+        // SwiftUI's own item for a field in the middle has no view yet when it is added.
+        guard !(item is NSSearchToolbarItem), !item.itemIdentifier.rawValue.hasSuffix("SearchItem"),
+              item.isBordered else { return }
         item.isBordered = false
     }
 }

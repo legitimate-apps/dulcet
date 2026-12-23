@@ -128,9 +128,8 @@
 "search.more.albums" = "More Albums";
 "search.more.artists" = "More Artists";
 "search.more.loading" = "Loading more…";
+"search.topResults" = "Top Results";
 "search.bestMatches" = "Best Matches";
-"search.column.result" = "Result";
-"search.column.type" = "Type";
 "search.kind.album" = "Album";
 "search.kind.artist" = "Artist";
 "search.kind.track" = "Song";

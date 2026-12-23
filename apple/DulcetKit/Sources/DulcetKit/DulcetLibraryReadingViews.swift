@@ -1317,10 +1317,28 @@ struct DulcetReaderTrackRow: View {
     var showsLibraryQuickAction = false
     /// The row's collection origin, captured in both menu and drag queue actions.
     var queueAddition: DulcetQueueAddition? = nil
+#if os(macOS)
+    /// Set in a list that chooses its rows itself, and has their clicks, keys and menu.
+    var macList: DulcetMacListRow? = nil
+#endif
     let onPlay: (DulcetTrack) -> Void
     private var metrics = DulcetSongRowMetrics()
 
     var body: some View {
+#if os(macOS)
+        if macList == nil {
+            listing
+        } else if let track = item.playableTrack {
+            row(track)
+        } else {
+            unplayableRow
+        }
+#else
+        listing
+#endif
+    }
+
+    @ViewBuilder private var listing: some View {
         if let track = item.playableTrack {
             if item.isUnavailableOffline {
                 row(track).onUnavailableTap {
@@ -1435,7 +1453,7 @@ struct DulcetReaderTrackRow: View {
     }
 
     private func row(_ track: DulcetTrack) -> DulcetTrackRow<EmptyView> {
-        DulcetTrackRow(
+        let row = DulcetTrackRow(
             track: withDownloadState(track),
             showAlbum: showsAlbum,
             index: index,
@@ -1456,6 +1474,11 @@ struct DulcetReaderTrackRow: View {
         .showingArtist(showsArtist)
         .showingDuration(showsDuration)
         .libraryQuickAction(showsLibraryQuickAction ? item.favouriteTarget : nil)
+#if os(macOS)
+        return row.inMacList(macList)
+#else
+        return row
+#endif
     }
 
     /// The track as its download stands now: the reader's rows carry none of their own.
@@ -3417,34 +3440,51 @@ private struct DulcetReaderTVSectionBar: View {
 /// Search while the reader draws it: its own subscription, fed the field's text from the first
 /// character (§16.15).
 struct DulcetReaderSearchScreen: View {
-    @Environment(\.dulcetShellSearchField) private var shellSearchField
     @Bindable var store: DulcetPresentationStore
     @State private var model = DulcetReaderSearchModel()
 
-    @State private var scope = DulcetDiscoverSearchScope.server
+    private var discoverAvailable: Bool {
+        store.librarySession?.discoverPublication?.access.discoverAvailable == true
+    }
+    /// The chosen scope, or the server while Everywhere can't be asked.
+    private var scope: DulcetDiscoverSearchScope { discoverAvailable ? store.searchScope : .server }
     var body: some View {
 #if os(iOS) || os(macOS)
         VStack(spacing: 0) {
-            if store.librarySession?.discoverPublication?.access.discoverAvailable == true {
-                Picker(DulcetStrings.discoverScope, selection: $scope) {
-                    Text(DulcetStrings.discoverYourServer).tag(DulcetDiscoverSearchScope.server)
-                    Text(DulcetStrings.discoverEverywhere).tag(DulcetDiscoverSearchScope.everywhere)
-                }.pickerStyle(.segmented).padding(DulcetSpacing.sm).accessibilityIdentifier("discover.scope")
-            }
-            if scope == .everywhere, let session = store.librarySession, let reader = session.discover,
-               session.discoverPublication?.access.discoverAvailable == true {
+#if os(iOS)
+            if discoverAvailable { scopePicker.padding(DulcetSpacing.sm) }
+#endif
+            if scope == .everywhere, let session = store.librarySession, let reader = session.discover {
                 DulcetDiscoverSearchView(reader: reader, openLibrary: store.openDiscoverLibrary,
-                    openMetadata: { store.pushReaderPage(.discover($0)) }, query: shellSearchField ? $store.searchQuery : nil).id(session.readerGeneration)
+                    openMetadata: { store.pushReaderPage(.discover($0)) }, query: $store.searchQuery).id(session.readerGeneration)
             } else { serverSearch }
         }
-        .onChange(of: store.librarySession?.readerGeneration) { _, _ in scope = .server }
-        .onChange(of: store.librarySession?.discoverPublication?.access.discoverAvailable) { _, available in
-            if available != true { scope = .server }
+#if os(macOS)
+        // One field in the toolbar for both scopes, with the scopes beside it.
+        .environment(\.dulcetShellSearchField, true)
+        .modifier(DulcetMacSearchField(text: $store.searchQuery) { store.librarySession?.rememberSearch(store.searchQuery) })
+        .toolbar {
+            if discoverAvailable { ToolbarItem(placement: .primaryAction) { scopePicker.fixedSize() } }
+        }
+#endif
+        .onChange(of: scope) { _, scope in
+            if scope == .server { store.librarySession?.discover?.setQuery("") }
         }
 #else
         serverSearch
 #endif
     }
+
+#if os(iOS) || os(macOS)
+    private var scopePicker: some View {
+        Picker(DulcetStrings.discoverScope, selection: $store.searchScope) {
+            Text(DulcetStrings.discoverYourServer).tag(DulcetDiscoverSearchScope.server)
+            Text(DulcetStrings.discoverEverywhere).tag(DulcetDiscoverSearchScope.everywhere)
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("discover.scope")
+    }
+#endif
 
     private var serverSearch: some View {
         DulcetSearchView(
@@ -3503,8 +3543,14 @@ private struct DulcetLibraryNoticeOverlay: ViewModifier {
     let isActive: Bool
     @Bindable var store: DulcetPresentationStore
 
+#if os(macOS)
+    private static let edge = Alignment.bottom
+#else
+    private static let edge = Alignment.top
+#endif
+
     func body(content: Content) -> some View {
-        content.overlay(alignment: .top) {
+        content.overlay(alignment: Self.edge) {
             if isActive, let notice = store.librarySession?.notice {
                 Text(notice.message)
                     .font(.callout.weight(.medium))
@@ -3517,10 +3563,10 @@ private struct DulcetLibraryNoticeOverlay: ViewModifier {
 #if os(iOS)
                     .padding(.top, DulcetSpacing.xxl + DulcetSpacing.xs)
 #else
-                    .padding(.top, DulcetSpacing.sm)
+                    .padding(.vertical, DulcetSpacing.sm)
 #endif
                     .padding(.horizontal, DulcetSpacing.md)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(.move(edge: Self.edge == .top ? .top : .bottom).combined(with: .opacity))
                     .onTapGesture { store.librarySession?.dismissNotice(notice.id) }
                     // A tap dismisses it, so VoiceOver must hear it as something to press.
                     .accessibilityAddTraits(.isButton)

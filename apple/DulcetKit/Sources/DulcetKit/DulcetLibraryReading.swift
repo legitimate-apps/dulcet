@@ -552,6 +552,9 @@ public final class DulcetLibrarySession {
     public func close(completion: @escaping @MainActor () -> Void = {}) {
         // A reader waiting for the previous one to close is never made.
         awaitingOpen = nil
+#if os(macOS)
+        leftContent = DulcetLeftContent()
+#endif
         guard let reader else {
             account = nil
             mode = .none
@@ -987,6 +990,11 @@ public final class DulcetLibrarySession {
 
     // MARK: Windows
 
+#if os(macOS)
+    /// What the pages left last showed, so that opening one again does not start with an empty page.
+    @ObservationIgnored var leftContent = DulcetLeftContent()
+#endif
+
     func register(_ window: DulcetLibraryWindowModel) {
         forgetSurface(DulcetReaderSurface(window))
         windows.add(window)
@@ -1389,11 +1397,33 @@ public final class DulcetLibraryWindowModel {
             self.session = session
         }
         session.register(self)
+#if os(macOS)
+        if let left = session.leftContent.window(for: query, of: session.account?.providerInstanceID) { startFrom(left) }
+#endif
         subscribe()
     }
 
+#if os(macOS)
+    /// The rows shown are the page's last ones, and the reader has not answered yet.
+    @ObservationIgnored private var showsLeftContent = false
+    /// Whose rows these are. The session names a new account before the page has let go of the old one's rows.
+    @ObservationIgnored private var rowsOwner: String?
+
+    /// Gives a window that has not been opened yet what the page last showed.
+    func startFrom(_ stored: DulcetLibraryWindow) {
+        guard window == nil else { return }
+        window = stored
+        showsLeftContent = true
+    }
+#endif
+
     /// Closes the subscription and keeps the last publication.
     public func close() {
+#if os(macOS)
+        if let window, let session, let rowsOwner, rowsOwner == session.account?.providerInstanceID {
+            session.leftContent.keep(window, for: query, of: rowsOwner)
+        }
+#endif
         dropSubscription()
         session?.unregister(self)
     }
@@ -1426,6 +1456,9 @@ public final class DulcetLibraryWindowModel {
         let generation = session.readerGeneration
         let revision = subscriptionRevision
         subscribedGeneration = generation
+#if os(macOS)
+        rowsOwner = session.account?.providerInstanceID
+#endif
         subscription = reader.subscribeWindow(query) { [weak self] window in
             guard let self, self.subscriptionRevision == revision,
                   self.session?.readerGeneration == generation else { return }
@@ -1436,6 +1469,11 @@ public final class DulcetLibraryWindowModel {
     private func receive(_ window: DulcetLibraryWindow) {
         if let lastWindowSequence, window.sequence < lastWindowSequence { return }
         lastWindowSequence = window.sequence
+#if os(macOS)
+        // A reader that is still looking has nothing better to show than the page's last rows.
+        if showsLeftContent, window.items.isEmpty, window.freshness == .loading || window.itemsState == .loading { return }
+        showsLeftContent = false
+#endif
         if window.freshness.isConnectionFailure {
             session?.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
         } else if window.freshness == .live, self.window?.freshness != .live {

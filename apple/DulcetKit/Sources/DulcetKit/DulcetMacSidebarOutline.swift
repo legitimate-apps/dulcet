@@ -49,7 +49,8 @@ struct DulcetMacSidebarOutline<Label: View>: NSViewRepresentable {
     let rowHeight: CGFloat
     let headingHeight: CGFloat
     /// Called when a row is chosen, and again when the lit row is clicked.
-    let onChoose: (DulcetMacSidebarRow) -> Void
+    /// Whether by a click: the arrow keys may only be passing over it.
+    let onChoose: (DulcetMacSidebarRow, Bool) -> Void
     let onCollapse: (DulcetMacSidebarSection.ID, Bool) -> Void
     /// Songs or an album were dropped on a playlist the person can change.
     let onDrop: (DulcetPlaylistAddition, DulcetReaderItem) -> Void
@@ -113,7 +114,7 @@ private final class DulcetMacSidebarNode: NSObject {
 @MainActor
 final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     fileprivate weak var outline: DulcetMacSidebarOutlineView?
-    fileprivate var onChoose: (DulcetMacSidebarRow) -> Void = { _ in }
+    fileprivate var onChoose: (DulcetMacSidebarRow, Bool) -> Void = { _, _ in }
     fileprivate var onCollapse: (DulcetMacSidebarSection.ID, Bool) -> Void = { _, _ in }
     fileprivate var onDrop: (DulcetPlaylistAddition, DulcetReaderItem) -> Void = { _, _ in }
     fileprivate var makeLabel: (DulcetMacSidebarSection, DulcetMacSidebarEntry?, Bool) -> AnyView = { _, _, _ in AnyView(EmptyView()) }
@@ -131,6 +132,7 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     private var isMatching = false
     /// The row that was lit when the mouse button went down: only a click on that one is a second click.
     private var rowLitBeforeClick = -1
+    private var isClicking = false
 
     fileprivate func show(_ updated: [DulcetMacSidebarSection], collapsed: Set<DulcetMacSidebarSection.ID>,
                           selection: DulcetMacSidebarRow?, rowHeight: CGFloat, headingHeight: CGFloat) {
@@ -266,17 +268,22 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
         (item as? DulcetMacSidebarNode)?.entryID.flatMap { entries[$0]?.title }
     }
 
-    fileprivate func clickBegins(in outline: NSOutlineView) { rowLitBeforeClick = outline.selectedRow }
+    fileprivate func clickBegins(in outline: NSOutlineView) {
+        rowLitBeforeClick = outline.selectedRow
+        isClicking = true
+    }
+
+    fileprivate func clickEnded() { isClicking = false }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isMatching, let outline, let entry = node(atRow: outline.selectedRow)?.entryID else { return }
-        onChoose(entry.row)
+        onChoose(entry.row, isClicking)
     }
 
     /// The end of a click on any row. One on the row that was already lit returns it to its first page.
     @objc fileprivate func clicked(_ sender: NSOutlineView) {
         guard sender.clickedRow == rowLitBeforeClick, let entry = node(atRow: sender.clickedRow)?.entryID else { return }
-        onChoose(entry.row)
+        onChoose(entry.row, true)
     }
 
     func outlineViewItemDidExpand(_ notification: Notification) { report(notification, isCollapsed: false) }
@@ -291,7 +298,9 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 final class DulcetMacSidebarOutlineView: NSOutlineView {
     override func mouseDown(with event: NSEvent) {
         (delegate as? DulcetMacSidebarCoordinator)?.clickBegins(in: self)
+        // Returns once the button is up, and the row's action was sent.
         super.mouseDown(with: event)
+        (delegate as? DulcetMacSidebarCoordinator)?.clickEnded()
     }
 
     /// A row's menu is the one its label carries, asked for from the label's middle so that a click

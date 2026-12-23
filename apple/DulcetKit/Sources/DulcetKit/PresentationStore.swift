@@ -341,6 +341,7 @@ public final class DulcetPresentationStore {
     #endif
     public func resetReaderNavigation() {
         discoverNavigation.close()
+        searchScope = .server
         wishlistScrollKey = nil
         if selectedDestination == .discover { selectDestination(.library) }
         let previousWriter = navigationWriter
@@ -368,13 +369,14 @@ public final class DulcetPresentationStore {
     var offersLibraryShows: Bool { myLibraryAvailable && librarySession?.myLibrary.canChooseShows == true }
     /// The Library holds what the person added, so the server's music is named and added apart.
     public var libraryIsPicked: Bool { myLibraryAvailable && !libraryShowsEverything }
+    /// Whether Search asks the person's server or Everywhere. Kept here with the query, because a
+    /// window that changes width can rebuild Search's views.
+    var searchScope = DulcetDiscoverSearchScope.server
     /// Whether Search keeps its own stack of reader pages, as a phone's tab does: a result opens
     /// inside Search, Back returns to the same results, and the pages stay when the person goes
-    /// to another tab and comes back. Set by the shell that gives each tab its own stack (the
-    /// iPhone and iPad tab bar), and by the Mac's window, whose Library opens on its rows' pages.
-    /// Where one detail column follows the selection otherwise -- an iOS 17 iPad's, Apple TV's
-    /// section bar -- it stays off and a result opens in Library, whose stack that column already
-    /// shows.
+    /// to another tab and comes back. The iPhone, the iPad and the Mac set it for good, whatever
+    /// the window's width: turning it off drops the open pages. On Apple TV it stays off and a
+    /// result opens in Library, whose stack its one column already shows.
     public var searchKeepsPages = false {
         didSet {
             guard searchKeepsPages != oldValue, !searchKeepsPages else { return }
@@ -1237,8 +1239,7 @@ public final class DulcetPresentationStore {
     }
 
     /// ⌘F: on the Mac the page's own find field, where it has one. Otherwise go to Search, and ask
-    /// its field for focus where the platform lets the shell move
-    /// focus into it (iOS; the Mac field deliberately carries no focus binding).
+    /// its field for focus.
     public func focusSearch() {
 #if os(macOS)
         if let findInPage, selectedDestination != .nowPlaying {
@@ -1253,8 +1254,10 @@ public final class DulcetPresentationStore {
         if searchKeepsPages, !readerPath.isEmpty {
             popReader(to: [])
         }
-        searchFocusRequested = true
+        askForSearchFocus()
     }
+
+    func askForSearchFocus() { searchFocusRequested = true }
 
     /// Ask the search field to give up the keyboard: a result was used.
     func dismissSearchKeyboard() {

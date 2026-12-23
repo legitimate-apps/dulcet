@@ -19,6 +19,8 @@ struct DulcetMacTypedWords: Equatable {
         isEmpty ? items : items.filter { matches(Self.names(of: $0)) }
     }
 
+    func matches(_ item: DulcetReaderItem) -> Bool { matches(Self.names(of: item)) }
+
     fileprivate func matches(_ names: String) -> Bool { words.allSatisfy { names.contains($0) } }
 
     fileprivate static func names(of item: DulcetReaderItem) -> String {
@@ -63,13 +65,14 @@ private struct DulcetMacFindField: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     @Binding var text: String
     let title: String
-    @State private var isPresented = false
+    @State private var requests = 0
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
         content
-            .searchable(text: $text, isPresented: $isPresented, placement: .toolbar, prompt: Text(title))
-            .onAppear { store.findInPage = DulcetMacFindInPage(id: id, title: title) { isPresented = true } }
+            .searchable(text: $text, placement: .toolbar, prompt: Text(title))
+            .background { DulcetMacToolbarFieldFocus(prompt: title, requests: requests) }
+            .onAppear { store.findInPage = DulcetMacFindInPage(id: id, title: title) { requests += 1 } }
             .onDisappear { if store.findInPage?.id == id { store.findInPage = nil } }
     }
 }

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 COMMON = ['testEverywhereQueryPagesAndHeldRouting','testOfflineWishRelaunchRemoveAndScanArrival','testBusyStaleAndNavidromeControl','testAccountSwitchAndIdentityReplacementFence']
 def expected_tests(mode):
     return COMMON + ({'iphone':['testIPhoneLargestTextAndVoiceOverLabels'],
-        'ipad':['testIPadSidebarSelectionSurvivesWishlistDetailAndResize'],
+        'ipad':['testIPadSidebarSelectionSurvivesWishlistDetailAndResize','testIPadSearchAndLibraryPagesSurviveNarrowWideAndTurning','testIPadNewHomeAndSheetsSurviveNarrowWideAndTurning','testIPadSearchAtTheLargestTextSurvivesNarrowWideAndTurning'],
         'macos':['testMacKeyboardSearchSidebarAndContextRemove','testMacWindowClosureDropsPendingNavigation']}[mode])
 def expected_suite(mode):
     return {'iphone':'DulcetDiscoverWishlistUITests','ipad':'DulcetDiscoverWishlistIPadUITests','macos':'DulcetMacDiscoverWishlistAppTest'}[mode]

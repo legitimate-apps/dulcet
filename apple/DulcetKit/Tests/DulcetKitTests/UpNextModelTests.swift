@@ -35,6 +35,29 @@ struct UpNextModelTests {
         #expect(model.moveIntent(fromOffsets: [0], toOffset: 9) == nil)
     }
 
+    /// Rows dragged together, moved one by one, must end where SwiftUI's own `move` puts them.
+    @Test
+    func severalRowsDraggedTogetherArriveTogetherInTheirOrder() {
+        for chosen in 1..<32 {
+            let source = IndexSet((0..<5).filter { chosen & (1 << $0) != 0 })
+            for gap in 0...5 {
+                var expected = Array(0..<5)
+                expected.move(fromOffsets: source, toOffset: gap)
+                var order = Array(0..<5)
+                for step in DulcetRowMoves.steps(count: 5, from: source, to: gap) {
+                    #expect(order[step.from] == step.row)
+                    order.insert(order.remove(at: step.from), at: step.to)
+                }
+                #expect(order == expected, "rows \(Array(source)) to gap \(gap)")
+            }
+        }
+        #expect(DulcetRowMoves.steps(count: 5, from: [1, 9], to: 0).isEmpty)
+
+        let model = DulcetUpNextModel(nowPlaying: nowPlaying(["h", "cur", "u0", "u1", "u2", "u3"], current: 1))
+        #expect(model.moveIntents(fromOffsets: [0, 1], toOffset: 3)
+            == [.move(.init("entry-2"), toIndex: 4), .move(.init("entry-3"), toIndex: 4)])
+    }
+
     /// The handle drag, as a person makes it: rows 60 pt tall, the second one taller (a wrapped
     /// title). Each drop must name the entry and land it where the gap showed.
     @Test
