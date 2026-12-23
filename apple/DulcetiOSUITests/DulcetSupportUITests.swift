@@ -6,20 +6,27 @@ import XCTest
 final class DulcetSupportUITests: XCTestCase {
     private var session: SKTestSession!
 
-    override func setUpWithError() throws {
+    @MainActor
+    override func setUp() async throws {
         continueAfterFailure = false
-        session = try Self.localStore()
+        session = try await Self.localStore()
     }
 
     override func tearDown() {
-        session.resetToDefaultState()
-        session.clearTransactions()
+        // There is none when the store never opened.
+        session?.resetToDefaultState()
+        session?.clearTransactions()
         super.tearDown()
     }
 
     /// The local App Store with no purchases in it, answering without its own dialogs.
     /// `selling: false` is the same store with nothing on its shelves.
-    static func localStore(selling: Bool = true) throws -> SKTestSession {
+    ///
+    /// The store takes no session for an app that has never run on this simulator, however long one
+    /// waits, and the session says so only in the log. Once the app has run, a new session is taken at
+    /// once, but one made before that stays dead. So a session is handed out only when it answers.
+    @MainActor
+    static func localStore(selling: Bool = true) async throws -> SKTestSession {
         var file = try XCTUnwrap(Bundle(for: DulcetSupportUITests.self).url(forResource: "Dulcet", withExtension: "storekit"))
         if !selling {
             var store = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
@@ -27,11 +34,29 @@ final class DulcetSupportUITests: XCTestCase {
             file = FileManager.default.temporaryDirectory.appending(path: "Nothing.storekit")
             try JSONSerialization.data(withJSONObject: store).write(to: file)
         }
+        if let session = try openStore(file) { return session }
+        let app = launchSignedIn()
+        defer { app.terminate() }
+        let deadline = Date.now + 30
+        while Date.now < deadline {
+            if let session = try openStore(file) { return session }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        throw LocalStoreDidNotOpen()
+    }
+
+    private struct LocalStoreDidNotOpen: Error, CustomStringConvertible {
+        let description = "Xcode's local App Store took no test session in 30 seconds, although the app had been opened. Nothing can be bought in this test."
+    }
+
+    /// A cleared session, or nil when the store did not take it: it then has no storefront and keeps
+    /// no setting.
+    private static func openStore(_ file: URL) throws -> SKTestSession? {
         let session = try SKTestSession(contentsOf: file)
         session.resetToDefaultState()
         session.clearTransactions()
         session.disableDialogs = true
-        return session
+        return session.disableDialogs && !session.storefront.isEmpty ? session : nil
     }
 
     /// The whole life of the page: the ask, a monthly plan, its end while the app is away, a tip that
@@ -163,7 +188,7 @@ final class DulcetSupportUITests: XCTestCase {
     @MainActor
     func testSettingsSaysNothingWhenTheStoreListsNothing() async throws {
         session = nil
-        session = try Self.localStore(selling: false)
+        session = try await Self.localStore(selling: false)
         let app = Self.launchSignedIn()
         openSettings(in: app)
         let playback = app.buttons["dulcet.account.playback"].firstMatch
