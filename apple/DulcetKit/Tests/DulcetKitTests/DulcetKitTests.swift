@@ -445,18 +445,18 @@ func searchFieldUsesTheNativeWindowToolbarAcrossFlexibleContentStates() async th
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
 
-        var searchItem: NSSearchToolbarItem?
+        var searchField: NSSearchField?
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         repeat {
             view.superview?.layoutSubtreeIfNeeded()
-            searchItem = window.toolbar?.items.compactMap { $0 as? NSSearchToolbarItem }.first
-            if let field = searchItem?.searchField, field.window === window, field.frame.height > 0 {
+            searchField = window.toolbar?.items.lazy.compactMap(\.dulcetSearchField).first
+            if let field = searchField, field.window === window, field.frame.height > 0 {
                 break
             }
             try await Task.sleep(for: .milliseconds(50))
         } while ContinuousClock.now < deadline
 
-        let field = try #require(searchItem?.searchField, "\(state.rawValue) must publish a native search toolbar item")
+        let field = try #require(searchField, "\(state.rawValue) must publish a native search field in the toolbar")
         #expect(field.window === window)
         #expect(field.placeholderString == DulcetStrings.searchPrompt)
         #expect(field.frame.height >= field.intrinsicContentSize.height)

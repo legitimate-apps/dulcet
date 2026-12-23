@@ -1618,6 +1618,9 @@ private struct DulcetStateSurface: View {
                 focusRequested: store.searchFocusRequested,
                 onFocusRequestHandled: store.searchFocusRequestHandled
             )
+#if os(macOS)
+            .modifier(DulcetMacSearchField(text: $store.searchQuery) {})
+#endif
         case .nowPlaying:
             if snapshot.state == .nowPlaying, let player = snapshot.nowPlaying {
                 DulcetNowPlayingView(

@@ -103,15 +103,16 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     }
     private func search(_ query: String = "Fixture", in app: HostedApp) async throws {
         try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.search")
-        let everywhere = try await app.element(timeout: .seconds(15), described: "Everywhere") { app.label($0) == "Everywhere" }
-        try app.press(everywhere, named: "Everywhere")
+        app.showToolbar()
+        try await waitUntil(timeout: .seconds(15), "Everywhere in the toolbar") {
+            app.windowFirstElement { app.label($0) == "Everywhere" } != nil
+        }
+        try app.press(try XCTUnwrap(app.windowFirstElement { app.label($0) == "Everywhere" }), named: "Everywhere")
         try await type(query, in: app)
     }
     private func type(_ text: String, in app: HostedApp) async throws {
-        let element = try await app.element(identifiedBy: "discover.query", timeout: .seconds(10))
-        let field = try XCTUnwrap((element as? NSTextField) ?? (element as? NSCell)?.controlView as? NSTextField)
-        app.window.makeKeyAndOrderFront(nil)
-        XCTAssertTrue(app.window.makeFirstResponder(field)); field.currentEditor()?.selectAll(nil)
+        let field = try await focusSearchToolbarField(in: app.window)
+        field.currentEditor()?.selectAll(nil)
         try app.sendText(text)
     }
     private func item(_ title: String, in app: HostedApp) async throws -> Any {

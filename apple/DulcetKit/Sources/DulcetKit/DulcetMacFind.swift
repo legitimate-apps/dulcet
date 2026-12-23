@@ -63,13 +63,14 @@ private struct DulcetMacFindField: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     @Binding var text: String
     let title: String
-    @State private var isPresented = false
+    @State private var requests = 0
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
         content
-            .searchable(text: $text, isPresented: $isPresented, placement: .toolbar, prompt: Text(title))
-            .onAppear { store.findInPage = DulcetMacFindInPage(id: id, title: title) { isPresented = true } }
+            .searchable(text: $text, placement: .toolbar, prompt: Text(title))
+            .background { DulcetMacToolbarFieldFocus(prompt: title, requests: requests) }
+            .onAppear { store.findInPage = DulcetMacFindInPage(id: id, title: title) { requests += 1 } }
             .onDisappear { if store.findInPage?.id == id { store.findInPage = nil } }
     }
 }
