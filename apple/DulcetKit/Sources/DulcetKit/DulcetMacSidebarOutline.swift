@@ -48,6 +48,9 @@ struct DulcetMacSidebarSection: Hashable, Identifiable {
     var title: String?
     var entries: [DulcetMacSidebarEntry]
 
+    /// Whether rows of `id` stand in it: its own, or those of a list under one of its rows.
+    func holds(_ id: ID) -> Bool { self.id == id || listedEntries.contains { $0.id.section == id } }
+
     /// Its rows with those that stand under one of them.
     var listedEntries: [DulcetMacSidebarEntry] { listedEntries(folded: []) }
 
@@ -273,7 +276,7 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? DulcetMacSidebarNode else { return nil }
         return DulcetMacSidebarCell(isHeading: node.entryID == nil, hasControls: list(of: node) != nil) { [weak self] isLit in
-            guard let self, let section = self.sections.first(where: { $0.id == node.sectionID }) else {
+            guard let self, let section = self.sections.first(where: { $0.holds(node.sectionID) }) else {
                 return AnyView(EmptyView())
             }
             return self.makeLabel(section, node.entryID.flatMap { self.entries[$0] }, isLit)
@@ -328,6 +331,10 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isMatching, let outline, let entry = node(atRow: outline.selectedRow)?.entryID else { return }
+        // The row lights up at the press. Its page is built in the same turn, and would hold that back.
+        outline.layoutSubtreeIfNeeded()
+        outline.displayIfNeeded()
+        CATransaction.flush()
         onChoose(entry.row, isClicking)
     }
 
