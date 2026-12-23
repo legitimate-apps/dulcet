@@ -1493,8 +1493,11 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         XCTAssertTrue(playlists.waitForExistence(timeout: 15)); reveal(playlists, inViewport: true); activate(playlists)
         let new = app.buttons["dulcet.playlists.new"].firstMatch
         XCTAssertTrue(new.waitForExistence(timeout: 15)); activate(new)
-        let name = app.textFields["dulcet.playlist.name"].firstMatch
+        let name = app.alerts.textFields.firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 10)); activate(name); name.typeText("Half a na")
+        // The keyboard covers the corner that resizes the window.
+        let hide = app.keyboards.buttons.matching(NSPredicate(format: "label ==[c] %@ OR identifier ==[c] %@", "Hide keyboard", "dismiss")).firstMatch
+        if hide.waitForExistence(timeout: 5) { activate(hide); _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 10) }
         try holds("Playlist-name") { name.exists && name.value as? String == "Half a na" }
         if app.alerts.buttons["Cancel"].firstMatch.exists { activate(app.alerts.buttons["Cancel"].firstMatch) }
         let playlist = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Window Playlist")).firstMatch
