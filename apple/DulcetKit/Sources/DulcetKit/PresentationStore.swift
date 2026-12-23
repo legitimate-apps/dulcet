@@ -394,9 +394,9 @@ public final class DulcetPresentationStore {
 #endif
     /// How much music is on the server.
     let serverCounts = DulcetServerLibraryCounts()
-    /// Whether Search asks the person's server or Everywhere. Kept here with the query, because a
+    /// Which of its two libraries Search shows. Kept here with the query, because a
     /// window that changes width can rebuild Search's views.
-    var searchScope = DulcetDiscoverSearchScope.server
+    var searchScope = DulcetLibraryPlace.server
     /// Whether Search keeps its own stack of reader pages, as a phone's tab does: a result opens
     /// inside Search, Back returns to the same results, and the pages stay when the person goes
     /// to another tab and comes back. The iPhone, the iPad and the Mac set it for good, whatever

@@ -729,7 +729,7 @@ class MyLibraryTest {
     }
 
     @Test
-    fun aSearchOfMyLibraryFollowsWhatIsAddedAndTheChoiceToShowEverything() = sessionTest { env ->
+    fun aSearchOfMyLibraryFollowsWhatIsAddedWhateverTheListsShow() = sessionTest { env ->
         val server = DulcetLibraryTestServer()
         val session = online(session(env, server))
         session.reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName)) {}
@@ -750,7 +750,7 @@ class MyLibraryTest {
 
         assertTrue(session.myLibrary.setShowsEverything(true))
         advanceUntilIdle()
-        assertTrue(albumId(9) in mine.last.ids(), "a library that shows everything is searched as everything")
+        assertTrue(mine.last.rows.isEmpty(), "lists that show the whole server do not make it the person's own")
 
         val published = mine.all.size
         search.close()

@@ -615,14 +615,14 @@ internal class MyLibrary(
     private var searchable: MyLibrarySearchable? = null
 
     /**
-     * What a search of My Library may find, or null when My Library is everything the server holds, or
-     * the server offers none: then the ordinary search answers. It is what the Library's lists show,
-     * before their filters, and the songs of every added album. Kept until something changes.
+     * What a search of My Library may find, or null when the server offers none: then the ordinary
+     * search answers. It is what was added or downloaded, whatever the Library's lists are set to show,
+     * and the songs of every added album. Kept until something changes.
      */
     fun searchable(): MyLibrarySearchable? {
         reader.checkConfined()
         val state = store.state()
-        if (availability() != MyLibraryAvailability.Available || (state?.canChooseShows == true && state.showsEverything)) return null
+        if (availability() != MyLibraryAvailability.Available) return null
         return (searchable ?: buildSearchable().also { searchable = it }).copy(
             complete = state?.complete == true,
             error = lastError.takeIf { state?.complete != true && !syncing },

@@ -1112,6 +1112,14 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .accessibilityIdentifier(selection.identifier)
             } else {
 #if os(macOS)
+                if let libraryQuickTarget {
+                    DulcetMyLibraryButton(
+                        target: libraryQuickTarget,
+                        albumRawID: store.libraryAlbumID(for: track)?.rawID,
+                        style: .glyph,
+                        itemTitle: track.title
+                    )
+                }
                 DulcetMacRowMore(title: track.title, pair: drawnSurface.secondaryPair,
                                  identifier: moreIdentifier) {
                     trackMenuItems
