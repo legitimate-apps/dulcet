@@ -19,6 +19,8 @@ struct DulcetLyricsPanel: View {
     let track: DulcetTrack
     let elapsed: Duration
     let isPlaying: Bool
+    /// The color of the synced lines, for what the panel stands on: the player's artwork or a window.
+    let lineColor: DulcetRegisteredContrastPair
     /// Whether the playing track can be sought; a line tap seeks only then.
     var canSeek: Bool = false
     /// Explicit state for previews and presentation-only capture instruments.
@@ -83,7 +85,8 @@ struct DulcetLyricsPanel: View {
                     now: context.date,
                     canSeek: canSeek,
                     onSeek: onSeek,
-                    reduceMotion: reduceMotion
+                    reduceMotion: reduceMotion,
+                    lineColor: lineColor
                 )
             }
         case let .plain(document):
@@ -323,6 +326,7 @@ private struct DulcetSyncedLyrics: View {
     let canSeek: Bool
     let onSeek: (Duration) -> Void
     let reduceMotion: Bool
+    let lineColor: DulcetRegisteredContrastPair
     @State private var follow = DulcetLyricsFollow()
     // Keep the requested type size unless the laid-out sung line cannot fit even at the top.
     @State private var needsTypeLimit = false
@@ -365,7 +369,7 @@ private struct DulcetSyncedLyrics: View {
                         }
                         ForEach(Array(document.lines.enumerated()), id: \.offset) { index, line in
                             if gapIndex == index, !dotsTakeBlankLine {
-                                DulcetLyricsGapDots(reduceMotion: reduceMotion)
+                                DulcetLyricsGapDots(reduceMotion: reduceMotion, color: lineColor)
                                     .id(Self.gapDotsID)
                                     .transition(.opacity)
                             }
@@ -465,7 +469,7 @@ private struct DulcetSyncedLyrics: View {
     @ViewBuilder
     private func lineRow(index: Int, line: DulcetLyricsLine) -> some View {
         if gapIndex == index, dotsTakeBlankLine {
-            DulcetLyricsGapDots(reduceMotion: reduceMotion)
+            DulcetLyricsGapDots(reduceMotion: reduceMotion, color: lineColor)
         } else {
             sungRow(index: index, line: line)
         }
@@ -482,7 +486,7 @@ private struct DulcetSyncedLyrics: View {
         let text = Text(line.text.isEmpty ? DulcetStrings.lyricsSyncedBlankLine : line.text)
             .modifier(DulcetLyricsLineTypography())
             .multilineTextAlignment(.leading)
-            .dulcetForeground(.primaryTextOnArtworkTint)
+            .dulcetForeground(lineColor)
             .opacity(Self.lineOpacity(distance: distance, following: following, focused: focused))
             .blur(radius: DulcetLyricsDimming.blur(distance: distance, following: following, reduceMotion: reduceMotion))
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -568,6 +572,7 @@ private struct DulcetLyricsScrollPhasePause: ViewModifier {
 /// as the system player draws it. Reduce Motion holds the dots still.
 private struct DulcetLyricsGapDots: View {
     let reduceMotion: Bool
+    let color: DulcetRegisteredContrastPair
 
 #if os(tvOS)
     private static let dotSide: CGFloat = 14
@@ -599,7 +604,7 @@ private struct DulcetLyricsGapDots: View {
                     .scaleEffect(active == index ? 1.3 : 1)
             }
         }
-        .dulcetForeground(.primaryTextOnArtworkTint)
+        .dulcetForeground(color)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(DulcetStrings.lyricsInstrumental)

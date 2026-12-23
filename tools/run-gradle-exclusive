@@ -42,21 +42,35 @@ the mirror. It is refreshed under the lock on every run, which costs a few dozen
 the next build of that DerivedData reuses its caches, else in a folder under `$TMPDIR` named for the
 checkout; `DULCET_GRADLE_MIRROR=<dir>` forces it for a writable checkout too. A writable checkout
 with no override builds in place exactly as before.
+
+An Xcode phase whose framework was linked before from the same sources doesn't start Gradle at all.
+MEASURED on the build MacBook (2026-12-22 to 23, 20 hours, 116 Xcode builds): this phase took 131 of
+343 minutes, in 122 of them nothing else ran, and only 19 builds had Kotlin to compile. Gradle keeps
+the compiled classes but never the linked framework, so every new build folder linked it again. The
+finished framework is therefore kept in `$GRADLE_USER_HOME/dulcet-frameworks` under a hash of all it
+is made from (see `Kept.key`) and copied from there to where Gradle would have put it. A changed
+source gives another hash and Gradle runs as before. `DULCET_FRAMEWORK_CACHE=off` switches this off,
+`=<dir>` keeps them elsewhere; a CI runner (`CI` set) always builds with Gradle.
 """
 
 from __future__ import annotations
 
 import fcntl
 import hashlib
+import json
 import os
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
 from typing import IO
 
 LOCK_BASENAME = "dulcet-embed-framework.lock"
+EMBED = ":core:embedAndSignAppleFrameworkForXcode"
+FRAMEWORK = "DulcetCore.framework"
 
 
 def gradle_user_home() -> pathlib.Path:
@@ -192,6 +206,170 @@ def acquire(path: pathlib.Path) -> IO[str]:
     return handle
 
 
+class Kept:
+    """The framework one Xcode phase asks for, and the one kept from an earlier build of the same sources."""
+
+    # Source sets that never reach the Apple framework. Any other one counts, so a new one is not missed.
+    ELSEWHERE = re.compile(r"(androidMain|jvmMain|androidCancelRace|\w*Test)")
+    ENVIRONMENT = ("CONFIGURATION", "KOTLIN_FRAMEWORK_BUILD_TYPE", "SDK_NAME", "ARCHS",
+                   "SDK_PRODUCT_BUILD_VERSION", "XCODE_PRODUCT_BUILD_VERSION")
+    MOST = 30      # a framework is 50 to 95 MB
+
+    def __init__(self, checkout: pathlib.Path, build_root: pathlib.Path, folder: pathlib.Path):
+        self.checkout, self.folder = checkout, folder
+        self.place = (build_root / "core" / "build" / "xcode-frameworks" / os.environ["CONFIGURATION"]
+                      / os.environ["SDK_NAME"] / FRAMEWORK)
+        self.note = self.place.with_name(FRAMEWORK + ".made-from.json")
+        self.link = pathlib.Path(os.environ["BUILT_PRODUCTS_DIR"]) / FRAMEWORK
+        self.hash = self.key()
+
+    @classmethod
+    def of_this_phase(cls, argv: list[str], checkout: pathlib.Path, build_root: pathlib.Path) -> "Kept | None":
+        """None: this is no Xcode phase, or keeping is off."""
+        where = os.environ.get("DULCET_FRAMEWORK_CACHE") or ("off" if os.environ.get("CI") else "")
+        if where == "off" or argv != [EMBED]:
+            return None
+        needed = ("CONFIGURATION", "SDK_NAME", "ARCHS", "BUILT_PRODUCTS_DIR")
+        if not all(os.environ.get(name) for name in needed):
+            return None
+        folder = pathlib.Path(where) if where else gradle_user_home() / "dulcet-frameworks"
+        try:
+            return cls(checkout, build_root, folder)
+        except OSError as error:
+            print(f"run-gradle-exclusive: no kept framework used ({error})", file=sys.stderr)
+            return None
+
+    def inputs(self) -> list[pathlib.Path]:
+        """Every file the framework can depend on: the build scripts, the version catalog and wrapper,
+        and all of core/ except build outputs and the source sets above."""
+        scripts = ("build.gradle.kts", "settings.gradle.kts", "gradle.properties", "local.properties",
+                   "gradle", "buildSrc", "build-logic")
+        roots = [self.checkout / name for name in scripts]
+        core = self.checkout / "core"
+        roots += [path for path in core.iterdir() if path.name not in GRADLE_OUTPUTS | {"src"}]
+        roots += [path for path in (core / "src").iterdir() if not self.ELSEWHERE.fullmatch(path.name)]
+        found: list[pathlib.Path] = []
+        for root in roots:
+            if root.is_file():
+                found.append(root)
+            for folder, folders, names in os.walk(root):
+                folders[:] = [name for name in folders if name not in GRADLE_OUTPUTS]
+                found += [pathlib.Path(folder) / name for name in names if name != ".DS_Store"]
+        return sorted(found)
+
+    def key(self) -> str:
+        """A hash of the content of all inputs, of this phase's settings and of the Xcode and SDK builds."""
+        settings = ["1", EMBED, *(os.environ.get(name, "") for name in self.ENVIRONMENT)]
+        whole = hashlib.sha256(json.dumps(settings).encode())
+        for path in self.inputs():
+            whole.update(f"\0{path.relative_to(self.checkout)}\0".encode())
+            whole.update(hashlib.sha256(path.read_bytes()).digest())
+        return whole.hexdigest()[:32]
+
+    @staticmethod
+    def binary(framework: pathlib.Path) -> list[int]:
+        seen = (framework / "DulcetCore").stat()
+        return [seen.st_size, seen.st_mtime_ns]
+
+    @staticmethod
+    def whole(framework: pathlib.Path) -> bool:
+        """Kotlin has once reported success and left only the binary there."""
+        parts = ("DulcetCore", "Headers/DulcetCore.h", "Modules/module.modulemap")
+        return all((framework / name).is_file() for name in parts)
+
+    def in_place(self) -> bool:
+        """The framework of these sources is where Gradle would put it, untouched since it was noted."""
+        try:
+            noted = json.loads(self.note.read_text())
+            if noted != [self.hash, *self.binary(self.place)] or not self.whole(self.place):
+                return False
+        except (OSError, ValueError):
+            return False
+        self.point()
+        return True
+
+    def point(self) -> None:
+        """The link in the products folder, as Kotlin's own Gradle plugin makes it."""
+        if self.link.is_symlink() and os.readlink(self.link) == str(self.place):
+            return
+        self.link.parent.mkdir(parents=True, exist_ok=True)
+        fresh = self.link.with_name(f".{FRAMEWORK}.{os.getpid()}")
+        fresh.symlink_to(self.place)
+        if self.link.is_dir() and not self.link.is_symlink():
+            shutil.rmtree(self.link)
+        os.replace(fresh, self.link)
+
+    def available(self) -> bool:
+        return self.whole(self.folder / self.hash / FRAMEWORK)
+
+    @staticmethod
+    def swap(source: pathlib.Path, target: pathlib.Path) -> None:
+        """Copy SOURCE beside TARGET, then change the two at once. The copies are dated now: what was compiled
+        against the framework before must see that this one is newer."""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        beside = pathlib.Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
+        try:
+            shutil.copytree(source, beside / "new", symlinks=True, copy_function=shutil.copy)
+            if target.exists():
+                os.rename(target, beside / "old")
+            os.rename(beside / "new", target)
+        finally:
+            shutil.rmtree(beside, ignore_errors=True)
+
+    def put(self) -> bool:
+        """Under the build root's lock: the kept framework to where Gradle would put it."""
+        if not self.available():
+            return False
+        self.note.unlink(missing_ok=True)
+        self.swap(self.folder / self.hash / FRAMEWORK, self.place)
+        self.note.write_text(json.dumps([self.hash, *self.binary(self.place)]))
+        self.point()
+        os.utime(self.folder / self.hash)
+        return self.whole(self.place)
+
+    def keep(self) -> None:
+        """After Gradle has succeeded, under both locks. Not when a source changed meanwhile: nobody
+        knows then which version Gradle has read."""
+        if not self.whole(self.place) or self.key() != self.hash:
+            return
+        self.note.write_text(json.dumps([self.hash, *self.binary(self.place)]))
+        if not self.available():
+            self.swap(self.place, self.folder / self.hash / FRAMEWORK)
+        entries = [path for path in self.folder.iterdir() if re.fullmatch(r"[0-9a-f]{32}", path.name)]
+        entries.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+        for path in entries[self.MOST:]:
+            shutil.rmtree(path, ignore_errors=True)
+
+    def used(self, locked: bool) -> bool:
+        """True when this phase is done without Gradle. Whatever goes wrong here leaves it to Gradle."""
+        try:
+            started = time.monotonic()
+            if self.in_place() or locked and self.put():
+                print(f"run-gradle-exclusive: {FRAMEWORK} kept from the same sources ({self.hash[:12]}), "
+                      f"no Gradle needed ({time.monotonic() - started:.1f}s)", file=sys.stderr)
+                return True
+        except (OSError, shutil.Error) as error:
+            print(f"run-gradle-exclusive: the kept framework could not be used ({error})", file=sys.stderr)
+        return False
+
+
+def run_and_stay(command: list[str], locks: list[IO[str]]) -> int:
+    """Run COMMAND as a child that holds the locks too, and stop it when this process ends in any way:
+    a pipe that only this process holds open closes then, and a small shell reading it kills the child."""
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL, pass_fds=[lock.fileno() for lock in locks])
+    reader, writer = os.pipe()
+    stop = f"read gone; kill -TERM {child.pid}; sleep 5; kill -KILL {child.pid}"
+    guard = subprocess.Popen(["/bin/sh", "-c", stop], stdin=reader,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.close(reader)
+    try:
+        return child.wait()
+    finally:
+        guard.kill()
+        guard.wait()
+        os.close(writer)
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print("run-gradle-exclusive: refusing to run gradle with no arguments", file=sys.stderr)
@@ -210,8 +388,18 @@ def main(argv: list[str]) -> int:
         return 2
 
     build_root = mirror_root(checkout) or checkout
+    kept = Kept.of_this_phase(argv, checkout, build_root)
+    if kept and kept.used(locked=False):
+        return 0
+    if kept and kept.available():
+        # Only the build root's lock: another checkout's Gradle run doesn't matter here.
+        with acquire(lock_paths(build_root)[1]):
+            if kept.used(locked=True):
+                return 0
     # The handles are deliberately never closed: they ride into the exec below.
     held = [acquire(path) for path in lock_paths(build_root)]
+    if kept and kept.used(locked=True):      # made by the phase this one has waited for
+        return 0
     if build_root != checkout:
         # Under the lock, so two phases sharing a mirror never refresh it at once.
         refresh_mirror(checkout, build_root)
@@ -221,6 +409,15 @@ def main(argv: list[str]) -> int:
         f"run-gradle-exclusive: holding {len(held)} lock(s); running {' '.join(argv)}",
         file=sys.stderr,
     )
+    if kept:
+        sys.stderr.flush()
+        code = run_and_stay([str(wrapper), *argv], held)
+        if code == 0:
+            try:
+                kept.keep()
+            except (OSError, shutil.Error) as error:
+                print(f"run-gradle-exclusive: the framework was not kept ({error})", file=sys.stderr)
+        return code
     # stdin is closed so a Gradle prompt can never block a headless build phase.
     with open(os.devnull, "rb") as devnull:
         os.dup2(devnull.fileno(), 0)
