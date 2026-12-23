@@ -5,6 +5,7 @@ import com.legitimateapps.dulcet.server.discover.*
 import com.legitimateapps.dulcet.server.wishlist.WishJobs
 import java.util.LinkedHashMap
 import kotlinx.coroutines.*
+import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -25,8 +26,10 @@ class LidarrCatalogue(private val ctx: ServerContext, private val clock: () -> L
         // It goes on after Lidarr answered, so that the next time the answer is here.
         val first = background.async { runCatching { musicBrainz() } }
         withTimeoutOrNull(PATIENCE) { first.await() }?.getOrNull()?.let { return it }
-        ask(query)?.let { return it }
-        return first.await().getOrThrow()
+        val second = background.async { ask(query) }
+        // Whichever has something first; one that has nothing leaves it to the other.
+        val quickest = if (first.isCompleted) second.await() else select { first.onAwait { it.getOrNull() }; second.onAwait { it } }
+        return quickest ?: second.await() ?: first.await().getOrThrow()
     }
 
     private suspend fun ask(query: String): Cached<UpstreamPage<DiscoverItem>>? {
@@ -35,14 +38,14 @@ class LidarrCatalogue(private val ctx: ServerContext, private val clock: () -> L
         val found = known ?: run {
             if (now < quietUntil) return null
             val lidarr = Lidarr.of(ctx.discoverHttp, ctx.wishJobs.connection()) ?: return null
-            val rows = try { lidarr.rows("album/lookup", mapOf("term" to query)) }
+            val rows = try { lidarr.rows("album/lookup", mapOf("term" to query), timeoutSeconds = 10) }
                 catch (e: CancellationException) { throw e }
                 // Its catalogue has one allowance for everything Lidarr does; a refusal leaves that to its own work.
                 catch (_: Exception) { quietUntil = clock() + 60_000; return null }
             Kept(now, rows.mapNotNull(::album).take(100)).also { synchronized(kept) { kept[key] = it } }
         }
         if (found.albums.isEmpty()) return null
-        return Cached(UpstreamPage(found.albums, found.albums.size, 0), CacheAge(found.at, (now - found.at) / 1000, false), "lidarr-${found.at}")
+        return Cached(UpstreamPage(found.albums, found.albums.size, 0), CacheAge(found.at, (now - found.at) / 1000, false), "$GENERATION${found.at}")
     }
     private fun album(row: JsonObject): DiscoverItem? {
         val id = mbidOrNull(row.text("foreignAlbumId")) ?: return null
@@ -50,5 +53,10 @@ class LidarrCatalogue(private val ctx: ServerContext, private val clock: () -> L
         return DiscoverItem(kind = DiscoverKind.Album, title = row.text("title")?.takeIf(String::isNotBlank)?.take(500) ?: return null, artist = artist?.text("artistName")?.take(500), year = date?.take(4)?.toInt(), releaseDate = date,
             externalIds = listOfNotNull(DiscoverKind.Album.registryKey to id, mbidOrNull(artist?.text("foreignArtistId"))?.let { DiscoverKind.Artist.registryKey to it }).toMap())
     }
-    companion object { const val PATIENCE = 1_500L }
+    companion object {
+        const val PATIENCE = 1_500L
+        private const val GENERATION = "lidarr-"
+        /** Whether an answer came from Lidarr, which has no next page. */
+        fun wrote(generation: String) = generation.startsWith(GENERATION)
+    }
 }

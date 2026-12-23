@@ -3565,6 +3565,7 @@ paths:
         - oauth2: [user:read]
         - personalToken: [catalog:read]
         - personalToken: [user:read]
+        - personalToken: ['wish:fulfil']
       parameters:
         - name: types
           in: query

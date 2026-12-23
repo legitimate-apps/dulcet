@@ -121,9 +121,10 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
         if (delivery.to == OFF || wish.kind == DiscoverKind.Artist) return null
         val goes = approved ?: (!delivery.approval || s.long("SELECT is_admin FROM user WHERE id=?", wish.userId) == 1L)
         s.execute("INSERT INTO api_wish_order(wish_id,approved) VALUES(?,?) ON CONFLICT(wish_id) DO UPDATE SET approved=MAX(approved,excluded.approved),next_attempt=0", wish.id, goes)
-        return if (goes) send(s, wish) else null
+        // Agreed to once is agreed to: a wish that is wanted again after a wrong match doesn't wait a second time.
+        return if (goes || s.long("SELECT approved FROM api_wish_order WHERE wish_id=?", wish.id) == 1L) send(s, wish) else null
     }
-    /** An administrator set the state by hand: `wanted` asks again, anything else takes the album into their own hands. */
+    /** An administrator set the state by hand: `wanted` asks again, `unavailable` gives it up. Any other state only says how it stands. */
     internal fun setByHand(s: Db.Session, wish: Wish, state: String) {
         if (state == "wanted") wished(s, wish, approved = true) else if (state == "unavailable") { s.execute("DELETE FROM api_wish_order WHERE wish_id=?", wish.id); settle(s) }
     }
@@ -168,6 +169,9 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
         }
         return null
     }
+
+    /** Whether there is an album to hand out now. */
+    fun waiting(): Boolean = db.read { long("SELECT COUNT(*) FROM api_wish_job WHERE (state='waiting' AND next_attempt<=?) OR (state='working' AND alive<?)", clock(), clock() - SILENT_AFTER) } > 0
 
     // ---- what a worker does ------------------------------------------------------------------------------------------
 
@@ -271,8 +275,14 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
         db.write {
             if (delivery(this).fromStart) throw ApiProblem(409, "set-at-start")
             if (to == LIDARR && !ready(connection(this))) throw ApiProblem(409, "not-connected")
+            val before = delivery(this).to
             execute("UPDATE api_wish_delivery SET target=?,approval=? WHERE id=1", to, approval)
             if (to == OFF) return@write
+            // What lay here while nothing went out is earlier, whether or not it was once on its way.
+            if (before == OFF) {
+                execute("DELETE FROM api_wish_order WHERE wish_id IN (SELECT id FROM wishlist_wish WHERE state<>'fulfilled') AND (approved=0 OR job_id IS NULL OR job_id IN (SELECT id FROM api_wish_job WHERE state='waiting'))")
+                settle(this)
+            }
             // Nobody has to agree any more: what was waiting for that goes out.
             if (!approval) query("SELECT w.* FROM api_wish_order o JOIN wishlist_wish w ON w.id=o.wish_id WHERE o.approved=0 AND w.state<>'fulfilled' ORDER BY w.added", map = ctx.wishlist.store::row).forEach { letOut(this, it) }
             if (includeEarlier) query("SELECT * FROM wishlist_wish w WHERE state='wanted' AND NOT EXISTS(SELECT 1 FROM api_wish_order o WHERE o.wish_id=w.id) ORDER BY added", map = ctx.wishlist.store::row).forEach { wish ->
@@ -343,7 +353,7 @@ class WishJobs(private val ctx: ServerContext, private val clock: () -> Long = S
     private fun publish(s: Db.Session, id: String, state: String) { 
         if (delivery(s).to != WORKER) return
         ctx.apiEvents.publish(null, "wishJob", j("id" to id, "state" to state), setOf(SCOPE))
-        if (state == "waiting") ctx.apiEvents.publish(null, "wishJob.waiting", j("id" to id), setOf(SCOPE))
+        if (state == "waiting") ctx.apiEvents.publish(null, "wishJob.waiting", j("id" to id, "state" to state), setOf(SCOPE))
     }
     private fun wishes(s: Db.Session, job: String): List<Wish> = s.query("SELECT w.* FROM api_wish_order o JOIN wishlist_wish w ON w.id=o.wish_id WHERE o.job_id=? AND w.state<>'fulfilled' ORDER BY w.added,w.id", job, map = ctx.wishlist.store::row)
     private fun job(r: Db.Row) = Job(r.string("id"), r.string("mbid"), r.string("title"), r.stringOrNull("artist"), r.stringOrNull("artist_mbid"), r.intOrNull("year"), r.string("state"), r.stringOrNull("reported"),

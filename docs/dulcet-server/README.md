@@ -258,7 +258,8 @@ Fixed during bring-up, each found by a suite:
 ## Discover and Wishlist
 
 Optional independent version 1 extensions: [dulcetDiscover](dulcet-discover-extension.md) and
-[dulcetWishlist](dulcet-wishlist-extension.md). The contracts include methods, payloads, paging,
+[dulcetWishlist](dulcet-wishlist-extension.md). `dulcetRequests` version 1 has no methods: it is there while
+requests go to a worker or to Lidarr, and tells an app that asking for an album leads somewhere. The contracts include methods, payloads, paging,
 errors, settings and durable offline operation sequences for client implementations.
 
 Server-only verification for these contracts is recorded in

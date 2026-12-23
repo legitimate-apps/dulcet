@@ -106,7 +106,7 @@ data class Config(
                 discover = com.legitimateapps.dulcet.server.discover.DiscoverSettings.load { name, default -> value(name, default) },
                 integrations = com.legitimateapps.dulcet.server.integrations.IntegrationSettings.load { name, default -> value(name, default) },
                 wishDelivery = value("wish-delivery")?.takeIf(String::isNotBlank)?.also { require(it in setOf("off", "worker", "lidarr")) { "wish-delivery is off, worker or lidarr" } },
-                wishApproval = value("wish-approval", "off") == "on",
+                wishApproval = value("wish-approval", "off").also { require(it in setOf("on", "off")) { "wish-approval is on or off" } } == "on",
                 wishRootFolder = value("wish-lidarr-root-folder")?.takeIf(String::isNotBlank),
                 wishQualityProfile = value("wish-lidarr-quality-profile")?.takeIf(String::isNotBlank)?.toInt(),
                 wishMetadataProfile = value("wish-lidarr-metadata-profile")?.takeIf(String::isNotBlank)?.toInt(),

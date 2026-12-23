@@ -82,7 +82,7 @@ class DiscoverService(private val ctx:ServerContext) {
         }
         ctx.db.write { execute("UPDATE discover_snapshot SET dependencies=? WHERE id=?",json(dependencies).toString(),snapshot.id) }
         val matching=ctx.discoverMatcher.session(userId)
-        return DiscoverPage(result.map { project(userId,it,matching=matching) },if(offset<head.value.total)cursor(userId,binding,snapshot,offset) else null,combineCached(parts,Unit).age)
+        return DiscoverPage(result.map { project(userId,it,matching=matching) },if(offset<head.value.total && !com.legitimateapps.dulcet.server.integrations.LidarrCatalogue.wrote(head.generation))cursor(userId,binding,snapshot,offset) else null,combineCached(parts,Unit).age)
     }
     suspend fun shelf(userId:String,id:String,page:PageRequest):DiscoverPage<DiscoverItem> {
         val matching=ctx.discoverMatcher.session(userId)

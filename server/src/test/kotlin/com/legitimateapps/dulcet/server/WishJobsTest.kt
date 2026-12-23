@@ -10,6 +10,7 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.server.testing.*
+import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import java.nio.file.Files
@@ -62,9 +63,11 @@ class WishJobsTest {
 
     @Test fun anAskingInVainWritesNothing() = runBlocking<Unit> { F().use { f ->
         f.jobs.setDelivery("worker", false, false); val me = f.worker(); f.jobs.claim(me, "w", "W")
-        val before = f.ctx.db.read { long("SELECT total_changes()") }
+        // Counted on the connection that writes; one that only reads always says 0.
+        fun changes() = f.ctx.db.write { long("SELECT total_changes()") }
+        assertTrue(changes() > 0); val before = changes(); assertEquals(before, changes())
         repeat(3) { assertNull(f.jobs.claim(me, "w", "W")) }
-        assertEquals(before, f.ctx.db.read { long("SELECT total_changes()") })
+        assertEquals(before, changes())
     } }
 
     @Test fun onlyWhoTookItFinishesAndTwiceChangesNothing() = runBlocking<Unit> { F().use { f ->
@@ -166,6 +169,35 @@ class WishJobsTest {
         lidarr.refuse = null; f.ctx.db.write { execute("UPDATE api_wish_job SET next_attempt=0") }; f.ctx.lidarrWishes.work(); assertEquals("unavailable", f.state(wish)); assertEquals(0, lidarr.writes().size)
     } } }
 
+    @Test fun aLidarrThatIsAwayCountsAgainstNoAlbumButARefusedAlbumDoes() = runBlocking<Unit> { FakeLidarr().use { lidarr -> F().use { f ->
+        fun failures() = f.ctx.db.read { long("SELECT failures FROM api_wish_job") }
+        f.connect(lidarr); lidarr.knows(album, "Kid A Mnesia", "Radiohead"); f.wish(f.ann); lidarr.refuse = 503
+        repeat(6) { f.ctx.lidarrWishes.work() }; assertEquals("waiting", f.stateOfJob()); assertEquals(0, failures())
+        lidarr.refuse = null; lidarr.refuseAdding = true; f.ctx.lidarrWishes.work(); assertEquals("waiting", f.stateOfJob()); assertEquals(1, failures())
+    } } }
+
+    @Test fun aWishTakenBackWhileLidarrIsAskedStartsNoSearch() = runBlocking<Unit> { FakeLidarr().use { lidarr -> F().use { f ->
+        f.connect(lidarr); lidarr.albums += j("id" to 5, "foreignAlbumId" to album, "monitored" to false); val wish = f.wish(f.ann)
+        lidarr.beforeAlbum = { f.unwish(wish) }; f.ctx.lidarrWishes.work()
+        assertEquals(0, lidarr.writes().size); assertEquals("cancelled", f.stateOfJob())
+        f.wish(f.ann); lidarr.beforeAlbum = { f.jobs.setDelivery("off", false, false) }; f.ctx.lidarrWishes.work(); assertEquals(0, lidarr.writes().size)
+    } } }
+
+    @Test fun switchedOnAgainOnlyNewWishesGoUnlessAskedForTheEarlier() = runBlocking<Unit> { F().use { f ->
+        f.jobs.setDelivery("worker", true, false); val asks = f.wish(f.ann); f.wish(f.admin, id = otherAlbum); val me = f.worker()
+        f.jobs.setDelivery("off", false, false); f.jobs.setDelivery("worker", false, false)
+        assertNull(f.jobs.claim(me, "w", "W"), "neither the one that waited for approval nor the one that waited for a worker")
+        f.jobs.setDelivery("off", false, false); f.jobs.setDelivery("worker", false, true)
+        assertEquals(setOf(album, otherAlbum), List(2) { f.jobs.claim(me, "w", "W")!!["album"]!!.jsonObject.str("musicbrainzReleaseGroupId")!! }.toSet()); assertEquals("wanted", f.state(asks))
+    } }
+
+    @Test fun aWishAgreedToOnceDoesNotWaitForApprovalAgain() = runBlocking<Unit> { F().use { f ->
+        f.jobs.setDelivery("worker", true, false); val wish = f.wish(f.ann); f.jobs.approve(wish.id); val me = f.worker()
+        val id = f.jobs.claim(me, "w", "W")!!.str("id")!!; f.jobs.finish(me, id, "taken", null, null); f.ctx.db.write { execute("UPDATE api_wish_job SET state='done'") }
+        f.ctx.db.write { f.jobs.wished(this, f.ctx.wishlist.get(f.ann.id, wish.id)!!) }
+        assertEquals(id, f.jobs.claim(me, "w", "W")!!.str("id"))
+    } }
+
     @Test fun theKeyStaysWhereItBelongs() = runBlocking<Unit> { FakeLidarr().use { lidarr -> FakeLidarr("another-key").use { stranger -> F().use { f ->
         f.connect(lidarr); assertFalse(lidarr.key in f.jobs.connectionJson().toString()); assertFalse(lidarr.key in f.jobs.connection().toString()); assertEquals("true", f.jobs.connectionJson().str("hasKey"))
         val stored = f.ctx.db.read { single("SELECT lidarr_key FROM api_wish_delivery") { it.bytes("lidarr_key") } }!!; assertFalse(lidarr.key in stored.decodeToString())
@@ -206,6 +238,8 @@ class WishJobsTest {
         assertEquals(409, call(HttpMethod.Put, "/admin/wish-delivery", admin, j("to" to "lidarr", "approval" to false)).status.value)
         assertEquals(200, call(HttpMethod.Put, "/admin/wish-delivery", admin, j("to" to "worker", "approval" to true)).status.value)
         assertEquals(204, call(HttpMethod.Post, "/wish-jobs/claim", worker, claim).status.value)
+        for (types in listOf("", "?types=wishJob")) client.prepareGet("/dulcet/v1/events$types") { bearerAuth(worker) }.execute { assertEquals(200, it.status.value, types); assertTrue("heartbeat" in it.bodyAsChannel().readUTF8Line().orEmpty()) }
+        assertEquals(403, client.get("/dulcet/v1/events?types=wishJob") { bearerAuth(person) }.status.value)
         val wish = f.wish(f.ann); assertEquals("true", call(HttpMethod.Get, "/me/wishes/${wish.id}", person).obj().str("waitingForApproval"))
         assertEquals("false", call(HttpMethod.Post, "/admin/wishes/${wish.id}/approve", admin).obj().str("waitingForApproval"))
         assertEquals(400, call(HttpMethod.Post, "/wish-jobs/claim", worker, j("worker" to j("id" to "Not Plain", "name" to "x"))).status.value)

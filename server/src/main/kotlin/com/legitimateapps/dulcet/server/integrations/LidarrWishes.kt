@@ -38,9 +38,13 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
             val connection = ctx.wishJobs.connection()
             val lidarr = Lidarr.of(ctx.discoverHttp, connection) ?: return
             val root = connection.rootFolder ?: return; val quality = connection.qualityProfile ?: return; val metadata = connection.metadataProfile ?: return
+            if (!ctx.wishJobs.waiting()) return
+            // A Lidarr that is away or refuses the key says nothing about an album, so none is taken and none counts as failed.
+            try { lidarr.status() } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { log.warn("Lidarr can't take requests now: {}", (e as? Lidarr.Refused)?.why ?: "no answer"); return }
             val job = ctx.wishJobs.claim(me, "lidarr", "Lidarr") ?: return
             val id = job.getValue("id").jsonPrimitive.content
-            val outcome = try { handOver(lidarr, job.getValue("album").jsonObject.getValue("musicbrainzReleaseGroupId").jsonPrimitive.content, root, quality, metadata) { ctx.wishJobs.alive(me, id) == "working" } }
+            val outcome = try { handOver(lidarr, job.getValue("album").jsonObject.getValue("musicbrainzReleaseGroupId").jsonPrimitive.content, root, quality, metadata) { ctx.wishJobs.delivery().to == WishJobs.LIDARR && ctx.wishJobs.alive(me, id) == "working" } }
                 catch (e: CancellationException) { throw e }
                 catch (e: Exception) { log.warn("Lidarr did not take a request: {}", (e as? Lidarr.Refused)?.why ?: "no answer"); Outcome("failed") }
             if (outcome.result == "withdrawn") continue
@@ -51,8 +55,9 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
     private class Outcome(val result: String, val reference: String? = null)
 
     private suspend fun handOver(lidarr: Lidarr, mbid: String, root: String, quality: Int, metadata: Int, wanted: () -> Boolean): Outcome {
-        lidarr.album(mbid)?.let { return search(lidarr, it) }
+        val there = lidarr.album(mbid)
         if (!wanted()) return Outcome("withdrawn")
+        if (there != null) return search(lidarr, there)
         val found = lidarr.lookup(mbid) ?: return Outcome("unavailable")
         if (!wanted()) return Outcome("withdrawn")
         val problem = try { lidarr.add(newAlbum(found, mbid, root, quality, metadata)); null } catch (e: CancellationException) { throw e } catch (e: Exception) { e }
@@ -111,16 +116,16 @@ internal class Lidarr private constructor(private val http: PoliteHttp, private 
     private val auth = mapOf("X-Api-Key" to key)
 
     suspend fun status(): JsonObject = parse(ask("GET", "system/status")) as? JsonObject ?: throw Refused("not-lidarr")
-    suspend fun rows(what: String, query: Map<String, String> = emptyMap()): List<JsonObject> = (parse(ask("GET", what, query)) as? JsonArray ?: throw Refused("not-lidarr")).mapNotNull { it as? JsonObject }
+    suspend fun rows(what: String, query: Map<String, String> = emptyMap(), timeoutSeconds: Long = 45): List<JsonObject> = (parse(ask("GET", what, query, timeoutSeconds = timeoutSeconds)) as? JsonArray ?: throw Refused("not-lidarr")).mapNotNull { it as? JsonObject }
     suspend fun album(mbid: String): JsonObject? = rows("album", mapOf("foreignAlbumId" to mbid)).firstOrNull { it.text("foreignAlbumId").equals(mbid, true) && (it.number("id") ?: 0) > 0 }
     suspend fun lookup(mbid: String): JsonObject? = rows("album/lookup", mapOf("term" to "lidarr:$mbid")).firstOrNull { it.text("foreignAlbumId").equals(mbid, true) }
     suspend fun add(album: JsonObject) { ask("POST", "album", body = album) }
     suspend fun monitor(id: Int) { ask("PUT", "album/monitor", body = j("albumIds" to listOf(id), "monitored" to true)) }
     suspend fun search(id: Int) { ask("POST", "command", body = j("name" to "AlbumSearch", "albumIds" to listOf(id))) }
 
-    private suspend fun ask(method: String, path: String, query: Map<String, String> = emptyMap(), body: JsonObject? = null): UpstreamResponse {
+    private suspend fun ask(method: String, path: String, query: Map<String, String> = emptyMap(), body: JsonObject? = null, timeoutSeconds: Long = 45): UpstreamResponse {
         // Lidarr answers an addition and a lookup only after asking its own catalogue.
-        val answer = http.send(method, url, "/api/v1/$path", query, body?.toString()?.toByteArray(), auth, timeoutSeconds = 45)
+        val answer = http.send(method, url, "/api/v1/$path", query, body?.toString()?.toByteArray(), auth, timeoutSeconds)
         when (answer.status) {
             in 200..299 -> return answer
             401, 403 -> throw Refused("refused-key")

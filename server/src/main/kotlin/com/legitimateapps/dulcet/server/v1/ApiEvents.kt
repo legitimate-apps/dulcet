@@ -172,7 +172,7 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
             // Whatever is revoked from here on finds the connection, whatever was revoked before is seen here.
             val connection=ctx.db.exclusive {
             val p=ctx.apiAuth.live(asked)
-            if(p.scopes.none { it in setOf("catalog:read","user:read") }) throw ApiProblem(403,"insufficient-scope",extra=j("requiredScopes" to listOf("catalog:read","user:read")))
+            if(p.scopes.none { it in READS }) throw ApiProblem(403,"insufficient-scope",extra=j("requiredScopes" to READS.toList()))
             val permitted=allowed(p)
             val requested=call.request.queryParameters["types"]?.split(',')?.filter(String::isNotEmpty)?.toSet() ?: permitted
             if(requested.any { it !in allTypes }) throw ApiProblem(400,"invalid-request","Unknown event type")
@@ -224,7 +224,7 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
                             execute("DELETE FROM now_playing WHERE at<=?",clock()-120000)
                         }
                         val live=ctx.apiAuth.currentPrincipal(p)
-                        if(live==null || live.scopes.none { it in setOf("catalog:read","user:read") }) {
+                        if(live==null || live.scopes.none { it in READS }) {
                             emit(Event("ev_revoked",p.user.id,"revoked",j("reason" to "Token revoked, expired or no longer permitted to read events"),emptySet()));break
                         }
                         val received=withTimeoutOrNull(1000) { channel.receiveCatching() }
@@ -238,6 +238,8 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
     companion object {
         private val catalogTypes=setOf("artist","album","track","genre","source")
         private val userTypes=setOf("itemState","playlist","play","queue","wish")
-        private val allTypes=setOf("changes","queue","playback","command","nowPlaying","scan","revoked","heartbeat")
+        private val allTypes=setOf("changes","queue","playback","command","nowPlaying","scan","wishJob","revoked","heartbeat")
+        /** Any of these opens the stream; which events it carries, [allowed] says. */
+        private val READS=linkedSetOf("catalog:read","user:read","wish:fulfil")
     }
 }

@@ -20,6 +20,10 @@ class FakeLidarr(val key: String = "canary-lidarr-key-7731") : AutoCloseable {
     @Volatile var version = "3.1.0.4875"
     /** Answers this to every request instead. */
     @Volatile var refuse: Int? = null
+    /** Refuses only to add an album. */
+    @Volatile var refuseAdding = false
+    /** Runs before the next answer to `GET album`. */
+    @Volatile var beforeAlbum: (() -> Unit)? = null
     /** Takes the next album and then hangs up without an answer. */
     @Volatile var loseAnswer = false
     private val executor = Executors.newCachedThreadPool()
@@ -30,7 +34,8 @@ class FakeLidarr(val key: String = "canary-lidarr-key-7731") : AutoCloseable {
             val body = x.requestBody.readAllBytes().takeIf { it.isNotEmpty() }?.let { Json.parseToJsonElement(it.decodeToString()).jsonObject }
             val sent = x.requestHeaders.getFirst("X-Api-Key"); val path = x.requestURI.path.removePrefix("/api/v1/")
             requests += Request(x.requestMethod, path, query, sent, body)
-            val (status, answer) = refuse?.let { it to j("message" to "secret words from the other side") } ?: if (sent != key) 401 to j() else answer(x.requestMethod, path, query, body)
+            if (x.requestMethod == "GET" && path == "album") beforeAlbum?.let { beforeAlbum = null; it() }
+            val (status, answer) = (refuse ?: 500.takeIf { refuseAdding && x.requestMethod == "POST" && path == "album" })?.let { it to j("message" to "secret words from the other side") } ?: if (sent != key) 401 to j() else answer(x.requestMethod, path, query, body)
             if (x.requestMethod == "POST" && path == "album" && loseAnswer) { loseAnswer = false; x.close(); return@createContext }
             val bytes = answer.toString().toByteArray()
             x.sendResponseHeaders(status, bytes.size.toLong()); x.responseBody.use { it.write(bytes) }; x.close()
