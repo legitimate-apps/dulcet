@@ -5709,7 +5709,8 @@ paths:
       description: |
         `taken`: another program has the album now and looks for it; its wishes become `requested`. `unavailable`: it
         can't be had; its wishes say so. `failed`: something went wrong; the job goes back in line and is handed out
-        again after 1, 5, 30 and 120 minutes, and after a fifth failure becomes `unavailable`. Finishing twice
+        again after 1, 5, 30 and 120 minutes, and after a fifth failure becomes `unavailable`. A new wish for the
+        album, or an administrator setting a wish back to `wanted`, makes it wait again from zero. Finishing twice
         changes nothing.
       security:
         - oauth2: [wish:fulfil]

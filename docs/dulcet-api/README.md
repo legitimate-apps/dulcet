@@ -1128,6 +1128,9 @@ worker may report `requested`, `searching` or `unavailable`, which the people wh
 wishes. `done` comes only from the server, when a scan finds the album; no program can claim that. When
 everyone has withdrawn the wish the job is `cancelled`: stop looking, and delete nothing.
 
+An album that couldn't be had may be there next week. A new wish for it, or an administrator setting a wish
+back to `wanted`, makes an `unavailable` job wait again, with its failures counted from zero.
+
 **A worker in five steps.**
 
 1. Get a token with `wish:fulfil` alone, from an administrator's account.

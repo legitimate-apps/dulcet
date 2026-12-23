@@ -358,7 +358,8 @@ future profile must run against a disposable local fixture with a scripted worke
 outside program, and test: that a `wish:fulfil` token opens the job routes and nothing else; that a second
 worker can neither update nor finish a job it didn't take; that a claim in vain writes nothing; that two
 wishes for one album make one job and an artist wish none; that a silent worker loses its job; that a
-second finish changes nothing; that a job never says who asked; that only a scan makes a job `done`; and
+second finish changes nothing; that a new wish, or a wish set back to `wanted`, makes an unavailable job wait
+again with its failures counted from zero; that a job never says who asked; that only a scan makes a job `done`; and
 that a stored key never appears in an answer, an error or a log.
 
 ## Verified connections phase 1
