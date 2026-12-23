@@ -459,6 +459,32 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         self.anchorIsChosen = anchorIsChosen
     }
 
+    /// The same window over other items: those of Recently Played with what was just played first.
+    func showing(_ items: [DulcetReaderItem]) -> DulcetLibraryWindow {
+        guard items != self.items else { return self }
+        return DulcetLibraryWindow(sequence: sequence, freshness: freshness, coverage: coverage, total: total,
+            leadingOffset: leadingOffset, header: header, items: items, itemsState: .present, order: order,
+            anchorID: anchorID, anchorIndex: anchorIndex, anchorIsChosen: anchorIsChosen, songsOrder: songsOrder)
+    }
+
+    private init(sequence: Int, freshness: DulcetReaderFreshness, coverage: DulcetReaderCoverage?, total: Int?,
+                 leadingOffset: Int, header: DulcetReaderItem?, items: [DulcetReaderItem], itemsState: DulcetReaderItemsState,
+                 order: DulcetReaderItemsOrder, anchorID: String?, anchorIndex: Int?, anchorIsChosen: Bool, songsOrder: DulcetSongsOrder?) {
+        self.sequence = sequence
+        self.freshness = freshness
+        self.coverage = coverage
+        self.total = total
+        self.leadingOffset = leadingOffset
+        self.header = header
+        self.items = items
+        self.itemsState = itemsState
+        self.order = order
+        self.anchorID = anchorID
+        self.anchorIndex = anchorIndex
+        self.anchorIsChosen = anchorIsChosen
+        self.songsOrder = songsOrder
+    }
+
     /// Whether the list may still grow at its end, so a screen near its end asks for the next page:
     /// an open window, and one read while the server scans or reports no stamp, which append
     /// unguarded and say so (§16.12: refusing to append would freeze scrolling for as long as a scan

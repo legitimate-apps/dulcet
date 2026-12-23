@@ -592,6 +592,7 @@ private struct DulcetIOSShell: View {
                 }
             )
         }
+        .onChange(of: playerTransition.isPresented) { _, covers in store.librarySession?.pagesCovered(covers) }
         // The player carries its own while it is up; this one speaks for the shell under it.
         .dulcetPlaybackFeedback(store: store, isActive: !playerTransition.isPresented)
         .onAppear { DulcetPlayerFrameProbe.startIfRequested(); absorbNowPlayingDestination() }

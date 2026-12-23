@@ -160,7 +160,7 @@ struct DulcetMyLibraryStatusLines: View {
             DulcetConnectionStatus(indicator: indicator,
                 identifier: deviceOnly ? "dulcet.reader.deviceOnly" : "dulcet.myLibrary.offline",
                 retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
-                retry: { dulcetReaderRetry(store) }, accountBannerOpaque: true)
+                retry: { dulcetReaderRetry(store) }, accountBannerStyle: .opaque)
         } else if let error = library.error, library.syncState != "offline", !error.isTransportFailure {
             DulcetDestinationStatus(title: DulcetStrings.myLibraryRefreshFailedTitle,
                 symbol: "exclamationmark.circle", retry: onRetry)
