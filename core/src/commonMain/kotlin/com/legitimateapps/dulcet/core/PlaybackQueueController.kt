@@ -1237,11 +1237,13 @@ internal class PlaybackQueueController(
         return applyStartIntent(startAt(state, target, travel = direction), shouldAutoPlay)
     }
 
-    /** The registered preload when it is [entry]'s and the engine is on its way with it or ready. */
+    /** The registered preload when it is [entry]'s and the engine has reported nothing against it. */
     private fun openPreload(entry: QueueEntry): RegisteredPreload? = registeredPreload?.takeIf {
         val phase = playback.sessionSnapshot(it.start.playbackSessionId)?.currentAttempt?.phase
-        it.queueEntryId == entry.queueEntryId &&
-            (phase == PlaybackAttemptPhase.Preparing || phase == PlaybackAttemptPhase.Ready)
+        it.queueEntryId == entry.queueEntryId && when (phase) {
+            PlaybackAttemptPhase.Created, PlaybackAttemptPhase.Preparing, PlaybackAttemptPhase.Ready -> true
+            else -> false
+        }
     }
 
     /** Next onto the preload: the outgoing session ends as any skipped one does, and nothing starts. */
