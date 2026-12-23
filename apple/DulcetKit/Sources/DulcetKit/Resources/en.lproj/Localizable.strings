@@ -769,6 +769,7 @@
 "support.unverified.body" = "The App Store’s receipt didn’t check out, so Dulcet didn’t count it. If you were charged, Apple can refund it at reportaproblem.apple.com.";
 "support.nothingToRestore.title" = "Nothing to Restore";
 "support.nothingToRestore.body" = "There’s no active monthly plan on this Apple Account. One-time tips can’t always be restored, but thank you if you left one.";
+"support.offer" = "%1$@, %2$@";
 "support.price" = "%1$@ %2$@";
 "support.period.day" = "per day";
 "support.period.week" = "per week";

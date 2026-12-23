@@ -40,6 +40,7 @@ public struct DulcetSupportOffer: Sendable, Equatable, Identifiable {
 
     /// "$4.99 per month", or the price alone for a tip.
     var priceLine: String { period.map { DulcetStrings.supportPrice(price, $0) } ?? price }
+    var spokenLine: String { DulcetStrings.supportOffer(name, priceLine) }
 }
 
 /// A purchase whose App Store signature checked out.

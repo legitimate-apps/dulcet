@@ -1029,6 +1029,7 @@ enum DulcetStrings {
     static let supportUnverifiedBody = text("support.unverified.body", "The App Store\u{2019}s receipt didn\u{2019}t check out, so Dulcet didn\u{2019}t count it. If you were charged, Apple can refund it at reportaproblem.apple.com.")
     static let supportNothingTitle = text("support.nothingToRestore.title", "Nothing to Restore")
     static let supportNothingBody = text("support.nothingToRestore.body", "There\u{2019}s no active monthly plan on this Apple Account. One-time tips can\u{2019}t always be restored, but thank you if you left one.")
+    static func supportOffer(_ name: String, _ price: String) -> String { formatted("support.offer", "%1$@, %2$@", name, price) }
     static func supportPrice(_ price: String, _ period: String) -> String { formatted("support.price", "%1$@ %2$@", price, period) }
     static let supportPerDay = text("support.period.day", "per day")
     static let supportPerWeek = text("support.period.week", "per week")

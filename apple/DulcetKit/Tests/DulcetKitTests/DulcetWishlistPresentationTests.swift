@@ -120,6 +120,7 @@ import Testing
         #expect(!presentation.canRead && !presentation.canAdd && !presentation.canRemove)
         #expect(!DulcetWishlistPresentation(access: .init(detection: "known")).showsDestination)
     }
+    #if os(iOS) || os(macOS) // the wish buttons are not part of the Apple TV app
     @Test func aDisabledRemoveWishLooksDisabled() throws {
         func darkestInk(canRemove: Bool) throws -> Int {
             let item = DulcetDiscoverItem(id: "song", kind: "song", target: .init(kind: "song", mbid: "mbid"), title: "Song", wishable: true, availability: .init(status: "notHeld", completeness: "unknown"))
@@ -143,6 +144,7 @@ import Testing
         #expect(live < 160, "the live button must be drawn at all")
         #expect(disabled > live + 40, "live ink \(live), disabled ink \(disabled)")
     }
+    #endif
     @Test func permanentSaveFailureIsVisibleAndRollsBackIcon() {
         let source = DiscoverProofReader(); let model = DulcetDiscoverModel(reader: source); model.open()
         let item = DulcetDiscoverItem(id: "song", kind: "song", target: .init(kind: "song", mbid: "mbid"), title: "Song", wishable: true, availability: .init(status: "notHeld", completeness: "unknown"))
