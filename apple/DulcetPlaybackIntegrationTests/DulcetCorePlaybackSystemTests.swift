@@ -3718,11 +3718,14 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         let first = try await fixture.waitForPrepare(rawID: "a")
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
-        let next = try await fixture.waitForPreload(rawID: "b").attempt
+        _ = try await fixture.waitForPreload(rawID: "b")
+        // Between two songs of the album being played there is no fade; x is from another one.
+        fixture.controller.edit(.playNext(fixture.addition(["x"])))
+        let next = try await fixture.waitForPreload(rawID: "x").attempt
         fixture.engine.opens(next)
         fixture.controller.send(.next)
         reportTakeOver(fixture, first, next)
-        await fixture.waitFor { fixture.engine.count("crossfade") > 0 }
+        await fixture.waitFor { fixture.engine.commands.contains { $0.kind == "crossfade" && $0.attempt == next.rawValue } }
         let kinds = fixture.engine.commands.filter { $0.attempt == next.rawValue && $0.kind != "preload" }.map(\.kind)
         XCTAssertEqual(kinds, ["take-over", "crossfade"])
     }
