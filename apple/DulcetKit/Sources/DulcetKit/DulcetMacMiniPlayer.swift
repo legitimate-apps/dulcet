@@ -80,7 +80,7 @@ public struct DulcetMacMiniPlayer: View {
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .help([words.title, line(words)].joined(separator: "\n"))
+                .help(tooltip(words))
                 if let player {
                     DulcetNowPlayingMoreMenu(player: player) { showMainWindow() }.equatable()
                 }
@@ -100,6 +100,10 @@ public struct DulcetMacMiniPlayer: View {
     private func line(_ words: DulcetNowPlayingBarWords) -> String {
         guard store.showsNowPlayingBar else { return " " }
         return [words.subtitle, player?.current.albumTitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
+    }
+
+    private func tooltip(_ words: DulcetNowPlayingBarWords) -> String {
+        [words.title, line(words)].joined(separator: "\n")
     }
 
     /// Pressing the cover makes it large or small.
