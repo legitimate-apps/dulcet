@@ -342,6 +342,34 @@ private final class Drag: NSObject, @preconcurrency NSDraggingInfo {
     #expect(try !drop(songs, on: "Mine"), "a drag is dropped once")
 }
 
+@MainActor
+@Test func aChosenRowIsLitBeforeItsPageIsAskedFor() async throws {
+    let content = DulcetMacSidebarContent(playlists: [])
+    var chosen: [DulcetMacSidebarRow] = []
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 240, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    func root() -> some View {
+        DulcetMacSidebarOutline(sections: content.sections, selection: nil, collapsed: [], rowHeight: 24, headingHeight: 24,
+                                onChoose: { row, _ in chosen.append(row) }, onCollapse: { _, _ in }, onDrop: { _, _ in }
+        ) { _, entry, _ in Text(entry?.title ?? "") }
+    }
+    let host = NSHostingView(rootView: root())
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    func outline(in view: NSView?) -> NSOutlineView? { (view as? NSOutlineView) ?? view?.subviews.lazy.compactMap(outline(in:)).first }
+    let sidebar = try #require(outline(in: host))
+
+    sidebar.selectRowIndexes([1], byExtendingSelection: false)
+    sidebar.selectRowIndexes([2], byExtendingSelection: false)
+    #expect(sidebar.selectedRow == 2 && chosen.isEmpty, "lit, and no page asked for in the same turn")
+    host.rootView = root()
+    host.layoutSubtreeIfNeeded()
+    #expect(sidebar.selectedRow == 2, "an update that still has the row before it does not take the light away")
+    while chosen.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(chosen == [try #require(content.sections.first).entries[2].id.row], "passing over a row asks for no page")
+}
+
 @Observable private final class ShownPage { var name = "songs" }
 
 /// Two pages of a stack, each with its own words typed into Find. The second hides its title, as an album does.
