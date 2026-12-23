@@ -962,7 +962,7 @@ import UIKit
         let edition = app.descendants(matching: .any)["discover.edition"].firstMatch
         XCTAssertTrue(edition.exists); activate(edition)
 #if os(macOS)
-        let later = app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "Feb\u{00A0}1,\u{00A0}2026")).firstMatch
+        let later = app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "Feb 1, 2026")).firstMatch
 #else
         let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Feb\u{00A0}1,\u{00A0}2026")).firstMatch
 #endif
@@ -1481,8 +1481,9 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         XCTAssertEqual(retained.identifier, pendingKey, "The same account's durable pending intent survives resize and Back")
         try capture("iPad-Compact-Wishlist")
         _ = try scenario("normal")
-        XCUIDevice.shared.orientation = .portrait
+        // Not turned first: the simulator keeps a size for each orientation, and upright it may be a wide one.
         try accessibilityVariants()
+        XCTAssertLessThanOrEqual(window.frame.width, 600, "The text sizes are for the narrow window")
     }
 }
 #endif
