@@ -255,7 +255,7 @@ private struct DulcetMacSidebarLabel: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(entry.title)
-        .accessibilityValue(count.map(DulcetStrings.groupedNumber) ?? String())
+        .accessibilityValue(count.map { DulcetStrings.groupedNumber($0) } ?? String())
         .accessibilityAddTraits(isLit ? [.isStaticText, .isSelected] : .isStaticText)
         .accessibilityIdentifier(entry.identifier)
         // A playlist by name stands under the row that lists them all.
