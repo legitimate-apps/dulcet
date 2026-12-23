@@ -19,6 +19,8 @@ struct DulcetMacTypedWords: Equatable {
         isEmpty ? items : items.filter { matches(Self.names(of: $0)) }
     }
 
+    func matches(_ item: DulcetReaderItem) -> Bool { matches(Self.names(of: item)) }
+
     fileprivate func matches(_ names: String) -> Bool { words.allSatisfy { names.contains($0) } }
 
     fileprivate static func names(of item: DulcetReaderItem) -> String {

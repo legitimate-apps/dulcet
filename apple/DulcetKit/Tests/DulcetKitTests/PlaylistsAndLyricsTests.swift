@@ -625,6 +625,38 @@ func positionalEditsCarryTheViewThePersonActedOn() throws {
     #expect(context.move(IndexSet([0, 1]), toOffset: 4) == nil, "one row moves at a time")
 }
 
+/// Each edit names the list the ones before it leave, or the core refuses it as made on an old view.
+@Test
+func editsOfSeveralRowsBuildOnEachOtherAndARemovalCanBeUndone() throws {
+    let window = playlistWindow(header: playlistItem(), tracks: ["a", "b", "b", "c", "d"])
+    let context = try #require(DulcetPlaylistEditContext(window: window, id: playlistID))
+    #expect(try applying(context.moves([0, 3], toOffset: 5), to: context.expected) == ["b", "b", "d", "a", "c"])
+    #expect(context.moves([1, 2], toOffset: 2).isEmpty)
+    for chosen in 1..<32 {
+        let rows = IndexSet((0..<5).filter { chosen & (1 << $0) != 0 })
+        let removed = try applying([context.remove(rows)], to: context.expected)
+        #expect(try applying(context.undoing(removalOf: rows), to: removed) == context.expected, "rows \(Array(rows))")
+    }
+}
+
+/// What the core makes of the edits, refusing one made against another list.
+private func applying(_ edits: [DulcetPlaylistEdit], to songs: [String]) throws -> [String] {
+    var list = songs
+    for edit in edits {
+        switch edit {
+        case let .append(_, songs): list += songs
+        case let .remove(_, indices, expected):
+            try #require(expected == list)
+            list = list.enumerated().filter { !indices.contains($0.offset) }.map(\.element)
+        case let .move(_, from, to, expected):
+            try #require(expected == list)
+            list.insert(list.remove(at: from), at: to)
+        default: Issue.record("not an edit of the list's rows: \(edit)")
+        }
+    }
+    return list
+}
+
 @Test
 func noPositionalEditIsOfferedOnAViewThatIsNotTheWholePlaylist() {
     #expect(DulcetPlaylistEditContext(window: playlistWindow(header: playlistItem(editable: false), tracks: ["a"]), id: playlistID) == nil)

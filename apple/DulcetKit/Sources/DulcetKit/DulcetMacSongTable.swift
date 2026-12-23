@@ -538,16 +538,17 @@ private final class DulcetMacSongMenuHost: NSHostingView<AnyView> {
 }
 
 /// One song's menu, the one its row has in every other list.
-private struct DulcetMacSongMenu: View {
+struct DulcetMacSongMenu: View {
     @Environment(DulcetPresentationStore.self) private var store
     let song: DulcetReaderItem
+    var queueAddition: DulcetQueueAddition? = nil
     let onPlay: () -> Void
 
     var body: some View {
         if let track = song.playableTrack {
             DulcetTrackMenuItems(
                 track: track.replacingDownloadState(store.downloadState(for: track)),
-                onPlay: song.isUnavailableOffline ? nil : onPlay, queueAddition: nil, offersAlbum: true,
+                onPlay: song.isUnavailableOffline ? nil : onPlay, queueAddition: queueAddition, offersAlbum: true,
                 publishedRating: song.rating, onDownload: store.downloadAction(for: track), onNavigate: {},
                 unavailableOffline: song.isUnavailableOffline
             )
@@ -558,10 +559,12 @@ private struct DulcetMacSongMenu: View {
 }
 
 /// The menu of several selected songs. Each action is for all of them.
-private struct DulcetMacSongsMenu: View {
+struct DulcetMacSongsMenu: View {
     @Environment(DulcetPresentationStore.self) private var store
     let songs: [DulcetReaderItem]
     let sourceName: String
+    var sourceKind = DulcetPlaybackQueueSourceKind.library
+    var sourceID: DulcetProviderItemID? = nil
 
     var body: some View {
         let playable = songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack)
@@ -570,19 +573,15 @@ private struct DulcetMacSongsMenu: View {
             Section {
                 if !playable.isEmpty {
                     Button(DulcetStrings.play, systemImage: "play") {
-                        store.playReaderTracks(playable, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+                        store.playReaderTracks(playable, sourceKind: sourceKind, sourceID: sourceID, sourceName: sourceName)
                     }
                     DulcetQueueInsertionMenuItems(addition: DulcetQueueAddition(
-                        tracks: playable, sourceKind: .library, sourceID: nil, sourceDisplayName: sourceName))
+                        tracks: playable, sourceKind: sourceKind, sourceID: sourceID, sourceDisplayName: sourceName))
                 }
             }
             Section {
                 downloads(tracks)
-                if let editor = store.playlistEditor, tracks.allSatisfy({ store.isSessionItem($0.id) }) {
-                    Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {
-                        editor.addition = .songs(tracks.map(\.id.rawID), title: DulcetStrings.trackCount(tracks.count))
-                    }
-                }
+                DulcetMacSongsPlaylistMenuItem(tracks: tracks)
             }
             Section { favorites }
         }

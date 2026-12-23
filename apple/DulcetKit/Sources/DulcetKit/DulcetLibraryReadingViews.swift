@@ -1317,10 +1317,28 @@ struct DulcetReaderTrackRow: View {
     var showsLibraryQuickAction = false
     /// The row's collection origin, captured in both menu and drag queue actions.
     var queueAddition: DulcetQueueAddition? = nil
+#if os(macOS)
+    /// Set in a list that chooses its rows itself, and has their clicks, keys and menu.
+    var macList: DulcetMacListRow? = nil
+#endif
     let onPlay: (DulcetTrack) -> Void
     private var metrics = DulcetSongRowMetrics()
 
     var body: some View {
+#if os(macOS)
+        if macList == nil {
+            listing
+        } else if let track = item.playableTrack {
+            row(track)
+        } else {
+            unplayableRow
+        }
+#else
+        listing
+#endif
+    }
+
+    @ViewBuilder private var listing: some View {
         if let track = item.playableTrack {
             if item.isUnavailableOffline {
                 row(track).onUnavailableTap {
@@ -1435,7 +1453,7 @@ struct DulcetReaderTrackRow: View {
     }
 
     private func row(_ track: DulcetTrack) -> DulcetTrackRow<EmptyView> {
-        DulcetTrackRow(
+        let row = DulcetTrackRow(
             track: withDownloadState(track),
             showAlbum: showsAlbum,
             index: index,
@@ -1456,6 +1474,11 @@ struct DulcetReaderTrackRow: View {
         .showingArtist(showsArtist)
         .showingDuration(showsDuration)
         .libraryQuickAction(showsLibraryQuickAction ? item.favouriteTarget : nil)
+#if os(macOS)
+        return row.inMacList(macList)
+#else
+        return row
+#endif
     }
 
     /// The track as its download stands now: the reader's rows carry none of their own.
