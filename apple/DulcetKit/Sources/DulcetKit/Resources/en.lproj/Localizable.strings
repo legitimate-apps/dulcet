@@ -130,8 +130,6 @@
 "search.more.loading" = "Loading more…";
 "search.topResults" = "Top Results";
 "search.bestMatches" = "Best Matches";
-"search.column.result" = "Result";
-"search.column.type" = "Type";
 "search.kind.album" = "Album";
 "search.kind.artist" = "Artist";
 "search.kind.track" = "Song";

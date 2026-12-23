@@ -333,8 +333,6 @@ enum DulcetStrings {
     static let bestMatches = text("search.bestMatches", "Best Matches")
     static let searchTopResult = text("search.topResult", "Top Result")
     static let searchTopResults = text("search.topResults", "Top Results")
-    static let resultColumn = text("search.column.result", "Result")
-    static let typeColumn = text("search.column.type", "Type")
     static let album = text("search.kind.album", "Album")
     static let artist = text("search.kind.artist", "Artist")
     static let track = text("search.kind.track", "Song")
