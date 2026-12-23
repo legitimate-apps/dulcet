@@ -8745,6 +8745,23 @@ covers, playlists from the library whose names match, and songs in columns; See 
 typed, its results and the place in them stay while a result is open. With Everywhere offered, both scopes
 are in the toolbar and share the words typed.
 
+**2026-12-23 — Dulcet Server answers while a scan writes.** Every read and write used to share one
+SQLite connection and one lock, and a scan ended with one write that read the whole catalog several
+times, so on a library of 40,000 songs nobody got an answer until it was done. Reads now have
+connections of their own, each on one committed snapshot; a request that finds it must store something
+still takes its turn among the writes. A scan works its changes out on a private copy and writes only
+the rows that differ; with more than 2,000 files read or gone, and for a separate Atmos folder, it
+writes directly. An unreadable file is left out until it changes or an hour, a day and then a week
+have passed, which the next scan after that checks. Last-use times of sign-ins and devices are kept in
+memory while something else writes and stored with the next write.
+
+An answer and the check of who asked are one transaction, on `/dulcet/v1` and `/rest`: a permission,
+role, password or sign-in taken away before a write is made refuses that write, and an answer and its
+sync cursor describe one state. Answers that wait for a file, ffmpeg or another service (audio,
+pictures, lyrics, Discover, setting up a webhook) check again when that wait is over; audio already
+being sent is not cut off. A webhook asks a last time, after any revocation under way, before its body
+goes out.
+
 **2026-12-23 — On the Mac, Space presses the control with the focus ring (§18.9).** As in Music (OBSERVED,
 macOS 26.7, with no song to play: the ring was on the player bar's Lyrics button and Space pressed it). A
 control reached with Tab answers Space for as long as it has the keyboard, also after a click elsewhere or

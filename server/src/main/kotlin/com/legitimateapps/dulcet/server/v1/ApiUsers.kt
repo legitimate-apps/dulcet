@@ -32,7 +32,7 @@ class ApiUsers(private val ctx: ServerContext) {
     fun download(userId: String): Boolean = ctx.access.download(userId)
     fun share(userId: String): Boolean = ctx.access.share(userId)
 
-    fun install(route: Route) = with(route) {
+    fun install(route: Route) = with(route.whole(ctx)) {
         get("/users") {
             val p = admin(call)
             val limit = call.request.queryParameters["limit"]?.let { it.toIntOrNull() ?: invalid() } ?: 100
@@ -57,7 +57,7 @@ class ApiUsers(private val ctx: ServerContext) {
         post("/users") {
             admin(call)
             val result = create(call.body())
-            call.response.headers.append("Location", call.apiLocation("/dulcet/v1/users/" + result["id"]!!.jsonPrimitive.content))
+            call.header("Location", call.apiLocation("/dulcet/v1/users/" + result["id"]!!.jsonPrimitive.content))
             call.send(result, 201)
         }
         patch("/users/{userId}") {

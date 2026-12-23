@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.api
 
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.IGNORED_ARTICLES
 import com.legitimateapps.dulcet.server.RadioStations
 import com.legitimateapps.dulcet.server.ServerContext
@@ -203,7 +204,7 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
         "getScanStatus" to { call -> ok { put(scanStatus(ctx, call.user.id)) } },
         "startScan" to { call ->
             if (!call.user.isAdmin) throw SubsonicError.notAuthorized()
-            ctx.requestScan()
+            RequestFiles.afterAnswer { ctx.requestScan() }
             ok { put(scanStatus(ctx, call.user.id).also { it["scanning"] = true }) }
         },
         "getUser" to { call ->
@@ -360,7 +361,6 @@ private suspend fun withListens(ctx: ServerContext, songs: List<Node>) {
 private suspend fun search(ctx: ServerContext, call: Call, container: String): Reply {
     val raw = (call.param("query") ?: "").trim().removeSurrounding("\"").trim()
     val words = nameWords(raw)
-    if (words.isNotEmpty()) ctx.db.read { prepareNameSearch() }
     val userId = call.user.id
     val (artistWhere, artistArgs) = nameClause("artist", "ar", words)
     val (albumWhere, albumArgs) = nameClause("album", "al", words)

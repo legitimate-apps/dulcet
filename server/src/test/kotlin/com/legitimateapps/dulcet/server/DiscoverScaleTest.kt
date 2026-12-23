@@ -45,7 +45,7 @@ class DiscoverScaleTest {
         val ctx = ServerContext(Config(musicFolder=root.resolve("music").also(Files::createDirectories),
             dataFolder=root.resolve("data"), port=0, bind="127.0.0.1", ffmpeg=Fixtures.ffmpeg, ffprobe=Fixtures.ffprobe, scanOnStart=false, lrclibUrl=null,
             discover=DiscoverSettings(musicBrainzUrl=origin, listenBrainzUrl=origin,
-                listenBrainzLabsUrl=origin, coverArtArchiveUrl=origin, musicBrainzMinGapMillis=0)), Db.inMemory())
+                listenBrainzLabsUrl=origin, coverArtArchiveUrl=origin, musicBrainzMinGapMillis=0)), Db.temporary())
         val first = ctx.users.create("generated-first", "generated-password", false).id
         val second = ctx.users.create("generated-second", "generated-password", false).id
         ctx.db.write {

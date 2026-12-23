@@ -83,7 +83,7 @@ class WishlistStateTest {
     }
     @Test fun discoverOnlyCanRejectPairWithoutCreatingWish() {
         val template=Fixtures.context(Files.createTempDirectory("discover-only"));val config=template.config.copy(discover=DiscoverSettings(enabled=true,wishlistEnabled=false));template.db.close()
-        val ctx=ServerContext(config,com.legitimateapps.dulcet.server.db.Db.inMemory())
+        val ctx=ServerContext(config,com.legitimateapps.dulcet.server.db.Db.temporary())
         try {
             val user=ctx.users.create("user","password",false);val s=WishlistService(ctx)
             Fixtures.track(config.musicFolder.resolve("one.flac"),tags=mapOf("title" to "One","artist" to "Artist","album" to "Album"));ctx.scanner.scan()

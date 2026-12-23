@@ -19,7 +19,7 @@ class JournalVisibilityTailTest {
     }
 
     @Test fun entityFreeTailAdvancesPersistedHeadAndIsNotReadAgain() {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val journal = Journal(db, createTempDirectory("journal-user-tail"))
             db.write { execute("INSERT INTO music_folder VALUES(1,'Generated source','generated')") }
             val before = journal.head()
@@ -59,7 +59,7 @@ class JournalVisibilityTailTest {
     }
 
     @Test fun entityFreeWatermarkRollsBackWhenALaterCommitHookFails() {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val journal = Journal(db, createTempDirectory("journal-user-tail-rollback"))
             db.write { execute("INSERT INTO music_folder VALUES(1,'Generated source','generated')") }
             val before = journal.head()

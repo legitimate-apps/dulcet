@@ -284,6 +284,7 @@ object Schema {
         execute("INSERT OR IGNORE INTO meta(key,value) SELECT 'api_journal_stamp',stamp FROM api_journal ORDER BY seq DESC LIMIT 1")
         execute("CREATE TABLE IF NOT EXISTS api_identity (type TEXT NOT NULL,id TEXT NOT NULL,reason TEXT,replaced_by TEXT,deleted_at INTEGER,PRIMARY KEY(type,id))")
         execute("CREATE TABLE IF NOT EXISTS api_group_identity (type TEXT NOT NULL,key TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(type,key))")
+        execute("CREATE INDEX IF NOT EXISTS api_group_identity_id ON api_group_identity(type,id)")
         val fresh = string("SELECT value FROM meta WHERE key='api_journal_initialized'") == null
         val now = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
         for (table in listOf("track", "album", "artist", "music_folder")) {

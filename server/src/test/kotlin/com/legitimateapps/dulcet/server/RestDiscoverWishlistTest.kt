@@ -18,7 +18,7 @@ class RestDiscoverWishlistTest {
     private fun op()=UUID.randomUUID().toString()
     private fun context(f:FixtureDiscoverUpstream,d:Boolean=true,w:Boolean=true):ServerContext {
         val root=Files.createTempDirectory("rest-discover-wishes")
-        return ServerContext(Config(port=0,bind="127.0.0.1",musicFolder=root.resolve("music").also(Files::createDirectories),dataFolder=root.resolve("data"),ffmpeg=Fixtures.ffmpeg,ffprobe=Fixtures.ffprobe,scanOnStart=false,lrclibUrl=null,discover=DiscoverSettings(enabled=d,wishlistEnabled=w,musicBrainzUrl=f.baseUrl,musicBrainzMinGapMillis=0,coverArtArchiveUrl=f.baseUrl,listenBrainzUrl=f.baseUrl,listenBrainzLabsUrl=f.baseUrl)),Db.inMemory())
+        return ServerContext(Config(port=0,bind="127.0.0.1",musicFolder=root.resolve("music").also(Files::createDirectories),dataFolder=root.resolve("data"),ffmpeg=Fixtures.ffmpeg,ffprobe=Fixtures.ffprobe,scanOnStart=false,lrclibUrl=null,discover=DiscoverSettings(enabled=d,wishlistEnabled=w,musicBrainzUrl=f.baseUrl,musicBrainzMinGapMillis=0,coverArtArchiveUrl=f.baseUrl,listenBrainzUrl=f.baseUrl,listenBrainzLabsUrl=f.baseUrl)),Db.temporary())
     }
     private fun JsonObject.child(name:String)=this[name]!!.jsonObject
     private fun parse(s:String)=Json.parseToJsonElement(s).jsonObject.child("subsonic-response")
