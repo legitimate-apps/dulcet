@@ -100,10 +100,13 @@ enum DulcetResponsiveGridLayout {
     /// The covers of a page of albums or playlists on this platform.
     static func covers(availableWidth: CGFloat, compact: Bool, accessibility: Bool) -> AlbumGeometry {
 #if os(macOS)
-        // Two still stand side by side in the smallest window at the largest text.
-        let minimum = accessibility ? DulcetMetrics.macLargeTextCoverMinWidth : DulcetMetrics.macCoverMinWidth
-        return albums(availableWidth: availableWidth, compact: compact, accessibility: accessibility && compact,
-                      spacing: DulcetMetrics.macCoverSpacing, regularMinimum: minimum)
+        // The nearest size rather than a smallest one: a page a few points too narrow for a column more
+        // would draw covers half as large again, and scroll bars that are always shown take that much.
+        let width = max(0, availableWidth), spacing = DulcetMetrics.macCoverSpacing
+        let cover = accessibility ? DulcetMetrics.macLargeTextCoverWidth : DulcetMetrics.macCoverWidth
+        let columns = max(1, Int(((width + spacing) / (cover + spacing)).rounded()))
+        return AlbumGeometry(columns: columns, tileWidth: max(0, (width - CGFloat(columns - 1) * spacing) / CGFloat(columns)),
+                             spacing: spacing)
 #else
         return albums(availableWidth: availableWidth, compact: compact, accessibility: accessibility)
 #endif

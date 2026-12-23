@@ -138,10 +138,13 @@ func aPageOfCoversHasMusicsColumnsOnTheMac() {
         return grid.columns
     }
     #if os(macOS)
-    // Music beside its sidebar, in windows 1,180 and 1,518 points wide, and 900.
-    #expect(columns(930, false, false) == 4)
-    #expect(columns(1_268, false, false) == 5)
-    #expect(columns(650, false, false) == 3)
+    // Music beside its sidebar, in windows 1,180 and 1,518 points wide, and the smallest: the same with
+    // scroll bars that are always shown.
+    for scrollBar in [0.0, 17] {
+        #expect(columns(930 - scrollBar, false, false) == 4)
+        #expect(columns(1_268 - scrollBar, false, false) == 5)
+        #expect(columns(620 - scrollBar, false, false) == 3)
+    }
     // The smallest window at the largest text, with the sidebar as wide as it then is.
     #expect(columns(560, false, true) == 2)
     #else

@@ -33,9 +33,10 @@ enum DulcetMetrics {
     static let macArtistRowArtworkSize: CGFloat = 36
     static let macArtistListLargeTextWidth: CGFloat = 340
     static let macArtistListMinWidth: CGFloat = 180
-    /// Music's covers: four of about 212 points in a window 1,180 points wide, five at 1,518.
-    static let macCoverMinWidth: CGFloat = 200
-    static let macLargeTextCoverMinWidth: CGFloat = 220
+    /// The width a page's covers are kept near. Music's: four across in a window 1,180 points wide, five
+    /// at 1,518, and three in the smallest.
+    static let macCoverWidth: CGFloat = 220
+    static let macLargeTextCoverWidth: CGFloat = 260
     static let macCoverSpacing: CGFloat = 20
     static let artworkCornerRadius: CGFloat = 12
     static let denseRowArtworkSize: CGFloat = 28
