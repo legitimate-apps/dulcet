@@ -22,6 +22,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertContentEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -323,6 +324,32 @@ class RestTest {
         val art = client.get("/rest/getCoverArt?$auth&id=al-$albumId&size=64")
         assertEquals(HttpStatusCode.OK, art.status)
         assertTrue(art.headers["Content-Type"]!!.startsWith("image/"), "an album without art gets a placeholder image")
+    }
+
+    @Test
+    fun anOriginalFileNamesItsVersion() = testApplication {
+        application { dulcetModule(ctx) }
+        val auth = "u=alice&p=alice-pw&v=1.16.1&c=t&id=${songIds[0]}"
+        val url = "/rest/stream?$auth"
+        val file = ctx.config.musicFolder.resolve("A/Record/01 - First.flac")
+        val head = client.get(url) { header("Range", "bytes=0-3") }
+        val tag = assertNotNull(head.headers["ETag"])
+        assertTrue(tag.startsWith("\"") && tag.endsWith("\""), "a strong tag: $tag")
+        for (request in listOf(url, "$url&format=raw", "/rest/download?$auth")) assertEquals(tag, client.get(request).headers["ETag"])
+        val tail = client.get(url) { header("Range", "bytes=4-9"); header("If-Range", tag) }
+        assertEquals(HttpStatusCode.PartialContent, tail.status)
+        assertEquals(tag, tail.headers["ETag"])
+        assertNotEquals(tag, client.get("/rest/stream?${auth.replace(songIds[0], songIds[1])}").headers["ETag"])
+
+        // The same length and the same modification time: only the change time tells.
+        val modified = Files.getLastModifiedTime(file)
+        val other = Files.readAllBytes(file).also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }
+        Files.write(file, other)
+        Files.setLastModifiedTime(file, modified)
+        assertNotEquals(tag, client.get(url) { header("Range", "bytes=4-9") }.headers["ETag"])
+        val stale = client.get(url) { header("Range", "bytes=4-9"); header("If-Range", tag) }
+        assertEquals(HttpStatusCode.OK, stale.status)
+        assertContentEquals(other, stale.bodyAsBytes())
     }
 
     @Test

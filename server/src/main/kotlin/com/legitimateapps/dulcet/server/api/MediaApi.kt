@@ -7,6 +7,7 @@ import com.legitimateapps.dulcet.server.media.OutputFormat
 import com.legitimateapps.dulcet.server.media.SourceIdentity
 import com.legitimateapps.dulcet.server.media.Mp3Cache
 import com.legitimateapps.dulcet.server.media.Mp3Layout
+import com.legitimateapps.dulcet.server.media.trackFileIdentity
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
@@ -26,6 +27,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -147,7 +149,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 else -> null
             }
             if (target == null || (target.suffix.equals(media.suffix, true) && maxBitRate == 0 && offset == 0)) {
-                serveFile(call, media.path, ContentType.parse(media.contentType))
+                serveFile(call, media.path, ContentType.parse(media.contentType), original = true)
             } else {
                 val bitrate = if (maxBitRate > 0) maxBitRate else defaultBitrate(target)
                 transcode(call, media, target, bitrate, null, offset, legacy = true)
@@ -156,7 +158,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         },
         "download" to { call ->
             val media = requested(call)
-            serveFile(call, media.path, ContentType.parse(media.contentType), attachment = true)
+            serveFile(call, media.path, ContentType.parse(media.contentType), attachment = true, original = true)
             Reply.Handled
         },
         "getCoverArt" to { call ->
@@ -373,22 +375,34 @@ private suspend fun serveMp3(call: Call, file: Mp3Cache.File, tag: String, prefe
     })
 }
 
-/** Serves a file with single-range support: 200 with the whole file, 206 for a range, 416 when unsatisfiable. */
-private suspend fun serveFile(call: Call, path: Path, type: ContentType, attachment: Boolean = false, cached: FileChannel? = null) {
+/** Names one version of an [original] file. Null where a rewrite that keeps size and time can't be told apart. */
+private fun originalTag(path: Path): String? = trackFileIdentity(path).takeIf { it.hasChangeTime }?.let { "\"file-${it.stamp}\"" }
+
+/**
+ * Serves a file with single-range support: 200 with the whole file, 206 for a range, 416 when unsatisfiable.
+ * An [original] file carries a strong ETag, so a client can tell whether ranges it read at different times belong
+ * to the same file. A body is only finished while the file is still the one its tag names.
+ */
+private suspend fun serveFile(call: Call, path: Path, type: ContentType, attachment: Boolean = false, cached: FileChannel? = null, original: Boolean = false) {
+    val tag = if (original) withContext(Dispatchers.IO) { originalTag(path) } else null
     val length = cached?.size() ?: withContext(Dispatchers.IO) { Files.size(path) }
-    val range = call.ktor.request.headers[HttpHeaders.Range]?.let { parseRange(it, length) }
+    val headers = call.ktor.request.headers
+    val range = headers[HttpHeaders.Range]?.takeIf { tag == null || (headers[HttpHeaders.IfRange] ?: tag) == tag }
+        ?.let { parseRange(it, length) }
+    val unchanged = { tag == null || originalTag(path) == tag }
     val extra = ArrayList<Pair<String, String>>()
     extra.add(HttpHeaders.AcceptRanges to "bytes")
+    if (tag != null) extra.add(HttpHeaders.ETag to tag)
     if (attachment) extra.add(HttpHeaders.ContentDisposition to "attachment; filename=\"${path.fileName.toString().replace("\"", "")}\"")
     when {
-        range == null -> call.ktor.respond(FileContent(path, 0, length, type, HttpStatusCode.OK, extra, cached))
+        range == null -> call.ktor.respond(FileContent(path, 0, length, type, HttpStatusCode.OK, extra, cached, unchanged))
         range.first < 0 -> {
             call.ktor.response.headers.append(HttpHeaders.ContentRange, "bytes */$length")
             call.ktor.respond(HttpStatusCode.RequestedRangeNotSatisfiable, "")
         }
         else -> {
             extra.add(HttpHeaders.ContentRange to "bytes ${range.first}-${range.last}/$length")
-            call.ktor.respond(FileContent(path, range.first, range.last - range.first + 1, type, HttpStatusCode.PartialContent, extra, cached))
+            call.ktor.respond(FileContent(path, range.first, range.last - range.first + 1, type, HttpStatusCode.PartialContent, extra, cached, unchanged))
         }
     }
 }
@@ -422,6 +436,7 @@ private class FileContent(
     override val status: HttpStatusCode,
     extra: List<Pair<String, String>>,
     private val cached: FileChannel?,
+    private val unchanged: () -> Boolean,
 ) : OutgoingContent.WriteChannelContent() {
     override val contentLength: Long = length
     override val headers: Headers = headersOf(*extra.map { it.first to listOf(it.second) }.toTypedArray())
@@ -435,8 +450,9 @@ private class FileContent(
                     val count = minOf(buffer.size.toLong(), remaining).toInt()
                     val read = file.read(ByteBuffer.wrap(buffer, 0, count), start + length - remaining)
                     if (read < 0) break
-                    channel.writeFully(buffer, 0, read)
                     remaining -= read
+                    if (remaining == 0L && !unchanged()) throw IOException("The file changed while it was sent")
+                    channel.writeFully(buffer, 0, read)
                 }
             }
             if (cached != null) copy(cached) else RandomAccessFile(path.toFile(), "r").use { copy(it.channel) }
