@@ -207,12 +207,21 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     private var metadataStarted = false
     /// Metadata the start skipped over, read later so that a complete listen can keep the file.
     private var skipped: [Range<Int>] = []
-    /// A read behind a cover: the block headers there, usually 8 KB of padding, and the 128 KB of audio
-    /// a start needs, in one trip.
-    private static let behindCover = 131072 + 32768
+    /// Room for the block headers behind a cover and the usual 8 KB of padding. More of either costs a
+    /// trip of its own.
+    private static let metadataBehindCover = 32768
+    /// Covers in one file whose surroundings are read ahead. Behind any further block, only its header.
+    private static let coversReadAhead = 4
+    private static func opening(_ pitch: Int) -> Int { max(131072, 2 * pitch + 32) }
     private var trailerStarted = false
 
     init(_ source: any DulcetPlaybackResourceLoading) { self.source = source }
+
+    nonisolated func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
+        source.observeTransfers(observer)
+    }
+    /// Its own reads and the refill go through the source too, so they wait there.
+    nonisolated func holdTransfers(_ held: Bool) { source.holdTransfers(held) }
 
     private final class Read: DulcetPlaybackResourceLoadOperation {
         let task: Task<Void, Never>
@@ -353,12 +362,13 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
                     if let last = behind.last, at+4 <= last.start+last.bytes.count {
                         h = Array(last.bytes[(at-last.start)...].prefix(4))
                     } else {
-                        let count = min(Self.behindCover, Int(info.contentLength)-at)
+                        let ahead = behind.count < Self.coversReadAhead ? Self.opening(format.pitch) + Self.metadataBehindCover : 4
+                        let count = min(ahead, Int(info.contentLength)-at)
                         let (more, now) = try await fetch(at, count)
                         guard more.count >= 4, more.count <= count else { break }
                         h = Array(more.prefix(4))
                         // The audio read finds out about a file that changed meanwhile.
-                        if now.contentLength == info.contentLength { behind.append((at, Array(more))) }
+                        if ahead > 4, now.contentLength == info.contentLength { behind.append((at, Array(more))) }
                     }
                     extra[at] = h
                 }
@@ -376,7 +386,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         }
         if known < idx.audio { skipped.append(known..<idx.audio) }
         if idx.audio + 16 <= raw.count, idx.header(raw, at: idx.audio) != 0 { return nil }
-        let first = try await bytes(idx.audio, min(max(131072,2*idx.pitch + 32), idx.length-idx.audio), idx)
+        let first = try await bytes(idx.audio, min(Self.opening(idx.pitch), idx.length-idx.audio), idx)
         guard idx.header(first, at: 0) == 0,
               idx.frames == 1 || idx.find(first, offset: idx.audio)?.frame == 0 else {
             return nil

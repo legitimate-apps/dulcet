@@ -83,8 +83,8 @@ struct FLACOpeningTests {
         /// Reads up to the first audio. A file without a cover takes two.
         let reads: Int
     }
-    private static let comments = (type: UInt8(4), length: 300), padding = (type: UInt8(1), length: 8192)
-    private static let cover = (type: UInt8(6), length: 200_000)
+    static let comments = (type: UInt8(4), length: 300), padding = (type: UInt8(1), length: 8192)
+    static let cover = (type: UInt8(6), length: 200_000)
     static let shapes: [Shape] = [
         .init(testDescription: "no cover", blocks: [comments, padding], reads: 2),
         .init(testDescription: "nothing but audio", blocks: [], reads: 2),
@@ -94,6 +94,9 @@ struct FLACOpeningTests {
         .init(testDescription: "two covers", blocks: [comments, cover, cover, padding], reads: 3),
         .init(testDescription: "long lyrics, then a cover", blocks: [(4, 12_000), cover, padding], reads: 3),
         .init(testDescription: "cover above 8 MB", blocks: [(6, 9_000_000), comments, padding], reads: 2),
+        // More padding than there is room for behind a cover, and more covers than are read ahead for.
+        .init(testDescription: "a cover and 64 KB of padding", blocks: [comments, cover, (1, 65_536)], reads: 3),
+        .init(testDescription: "six covers", blocks: Array(repeating: cover, count: 6), reads: 7),
         .init(testDescription: "little audio behind the cover", blocks: [cover, comments], frames: 3, reads: 2),
     ]
 
@@ -104,7 +107,7 @@ struct FLACOpeningTests {
         guard case let .loaded(data, _) = await Self.read(view, 0, 42 + 8201) else { Issue.record("no audio"); return }
         #expect(data.count == 42 + 8201)
         #expect(source.ranges.count == shape.reads, "\(source.ranges)")
-        #expect(source.ranges.allSatisfy { $0.length >= 8192 || $0.endInclusive == Int64(file.count - 1) })
+        #expect(source.ranges.allSatisfy { $0.length >= 8192 || $0.length == 4 || $0.endInclusive == Int64(file.count - 1) })
     }
 
     /// Whatever stands before the audio and however the server cuts its answers: the same music.
@@ -162,7 +165,7 @@ struct FLACOpeningTests {
         }
     }
 
-    private static func file(_ blocks: [(type: UInt8, length: Int)], frames: Int = 30) -> Data {
+    static func file(_ blocks: [(type: UInt8, length: Int)], frames: Int = 30) -> Data {
         var file = Data([102, 76, 97, 67, blocks.isEmpty ? 128 : 0, 0, 0, 34, 16, 0, 16, 0]) + Data(count: 6)
         let format = (UInt64(44100) << 44) | (UInt64(15) << 36) | UInt64(4096 * frames)
         file += withUnsafeBytes(of: format.bigEndian) { Data($0) }

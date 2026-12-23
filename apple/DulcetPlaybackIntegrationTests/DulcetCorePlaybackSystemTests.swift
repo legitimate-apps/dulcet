@@ -5447,10 +5447,45 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     /// Next starts the prepared song in a session of its own. What the preparation read of an original
     /// file is its beginning all the same, and the server isn't asked for it twice (spec §12.8).
     func testNextGoesOnReadingWhereThePreparationStopped() async throws {
+        let next = try await nextAfterPreparing(tag: "\"one\"") { _, _ in }
+        let opening = try await next.read(0, 262_143)
+        XCTAssertEqual(opening, next.audio.prefix(131_072))
+        XCTAssertEqual(next.asked(), ["bytes=0-131071", "bytes=131072-262143"])
+        let further = try await next.read(131_072, 262_143)
+        XCTAssertEqual(further, next.audio.dropFirst(131_072).prefix(131_072))
+        XCTAssertEqual(next.asked().count, 2)
+    }
+
+    /// The song was exchanged on the server after it was prepared. It is as long as before, so only its
+    /// entity tag tells, or that it has none.
+    func testNextPlaysNothingOfAFileThatWasReplacedMeanwhile() async throws {
+        for (old, new) in [("\"one\"", "\"two\""), (nil, nil), ("\"one\"", nil), ("W/\"one\"", "W/\"one\"")] as [(String?, String?)] {
+            var replaced = Data()
+            let next = try await nextAfterPreparing(tag: old) { server, audio in
+                replaced = Data(audio.enumerated().map { $0.offset < 4096 ? $0.element : $0.element ^ 0x55 })
+                server.serves(replaced, tag: new)
+            }
+            let opening = try await next.read(0, 262_143)
+            XCTAssertEqual(opening, replaced.prefix(262_144), "\(old ?? "-") \(new ?? "-")")
+            let further = try await next.read(262_144, 393_215)
+            XCTAssertEqual(further, replaced.dropFirst(262_144).prefix(131_072), "\(old ?? "-") \(new ?? "-")")
+        }
+    }
+
+    private struct PreparedNext {
+        let audio: Data
+        let asked: () -> [String]
+        let read: (Int64, Int64) async throws -> Data?
+    }
+
+    /// Plays one song, reads the first 128 KB of the next as its preparation does, and presses Next once
+    /// `meanwhile` is through.
+    private func nextAfterPreparing(tag: String?, meanwhile: (ProductionPathLoopbackServer, Data) -> Void) async throws -> PreparedNext {
         let file = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "navidrome-reference", withExtension: "mp3"))
         let audio = try Data(contentsOf: file)
         let server = try ProductionPathLoopbackServer(audio: audio)
-        defer { server.stop() }
+        addTeardownBlock { server.stop() }
+        server.serves(audio, tag: tag)
         let fixture = makeFixture(tracks: ["a", "b", "c"], serverURL: server.baseURL.absoluteString)
         fixture.engine.keepsResources = true
         func read(_ attempt: DulcetPlaybackAttemptID, _ start: Int64, _ end: Int64) async throws -> Data? {
@@ -5465,7 +5500,6 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             guard case let .loaded(data, _) = outcome else { XCTFail("\(outcome)"); return nil }
             return data
         }
-        func asked() -> [String] { server.rangeHeaders.compactMap { $0 } }
 
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         let first = try await fixture.waitForPrepare(rawID: "a")
@@ -5475,17 +5509,16 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         await fixture.waitFor { fixture.controller.preloadLog.contains("in-engine") }
         let prepared = try await read(preload.attempt, 0, 131_071)
         XCTAssertEqual(prepared, audio.prefix(131_072))
+        meanwhile(server, audio)
 
         let before = fixture.engine.count("prepare")
         fixture.controller.send(.next)
         let next = try await fixture.waitForPrepare(rawID: "b", after: before)
         XCTAssertNotEqual(next, preload.attempt)
-        let opening = try await read(next, 0, 262_143)
-        XCTAssertEqual(opening, audio.prefix(131_072))
-        XCTAssertEqual(asked(), ["bytes=0-131071"])
-        let further = try await read(next, 131_072, 262_143)
-        XCTAssertEqual(further, audio.dropFirst(131_072).prefix(131_072))
-        XCTAssertEqual(asked(), ["bytes=0-131071", "bytes=131072-262143"])
+        return PreparedNext(audio: audio, asked: { server.rangeHeaders.compactMap { $0 } }) { [fixture] start, end in
+            _ = fixture
+            return try await read(next, start, end)
+        }
     }
 
     func testFailedPreloadCannotDisableFreshRemoteContinuationWithLocalPlaybackEnabled() async throws {

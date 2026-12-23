@@ -702,7 +702,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             $0.instant > choiceStart && measuredQuality(next.track, speed: $0.speed) != choice.quality
         }) else { return }
         successorChoice = (choice.session, choice.id, measuredQuality(next.track), true)
-        next.resource?.cancelPlayback()
         discardPreload(next, reason: "quality")
         requestPreloadIfNeeded()
     }
@@ -1623,6 +1622,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             retireStart()
             engine.withdrawPausedSelection(for: nil)
             abandonPreload(reason: "queue-finished")
+            heldNext = nil
             execute(.stop(commandID: commandID("queue-finished")))
         }
         let plays = transition.startDirective?.shouldAutoPlay == true
@@ -1919,8 +1919,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         let handOverPlaying = shouldAutoPlay && directive.resumePositionMilliseconds <= 0
             && attemptStartedByRecovery != directive.attemptId
         routePlaybackWanted = shouldAutoPlay
-        let held = heldNext?.track == track.id ? heldNext?.bytes : nil
-        heldNext = nil
+        let kept = takeHeldBytes(for: track)
         let staged = presentsPausedSelection && !shouldAutoPlay && presentPausedSelection(track, directive: directive)
         if staged {
             fetchArtwork(for: track, sessionID: directive.playbackSessionId)
@@ -2161,7 +2160,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     retaining: wireSource,
                     fixtureRequestOrigin: self.fixtureRequestOrigin?(corePlan),
                     qualityRead: self.currentRead,
-                    heldBytes: Self.keepsBytes(corePlan) ? held : nil,
+                    keptBytes: Self.keepsBytes(corePlan) ? kept : nil,
                     onResource: { resource in
                         self.currentResource = resource
                         if !self.routePlaybackWanted { resource.setPlaybackPaused(true) }
@@ -2940,16 +2939,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             session: session.playbackSessionId, checkedRate: false)
     }
 
-    /// Only an original file from its beginning: a transcode can come out different each time.
+    /// A plan for the file as the server has it, from its beginning. Whether two answers really are of
+    /// one file, the server's entity tag decides (``DulcetPlaybackKeptBytes``).
     private static func keepsBytes(_ plan: AppleRemotePlaybackPlanDto) -> Bool {
         !plan.isTranscoded && !plan.isAtmos && plan.mediaTimeOffsetMilliseconds == 0
     }
 
-    private func bytesHeld(forNext track: DulcetTrack) -> DulcetPlaybackHeldBytes {
-        if let heldNext, heldNext.track == track.id { return heldNext.bytes }
-        let bytes = DulcetPlaybackHeldBytes()
-        heldNext = (track.id, bytes)
-        return bytes
+    /// What was read for the song that was to come next, for the one attempt that starts it now. For any
+    /// other song it is of no more use.
+    private func takeHeldBytes(for track: DulcetTrack) -> DulcetPlaybackKeptBytes? {
+        defer { heldNext = nil }
+        let kept = heldNext?.bytes.take()
+        return heldNext?.track == track.id ? kept : nil
     }
 
     private func prepareSuccessor(_ directive: ApplePlaybackStartDirectiveDto, track: DulcetTrack,
@@ -3017,6 +3018,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             if !offline.isStreamCache || inFlight.localCodec == nil { inFlight.qualityRead = nil }
             inFlight.localMix = offline.localMix
             preload = inFlight
+            heldNext = nil
             deliverPreload(DulcetPlaybackPlan(
                 playbackSessionID: DulcetPlaybackSessionID(directive.playbackSessionId),
                 attemptID: DulcetPlaybackAttemptID(directive.attemptId),
@@ -3076,6 +3078,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     return
                 }
                 self.preload?.corePlan = corePlan
+                // An earlier preparation of this song was given up: go on with what it read.
+                let kept = self.takeHeldBytes(for: track)
+                let held = Self.keepsBytes(corePlan) ? DulcetPlaybackHeldBytes() : nil
+                self.heldNext = held.map { (track.id, $0) }
                 self.deliverPreload(DulcetCorePlaybackPlanFactory.makePlan(
                     client: wireClient,
                     corePlan: corePlan,
@@ -3084,7 +3090,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     fixtureRequestOrigin: self.fixtureRequestOrigin?(corePlan),
                     qualityRead: current.qualityRead,
                     prefetch: true,
-                    heldBytes: Self.keepsBytes(corePlan) ? self.bytesHeld(forNext: track) : nil,
+                    heldBytes: held,
+                    keptBytes: held == nil ? nil : kept,
                     onResource: { self.preload?.resource = $0 },
                     wrapResource: self.cacheWrapper(
                         for: track,
@@ -3130,6 +3137,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         startsHeldEnd: Bool = true
     ) {
         preload.resolve?.cancel()
+        preload.resource?.cancelPlayback()
         if self.preload?.attemptID == preload.attemptID { self.preload = nil }
         let transition = queueClient.discardPreload(attemptId: preload.attemptID)
         cancelArtwork(sessionID: preload.sessionID)
@@ -3151,7 +3159,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func handleDiscardedPreload(_ attemptID: String?) {
         guard let attemptID, let preload, preload.attemptID == attemptID else { return }
         preload.resolve?.cancel()
+        preload.resource?.cancelPlayback()
         self.preload = nil
+        heldNext = nil
         cancelArtwork(sessionID: preload.sessionID)
         execute(.discardPreloaded(
             commandID: commandID("discard-preload"),
@@ -3164,6 +3174,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func abandonPreload(reason: String) {
         guard let preload else { return }
         preload.resolve?.cancel()
+        preload.resource?.cancelPlayback()
         self.preload = nil
         preloadLog.append("abandoned:\(reason)")
     }

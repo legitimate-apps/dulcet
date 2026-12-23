@@ -8,6 +8,7 @@ import Testing
 #if os(macOS)
 import CoreAudio
 import Network
+import os
 #endif
 
 @Suite(.serialized)
@@ -7344,8 +7345,10 @@ func oldPlaybackCannotConfirmShortSeek(target: Double) async throws {
 #endif
 
 #if os(macOS)
-/// How much of a song each read asks for, and whose turn it is on the link (spec §12.5, §12.8). The
-/// link has a clock of its own: how long a piece takes is a number the test chooses.
+/// How much of a song each read asks for, and whose turn it is on the link (spec §12.5, §12.8). Every
+/// answer goes the app's own way, through its session, its check of the range and its loader; only the
+/// server is made up, and the link has a clock of its own: how long a piece takes is a number the test
+/// chooses.
 @Suite(.serialized)
 struct PlaybackPieceTests {
     private static let kilobyte: Int64 = 1024
@@ -7361,43 +7364,84 @@ struct PlaybackPieceTests {
 
     private func play(_ song: PieceSong, on engine: DulcetAVPlayerEngine, _ events: PlaybackEventRecorder) async throws {
         engine.setEventListener { events.append($0) }
-        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan(resource: song, expectedContainer: .mp3)))
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan(resource: song.resource, expectedContainer: .mp3)))
         _ = await execute(engine, .play(commandID: .init("play")))
         try await waitUntil("the song did not play", engine: engine) { events.containsProgressBegan }
     }
 
     @Test
     func theNextPieceGrowsOnlyWhileWaitingForItIsSafe() {
-        func next(_ kilobytes: Int64, took seconds: TimeInterval, lead: TimeInterval?, fromTheTop: Bool = false) -> Int64 {
-            DulcetPlaybackPieces.next(after: kilobytes * 1024, took: seconds, lead: lead, fromTheTop: fromTheTop) / 1024
+        func next(_ kilobytes: Int64, _ link: DulcetPlaybackLink?, _ bytesPerSecond: Double?, lead: TimeInterval = 0,
+                  fromTheTop: Bool = false) -> Int64 {
+            DulcetPlaybackPieces.next(after: kilobytes * 1024, link: link, bytesPerSecond: bytesPerSecond, lead: lead,
+                                      fromTheTop: fromTheTop) / 1024
         }
-        // A quick link: straight to the largest behind the opening, by doubling everywhere else.
-        #expect(next(256, took: 0.9, lead: 0, fromTheTop: true) == 1024)
-        #expect([next(128, took: 0.7, lead: 0), next(256, took: 0.9, lead: 0), next(512, took: 1.1, lead: 0),
-                 next(1024, took: 1.3, lead: 0)] == [256, 512, 1024, 1024])
-        // A slow one: the song runs ahead by less than the last wait, by less than two of them, by more,
-        // and two seconds on top each time.
-        #expect([next(256, took: 4, lead: 5), next(256, took: 4, lead: 9), next(256, took: 4, lead: 10)] == [128, 256, 512])
-        #expect(next(1024, took: 11, lead: 60) == 1024)
+        let quick = DulcetPlaybackLink(wait: 0.25, secondsPerByte: 1 / 4_000_000)
+        // Straight to the largest behind the opening, by doubling everywhere else.
+        #expect(next(256, quick, 24_000, fromTheTop: true) == 1024)
+        #expect([128, 256, 512, 1024].map { next($0, quick, 24_000) } == [256, 512, 1024, 1024])
+        // 128 KB take 2.8 s, 256 KB 4.1 s, 512 KB 6.8 s: as much as the music to come allows, less two seconds.
+        let slow = DulcetPlaybackLink(wait: 1.4, secondsPerByte: 1 / 97_000)
+        #expect([0, 5.5, 6.5, 60].map { next(256, slow, 24_000, lead: $0) } == [128, 192, 256, 512])
+        #expect(next(1024, slow, 24_000, lead: 9) == 512)
         // At a new place: 128 kbit/s, 256, 320, and what no MP3 has.
         #expect([16_000, 32_000, 40_000, 100_000].map { DulcetPlaybackPieces.first(bytesPerSecond: $0) / 1024 } == [128, 128, 192, 256])
-        // Nobody listens to it yet, or nobody knows how long it is.
-        #expect(next(256, took: 4, lead: nil, fromTheTop: true) == 128)
+        // Nobody listens to it yet, or nothing is known of the link.
+        #expect(next(256, slow, nil, fromTheTop: true) == 128)
+        #expect(next(256, nil, 24_000, fromTheTop: true) == 128)
     }
 
-    /// The second read of an opening gets its bytes from memory. On a phone that takes a moment too.
+    /// 320 kbit/s over a link that brings 47,000 bytes a second after 0.6 s. 128 KB last 3.28 s and take
+    /// 3.39; 192 KB last 4.92 s and take 4.78.
     @Test
-    func bytesFromMemoryDoNotMakeTheLinkQuick() {
-        let pace = DulcetPlaybackLinkPace()
-        #expect(pace.seconds(256 * Self.kilobyte, took: 0.1) == 0.1, "nothing better is known")
-        #expect(pace.seconds(256 * Self.kilobyte, took: 5) == 5)
-        #expect(pace.seconds(256 * Self.kilobyte, took: 0.1) == 5)
-        #expect(pace.isSlow)
+    func noPieceIsTooSmallToCarryTheSong() {
+        let link = DulcetPlaybackLink(wait: 0.6, secondsPerByte: 1 / 47_000)
+        var length = DulcetPlaybackPieces.first(bytesPerSecond: 40_000), ahead: TimeInterval = 0
+        for _ in 0..<200 {
+            length = DulcetPlaybackPieces.next(after: length, link: link, bytesPerSecond: 40_000, lead: ahead, fromTheTop: false)
+            #expect(length >= 192 * Self.kilobyte)
+            ahead = max(0, ahead - link.seconds(for: length)) + Double(length) / 40_000
+        }
+        #expect(ahead > 10, "the song pulls away from the listener")
+        // Slower than the song: gaps can't be avoided, and the pieces stay at a middle size.
+        let hopeless = DulcetPlaybackLink(wait: 0.6, secondsPerByte: 1 / 30_000)
+        #expect(DulcetPlaybackPieces.next(after: 128 * Self.kilobyte, link: hopeless, bytesPerSecond: 40_000, lead: 0, fromTheTop: false)
+            == 256 * Self.kilobyte)
     }
 
-    @Test(arguments: [(0.5, [128, 256, 512, 1024]), (10, [128, 128, 128, 128])] as [(TimeInterval, [Int64])])
-    func aJumpStartsWithASmallPieceAndGrowsOnlyOnAQuickLink(seconds: TimeInterval, kilobytes: [Int64]) async throws {
-        let link = PieceLink(secondsPerAnswer: seconds)
+    /// The player asks for two bytes first and then again from the top. The second answer comes from
+    /// memory and says nothing about the link; the first one took 4.1 s.
+    @Test
+    func theFirstSongOnASlowLinkGoesOnWithASmallPiece() async throws {
+        let link = PieceLink(wait: 1.4, bytesPerSecond: 97_000)
+        let song = PieceSong(link, waitsFrom: Self.gate), events = PlaybackEventRecorder(), engine = engine(link)
+        defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+        try await play(song, on: engine, events)
+        let opening = 256 * Self.kilobyte
+        try await waitUntil("nothing followed the opening", engine: engine) { song.ranges.contains { $0.start == opening } }
+        #expect(song.ranges.filter { $0.start == 0 }.map(\.length) == [opening], "one trip for both questions")
+        #expect(song.ranges.first { $0.start == opening }?.length == 128 * Self.kilobyte)
+    }
+
+    enum Jump: CaseIterable {
+        /// Every size is here in a moment.
+        case quick
+        /// 128 KB last 8.2 s and take 2.8.
+        case slow
+        /// 128 KB last 8.2 s and take 8.9. From 256 KB on, a piece lasts longer than it takes.
+        case barelyFastEnough
+        var speed: PieceLink.Speed {
+            switch self {
+            case .quick: .init(wait: 0.5, bytesPerSecond: 4_000_000)
+            case .slow: .init(wait: 1.4, bytesPerSecond: 97_000)
+            case .barelyFastEnough: .init(wait: 1.6, bytesPerSecond: 18_000)
+            }
+        }
+    }
+
+    @Test(arguments: Jump.allCases)
+    func aJumpStartsWithASmallPieceAndGrowsAsTheLinkAllows(jump: Jump) async throws {
+        let link = PieceLink(jump.speed)
         let song = PieceSong(link, waitsFrom: Self.gate), events = PlaybackEventRecorder()
         let engine = engine(link)
         defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
@@ -7407,39 +7451,49 @@ struct PlaybackPieceTests {
         #expect(await execute(engine, .seek(commandID: .init("jump"), position: 400))
             == .completed(commandID: .init("jump"), result: .withoutData))
         try await waitUntil("the jump asked for too little", engine: engine, mediaState: { "\(song.ranges)" }) {
-            song.rangesAfterTheJump.count >= 5
+            song.rangesAfterTheJump.count >= 6
         }
-        // The player sometimes looks at the first 64 KB on their own.
-        #expect(song.rangesAfterTheJump.map { $0.length / 1024 }.filter { $0 != 64 }.prefix(4) == kilobytes[...])
+        // The player sometimes looks at the first 64 KB on their own, or asks a second time a little on.
+        let sizes = song.rangesAfterTheJump.map { $0.length / 1024 }.filter { $0 != 64 }
+        let small = sizes.prefix { $0 == 128 }.count, further = Array(sizes.dropFirst(small))
+        switch jump {
+        case .quick: #expect((1...2).contains(small) && further.prefix(3) == [256, 512, 1024], "\(sizes)")
+        case .slow: #expect(small >= 2 && sizes.prefix(4).allSatisfy { $0 <= 256 }, "\(sizes)")
+        case .barelyFastEnough: #expect((1...2).contains(small) && further.count >= 2 && further.allSatisfy { $0 >= 256 }, "\(sizes)")
+        }
     }
 
     /// The second song after a slow one opens with a small piece, and its two reads from the top still
     /// ask for the same bytes, which one answer serves.
     @Test
     func aSongOpensSmallOnALinkJustSeenToBeSlow() async throws {
-        let link = PieceLink(secondsPerAnswer: 10)
+        let link = PieceLink(wait: 1.4, bytesPerSecond: 97_000)
         let first = PieceSong(link, waitsFrom: Self.gate), second = PieceSong(link, waitsFrom: Self.gate)
         let events = PlaybackEventRecorder(), engine = engine(link)
         defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
         try await play(first, on: engine, events)
         _ = await execute(engine, .handOver(commandID: .init("next"),
-            plan: plan(resource: second, expectedContainer: .mp3, session: "next", attempt: "next"), playing: true))
+            plan: plan(resource: second.resource, expectedContainer: .mp3, session: "next", attempt: "next"), playing: true))
         try await waitUntil("the second song did not open", engine: engine) { second.ranges.count >= 3 }
-        let opening = second.ranges.filter { $0.start == 0 }.map(\.length)
-        #expect(!opening.isEmpty && opening.allSatisfy { $0 == 128 * Self.kilobyte })
+        #expect(second.ranges.filter { $0.start == 0 }.map(\.length) == [128 * Self.kilobyte])
     }
 
+    enum NextSong: CaseIterable { case mp3, flacWithCovers }
+
     /// The audible song has nothing to play after a jump: the one prepared behind it finishes the piece
-    /// it is reading and asks for nothing more until the music is back.
-    @Test
-    func theNextSongLeavesTheLinkToASongThatWaitsForItsBytes() async throws {
-        let link = PieceLink(secondsPerAnswer: 0.5)
-        let first = PieceSong(link, waitsFrom: Self.gate), second = PieceSong(link, waitsFrom: 0)
+    /// it is reading and asks for nothing more until the music is back. That holds for the reads a FLAC's
+    /// own reader makes, too: behind the first 8 KB it wants the covers' surroundings.
+    @Test(arguments: NextSong.allCases)
+    func theNextSongLeavesTheLinkToASongThatWaitsForItsBytes(next: NextSong) async throws {
+        let link = PieceLink(wait: 0.5, bytesPerSecond: 4_000_000)
+        let first = PieceSong(link, waitsFrom: Self.gate), second = next == .mp3 ? PieceSong(link, waitsFrom: 0)
+            : PieceSong(link, waitsFrom: 0, file: FLACOpeningTests.file([FLACOpeningTests.comments, FLACOpeningTests.cover,
+                FLACOpeningTests.cover, FLACOpeningTests.padding], frames: 90), .flac)
         let events = PlaybackEventRecorder(), engine = engine(link)
         defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
         try await play(first, on: engine, events)
         _ = await execute(engine, .preloadNext(commandID: .init("preload"),
-            plan: plan(resource: second, expectedContainer: .mp3, session: "next", attempt: "next")))
+            plan: plan(resource: second.resource, expectedContainer: next == .mp3 ? .mp3 : .flac, session: "next", attempt: "next")))
         try await waitUntil("the next song was not prepared", engine: engine) { second.waits }
         async let jump = execute(engine, .seek(commandID: .init("jump"), position: 400))
         try await waitUntil("the jump asked for nothing", engine: engine) { !first.rangesAfterTheJump.isEmpty }
@@ -7447,7 +7501,7 @@ struct PlaybackPieceTests {
         second.answersEverything()
         // Long enough for a dozen pieces, had it gone on.
         try await Task.sleep(for: .milliseconds(400))
-        #expect(second.ranges.count == 1)
+        #expect(second.ranges.count == 1, "\(second.ranges)")
         #expect(second.cancelled == 0, "the piece under way is not thrown away")
 
         first.answersEverything()
@@ -7455,48 +7509,107 @@ struct PlaybackPieceTests {
         try await waitUntil("the next song did not go on", engine: engine) { second.ranges.count > 1 }
         #expect(second.cancelled == 0)
     }
-}
 
-private final class PieceLink: @unchecked Sendable {
-    let secondsPerAnswer: TimeInterval
-    private let lock = NSLock()
-    private var instant = ContinuousClock.now
-    init(secondsPerAnswer: TimeInterval) { self.secondsPerAnswer = secondsPerAnswer }
-    var now: ContinuousClock.Instant { lock.withLock { instant } }
-    func passes() { lock.withLock { instant += .seconds(secondsPerAnswer) } }
-}
-
-/// Eleven minutes of silence. Answers below `waitsFrom`, and beyond it only once told to. The player
-/// looks at the end of a file before it plays the beginning, so that is never kept waiting. Every
-/// answer takes a moment: from a source that takes none, AVFoundation now and then reads on to a new
-/// place instead of asking there.
-private final class PieceSong: DulcetPlaybackResourceLoading, @unchecked Sendable {
-    private final class Reading: DulcetPlaybackResourceLoadOperation, @unchecked Sendable {
-        let cancellation: @Sendable () -> Void
-        init(_ cancellation: @escaping @Sendable () -> Void) { self.cancellation = cancellation }
-        func cancel() { cancellation() }
+    /// The player's notice of a stall can arrive when the music is back already, and no change of its
+    /// status follows. Time that moves ends the wait then, for the listener and for the next song.
+    @Test
+    func aStallNoticeThatComesLateDoesNotStopTheNextSong() async throws {
+        let link = PieceLink(wait: 0.5, bytesPerSecond: 4_000_000)
+        let first = PieceSong(link, waitsFrom: Self.gate), second = PieceSong(link, waitsFrom: 0)
+        let events = PlaybackEventRecorder(), engine = engine(link)
+        defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+        try await play(first, on: engine, events)
+        _ = await execute(engine, .preloadNext(commandID: .init("preload"),
+            plan: plan(resource: second.resource, expectedContainer: .mp3, session: "next", attempt: "next")))
+        try await waitUntil("the next song was not prepared", engine: engine) { second.waits }
+        let before = events.snapshot.count
+        engine.reportCurrentItemStalledForTesting()
+        second.answersEverything()
+        try await waitUntil("the next song did not go on", engine: engine, timeout: 10) { second.ranges.count > 1 }
+        let stalls = events.snapshot.dropFirst(before).compactMap { event -> Bool? in
+            switch event {
+            case .buffering: true
+            case .bufferingEnded: false
+            default: nil
+            }
+        }
+        #expect(stalls == [true, false])
     }
+}
+
+final class PieceLink: @unchecked Sendable {
+    struct Speed: Sendable, CustomTestStringConvertible {
+        let wait: TimeInterval
+        let bytesPerSecond: Double
+        var testDescription: String { "\(wait) s and \(Int(bytesPerSecond)) bytes/s" }
+    }
+    let speed: Speed
+    private let condition = NSCondition()
+    private var instant = ContinuousClock.now
+    private var looks = 0
+    init(_ speed: Speed) { self.speed = speed }
+    convenience init(wait: TimeInterval, bytesPerSecond: Double) { self.init(.init(wait: wait, bytesPerSecond: bytesPerSecond)) }
+    var now: ContinuousClock.Instant { condition.withLock { instant } }
+    /// The clock of a song's session.
+    func look() -> ContinuousClock.Instant {
+        condition.withLock {
+            looks += 1
+            condition.broadcast()
+            return instant
+        }
+    }
+    func passes(_ seconds: TimeInterval) { condition.withLock { instant += .seconds(seconds) } }
+    /// Until the session has taken the time of what `work` gave it.
+    func isLookedAt(after work: () -> Void) {
+        let before = condition.withLock { looks }
+        work()
+        condition.withLock {
+            let deadline = Date(timeIntervalSinceNow: 1)
+            while looks == before, condition.wait(until: deadline) {}
+        }
+    }
+}
+
+/// A server with one song: eleven minutes of silence, unless it is given another file. It answers below
+/// `waitsFrom`, and beyond it only once told to. The player looks at the end of a file before it plays
+/// the beginning, so that is never kept waiting. Every answer takes a moment: from a source that takes
+/// none, AVFoundation now and then reads on to a new place instead of asking there.
+private final class PieceSong: @unchecked Sendable {
     /// 128 kbit/s, no tag: 417 bytes for every 26 ms.
-    private static let data: Data = {
+    private static let silence: Data = {
         let frame = Data([0xff, 0xfb, 0x90, 0]) + Data(count: 413)
         return (0..<25_000).reduce(into: Data()) { data, _ in data += frame }
     }()
     /// A little before 400 s.
     static let afterTheJump: Int64 = 6_300_000
+    let resource: DulcetURLSessionPlaybackResource
     private let link: PieceLink
+    private let file: Data
+    private let host = "\(UUID().uuidString.lowercased()).invalid"
     private let queue = DispatchQueue(label: "dulcet.tests.piece-song")
     private let lock = NSLock()
     private var waitsFrom: Int64
     private var answersFrom = Int64.max
     private var asked: [DulcetPlaybackByteRange] = []
-    private var waiting: [Int: @Sendable (Bool) -> Void] = [:]
+    private var waiting: [PieceProtocol] = []
     private var given = 0
 
-    init(_ link: PieceLink, waitsFrom: Int64) { self.link = link; self.waitsFrom = waitsFrom }
-    var description: String { "PieceSong(<redacted>)" }
+    init(_ link: PieceLink, waitsFrom: Int64, file: Data = PieceSong.silence, _ container: DulcetAudioContainer = .mp3) {
+        self.link = link
+        self.waitsFrom = waitsFrom
+        self.file = file
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PieceProtocol.self]
+        let way = PieceWay(host)
+        resource = DulcetURLSessionPlaybackResource(expectedContainer: container, authorizer: way, validator: RangeCheck(),
+            redirectEvaluator: way, sessionConfiguration: configuration, transportRetry: .playback, monotonicNow: { link.look() })
+        PieceProtocol.songs.withLock { $0[host] = { [weak self] in self?.arrives($0) } }
+    }
+    deinit { PieceProtocol.songs.withLock { $0[host] = nil } }
+
     var ranges: [DulcetPlaybackByteRange] { lock.withLock { asked } }
     var rangesAfterTheJump: [DulcetPlaybackByteRange] {
-        ranges.filter { $0.start >= Self.afterTheJump && $0.start < Self.data.count - 128 * 1024 }
+        ranges.filter { $0.start >= Self.afterTheJump && $0.start < file.count - 128 * 1024 }
     }
     var waits: Bool { lock.withLock { !waiting.isEmpty } }
     var cancelled: Int { lock.withLock { given } }
@@ -7505,39 +7618,90 @@ private final class PieceSong: DulcetPlaybackResourceLoading, @unchecked Sendabl
     func answers(from start: Int64) { lock.withLock { answersFrom = start } }
 
     func answersEverything() {
-        let held = lock.withLock { () -> [@Sendable (Bool) -> Void] in
+        let held = lock.withLock { () -> [PieceProtocol] in
             waitsFrom = .max
-            defer { waiting = [:] }
-            return waiting.sorted { $0.key < $1.key }.map(\.value)
+            defer { waiting = [] }
+            return waiting
         }
-        held.forEach { answer in queue.async { answer(true) } }
+        held.forEach { request in queue.async { self.answer(request) } }
     }
 
-    func load(_ request: DulcetPlaybackResourceLoadRequest,
-              completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void
-    ) -> any DulcetPlaybackResourceLoadOperation {
-        let range = request.range
-        let answer: @Sendable (Bool) -> Void = { [link] arrived in
-            guard arrived else { completion(.cancelled); return }
-            link.passes()
-            completion(.loaded(data: Self.data.dropFirst(Int(range.start)).prefix(Int(range.length)),
-                contentInformation: .init(contentLength: Int64(Self.data.count), supportsByteRanges: true)))
-        }
-        let (number, now) = lock.withLock { () -> (Int, Bool) in
-            asked.append(range)
-            let now = range.start < waitsFrom || range.start >= answersFrom || range.endInclusive == Int64(Self.data.count) - 1
-            if !now { waiting[asked.count] = answer }
-            return (asked.count, now)
-        }
-        if now { queue.asyncAfter(deadline: .now() + .milliseconds(30)) { answer(true) } }
-        return Reading { [self] in
-            let held = lock.withLock { () -> (@Sendable (Bool) -> Void)? in
-                let held = waiting.removeValue(forKey: number)
-                if held != nil { given += 1 }
-                return held
+    private func arrives(_ request: PieceProtocol) {
+        request.givenUp = { [weak self] in
+            guard let self else { return }
+            lock.withLock {
+                if waiting.contains(where: { $0 === request }) { given += 1 }
+                waiting.removeAll { $0 === request }
             }
-            if let held { queue.async { held(false) } }
+        }
+        let now = lock.withLock { () -> Bool in
+            asked.append(request.range)
+            let now = request.range.start < waitsFrom || request.range.start >= answersFrom
+                || request.range.endInclusive == Int64(file.count) - 1
+            if !now { waiting.append(request) }
+            return now
+        }
+        if now { queue.asyncAfter(deadline: .now() + .milliseconds(20)) { self.answer(request) } }
+    }
+
+    private func answer(_ request: PieceProtocol) {
+        let start = Int(request.range.start), body = Data(file.dropFirst(start).prefix(Int(request.range.length)))
+        link.passes(link.speed.wait)
+        link.isLookedAt { request.head("bytes \(start)-\(start + body.count - 1)/\(file.count)", body.count) }
+        link.passes(Double(body.count) / link.speed.bytesPerSecond)
+        request.body(body)
+    }
+}
+
+private final class PieceProtocol: URLProtocol, @unchecked Sendable {
+    /// By host: what one test left running never reaches the next.
+    static let songs = OSAllocatedUnfairLock<[String: @Sendable (PieceProtocol) -> Void]>(initialState: [:])
+    var givenUp: (@Sendable () -> Void)?
+    private var loop: RunLoop?
+    private var stopped = false
+    var range: DulcetPlaybackByteRange {
+        let ends = (request.value(forHTTPHeaderField: "Range") ?? "").dropFirst(6).split(separator: "-").compactMap { Int64($0) }
+        return .init(start: ends[0], endInclusive: ends[1])
+    }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        loop = .current
+        Self.songs.withLock { $0[request.url?.host() ?? ""] }?(self)
+    }
+    override func stopLoading() {
+        stopped = true
+        givenUp?()
+    }
+    func head(_ contentRange: String, _ length: Int) {
+        loop?.perform { [self] in
+            guard !stopped else { return }
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 206, httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Length": "\(length)", "Content-Range": contentRange, "Accept-Ranges": "bytes"])!,
+                cacheStoragePolicy: .notAllowed)
         }
     }
+    func body(_ data: Data) {
+        loop?.perform { [self] in
+            guard !stopped else { return }
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+}
+
+private final class PieceWay: DulcetPlaybackRequestAuthorizing, DulcetPlaybackRedirectEvaluating {
+    private final class Done: DulcetPlaybackResourceLoadOperation { func cancel() {} }
+    private let host: String
+    init(_ host: String) { self.host = host }
+    func authorize(range: DulcetPlaybackByteRange,
+        completion: @escaping @Sendable (Result<DulcetPlaybackAuthorizedRequest, DulcetPlaybackFailure>) -> Void
+    ) -> any DulcetPlaybackResourceLoadOperation {
+        var request = URLRequest(url: URL(string: "https://\(host)/stream")!, timeoutInterval: 60)
+        request.setValue("bytes=\(range.start)-\(range.endInclusive)", forHTTPHeaderField: "Range")
+        completion(.success(.init(request: request)))
+        return Done()
+    }
+    func evaluate(sourceURL: URL, proposedURL: URL, redirectsAlreadyFollowed: Int) -> DulcetPlaybackRedirectDecision { .reject(.transport) }
 }
 #endif

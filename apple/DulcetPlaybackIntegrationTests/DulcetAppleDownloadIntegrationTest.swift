@@ -3827,7 +3827,10 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
     enum MediaRedirect { case destination(URL), loop }
     private let redirectAfterFirstStream: MediaRedirect?
     private let mediaEnding: MediaEnding?
-    private let audio: Data
+    private var servedFile: (audio: Data, tag: String?)
+    private var audio: Data { lock.withLock { servedFile.audio } }
+    /// Another file under the same id from now on. `tag` is its entity tag, quotes included.
+    func serves(_ audio: Data, tag: String?) { lock.withLock { servedFile = (audio, tag) } }
     private let answersIdentity: Bool
     private let autoplay: Bool
     private var heldAutoplaySeed: (@Sendable () -> Void)?
@@ -3896,7 +3899,7 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
         self.redirectAfterFirstStream = redirectAfterFirstStream
         self.holdAfterFirstStream = holdAfterFirstStream
         self.mediaEnding = mediaEnding
-        self.audio = audio
+        servedFile = (audio, nil)
         self.answersIdentity = answersIdentity
         self.autoplay = autoplay
         holdingStreams = holdStreams
@@ -4061,6 +4064,7 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
             return
         }
         let bounds = requestedBounds(from: rangeHeader)
+        let (audio, tag) = lock.withLock { servedFile }
         let body = audio.subdata(in: bounds.start..<(bounds.endInclusive + 1))
         let status = rangeHeader == nil ? "200 OK" : "206 Partial Content"
         var headers = [
@@ -4070,6 +4074,7 @@ final class ProductionPathLoopbackServer: @unchecked Sendable {
             "Accept-Ranges: bytes",
             "Connection: close",
         ]
+        if let tag { headers.append("ETag: \(tag)") }
         if rangeHeader != nil {
             headers.append(
                 "Content-Range: bytes \(bounds.start)-\(bounds.endInclusive)/\(audio.count)"

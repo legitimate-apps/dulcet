@@ -149,6 +149,7 @@ enum DulcetCorePlaybackPlanFactory {
         qualityRead: DulcetQualityRead? = nil,
         prefetch: Bool = false,
         heldBytes: DulcetPlaybackHeldBytes? = nil,
+        keptBytes: DulcetPlaybackKeptBytes? = nil,
         onResource: (DulcetURLSessionPlaybackResource) -> Void = { _ in },
         wrapResource: (@MainActor (any DulcetPlaybackResourceLoading, DulcetAudioContainer) -> any DulcetPlaybackResourceLoading)? = nil
     ) -> DulcetPlaybackPlan {
@@ -176,7 +177,8 @@ enum DulcetCorePlaybackPlanFactory {
             prefetch: prefetch,
             sample: qualityRead?.sample,
             delivery: qualityRead?.delivery,
-            heldBytes: heldBytes
+            heldBytes: heldBytes,
+            keptBytes: keptBytes
         )
         onResource(resource.sessionResource)
         return DulcetPlaybackPlan(
@@ -205,7 +207,8 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
         prefetch: Bool,
         sample: (@Sendable (Double, Int64) -> Void)?,
         delivery: DulcetPlaybackDelivery?,
-        heldBytes: DulcetPlaybackHeldBytes?
+        heldBytes: DulcetPlaybackHeldBytes?,
+        keptBytes: DulcetPlaybackKeptBytes?
     ) {
         self.source = source
         // The collaborators never retain this resource: otherwise resource -> session ->
@@ -222,6 +225,7 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
             throughputSample: sample,
             delivery: delivery,
             heldBytes: heldBytes,
+            keptBytes: keptBytes,
             // A short network loss mid-song is ridden out from the buffer (spec §12.9).
             transportRetry: .playback
         )
@@ -237,6 +241,10 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
 
     var receivedPlaybackBytes: UInt64 { sessionResource.receivedPlaybackBytes }
     func beginPlaybackSeek() { sessionResource.beginPlaybackSeek() }
+    func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
+        sessionResource.observeTransfers(observer)
+    }
+    func holdTransfers(_ held: Bool) { sessionResource.holdTransfers(held) }
 
     func wakeTransportRetries(topologyChanged: Bool) {
         sessionResource.wakeTransportRetries(topologyChanged: topologyChanged)

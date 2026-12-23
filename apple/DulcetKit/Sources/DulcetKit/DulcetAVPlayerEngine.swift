@@ -2187,16 +2187,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             // Claim the entry again when the player actually starts, after any activation /
             // readiness timing window, rather than relying on its first metadata write.
             publishNowPlaying(current)
-            if current.buffering {
-                current.buffering = false
-                emit(
-                    .bufferingEnded(
-                        attemptID: current.plan.attemptID,
-                        position: currentPosition(for: current)
-                    )
-                )
-                updateSystemTransport(for: current, isPlaying: current.playRequested)
-            }
+            endBuffering(current)
             if current.pausedAfterProgress {
                 current.pausedAfterProgress = false
                 emit(
@@ -2308,6 +2299,20 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             )
         )
         // Still "playing" to the listener (the pause button stays), but the elapsed time stands.
+        updateSystemTransport(for: context, isPlaying: context.playRequested)
+    }
+
+    /// The one end of a stall. The player's status says so, or time that moves: a stall notice that
+    /// arrives after the music is back is followed by no status of its own.
+    private func endBuffering(_ context: PlayerItemContext) {
+        guard current === context, context.buffering else { return }
+        context.buffering = false
+        emit(
+            .bufferingEnded(
+                attemptID: context.plan.attemptID,
+                position: currentPosition(for: context)
+            )
+        )
         updateSystemTransport(for: context, isPlaying: context.playRequested)
     }
 
@@ -2668,6 +2673,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         context.stallSince = nil
         context.stallReasserted = false
+        context.loader.notePlayed(position - context.lastSampledPosition, rate: Double(desiredRate))
         #if DEBUG
         if !context.progressBegan || lastProgressLog.map({
             sample.monotonicTime.uptimeNanoseconds >= $0.uptimeNanoseconds + 15_000_000_000
@@ -2697,6 +2703,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         context.lastSampledPosition = position
         context.lastSampleMonotonic = sample.monotonicTime
+        endBuffering(context)
         emit(
             .positionChanged(
                 attemptID: context.plan.attemptID,
