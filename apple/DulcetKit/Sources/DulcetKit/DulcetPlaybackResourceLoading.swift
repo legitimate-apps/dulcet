@@ -152,12 +152,35 @@ public protocol DulcetPlaybackResourceLoading: DulcetPlaybackResource {
     func wakeTransportRetries(topologyChanged: Bool)
     func beginPlaybackSeek()
     var receivedPlaybackBytes: UInt64 { get }
+    /// Reports every range that came over the network, timed where it was read, before its bytes are
+    /// handed over. Bytes this resource had already are never reported. False: it reads from no network.
+    func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool
+    /// While held, no further transfer starts, whoever inside the resource wants one. The ones under way
+    /// go on, and bytes that are here already are handed out.
+    func holdTransfers(_ held: Bool)
+}
+
+/// How long one range took over the network.
+public struct DulcetPlaybackTransferTiming: Equatable, Sendable {
+    public let bytes: Int64
+    /// From the request to the answer's head: connection, request and the server.
+    public let wait: TimeInterval
+    /// From the request to the last byte.
+    public let total: TimeInterval
+
+    public init(bytes: Int64, wait: TimeInterval, total: TimeInterval) {
+        self.bytes = bytes
+        self.wait = wait
+        self.total = total
+    }
 }
 
 public extension DulcetPlaybackResourceLoading {
     func wakeTransportRetries(topologyChanged: Bool) {}
     func beginPlaybackSeek() {}
     var receivedPlaybackBytes: UInt64 { 0 }
+    func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool { false }
+    func holdTransfers(_ held: Bool) {}
 }
 
 /// A single captured stream may publish validated bytes before its terminal framing check.
@@ -313,6 +336,9 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private var isPrefetch: Bool
     private let throughputSample: (@Sendable (Double, Int64) -> Void)?
     private let delivery: DulcetPlaybackDelivery?
+    private var transferObserver: (@Sendable (DulcetPlaybackTransferTiming) -> Void)?
+    private var holdsTransfers = false
+    private var heldTransfers: [HeldTransfer] = []
     private var rangeIdentity: RangeIdentity?
     private var openingBuffer: ProgressivePlaybackBuffer?
     /// The same for an original file, whose opening read is handed out only once it is complete.
@@ -323,6 +349,14 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     private struct RangeIdentity: Equatable {
         let tag: String
         let length: Int64
+    }
+
+    /// A transfer that hasn't begun, since when, and who is to know how long that took.
+    private struct HeldTransfer {
+        let operation: CompositePlaybackLoadOperation
+        let since: TimeInterval
+        let waited: (@Sendable (TimeInterval) -> Void)?
+        let start: @Sendable () -> Void
     }
     private var progressiveBuffer: ProgressivePlaybackBuffer?
     private var wholeRepresentationObserver: (@Sendable (Data, DulcetPlaybackContentInformation) -> Void)?
@@ -429,7 +463,50 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     /// A transfer spanning a pause or route change is not a speed observation.
     public func discardMeasurementWindows() {
         lock.withLock {
-            for key in Array(transfersByTask.keys) { transfersByTask[key]?.measuresSpeed = false }
+            for key in Array(transfersByTask.keys) {
+                transfersByTask[key]?.measuresSpeed = false
+                transfersByTask[key]?.isTimed = false
+            }
+        }
+    }
+
+    public func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
+        lock.withLock { transferObserver = observer }
+        return true
+    }
+
+    public func holdTransfers(_ held: Bool) {
+        let released = lock.withLock { () -> [HeldTransfer] in
+            holdsTransfers = held
+            guard !held else { return [] }
+            defer { heldTransfers.removeAll() }
+            return heldTransfers
+        }
+        guard !released.isEmpty else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        // Not on the caller's queue: starting one can call back into the player. Each looks again whether
+        // it may start, for the next hold can come before its turn.
+        DispatchQueue.global(qos: .userInitiated).async {
+            for transfer in released where transfer.operation.resumes() {
+                transfer.waited?(now - transfer.since)
+                transfer.start()
+            }
+        }
+    }
+
+    /// The one place every transfer passes: the player's reads, those a reader inside the resource makes
+    /// of its own accord, and the repetition of a lost one. True: `start` runs when the hold is over.
+    private func holds(_ operation: CompositePlaybackLoadOperation, waited: (@Sendable (TimeInterval) -> Void)?,
+                       cancellation: @escaping @Sendable () -> Void, start: @escaping @Sendable () -> Void) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        return lock.withLock {
+            // A change of the network ends it, too, and asks again.
+            guard holdsTransfers, !playbackCancelled, operation.waits({
+                waited?(ProcessInfo.processInfo.systemUptime - now)
+                cancellation()
+            }) else { return false }
+            heldTransfers.append(HeldTransfer(operation: operation, since: now, waited: waited, start: start))
+            return true
         }
     }
 
@@ -458,7 +535,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         terminalFailure = .cancelled
         let retries = Array(activeRetries.values)
         let session = initializedSession
+        let held = heldTransfers
+        heldTransfers.removeAll()
         lock.unlock()
+        held.forEach { $0.operation.cancel() }
         retries.forEach { $0.cancel() }
         // Authorizations can still be returning on another queue. Keep the session
         // valid for racing task creation, then fence resume below.
@@ -676,6 +756,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
             onProgress: { [weak retrying] in
                 retrying?.noteProgress(generation: generation)
             },
+            waited: { [weak retrying] in retrying?.excuse($0) },
             networkLoss: { [weak self, weak retrying] in
                 guard let self, let retrying else { return true }
                 switch retrying.nextDelay(self.transportRetry, generation: generation) {
@@ -716,6 +797,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         isRetryAttempt: Bool = false,
         isCurrent: @escaping @Sendable () -> Bool = { true },
         onProgress: (@Sendable () -> Void)? = nil,
+        waited: (@Sendable (TimeInterval) -> Void)? = nil,
         networkLoss: (@Sendable () -> Bool)?,
         completion resultHandler: @escaping PlaybackLoadCompletion
     ) -> any DulcetPlaybackResourceLoadOperation {
@@ -738,11 +820,41 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         let refused = terminalFailure
         lock.unlock()
         if let refused { completion(refused); return operation }
-        let authorization = authorizer.authorize(range: request.range) { [weak self, weak operation] result in
+        begin(request, progressive: progressive, busy: busy, isRetryAttempt: isRetryAttempt, onProgress: onProgress,
+              waited: waited, networkLoss: networkLoss, operation: operation, retire: retire, settle: settle)
+        return operation
+    }
+
+    /// Authorizes a transfer and starts it, or leaves it for the end of a hold. It is authorized anew after
+    /// one, so it is of the route that is current then.
+    private func begin(
+        _ request: DulcetPlaybackResourceLoadRequest,
+        progressive: ProgressivePlaybackBuffer?,
+        busy: (@Sendable (TimeInterval) -> Void)?,
+        isRetryAttempt: Bool,
+        onProgress: (@Sendable () -> Void)?,
+        waited: (@Sendable (TimeInterval) -> Void)?,
+        networkLoss: (@Sendable () -> Bool)?,
+        operation: CompositePlaybackLoadOperation,
+        retire: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void,
+        settle: @escaping PlaybackLoadCompletion
+    ) {
+        let completion: @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void = { settle($0, nil) }
+        let cancellation: @Sendable () -> Void = { completion(.cancelled) }
+        let again: @Sendable () -> Void = { [weak self, weak operation] in
+            guard let self, let operation else { completion(.cancelled); return }
+            begin(request, progressive: progressive, busy: busy, isRetryAttempt: isRetryAttempt, onProgress: onProgress,
+                  waited: waited, networkLoss: networkLoss, operation: operation, retire: retire, settle: settle)
+        }
+        guard !holds(operation, waited: waited, cancellation: cancellation, start: again) else { return }
+        guard !operation.isCancelled, !lock.withLock({ playbackCancelled }) else { completion(.cancelled); return }
+        operation.install(authorization: authorizer.authorize(range: request.range) { [weak self, weak operation] result in
             guard let self, let operation, !operation.isCancelled else {
                 completion(.cancelled)
                 return
             }
+            // An authorization takes a while, and the hold may have come meanwhile.
+            guard !holds(operation, waited: waited, cancellation: cancellation, start: again) else { return }
             switch result {
             case let .failure(error):
                 completion(.failed(error: error, refreshReason: nil))
@@ -812,7 +924,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     { @Sendable in buffer.snapshot() }
                 }, progress: onProgress, cancellation: {
                     completion(.cancelled)
-                }) { [weak self, weak operation] data, response, error in
+                }) { [weak self, weak operation] data, response, error, took in
                     guard let self, let operation else {
                         completion(.cancelled)
                         return
@@ -882,6 +994,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                         requiresAudioSignature: request.requiresAudioSignature
                     ) {
                     case let .accepted(contentInformation):
+                        if http.statusCode == 206, let took {
+                            self.lock.withLock { self.transferObserver }?(.init(bytes: Int64(body.count),
+                                wait: took.wait, total: took.total))
+                        }
                         guard self.automaticMP3 else {
                             settle(.loaded(data: body, contentInformation: contentInformation), admitted)
                             return
@@ -924,9 +1040,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 self.lock.unlock()
                 if cancelled { task.cancel() } else { task.resume() }
             }
-        }
-        operation.install(authorization: authorization)
-        return operation
+        })
     }
 
     deinit {
@@ -935,6 +1049,8 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         initializedSession = nil
         let transfers = Array(transfersByTask.values)
         let retries = Array(activeRetries.values)
+        let held = heldTransfers
+        heldTransfers.removeAll()
         transfersByTask.removeAll()
         redirectsByTask.removeAll()
         routeBasesByTask.removeAll()
@@ -943,6 +1059,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         // Never construct a session from deinit: its delegate must be a living object. The
         // proxy also lets an already used resource release without a session/delegate cycle.
         session?.invalidateAndCancel()
+        held.forEach { $0.operation.cancel() }
         for retry in retries { retry.cancel() }
         for transfer in transfers { transfer.cancellation() }
     }
@@ -987,19 +1104,23 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         bodySnapshot: (@Sendable () -> Data)? = nil,
         progress: (@Sendable () -> Void)? = nil,
         cancellation: @escaping @Sendable () -> Void,
-        _ completion: @escaping @Sendable (Data, URLResponse?, Error?) -> Void
+        _ completion: @escaping PlaybackTransfer.Completion
     ) {
+        let now = monotonicNow()
         lock.lock()
         transfersByTask[taskIdentifier] = PlaybackTransfer(completion: completion, cancellation: cancellation,
-            receive: receive, bodySnapshot: bodySnapshot, progress: progress)
+            receive: receive, bodySnapshot: bodySnapshot, progress: progress, startedAt: now)
         // A promoted item may still have a low-priority task in flight.
         transfersByTask[taskIdentifier]?.measuresSpeed = !prefetch
+        transfersByTask[taskIdentifier]?.isTimed = !playbackPaused
         lock.unlock()
     }
 
     fileprivate func receive(_ response: URLResponse, taskIdentifier: Int) {
+        let now = monotonicNow()
         lock.lock()
         transfersByTask[taskIdentifier]?.response = response
+        transfersByTask[taskIdentifier]?.answeredAt = now
         let progress = transfersByTask[taskIdentifier]?.progress
         lock.unlock()
         progress?()
@@ -1044,10 +1165,11 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
     }
 
     fileprivate func completeTransfer(_ task: URLSessionTask, error: Error?) {
+        let now = monotonicNow()
         lock.lock()
         let transfer = transfersByTask.removeValue(forKey: task.taskIdentifier)
         lock.unlock()
-        transfer?.completion(transfer?.completedBody ?? Data(), transfer?.response ?? task.response, error)
+        transfer?.completion(transfer?.completedBody ?? Data(), transfer?.response ?? task.response, error, transfer?.took(until: now))
     }
 
     private static func closedFailure(for error: Error?) -> DulcetPlaybackFailure {
@@ -1079,17 +1201,32 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
 struct PlaybackTransfer {
     private(set) var body = Data()
     var response: URLResponse?
-    let completion: @Sendable (Data, URLResponse?, Error?) -> Void
+    typealias Took = (wait: TimeInterval, total: TimeInterval)
+    typealias Completion = @Sendable (Data, URLResponse?, Error?, Took?) -> Void
+    let completion: Completion
     let cancellation: @Sendable () -> Void
     let receive: (@Sendable (Data, URLResponse?) -> Void)?
     let bodySnapshot: (@Sendable () -> Data)?
     let progress: (@Sendable () -> Void)?
+    private let startedAt: ContinuousClock.Instant
+    var answeredAt: ContinuousClock.Instant?
+    /// False once a pause or another network fell into it, and when it began during a pause: the app can
+    /// be asleep then.
+    var isTimed = true
 
-    init(completion: @escaping @Sendable (Data, URLResponse?, Error?) -> Void,
+    /// How long the whole range took, however small or quick it was.
+    func took(until end: ContinuousClock.Instant) -> Took? {
+        guard isTimed, let answeredAt else { return nil }
+        return (startedAt.duration(to: answeredAt).playbackSeconds, startedAt.duration(to: end).playbackSeconds)
+    }
+
+    init(completion: @escaping Completion,
         cancellation: @escaping @Sendable () -> Void,
         receive: (@Sendable (Data, URLResponse?) -> Void)?,
         bodySnapshot: (@Sendable () -> Data)? = nil,
-        progress: (@Sendable () -> Void)? = nil) {
+        progress: (@Sendable () -> Void)? = nil,
+        startedAt: ContinuousClock.Instant = .now) {
+        self.startedAt = startedAt
         self.completion = completion; self.cancellation = cancellation
         self.receive = receive; self.bodySnapshot = bodySnapshot; self.progress = progress
     }
@@ -1283,11 +1420,30 @@ private final class CompositePlaybackLoadOperation: DulcetPlaybackResourceLoadOp
     private var authorization: (any DulcetPlaybackResourceLoadOperation)?
     private var task: URLSessionTask?
     private var cancelled = false
+    private var whileWaiting: (@Sendable () -> Void)?
 
     var isCancelled: Bool {
         lock.lock()
         defer { lock.unlock() }
         return cancelled
+    }
+
+    /// Its transfer doesn't begin yet. False when it is cancelled already; cancelled from now on, it ends at
+    /// once with `cancellation`.
+    func waits(_ cancellation: @escaping @Sendable () -> Void) -> Bool {
+        lock.withLock {
+            guard !cancelled else { return false }
+            whileWaiting = cancellation
+            return true
+        }
+    }
+
+    /// True for the one who lets it go on. A cancellation that came first has ended it.
+    func resumes() -> Bool {
+        lock.withLock {
+            defer { whileWaiting = nil }
+            return whileWaiting != nil
+        }
     }
 
     var taskIdentifier: Int? {
@@ -1317,9 +1473,12 @@ private final class CompositePlaybackLoadOperation: DulcetPlaybackResourceLoadOp
         cancelled = true
         let authorization = authorization
         let task = task
+        let waiting = whileWaiting
+        whileWaiting = nil
         lock.unlock()
         authorization?.cancel()
         task?.cancel()
+        waiting?()
     }
 }
 
@@ -1366,6 +1525,11 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
         lock.lock()
         defer { lock.unlock() }
         return !cancelled && attemptGeneration == generation
+    }
+
+    /// Time a transfer was kept waiting on purpose is no part of an outage.
+    func excuse(_ seconds: TimeInterval) {
+        lock.withLock { firstLoss? += seconds }
     }
 
     func noteProgress(generation: UInt64) {
@@ -1799,12 +1963,151 @@ enum DulcetPlaybackResourceLoaderTraceEvent: Sendable {
     case failed(requestID: Int, failure: DulcetPlaybackFailure)
 }
 
+/// What the last range showed of the link: every range opens a connection of its own, and then the
+/// bytes come.
+struct DulcetPlaybackLink: Equatable, Sendable {
+    let wait: TimeInterval
+    let secondsPerByte: TimeInterval
+    func seconds(for bytes: Int64) -> TimeInterval { wait + Double(bytes) * secondsPerByte }
+}
+
+/// How much one read of a song asks for (spec §12.5). A piece reaches the player only once all of it
+/// is here, so the first piece at a new place is small and is soon heard on a slow link. Every piece
+/// costs a connection of its own, so the pieces after it grow where that keeps nobody waiting, and
+/// none is too small to carry the song.
+struct DulcetPlaybackPieces: Equatable, Sendable {
+    static let first: Int64 = 128 * 1024
+    static let largest: Int64 = 1024 * 1024
+    private static let sizes: [Int64] = [128, 192, 256, 384, 512, 768, 1024].map { $0 * 1024 }
+    /// A piece that is here sooner than this costs no noticeable wait.
+    static let quick: TimeInterval = 1.5
+    /// Of the song handed over, this much doesn't count as music to come: the player pauses before the
+    /// last of it, and how far it has played is known only every half second.
+    static let reserve: TimeInterval = 2
+
+    /// A size that carries the song isn't worth more silence than this beyond what a middle one brings.
+    static let longestSilence: TimeInterval = 15
+
+    /// The first piece at a new place: four seconds of music, or the next one comes too late on a slow
+    /// link. That is more than ``first`` only above 262 kbit/s, and never more than twice as much.
+    static func first(bytesPerSecond: Double) -> Int64 {
+        min(max(first, Int64(4 * bytesPerSecond / 65_536) * 65_536 + 65_536), 2 * first)
+    }
+
+    /// The smallest piece that lasts as long as fetching it takes; smaller ones leave the song a little
+    /// further behind each time. Where none does, or the way there is too long a silence, a middle one:
+    /// gaps can't be avoided then, only spread.
+    static func least(bytesPerSecond: Double, link: DulcetPlaybackLink, lead: TimeInterval) -> Int64 {
+        let middle = 2 * first
+        func silence(_ length: Int64) -> TimeInterval { max(0, link.seconds(for: length) - lead) }
+        guard let carries = sizes.first(where: { Double($0) / bytesPerSecond >= link.seconds(for: $0) }),
+              silence(carries) - silence(middle) <= longestSilence else { return middle }
+        return carries
+    }
+
+    /// The piece after one of `length` bytes.
+    /// - Parameters:
+    ///   - bytesPerSecond: how fast the song is played; nil for one that is only being prepared, or
+    ///     whose duration isn't known yet.
+    ///   - lead: seconds until the listener has heard everything handed over; 0 before the music is on.
+    ///   - unheard: the listener waits for the song's first sound, and the first piece behind the opening
+    ///     or at another place did not bring it. A large cover comes first, and small pieces would only
+    ///     make it take longer.
+    static func next(after length: Int64, link: DulcetPlaybackLink?, bytesPerSecond: Double?, lead: TimeInterval,
+                     fromTheTop: Bool, unheard: Bool = false) -> Int64 {
+        let doubled = unheard ? min(largest, length * 2) : first
+        guard let link else { return doubled }
+        // The song's own data can start behind a large cover: a quick link fetches that in one go.
+        let most = fromTheTop ? largest : min(largest, length * 2)
+        let bearable = max(quick, lead - reserve)
+        let grown = sizes.last { $0 <= most && link.seconds(for: $0) <= bearable } ?? first
+        return max(doubled, grown, bytesPerSecond.map { least(bytesPerSecond: $0, link: link, lead: lead) } ?? first)
+    }
+}
+
+/// What is known of the one who listens to a song.
+struct DulcetPlaybackListening: Equatable, Sendable {
+    /// It is the song to be heard, not one being prepared.
+    var isAudible = false
+    /// Of the whole song; nil while it isn't known, and while the song is only being prepared.
+    var duration: TimeInterval?
+    /// Seconds of the song that were heard, and how fast it is played.
+    var played: TimeInterval = 0
+    var rate = 1.0
+    var jumps = 0
+}
+
+/// How long the listener has with what one request of the player has handed over.
+struct DulcetPlaybackLead: Sendable {
+    /// What had been heard at the second piece, and at the first one after more was, with its place.
+    private var playedBefore: TimeInterval?
+    private var from: (offset: Int64, played: TimeInterval)?
+    private var jumps = 0
+
+    /// Counted from the first piece asked for with the music on. What was handed over before that can be a
+    /// cover, and at a new place the player still has to get there. A jump begins the count afresh: it can
+    /// lead over much of what was handed over.
+    mutating func seconds(at offset: Int64, bytesPerSecond: Double?, _ listening: DulcetPlaybackListening) -> TimeInterval {
+        if jumps != listening.jumps { self = Self(); jumps = listening.jumps }
+        if from == nil {
+            if let playedBefore, listening.played > playedBefore { from = (offset, listening.played) }
+            playedBefore = playedBefore ?? listening.played
+        }
+        guard let bytesPerSecond, let from else { return 0 }
+        return Double(offset - from.offset) / bytesPerSecond - (listening.played - from.played) / listening.rate
+    }
+}
+
+/// What the link was like lately, over all songs of one engine. Only what really came over the network
+/// counts, timed where it was read: bytes from memory say nothing about the link.
+final class DulcetPlaybackLinkPace: @unchecked Sendable {
+    private static let staysTrueFor: Duration = .seconds(60)
+    /// A smaller range is nearly all waiting.
+    private static let least: Int64 = 64 * 1024
+    private let lock = NSLock()
+    private var last: (link: DulcetPlaybackLink, at: ContinuousClock.Instant)?
+    /// When this network came. What was asked for before that says nothing about it.
+    private var changedAt: ContinuousClock.Instant?
+    private let now: @Sendable () -> ContinuousClock.Instant
+
+    init(now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) { self.now = now }
+
+    func note(_ timing: DulcetPlaybackTransferTiming) {
+        guard timing.bytes >= Self.least, timing.wait >= 0, timing.total >= timing.wait else { return }
+        let link = DulcetPlaybackLink(wait: timing.wait, secondsPerByte: (timing.total - timing.wait) / Double(timing.bytes))
+        let instant = now()
+        lock.withLock {
+            if let changedAt, instant - .seconds(timing.total) < changedAt { return }
+            last = (link, instant)
+        }
+    }
+
+    func networkChanged() {
+        let instant = now()
+        lock.withLock {
+            last = nil
+            changedAt = instant
+        }
+    }
+
+    /// Nil when nothing came lately.
+    var link: DulcetPlaybackLink? {
+        let instant = now()
+        return lock.withLock { last.flatMap { $0.at.duration(to: instant) < Self.staysTrueFor ? $0.link : nil } }
+    }
+
+    /// The usual opening would keep the listener waiting.
+    var isSlow: Bool {
+        (link?.seconds(for: DulcetAVAssetResourceLoaderDelegate.initialChunkLength) ?? 0) > 2
+    }
+}
+
 public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate,
     @unchecked Sendable {
     private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "PlaybackResource")
     public static let scheme = "dulcet-stream"
     static let initialChunkLength: Int64 = 256 * 1024
-    public static let maximumChunkLength: Int64 = 1024 * 1024
+    public static let maximumChunkLength: Int64 = DulcetPlaybackPieces.largest
 
     private let resource: any DulcetPlaybackResourceLoading
     private let attemptID: DulcetPlaybackAttemptID
@@ -1818,6 +2121,14 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     private let lock = NSLock()
     private var contexts: [ObjectIdentifier: LoadingContext] = [:]
     private var contentInformation: DulcetPlaybackContentInformation?
+    /// ``PaddedFLAC`` reads in pieces of its own, whatever length it is asked for.
+    private let sizesPieces: Bool
+    private let pace: DulcetPlaybackLinkPace
+    /// The same for every read from the top, so that they share one answer.
+    private var openingLength: Int64?
+    /// False for a file on this device: there every piece is quick.
+    private var readsNetwork = false
+    private var listening = DulcetPlaybackListening()
 
     public var latestContentInformation: DulcetPlaybackContentInformation? {
         lock.lock()
@@ -1845,14 +2156,18 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         self.attemptID = attemptID
         self.expectedContainer = expectedContainer
         self.traceHandler = nil
+        self.pace = DulcetPlaybackLinkPace()
+        self.sizesPieces = Self.takesAnyPiece(resource)
         self.failureHandler = failureHandler
         super.init()
+        readsNetwork = resource.observeTransfers { [pace] in pace.note($0) }
     }
 
     init(
         resource: any DulcetPlaybackResourceLoading,
         attemptID: DulcetPlaybackAttemptID,
         expectedContainer: DulcetAudioContainer,
+        pace: DulcetPlaybackLinkPace = DulcetPlaybackLinkPace(),
         traceHandler: (@Sendable (DulcetPlaybackResourceLoaderTraceEvent) -> Void)?,
         failureHandler: @escaping @Sendable (
             DulcetPlaybackAttemptID,
@@ -1864,9 +2179,45 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         self.attemptID = attemptID
         self.expectedContainer = expectedContainer
         self.traceHandler = traceHandler
+        self.pace = pace
+        self.sizesPieces = Self.takesAnyPiece(resource)
         self.failureHandler = failureHandler
         super.init()
+        readsNetwork = resource.observeTransfers { [pace] in pace.note($0) }
     }
+
+    private static func takesAnyPiece(_ resource: any DulcetPlaybackResourceLoading) -> Bool {
+        !(resource is PaddedFLAC) &&
+            (resource as? any DulcetProgressivePlaybackResourceLoading)?.loadsWholeRepresentationProgressively != true
+    }
+
+    /// The song is the one to be heard, this long if that is known, and at this speed. Never said of one
+    /// only being prepared.
+    func noteAudible(duration: TimeInterval?, rate: Double) {
+        lock.withLock {
+            listening.isAudible = true
+            if let duration, duration.isFinite, duration > 0 { listening.duration = duration }
+        }
+        noteRate(rate)
+    }
+
+    func noteRate(_ rate: Double) {
+        guard rate > 0 else { return }
+        lock.withLock { listening.rate = rate }
+    }
+
+    /// So much more of it was heard. A stall adds nothing, and neither does the way to a new place.
+    func notePlayed(_ seconds: TimeInterval) {
+        guard seconds > 0 else { return }
+        lock.withLock { listening.played += seconds }
+    }
+
+    /// The listener goes to another place, which may lie in what was handed over already.
+    func noteJump() { lock.withLock { listening.jumps += 1 } }
+
+    /// The audible song comes first (spec §12.8): while it waits for bytes, the song prepared behind it
+    /// starts no further transfer. The one under way is left to finish, and nothing is thrown away.
+    func setHeld(_ held: Bool) { resource.holdTransfers(held) }
 
     // Only after detach. Old replies no longer own a context. Answers whether a read was refused
     // since the last decoder: AVFoundation then fails the opening of that whole asset, for every
@@ -1965,7 +2316,8 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         requestedEndExclusive: Int64,
         requestsToEnd: Bool,
         requiresAudioSignature: Bool,
-        contentLength: Int64?
+        contentLength: Int64?,
+        pieceLength: Int64 = maximumChunkLength
     ) -> DulcetPlaybackByteRange? {
         let desiredEndExclusive: Int64
         if let contentLength {
@@ -1976,7 +2328,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
             desiredEndExclusive = requestedEndExclusive
         }
         guard offset < desiredEndExclusive else { return nil }
-        let maximumLength = requiresAudioSignature ? initialChunkLength : maximumChunkLength
+        let maximumLength = requiresAudioSignature ? min(initialChunkLength, pieceLength) : pieceLength
         let boundedEndExclusive = requiresAudioSignature
             ? contentLength ?? Int64.max
             : desiredEndExclusive
@@ -1986,12 +2338,14 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
 
     private func loadNextChunk(_ context: LoadingContext) {
         guard !context.isCancelled else { return }
+        if sizesPieces { size(context) }
         guard let range = Self.nextRange(
             offset: context.nextOffset,
             requestedEndExclusive: context.requestedEndExclusive,
             requestsToEnd: context.requestsToEnd,
             requiresAudioSignature: context.requiresAudioSignature,
-            contentLength: context.contentInformation?.contentLength
+            contentLength: context.contentInformation?.contentLength,
+            pieceLength: context.pieceLength
         ) else {
             complete(context)
             return
@@ -2132,6 +2486,39 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         context.install(operation, generation: generation)
     }
 
+    /// Settles how much the next read of this context asks for.
+    private func size(_ context: LoadingContext) {
+        let (listening, information, readsNetwork, opening) = lock.withLock {
+            (self.listening, contentInformation, self.readsNetwork, openingLength ?? 0)
+        }
+        guard readsNetwork else {
+            context.pieceLength = context.requiresAudioSignature ? Self.initialChunkLength : DulcetPlaybackPieces.largest
+            return
+        }
+        // At the speed it is played with, not at the one it was recorded with.
+        let bytesPerSecond = listening.duration.flatMap { duration in
+            information.flatMap { $0.contentLength > 0 ? listening.rate * Double($0.contentLength) / duration : nil }
+        }
+        if context.requiresAudioSignature {
+            let length = pace.isSlow ? DulcetPlaybackPieces.first : Self.initialChunkLength
+            context.pieceLength = lock.withLock {
+                openingLength = openingLength ?? length
+                return openingLength ?? length
+            }
+            return
+        }
+        guard context.nextOffset > context.startOffset else {
+            context.pieceLength = bytesPerSecond.map(DulcetPlaybackPieces.first(bytesPerSecond:)) ?? DulcetPlaybackPieces.first
+            return
+        }
+        let lead = context.lead.seconds(at: context.nextOffset, bytesPerSecond: bytesPerSecond, listening)
+        // An M4A's index, with its cover, can be at the end, and the player asks for it there.
+        let isOpening = listening.jumps == 0 && listening.played == 0 && context.nextOffset > opening
+        context.pieceLength = DulcetPlaybackPieces.next(after: context.pieceLength, link: pace.link,
+            bytesPerSecond: bytesPerSecond, lead: lead, fromTheTop: context.startOffset == 0,
+            unheard: listening.isAudible && isOpening)
+    }
+
     private func fillContentInformation(
         _ loadingRequest: AVAssetResourceLoadingRequest,
         with information: DulcetPlaybackContentInformation
@@ -2195,8 +2582,12 @@ private final class LoadingContext: @unchecked Sendable {
     let requestID: Int
     let requestedEndExclusive: Int64
     let requestsToEnd: Bool
+    let startOffset: Int64
     var nextOffset: Int64
     var requiresAudioSignature: Bool
+    /// Written on one read of this request at a time, like `nextOffset`.
+    var pieceLength = DulcetPlaybackPieces.largest
+    var lead = DulcetPlaybackLead()
     var contentInformation: DulcetPlaybackContentInformation?
 
     private let lock = NSLock()
@@ -2212,6 +2603,7 @@ private final class LoadingContext: @unchecked Sendable {
     ) {
         self.loadingRequest = loadingRequest
         self.requestID = Int(bitPattern: ObjectIdentifier(loadingRequest))
+        self.startOffset = nextOffset
         self.nextOffset = nextOffset
         self.requestedEndExclusive = requestedEndExclusive
         self.requestsToEnd = requestsToEnd
@@ -2242,6 +2634,12 @@ private final class LoadingContext: @unchecked Sendable {
         let operation = operation
         lock.unlock()
         operation?.cancel()
+    }
+}
+
+private extension Duration {
+    var playbackSeconds: TimeInterval {
+        Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 }
 

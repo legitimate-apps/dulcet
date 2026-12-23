@@ -590,10 +590,12 @@ public final class DulcetLibrarySession {
         home.startEmpty()
 #else
         let new = DulcetShelfPageModel(kind: .new, session: self)
-        let stored = storedFirst ? (reader as? any DulcetStoredPageReading)?
-            .readStoredPages(DulcetShelfPageModel.storedQueries()) : nil
-        for page in [home, new] {
-            if let stored { page.start(from: stored) } else { page.startEmpty() }
+        if storedFirst, let reader = reader as? any DulcetStoredPageReading {
+            let stored = reader.readStoredPages(DulcetShelfPageModel.storedQueries(.home), then: DulcetShelfPageModel.storedQueries(.new))
+            home.start(from: stored.0)
+            new.start(from: stored.1)
+        } else {
+            for page in [home, new] { page.startEmpty() }
         }
         newPage = new
 #endif

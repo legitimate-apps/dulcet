@@ -1,13 +1,13 @@
 import SwiftUI
 
 /// Where a library page's own control stands in the toolbar, in this order.
-enum DulcetPageBarPlace: Int, CaseIterable { case action, sort, more, refresh }
+enum DulcetPageBarPlace: Int, CaseIterable { case action, sort, more }
 
 extension View {
     /// A library page's own control in the toolbar.
     ///
-    /// On the Mac the page only says what it has, and its stack shows it: AppKit took 55 to 70 ms of each
-    /// page change to take one page's toolbar out and build the next one's (OBSERVED on macOS 26.7).
+    /// On the Mac the page only says what it has, and its stack shows it, so the toolbar and its buttons
+    /// stay while the page changes.
     func dulcetPageBarItem<Item: View>(_ place: DulcetPageBarPlace, isShown: Bool = true,
                                        @ViewBuilder _ item: () -> Item) -> some View {
 #if os(macOS)
@@ -20,8 +20,41 @@ extension View {
     }
 }
 
+extension View {
+    /// What View > Refresh does on this page of the Mac. The page has no button for it: it reads itself again when opened.
+    func dulcetMacRefresh(_ refresh: @escaping () -> Void) -> some View {
+#if os(macOS)
+        modifier(DulcetMacRefreshes(refresh: refresh))
+#else
+        self
+#endif
+    }
+}
+
 #if os(macOS)
 import AppKit
+
+private struct DulcetMacRefreshes: ViewModifier {
+    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
+    let refresh: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { store?.refreshablePages += 1 }
+            .onDisappear { store?.refreshablePages -= 1 }
+            .onChange(of: store?.pageRefreshes) { _, _ in refresh() }
+    }
+}
+
+struct DulcetMacRefreshMenuItem: View {
+    let store: DulcetPresentationStore
+
+    var body: some View {
+        Button(DulcetStrings.homeRefresh) { store.pageRefreshes += 1 }
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(store.refreshablePages == 0)
+    }
+}
 
 /// What the page on screen has in the toolbar.
 struct DulcetMacPageBar: PreferenceKey {
@@ -54,7 +87,6 @@ struct DulcetMacShowsPageBar: ViewModifier {
                     slot(bar.items[.action])
                     slot(bar.items[.sort])
                     slot(bar.items[.more])
-                    slot(bar.items[.refresh])
                 }
                 if let find = bar.find {
                     Color.clear.searchable(text: find.text, placement: .toolbar, prompt: Text(find.title))

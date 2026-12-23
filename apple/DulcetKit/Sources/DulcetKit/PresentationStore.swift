@@ -424,6 +424,10 @@ public final class DulcetPresentationStore {
         pageWillShow?()
     }
     var findInPage: DulcetMacFindInPage?
+    /// Counts View > Refresh; the page on screen answers a change.
+    var pageRefreshes = 0
+    /// How many pages on screen answer it.
+    var refreshablePages = 0
     /// What the menu bar and the sidebar ask for a playlist, answered by the window's dialogs.
     @ObservationIgnored let playlistDialogs = DulcetMacPlaylistDialogState()
     /// Dulcet's own volume on the Mac.

@@ -230,13 +230,16 @@ private struct DulcetMacRowsOnTheirWay: View {
 struct DulcetMacAlbumsPage: View {
     let type: DulcetAlbumListType
     let title: String
+    /// The list the Sort menu orders; nil for one with an order of its own.
+    var category: String? = "albums"
+    var find = DulcetStrings.findInAlbums
     @State private var text = ""
 
     var body: some View {
         let typed = DulcetMacTypedWords(text)
         Group {
             if typed.isEmpty || !typed.isEnoughForServer {
-                DulcetReaderAlbumGridView(type: type, title: title, category: "albums").id(type)
+                DulcetReaderAlbumGridView(type: type, title: title, category: category).id(type)
             } else {
                 DulcetMacServerFind(typed: typed, query: { .albumsFound($0) }) { model, _ in
                     DulcetReaderPage(title: title, windowModel: model) { width in
@@ -248,25 +251,17 @@ struct DulcetMacAlbumsPage: View {
             }
         }
         .dulcetNavigationTitle(title)
-        .dulcetMacFind($text, title: DulcetStrings.findInAlbums)
+        .dulcetMacFind($text, title: find)
     }
 }
 
 /// The albums of the person's own library, all of them here: the grid, with the same find field.
 struct DulcetMacMyLibraryAlbumsPage: View {
     let albums: [DulcetReaderItem]
-    var offersFind = true
+    var find = DulcetStrings.findInAlbums
     @State private var text = ""
 
     var body: some View {
-        if offersFind {
-            grid.dulcetMacFind($text, title: DulcetStrings.findInAlbums)
-        } else {
-            grid
-        }
-    }
-
-    private var grid: some View {
         let found = DulcetMacTypedWords(text).find(in: albums)
         return GeometryReader { geometry in
             if found.isEmpty {
@@ -284,6 +279,7 @@ struct DulcetMacMyLibraryAlbumsPage: View {
                 .modifier(DulcetSystemScrollChrome())
             }
         }
+        .dulcetMacFind($text, title: find)
     }
 }
 #endif

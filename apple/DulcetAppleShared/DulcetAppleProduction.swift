@@ -1318,40 +1318,34 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
 // Unchecked: the closure is immutable and entered on the main thread, where the facade delivers
 // (spec §16.18); `rows` and `copies` are used only on the reader's thread; the lock guards the rest.
 extension DulcetCoreLibraryReader: DulcetStoredPageReading {
-    func readStoredPages(_ queries: [DulcetLibraryQuery]) -> DulcetStoredPages {
-        let pages = DulcetStoredPages(queries)
-        DulcetCoreStoredPageRead(client: client, pages: pages).open(queries, areLast: false)
+    func readStoredPages(_ first: [DulcetLibraryQuery], then second: [DulcetLibraryQuery]) -> (DulcetStoredPages, DulcetStoredPages) {
+        let pages = (DulcetStoredPages(first), DulcetStoredPages(second))
+        Self.read(first, into: pages.0, then: second, into: pages.1, client: client)
         return pages
     }
-}
 
-/// One reading of the stored pages, on the reader's thread from its first answer to its last. The
-/// reader is offline then, so an open window answers once, from the device, and asks for nothing.
-private final class DulcetCoreStoredPageRead: @unchecked Sendable {
-    private let client: AppleLibraryReaderClient
-    private let pages: DulcetStoredPages
-    private let lock = NSLock()
-    private var subscriptions: [AppleLibraryWindowSubscription] = []
-
-    init(client: AppleLibraryReaderClient, pages: DulcetStoredPages) { self.client = client; self.pages = pages }
-
-    func open(_ queries: [DulcetLibraryQuery], areLast: Bool) {
-        for query in queries {
-            let listener = DulcetCoreStoredWindowListener { [self] window in
-                guard pages.take(window, for: query) else { return }
-                let artists = areLast ? [] : pages.cardArtists
-                if artists.isEmpty { finish() } else { pages.expect(artists); open(artists, areLast: true) }
+    // Not on the main actor, and no closure in here is: each runs on the reader's thread.
+    private nonisolated static func read(_ first: [DulcetLibraryQuery], into firstPage: DulcetStoredPages,
+                                         then second: [DulcetLibraryQuery], into secondPage: DulcetStoredPages,
+                                         client: AppleLibraryReaderClient) {
+        read(first, into: firstPage, client: client) {
+            firstPage.finish()
+            read(second, into: secondPage, client: client) {
+                let artists = secondPage.cardArtists
+                guard !artists.isEmpty else { return secondPage.finish() }
+                secondPage.expect(artists)
+                read(artists, into: secondPage, client: client) { secondPage.finish() }
             }
-            let subscription = client.subscribeLibraryWindow(request: DulcetCoreLibraryReader.request(query), listener: listener)
-            lock.withLock { subscriptions.append(subscription) }
         }
     }
 
-    private func finish() {
-        pages.finish()
-        // The subscriptions hold this until they close.
-        Task { @MainActor [self] in
-            for subscription in lock.withLock({ defer { subscriptions = [] }; return subscriptions }) { subscription.close() }
+    /// The reader is offline then: each question is answered once, from the device.
+    private nonisolated static func read(_ queries: [DulcetLibraryQuery], into pages: DulcetStoredPages,
+                                         client: AppleLibraryReaderClient, then next: @escaping () -> Void) {
+        for query in queries {
+            client.readStoredWindow(request: request(query), listener: DulcetCoreStoredWindowListener { window in
+                if pages.take(window, for: query) { next() }
+            })
         }
     }
 }

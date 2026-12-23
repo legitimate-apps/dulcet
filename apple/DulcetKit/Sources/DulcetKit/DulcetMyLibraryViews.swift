@@ -160,19 +160,16 @@ struct DulcetMyLibraryStatusLines: View {
             DulcetConnectionStatus(indicator: indicator,
                 identifier: deviceOnly ? "dulcet.reader.deviceOnly" : "dulcet.myLibrary.offline",
                 retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
-                retry: { dulcetReaderRetry(store) }, accountBannerStyle: .opaque)
+                retry: { dulcetReaderRetry(store) }, accountBannerStyle: .page)
         } else if let error = library.error, library.syncState != "offline", !error.isTransportFailure {
             DulcetDestinationStatus(title: DulcetStrings.myLibraryRefreshFailedTitle,
-                symbol: "exclamationmark.circle", retry: onRetry)
+                symbol: "exclamationmark.circle", floats: DulcetAccountBannerStyle.page == .floating, retry: onRetry)
                 .accessibilityLabel(DulcetStrings.myLibraryRefreshFailed(DulcetStrings.readerErrorPhrase(error)))
-                .dulcetContentMarginPadding()
-                .background(.background, ignoresSafeAreaEdges: [])
+                .modifier(DulcetAccountBannerFrame(style: .page))
         } else if library.syncState == "syncing", library.albums.isEmpty, library.artists.isEmpty, library.songs.isEmpty {
             // What the device has is on the page already, and a read of the same list says nothing: only the
             // first one, with nothing to show yet, does.
-            ProgressView()
-                .dulcetContentMarginPadding()
-                .background(.background, ignoresSafeAreaEdges: [])
+            ProgressView().modifier(DulcetAccountBannerFrame(style: .page))
         }
     }
 }
@@ -333,7 +330,12 @@ struct DulcetMyLibrarySectionPage: View {
     var body: some View {
         if !store.libraryIsPicked {
             switch section {
-            case .recent: DulcetReaderAlbumGridView(type: .newest, title: section.title)
+            case .recent:
+#if os(macOS)
+                DulcetMacAlbumsPage(type: .newest, title: section.title, category: nil, find: DulcetStrings.findInRecentlyAdded)
+#else
+                DulcetReaderAlbumGridView(type: .newest, title: section.title)
+#endif
             case .artists: DulcetReaderSectionView(section: .artists)
             case .albums: DulcetReaderSectionView(section: .albums)
             case .songs: DulcetLibrarySongsPage(downloaded: false)
@@ -361,7 +363,7 @@ struct DulcetMyLibrarySectionPage: View {
         switch section {
         case .songs where !library.songs.isEmpty: return AnyView(DulcetMacMyLibrarySongsPage(songs: library.songs, title: title))
         case .albums where !library.albums.isEmpty: return AnyView(DulcetMacMyLibraryAlbumsPage(albums: library.albums))
-        case .recent where !library.albums.isEmpty: return AnyView(DulcetMacMyLibraryAlbumsPage(albums: library.albums, offersFind: false))
+        case .recent where !library.albums.isEmpty: return AnyView(DulcetMacMyLibraryAlbumsPage(albums: library.albums, find: DulcetStrings.findInRecentlyAdded))
         default: return nil
         }
 #else
@@ -422,7 +424,7 @@ struct DulcetMyLibrarySectionPage: View {
                 }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
+        .dulcetPageStatus(keepsRoom: section != .playlists) {
             // Playlists is a reader screen with its own status: two statements of one state
             // stacked over it were the offline page's second "You're offline".
             if section != .playlists, let library = store.librarySession?.myLibrary {
@@ -443,11 +445,7 @@ struct DulcetMyLibrarySectionPage: View {
         .dulcetPageBarItem(.action, isShown: section == .songs) {
             DulcetMyLibraryShuffle(songs: store.librarySession?.myLibrary.songs ?? [], inToolbar: true)
         }
-        .dulcetPageBarItem(.refresh) {
-            Button(DulcetStrings.myLibraryRefresh, systemImage: "arrow.clockwise", action: refresh)
-                .keyboardShortcut("r", modifiers: .command)
-                .accessibilityIdentifier("dulcet.myLibrary.refresh")
-        }
+        .dulcetMacRefresh(refresh)
 #endif
         .onAppear {
             applySort()
@@ -645,7 +643,7 @@ struct DulcetMyLibraryView: View {
             .dulcetForeground(.primaryTextOnWindow)
             .dulcetNavigationTitle(title, keepsTVNavigationBar: true)
             .accessibilityIdentifier("dulcet.myLibrary")
-            .safeAreaInset(edge: .top, spacing: 0) {
+            .dulcetPageStatus {
                 if let library = store.librarySession?.myLibrary {
                     DulcetMyLibraryStatusLines(library: library, onRetry: refresh)
                 }

@@ -631,11 +631,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// The listen whose MP3 failed: it stays on the original however slow the link is.
     private var originalOnlySession: String?
 
+    /// The song prepared behind the paused one waits with it.
+    private func setPlaybackPaused(_ paused: Bool) {
+        currentResource?.setPlaybackPaused(paused)
+        preload?.resource?.setPlaybackPaused(paused)
+    }
+
     private func invalidateMeasurements() {
         measurementStart = clock.now
         windows.removeAll()
         currentRead?.forgetOpening()
         currentResource?.discardMeasurementWindows()
+        preload?.resource?.discardMeasurementWindows()
     }
     private var cachedFormat: (attempt: String, codec: String)?
     private var deferredPreloadAttempt: String?
@@ -698,7 +705,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             $0.instant > choiceStart && measuredQuality(next.track, speed: $0.speed) != choice.quality
         }) else { return }
         successorChoice = (choice.session, choice.id, measuredQuality(next.track), true)
-        next.resource?.cancelPlayback()
         discardPreload(next, reason: "quality")
         requestPreloadIfNeeded()
     }
@@ -1430,7 +1436,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // sound. One path for every Play -- the app's own, and the lock screen's, Control
             // Center's, a headset's and a media key's, which all arrive here through
             // `handleRemoteCommand` -- so none of them can do less than Try Again does.
-            currentResource?.setPlaybackPaused(false)
+            setPlaybackPaused(false)
             routePlaybackWanted = true
             if session.phase == Self.failedPhase { return retryCurrentEntry() }
             // The core hears the person's Play as they press it (§12.12 rule 4): before the engine
@@ -1455,7 +1461,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 self?.withdrawRefusedPlay(outcome, of: session.attemptId)
             }
         case .pause:
-            currentResource?.setPlaybackPaused(true)
+            setPlaybackPaused(true)
             invalidateMeasurements()
             artworkFetchGate?.end(id: session.attemptId)
             if attemptAwaitingLocalMedia == session.attemptId {
@@ -2270,7 +2276,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // still names. After a recovery restart that failed before the engine prepared it, the
         // engine's item is the original failed attempt, and the guard below would drop it.
         if isSystemPause(event) {
-            currentResource?.setPlaybackPaused(true)
+            setPlaybackPaused(true)
             invalidateMeasurements()
             let presentedFailure = withdrawPlayForSystemPause(event)
             // A failed attempt is over. The core would read an interruption as the attempt
@@ -2408,11 +2414,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         switch event {
         case .paused:
-            currentResource?.setPlaybackPaused(true)
+            setPlaybackPaused(true)
             invalidateMeasurements()
             routePlaybackWanted = false; routeRecoveryTask?.cancel(); routeRecoveryTask = nil
         case .interruptionEnded(_, shouldResume: true):
-            currentResource?.setPlaybackPaused(false)
+            setPlaybackPaused(false)
             // The engine resumed by the system's hint, which it does only for a song that was
             // playing and only once the session is active again.
             routePlaybackWanted = true
@@ -3063,7 +3069,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     fixtureRequestOrigin: self.fixtureRequestOrigin?(corePlan),
                     qualityRead: current.qualityRead,
                     prefetch: true,
-                    onResource: { self.preload?.resource = $0 },
+                    onResource: { resource in
+                        self.preload?.resource = resource
+                        if !self.routePlaybackWanted { resource.setPlaybackPaused(true) }
+                    },
                     wrapResource: self.cacheWrapper(
                         for: track,
                         qualityWireName: corePlan.isTranscoded ? requestedQuality.wireName : StreamingQuality.original.wireName,
@@ -3108,6 +3117,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         startsHeldEnd: Bool = true
     ) {
         preload.resolve?.cancel()
+        // Also what it still waits for: nothing ends a read that is held back for a song that is gone.
+        preload.resource?.cancelPlayback()
         if self.preload?.attemptID == preload.attemptID { self.preload = nil }
         let transition = queueClient.discardPreload(attemptId: preload.attemptID)
         cancelArtwork(sessionID: preload.sessionID)
@@ -3129,6 +3140,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func handleDiscardedPreload(_ attemptID: String?) {
         guard let attemptID, let preload, preload.attemptID == attemptID else { return }
         preload.resolve?.cancel()
+        preload.resource?.cancelPlayback()
         self.preload = nil
         cancelArtwork(sessionID: preload.sessionID)
         execute(.discardPreloaded(
@@ -3142,6 +3154,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func abandonPreload(reason: String) {
         guard let preload else { return }
         preload.resolve?.cancel()
+        preload.resource?.cancelPlayback()
         self.preload = nil
         preloadLog.append("abandoned:\(reason)")
     }
