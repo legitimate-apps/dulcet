@@ -500,7 +500,11 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                        cancellation: @escaping @Sendable () -> Void, start: @escaping @Sendable () -> Void) -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
         return lock.withLock {
-            guard holdsTransfers, !playbackCancelled, operation.waits(cancellation) else { return false }
+            // A change of the network ends it, too, and asks again.
+            guard holdsTransfers, !playbackCancelled, operation.waits({
+                waited?(ProcessInfo.processInfo.systemUptime - now)
+                cancellation()
+            }) else { return false }
             heldTransfers.append(HeldTransfer(operation: operation, since: now, waited: waited, start: start))
             return true
         }
@@ -1979,16 +1983,24 @@ struct DulcetPlaybackPieces: Equatable, Sendable {
     /// last of it, and how far it has played is known only every half second.
     static let reserve: TimeInterval = 2
 
+    /// A size that carries the song isn't worth more silence than this beyond what a middle one brings.
+    static let longestSilence: TimeInterval = 15
+
     /// The first piece at a new place: four seconds of music, or the next one comes too late on a slow
-    /// link. That is more than ``first`` only above 262 kbit/s.
+    /// link. That is more than ``first`` only above 262 kbit/s, and never more than twice as much.
     static func first(bytesPerSecond: Double) -> Int64 {
         min(max(first, Int64(4 * bytesPerSecond / 65_536) * 65_536 + 65_536), 2 * first)
     }
 
     /// The smallest piece that lasts as long as fetching it takes; smaller ones leave the song a little
-    /// further behind each time. Where none does, a middle one: gaps can't be avoided, only spread.
-    static func least(bytesPerSecond: Double, link: DulcetPlaybackLink) -> Int64 {
-        sizes.first { Double($0) / bytesPerSecond >= link.seconds(for: $0) } ?? 2 * first
+    /// further behind each time. Where none does, or the way there is too long a silence, a middle one:
+    /// gaps can't be avoided then, only spread.
+    static func least(bytesPerSecond: Double, link: DulcetPlaybackLink, lead: TimeInterval) -> Int64 {
+        let middle = 2 * first
+        func silence(_ length: Int64) -> TimeInterval { max(0, link.seconds(for: length) - lead) }
+        guard let carries = sizes.first(where: { Double($0) / bytesPerSecond >= link.seconds(for: $0) }),
+              silence(carries) - silence(middle) <= longestSilence else { return middle }
+        return carries
     }
 
     /// The piece after one of `length` bytes.
@@ -1996,20 +2008,25 @@ struct DulcetPlaybackPieces: Equatable, Sendable {
     ///   - bytesPerSecond: how fast the song is played; nil for one that is only being prepared, or
     ///     whose duration isn't known yet.
     ///   - lead: seconds until the listener has heard everything handed over; 0 before the music is on.
+    ///   - unheard: the listener waits for the song's first sound, and one piece behind the opening
+    ///     did not bring it. A large cover comes first, and small pieces would only make it take longer.
     static func next(after length: Int64, link: DulcetPlaybackLink?, bytesPerSecond: Double?, lead: TimeInterval,
-                     fromTheTop: Bool) -> Int64 {
+                     fromTheTop: Bool, unheard: Bool = false) -> Int64 {
+        if unheard { return min(largest, length * 2) }
         guard let link else { return first }
         // The song's own data can start behind a large cover: a quick link fetches that in one go.
         let most = fromTheTop ? largest : min(largest, length * 2)
         let bearable = max(quick, lead - reserve)
         let grown = sizes.last { $0 <= most && link.seconds(for: $0) <= bearable } ?? first
-        return max(grown, bytesPerSecond.map { least(bytesPerSecond: $0, link: link) } ?? first)
+        return max(grown, bytesPerSecond.map { least(bytesPerSecond: $0, link: link, lead: lead) } ?? first)
     }
 }
 
 /// What is known of the one who listens to a song.
 struct DulcetPlaybackListening: Equatable, Sendable {
-    /// Of the whole song; nil while it is only being prepared.
+    /// It is the song to be heard, not one being prepared.
+    var isAudible = false
+    /// Of the whole song; nil while it isn't known, and while the song is only being prepared.
     var duration: TimeInterval?
     /// Seconds of the song that were heard, and how fast it is played.
     var played: TimeInterval = 0
@@ -2171,10 +2188,13 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
             (resource as? any DulcetProgressivePlaybackResourceLoading)?.loadsWholeRepresentationProgressively != true
     }
 
-    /// The song is the one to be heard, this long and at this speed. Never said of one only being prepared.
-    func noteAudible(duration: TimeInterval, rate: Double) {
-        guard duration.isFinite, duration > 0 else { return }
-        lock.withLock { listening.duration = duration }
+    /// The song is the one to be heard, this long if that is known, and at this speed. Never said of one
+    /// only being prepared.
+    func noteAudible(duration: TimeInterval?, rate: Double) {
+        lock.withLock {
+            listening.isAudible = true
+            if let duration, duration.isFinite, duration > 0 { listening.duration = duration }
+        }
         noteRate(rate)
     }
 
@@ -2465,7 +2485,9 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
 
     /// Settles how much the next read of this context asks for.
     private func size(_ context: LoadingContext) {
-        let (listening, information, readsNetwork) = lock.withLock { (self.listening, contentInformation, self.readsNetwork) }
+        let (listening, information, readsNetwork, opening) = lock.withLock {
+            (self.listening, contentInformation, self.readsNetwork, openingLength ?? 0)
+        }
         guard readsNetwork else {
             context.pieceLength = context.requiresAudioSignature ? Self.initialChunkLength : DulcetPlaybackPieces.largest
             return
@@ -2488,7 +2510,8 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         }
         let lead = context.lead.seconds(at: context.nextOffset, bytesPerSecond: bytesPerSecond, listening)
         context.pieceLength = DulcetPlaybackPieces.next(after: context.pieceLength, link: pace.link,
-            bytesPerSecond: bytesPerSecond, lead: lead, fromTheTop: context.startOffset == 0)
+            bytesPerSecond: bytesPerSecond, lead: lead, fromTheTop: context.startOffset == 0,
+            unheard: listening.isAudible && listening.played == 0 && context.startOffset == 0 && context.nextOffset > opening)
     }
 
     private func fillContentInformation(
@@ -2545,8 +2568,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     ) -> LoadingContext? {
         lock.lock()
         defer { lock.unlock() }
-        let context = contexts.removeValue(forKey: ObjectIdentifier(request))
-        return context
+        return contexts.removeValue(forKey: ObjectIdentifier(request))
     }
 }
 

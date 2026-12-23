@@ -4,6 +4,7 @@ import Observation
 import MediaPlayer
 import AVFoundation
 import Network
+import os
 import XCTest
 
 /// The production controller driving a recording engine: gapless preload wiring (spec §12.8),
@@ -3051,16 +3052,54 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.controller.preloadLog.filter { $0 == "advanced" }.count, 1)
     }
 
+    /// A prepared song waits for its reads while the audible one needs the link. Once it is thrown away
+    /// nobody listens for them, and nothing else would end them: they end at once, however it went, and so
+    /// do those of the reader a FLAC has in front.
+    func testASongThatIsThrownAwayWhilePreparedGivesUpWhatItWaitsFor() async throws {
+        let ways: [(name: String, throwAway: (Fixture) throws -> Void)] = [
+            ("an edit", { fixture in
+                let entries = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying?.queueEntries)
+                fixture.controller.edit(.move(entries[2].id, toIndex: 1))
+            }),
+            ("Sound Check", { _ in NotificationCenter.default.post(name: DulcetSoundCheckSetting.didChange, object: nil) }),
+            ("another song starts", { fixture in
+                let entries = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying?.queueEntries)
+                fixture.controller.edit(.jump(entries[2].id))
+            }),
+        ]
+        for way in ways {
+            let fixture = makeFixture(tracks: ["a", "b", "c"])
+            fixture.engine.keepsResources = true
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+            fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+            let next = try await fixture.waitForPreload(rawID: "b")
+            let prepared = fixture.engine.commands.last { $0.attempt == next.attempt.rawValue }?.resource
+            let resource = try XCTUnwrap(prepared as? any DulcetPlaybackResourceLoading)
+            resource.holdTransfers(true)
+            let ended = OSAllocatedUnfairLock(initialState: [Bool]())
+            let readers: [any DulcetPlaybackResourceLoading] = [resource, PaddedFLAC(resource)]
+            for reader in readers {
+                _ = reader.load(.init(range: .init(start: 0, endInclusive: 7), requiresAudioSignature: true)) { outcome in
+                    if case .cancelled = outcome { ended.withLock { $0.append(true) } } else { ended.withLock { $0.append(false) } }
+                }
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(ended.withLock { $0 }, [], way.name)
+            try way.throwAway(fixture)
+            await fixture.waitFor { ended.withLock { $0.count } == 2 }
+            XCTAssertEqual(ended.withLock { $0 }, [true, true], way.name)
+        }
+    }
+
     func testAnEditThatChangesWhatPlaysNextRemovesTheEnginePreloadAndPreloadsTheNewNext() async throws {
         let fixture = makeFixture(tracks: ["a", "b", "c"])
-        fixture.engine.keepsResources = true
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         let first = try await fixture.waitForPrepare(rawID: "a")
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
         fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
         let preloadB = try await fixture.waitForPreload(rawID: "b")
-        let prepared = fixture.engine.commands.last { $0.attempt == preloadB.attempt.rawValue }?.resource
-        let resourceB = try XCTUnwrap(prepared as? any DulcetPlaybackResourceLoading)
 
         // Through the presentation store, the route the UI uses.
         let entries = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying?.queueEntries)
@@ -3076,13 +3115,6 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         )
         let preloadC = try await fixture.waitForPreload(rawID: "c")
         XCTAssertNotEqual(preloadC.attempt, preloadB.attempt)
-        // Nobody listens to B any more: it asks the server for nothing, and says so at once.
-        let answer: DulcetPlaybackResourceLoadOutcome = await withCheckedContinuation { answered in
-            _ = resourceB.load(.init(range: .init(start: 0, endInclusive: 7), requiresAudioSignature: true)) {
-                answered.resume(returning: $0)
-            }
-        }
-        guard case .cancelled = answer else { return XCTFail("\(answer)") }
 
         // An edit that does not change what plays next leaves the preload alone.
         let discardsBefore = fixture.engine.count("discard")

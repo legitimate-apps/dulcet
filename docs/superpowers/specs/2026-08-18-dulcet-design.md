@@ -1812,20 +1812,27 @@ accepts as the resource only from byte 0 and only at the length the validator me
 2026-10-02). An original file read through the progressive loader has its opening range loaded once for a song
 (§28, 2026-12-23).
 
-On Apple a range reaches AVFoundation only when all of it has arrived, and each one is a connection of
-its own. So the first range at a new place is small: 128 KiB, and up to 256 KiB for a song of more than
-262 kbit/s, counted at the speed it is played with, which plays through 128 KiB in under four seconds. What
-follows rests on the last range of at least 64 KiB that came over the network, for a minute or until the
-network changes: how long it was until the answer began, and how fast the bytes then came. It is timed where
-the bytes arrive, so what AVFoundation gets from memory does not count, and neither does a range that was
-asked for on the network before. The opening asks for 256 KiB, or 128 KiB when 256 KiB would take more than two
-seconds. A later range is the largest that is here within 1.5 s, or within the music still to come less two
-seconds, and at most twice as long as the one before; behind a quick opening it can be 1 MiB at once. The music
-still to come is counted from what the listener has really heard, and afresh after a jump. But no range is
-smaller than the smallest, up to 1 MiB, that lasts as long as it takes, for the song would fall behind with
-every one of them; that can be more than twice the one before. Where none lasts that long it is at least 256
-KiB. While nothing is known of the link, and for a song that is only being prepared on a slow one, it is 128
-KiB (§28, 2026-12-23).
+On Apple a range of an original reaches AVFoundation only when all of it has arrived, and each one is a
+connection of its own. What follows is how large a range is for an original that AVFoundation reads in ranges
+itself; FLAC (§12.7) and a converted MP3 have sizes of their own.
+- **At a new place** the first range is small: 128 KiB, and up to 256 KiB for a song of more than 262 kbit/s,
+  counted at the speed it is played with, which plays through 128 KiB in under four seconds. The opening asks for
+  256 KiB, or 128 KiB when 256 KiB would take more than two seconds.
+- **The link** is judged by the last range of at least 64 KiB that came over the network, for a minute or until
+  the network changes: how long it was until the answer began, and how fast the bytes then came. It is timed
+  where the bytes arrive, so what AVFoundation gets from memory does not count, and neither does a range that a
+  pause fell into or that was asked for on the network before.
+- **A later range** is the largest that is here within 1.5 s, or within the music still to come less two seconds,
+  and at most twice as long as the one before; behind a quick opening it can be 1 MiB at once. The music still to
+  come is counted from what the listener has really heard, and afresh after a jump. While nothing is known of the
+  link, and for a song that is only being prepared on a slow one, it is 128 KiB.
+- **Before the first sound** the range behind the opening follows that rule, and every further one is twice as
+  long as the one before, whatever the link: a large cover comes first then, and small ranges would only make it
+  take longer.
+- **No range is smaller than the smallest, up to 1 MiB, that lasts as long as it takes,** for the song would fall
+  behind with every one of them; that can be more than twice the one before. Where none lasts that long, or
+  where it would bring over 15 s more silence than a range of 256 KiB, it is at least 256 KiB. So on a link barely
+  faster than the song there can be one long wait instead of a gap every few seconds (§28, 2026-12-23).
 `TranscodeDecision.LegacyHint` records that we are on this path so the UI never claims a
 negotiated result.
 
@@ -2036,8 +2043,9 @@ foreground windows since preparation all select the other quality.
 On Apple the audible song also comes first on the link: while it waits for bytes, at its opening, after a
 jump or when its buffer ran dry, the prepared song finishes the range it is reading and starts no
 further transfer, whoever asks for it: the player, the FLAC reader or the repetition of a lost one. One that
-is still being authorized waits too. The time it waits is no part of an outage (§12.9). The wait ends when the
-player says so or when the song's time moves (§28, 2026-12-23).
+is still being authorized waits too. The time it waits is no part of an outage (§12.9), also when a change of
+the network makes it ask anew. The wait ends when the player says so or when the song's time moves. A prepared
+song that is thrown away gives up what it waits for (§28, 2026-12-23).
 
 **🚨 Preload is the single behaviour most likely to trip the server's transcode limiter, and revision 2
 made it unconditional.** Resolving *and validating* the next plan while the current one plays means
@@ -8751,14 +8759,16 @@ for a complete copy are the same as before.
 **2026-12-23 — On Apple the audible song comes first on the link (§12.8).** After a jump on "3G" the next song's
 preparation went on reading a 1 MiB range and took half of the link (OBSERVED in a packet trace on an iPhone
 with iOS 27.2.1 and its Network Link Conditioner). It now starts no further transfer while the audible song
-waits. The one under way is not cancelled.
+waits. The one under way is left to finish, unless the prepared song is thrown away, as Automatic does when
+the audible one runs dry.
 
 **2026-12-23 — On Apple a jump asks for 128 KiB first (§12.5).** It asked for 1 MiB, which the decoder gets
 only in full: 11 s on "3G" with the link to itself, more than 20 s beside a preparation (OBSERVED on an iPhone
 with iOS 27.2.1 and its Network Link Conditioner). The ranges grow from there as the link allows, and so do
-those behind an opening, by what the network was measured to do. An opening still asks for 256 KiB, because a
-smaller one is slower on "LTE" for a song with a cover in its tag, unless the link was just seen to need more
-than two seconds for that.
+those behind an opening, by what the network was measured to do, and before the first sound by doubling: a
+cover of 6 MB would else take over two minutes on "3G" (calculated), more than a start is given. An opening
+still asks for 256 KiB, because a smaller one is slower on "LTE" for a song with a cover in its tag, unless the
+link was just seen to need more than two seconds for that.
 
 **2026-12-23 — The Mac's album, artist and genre pages take Music's sizes (§16.9).** An artist opened from
 anywhere but the list of artists shows their photo across the page, up under the toolbar, whose buttons
