@@ -856,6 +856,7 @@ private struct DulcetCompactShell: View {
                         .tag(destination)
                 }
             }
+            .modifier(DulcetMacPlaylistDialogs(store: store))
         }
     }
 
