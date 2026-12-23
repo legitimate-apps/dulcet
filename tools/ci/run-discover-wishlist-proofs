@@ -32,7 +32,7 @@ def completed_native_report(bundle, suite, selected, output):
     import xml.etree.ElementTree as ET
     expected=['testEverywhereQueryPagesAndHeldRouting','testOfflineWishRelaunchRemoveAndScanArrival','testBusyStaleAndNavidromeControl','testAccountSwitchAndIdentityReplacementFence']
     if suite.endswith('MacUITests') or suite=='DulcetMacDiscoverWishlistAppTest':expected+=['testMacKeyboardSearchSidebarAndContextRemove','testMacWindowClosureDropsPendingNavigation']
-    elif suite.endswith('IPadUITests'):expected+=['testIPadSidebarSelectionSurvivesWishlistDetailAndResize']
+    elif suite.endswith('IPadUITests'):expected+=['testIPadSidebarSelectionSurvivesWishlistDetailAndResize','testIPadOpenPagesAndTypedTextSurviveNarrowWideAndTurning','testIPadSearchAtTheLargestTextSurvivesNarrowWideAndTurning']
     else:expected+=['testIPhoneLargestTextAndVoiceOverLabels']
     if a.shelves:
         from discover_proof_report import shelf_tests
