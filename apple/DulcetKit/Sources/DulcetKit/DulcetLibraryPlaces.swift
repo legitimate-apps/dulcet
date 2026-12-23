@@ -152,6 +152,10 @@ enum DulcetFoldedLists {
 }
 
 extension DulcetPresentationStore {
+    func libraryCount(of row: DulcetMacSidebarRow) -> Int? {
+        if case let .page(route) = row { libraryCount(of: route) } else { nil }
+    }
+
     func fold(_ list: DulcetMacSidebarSection.ID, _ isFolded: Bool) {
         guard foldedLists.contains(list) != isFolded else { return }
         if isFolded { foldedLists.insert(list) } else { foldedLists.remove(list) }

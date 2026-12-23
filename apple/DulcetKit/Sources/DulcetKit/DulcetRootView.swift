@@ -789,6 +789,7 @@ private struct DulcetTabSidebarLibrary: ViewModifier {
         }
         playlists.open(in: session)
         if !session.libraryDepth.pins.isEmpty { pinned.open(in: session) }
+        store.serverCounts.read(from: session)
     }
 }
 
@@ -878,7 +879,7 @@ private struct DulcetCompactShell: View {
             if listsLibrary {
                 ForEach(sidebar.sections.filter { $0.id != .places }) { section in
                     TabSection {
-                        ForEach(section.listedEntries) { sidebarTab($0) }
+                        ForEach(section.listedEntries(folded: store.foldedLists, keeping: store.sidebarRow)) { sidebarTab($0) }
                     } header: {
                         if let title = section.title { Text(title) }
                     }
@@ -887,6 +888,13 @@ private struct DulcetCompactShell: View {
                         if section.id == .library, store.librarySession?.playlists != nil {
                             Button(DulcetStrings.playlistNew, systemImage: "plus") { store.playlistDialogs.namesNew = true }
                                 .accessibilityIdentifier("dulcet.sidebar.newPlaylist")
+                        }
+                        // A tab's label takes no button, so the arrow of its Playlists row is an action here.
+                        if let row = section.entries.first(where: { $0.list?.entries.isEmpty == false }), let list = row.list {
+                            let isFolded = store.foldedLists.contains(list.id)
+                            Button(isFolded ? DulcetStrings.unfold(row.title) : DulcetStrings.fold(row.title),
+                                   systemImage: isFolded ? "chevron.right" : "chevron.down") { store.fold(list.id, !isFolded) }
+                                .accessibilityIdentifier("dulcet.sidebar.fold.\(list.id.rawValue)")
                         }
                     }
                 }
@@ -1051,6 +1059,7 @@ private struct DulcetCompactShell: View {
             Label(entry.title, systemImage: entry.item?.kind == .playlist ? "music.note.list" : entry.symbol)
                 .accessibilityIdentifier(entry.identifier)
         }
+        .badge(entry.list == nil ? store.libraryCount(of: entry.id.row) ?? 0 : 0)
         .tabPlacement(.sidebarOnly)
         .dropDestination(for: DulcetQueueDragItem.self) { items in
             guard let playlist = entry.item, playlist.kind == .playlist else { return }

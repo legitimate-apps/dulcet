@@ -47,7 +47,7 @@ struct DulcetMacSidebar: View {
             ) { section, entry, isLit in
                 Group {
                     if let entry {
-                        DulcetMacSidebarLabel(entry: entry, count: count(of: entry.id.row), isLit: isLit)
+                        DulcetMacSidebarLabel(entry: entry, count: store.libraryCount(of: entry.id.row), isLit: isLit)
                     } else {
                         DulcetMacSidebarHeading(section: section)
                     }
@@ -72,10 +72,6 @@ struct DulcetMacSidebar: View {
             playlists.close()
             pinned.close()
         }
-    }
-
-    private func count(of row: DulcetMacSidebarRow) -> Int? {
-        if case let .page(route) = row { store.libraryCount(of: route) } else { nil }
     }
 
     private func read() {
