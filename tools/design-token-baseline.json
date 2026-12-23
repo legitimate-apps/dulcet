@@ -237,8 +237,7 @@
       "local-metric": 3
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetSearchView.swift": {
-      "local-metric": 1,
-      "stack-spacing": 1
+      "local-metric": 1
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetStreamingQuality.swift": {
       "local-metric": 5
