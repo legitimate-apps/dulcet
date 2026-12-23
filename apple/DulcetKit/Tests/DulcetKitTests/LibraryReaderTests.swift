@@ -3302,7 +3302,7 @@ func eachListSaysWhichLibraryItIsAndHowMuchItHas() throws {
     let asked = reader.windows.dropFirst(before)
     #expect(asked.map(\.query) == [.artists, .albums(.alphabeticalByName), .songs, .genres])
     let albums = try #require(asked.first { $0.query == .albums(.alphabeticalByName) })
-    albums.publish(window([], freshness: .cached, coverage: "open", total: 4_000))
+    albums.publish(window([], freshness: .cached(.revalidating, asOf: nil), coverage: "open", total: 4_000))
     #expect(store.libraryCount(of: .myLibrarySection(.albums)) == 4_000, "a server with one library: its Albums are the server's")
     #expect(!albums.events.contains("close"), "what the device remembers may be old")
     albums.publish(window([], coverage: "open", total: 4_458))
