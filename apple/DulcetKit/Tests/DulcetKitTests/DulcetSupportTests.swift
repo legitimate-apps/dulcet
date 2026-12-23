@@ -25,7 +25,18 @@ final class ScriptedSupportStorefront: DulcetSupportStorefront {
     private let stream = AsyncStream.makeStream(of: DulcetSupportEvent.self)
 
     func offers() async throws -> [DulcetSupportOffer] { try listed.get() }
-    func currentPlan() async -> DulcetSupportPlan? { plan }
+    /// How long a read of the plan takes. As with the App Store's own list, one whose task is cancelled
+    /// ends early and empty.
+    var readTime: Duration?
+    private(set) var planReads = 0
+
+    func currentPlan() async -> DulcetSupportPlan? {
+        planReads += 1
+        if let readTime {
+            do { try await Task.sleep(for: readTime) } catch { return nil }
+        }
+        return plan
+    }
     func hasEnded(_ transaction: DulcetSupportTransaction) async -> Bool { over.contains(transaction.id) }
     func tipHistory() async -> DulcetSupportTipHistory { history }
     func purchase(_ offerID: String, confirmingWith action: PurchaseAction?) async throws -> DulcetSupportPurchase {
@@ -261,6 +272,22 @@ struct DulcetSupportTests {
         #expect(support.row == .thanks)
         store.plan = nil
         #expect(await eventually { support.row == .ask })
+    }
+
+    @Test func aRenewalReadWhileThePeriodEndIsBeingReadKeepsThePlan() async {
+        let support = model()
+        store.plan = DulcetSupportPlan(productID: small.id, periodEnds: .now)
+        await support.refresh()
+        store.readTime = .milliseconds(500)
+        #expect(await eventually { store.planReads == 2 }, "The period's end must be read")
+        // It renewed, and the app coming back reads that first.
+        store.plan = DulcetSupportPlan(productID: small.id, periodEnds: .now + 1000)
+        store.readTime = .milliseconds(1)
+        await support.refresh()
+        #expect(support.row == .thanks)
+        #expect(await eventually { store.planReads == 4 }, "The slower read asks again")
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(support.row == .thanks, "A read that was overtaken must not take a running plan away")
     }
 
     @Test func aTipIsRememberedOnTheDeviceAndARefundTakesBackOnlyItsOwn() async {

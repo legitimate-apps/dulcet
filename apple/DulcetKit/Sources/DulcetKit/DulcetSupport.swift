@@ -366,7 +366,10 @@ public final class DulcetSupportModel {
         endCheck?.task.cancel()
         endCheck = (end, Task { [weak self] in
             try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow) + 1))
-            if !Task.isCancelled { await self?.readPlan() }
+            guard !Task.isCancelled else { return }
+            // In a task of its own: a newer period cancels this wait, never a read that has begun. The
+            // App Store's list can end early in a cancelled task and look like no plan.
+            Task { await self?.readPlan() }
         })
     }
 
