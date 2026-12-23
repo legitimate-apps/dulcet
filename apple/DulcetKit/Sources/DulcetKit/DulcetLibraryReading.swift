@@ -1474,7 +1474,7 @@ public final class DulcetLibraryWindowModel {
         }
         session.register(self)
 #if os(macOS)
-        if let left = session.leftContent.window(for: query, of: session.account?.providerInstanceID) { startFrom(left) }
+        startWhereLeft(in: session)
 #endif
         subscribe()
         showPlayed(session.playedAlbums)
@@ -1495,10 +1495,11 @@ public final class DulcetLibraryWindowModel {
     /// Whose rows these are. The session names a new account before the page has let go of the old one's rows.
     @ObservationIgnored private var rowsOwner: String?
 
-    /// Gives a window that has not been opened yet what the page last showed.
-    func startFrom(_ stored: DulcetLibraryWindow) {
-        guard window == nil else { return }
-        window = stored
+    /// Gives a window that has no rows yet what the page last showed.
+    func startWhereLeft(in session: DulcetLibrarySession) {
+        guard window == nil,
+              let left = session.leftContent.window(for: query, of: session.account?.providerInstanceID) else { return }
+        window = left
         showsLeftContent = true
     }
 #endif
