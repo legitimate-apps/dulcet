@@ -86,6 +86,39 @@ class ApiAuthTest {
         assertNull(auth.authenticate("Bearer ${Json.parseToJsonElement(next.bodyAsText()).jsonObject["access_token"]!!.jsonPrimitive.content}"))
         ctx.db.close()
     }
+    @Test fun `the password opens a session an administrator can end`() = testApplication {
+        val ctx=Fixtures.context(Files.createTempDirectory("session"));ctx.users.create("root","password-long",true);ctx.users.create("alice","password-long",false)
+        val auth=ctx.apiAuth
+        application { dulcetModule(ctx) }
+        suspend fun open(user:String="root",password:String?="password-long",scopes:List<String> =listOf("admin","offline_access"),more:JsonObject=j())=client.post("/dulcet/v1/session") {
+            contentType(ContentType.Application.Json);setBody(JsonObject(j("username" to user,"password" to password,"scopes" to scopes,"clientId" to "org.example.player","name" to "Player on iPhone")+more).toString())
+        }
+        suspend fun refresh(token:String,client:String="org.example.player")=this.client.post("/oauth/token") { setBody(FormDataContent(Parameters.build { append("grant_type","refresh_token");append("client_id",client);append("refresh_token",token) })) }
+        fun JsonObject.text(name:String)=getValue(name).jsonPrimitive.content
+        val answer=open();assertEquals(HttpStatusCode.OK,answer.status);assertEquals("no-store",answer.headers[HttpHeaders.CacheControl])
+        val tokens=Json.parseToJsonElement(answer.bodyAsText()).jsonObject
+        val principal=auth.authenticate("Bearer ${tokens.text("access_token")}")!!
+        assertEquals(setOf("admin","offline_access"),principal.scopes)
+        assertEquals("Player on iPhone",ctx.db.read { string("SELECT name FROM api_grant WHERE id=?",principal.tokenId) })
+        assertEquals(HttpStatusCode.BadRequest,refresh(tokens.text("refresh_token"),"someone.else").status)
+        val next=refresh(tokens.text("refresh_token"));assertEquals(HttpStatusCode.OK,next.status)
+
+        assertEquals(HttpStatusCode.Unauthorized,open(password="wrong-password").status)
+        assertEquals(HttpStatusCode.Unauthorized,open(user="nobody").status)
+        assertEquals(HttpStatusCode.Forbidden,open(user="alice").status)
+        assertEquals(HttpStatusCode.Forbidden,open(user="alice",scopes=listOf("wish:fulfil")).status)
+        assertEquals(HttpStatusCode.OK,open(user="alice",scopes=listOf("user:read")).status)
+        assertEquals(HttpStatusCode.UnprocessableEntity,open(scopes=listOf("everything")).status)
+        // What /rest puts into its addresses opens nothing.
+        assertEquals(HttpStatusCode.BadRequest,open(password=null,more=j("t" to Users.md5Hex("password-longsalt"),"s" to "salt")).status)
+        assertEquals(HttpStatusCode.Unauthorized,open(password=Users.md5Hex("password-longsalt")).status)
+
+        ctx.users.setPassword("root","another-password")
+        assertNull(auth.authenticate("Bearer ${Json.parseToJsonElement(next.bodyAsText()).jsonObject.text("access_token")}"),"a new password ends the session")
+        val tries=(1..32).map { open(user="root",password="guess-$it-guess").status }
+        assertEquals(HttpStatusCode.TooManyRequests,tries.last(),"guessing is limited")
+        ctx.db.close()
+    }
     @Test fun `device grant enforces polling interval and approval`() = testApplication {
         val ctx=Fixtures.context(Files.createTempDirectory("device-flow"));ctx.users.create("alice","password-long",false)
         var now=System.currentTimeMillis();val auth=ApiAuth(ctx) { now };application { routing { auth.installOAuth(this) } }

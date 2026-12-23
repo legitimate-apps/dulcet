@@ -97,10 +97,11 @@ path where every tool can see it.
 |---|---|
 | Phone, desktop and web apps | OAuth 2.1 authorization code with PKCE (`S256` only). The app opens the server's own sign-in page in a system browser or authentication session. |
 | TV, set-top box, command line | OAuth 2.0 device authorization grant (RFC 8628). The device shows a short code and a QR code; the person approves on their phone. |
+| An app that already keeps the account's password | `POST /session`, where `/capabilities` lists `dulcet.session`: user name, password and scopes in the body, the token endpoint's answer back. |
 | Scripts and integrations | A personal access token, created by the user with `POST /me/tokens` or in the server's UI, with only the scopes it needs. |
 | AI agents (MCP clients) | The same OAuth flows, discovered through `/.well-known/oauth-protected-resource` (RFC 9728). |
 
-The app never sees the password. The authorization response carries `iss` (RFC 9207), and the
+With the first two flows the app never sees the password. The authorization response carries `iss` (RFC 9207), and the
 client checks it against the server it started with, so one server cannot answer for another.
 
 **Client identity, online or not.** A client identifies itself with a **client id metadata
@@ -122,6 +123,13 @@ Many self-hosted servers have no internet, so the server handles three cases:
 *Why:* a self-hosted server cannot pre-register every app in the world, an HTTPS client id lets the
 consent screen show a verifiable name when it can, and a server with no internet still works,
 saying plainly what it could not check.
+
+**`POST /session`** is for an app that signs in to the same server over another protocol with the
+password it keeps. It takes the password itself, never a value derived from it that travels in URLs,
+so nothing found in a log can become a session. It has the sign-in page's limits per address, client
+and account, grants `admin` and `wish:fulfil` only to administrators, and creates an ordinary grant:
+listed under `GET /me/tokens` by the name the app gave, refreshed at `/oauth/token` with the same
+`clientId` as `client_id`, and ended by revoking it or by changing the password.
 
 **Hardening.** The device grant's user codes carry at least 20 bits of entropy from an unambiguous
 alphabet, expire with the device code and lock after five wrong entries; the verification page

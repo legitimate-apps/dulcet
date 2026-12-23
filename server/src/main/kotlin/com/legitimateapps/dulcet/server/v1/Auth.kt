@@ -240,6 +240,29 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             call.send(me(p))
         }
         // Checking and making a password hash is slow on purpose, so neither happens in the write.
+        // The account's own password, straight to a grant: no page in between for an app that keeps it anyway.
+        // Its limits are the sign-in page's, and so is what a grant may hold.
+        route.post("/session") {
+            call.response.headers.append(HttpHeaders.CacheControl,"no-store")
+            checkBuckets(call,listOf("ip:${ctx.config.clientAddresses.resolve(call)}"))
+            if(call.configuredRoute()?.authAlias==false) throw ApiProblem(404,"not-found")
+            val b=call.body()
+            fun text(name:String,max:Int)=(b[name] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() && it.length<=max } ?: throw ApiProblem(400,"invalid-request")
+            val username=text("username",256);val password=text("password",1024);val client=text("clientId",200);val name=text("name",100)
+            val requested=(b["scopes"] as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content ?: throw ApiProblem(400,"invalid-request") }?.toSet() ?: throw ApiProblem(400,"invalid-request")
+            if(requested.isEmpty() || !SCOPES.containsAll(requested)) throw ApiProblem(422,"invalid-request")
+            checkBuckets(call,listOf("client:$client"))
+            limitedUser(call,username.lowercase())
+            val proven=ctx.users.authenticateDulcet(username,password) as? AuthOutcome.Ok ?: throw ApiProblem(401,"unauthenticated")
+            val result=db.write {
+                val user=ctx.users.stillProven(proven)?.takeIf { call.configuredRoute()?.visible(it)!=false } ?: throw ApiProblem(401,"unauthenticated")
+                if(!allowed(user,requested)) throw ApiProblem(403,"permission-denied")
+                val gid=createGrant(this,user,requested,"oauth",name,client,false,null,null)
+                execute("UPDATE api_grant SET issuance_origin=? WHERE id=?",issuer(call),gid)
+                pair(this,grant(this,gid)!!)
+            }
+            call.send(result)
+        }
         route.post("/me/password") {
             val p=principal(call);requireScopes(p,"account");val b=call.body()
             val current=b["currentPassword"]?.jsonPrimitive?.content ?: throw ApiProblem(400,"invalid-request")
