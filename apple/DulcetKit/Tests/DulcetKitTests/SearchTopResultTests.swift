@@ -66,6 +66,16 @@ struct SearchTopResultTests {
         #expect(publication(rows, top: nil).mixedResults.map(\.id.rawID) == ["title", "lead", "credit"])
     }
 
+    @Test func songsAndAlbumsGoByTheCoresRankingHoweverRowsArrived() throws {
+        let rows = [
+            try row("track", "early", title: "Airbag", rank: 2),
+            try row("album", "album", title: "OK Computer", rank: 3),
+            try row("track", "hit", title: "Creep", rank: 1),
+        ]
+        let ranked = publication(rows, top: nil).rankedResults
+        #expect(ranked.map(\.id.rawID) == ["hit", "early", "album"])
+    }
+
     @Test func usingAnyKindOfResultLetsGoOfTheKeyboardOncePerUse() throws {
         let store = store()
         let rows = [

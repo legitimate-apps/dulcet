@@ -104,6 +104,9 @@ internal class SeenCacheStore(
     }
 }
 
+private const val LISTENS_CATEGORY = "search.listens"
+private const val SEARCH_WORDS_STEP = 2_000L
+
 /** Row counts of one namespace (see [SeenCacheStore]). */
 internal class CacheRowCounts(var albums: Long, var tracks: Long, var artists: Long, var lists: Long) {
     fun measureFrom(other: CacheRowCounts) {
@@ -514,6 +517,53 @@ internal class BoundSeenCache internal constructor(
         depthQueries.putEntry(serverId, category, rawId, value, sequence)
         if (category == "albumMetadata") releaseMetadata[rawId] = decodeAlbumMetadata(value)
     }
+    /** Worldwide listens by song id, as search answers stated them (`dulcetListens`), kept for the next search and for offline. */
+    private val listens by lazy {
+        depthQueries.selectSearchListens(serverId).executeAsList()
+            .mapNotNull { row -> row.value_.toLongOrNull()?.let { row.raw_id to it } }.toMap(HashMap())
+    }
+    fun listens(trackRawId: String): Long? = listens[trackRawId]
+    fun rememberListens(stated: Map<String, Long>, issueSeq: Long) {
+        val changed = stated.filter { (id, count) -> listens[id] != count }
+        if (changed.isEmpty()) return
+        database.transaction { changed.forEach { (id, count) -> depthPut(LISTENS_CATEGORY, id, count.toString(), issueSeq) } }
+        listens.putAll(changed)
+    }
+
+    /** Every word of the names here, for a mistyped search. Read by [learnSearchWords]. */
+    val searchWords = SearchWords()
+    private val wordsReadTo = LongArray(4)
+
+    /**
+     * Reads one step of the names not yet in [searchWords], also those another connection wrote.
+     * False when there are none left. A first full read takes many steps, so the caller can let
+     * a keystroke in between two.
+     */
+    fun learnSearchWords(): Boolean {
+        val limit = SEARCH_WORDS_STEP
+        fun step(table: Int, rows: List<Pair<Long, String?>>): Boolean {
+            var name: String? = null
+            var count = 0
+            for ((_, next) in rows) {
+                if (next != name) {
+                    name?.let { searchWords.add(it, count) }
+                    name = next
+                    count = 0
+                }
+                count += 1
+            }
+            name?.let { searchWords.add(it, count) }
+            rows.lastOrNull()?.let { wordsReadTo[table] = it.first }
+            return rows.size >= limit
+        }
+        if (step(0, queries.selectArtistNamesAfter(wordsReadTo[0], serverId, limit) { row, name -> row to name }.executeAsList())) return true
+        if (step(1, queries.selectAlbumNamesAfter(wordsReadTo[1], serverId, limit) { row, name -> row to name }.executeAsList())) return true
+        val songs = queries.selectTrackNamesAfter(wordsReadTo[2], serverId, limit).executeAsList()
+        step(2, songs.map { it.row to it.album })
+        if (step(2, songs.map { it.row to it.name })) return true
+        return step(3, queries.selectCreditNamesAfter(wordsReadTo[3], serverId, limit) { row, name -> row to name }.executeAsList())
+    }
+
     internal fun depthValue(category: String, rawId: String): String? =
         depthQueries.selectEntry(serverId, category, rawId).executeAsOneOrNull()
     internal fun localTracks(): List<CachedTrack> = depthQueries.localTracks(serverId).executeAsList()
@@ -627,6 +677,7 @@ internal class BoundSeenCache internal constructor(
             return true
         }
         if (existing >= stamp.issueSeq) return false
+        searchWords.renamed(artist.name)
         queries.updateArtist(
             name = artist.name,
             normalized_name = normalizeSearchText(artist.name),
@@ -664,6 +715,7 @@ internal class BoundSeenCache internal constructor(
             rowCounts().albums += 1
         } else {
             if (existing.issue_seq >= stamp.issueSeq) return false
+            searchWords.renamed(album.title)
             queries.updateAlbumSummary(
                 title = album.title,
                 normalized_title = normalizeSearchText(album.title),
@@ -716,6 +768,7 @@ internal class BoundSeenCache internal constructor(
             rowCounts().tracks += 1
         } else {
             if (existing >= stamp.issueSeq) return false
+            searchWords.renamed(track.title)
             queries.updateTrack(
                 album_raw_id = track.albumRawId,
                 title = track.title,
@@ -790,6 +843,7 @@ internal class BoundSeenCache internal constructor(
         queries.deleteCredits(serverId, ownerKind, ownerRawId)
         credits.groupBy { it.role }.forEach { (role, forRole) ->
             forRole.forEachIndexed { ordinal, credit ->
+                searchWords.renamed(credit.name)
                 queries.insertCredit(
                     serverId, ownerKind, ownerRawId, role.cacheWireName(), ordinal.toLong(),
                     credit.name, credit.artistRawId, normalizeSearchText(credit.name),
@@ -1396,6 +1450,7 @@ internal class BoundSeenCache internal constructor(
                 // left behind would be reachable by nothing but a stale id.
                 database.lyricsCacheQueries.deleteLyrics(serverId, rawId)
                 queries.deleteTrack(serverId, rawId)
+                depthQueries.deleteEntry(serverId, LISTENS_CATEGORY, rawId)
                 known.tracks -= 1
                 tracks += rawId
             },

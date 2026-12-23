@@ -5744,9 +5744,21 @@ every result carries a scope — `serverAndDevice`, `deviceWhileServerPending`, 
   within a tier, a match on the result's own name before a match it only carries (its album's title or
   an artist it credits); then weighted by type (track > album > artist by default). So an artist or
   album searched by its exact name ranks before the tracks and albums that carry that name.
+  Songs found by their artist or album tie on all of that. They go by worldwide listens where the
+  server states them (`dulcetListens`, remembered on the device for the next search and offline),
+  then the person's own plays, then album order. The lists people see, and what plays after a song
+  picked from them, follow this ranking on every platform, also when the server's answer adds rows.
+- **Typing mistakes:** a search with fewer than three rows of its own is filled in, always after them,
+  with names that hold every typed word, as typed or a mistake away. A mistake is a missing, extra or
+  wrong letter or a swap of two neighbours; words of up to three letters allow none, four to seven
+  one, longer ones two, numbers none. The last word may be the start of one. The words need not stand in one field,
+  so a song and its artist typed together are found on the device too. The device compares against the
+  distinct words of the names it has seen, held in memory. Guesses it made alone are dropped when the
+  server's answer brings three real matches. A guess leads only when nothing matches as typed.
 - **Merging:** identity is the opaque id, so a server result **replaces** the local row of the same id
-  (refreshing the cached object) rather than appearing twice. Late results never reorder items above the
-  user's current scroll position; they append or replace in place.
+  (refreshing the cached object) rather than appearing twice. In the core's publication late rows never reorder
+  the ones before them; they append or replace in place. The lists people see are ranked over all rows,
+  so a late row enters where it ranks and nothing moves further than that.
 - **Top Result:** device and server publications use the same match, type and personal-preference
   rules. When recordings share a title, a favorite leads. Three plays can establish a preference,
   and a marked alternate needs at least three more plays than the most-played matching unmarked
@@ -8710,6 +8722,14 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-23 — Search forgives typing mistakes and puts an artist's best-known songs first (§18.1).**
+OBSERVED on the device's own search: "radiohaed" and "bilie eilish" found nothing, and an artist's
+songs came A to Z because they all tie on the artist's name. The device now fills a search that finds
+hardly anything with names a typing mistake away, after every real match, and orders songs found by
+artist or album by worldwide listens, own plays and album order. `dulcetListens` used to order only
+the Top Result and was forgotten between searches; it is now kept per song beside the other library
+facts. The Songs and Albums groups follow the ranking instead of the order rows arrived in.
 
 **2026-12-23 — On the Mac, Space presses the control with the focus ring (§18.9).** As in Music (OBSERVED,
 macOS 26.7, with no song to play: the ring was on the player bar's Lyrics button and Space pressed it). A

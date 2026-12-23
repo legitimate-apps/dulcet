@@ -117,7 +117,7 @@ struct DulcetSearchView: View {
     }
 
     private var allResults: [DulcetSearchResult] {
-        reader.map { $0.publication?.rows.map(\.result) ?? [] } ?? snapshot.searchResults
+        reader.map { $0.publication?.rankedResults ?? [] } ?? snapshot.searchResults
     }
 
     private let groupKinds: [DulcetSearchResultKind] = [.artist, .album, .track]

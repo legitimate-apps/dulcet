@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -349,9 +350,9 @@ internal data class LibrarySearchPublication(
  *   the server's answer replaces in place and appends. Across a keystroke the list is ranked again,
  *   over everything this device now holds — including rows the previous query's server answer wrote
  *   through — so a row appended at the bottom for one query takes its ranked place on the next. The
- *   ranker is total ([rankResultsStably]: match tier with own-name matches first, then type, then
- *   normalized title, then id), so two rows kept across a keystroke keep their relative order
- *   unless their match tiers change, and never reorder by arrival.
+ *   ranker is total ([rankResultsStably]), so two rows kept across a keystroke keep their relative
+ *   order unless their match tiers change or the server has stated new listens, and never reorder by
+ *   arrival. The shells list rows by [rankedRows], where a server-only row stands at its rank.
  * - **One label while the server is unreachable.** Once `search3` has failed as unreachable, the
  *   device's rows for later keystrokes are published as `deviceOffline` at once rather than
  *   `deviceWhileServerPending`, so the label does not alternate on every keystroke; the server is
@@ -388,8 +389,7 @@ internal class LibrarySearchSession(
     private var lyricOnly: Set<ProviderItemId> = emptySet()
     private var lyricLines: Map<ProviderItemId, String> = emptyMap()
     private var serverIds: Set<ProviderItemId> = emptySet()
-    /** Worldwide listens by song id, from the server's last answers (see [LibrarySearchRow.listens]). */
-    private val listens = HashMap<String, Long>()
+    private val wordsJob: Job = reader.scope.launch { while (cache.learnSearchWords()) yield() }
 
     /** The last `search3` failed as unreachable, and none has succeeded since. */
     private var serverUnreachable = false
@@ -497,10 +497,7 @@ internal class LibrarySearchSession(
             is ServerOutcome.Read -> {
                 serverUnreachable = false
                 serverIds = outcome.items.mapTo(mutableSetOf()) { it.id }
-                // Kept across keystrokes (a later local-only publication still knows which song is the hit), bounded.
-                if (listens.size > MAX_REMEMBERED_LISTENS) listens.clear()
-                listens.putAll(outcome.listens)
-                items = merge(oneRowPerSongAfterTheServerAnswers(device, outcome.items), outcome.items)
+                items = withoutNeedlessGuesses(merge(oneRowPerSongAfterTheServerAnswers(device, outcome.items), outcome.items))
                 serverReadAt = outcome.readAt
                 serverReadEpoch = outcome.epochKey
                 scope = SearchScope.ServerAndDevice
@@ -514,6 +511,16 @@ internal class LibrarySearchSession(
                 }
             }
         }
+    }
+
+    /** The device alone found hardly anything and guessed at typing mistakes; the server's answer can make that needless. */
+    private fun withoutNeedlessGuesses(rows: List<SearchResultItem>): List<SearchResultItem> {
+        val query = text.trim()
+        val normalized = nameSearchKey(query)
+        val typed = TypedName(query)
+        val guesses = rows.filter { matchRank(normalized, it, typed) >= TypedName.TYPO_RANK }.mapTo(HashSet()) { it.id }
+        if (guesses.isEmpty() || rows.size - guesses.size < SearchTypos.ENOUGH_ROWS) return rows
+        return rows.filter { it.id in serverIds || it.id !in guesses }
     }
 
     /** Runs the current query again, as if retyped: on request. */
@@ -665,6 +672,7 @@ internal class LibrarySearchSession(
         reader.checkConfined()
         if (closed) return
         closed = true
+        wordsJob.cancel()
         cancelServerRead()
         try {
             onClose()
@@ -675,7 +683,7 @@ internal class LibrarySearchSession(
     }
 
     private sealed interface ServerOutcome {
-        data class Read(val items: List<SearchResultItem>, val readAt: Long, val epochKey: String?, val listens: Map<String, Long> = emptyMap()) : ServerOutcome
+        data class Read(val items: List<SearchResultItem>, val readAt: Long, val epochKey: String?) : ServerOutcome
         data class Failed(val error: DomainError) : ServerOutcome
     }
 
@@ -746,6 +754,7 @@ internal class LibrarySearchSession(
             val entities = parsed.copy(tracks = parsed.tracks.map(::completeSearchTrack))
             cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), epochKey), CacheEntitySource.Search, entities)
             cache.evictIfNeeded()
+            cache.rememberListens(parseReaderSearch3Listens(sent.response.body), sent.issueSeq)
             val provider = cache.serverId
             ServerOutcome.Read(
                 rankResultsStably(
@@ -753,10 +762,9 @@ internal class LibrarySearchSession(
                     entities.artists.map { it.toSearchResult(provider) } +
                         entities.albums.map { it.toSearchResult(provider) } +
                         entities.tracks.map { it.toSearchResult(provider) },
-                ),
+                ) { id -> SongStanding(cache.listens(id), entities.tracks.firstOrNull { it.rawId == id }?.userState?.playCount) },
                 readAt = cache.now(),
                 epochKey = epochKey,
-                listens = parseReaderSearch3Listens(sent.response.body),
             )
         } catch (failure: CancellationException) {
             throw failure
@@ -833,7 +841,7 @@ internal class LibrarySearchSession(
                 favourite = overlay?.starred ?: state?.starred,
                 rating = overlay?.userRating ?: state?.userRating,
                 playCount = state?.playCount,
-                listens = if (item.type == SearchResultType.Track) listens[item.id.rawId] else null,
+                listens = if (item.type == SearchResultType.Track) cache.listens(item.id.rawId) else null,
                 playability = when {
                     item.type == SearchResultType.Track -> reader.trackPlayability(item.id.rawId, downloaded)
                     local == null -> null
@@ -1016,28 +1024,79 @@ private fun parseResults(
 
 internal fun rankResults(query: String, results: List<SearchResultItem>): List<SearchResultItem> {
     val normalizedQuery = nameSearchKey(query)
+    val typed = TypedName(query)
     return results.withIndex().sortedWith(
         compareBy<IndexedValue<SearchResultItem>>(
-            { matchRank(normalizedQuery, it.value) },
+            { matchRank(normalizedQuery, it.value, typed) },
             { typeRank(it.value.type) },
             { it.index },
         ),
     ).map(IndexedValue<SearchResultItem>::value)
 }
 
+/** What is known about how much a song is played: worldwide when the server says so, and by this person. */
+internal data class SongStanding(val listens: Long?, val plays: Long?) {
+    companion object { val Unknown = SongStanding(null, null) }
+}
+
 /**
- * [rankResults] with a total order: ties within a match tier and type break on the normalized
- * title and then the opaque id, never on input order. The reader's search uses it for both halves,
- * so the same rows rank the same way whichever order the database or the server returned them in,
- * and a keystroke that keeps a row keeps it in the same place relative to the rows it kept too.
+ * [rankResults] with a total order: ties within a match tier and type never break on input order.
+ * The reader's search uses it for both halves, so the same rows rank the same way whichever order
+ * the database or the server returned them in, and a keystroke that keeps a row keeps it in the
+ * same place relative to the rows it kept too.
+ *
+ * Songs found by their artist or album, not by their own title, all match alike. They go by
+ * [standing]: worldwide listens, then this person's plays, then album order (newest album first,
+ * its songs as on the record). Everything else that ties goes by title. The opaque id settles what
+ * is left.
  */
-internal fun rankResultsStably(query: String, results: List<SearchResultItem>): List<SearchResultItem> {
+internal fun rankResultsStably(
+    query: String,
+    results: List<SearchResultItem>,
+    standing: (trackRawId: String) -> SongStanding = { SongStanding.Unknown },
+): List<SearchResultItem> {
     val normalizedQuery = nameSearchKey(query)
-    data class Ranked(val item: SearchResultItem, val match: Int, val type: Int, val title: String)
+    val typed = TypedName(query)
+    val albumYears = HashMap<String, Int>()
+    results.forEach { if (it.type == SearchResultType.Album && it.year != null) albumYears[it.id.rawId] = it.year }
+    data class Ranked(
+        val item: SearchResultItem, val match: Int, val type: Int, val title: String, val standing: SongStanding,
+        val album: String, val year: Int,
+    ) {
+        /** A song that only carries the name searched for. */
+        val carried = item.type == SearchResultType.Track && isCarriedMatch(match)
+    }
+    val byAlbumOrder = compareBy<Ranked>(
+        { -it.year }, { it.album }, { it.item.albumRawId }, { it.item.discNumber ?: 1 }, { it.item.trackNumber ?: Int.MAX_VALUE },
+    )
+    val byStanding = compareBy<Ranked>({ -(it.standing.listens ?: 0L) }, { -(it.standing.plays ?: 0L) })
     return results.map {
-        Ranked(it, matchRank(normalizedQuery, it), typeRank(it.type), normalizeSearchText(it.title))
-    }.sortedWith(compareBy<Ranked>({ it.match }, { it.type }, { it.title }, { it.item.id.rawId }))
-        .map(Ranked::item)
+        val song = it.type == SearchResultType.Track
+        Ranked(
+            it, matchRank(normalizedQuery, it, typed), typeRank(it.type), normalizeSearchText(it.title),
+            if (song) standing(it.id.rawId) else SongStanding.Unknown,
+            if (song) normalizeSearchText(it.albumTitle.orEmpty()) else "",
+            (if (song) it.year ?: it.albumRawId?.let(albumYears::get) else null) ?: 0,
+        )
+    }.sortedWith(
+        compareBy<Ranked>({ it.match }, { it.type })
+            .thenComparator { a, b ->
+                if (a.carried && b.carried) byStanding.then(byAlbumOrder).compare(a, b) else 0
+            }
+            .thenBy { it.title }.thenBy { it.item.id.rawId },
+    ).map(Ranked::item)
+}
+
+private fun isCarriedMatch(match: Int): Boolean = match != TypedName.ALL_WORDS_RANK && match % 2 == 1
+
+/** Where the core's own ranking puts each row, songs found only by their lyrics last as the server listed them. */
+internal fun LibrarySearchPublication.rankedRows(): List<LibrarySearchRow> {
+    val ordinary = rows.takeWhile { !it.lyricOnly }
+    val byId = ordinary.associateBy { it.item.id }
+    val songs = ordinary.filter { it.item.type == SearchResultType.Track }
+        .associate { it.item.id.rawId to SongStanding(it.listens, it.playCount) }
+    return rankResultsStably(query.trim(), ordinary.map(LibrarySearchRow::item)) { songs[it] ?: SongStanding.Unknown }
+        .map { byId.getValue(it.id) } + rows.drop(ordinary.size)
 }
 
 /**
@@ -1045,15 +1104,21 @@ internal fun rankResultsStably(query: String, results: List<SearchResultItem>): 
  * match is on the result's album or credits rather than its own title. A result named by the query
  * thus ranks ahead of the rows that merely carry that name: an artist searched by its exact name
  * comes before every track credited to it, an album before its own tracks.
+ *
+ * A result that nowhere holds the text as typed ranks after all of these, by its words ([TypedName]).
  */
-private fun matchRank(query: String, result: SearchResultItem): Int {
+private fun matchRank(query: String, result: SearchResultItem, typed: TypedName): Int {
     val ownTier = matchTier(query, result.title)
     val carriedTier = buildList {
         result.albumTitle?.let(::add)
         addAll(result.credits.map(Credit::name))
     }.minOfOrNull { matchTier(query, it) } ?: NO_MATCH_TIER
+    if (minOf(ownTier, carriedTier) == NO_MATCH_TIER) return typed.rank(result) ?: TypedName.UNEXPLAINED_RANK
     return if (ownTier <= carriedTier) ownTier * 2 else carriedTier * 2 + 1
 }
+
+internal fun TypedName.rank(result: SearchResultItem): Int? =
+    rank(result.title, listOfNotNull(result.albumTitle) + result.credits.map(Credit::name))
 
 /**
  * The row that should lead a search, as a place in [rows], or null when none is a good enough
@@ -1069,18 +1134,23 @@ private fun matchRank(query: String, result: SearchResultItem): Int {
  * 4. worldwide listens ([LibrarySearchRow.listens]) among recordings in the same version tier.
  *
  * Title and opaque id settle ties independently of the order in which rows arrive. A match that
- * only starts a later word or sits inside one (`matchRank` above 5) leads nothing.
+ * only sits inside a word (`matchRank` above 5) leads nothing. A name one typing mistake away leads
+ * when nothing matches as typed.
  */
 internal fun topResultIndex(query: String, rows: List<LibrarySearchRow>): Int? {
     val normalizedQuery = nameSearchKey(query.trim())
     if (normalizedQuery.isEmpty()) return null
+    val typed = TypedName(query)
     data class Candidate(val index: Int, val row: LibrarySearchRow) {
         val title = normalizeSearchText(row.item.title)
-        val match = matchRank(normalizedQuery, row.item)
+        val match = matchRank(normalizedQuery, row.item, typed)
         val alternate = isOtherVersion(row.item)
         val plays = row.playCount ?: 0L
     }
-    val candidates = rows.mapIndexed(::Candidate).filter { it.match <= TOP_RESULT_WORST_RANK }
+    val candidates = rows.mapIndexed(::Candidate).filter {
+        it.match <= TOP_RESULT_WORST_RANK ||
+            it.match >= TypedName.TYPO_RANK && (it.match - TypedName.TYPO_RANK) % TypedName.RANKS_PER_MISTAKE <= TOP_RESULT_WORST_RANK
+    }
     val ordinaryPlaysByTitle = mutableMapOf<String, Long>()
     for (candidate in candidates) {
         if (candidate.row.item.type == SearchResultType.Track && !candidate.alternate) {
@@ -1117,7 +1187,6 @@ private fun isOtherVersion(item: SearchResultItem): Boolean {
 }
 
 private const val TOP_RESULT_WORST_RANK = 5
-private const val MAX_REMEMBERED_LISTENS = 2_000
 
 private fun leadRank(type: SearchResultType): Int = when (type) {
     SearchResultType.Artist -> 0

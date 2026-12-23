@@ -731,7 +731,7 @@ extension DulcetPresentationStore {
                 librarySession?.post(DulcetStrings.readerPlaysOnReconnect)
                 return
             }
-            let tracks = (publication?.rows ?? [row])
+            let tracks = (publication?.rankedRows ?? [row])
                 .filter { !$0.isUnavailableOffline }
                 .compactMap(\.result.playableTrack)
             playReaderTracks(
