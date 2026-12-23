@@ -281,12 +281,21 @@ cache identity behavior.
 
 #### What a scan holds up
 
-Requests read on connections of their own and see the last committed state, so nothing that is
-being written keeps them waiting. Writes take turns. A scan works out its changes on a private copy
-of the catalog tables in memory first and then writes only the rows that differ, so play counts,
-favourites and playlist edits wait for that short write alone. When one scan brings in or removes
-more than 2,000 files, as a first import does, it writes them directly: reading goes on, and other
-writes wait until it is done. A write that takes 250 ms or longer is logged as `slow database
+Requests that only read have connections of their own, up to eight at a time, and see the last
+committed state, so they do not wait for a write. Writes take turns, and so does a request that finds
+it has something to store: signing in or renewing a sign-in, the first signed address of a picture, a
+playlist's entries after an OpenSubsonic app changed the list. A scan works out its changes on a
+private copy of the catalog tables in memory first and then writes only the rows that differ, so
+play counts, favourites and playlist edits wait for that short write alone. When the files one scan
+could read the tags of and the ones it no longer finds are together more than 2,000, as in a first
+import, it writes them directly: reading goes on, and other writes wait until it is done. Songs from a
+separate Atmos folder are always written that way.
+
+A file ffprobe cannot read is asked about twice in one scan. After that it is left out until it
+changes or a time has passed: an hour, then a day, then a week. No scan is started for it; the next
+one after that time tries it again.
+
+A write that takes 250 ms or longer is logged as `slow database
 write` with the part of the server that made it.
 
 Java chooses its garbage collector by the size of the machine. If you set one in `JAVA_OPTS`, use

@@ -116,7 +116,7 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
                         ?: single("SELECT track_id FROM now_playing WHERE user_id=? AND client=? AND at>?",row.user,row.id,clock()-120000) { j("userId" to row.user,"deviceId" to row.id,"trackId" to it.string("track_id"),"state" to "playing","positionMs" to 0) }
                 }
                 val data=if(payload==null) j("userId" to row.user,"deviceId" to row.id,"state" to "ended","trackId" to null) else JsonObject(payload.filterKeys { it in setOf("userId","deviceId","state","trackId","positionMs") })
-                val recipients=ctx.db.read { query("SELECT id FROM user WHERE id=? OR is_admin=1 OR EXISTS(SELECT 1 FROM api_profile WHERE user_id=? AND json_extract(settings,'$.shareNowPlaying')=1)",row.user,row.user) { it.string("id") } }
+                val recipients=ctx.db.read { query("SELECT id FROM user WHERE id=? OR is_admin=1 OR ?",row.user,sharesNowPlaying(row.user)) { it.string("id") } }
                 recipients.forEach { publish(it,"nowPlaying",data,setOf("user:read")) }
                 publish(row.user,"nowPlaying.changed",data,setOf("user:read"))
             }
@@ -145,9 +145,12 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
         val owner=(data["userId"] as? JsonPrimitive)?.contentOrNull ?: return false
         if(owner==p.user.id)return true
         return ctx.db.read {
-            long("SELECT COUNT(*) FROM user WHERE id=? AND is_admin=1",p.user.id)>0 ||
-                long("SELECT COUNT(*) FROM api_profile WHERE user_id=? AND json_extract(settings,'$.shareNowPlaying')=1",owner)>0
+            long("SELECT COUNT(*) FROM user WHERE id=? AND is_admin=1",p.user.id)>0 || sharesNowPlaying(owner)
         }
+    }
+    /** Sharing takes the owner's wish and their permission to, both as they are now. */
+    private fun sharesNowPlaying(owner:String):Boolean=ctx.db.read {
+        ctx.access.share(owner) && long("SELECT COUNT(*) FROM api_profile WHERE user_id=? AND json_extract(settings,'$.shareNowPlaying')=1",owner)>0
     }
     private fun allowed(p:Principal):Set<String> = buildSet {
         addAll(listOf("revoked","heartbeat"))
@@ -162,7 +165,12 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
     fun install(route:Route) {
         activate()
         route.get("/events") {
-            val p=call.principal(ctx)
+            val asked=call.principal(ctx)
+            val channel=Channel<Event>(256)
+            var gap=false
+            // Whatever is revoked from here on finds the connection, whatever was revoked before is seen here.
+            val connection=ctx.db.exclusive {
+            val p=ctx.apiAuth.live(asked)
             if(p.scopes.none { it in setOf("catalog:read","user:read") }) throw ApiProblem(403,"insufficient-scope",extra=j("requiredScopes" to listOf("catalog:read","user:read")))
             val permitted=allowed(p)
             val requested=call.request.queryParameters["types"]?.split(',')?.filter(String::isNotEmpty)?.toSet() ?: permitted
@@ -170,11 +178,8 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
             if(!permitted.containsAll(requested)) throw ApiProblem(403,"insufficient-scope")
             val device=call.request.headers["Dulcet-Device-Id"]
             if(device!=null && ctx.db.read { long("SELECT COUNT(*) FROM api_device WHERE user_id=? AND id=?",p.user.id,device) }==0L) throw ApiProblem(404,"not-found","Register the device before opening its stream")
-            val channel=Channel<Event>(256)
             val connection=Connection(p,device,requested,channel)
             val resume=call.request.headers["Last-Event-ID"]
-            var gap=false
-            ctx.db.exclusive {
                 if(resume!=null) {
                     val prefix="ev_${ctx.journal.instanceId}_"
                     val seq=resume.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)?.toLongOrNull()
@@ -184,16 +189,21 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
                     }
                 }
                 connections.add(connection)
+                connection
             }
+            val p=connection.principal;val requested=connection.types
             call.response.headers.append(HttpHeaders.CacheControl,"no-store")
             call.response.headers.append("X-Accel-Buffering","no")
             try {
                 call.respondTextWriter(ContentType.Text.EventStream) {
                     suspend fun emit(e:Event) {
-                        val live=ctx.apiAuth.currentPrincipal(p)
-                        if(e.type!="revoked" && (live==null || e.type !in allowed(live) || !live.scopes.containsAll(e.scopes))) return
+                        // Whether it may go out and what it says come from one state.
+                        val text=ctx.db.read {
+                            val live=ctx.apiAuth.currentPrincipal(p)
+                            if(e.type!="revoked" && (live==null || e.type !in allowed(live) || !live.scopes.containsAll(e.scopes) || (e.type=="nowPlaying" && !canReadNowPlaying(live,e.data)))) null else data(live ?: p,e).toString()
+                        } ?: return
                         if(e.id.startsWith("ev_${ctx.journal.instanceId}_")) write("id: ${e.id}\n")
-                        write("event: ${e.type}\ndata: ${data(live ?: p,e)}\n\n");flush()
+                        write("event: ${e.type}\ndata: $text\n\n");flush()
                     }
                     if(gap) {
                         if("changes" in requested) emit(Event("ev_gap","", "changes",j(),emptySet()))

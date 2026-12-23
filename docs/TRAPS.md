@@ -1113,5 +1113,13 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     connections beside the one writer. A block that writes after all, itself or through a helper that
     stores an identity or a cache row, is stopped at that write and run again from the start as a
     write: correct, but it then waits for whoever is writing. Look the row up first and write only
-    when it is missing, with `writeApart`; use `writeIfFree` for what may be skipped. Nothing outside
-    the database may happen in such a block before the write, since it can run twice.
+    when it is missing; use `Db.later` for a row no answer depends on, and remember in memory what must
+    be seen before it is stored. Nothing outside the database may happen in such a block, since it can
+    run twice and holds one of eight readers meanwhile.
+91. **A check made before a transaction says nothing about what happens in it.** Two `db.read` calls for
+    one answer are two states of the server, and a token checked in the first may be revoked in the
+    second. API routes come from `Route.whole(ctx)`, which runs the handler, `call.principal` included, in
+    one transaction; `/rest` does the same in `RestApi`. A handler that has to wait for ffmpeg, a disk or
+    another server stays outside, and asks `ApiAuth.live` again in the transaction that acts. Take a
+    reader before any other lock: a thread holding a lock while it waits for a reader can wait for
+    the eight that want its lock.

@@ -199,7 +199,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         { call -> com.legitimateapps.dulcet.server.api.authorizeRest(this, call); handler(call) }
     }
 
-    fun restApi() = RestApi(users, handlers(), open = setOf("getOpenSubsonicExtensions"), clientAddresses = config.clientAddresses)
+    fun restApi() = RestApi(users, handlers(), open = setOf("getOpenSubsonicExtensions"), db = db, clientAddresses = config.clientAddresses)
 }
 
 fun Application.dulcetModule(ctx: ServerContext) {

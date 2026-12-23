@@ -8707,10 +8707,19 @@ argue against the recorded rationale — not as filling in a blank.
 **2026-12-23 — Dulcet Server answers while a scan writes.** Every read and write used to share one
 SQLite connection and one lock, and a scan ended with one write that read the whole catalog several
 times, so on a library of 40,000 songs nobody got an answer until it was done. Reads now have
-connections of their own, each on one committed snapshot. A scan works its changes out on a private
-copy and writes only the rows that differ; beyond 2,000 files it writes directly. An unreadable file
-is tried again when it changes, otherwise after an hour, a day and then weekly. Last-use times of
-sign-ins and similar bookkeeping are left out while something else writes.
+connections of their own, each on one committed snapshot; a request that finds it must store something
+still takes its turn among the writes. A scan works its changes out on a private copy and writes only
+the rows that differ; with more than 2,000 files read or gone, and for a separate Atmos folder, it
+writes directly. An unreadable file is left out until it changes or an hour, a day and then a week
+have passed, which the next scan after that checks. Last-use times of sign-ins and devices are kept in
+memory while something else writes and stored with the next write.
+
+An answer and the check of who asked are one transaction, on `/dulcet/v1` and `/rest`: a permission,
+role, password or sign-in taken away before a write is made refuses that write, and an answer and its
+sync cursor describe one state. Answers that wait for a file, ffmpeg or another service (audio,
+pictures, lyrics, Discover, setting up a webhook) check again when that wait is over; audio already
+being sent is not cut off. A webhook asks a last time, after any revocation under way, before its body
+goes out.
 
 **2026-12-22 — An optional way to support Dulcet, on iPhone, iPad and Mac (§18.13).** Settings gains one row
 that opens a page with a one-time tip and three monthly amounts, sold through StoreKit 2. Nothing in the

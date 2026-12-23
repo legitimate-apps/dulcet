@@ -75,13 +75,18 @@ class DbReadersTest {
         assertEquals("Hidden", db.folder())
     }
 
-    @Test fun aWriteApartLeavesTheReadAroundItAlone() = folderDb().use { db ->
+    @Test fun aPostponedWriteWaitsForNobodyAndGoesWithTheNextOne() = folderDb().use { db ->
         db.read {
-            assertEquals("Before", string("SELECT name FROM music_folder"))
-            db.writeApart { execute("UPDATE music_folder SET name='Apart'") }
+            db.later("name") { execute("UPDATE music_folder SET name='Earlier'") }
+            db.later("name") { execute("UPDATE music_folder SET name='Later'") }
             assertEquals("Before", string("SELECT name FROM music_folder"))
         }
-        assertEquals("Apart", db.folder())
+        assertEquals("Later", db.folder(), "Nobody was writing when the read ended")
+        // While somebody writes it waits, also when that write comes to nothing.
+        runCatching { db.write { thread { db.later("name") { execute("UPDATE music_folder SET name='Postponed'") } }.join(); error("rolled back") } }
+        assertEquals("Later", db.read { string("SELECT name FROM music_folder") })
+        db.write { }
+        assertEquals("Postponed", db.folder())
     }
 
     @Test fun bookkeepingIsLeftOutWhileSomeoneElseWrites() = folderDb().use { db ->

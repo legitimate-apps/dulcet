@@ -95,6 +95,17 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         val user=ctx.users.byId(g.userId) ?: return@read null
         p.copy(user=user,scopes=p.scopes.intersect(g.scopes))
     }
+    /**
+     * [p] as it is at this moment, or the refusal it now deserves. An answer or a write that follows
+     * from who asked must call this inside its own transaction: a check made before it only knows
+     * what was true then, and a revocation may have been committed since.
+     */
+    fun live(p:Principal,vararg scopes:String):Principal {
+        val now=currentPrincipal(p) ?: throw ApiProblem(401,"unauthenticated")
+        val missing=scopes.filter { it !in now.scopes }
+        if(missing.isNotEmpty()) throw ApiProblem(403,"insufficient-scope",extra=j("requiredScopes" to missing))
+        return now
+    }
     fun authenticate(header: String?): Principal? {
         if (header == null || !header.startsWith("Bearer ", ignoreCase=true)) return null
         val secret = header.substring(7)
@@ -114,7 +125,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             Principal(ctx.users.byId(g.userId)!!,g.id,g.parent,g.scopes,selector)
         } ?: return null
         // When it was last used is worth a write, but no request waits for one because of it.
-        db.writeIfFree {
+        db.later("used:${principal.tokenId}") {
             execute("UPDATE api_credential SET retry_pair=NULL WHERE used_at IS NOT NULL AND used_at < ? AND retry_pair IS NOT NULL",clock()-60_000)
             execute("UPDATE api_grant SET last_used=? WHERE id=?",clock(),principal.tokenId)
         }
@@ -205,7 +216,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         val profile=single("SELECT display_name,settings FROM api_profile WHERE user_id=?",p.user.id) { it.stringOrNull("display_name") to it.string("settings") }
         j("id" to p.user.id,"username" to p.user.name,"displayName" to (profile?.first ?: p.user.name),"roles" to if(p.user.isAdmin) listOf("admin") else emptyList<String>(),"permissions" to ctx.apiUsers.permissions(p.user.id),"sourceIds" to ctx.apiUsers.sourceIds(p.user.id),"settings" to normalizedUserSettings(profile?.second),"createdAt" to ts(long("SELECT created FROM user WHERE id=?",p.user.id)),"token" to j("id" to g.id,"kind" to g.kind,"scopes" to g.scopes.sorted(),"clientName" to g.name,"verified" to g.verified))
     }
-    fun install(route:Route) { with(route) {
+    fun install(route:Route) { with(route.whole(ctx)) {
         get("/me") { call.send(me(principal(call))) }
         patch("/me") {
             val p=principal(call);requireScopes(p,"account");val b=call.body()
@@ -228,16 +239,20 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             }
             call.send(me(p))
         }
-        post("/me/password") {
+        // Checking and making a password hash is slow on purpose, so neither happens in the write.
+        route.post("/me/password") {
             val p=principal(call);requireScopes(p,"account");val b=call.body()
             val current=b["currentPassword"]?.jsonPrimitive?.content ?: throw ApiProblem(400,"invalid-request")
             val next=b["newPassword"]?.jsonPrimitive?.content ?: throw ApiProblem(400,"invalid-request")
             if(next.length<8) throw ApiProblem(422,"invalid-request")
             limited(call,"password:${p.user.id}")
-            if(ctx.users.authenticateDulcet(p.user.name,current) !is AuthOutcome.Ok) throw ApiProblem(403,"permission-denied","Current password is incorrect.")
+            fun refused():Nothing=throw ApiProblem(403,"permission-denied","Current password is incorrect.")
+            val proven=ctx.users.authenticateDulcet(p.user.name,current) as? AuthOutcome.Ok ?: refused()
             val keep=b["keepTokens"]?.jsonPrimitive?.booleanOrNull ?: false
+            val stamp=SlowHash.hash(next)
             db.write {
-                val stamp=SlowHash.hash(next)
+                live(p,"account")
+                if(ctx.users.stillProven(proven)?.id!=p.user.id) refused()
                 execute("UPDATE user SET password_enc=?,password_hash=? WHERE id=?",vault.seal(next),stamp,p.user.id)
                 execute("UPDATE api_grant SET revoked=1 WHERE user_id=? AND NOT(id=? AND kind='oauth') AND NOT(kind='personal' AND ?)",p.user.id,p.tokenId,keep)
                 execute("UPDATE api_grant SET password_stamp=? WHERE user_id=? AND revoked=0",stamp,p.user.id)
@@ -269,12 +284,12 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             if(days<1) throw ApiProblem(422,"invalid-request")
             if(days>365) throw ApiProblem(422,"token-lifetime-too-long","The maximum token lifetime is 365 days.")
             val result=db.write {
-                val parent=grant(this,p.tokenId)!!
+                val parent=grant(this,p.tokenId) ?: throw ApiProblem(401,"unauthenticated")
                 val expires=minOf(clock()+days*DAY,parent.expires ?: Long.MAX_VALUE)
                 val (gid,secret)=createPersonal(this,p.user,requested,name,expires,parent.id)
                 j(*(tokenJson(grant(this,gid)!!).map { it.key to it.value } + ("secret" to secret)).toTypedArray())
             }
-            call.response.headers.append(HttpHeaders.Location,call.apiLocation("/dulcet/v1/me/tokens/${result["id"]!!.jsonPrimitive.content}"))
+            call.header(HttpHeaders.Location,call.apiLocation("/dulcet/v1/me/tokens/${result["id"]!!.jsonPrimitive.content}"))
             call.send(result,201)
         }
         delete("/me/tokens/{tokenId}") {
@@ -397,10 +412,11 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             val suffix="state=${encode(pending.state!!)}&iss=${encode(issuer(call))}"
             if(f["approve"]!="yes") { db.write { execute("DELETE FROM api_authorization WHERE id=?",rid) };call.respondRedirect("${pending.redirect}${if(pending.redirect!!.contains('?')) "&" else "?"}error=access_denied&$suffix");return@oauth }
             limitedUser(call,(f["username"] ?: "").lowercase())
-            val user=(ctx.users.authenticateDulcet(f["username"] ?: "",f["password"] ?: "") as? AuthOutcome.Ok)?.user ?: throw OAuthFailure("access_denied")
-            if(!allowed(user,pending.scopes)) throw OAuthFailure("invalid_scope")
+            val proven=ctx.users.authenticateDulcet(f["username"] ?: "",f["password"] ?: "") as? AuthOutcome.Ok ?: throw OAuthFailure("access_denied")
             val cid=id();val code="${cid}.${entropy()}"
             db.write {
+                val user=ctx.users.stillProven(proven) ?: throw OAuthFailure("access_denied")
+                if(!allowed(user,pending.scopes)) throw OAuthFailure("invalid_scope")
                 if(long("SELECT used FROM api_authorization WHERE id=?",rid)!=0L) throw OAuthFailure("invalid_request")
                 execute("UPDATE api_authorization SET id=?,secret_hash=?,user_id=?,used=0,expires=?,browser_hash=NULL WHERE id=?",cid,SlowHash.hash(code),user.id,clock()+300_000,rid)
             }
@@ -481,11 +497,14 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
             requireIssuer(a.id,call)
             if(a.expires<=clock() || a.attempts>=5 || a.used || !validConsentCookie(call,a.browserHash)) throw OAuthFailure("access_denied")
             limitedUser(call,(f["username"] ?: "").lowercase())
-            val user=(ctx.users.authenticateDulcet(f["username"] ?: "",f["password"] ?: "") as? AuthOutcome.Ok)?.user
+            val proven=ctx.users.authenticateDulcet(f["username"] ?: "",f["password"] ?: "") as? AuthOutcome.Ok
             if(f["approve"]!="yes") { db.write { execute("UPDATE api_authorization SET attempts=5 WHERE id=?",a.id) };throw OAuthFailure("access_denied") }
-            if(user==null) { db.write { execute("UPDATE api_authorization SET attempts=attempts+1 WHERE id=?",a.id) };throw OAuthFailure("access_denied") }
-            if(!allowed(user,a.scopes)) throw OAuthFailure("invalid_scope")
-            db.write { execute("UPDATE api_authorization SET user_id=?,browser_hash=NULL WHERE id=? AND user_id IS NULL",user.id,a.id) }
+            if(proven==null) { db.write { execute("UPDATE api_authorization SET attempts=attempts+1 WHERE id=?",a.id) };throw OAuthFailure("access_denied") }
+            db.write {
+                val user=ctx.users.stillProven(proven) ?: throw OAuthFailure("access_denied")
+                if(!allowed(user,a.scopes)) throw OAuthFailure("invalid_scope")
+                execute("UPDATE api_authorization SET user_id=?,browser_hash=NULL WHERE id=? AND user_id IS NULL",user.id,a.id)
+            }
             call.respondText("Device approved. You may close this page.",ContentType.Text.Plain)
         } }
     } }

@@ -41,7 +41,9 @@ class JournalTest {
             val cursor = journal.cursor("u", "source", oldHead - 1)
             db.write { execute("UPDATE api_journal SET at=?", System.currentTimeMillis() - 10_000) }
             journal.retentionMillis = 1_000
-            assertEquals(0L, journal.floor())
+            // What a cursor is measured by, though only a write deletes anything.
+            assertEquals(oldHead, journal.floor())
+            assertEquals(oldHead, db.read { long("SELECT COUNT(*) FROM api_journal") })
             assertEquals(oldHead, journal.head())
             db.write { execute("UPDATE music_folder SET name='After'") }
             assertEquals(oldHead, journal.floor())

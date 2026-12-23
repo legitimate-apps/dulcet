@@ -63,6 +63,7 @@ class WebhookHttpTransport(
     }
     override fun validate(url: String) { target(url) }
     override fun cancel(url: String) { sockets.filterValues { it == url }.keys.forEach { runCatching { it.close() } } }
+    /** [permitted] is asked a last time with the socket registered, and what it allows is written at once. */
     override fun send(url: String, body: ByteArray, headers: Map<String,String>, permitted: () -> Boolean): WebhookResult = try {
         val deadline=nanoClock()+10_000_000_000L
         val (uri,address) = target(url)
@@ -164,24 +165,32 @@ class ApiWebhooks(
         if("account" !in p.scopes) throw ApiProblem(403,"insufficient-scope")
         val url=(body["url"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: throw ApiProblem(400,"invalid-request","url is required")
         val subscribed=events(body,p.scopes,true)!!;val desc=description(body)
+        // Looks a name up, so not in the transaction.
         transport.validate(url)
         val secret="whsec_"+Base64.getEncoder().encodeToString(ByteArray(32).also(SecureRandom()::nextBytes));val id="wh_"+UUID.randomUUID()
-        db.write { execute("INSERT INTO api_webhook(id,user_id,grant_id,url,scopes,events,description,active,created,secret) VALUES(?,?,?,?,?,?,?,1,?,?)",id,p.user.id,p.tokenId,url,p.scopes.sorted().joinToString(" "),json(subscribed.sorted()).toString(),desc,clock(),vault.seal(secret)) }
-        return JsonObject(resource(owned(p,id))+j("secret" to secret))
+        return db.write {
+            val now=ctx.apiAuth.live(p,"account");events(body,now.scopes,true)
+            execute("INSERT INTO api_webhook(id,user_id,grant_id,url,scopes,events,description,active,created,secret) VALUES(?,?,?,?,?,?,?,1,?,?)",id,p.user.id,p.tokenId,url,now.scopes.sorted().joinToString(" "),json(subscribed.sorted()).toString(),desc,clock(),vault.seal(secret))
+            JsonObject(resource(owned(p,id))+j("secret" to secret))
+        }
     }
     fun list(p:Principal):JsonObject = j("items" to db.read { query("SELECT id FROM api_webhook WHERE user_id=? ORDER BY created,id",p.user.id) { it.string("id") }.mapNotNull { hook(this,it) }.filter { ctx.apiAuth.isActive(it.grant) }.map(::resource) })
     fun get(p:Principal,id:String):JsonObject = resource(owned(p,id))
     fun update(p:Principal,id:String,body:JsonObject):JsonObject {
-        val h=owned(p,id);val subscribed=events(body,currentScopes(h).intersect(p.scopes),false) ?: h.events
+        owned(p,id).let { if(body["active"]?.let { (it as? JsonPrimitive)?.booleanOrNull } ?: it.active) transport.validate(it.url) }
+        val (result,stopped)=db.write {
+        val now=ctx.apiAuth.live(p,"account")
+        val h=owned(p,id);val subscribed=events(body,currentScopes(h).intersect(now.scopes),false) ?: h.events
         val active=body["active"]?.let { (it as? JsonPrimitive)?.booleanOrNull ?: throw ApiProblem(400,"invalid-request") } ?: h.active
         val desc=if(body.containsKey("description")) description(body) else h.description
         val reason=if(active) null else if(body.containsKey("active")) "admin" else h.reason
-        if(active) transport.validate(h.url)
-        db.write { execute("UPDATE api_webhook SET events=?,description=?,active=?,failures=CASE WHEN ? THEN 0 ELSE failures END,disabled_reason=? WHERE id=?",json(subscribed.sorted()).toString(),desc,active,active,reason,id);if(!active) execute("DELETE FROM api_webhook_delivery WHERE hook_id=?",id) }
-        if(!active) transport.cancel(h.url)
-        return resource(owned(p,id))
+        execute("UPDATE api_webhook SET events=?,description=?,active=?,failures=CASE WHEN ? THEN 0 ELSE failures END,disabled_reason=? WHERE id=?",json(subscribed.sorted()).toString(),desc,active,active,reason,id);if(!active) execute("DELETE FROM api_webhook_delivery WHERE hook_id=?",id)
+        resource(owned(p,id)) to h.url.takeIf { !active }
+        }
+        stopped?.let(transport::cancel)
+        return result
     }
-    fun remove(p:Principal,id:String) { val h=owned(p,id);db.write { execute("DELETE FROM api_webhook WHERE id=?",id) };transport.cancel(h.url) }
+    fun remove(p:Principal,id:String) { val h=db.write { ctx.apiAuth.live(p,"account");owned(p,id).also { execute("DELETE FROM api_webhook WHERE id=?",id) } };transport.cancel(h.url) }
     /** Stage before event commit. The body is saved once, so retries keep id and data. */
     fun enqueue(type:String,userId:String?,data:JsonObject,eventKey:String?=null) {
         val scope=eventScopes[type] ?: return
@@ -200,6 +209,11 @@ class ApiWebhooks(
     }
     private fun currentScopes(h:Hook):Set<String> = h.scopes.intersect(ctx.apiAuth.currentScopes(h.grant) ?: emptySet())
     private fun permitted(id:String,event:String)=db.read { hook(this,id)?.let { it.active && eventScopes[event] in currentScopes(it) } ?: false }
+    /**
+     * Asked while no write is running and none can begin: a revocation is either committed, and seen
+     * here, or still to come, and then finds the connection in the hook before its commit.
+     */
+    private fun stillPermitted(id:String,event:String)=db.exclusive { permitted(id,event) }
     fun signature(secret:String,id:String,timestamp:Long,body:ByteArray):String {
         val mac=Mac.getInstance("HmacSHA256");mac.init(SecretKeySpec(Base64.getDecoder().decode(secret.removePrefix("whsec_")),"HmacSHA256"));mac.update("$id.$timestamp.".toByteArray(StandardCharsets.UTF_8))
         return "v1,"+Base64.getEncoder().encodeToString(mac.doFinal(body))
@@ -214,7 +228,7 @@ class ApiWebhooks(
         val attempted=clock();val timestamp=attempted/1000;val bytes=d.body.toByteArray(StandardCharsets.UTF_8)
         val result=if(!permitted(h.id,d.event)) WebhookResult(null,"grant-revoked") else {
             inFlight[h.id]=Flight(h.url,d.event)
-            try { transport.send(h.url,bytes,mapOf("webhook-id" to d.id,"webhook-timestamp" to timestamp.toString(),"webhook-signature" to signature(vault.open(h.secret),d.id,timestamp,bytes))) { permitted(h.id,d.event) } } catch (_: Exception) { WebhookResult(null,"delivery-failed") } finally { inFlight.remove(h.id) }
+            try { transport.send(h.url,bytes,mapOf("webhook-id" to d.id,"webhook-timestamp" to timestamp.toString(),"webhook-signature" to signature(vault.open(h.secret),d.id,timestamp,bytes))) { stillPermitted(h.id,d.event) } } catch (_: Exception) { WebhookResult(null,"delivery-failed") } finally { inFlight.remove(h.id) }
         }
         val value=j("id" to d.id,"event" to d.event,"attemptedAt" to iso(attempted),"responseStatus" to result.status,"error" to result.error)
         db.write {
@@ -256,8 +270,9 @@ class ApiWebhooks(
             // Keys have one namespace across all POST routes, including the generic middleware.
             if(db.read { long("SELECT COUNT(*) FROM api_idempotency WHERE user_id=? AND key=? AND at>=?",p.user.id,key,clock()-86400000) } > 0) throw ApiProblem(422,"idempotency-key-reused")
         }
-        val h=owned(p,id);if(!h.active) throw ApiProblem(409,"webhook-disabled")
         val delivery=db.write {
+            ctx.apiAuth.live(p,"account")
+            val h=owned(p,id);if(!h.active) throw ApiProblem(409,"webhook-disabled")
             if(key!=null && long("SELECT COUNT(*) FROM api_idempotency WHERE user_id=? AND key=? AND at>=?",p.user.id,key,clock()-86400000)>0) throw ApiProblem(422,"idempotency-key-reused")
             val messageId=enqueue(this,h,"ping",j())
             if(key!=null) {
@@ -281,11 +296,11 @@ class ApiWebhooks(
         due.forEach(::attempt)
     }
     fun install(route:Route) = with(route) {
-        get("/webhooks") { call.send(list(call.principal(ctx,"account"))) }
-        post("/webhooks") { val value=create(call.principal(ctx,"account"),call.body());call.response.headers.append(HttpHeaders.Location,call.apiLocation("/dulcet/v1/webhooks/${value["id"]!!.jsonPrimitive.content}"));call.send(value,201) }
-        get("/webhooks/{webhookId}") { call.send(get(call.principal(ctx,"account"),call.parameters["webhookId"]!!)) }
+        whole(ctx).get("/webhooks") { call.send(list(call.principal(ctx,"account"))) }
+        post("/webhooks") { val value=create(call.principal(ctx,"account"),call.body());call.header(HttpHeaders.Location,call.apiLocation("/dulcet/v1/webhooks/${value["id"]!!.jsonPrimitive.content}"));call.send(value,201) }
+        whole(ctx).get("/webhooks/{webhookId}") { call.send(get(call.principal(ctx,"account"),call.parameters["webhookId"]!!)) }
         patch("/webhooks/{webhookId}") { call.send(update(call.principal(ctx,"account"),call.parameters["webhookId"]!!,call.body())) }
-        delete("/webhooks/{webhookId}") { remove(call.principal(ctx,"account"),call.parameters["webhookId"]!!);call.respond(HttpStatusCode.NoContent) }
+        delete("/webhooks/{webhookId}") { remove(call.principal(ctx,"account"),call.parameters["webhookId"]!!);call.send(JsonNull,204) }
         post("/webhooks/{webhookId}/test") { val p=call.principal(ctx,"account");val id=call.parameters["webhookId"]!!;call.send(test(p,id,call.request.headers["Idempotency-Key"])) }
     }
 }

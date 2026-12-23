@@ -33,7 +33,7 @@ class ApiCatalog(private val ctx: ServerContext) {
         if(album) query("SELECT artist_id,name FROM album_artist WHERE album_id=? ORDER BY position",id) { j("artist" to j("id" to it.string("artist_id"),"name" to it.string("name")),"role" to "albumArtist") }
         else query("SELECT artist_id,name,role FROM track_artist WHERE track_id=? ORDER BY position,role",id) { j("artist" to j("id" to it.string("artist_id"),"name" to it.string("name")),"role" to if(it.string("role")=="albumartist") "albumArtist" else it.string("role")) }
     }
-    private fun genreId(name:String):String = ctx.db.read { string("SELECT id FROM api_group_identity WHERE type='genre' AND key=?",name) } ?: ctx.db.writeApart {
+    private fun genreId(name:String):String = ctx.db.read { string("SELECT id FROM api_group_identity WHERE type='genre' AND key=?",name) } ?: ctx.db.write {
         execute("INSERT OR IGNORE INTO api_group_identity(type,key,id) VALUES('genre',?,?)",name,"gen_${UUID.randomUUID()}")
         string("SELECT id FROM api_group_identity WHERE type='genre' AND key=?",name)!!
     }
@@ -202,7 +202,8 @@ class ApiCatalog(private val ctx: ServerContext) {
             else -> false
         }
     }
-    fun install(route:Route) {
+    fun install(plain:Route) {
+        val route=plain.whole(ctx)
         for((type,path) in listOf("artist" to "artists","album" to "albums","track" to "tracks","genre" to "genres","source" to "sources")) {
             route.get("/$path") {
                 val p=call.principal(ctx,"catalog:read")
@@ -227,7 +228,7 @@ class ApiCatalog(private val ctx: ServerContext) {
                         val visible=ctx.db.read { query("SELECT source_id FROM api_catalog_visibility WHERE type=? AND id=?",type,id) { it.string("source_id") }.any { ctx.access.canReadSource(p.user.id,it) } }
                         if(!visible) throw ApiProblem(404,"not-found")
                         val replacements=JsonArray(liveReplacements(type,gone.second?.let { Json.parseToJsonElement(it).jsonArray.map { value -> value.jsonPrimitive.content } } ?: emptyList()).filter { ctx.access.canReadCatalog(p.user.id,type,it) }.map(::JsonPrimitive))
-                        if(gone.first=="merged" && replacements.size==1) { call.response.headers.append("Location",call.apiLocation("/dulcet/v1/$path/${replacements[0].jsonPrimitive.content}")); call.respond(io.ktor.http.HttpStatusCode.PermanentRedirect) }
+                        if(gone.first=="merged" && replacements.size==1) { call.header("Location",call.apiLocation("/dulcet/v1/$path/${replacements[0].jsonPrimitive.content}")); call.send(JsonNull,308) }
                         else throw ApiProblem(410,"gone",extra=j("replacedBy" to replacements))
                     } else throw ApiProblem(404,"not-found")
                 } else call.send(value)
@@ -253,11 +254,12 @@ class ApiCatalog(private val ctx: ServerContext) {
                 }.toTypedArray())
             };call.send(result)
         }
-        route.get("/tracks/{id}/lyrics") {
-            val p=call.principal(ctx,"catalog:read");val id=call.parameters["id"]!!
+        // May ask a lyrics service, so it holds no transaction meanwhile: the cursor is taken before, the permission asked again after.
+        plain.get("/tracks/{id}/lyrics") {
+            val p=call.principal(ctx,"catalog:read");val id=call.parameters["id"]!!;call.stamp(ctx,p)
             if(resource("track",id,p)==null) throw ApiProblem(404,"not-found")
             val texts=ctx.lyrics.forTrack(id).orEmpty()
-            call.stamp(ctx,p)
+            ctx.db.read { if(!ctx.access.canReadCatalog(ctx.apiAuth.live(p,"catalog:read").user.id,"track",id)) throw ApiProblem(404,"not-found") }
             call.send(j("trackId" to id,"documents" to texts.map { text -> j("kind" to "main","synced" to text.synced,"language" to text.language,"offsetMs" to text.offsetMillis,"source" to text.source,"lines" to text.lines.map { line -> optional("text" to line.text,"startMs" to line.startMillis) }) }))
         }
     }

@@ -105,6 +105,7 @@ class Db private constructor(private val connection: Connection, val file: Path,
         }
         val result = (connection as org.sqlite.SQLiteConnection).database.restore("main", backup.toString(), null)
         if (result != org.sqlite.SQLiteErrorCode.SQLITE_OK.code) throw org.sqlite.core.DB.newSQLException(result, "Restore failed")
+        postponed.clear()
     }
 
     private val beforeCommit = ArrayList<(Session) -> Unit>()
@@ -144,6 +145,7 @@ class Db private constructor(private val connection: Connection, val file: Path,
         } catch (error: Throwable) {
             if (!state.wantsToWrite) throw error
         } finally {
+            // First of all the reader goes back, so that nothing below is waited for while holding it.
             reading.remove()
             if (closed) runCatching { state.connection.close() } else {
                 readers.addFirst(state.connection)
@@ -151,6 +153,7 @@ class Db private constructor(private val connection: Connection, val file: Path,
             }
             readerSlots.release()
             observer?.let { synchronized(it) { it.transactionFinished(false, System.nanoTime() - started) } }
+            writePostponed()
         }
         return lock.withLock { onWriter(block) }
     }
@@ -163,22 +166,26 @@ class Db private constructor(private val connection: Connection, val file: Path,
         return writeNow(block)
     }
 
-    /**
-     * A write of its own, also from inside a [read], which goes on with its older snapshot. For rows
-     * that say nothing about what is being read, such as a cache entry that may as well exist already.
-     */
-    fun <T> writeApart(block: Session.() -> T): T {
-        val outer = reading.get() ?: return writeNow(block)
-        reading.remove()
-        try { return writeNow(block) } finally { reading.set(outer) }
-    }
-
-    /** [writeApart] when nobody else is writing, otherwise nothing: for bookkeeping no request should wait for. */
+    /** [write] when nobody else is writing, otherwise nothing: for bookkeeping no request should wait for. */
     fun writeIfFree(block: Session.() -> Unit): Boolean {
         if (!lock.tryLock()) return false
-        try { writeApart(block) } finally { lock.unlock() }
+        try { write(block) } finally { lock.unlock() }
         return true
     }
+
+    private val postponed = java.util.concurrent.ConcurrentHashMap<Any, Session.() -> Unit>()
+
+    /**
+     * A write that nobody waits for: made as soon as this thread is outside the database and nobody
+     * else is writing, and otherwise together with the next write. Until then only its latest version
+     * under [key] is kept, and only in memory, so whoever has to see it earlier must remember it too.
+     */
+    fun later(key: Any, write: Session.() -> Unit) {
+        postponed[key] = write
+        if (!heldByCurrentThread()) writePostponed()
+    }
+
+    private fun writePostponed() { if (postponed.isNotEmpty() && !heldByCurrentThread() && !closed) runCatching { writeIfFree { } } }
 
     private fun <T> writeNow(block: Session.() -> T): T = lock.withLock {
         if (!connection.autoCommit) {
@@ -228,11 +235,14 @@ class Db private constructor(private val connection: Connection, val file: Path,
             val session = Session(connection, workObserver)
             val initialChanges = session.long("SELECT total_changes()")
             val result = session.block()
+            val caughtUp = if (notify) postponed.entries.map { it.key to it.value } else emptyList()
+            caughtUp.forEach { (_, write) -> runCatching { session.write() }.onFailure { log.warn("postponed write failed: {}", it.toString()) } }
             // Some read helpers reconcile stored metadata. Those writes must commit through the
             // journal hook too; a pure read must not trigger retention or alter the timeline.
             if (notify || session.long("SELECT total_changes()") != initialChanges) beforeCommit.forEach { it(session) }
             connection.commit()
             connection.autoCommit = true
+            caughtUp.forEach { (key, write) -> postponed.remove(key, write) }
             if (notify || session.long("SELECT total_changes()") != initialChanges) afterCommit.forEach { listener -> runCatching { listener(session) } }
             return result
         } catch (error: Throwable) {
@@ -259,7 +269,7 @@ class Db private constructor(private val connection: Connection, val file: Path,
         // The writer goes last: it folds the write-ahead log back into the file.
         closeReaders()
         connection.close()
-        temporary?.toFile()?.deleteRecursively()
+        temporary?.let { it.toFile().deleteRecursively(); temporaries.remove(it) }
         Unit
     }
 
@@ -406,7 +416,12 @@ class Db private constructor(private val connection: Connection, val file: Path,
         fun open(file: Path): Db = open(file, null)
 
         /** An empty database that goes away when it is closed. */
-        fun temporary(): Db = Files.createTempDirectory("dulcet-db-").let { open(it.resolve("dulcet.db"), it) }
+        fun temporary(): Db = Files.createTempDirectory("dulcet-db-").let { temporaries.add(it); open(it.resolve("dulcet.db"), it) }
+
+        /** One that nobody closed goes away with the program. */
+        private val temporaries: MutableSet<Path> by lazy {
+            java.util.concurrent.ConcurrentHashMap.newKeySet<Path>().also { all -> Runtime.getRuntime().addShutdownHook(Thread { all.forEach { it.toFile().deleteRecursively() } }) }
+        }
 
         private fun open(file: Path, temporary: Path?): Db {
             file.parent?.let(Files::createDirectories)

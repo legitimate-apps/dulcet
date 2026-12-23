@@ -74,7 +74,8 @@ class Journal(private val db: Db, dataFolder: Path) {
         }
     }
     fun visibilityEpoch(): Long = db.read { string("SELECT value FROM meta WHERE key='api_visibility_epoch'")?.toLongOrNull() ?: 0L }
-    fun floor(): Long = db.read { string("SELECT value FROM meta WHERE key='api_journal_floor'")?.toLongOrNull() ?: 0L }
+    /** The last position too old to go on from, whether or not [prune] has been by to delete what is before it. */
+    fun floor(): Long = db.read { floor(this, System.currentTimeMillis()) }
     fun revision(type: String, id: String, userId: String? = null): String = db.read {
         "r_${instanceId}_${long("SELECT COALESCE(MAX(seq),0) FROM api_revision WHERE type=? AND id=? AND (user_id=? OR type='playlist')", type, id, userId ?: "")}" + if(type=="wish") "_v${visibilityEpoch()}" else ""
     }
@@ -268,10 +269,14 @@ class Journal(private val db: Db, dataFolder: Path) {
             FROM (SELECT DISTINCT type,id,user_id FROM api_journal NOT INDEXED WHERE seq>? AND type IN ($CATALOG_TYPES)) changed
             CROSS JOIN api_journal old ON old.type=changed.type AND old.id=changed.id AND old.user_id IS changed.user_id AND old.seq<=?)""", recorded, recorded)
 
-    private fun prune(session: Db.Session, now: Long) = with(session) {
+    private fun floor(session: Db.Session, now: Long): Long = with(session) {
         val cutoff = if (retentionMillis > 0 && now < Long.MIN_VALUE + retentionMillis) Long.MIN_VALUE else now - retentionMillis
         val removed = long("SELECT COALESCE(MAX(seq),0) FROM api_journal WHERE seq < COALESCE((SELECT MIN(seq) FROM api_journal WHERE at >= ?),9223372036854775807)", cutoff)
-        val floor = maxOf(removed, string("SELECT value FROM meta WHERE key='api_journal_floor'")?.toLongOrNull() ?: 0L)
+        maxOf(removed, string("SELECT value FROM meta WHERE key='api_journal_floor'")?.toLongOrNull() ?: 0L)
+    }
+
+    private fun prune(session: Db.Session, now: Long) = with(session) {
+        val floor = floor(this, now)
         execute("INSERT INTO meta(key,value) VALUES('api_journal_floor',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", floor.toString())
         execute("DELETE FROM api_journal WHERE seq <= ?", floor)
         execute("DELETE FROM api_journal_visibility WHERE seq <= ?", floor)

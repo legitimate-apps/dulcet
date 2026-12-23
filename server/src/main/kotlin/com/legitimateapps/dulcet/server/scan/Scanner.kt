@@ -199,19 +199,26 @@ class Scanner(
         val pool = java.util.concurrent.Executors.newFixedThreadPool(PROBE_THREADS)
         val failures = java.util.concurrent.atomic.AtomicInteger(0)
         val fingerprints = java.util.concurrent.ConcurrentHashMap<String, String>()
-        // Only what ffprobe said about a file counts against it, not a missing ffprobe or a file that went away.
+        // Only what ffprobe said about a file counts against it, not a missing ffprobe or a file that went
+        // away. ffprobe says the same of one that was gone for a moment, so it is asked twice, and the file has
+        // to be there, and the one this scan began with, after each time.
         val broken = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val probed = try {
             changed.map { file ->
                 pool.submit<TrackInfo?> {
-                    try {
+                    fun read(): TrackInfo {
                         val tags = probe.probe(com.legitimateapps.dulcet.server.musicFile(root, root.resolve(file.relative)) ?: error("File outside music folder or missing"))
                         val source = com.legitimateapps.dulcet.server.musicFile(root, root.resolve(file.relative)) ?: error("Missing file")
                         fingerprints[file.relative] = probe.fingerprint(source,tags.sampleRate,tags.channels)
-                        TrackInfo.from(file.relative, file.parent, file.name, file.mtime, file.size, tags, file.sidecar)
+                        return TrackInfo.from(file.relative, file.parent, file.name, file.mtime, file.size, tags, file.sidecar)
+                    }
+                    fun stillThere() = com.legitimateapps.dulcet.server.musicFile(root, root.resolve(file.relative))
+                        ?.let { runCatching { trackFileIdentity(it).stamp }.getOrNull() } == identities.getValue(file.relative)
+                    try {
+                        try { read() } catch (error: FfprobeException) { if (stillThere()) read() else throw error }
                     } catch (error: Exception) {
                         failures.incrementAndGet()
-                        if (error is FfprobeException) broken.add(file.relative)
+                        if (error is FfprobeException && stillThere()) broken.add(file.relative)
                         log.warn("could not read tags of a file ({}): {}", file.name, error.message)
                         null
                     } finally {

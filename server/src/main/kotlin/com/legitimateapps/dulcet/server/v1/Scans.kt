@@ -33,7 +33,8 @@ class ApiScans(private val ctx:ServerContext) {
         }
     }
     private fun find(id:String):JsonObject?=ctx.db.read { string("SELECT payload FROM api_scan WHERE id=?",id)?.let { Json.parseToJsonElement(it).jsonObject } }
-    fun install(route:Route) {
+    fun install(plain:Route) {
+        val route=plain.whole(ctx)
         route.get("/admin/scans") {
             call.principal(ctx,"admin")
             call.send(j("items" to ctx.db.read { query("SELECT payload FROM api_scan ORDER BY created DESC,id DESC LIMIT 100") { Json.parseToJsonElement(it.string("payload")) } }))
@@ -54,7 +55,7 @@ class ApiScans(private val ctx:ServerContext) {
                 observe(run,value)
                 find(run.id) ?: value
             }
-            call.response.headers.append("Location",call.apiLocation("/dulcet/v1/admin/scans/${result["id"]!!.jsonPrimitive.content}"))
+            call.header("Location",call.apiLocation("/dulcet/v1/admin/scans/${result["id"]!!.jsonPrimitive.content}"))
             call.send(result,202)
         }
     }

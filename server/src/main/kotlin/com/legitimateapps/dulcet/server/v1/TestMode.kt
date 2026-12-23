@@ -115,7 +115,7 @@ class TestMode(private val ctx:ServerContext) {
     }
     fun install(route:Route) {
         route.get("/admin/test/settings") { admin(call);call.send(settings()) }
-        route.put("/admin/test/settings") { admin(call);call.send(replace(call.body())) }
+        route.put("/admin/test/settings") { admin(call);val body=call.body();call.send(ctx.db.exclusive { admin(call);replace(body) }) }
         route.post("/admin/test/checkpoints") {
             admin(call)
             val id="ckpt_${UUID.randomUUID()}"
@@ -123,6 +123,7 @@ class TestMode(private val ctx:ServerContext) {
             Files.createDirectories(folder,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
             val path=folder.resolve("$id.db")
             val checkpoint=ctx.db.exclusive {
+                admin(call)
                 ctx.db.checkpoint(path)
                 Files.setPosixFilePermissions(path,PosixFilePermissions.fromString("rw-------"))
                 j("id" to id,"createdAt" to iso(System.currentTimeMillis()),"instanceId" to ctx.journal.instanceId)
