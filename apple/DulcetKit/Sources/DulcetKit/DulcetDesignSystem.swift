@@ -102,6 +102,12 @@ extension DulcetMetrics {
     static let macRowMoreButtonSize: CGFloat = 24
     /// The fill behind the selected song in a Mac list.
     static let macRowSelectionCornerRadius: CGFloat = 6
+    /// The Mac sidebar's rows and headings, as tall as Music's, before Dynamic Type scaling.
+    static let macSidebarRowHeight: CGFloat = 32
+    static let macSidebarHeadingHeight: CGFloat = 24
+    /// The Mac sidebar's symbol column, and a playlist's cover in it.
+    static let macSidebarIconColumnWidth: CGFloat = 24
+    static let macSidebarArtworkSize: CGFloat = 20
     /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
 
@@ -180,6 +186,8 @@ extension Color {
     static let dulcetControl = Color(nsColor: .controlBackgroundColor)
     /// The system's grey for a selection while the keyboard is elsewhere.
     static let dulcetUnfocusedSelection = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+    /// What the system's fill for a sidebar's lit row amounts to (sampled on macOS 27.3). AppKit draws it.
+    static let dulcetSidebarSelection = Color.primary.opacity(0.08)
     static let dulcetSeparator = Color(nsColor: .separatorColor)
 #elseif os(iOS)
     static let dulcetAccent = Color(uiColor: DulcetContrastColor.accent)
@@ -300,6 +308,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     /// The selected song's row while the keyboard is elsewhere.
     case primaryTextOnUnfocusedSelection = "primary-text/unfocused-selection"
     case secondaryTextOnUnfocusedSelection = "secondary-text/unfocused-selection"
+    /// The lit row of the sidebar.
+    case accentTextOnSidebarSelection = "accent-text/sidebar-selection"
 #endif
     case primaryTextOnOfflineTint = "primary-text/offline-tint"
     case secondaryTextOnOfflineTint = "secondary-text/offline-tint"
@@ -334,6 +344,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             .primary
         case .secondaryTextOnUnfocusedSelection:
             .dulcetSecondaryText
+        case .accentTextOnSidebarSelection:
+            .dulcetAccent
 #endif
         case .offlineIconOnTint:
             .dulcetOffline
@@ -374,6 +386,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
 #if os(macOS)
         case .primaryTextOnUnfocusedSelection, .secondaryTextOnUnfocusedSelection:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetUnfocusedSelection)]
+        case .accentTextOnSidebarSelection:
+            [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetSidebarSelection)]
 #endif
         case .offlineIconOnTint:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetOffline.opacity(0.10))]

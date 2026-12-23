@@ -55,7 +55,7 @@ public struct DulcetRootView: View {
                 ZStack {
                     Color.dulcetWindow.ignoresSafeArea()
                     NavigationSplitView {
-                        DulcetSidebar(store: store)
+                        DulcetMacSidebar(store: store)
                     } detail: {
                         // The Mac's now-playing bar floats over the detail column as glass, and
                         // the sidebar keeps the window's full height beside it.
@@ -194,7 +194,7 @@ public struct DulcetCaptureView: View {
             } else {
                 GeometryReader { geometry in
                     HStack(spacing: 0) {
-                        DulcetSidebar(store: store)
+                        DulcetMacSidebar(store: store)
                             .frame(width: 232)
                             .fixedSize(horizontal: true, vertical: false)
                             .zIndex(1)
@@ -1369,13 +1369,7 @@ struct DulcetSidebar: View {
             }
             .listStyle(.sidebar)
 
-            // With no server, the Account row and the page itself say so; a footer would only
-            // repeat them, so the sidebar ends at its list, as Music's does.
-            if showsServerStatus {
-                Divider()
-                serverStatus
-                    .padding(DulcetSpacing.sm)
-            }
+            DulcetSidebarServerStatus(store: store)
         }
         .navigationSplitViewColumnWidth(
             min: columnWidth.min,
@@ -1444,6 +1438,22 @@ struct DulcetSidebar: View {
                 }
             }
         )
+    }
+
+}
+
+/// The server and whether it answers, at the foot of the sidebar. With no server, the Account row and
+/// the page itself say so; a footer would only repeat them, so the sidebar ends at its list, as Music's
+/// does.
+struct DulcetSidebarServerStatus: View {
+    let store: DulcetPresentationStore
+
+    var body: some View {
+        if showsServerStatus {
+            Divider()
+            serverStatus
+                .padding(DulcetSpacing.sm)
+        }
     }
 
     private var showsServerStatus: Bool {

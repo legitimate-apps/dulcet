@@ -88,6 +88,7 @@ enum DulcetStrings {
     static let myLibraryEmptyBody = text("myLibrary.empty.body", "Find music in New and add the albums, artists and songs you want to keep here.")
 #endif
     static let findMusic = text("myLibrary.findMusic", "Find Music")
+    static let sidebar = text("sidebar.title", "Sidebar")
     static let listenNow = text("sidebar.listenNow", "Listen Now")
     static let homeTab = text("sidebar.home", "Home")
     static let newTab = text("sidebar.new", "New")

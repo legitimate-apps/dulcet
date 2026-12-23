@@ -855,7 +855,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
             // toolbar holding the split view's sidebar toggle with no split view under it, drawn
             // black at the sidebar's width, and read as a defect of the app.
             let shell = NavigationSplitView {
-                DulcetSidebar(store: store)
+                DulcetMacSidebar(store: store)
             } detail: {
                 // With the toolbar the shell's Now Playing destination gives the player.
                 DulcetNowPlayingView(player: projected, lyricsPresentation: lyricsState,
