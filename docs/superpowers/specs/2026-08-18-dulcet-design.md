@@ -8636,6 +8636,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-22 — Playlists are in the order their menu names from the start (§16.9, §18.6).** The menu
+said Title before anyone had chosen, while the rows kept the order of `getPlaylists`, which promises
+none; choosing Title again changed nothing, being chosen already. OBSERVED: one server answered Sunday
+Morning, Night Drive, Focus; Navidrome 0.63.2 and Dulcet Server answer by name, with accented letters
+last. The whole list comes in one response, so it is now sorted on the device until another order is
+chosen, on every server. Its filter is typed text alone: "favorites" or "downloaded" there finds a
+playlist of that name, where it used to hide every playlist.
+OBSERVED: `playlistsAreInTheOrderTheMenuNamesFromTheStart`.
+
 **2026-12-22 — Songs is sorted by an order it has, on every server (§16.9).** On a server other than
 Dulcet Server, Songs was headed Title while its rows came in the order the server had added them, and
 its letters searched a list that was not sorted. Artist, Release Date and Most Played arranged only the

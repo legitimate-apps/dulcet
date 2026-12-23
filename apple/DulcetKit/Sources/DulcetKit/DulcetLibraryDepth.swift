@@ -358,8 +358,13 @@ struct DulcetLibraryCategoryControls: View {
     @ViewBuilder
     private func categoryFilter(_ binding: Binding<String>) -> some View {
         if category.hasSuffix("playlists") {
-            TextField(DulcetStrings.libraryFilter, text: Binding(get: { binding.wrappedValue == "all" ? "" : binding.wrappedValue },
-                                                                set: { binding.wrappedValue = $0.isEmpty ? "all" : $0 }))
+            // Marked as text, so that a name typed here -- "all", "favorites" -- is never a choice.
+            TextField(DulcetStrings.libraryFilter, text: Binding(
+                get: {
+                    let filter = binding.wrappedValue
+                    return filter == "all" ? "" : filter.hasPrefix("text:") ? String(filter.dropFirst(5)) : filter
+                },
+                set: { binding.wrappedValue = $0.isEmpty ? "all" : "text:" + $0 }))
 #if os(tvOS)
                 .dulcetTVFieldPlate()
                 .frame(maxWidth: 520)

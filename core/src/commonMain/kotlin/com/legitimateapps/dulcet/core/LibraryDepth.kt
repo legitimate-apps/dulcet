@@ -297,7 +297,11 @@ internal fun LibraryReader.applyCategory(
     if (saved == null && fallbackSort == null && fallbackFilter in setOf("", "all")) return items
     val state = cache.libraryDepthState()
     val sort = if (saved != null) state.sort(category) else fallbackSort ?: "recentlyAdded"
-    val filter = if (saved != null) state.filter(category) else fallbackFilter
+    val chosen = if (saved != null) state.filter(category) else fallbackFilter
+    // Playlists are filtered by typed text alone: "favorites" there is part of a name.
+    val filter = if (category.lowercase() == "playlists" && chosen.lowercase() !in setOf("", "all")) {
+        "text:" + chosen.removePrefix("text:")
+    } else chosen
     // A server-ordered window already carries the server's title order; re-sorting one page
     // locally would reshuffle leading '#' rows on older servers into the middle of the alphabet.
     val keepsServerOrder = keepsOrder || category == "albums" || (preserveServerTitleOrder && sort.lowercase() == "title")

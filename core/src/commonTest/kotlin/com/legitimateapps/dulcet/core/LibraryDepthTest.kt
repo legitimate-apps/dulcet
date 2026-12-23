@@ -343,6 +343,36 @@ class LibraryDepthTest {
         assertTrue(env.server.log.isEmpty())
     }
 
+    /** The menu says Title before anyone has chosen, and `getPlaylists` promises no order. */
+    @Test fun playlistsAreInTheOrderTheMenuNamesFromTheStart() = readerTest { env ->
+        env.server.playlists = listOf("Sunday Morning", "night drive", "Focus", "Favorites", "#1 Hits").map { it to emptyList() }
+        val reader = env.reader()
+        reader.connect()
+        assertEquals("title", reader.libraryDepthState().sort("playlists"))
+        val pubs = Publications(env.server)
+        reader.open(LibraryQuery.Playlists, pubs)
+        advanceUntilIdle()
+        val byTitle = listOf("Favorites", "Focus", "night drive", "Sunday Morning", "#1 Hits")
+        assertEquals(byTitle, pubs.ids())
+        assertEquals(LibraryCoverage.Complete, pubs.last.coverage)
+
+        fun choose(sort: String, filter: String = "all"): List<String> {
+            reader.changeLibraryDepth { it.cache.setLibraryCategory("playlists", sort, filter) }
+            return pubs.ids()
+        }
+        val sent = env.server.log.size
+        assertEquals(byTitle.reversed(), choose("titleDescending"))
+        assertEquals(byTitle, choose("title"))
+        assertEquals(listOf("Favorites", "Focus"), choose("title", "f"))
+        // A name, not the favorites filter of the other lists.
+        assertEquals(listOf("Favorites"), choose("title", "favorites"))
+        assertEquals(listOf("Focus"), choose("title", "text:focus"))
+        assertEquals(byTitle, choose("title"))
+        assertEquals(sent, env.server.log.size, "the list is whole, so another order needs no request")
+        reader.setOnline(false)
+        assertEquals(byTitle, pubs.ids())
+    }
+
     @Test fun explicitLoadMoreTraversesHiddenPagesWithoutAutomaticCatalogWalk() = readerTest { env ->
         env.server.responseOverride = { request -> if (request.endpoint == "search3") {
             val offset = request.parameters.getValue("songOffset").toInt()

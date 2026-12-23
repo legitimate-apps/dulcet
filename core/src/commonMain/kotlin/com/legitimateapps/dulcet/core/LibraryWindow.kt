@@ -1651,7 +1651,8 @@ internal class ListWindow(
         if (query is LibraryQuery.Songs && read.isEmpty() && cache.localTracks().isNotEmpty()) return localViewOrEmpty(forceSeen = true)
         // Pending playlist creates, deletes and renames are overlaid like a pending star (§18.6).
         val items = when (val current = query) {
-            LibraryQuery.Playlists -> reader.applyCategory(reader.playlistOverlay.overlayList(read), "playlists")
+            // Sorted here from the start: `getPlaylists` promises no order, and the list is all here.
+            LibraryQuery.Playlists -> reader.applyCategory(reader.playlistOverlay.overlayList(read), "playlists", fallbackSort = "title")
             is LibraryQuery.Artists -> reader.applyCategory(read, "artists", preserveServerTitleOrder = true)
             is LibraryQuery.AlbumList -> reader.applyCategory(read, "albums", preserveServerTitleOrder = true)
             is LibraryQuery.Songs -> reader.applyCategory(
@@ -1781,7 +1782,7 @@ internal class ListWindow(
             is LibraryQuery.Songs -> reader.applyCategory(rawLocal, "songs", current.sort, current.filter)
             is LibraryQuery.AlbumList -> reader.applyCategory(rawLocal, "albums")
             is LibraryQuery.Artists -> reader.applyCategory(rawLocal, "artists")
-            LibraryQuery.Playlists -> reader.applyCategory(rawLocal, "playlists")
+            LibraryQuery.Playlists -> reader.applyCategory(rawLocal, "playlists", fallbackSort = "title")
             else -> rawLocal
         }
         publishedPositions = local.indices.toList()
