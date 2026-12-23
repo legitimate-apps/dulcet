@@ -458,6 +458,7 @@
 "serverLibrary.new" = "New on the Server";
 "serverLibrary.open" = "Open Server Library";
 "myLibrary.new" = "New in My Library";
+"downloaded.recent" = "Recently Downloaded";
 "myLibrary.none.albums" = "No Albums";
 "myLibrary.none.artists" = "No Artists";
 "myLibrary.none.songs" = "No Songs";

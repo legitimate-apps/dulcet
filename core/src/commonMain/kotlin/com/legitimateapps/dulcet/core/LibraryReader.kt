@@ -1033,7 +1033,7 @@ internal class LibraryReader(
     fun open(query: LibraryQuery, listener: (LibraryPublication) -> Unit): LibraryWindowHandle {
         checkConfined()
         val handle: ReaderHandle = when (query) {
-            LibraryQuery.Downloaded, LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedArtists,
+            LibraryQuery.Downloaded, LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedAlbumsRecent, LibraryQuery.DownloadedArtists,
             LibraryQuery.DownloadedPlaylists, LibraryQuery.Pinned, is LibraryQuery.ArtistTopSongs ->
                 LibraryDepthWindow(this, query, listener)
             is LibraryQuery.Album -> AlbumDetailWindow(this, query, listener)
@@ -1656,6 +1656,9 @@ internal sealed interface LibraryQuery {
     data object Downloaded : LibraryQuery
     /** Downloaded, browsed by album, artist or playlist: each derived from the downloaded songs. */
     data object DownloadedAlbums : LibraryQuery
+
+    /** The same albums, the one with the latest download first. */
+    data object DownloadedAlbumsRecent : LibraryQuery
     data object DownloadedArtists : LibraryQuery
     data object DownloadedPlaylists : LibraryQuery
     data object Pinned : LibraryQuery
@@ -2041,7 +2044,12 @@ internal data class PlaylistOverlayView(
  * track whose file is on the device and playable, [downloaded] is the subset the person's download
  * policy keeps (a cache-only row is local but never downloaded).
  */
-internal data class DownloadedTrackSets(val local: Set<String>, val downloaded: Set<String>) {
+internal data class DownloadedTrackSets(
+    val local: Set<String>,
+    val downloaded: Set<String>,
+    /** [downloaded], the latest one first ([OnDeviceMedia.newestFirst]). */
+    val newestFirst: List<String> = downloaded.toList(),
+) {
     companion object {
         val Empty = DownloadedTrackSets(emptySet(), emptySet())
     }

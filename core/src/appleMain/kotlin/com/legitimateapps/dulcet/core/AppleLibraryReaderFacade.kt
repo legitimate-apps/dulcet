@@ -886,6 +886,7 @@ internal fun AppleLibraryWindowRequest.toTarget(): AppleLibraryWindowTarget {
         "albums.found" -> AppleLibraryWindowTarget.Screen(LibraryQuery.AlbumsFound(requireNotNull(genre?.takeIf { it.isNotBlank() }) { "missing text" }))
         "downloaded" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Downloaded)
         "downloaded.albums" -> AppleLibraryWindowTarget.Screen(LibraryQuery.DownloadedAlbums)
+        "downloaded.albums.recent" -> AppleLibraryWindowTarget.Screen(LibraryQuery.DownloadedAlbumsRecent)
         "downloaded.artists" -> AppleLibraryWindowTarget.Screen(LibraryQuery.DownloadedArtists)
         "downloaded.playlists" -> AppleLibraryWindowTarget.Screen(LibraryQuery.DownloadedPlaylists)
         "pinned" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Pinned)
