@@ -42,6 +42,16 @@ import Testing
         #expect(DulcetSearchMissingItems.items(publication, query: "").isEmpty)
     }
 
+    @Test func onlyAnAnswerThatMayComeLaterIsAskedForAgain() {
+        func failed(_ retryable: Bool) -> DulcetDiscoverPublication {
+            answer("a", [group("album", [item("album", "A")]),
+                         DulcetDiscoverGroup(kind: "song", error: .init(code: "upstream-unavailable", retryable: retryable))])
+        }
+        #expect(DulcetSearchMissingItems.isBusy(failed(true), query: "a"))
+        #expect(!DulcetSearchMissingItems.isBusy(failed(false), query: "a"))
+        #expect(DulcetSearchMissingItems.items(failed(true), query: "a").count == 1, "what was found shows meanwhile")
+    }
+
     @Test func nothingIsFinalWhileAKindIsStillComing() {
         #expect(!DulcetSearchMissingItems.isSettled(answer("a", [group("album", []), group("song", nil, loading: true)]), query: "a"))
         #expect(!DulcetSearchMissingItems.isSettled(answer("a", []), query: "a"))
@@ -57,7 +67,7 @@ import Testing
     @Test func aNameTheServerHasAndAWordTooShortAskNobodyElse() {
         func result(_ kind: DulcetSearchResultKind, _ title: String) -> DulcetSearchResult {
             DulcetSearchResult(id: .init(providerInstanceID: "p", rawID: title), title: title, kind: kind,
-                               credits: [], albumTitle: nil, year: nil, duration: nil, mediaSourceID: nil, artwork: .init(symbol: "music.note"))
+                               credits: [], albumTitle: nil, year: nil, duration: nil, mediaSourceID: nil, artwork: DulcetArtwork(seed: title, palette: .indigoCoral))
         }
         #expect(DulcetSearchMissingItems.isAnswered(by: [result(.artist, "Björk")], query: "bjork "))
         #expect(!DulcetSearchMissingItems.isAnswered(by: [result(.track, "Bjork"), result(.album, "Best of Bjork")], query: "bjork"))

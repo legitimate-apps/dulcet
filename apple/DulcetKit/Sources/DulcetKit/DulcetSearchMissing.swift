@@ -44,6 +44,11 @@ enum DulcetSearchMissingItems {
         return shown.compactMap { byID[$0] } + items.filter { !shown.contains($0.id) }
     }
 
+    /// It was asked and could not say, but may in a moment.
+    static func isBusy(_ publication: DulcetDiscoverPublication?, query: String) -> Bool {
+        isSettled(publication, query: query) && publication?.groups.contains { $0.error?.retryable == true } == true
+    }
+
     private static func isMissing(_ item: DulcetDiscoverItem) -> Bool {
         item.target != nil && ["notHeld", "partlyHeld"].contains(item.availability.status)
     }
@@ -68,6 +73,8 @@ struct DulcetSearchMissing: View {
     /// Other services answer this, so it waits for a longer pause in typing than the server's own search. With the
     /// reader's own wait it comes to 0.6 seconds.
     private static var pause: Duration { .milliseconds(250) }
+    private static var retries: Int { 4 }
+    private static var betweenTries: Duration { .milliseconds(1500) }
 
     init(source: DulcetSearchMissingSource, query: String, leadsPage: Bool = false) {
         self.source = source; self.query = query; self.leadsPage = leadsPage
@@ -85,13 +92,20 @@ struct DulcetSearchMissing: View {
             .task(id: query) {
                 guard (try? await Task.sleep(for: Self.pause)) != nil else { return }
                 model.reader.setQuery(query)
+                // The catalogue these answers come from is often busy for a moment.
+                for _ in 0..<Self.retries {
+                    guard (try? await Task.sleep(for: Self.betweenTries)) != nil else { return }
+                    if DulcetSearchMissingItems.isBusy(model.publication, query: query) { model.reader.setQuery(query) }
+                }
                 asked = query
             }
     }
 
     @ViewBuilder private var content: some View {
         let items = DulcetSearchMissingItems.inPlace(DulcetSearchMissingItems.items(model.publication, query: query), after: places)
-        let isSettled = asked == query && DulcetSearchMissingItems.isSettled(model.publication, query: query)
+        let busy = DulcetSearchMissingItems.isBusy(model.publication, query: query)
+        // A busy answer is final only after the last try.
+        let isSettled = DulcetSearchMissingItems.isSettled(model.publication, query: query) && (!busy || asked == query)
         let failed = isSettled && items.isEmpty && model.publication?.groups.contains { $0.error != nil } == true
         if leadsPage {
             if !items.isEmpty {
