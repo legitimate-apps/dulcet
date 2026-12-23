@@ -3451,7 +3451,7 @@ struct DulcetReaderSearchScreen: View {
             if scope == .everywhere, let session = store.librarySession, let reader = session.discover,
                session.discoverPublication?.access.discoverAvailable == true {
                 DulcetDiscoverSearchView(reader: reader, openLibrary: store.openDiscoverLibrary,
-                    query: shellSearchField ? $store.searchQuery : nil).id(session.readerGeneration)
+                    openMetadata: { store.pushReaderPage(.discover($0)) }, query: shellSearchField ? $store.searchQuery : nil).id(session.readerGeneration)
             } else { serverSearch }
         }
         .onChange(of: store.librarySession?.readerGeneration) { _, _ in scope = .server }
