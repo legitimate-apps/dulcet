@@ -167,7 +167,8 @@ jobs:
         run: |
           echo "key=$(tools/conformance-env/install-darwin-ffmpeg cache-key)" >> "$GITHUB_OUTPUT"
           echo "prefix=$(tools/conformance-env/read-pin ffmpeg.darwin.prefix)" >> "$GITHUB_OUTPUT"
-          if diff -rq tools/conformance-env .by-hand/tools/conformance-env; then
+          # Running a tool leaves Python's compiled copies beside it.
+          if diff -rq -x __pycache__ tools/conformance-env .by-hand/tools/conformance-env; then
             echo "own_tools=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Restore the pinned Darwin ffmpeg build
