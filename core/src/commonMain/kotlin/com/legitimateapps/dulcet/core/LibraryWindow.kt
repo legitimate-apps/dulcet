@@ -5,6 +5,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -169,6 +170,30 @@ internal abstract class ReaderHandle(
 
     fun republish() {
         if (!closed) emitSnapshot()
+    }
+
+    private var downloadsShownAt: Long? = null
+    private var downloadsToShow = false
+
+    /** [republish] for what changed on this device: the first at once, and a long list's next ones together. */
+    fun showDownloads() {
+        if (closed || downloadsToShow) return
+        val interval = reader.config.longListDownloadsMillis
+        val wait = if (published.size <= reader.config.longListRows) 0 else downloadsShownAt?.let { it + interval - cache.now() } ?: 0
+        if (wait !in 1..interval) return showDownloadsNow()
+        downloadsToShow = true
+        val job = reader.scope.launch {
+            delay(wait)
+            downloadsToShow = false
+            reader.downloads.readingOnce(::showDownloadsNow)
+        }
+        jobs += job
+        job.invokeOnCompletion { jobs -= job }
+    }
+
+    private fun showDownloadsNow() {
+        republish()
+        downloadsShownAt = cache.now()
     }
 
     /** The person chose another sort or filter. A screen that must read for it starts here. */
@@ -512,6 +537,16 @@ private data class PageRead(
     val issueSeq: Long,
 )
 
+/** Every song, as far as it has been read under one stamp: what the pages so far held (§16.9). */
+internal class SongsPartRead(val epochKey: String?, val startedAt: Long, val step: Int, val total: Int?) {
+    val members = mutableListOf<CacheListMember>()
+    val ids = mutableSetOf<String>()
+    /** Each page's reading from before it: the one made after the last page is held against them all. */
+    val befores = mutableListOf<ScanStatusReading?>()
+    var rows = 0
+    var issueSeq = 0L
+}
+
 private enum class PageMode { Append, Replace, Prepend }
 
 /**
@@ -598,8 +633,11 @@ internal class ListWindow(
         val (sort, filter) = songsChoice ?: return false
         if (epoch.key in reader.songsTooManyUnder) return false
         if (!reader.listsSongsByTitle) return true
-        val total = cache.listState(spec.listKey)?.total ?: return false
-        return total <= reader.config.wholeSongsLimit && (sort.lowercase() != "title" || filter.lowercase() !in setOf("", "all"))
+        // Not known before the first read, which then finds out: paged first, that read would answer in
+        // title order whatever order was chosen, and nothing would read the rest.
+        val total = cache.listState(spec.listKey)?.total
+        return (total == null || total <= reader.config.wholeSongsLimit) &&
+            (sort.lowercase() != "title" || filter.lowercase() !in setOf("", "all"))
     }
 
     private fun needsAllSongs(epoch: CatalogEpoch): Boolean =
@@ -661,67 +699,68 @@ internal class ListWindow(
      * after the last. Returns false when there are too many ([LibraryReaderConfig.wholeSongsLimit]),
      * and the list is then paged in the server's order. Each page's rows are kept as they arrive, so a
      * read that fails part way still leaves them to the device's own view; the list itself is written
-     * once, whole, so no part of it is ever shown as all of it.
+     * once, whole, so no part of it is ever shown as all of it. The next try goes on from the page that
+     * failed ([SongsPartRead]): on a slow line with 10,000 songs, one that starts over may never end.
      */
     private suspend fun readAllSongs(epoch: CatalogEpoch, attempt: Int = 0): Boolean {
         generation += 1
         val gen = generation
         val limit = reader.config.wholeSongsLimit
         val asked = reader.config.wholeSongsPageSize
-        val (first, beyond) = coroutineScope {
-            val first = async { readPage(0, asked, bracketed = false) }
-            val beyond = async { readPage(limit, 1, bracketed = false) }
-            first.await() to beyond.await()
+        val kept = reader.songsPartRead?.takeIf {
+            attempt == 0 && epoch.key != null && it.epochKey == epoch.key && cache.now() - it.startedAt < reader.config.epochIntervalMillis
         }
-        if (first == null || beyond == null || gen != generation || closed) return true
-        if (beyond.parsed.members.isNotEmpty() || (first.totalCount ?: 0) > limit) {
-            reader.songsTooManyUnder += epoch.key
-            return false
-        }
-        val members = mutableListOf<CacheListMember>()
-        val ids = mutableSetOf<String>()
-        val befores = mutableListOf<ScanStatusReading?>()
-        var rows = 0
-        var issueSeq = 0L
-        fun keep(page: PageRead) {
-            page.parsed.members.forEach { if (ids.add(it.rawId)) members += it }
-            befores += page.before
-            rows += page.parsed.members.size
-            issueSeq = maxOf(issueSeq, page.issueSeq)
-            cache.writeEntities(CacheWriteStamp(page.issueSeq, cache.now(), epoch.key), CacheEntitySource.ListPage, page.parsed.entities)
-        }
-        keep(first)
-        val total = first.totalCount
-        // A server may answer fewer rows than were asked for, and then that is its page. Only an empty
-        // page, or the total, ends the list (§16.12), so a short first page is followed by one alone.
-        val step = rows
-        var ended = step == 0 || (total != null && rows >= total)
-        var together = if (step < asked) 1 else reader.config.wholeSongsInFlight
-        while (!ended) {
-            val start = rows
-            val pages = coroutineScope {
-                (0 until together).map { async { readPage(start + it * step, step, bracketed = false) } }.awaitAll()
+        reader.songsPartRead = null
+        val read = kept ?: run {
+            val startedAt = cache.now()
+            val (first, beyond) = coroutineScope {
+                val first = async { readPage(0, asked, bracketed = false) }
+                val beyond = async { readPage(limit, 1, bracketed = false) }
+                first.await() to beyond.await()
             }
-            if (gen != generation || closed) return true
-            for (page in pages) {
-                if (page == null) return true
-                // A row past a short page means the list moved between the two: read it again.
-                if (page.offset != rows && page.parsed.members.isNotEmpty()) {
-                    return if (attempt < reader.config.maxTearRetries) readAllSongs(reader.sessionEpoch ?: epoch, attempt + 1) else false
-                }
-                keep(page)
-                if (page.parsed.members.isEmpty()) ended = true
-            }
-            if (rows > limit) {
+            if (first == null || beyond == null || gen != generation || closed) return true
+            if (beyond.parsed.members.isNotEmpty() || (first.totalCount ?: 0) > limit) {
                 reader.songsTooManyUnder += epoch.key
                 return false
             }
-            if (total != null && rows >= total) ended = true
+            // A server may answer fewer rows than were asked for, and then that is its page. Only an
+            // empty page, or the total, ends the list (§16.12).
+            SongsPartRead(epoch.key, startedAt, step = first.parsed.members.size, total = first.totalCount).also { it.keep(first, epoch) }
+        }
+        val total = read.total
+        var ended = read.step == 0 || (total != null && read.rows >= total)
+        // A short first page is followed by one alone.
+        var together = if (read.step < asked && read.rows == read.step) 1 else reader.config.wholeSongsInFlight
+        while (!ended) {
+            val start = read.rows
+            val pages = coroutineScope {
+                (0 until together).map { async { readPage(start + it * read.step, read.step, bracketed = false) } }.awaitAll()
+            }
+            if (gen != generation || closed) return true
+            for (page in pages) {
+                if (page == null) {
+                    reader.songsPartRead = read
+                    return true
+                }
+                // A row past a short page means the list moved between the two: read it again.
+                if (page.offset != read.rows && page.parsed.members.isNotEmpty()) {
+                    return if (attempt < reader.config.maxTearRetries) readAllSongs(reader.sessionEpoch ?: epoch, attempt + 1) else false
+                }
+                read.keep(page, epoch)
+                if (page.parsed.members.isEmpty()) ended = true
+            }
+            if (read.rows > limit) {
+                reader.songsTooManyUnder += epoch.key
+                return false
+            }
+            if (total != null && read.rows >= total) ended = true
             together = reader.config.wholeSongsInFlight
         }
         val after = readAfter(owe = { readOwed = true }) ?: return true
         if (gen != generation || closed) return true
-        val checks = befores.map { checkPage(epoch.stamp, it, after.reading) }
+        val members = read.members
+        val issueSeq = read.issueSeq
+        val checks = read.befores.map { checkPage(epoch.stamp, it, after.reading) }
         if (PageCheck.Unread in checks) {
             failure = after.error
             return true
@@ -756,6 +795,14 @@ internal class ListWindow(
         viewportSerial += 1
         markLive()
         return true
+    }
+
+    private fun SongsPartRead.keep(page: PageRead, epoch: CatalogEpoch) {
+        page.parsed.members.forEach { if (ids.add(it.rawId)) members += it }
+        befores += page.before
+        rows += page.parsed.members.size
+        issueSeq = maxOf(issueSeq, page.issueSeq)
+        cache.writeEntities(CacheWriteStamp(page.issueSeq, cache.now(), epoch.key), CacheEntitySource.ListPage, page.parsed.entities)
     }
 
     /** Set by a re-read of a list held whole: the next publication says where the first visible song went. */
@@ -948,15 +995,16 @@ internal class ListWindow(
     /**
      * The 60-second rule (§16.11 rule 3): read live under the CURRENT epoch within the interval. A
      * server with no epoch has no current epoch, so nothing is ever read recently under it — two
-     * no-epoch readings are never "unchanged".
+     * no-epoch readings are never "unchanged". Songs held whole is the exception: it is twenty
+     * requests, not one, so it is read again as often as the stamp is, and by its age alone where
+     * the server has no stamp. Plays and favorites from elsewhere still arrive that way.
      */
     private fun readRecently(state: CachedListState, epoch: CatalogEpoch): Boolean {
         val readAt = reader.liveListReads[spec.listKey] ?: return false
-        val current = epoch.key ?: return false
-        // Every song is twenty requests, not one: under an unchanged stamp it is read again as often
-        // as the stamp itself, so that plays and favorites from elsewhere still arrive.
-        val within = if (holdsAllSongs(state)) reader.config.epochIntervalMillis else reader.config.revalidateWithinMillis
-        return state.windowEpoch == current && cache.now() - readAt < within
+        val whole = holdsAllSongs(state)
+        if (epoch.key == null && !whole) return false
+        val within = if (whole) reader.config.epochIntervalMillis else reader.config.revalidateWithinMillis
+        return state.windowEpoch == epoch.key && cache.now() - readAt < within
     }
 
     private suspend fun readWhole(epoch: CatalogEpoch, spec: ListRequestSpec = this.spec) {

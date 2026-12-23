@@ -474,6 +474,9 @@ internal class LibraryReader(
     /** The epoch keys under which the Songs list was found longer than the device sorts. */
     internal val songsTooManyUnder = mutableSetOf<String?>()
 
+    /** A reading of every song that failed part way, for the next try to go on from. */
+    internal var songsPartRead: SongsPartRead? = null
+
     /** The epoch keys under which the albums that date the songs were read. */
     internal val songAlbumsReadUnder = mutableSetOf<String?>()
 
@@ -918,7 +921,7 @@ internal class LibraryReader(
     fun downloadsChanged() {
         checkConfined()
         downloads.readingOnce {
-            visibleHandles().forEach { it.republish() }
+            visibleHandles().forEach { it.showDownloads() }
             localCollectionsChanged?.invoke()
         }
         // Offline searches re-run entirely on the device. When the server is unreachable while
@@ -1564,6 +1567,12 @@ internal data class LibraryReaderConfig(
     val maxTearRetries: Int = 3,
     /** The in-foreground epoch cadence while a library screen is visible (ASSUMED, §16.11). */
     val epochIntervalMillis: Long = 5 * 60_000,
+    /**
+     * A list longer than [longListRows] is made again for a finished or removed download at most this
+     * often: each one reads and sorts every row, and an album or a playlist finishes one by one.
+     */
+    val longListRows: Int = 1_000,
+    val longListDownloadsMillis: Long = 1_000,
     /** How often showing a list refreshes its rows' last access (LRU needs minutes, not frames). */
     val touchIntervalMillis: Long = 60_000,
     /** The monotonic clock a `Retry-After` is measured on; a test passes its scheduler's. */

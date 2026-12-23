@@ -382,23 +382,24 @@ class LibraryDepthTest {
                 "{\"id\":\"song-$it\",\"title\":\"$title\"}"
             } + "]}")
         } else null }
-        val reader = env.reader(config = LibraryReaderConfig(pageSize = 2), dulcetServer = true)
+        // One song more than a list read whole may have (§16.9): two requests find that out.
+        val reader = env.reader(config = LibraryReaderConfig(pageSize = 2, wholeSongsLimit = 5), dulcetServer = true)
         reader.cache.setLibraryCategory("songs", "title", "text:Needle")
         reader.connect()
         val pubs = Publications(env.server)
         val window = reader.open(LibraryQuery.Songs(), pubs)
         advanceUntilIdle()
         assertTrue(pubs.last.items.isEmpty())
-        assertEquals(1, env.server.count("search3"))
+        assertEquals(3, env.server.count("search3"))
         window.loadMore()
         advanceUntilIdle()
         assertTrue(pubs.last.items.isEmpty())
-        assertEquals(2, env.server.count("search3"))
+        assertEquals(4, env.server.count("search3"))
         window.loadMore()
         advanceUntilIdle()
         assertEquals(listOf("song-4"), pubs.ids())
-        assertEquals(3, env.server.count("search3"))
-        assertEquals(listOf("0", "2", "4"), env.server.log.filter { it.endpoint == "search3" }.map { it.parameters["songOffset"] })
+        assertEquals(5, env.server.count("search3"))
+        assertEquals(listOf("0", "5", "0", "2", "4"), env.server.log.filter { it.endpoint == "search3" }.map { it.parameters["songOffset"] })
     }
 
     @Test fun myLibraryCategoryUsesTitleDefaultAndExplicitRecentKeepsMembershipOrder() = readerTest { env ->

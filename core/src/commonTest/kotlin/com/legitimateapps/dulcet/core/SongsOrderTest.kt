@@ -171,6 +171,17 @@ class SongsOrderTest {
         assertEquals(LibrarySongsOrder("artist", choosable = true, whole = true), pubs.last.songsOrder)
     }
 
+    @Test fun aSavedSortIsTheOneTheFirstOpenShows() = readerTest { env ->
+        val sorted = added.sortedBy { byTitle.indexOf(it.title) }
+        env.serveSongs({ sorted }, total = true)
+        val reader = env.reader(config = whole, dulcetServer = true)
+        reader.cache.setLibraryCategory("songs", "artist", "all")
+        val (_, pubs) = open(env, reader)
+        assertEquals(listOf("s4", "s1", "s3", "s6", "s7", "s5", "s2"), pubs.ids())
+        assertEquals(LibrarySongsOrder("artist", choosable = true, whole = true), pubs.last.songsOrder)
+        assertEquals(emptyList(), pubs.all.filter { it.publication.items.isNotEmpty() && it.publication.songsOrder?.shown != "artist" })
+    }
+
     @Test fun aLongListOnAServerThatListsByTitleOffersOnlyTitle() = readerTest { env ->
         val sorted = added.sortedBy { byTitle.indexOf(it.title) }
         env.serveSongs({ sorted }, total = true)
@@ -223,10 +234,31 @@ class SongsOrderTest {
         assertIs<LibraryCachedReason.Failed>(assertIs<LibraryFreshness.Cached>(pubs.last.freshness).reason)
         assertEquals(false, pubs.last.songsOrder?.whole)
         failing = false
+        val sent = env.pages().size
         window.refresh()
         advanceUntilIdle()
         assertEquals(byTitle, pubs.titles())
         assertEquals(LibraryFreshness.Live, pubs.last.freshness)
+        assertEquals(listOf("3+3", "6+3", "7+3", "10+3"), env.pages().drop(sent), "it goes on from the page that failed")
+    }
+
+    @Test fun aReadThatFailedPartWayStartsOverWhenTheServerHasScannedSince() = readerTest { env ->
+        var songs = added
+        env.serveSongs({ songs })
+        val serve = assertNotNull(env.server.responseOverride)
+        var failing = true
+        env.server.responseOverride = { request ->
+            if (failing && request.parameters["songOffset"] == "3") LibraryEndpointResponse(500, "no", "<redacted>") else serve(request)
+        }
+        val (window, pubs) = open(env, env.reader(config = whole))
+        failing = false
+        songs = added.drop(1)
+        env.server.lastScan = "2026-12-22T12:00:00Z"
+        val sent = env.pages().size
+        window.refresh()
+        advanceUntilIdle()
+        assertEquals(byTitle - "Night Owl", pubs.titles())
+        assertTrue("0+3" in env.pages().drop(sent), "nothing read before the scan is kept")
     }
 
     @Test fun aListHeldWholeIsShownAtOnceNextTimeAndReadAgainOnlyWhenItMayHaveChanged() = readerTest { env ->
@@ -256,10 +288,34 @@ class SongsOrderTest {
         assertEquals("title", offline.last.songsOrder?.shown)
     }
 
+    /** An album or a playlist finishes song by song, and every showing of a long list reads and sorts it all. */
+    @Test fun aBurstOfDownloadsShowsALongListOnceAtOnceAndOnceAtItsEnd() = readerTest { env ->
+        env.serveSongs({ added })
+        val downloaded = mutableSetOf<String>()
+        for (longListRows in listOf(6, 7)) {
+            downloaded.clear()
+            val reader = env.reader(config = whole.copy(longListRows = longListRows), downloads = DownloadedTrackSource { downloaded.toSet() })
+            val (window, pubs) = open(env, reader)
+            fun shown() = pubs.last.items.count { (it as LibraryItem.Track).playability == LibraryPlayability.Downloaded }
+            val before = pubs.all.size
+            added.forEachIndexed { index, song ->
+                downloaded += song.id
+                reader.downloadsChanged()
+                if (index == 0) assertEquals(1, shown(), "the first is shown at once")
+            }
+            assertEquals(if (longListRows == 6) 1 else 7, pubs.all.size - before)
+            advanceUntilIdle()
+            assertEquals(7, shown())
+            assertEquals(if (longListRows == 6) 2 else 7, pubs.all.size - before)
+            window.close()
+        }
+    }
+
     @Test fun aServerThatReportsNoScanStampIsStillReadWhole() = readerTest { env ->
         env.server.lastScan = null
         env.serveSongs({ added })
-        val (window, pubs) = open(env, env.reader(config = whole))
+        val reader = env.reader(config = whole)
+        val (window, pubs) = open(env, reader)
         assertEquals(byTitle, pubs.titles())
         assertEquals(LibraryCoverage.UnverifiedNoEpoch, pubs.last.coverage)
         assertEquals(true, pubs.last.songsOrder?.whole)
@@ -268,5 +324,17 @@ class SongsOrderTest {
         window.loadMore()
         advanceUntilIdle()
         assertEquals(sent, env.server.log.size)
+
+        // Opened again, it is read again by its age: nothing else says whether it changed.
+        window.close()
+        val pages = env.server.count("search3")
+        env.clock.now += whole.epochIntervalMillis - 1_000
+        val (again, shown) = open(env, reader)
+        assertEquals(byTitle, shown.titles())
+        assertEquals(pages, env.server.count("search3"))
+        again.close()
+        env.clock.now += 1_000
+        open(env, reader)
+        assertTrue(env.server.count("search3") > pages)
     }
 }
