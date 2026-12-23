@@ -27,7 +27,14 @@ import json, os, pathlib, sys, time
 state = pathlib.Path(os.environ["FAKE_STATE"])
 with open(state / "calls.jsonl", "a") as calls:
     calls.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(),
-                            "server": os.environ.get("TEST_RUNNER_DULCET_UI_TEST_SERVER_URL")}) + "\n")
+                            "server": os.environ.get("TEST_RUNNER_DULCET_UI_TEST_SERVER_URL"),
+                            "discover": {k: v for k, v in os.environ.items()
+                                         if k.startswith("TEST_RUNNER_DULCET_DISCOVER_")}}) + "\n")
+photographs = os.environ.get("TEST_RUNNER_DULCET_DISCOVER_CAPTURE_UPLOAD_URL")
+if photographs:
+    import urllib.request
+    with urllib.request.urlopen(photographs, data=b'{"name":"one","jpeg":""}', timeout=10) as answer:
+        assert json.load(answer) == {"stored": True}
 if sys.argv[1] == "build-for-testing":
     print("Thing.swift:3:1: error: cannot find 'x' in scope")
     raise SystemExit(int(os.environ.get("FAKE_BUILD_EXIT", "0")))
@@ -77,7 +84,14 @@ class Other: XCTestCase { func testB() throws {} }
     func helper() {}
     @Test(arguments: [1, 2]) func many(value: Int) {}
 }
+class Mixed: XCTestCase {
+    func testAlone() {}
+    func testServed() throws { _ = try XCTUnwrap(env["DULCET_UI_TEST_SERVER_URL"]) }
+    func testAfter() {}
+}
 '''
+MY_LIBRARY = 'final class Shelf: XCTestCase { let base = "http://127.0.0.1:4784"; func testShelf() {} }'
+DISCOVER = 'class Wishes: XCTestCase { func at(_ n: String) { env["DULCET_DISCOVER_" + n] }; func testWish() {} }'
 UI = "DulcetiOSUITests/Suite"
 
 
@@ -87,7 +101,8 @@ class ByHand(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         (self.root / "apple/DulcetKit").mkdir(parents=True)
-        (self.root / "apple/Tests.swift").write_text(SWIFT)
+        for name, text in (("Tests", SWIFT), ("Shelf", MY_LIBRARY), ("Wishes", DISCOVER)):
+            (self.root / f"apple/{name}.swift").write_text(text)
         (self.root / "state").mkdir()
         for name, body in (("xcodebuild", XCODEBUILD), ("xcrun", XCRUN)):
             stand_in = self.root / "bin" / name
@@ -97,7 +112,7 @@ class ByHand(unittest.TestCase):
 
     def go(self, action: str, runs: list | None = None, **request: str) -> tuple[int, str]:
         values = {"REF": "some/branch", "DEVICE": "iphone", "TESTS": UI, "REPEAT": "1",
-                  "SERVER": "false", "WORK": str(self.root / "work"), "UDID": "SIM",
+                  "SERVER": "none", "WORK": str(self.root / "work"), "UDID": "SIM",
                   **{key: value for key, value in request.items() if key.isupper()}}
         environment = {**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}",
                        "FAKE_STATE": str(self.root / "state"), "FAKE_RUNS": json.dumps(runs or []),
@@ -141,6 +156,12 @@ class ByHand(unittest.TestCase):
             "no test class named Gone": {"TESTS": "DulcetiOSUITests/Gone"},
             "no test method named testGone": {"TESTS": f"{UI}/testGone"},
             "many takes arguments": {"TESTS": "DulcetKitIOSTests/Quick/many"},
+            "server must be one of": {"SERVER": "true"},
+            "Shelf needs server=my-library, not navidrome": {"TESTS": "DulcetiOSUITests/Shelf", "SERVER": "navidrome"},
+            "Wishes/testWish needs server=discover, not none": {"TESTS": "DulcetiOSUITests/Wishes/testWish"},
+            "Mixed/testServed needs server=navidrome or my-library, not none":
+                {"TESTS": "DulcetiOSUITests/Mixed/testServed"},
+            "package tests use no server": {"DEVICE": "mac", "TESTS": "DulcetKitTests/Quick", "SERVER": "navidrome"},
             "need different builds": {"DEVICE": "mac", "TESTS": "DulcetKitTests/Quick,DulcetMacTests/Suite"},
         }.items():
             with self.subTest(words):
@@ -204,12 +225,27 @@ class ByHand(unittest.TestCase):
 
     def test_the_server_reaches_the_tests_on_every_device(self) -> None:
         run = {"exit": 0, "cases": {f"{UI}/testA()": "Passed"}}
-        self.go("test", [run], SERVER="true")
-        self.assertEqual(self.calls()[-1]["server"], tool.SERVER_URL)
-        self.go("build", DEVICE="mac", TESTS="DulcetPlaybackIntegrationTests/Suite", SERVER="true")
-        argv = self.calls()[-1]["argv"]
-        self.assertEqual(argv[argv.index("-scheme") + 1], "DulcetMac")
-        self.assertIn(f"DULCET_TEST_CONFORMANCE_BASE_URL={tool.SERVER_URL}", argv)
+        for server, port in (("navidrome", 4533), ("my-library", 4783)):
+            for old in (self.root / "state").glob("ran-*"):
+                old.unlink()
+            self.go("test", [run], SERVER=server, WORK=str(self.root / server))
+            self.assertEqual(self.calls()[-1]["server"], f"http://127.0.0.1:{port}")
+            self.go("build", DEVICE="mac", TESTS="DulcetPlaybackIntegrationTests/Suite", SERVER=server)
+            argv = self.calls()[-1]["argv"]
+            self.assertEqual(argv[argv.index("-scheme") + 1], "DulcetMac")
+            self.assertIn(f"DULCET_TEST_CONFORMANCE_BASE_URL=http://127.0.0.1:{port}", argv)
+
+    def test_the_discover_fixture_reaches_the_tests_and_their_photographs_are_received(self) -> None:
+        os.environ["DULCET_DISCOVER_SERVER_URL"] = "http://127.0.0.1:9"
+        self.addCleanup(os.environ.pop, "DULCET_DISCOVER_SERVER_URL")
+        wishes = "DulcetiOSUITests/Wishes"
+        run = {"exit": 0, "cases": {f"{wishes}/testWish()": "Passed"}}
+        code, output = self.go("test", [run], TESTS=wishes, SERVER="discover", DEVICE="ipad")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.calls()[-1]["discover"]["TEST_RUNNER_DULCET_DISCOVER_SERVER_URL"], "http://127.0.0.1:9")
+        self.assertEqual(self.calls()[-1]["discover"]["TEST_RUNNER_DULCET_DISCOVER_EXPECTED_IDIOM"], "pad")
+        self.go("build", TESTS="DulcetMacTests/Wishes", SERVER="discover", DEVICE="mac")
+        self.assertIn("DULCET_TEST_DISCOVER_SERVER_URL=http://127.0.0.1:9", self.calls()[-1]["argv"])
 
     def test_the_package_tests_build_without_the_app(self) -> None:
         code, output = self.go("build", DEVICE="mac", TESTS="DulcetKitTests/Quick")

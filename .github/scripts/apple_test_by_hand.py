@@ -22,10 +22,12 @@ import os
 from pathlib import Path
 import re
 import signal
+import socketserver
 import subprocess
 import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import xcresult_test_evidence as evidence  # noqa: E402
@@ -61,10 +63,17 @@ REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 # A test that hangs is failed by Xcode after this long (docs/TRAPS.md 56), and no repetition starts
 # or continues past the budget, so a slow class still uploads what it has.
 TEST_ALLOWANCE_SECONDS = 900
-BUDGET_SECONDS = 45 * 60
+BUDGET_SECONDS = 60 * 60
 BUILD_SECONDS = 30 * 60
 
-SERVER_URL = "http://127.0.0.1:4533"
+# What apple-ci starts for each kind of test: the pinned Navidrome behind the lyrics fault proxy; that
+# plus a disposable Dulcet Server and its proxies (tools/ci/with-my-library-fixture); or the finite
+# Discover and Wishlist fixture (tools/ci/with-discover-wishlist-fixture).
+NAVIDROME, MY_LIBRARY, DISCOVER = "navidrome", "my-library", "discover"
+SERVERS = ("none", NAVIDROME, MY_LIBRARY, DISCOVER)
+# Tests that take an address are given the server the request is about, as apple-ci's playlist
+# proofs do inside the My Library fixture.
+SERVER_URLS = {NAVIDROME: "http://127.0.0.1:4533", MY_LIBRARY: "http://127.0.0.1:4783"}
 FAULT_PROXY_URL = "http://127.0.0.1:4544"
 
 
@@ -77,7 +86,7 @@ def request(source: Path | None) -> dict:
     ref = os.environ.get("BY_HAND_REF", "").strip()
     device = os.environ.get("BY_HAND_DEVICE", "")
     repeat = os.environ.get("BY_HAND_REPEAT", "").strip()
-    server = os.environ.get("BY_HAND_SERVER", "") == "true"
+    server = os.environ.get("BY_HAND_SERVER", "")
     if not REF.fullmatch(ref) or ".." in ref:
         raise Refused(f"ref must be a branch name or a full commit id, not {ref!r}")
     if re.fullmatch(r"[0-9a-f]{7,39}", ref):
@@ -86,11 +95,14 @@ def request(source: Path | None) -> dict:
         raise Refused(f"device must be one of {', '.join(TARGETS)}, not {device!r}")
     if not re.fullmatch(r"[0-9]{1,3}", repeat) or not 1 <= int(repeat) <= MAX_REPEAT:
         raise Refused(f"repeat must be a whole number from 1 to {MAX_REPEAT}, not {repeat!r}")
+    if server not in SERVERS:
+        raise Refused(f"server must be one of {', '.join(SERVERS)}, not {server!r}")
     wanted = [part.strip() for part in os.environ.get("BY_HAND_TESTS", "").split(",")]
     if not any(wanted):
         raise Refused("tests is empty; name at least one Target/Class or Target/Class/method")
-    swift = "\n".join(path.read_text(errors="replace")
-                      for path in sorted((source / "apple").rglob("*.swift"))) if source else None
+    files = [path.read_text(errors="replace")
+             for path in sorted((source / "apple").rglob("*.swift"))] if source else []
+    swift = "\n".join(files)
     schemes, tests, selectors = set(), [], []
     for part in wanted:
         match = SELECTION.fullmatch(part)
@@ -101,22 +113,44 @@ def request(source: Path | None) -> dict:
             raise Refused(f"{target} is not a test target for {device}; "
                           f"choose from {', '.join(TARGETS[device])}")
         schemes.add(TARGETS[device][target])
-        if swift is not None:
-            if not re.search(rf"\b(?:class|struct|enum|actor)\s+{suite}\b", swift):
+        if source:
+            declared = re.compile(rf"\b(?:class|struct|enum|actor)\s+{suite}\b")
+            homes = [text for text in files if declared.search(text)]
+            if not homes:
                 raise Refused(f"no test class named {suite} exists under apple/ at {ref}")
             if method:
                 arguments = arguments or swift_testing_arguments(swift, method, ref)
+            needed = servers_needed(homes, method)
+            if server not in needed:
+                raise Refused(f"{'/'.join(filter(None, (suite, method)))} needs server="
+                              f"{' or '.join(needed)}, not {server}")
         tests.append((target, suite, method))
         selectors.append("/".join(filter(None, (target, suite, method))) + (arguments or ""))
     if len(schemes) > 1:
         raise Refused(f"these tests need different builds ({', '.join(sorted(schemes))}); "
                       "start one run for each")
     scheme = schemes.pop()
-    if scheme == "DulcetPlaybackIntegration" and server:
+    if scheme == PACKAGE and server != "none":
+        raise Refused("the package tests use no server; choose server=none")
+    if scheme == "DulcetPlaybackIntegration" and server != "none":
         # Only this scheme hands a Mac test process the server's address.
         scheme = "DulcetMac"
     return dict(device=device, repeat=int(repeat), server=server, scheme=scheme,
                 tests=tests, selectors=selectors)
+
+
+def servers_needed(homes: list[str], method: str | None) -> tuple[str, ...]:
+    """The choices of `server` the named tests can use, as far as their source says so outright."""
+    text = "\n".join(homes)
+    if '"DULCET_DISCOVER_" +' in text:
+        return (DISCOVER,)
+    if re.search(r"http://127\.0\.0\.1:478[3-8]\b", text):
+        return (MY_LIBRARY,)
+    if method:
+        body = re.search(rf"\bfunc\s+{method}\b.*?(?=\bfunc\b|\Z)", text, re.S)
+        if body and re.search(r"DULCET_(?:UI_TEST_SERVER_URL|CONFORMANCE_BASE_URL)\b", body.group()):
+            return (NAVIDROME, MY_LIBRARY)
+    return SERVERS
 
 
 def swift_testing_arguments(swift: str, method: str, ref: str) -> str:
@@ -142,23 +176,61 @@ def command(action: str, plan: dict, work: Path) -> tuple[list[str], str]:
     if mac:
         line += ["CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=-", "CODE_SIGN_ENTITLEMENTS=",
                  "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER="]
-        if plan["server"]:
-            line += [f"DULCET_TEST_CONFORMANCE_BASE_URL={SERVER_URL}",
+        if url := SERVER_URLS.get(plan["server"]):
+            line += [f"DULCET_TEST_CONFORMANCE_BASE_URL={url}",
                      "DULCET_TEST_CONFORMANCE_DISPOSABLE=true",
                      f"DULCET_TEST_LYRICS_FAULT_PROXY_URL={FAULT_PROXY_URL}",
                      f"DULCET_TEST_SERVER_LOG={os.environ.get('BY_HAND_SERVER_LOG', '')}"]
+        # with-discover-wishlist-fixture hands these to its command; the scheme's test process
+        # receives them only as build settings.
+        line += [f"DULCET_TEST_{name.removeprefix('DULCET_')}={value}"
+                 for name, value in discover_environment().items()]
     return line, "."
 
 
-def server_environment() -> dict[str, str]:
+def discover_environment() -> dict[str, str]:
+    return {name: value for name, value in sorted(os.environ.items()) if name.startswith("DULCET_DISCOVER_")
+            and name not in ("DULCET_DISCOVER_NAVIDROME_BIN", "DULCET_DISCOVER_FFMPEG")}
+
+
+class PhotographReceipt(BaseHTTPRequestHandler):
+    """Acknowledge the Discover tests' photographs, which they also attach to the result bundle."""
+
+    def log_message(self, *_arguments) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"stored":true}')
+
+
+def receive_photographs() -> str:
+    # A plain TCP server: HTTPServer looks its own host name up when it binds, which can stall.
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), PhotographReceipt)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def server_environment(plan: dict) -> dict[str, str]:
     """The disposable server as the UI and simulator tests read it; Xcode strips the prefix."""
+    if plan["server"] == DISCOVER:
+        return {**{f"TEST_RUNNER_{name}": value for name, value in discover_environment().items()},
+                "TEST_RUNNER_DULCET_DISCOVER_EXPECTED_IDIOM":
+                    "pad" if plan["device"] == "ipad" else "phone"}
+    url = SERVER_URLS.get(plan["server"])
+    if not url:
+        return {}
     return {f"TEST_RUNNER_DULCET_{name}": value for name, value in {
-        "UI_TEST_SERVER_URL": SERVER_URL,
+        "UI_TEST_SERVER_URL": url,
         "UI_TEST_USERNAME": "dulcet-admin",
         "UI_TEST_PASSWORD": "dulcet-ci-canary-password",
         "UI_TEST_LYRICS_FAULT_PROXY_URL": FAULT_PROXY_URL,
         "UI_TEST_SERVER_LOG": os.environ.get("BY_HAND_SERVER_LOG", ""),
-        "CONFORMANCE_BASE_URL": SERVER_URL,
+        "CONFORMANCE_BASE_URL": url,
         "CONFORMANCE_DISPOSABLE": "true",
         "LYRICS_FAULT_PROXY_URL": FAULT_PROXY_URL,
     }.items()}
@@ -285,12 +357,14 @@ def test(plan: dict, work: Path) -> int:
     report, results = work / "report", work / "results"
     report.mkdir(parents=True, exist_ok=True)
     results.mkdir(parents=True, exist_ok=True)
+    if plan["server"] == DISCOVER:
+        os.environ["DULCET_DISCOVER_CAPTURE_UPLOAD_URL"] = receive_photographs()
     line, cwd = command("test-without-building", plan, work)
     line += ["-test-timeouts-enabled", "YES",
              "-default-test-execution-time-allowance", str(TEST_ALLOWANCE_SECONDS),
              "-maximum-test-execution-time-allowance", str(TEST_ALLOWANCE_SECONDS),
              *(f"-only-testing:{selector}" for selector in plan["selectors"])]
-    environment = server_environment() if plan["server"] else None
+    environment = server_environment(plan)
     budget = float(os.environ.get("BY_HAND_BUDGET_SECONDS", BUDGET_SECONDS))
     started = time.monotonic()
     passed = failed = pictures = completed = 0
