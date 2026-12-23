@@ -276,6 +276,8 @@ private struct DulcetMacSidebarHeading: View {
                     .buttonStyle(.borderless)
                     .help(DulcetStrings.playlistNew)
                     .accessibilityIdentifier("dulcet.sidebar.newPlaylist")
+                    // The outline shows the heading's own arrow at the trailing edge under the pointer.
+                    .padding(.trailing, DulcetSpacing.lg)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
