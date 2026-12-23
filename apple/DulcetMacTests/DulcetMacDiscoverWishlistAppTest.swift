@@ -93,10 +93,10 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     }
     private func press(_ id: String, in app: HostedApp) async throws {
         try await waitUntil(timeout: .seconds(20), "\(id) must be enabled before native activation") {
-            guard let element = app.firstElement(where: { app.identifier($0) == id }) else { return false }
+            guard let element = app.windowFirstElement(where: { app.identifier($0) == id }) else { return false }
             return app.isAccessibilityEnabled(element)
         }
-        let element = try await app.element(identifiedBy: id, timeout: .seconds(20))
+        let element = try await app.windowElement(identifiedBy: id, timeout: .seconds(20))
         XCTAssertTrue(app.isAccessibilityEnabled(element))
         print("DISCOVER_MAC_ACTION identifier=\(id) enabled=\(app.isAccessibilityEnabled(element))")
         try app.press(element, named: id)
@@ -141,7 +141,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     }
     private func wishlist(_ app: HostedApp) async throws {
         try await app.selectSidebarRow(identifiedBy: "wishlist.destination")
-        _ = try await app.element(identifiedBy: "wishlist.refresh", timeout: .seconds(15))
+        _ = try await app.windowElement(identifiedBy: "wishlist.refresh", timeout: .seconds(15))
     }
     private func wishes(other: Bool = false) async throws -> [[String: Any]] {
         try await rest("getDulcetWishlist", ["size": "100"], other: other)["dulcetWishlist"]
@@ -449,7 +449,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         _ = try await awaitWish("Fixture Song 01", count: 0)
         app.window.setContentSize(NSSize(width: 900, height: 600))
         XCTAssertEqual(app.contentWidth, 900, accuracy: 1, "The production root's minimum Mac width")
-        _ = try await app.element(identifiedBy: "wishlist.refresh", timeout: .seconds(10))
+        _ = try await app.windowElement(identifiedBy: "wishlist.refresh", timeout: .seconds(10))
         try await capture("Mac-Minimum-Wishlist", app)
         app.close()
         for variant in ["light", "dark", "largest"] {
@@ -485,9 +485,16 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     private func shelfElement(_ id: String, in app: HostedApp) async throws -> Any {
         try await reveal(id, in: app) { app.identifier($0) == id }
     }
+    /// `launch` ends on Albums, a page of New, and choosing New again keeps that page open.
+    private func newRoot(_ app: HostedApp) async throws {
+        try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.browse")
+        try await app.goBack(toPageWith: "dulcet.library.songs")
+        _ = try await app.element(identifiedBy: "dulcet.library.songs", timeout: .seconds(20))
+    }
     private func discoverHome(_ app: HostedApp) async throws {
         // Discover is a page of New, reached from the links at New's foot.
-        try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.browse")
+        try await newRoot(app)
+        _ = try await app.element(identifiedBy: "discover.destination", timeout: .seconds(20))
         try app.press(try await shelfElement("discover.destination", in: app), named: "Discover")
         _ = try await app.element(identifiedBy: "discover.home.refresh", timeout: .seconds(20))
     }
@@ -638,6 +645,8 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         failedApp.close()
         _ = try await control("reset", [:])
         let nav = try await launch(nav: true)
+        // Absent from the page that offers Discover where the server has it.
+        try await newRoot(nav)
         XCTAssertNil(nav.firstElement { nav.identifier($0) == "discover.destination" })
         let requests = try await control("requests?since=0")["requests"] as? [[String: Any]] ?? []
         let baseline = requests.filter { $0["channel"] as? String == "navidrome" }

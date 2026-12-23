@@ -179,6 +179,8 @@ final class DulcetAppleConnectionIntegrationTest: XCTestCase {
 
     #endif
 
+    /// A lost byte range of an original file is asked for again inside the attempt that is playing
+    /// (§12.9), from whichever route answers, so the song never stops and no attempt replaces it.
     func testMP04AdvancingAVPlayerRecoversThroughTheSelectorWithTheSameListen() async throws {
         try await nativePlaybackHandoff(transcoded: false)
     }
@@ -249,15 +251,32 @@ final class DulcetAppleConnectionIntegrationTest: XCTestCase {
                 "A paused failure must not start another media transport before the user's action")
             controller.send(.retry)
         }
-        try await eventually("The replacement AVPlayer attempt never reported actual decoder progression") {
-            guard let session = queue.snapshot().snapshot?.currentSession else { return false }
-            return session.attemptId != before.attemptId && session.phase == "Progressing" &&
-                (transcoded || session.positionMilliseconds >= before.positionMilliseconds)
+        if transcoded {
+            try await eventually("The replacement AVPlayer attempt never reported actual decoder progression") {
+                guard let session = queue.snapshot().snapshot?.currentSession else { return false }
+                return session.attemptId != before.attemptId && session.phase == "Progressing"
+            }
+        } else {
+            try await waitForConnectionReceipt(fixture) { $0.routeId == "home" && $0.endpoint == "stream" && $0.cut }
+            try await waitForConnectionReceipt(fixture) {
+                $0.routeId == "tunnel" && $0.endpoint == "stream" && ($0.rangeStart ?? 0) > 0 && $0.responseBytes > 0
+            }
+            // The buffer alone could carry the song this far and no further: past the last byte the
+            // cut route delivered, only the alternate route's bytes can be playing.
+            let cut = try await fixture.state().requests.first { $0.routeId == "home" && $0.endpoint == "stream" && $0.cut }
+            let delivered = try XCTUnwrap(cut.map { Double($0.rangeStart ?? 0) + Double($0.responseBytes) })
+            let source = fixture.tracks[1]
+            let deliveredMilliseconds = Int64(delivered / Double(source.sourceBytes) * source.durationSeconds * 1_000)
+            try await eventually("The song did not play on past the last byte the cut route delivered") {
+                guard let session = queue.snapshot().snapshot?.currentSession else { return false }
+                return session.phase == "Progressing" && session.positionMilliseconds > deliveredMilliseconds + 1_000
+            }
         }
         let firstRecovered = try XCTUnwrap(queue.snapshot().snapshot?.currentSession)
-        try await eventually("AVPlayer did not create a fresh alternate-route attempt and resume confirmed media time") {
+        try await eventually("AVPlayer did not resume confirmed media time after the cut") {
             guard let session = queue.snapshot().snapshot?.currentSession else { return false }
-            return session.attemptId != before.attemptId && session.positionMilliseconds > before.positionMilliseconds + 1_000
+            return session.attemptId == firstRecovered.attemptId
+                && session.positionMilliseconds > before.positionMilliseconds + 1_000
         }
         try await eventually("The recovered decoder did not advance beyond its first actual recovered position") {
             guard let session = queue.snapshot().snapshot?.currentSession else { return false }
@@ -268,7 +287,11 @@ final class DulcetAppleConnectionIntegrationTest: XCTestCase {
         XCTAssertEqual(after.attemptId, firstRecovered.attemptId)
         XCTAssertEqual(after.queueEntryId, before.queueEntryId)
         XCTAssertEqual(after.playbackSessionId, before.playbackSessionId)
-        XCTAssertNotEqual(after.attemptId, before.attemptId)
+        if transcoded {
+            XCTAssertNotEqual(after.attemptId, before.attemptId)
+        } else {
+            XCTAssertEqual(after.attemptId, before.attemptId, "A song that rides out the cut keeps its attempt")
+        }
         XCTAssertEqual(queue.snapshot().snapshot?.currentIndex, 0)
         let receipts = try await fixture.state()
         XCTAssertTrue(receipts.requests.contains { $0.routeId == "home" && $0.endpoint == "stream" && $0.cut && $0.responseBytes > 0 })
@@ -280,8 +303,12 @@ final class DulcetAppleConnectionIntegrationTest: XCTestCase {
             $0.routeId == "tunnel" && $0.endpoint == "stream" && $0.responseBytes > 0
         }.compactMap(\.requestOrigin))
         XCTAssertFalse(cutOrigins.isEmpty, "Explicit fixture receipt injection must execute")
-        XCTAssertFalse(recoveryOrigins.isEmpty, "Replacement engine attempt must carry the fixture receipt")
-        XCTAssertTrue(cutOrigins.isDisjoint(with: recoveryOrigins), "A transport replay cannot masquerade as a new engine attempt")
+        XCTAssertFalse(recoveryOrigins.isEmpty, "The recovering requests must carry the fixture receipt")
+        if transcoded {
+            XCTAssertTrue(cutOrigins.isDisjoint(with: recoveryOrigins), "A transport replay cannot masquerade as a new engine attempt")
+        } else {
+            XCTAssertEqual(cutOrigins, recoveryOrigins, "The attempt that lost its bytes must be the one that reads them again")
+        }
         print("DULCET MP04 origins=\(receipts.requests.filter { $0.endpoint == "stream" }.map { "\($0.routeId):\($0.requestOrigin ?? "none"):range=\($0.rangeStart ?? -1):offset=\($0.timeOffsetSeconds ?? -1)" })")
         if !transcoded {
             XCTAssertTrue(receipts.requests.contains { $0.routeId == "tunnel" && $0.endpoint == "stream" && ($0.rangeStart ?? 0) > 0 },
@@ -308,7 +335,8 @@ final class DulcetAppleConnectionIntegrationTest: XCTestCase {
         if pauseBeforeCut {
             let next = fixture.track(2, provider: provider)
             XCTAssertTrue(controller.edit(.playLater(.init(tracks: [next], sourceKind: .album,
-                sourceID: nil, sourceDisplayName: "Disposable handoff album"))))
+                sourceID: .init(providerInstanceID: provider, rawID: fixture.tracks[2].albumId),
+                sourceDisplayName: "Disposable handoff album"))))
             controller.resolvePlayback = { client, request, completion in
                 XCTAssertTrue(client.connectionsEnrolled)
                 // Exercise a route failure during resolution, before a native item can own
@@ -337,12 +365,15 @@ final class DulcetAppleConnectionIntegrationTest: XCTestCase {
             XCTAssertEqual(queue.snapshot().snapshot?.currentSession?.attemptId, selected.attemptId)
             XCTAssertEqual(controller.currentPresentation.failure?.track?.id, next.id)
             XCTAssertEqual(controller.currentPresentation.failure?.canRetry, true)
-            XCTAssertNil(center.nowPlayingInfo, "The staged system card must withdraw when no route retry will run")
+            // The engine clears the card on its own queue, just after the failure is shown.
+            try await eventually("The staged system card must withdraw when no route retry will run") {
+                center.nowPlayingInfo == nil
+            }
             XCTAssertFalse(commands.playCommand.isEnabled)
             _ = try await fixture.control("outage", method: "POST", query: ["routeId": "allHttps", "state": "off"])
         }
         #endif
-        print("DULCET MP-04 APPLE decoder=AVPlayer advancing-cut-advancing=true queue-session=preserved attempt=new paused=preserved explicit-paused-try-again=\(pauseBeforeCut)")
+        print("DULCET MP-04 APPLE decoder=AVPlayer advancing-cut-advancing=true queue-session=preserved attempt=\(transcoded ? "new" : "kept") paused=preserved explicit-paused-try-again=\(pauseBeforeCut)")
     }
 
     private func removeConnectionProofDatabase(_ name: String) {

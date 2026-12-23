@@ -1345,8 +1345,9 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                 if transport.label == "Pause" { transport.tap() }
                 return self.waitFor(timeout: 10) { transport.label == "Play" }
             }
-            let ratingItem = app.descendants(matching: .any)["dulcet.now-playing.rating"].firstMatch
             // A native menu's items keep their labels and drop their identifiers.
+            let ratingItem = app.buttons.matching(NSPredicate(
+                format: "identifier == 'dulcet.now-playing.rating' OR label == 'Rating'")).firstMatch
             let ratingValue = app.buttons["Rate 3 stars"].firstMatch
             step("now-playing-more", app) {
                 let more = app.buttons["dulcet.now-playing.more"].firstMatch

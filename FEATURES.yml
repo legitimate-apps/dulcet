@@ -6252,11 +6252,11 @@
         },
         "ios": {
           "status": "partial",
-          "reason": "CPTemplate source and simulator entitlements compile and the iOS simulator host installs. Xcode 27 Device Hub does not support CarPlay connections to simulators; a compatible classic Simulator toolchain is needed for CPTemplate trigger/effect proof. Device archives separately require Apple audio capability and refreshed channel profiles.",
+          "reason": "OBSERVED 2026-12-22 on an iPhone with Device Hub's CarPlay window: Library, Playlists, Recently Played and Recently Added list the server's music with covers; an album opens with Play and Shuffle and a tapped song starts it there; Go to a Letter, More and Previous, Up Next, the heart, Shuffle and Repeat work, also with the phone locked. The distributed build carries com.apple.developer.carplay-audio. Not seen in a car, and no automated proof covers it.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "system-carplay-ios-os-trigger-proof",
-            "reason": "CPTemplate source and simulator entitlements compile and the iOS simulator host installs. Xcode 27 Device Hub does not support CarPlay connections to simulators; a compatible classic Simulator toolchain is needed for CPTemplate trigger/effect proof. Device archives separately require Apple audio capability and refreshed channel profiles."
+            "reason": "OBSERVED 2026-12-22 on an iPhone with Device Hub's CarPlay window: Library, Playlists, Recently Played and Recently Added list the server's music with covers; an album opens with Play and Shuffle and a tapped song starts it there; Go to a Letter, More and Previous, Up Next, the heart, Shuffle and Repeat work, also with the phone locked. The distributed build carries com.apple.developer.carplay-audio. Not seen in a car, and no automated proof covers it."
           }
         },
         "ipados": {

@@ -883,6 +883,27 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try awaitServerMembership(album.id, added: true)
     }
 
+    /// A song row on iPhone keeps its Library action in its More menu (#549 took the button off the
+    /// row). A menu shows the state it opened with, so a change is read by opening it again.
+    @MainActor private func awaitTrackLibraryAction(_ expected: String, for title: String) throws {
+        let more = app.buttons.matching(NSPredicate(
+            format: "identifier == 'dulcet.track.more' AND label == %@", "More, " + title)).firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 30), "\(title) must offer More: " + app.debugDescription)
+        try reveal(more)
+        let action = app.buttons.matching(NSPredicate(
+            format: "label IN %@", ["Add to Library", "Remove from Library", "Remove Album from Library"])).firstMatch
+        var shown = "none"
+        let deadline = Date().addingTimeInterval(30)
+        repeat {
+            activate(more)
+            guard action.waitForExistence(timeout: 10) else { continue }
+            shown = action.label
+            dismissToolbarMenu(more, action: action)
+            if shown == expected { return }
+        } while Date() < deadline
+        XCTFail("\(title)'s menu must offer \(expected); it offered \(shown)")
+    }
+
     /// Adding an album marks the album header and every track row as in My Library, keeps them
     /// in agreement after an offline relaunch, names album removal on inherited tracks, exposes
     /// that action and Download in Now Playing, and links Library Artists to Server Artists.
@@ -930,18 +951,11 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let headerButton = app.buttons["dulcet.membership.quick.album.\(album.id)"].firstMatch
         XCTAssertTrue(headerButton.waitForExistence(timeout: 20))
         XCTAssertTrue(headerButton.label.contains("Add to Library"), headerButton.label)
-        for (index, trackID) in trackIDs.enumerated() {
-            let trackButton = app.buttons["dulcet.membership.quick.track.\(trackID)"].firstMatch
-            XCTAssertTrue(trackButton.waitForExistence(timeout: 20), "Track \(index) quick membership button must exist")
-            XCTAssertTrue(trackButton.label.contains("Add to Library"), trackButton.label)
-        }
+        for title in trackTitles { try awaitTrackLibraryAction("Add to Library", for: title) }
 
         activate(headerButton)
         awaitLabel(headerButton, "Remove from Library, " + album.title)
-        for (index, trackID) in trackIDs.enumerated() {
-            let trackButton = app.buttons["dulcet.membership.quick.track.\(trackID)"].firstMatch
-            awaitLabel(trackButton, "Remove Album from Library, " + trackTitles[index])
-        }
+        for title in trackTitles { try awaitTrackLibraryAction("Remove Album from Library", for: title) }
         try capture("r10-02-album-added-tracks-agree")
         try awaitServerMembership(album.id, added: true)
 
@@ -952,9 +966,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         activate(searchField)
         searchField.typeText(trackTitles[0])
         searchField.typeText("\n")
-        let searchMembership = app.buttons["dulcet.membership.quick.track.\(trackIDs[0])"].firstMatch
-        XCTAssertTrue(searchMembership.waitForExistence(timeout: 30), app.debugDescription)
-        awaitLabel(searchMembership, "Remove Album from Library, " + trackTitles[0])
+        try awaitTrackLibraryAction("Remove Album from Library", for: trackTitles[0])
         let firstTrack = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", trackTitles[0])).firstMatch
         XCTAssertTrue(firstTrack.waitForExistence(timeout: 20))
         activate(firstTrack)
@@ -995,11 +1007,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let offlineHeader = app.buttons["dulcet.membership.quick.album.\(album.id)"].firstMatch
         XCTAssertTrue(offlineHeader.waitForExistence(timeout: 20))
         awaitLabel(offlineHeader, "Remove from Library, " + album.title)
-        for (index, trackID) in trackIDs.enumerated() {
-            let trackButton = app.buttons["dulcet.membership.quick.track.\(trackID)"].firstMatch
-            XCTAssertTrue(trackButton.waitForExistence(timeout: 20))
-            awaitLabel(trackButton, "Remove Album from Library, " + trackTitles[index])
-        }
+        for title in trackTitles { try awaitTrackLibraryAction("Remove Album from Library", for: title) }
         try capture("r10-04-offline-relaunch-album-agrees")
     }
 #endif
@@ -1193,9 +1201,13 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let deviceOnly = app.descendants(matching: .any)["dulcet.reader.deviceOnly"].firstMatch
         XCTAssertTrue(deviceOnly.waitForExistence(timeout: 30), "Browse must reflect the offline route")
         withoutIdleWaits { [self] in
+            revealInNew(songs)
             XCTAssertTrue(activateDestination(songs), "Songs must be an enabled, visible navigation row")
         }
 #else
+#if os(macOS)
+        revealInNew(songs)
+#endif
         activate(songs)
 #endif
 #if os(tvOS)
@@ -1643,10 +1655,10 @@ final class DulcetMyLibraryUITests: XCTestCase {
             try capture("Library-\(variant)")
             try select("browse")
             let catalog = app.buttons["dulcet.reader.section.albums"].firstMatch
-#if os(iOS)
-            try reveal(catalog)
-#else
+#if os(tvOS)
             XCTAssertTrue(catalog.waitForExistence(timeout: 30))
+#else
+            revealInNew(catalog)
 #endif
             XCTAssertTrue(catalog.isHittable, "Browse must expose its Albums destination")
             try capture("Browse-\(variant)")
@@ -1773,8 +1785,11 @@ final class DulcetMyLibraryUITests: XCTestCase {
             // tapping during that handoff can leave Home selected. Wait for actual reader
             // content, as the ordinary-server path does, before choosing another destination.
             // A measured cold negotiation remained Connecting beyond 30 seconds under CI
-            // host contention, then published the actual album tiles; allow that cold path.
-            let connected = app.buttons["dulcet.library.album"].firstMatch
+            // host contention, then published its content; allow that cold path.
+            // Home draws only what the listener has played: a fresh account's content is the
+            // Find Music page, shown only once every shelf has answered.
+            let connected = app.buttons.matching(NSPredicate(
+                format: "identifier IN %@", ["dulcet.library.album", "dulcet.listenNow.findMusic"])).firstMatch
             if !connected.waitForExistence(timeout: 90) {
                 let welcome = app.buttons["Connect a Server"]
                 if welcome.exists { welcome.tap() }
@@ -2022,12 +2037,51 @@ final class DulcetMyLibraryUITests: XCTestCase {
         return 0
 #endif
     }
+#if !os(tvOS)
+    /// New's category rows close a page of shelves. Scrolls that page until the row is on screen,
+    /// then waits for it to hold still: shelves and status messages above it arrive late and move
+    /// it, and a click aimed at Songs has opened Albums, the row above (run 50979159186).
+    @MainActor private func revealInNew(_ element: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 30), "New must offer its category rows")
+        let page = app.scrollViews.containing(.button, identifier: element.identifier).firstMatch
+        let deadline = Date().addingTimeInterval(60)
+        var last = CGRect.null
+        repeat {
+            // An iPhone or iPad draws bars at both ends; a Mac window only its toolbar.
+            let window = app.windows.firstMatch.frame
+#if os(macOS)
+            let viewport = CGRect(x: window.minX, y: window.minY + 60, width: window.width, height: window.height - 80)
+#else
+            let viewport = window.insetBy(dx: 0, dy: 100)
+#endif
+            let frame = element.frame
+            let onScreen = !frame.isEmpty && viewport.contains(CGPoint(x: frame.midX, y: frame.midY))
+            let still = frame == last
+            if onScreen && still && element.isHittable { return }
+            // On screen, still and not hittable: the bars or the mini player cover it.
+            if !onScreen || still {
+                let below = frame.isEmpty || frame.midY > viewport.midY
+#if os(macOS)
+                page.scroll(byDeltaX: 0, deltaY: below ? -450 : 450)
+#else
+                if below { page.swipeUp() } else { page.swipeDown() }
+#endif
+            }
+            last = frame
+            Thread.sleep(forTimeInterval: 0.5)
+        } while Date() < deadline
+        XCTFail("New's row must come to rest on screen: \(element.frame)")
+    }
+#endif
     @MainActor private func openAlbumList(waitForReconnect: Bool = false) throws {
         let albumListLink = "dulcet.reader.section.albums"
         let all = app.buttons[albumListLink].firstMatch
         // Wait for the appropriate catalog link to publish before leaving Browse.
         XCTAssertTrue(waitForAlbumListLink(all, waitForReconnect: waitForReconnect),
                       "Browse must publish a ready album-list link: \(albumListLink). \(app.debugDescription)")
+#if !os(tvOS)
+        revealInNew(all)
+#endif
         activate(all)
     }
     @MainActor private func waitForAlbumListLink(_ all: XCUIElement, waitForReconnect: Bool) -> Bool {
