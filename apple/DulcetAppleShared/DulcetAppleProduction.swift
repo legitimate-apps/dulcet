@@ -345,6 +345,7 @@ enum DulcetAppleProduction {
         accountSource.onArtworkReplaced = { [weak playbackController] in playbackController?.systemArtworkWasReplaced($0) }
         let store = DulcetPresentationStore(source: accountSource)
         DulcetSystemActions.shared.store = store
+        store.keepQueueGoing(in: .standard)
         DulcetSurfacePublisher.shared.attach(store)
         store.likeCommandDriver = DulcetLikeCommandDriver(store: store)
         store.connectionsManager = connections

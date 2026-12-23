@@ -925,6 +925,8 @@ public final class DulcetPresentationStore {
     /// control, a jump or a clear. A request that started earlier (a station's first page) plays
     /// only if no choice came after it.
     public private(set) var playbackChoice = 0
+    /// Adds songs to a queue started from a whole list before it runs out.
+    @ObservationIgnored let queueFeeder = DulcetQueueFeeder()
 
     /// A playback choice that sends nothing yet: a station tapped, whose songs are still loading.
     public func notePlaybackChoice() {
@@ -932,18 +934,21 @@ public final class DulcetPresentationStore {
     }
 
     public func playLibrary(shuffle: Bool) {
+        queueFeeder.stop()
         playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.playLibrary(shuffle: shuffle))
     }
 
     public func playAlbum(_ id: DulcetProviderItemID, shuffle: Bool) {
+        queueFeeder.stop()
         playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.playAlbum(id, shuffle: shuffle))
     }
 
     public func activateTrack(albumID: DulcetProviderItemID, trackID: DulcetProviderItemID) {
+        queueFeeder.stop()
         playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.activateTrack(albumID: albumID, trackID: trackID))
@@ -1258,6 +1263,7 @@ public final class DulcetPresentationStore {
 
     /// Plays tracks a reader screen resolved.
     public func playTracks(_ intent: DulcetPlaybackQueueIntent) {
+        queueFeeder.stop()
         playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.playTracks(intent))
@@ -1314,6 +1320,7 @@ public final class DulcetPresentationStore {
         // Play Next and Later start playback on an empty player; a jump or clear is a choice too.
         case .playNext, .playLater, .clearUpcoming, .jump: playbackChoice += 1
         }
+        if intent == .clearUpcoming { queueFeeder.stop() }
         source.send(.editQueue(intent))
     }
 
@@ -1332,6 +1339,7 @@ public final class DulcetPresentationStore {
     }
 
     public func activateSearchResult(_ id: DulcetProviderItemID) {
+        queueFeeder.stop()
         dismissedPlaybackFailure = nil
         source.send(.activateSearchResult(id))
     }
@@ -1415,6 +1423,33 @@ public final class DulcetPresentationStore {
         accountPassword = snapshot.accountForm.password
         accountAllowLocalHTTP = snapshot.accountForm.allowLocalHTTP
         isApplyingSourceSnapshot = false
+        feedQueue()
+    }
+
+    /// Goes on with the list a queue came from, also after a restart; `defaults` keeps where it is.
+    public func keepQueueGoing(in defaults: UserDefaults) {
+        queueFeeder.remember(in: defaults)
+        feedQueue()
+    }
+
+    private func feedQueue() {
+        guard queueFeeder.isFed, let session = librarySession else { return }
+        let playing = storedSnapshot.nowPlaying
+        let entries = playing?.queueEntries ?? []
+        let index = playing?.currentEntryIndex.flatMap { entries.indices.contains($0) ? $0 : nil }
+        queueFeeder.queueChanged(DulcetQueueFeeder.Queue(
+            songs: index == nil ? [] : entries.filter { !$0.isAutoplay }.map(\.track.id),
+            playing: index.map { entries[...$0].filter { !$0.isAutoplay }.count - 1 } ?? 0,
+            repeatsAll: playing?.repeatMode == .all,
+            entries: entries.map(\.id), playingEntry: index ?? 0
+        ), in: session) { [weak self] change in
+            switch change {
+            case let .add(tracks):
+                self?.source.send(.editQueue(.playLater(DulcetQueueAddition(
+                    tracks: tracks, sourceKind: .library, sourceID: nil, sourceDisplayName: DulcetStrings.library))))
+            case let .drop(entry): self?.source.send(.editQueue(.remove(entry)))
+            }
+        }
     }
 
     /// Whether `next` differs from `previous` only in the playing track's elapsed time. An

@@ -554,8 +554,11 @@ extension DulcetPresentationStore {
 
     /// A song tapped in Songs, of the server or of a picked library: it plays with those around it,
     /// never the whole list (spec §14.1).
-    func playSong(_ track: DulcetTrack, inSongs songs: [DulcetTrack], sourceName: String) {
-        playReaderTracks(songs.songsRun(around: track), startingAt: track, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+    /// The songs after those follow as the queue runs low: from `list` where there is one, else from My Library.
+    func playSong(_ track: DulcetTrack, inSongs songs: [DulcetTrack], of list: DulcetLibraryQuery? = nil, sourceName: String) {
+        let run = songs.songsRun(around: track)
+        playReaderTracks(run, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+        if let session = librarySession { queueFeeder.begin(list.map { .songs($0) } ?? .myLibrary, queued: run, in: session) }
     }
 
     /// An album's or a playlist's tracks, read from the reader, then played or queued.
@@ -646,23 +649,25 @@ extension DulcetPresentationStore {
     func playAlbums(from model: DulcetLibraryWindowModel, sourceName: String) {
         guard let window = model.window else { return }
         if window.leadingOffset == 0 {
-            playAlbums(window.items, sourceName: sourceName)
+            playAlbums(window.items, of: model.query, sourceName: sourceName)
         } else {
             librarySession?.resolveTracks(of: model.query) { [weak self] _, first in
-                self?.playAlbums(first.items, sourceName: sourceName)
+                self?.playAlbums(first.items, of: model.query, sourceName: sourceName)
             }
         }
     }
 
-    private func playAlbums(_ albums: [DulcetReaderItem], sourceName: String) {
-        let queries = albums.prefix(Self.playedAlbumsLimit).compactMap(\.trackListQuery)
+    private func playAlbums(_ albums: [DulcetReaderItem], of list: DulcetLibraryQuery, sourceName: String) {
+        let first = albums.prefix(Self.playedAlbumsLimit)
+        let queries = first.compactMap(\.trackListQuery)
         var read: [Int: [DulcetTrack]] = [:]
         for (position, query) in queries.enumerated() {
             librarySession?.resolveTracks(of: query) { [weak self] tracks, _ in
                 read[position] = tracks
-                guard read.count == queries.count else { return }
-                self?.playReaderTracks(queries.indices.flatMap { read[$0] ?? [] },
-                    sourceKind: .library, sourceID: nil, sourceName: sourceName)
+                guard read.count == queries.count, let self, let last = first.last else { return }
+                let queued = queries.indices.flatMap { read[$0] ?? [] }
+                self.playReaderTracks(queued, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+                if let session = self.librarySession { self.queueFeeder.begin(.albums(list, after: last.id), queued: queued, in: session) }
             }
         }
     }
@@ -672,7 +677,7 @@ extension DulcetPresentationStore {
         guard let window = model.window else { return }
         let play: @MainActor ([DulcetTrack]) -> Void = { [weak self] tracks in
             guard let first = tracks.first else { return }
-            self?.playSong(first, inSongs: tracks, sourceName: sourceName)
+            self?.playSong(first, inSongs: tracks, of: model.query, sourceName: sourceName)
         }
         if window.leadingOffset == 0 {
             play(window.playableTracks)
