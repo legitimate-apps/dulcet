@@ -430,7 +430,28 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
     )
 }
 
-internal fun LibraryPublication.toApple(providerInstanceId: String, sequence: Int): AppleLibraryWindowPublication =
+/**
+ * One screen's rows as last published, and their Apple copies. A download or a favorite changes one
+ * row of a list that may hold 10,000: every other row keeps its object.
+ */
+internal class AppleReaderRows(private val items: List<LibraryItem> = emptyList(), val apple: List<AppleLibraryReaderItem> = emptyList()) {
+    fun next(items: List<LibraryItem>, providerInstanceId: String): AppleReaderRows {
+        // Asked for only once a row is not where it was.
+        val places by lazy(LazyThreadSafetyMode.NONE) {
+            buildMap { this@AppleReaderRows.items.forEachIndexed { index, item -> put(item.rawId, index) } }
+        }
+        return AppleReaderRows(items, items.mapIndexed { index, item ->
+            val before = if (this.items.getOrNull(index)?.rawId == item.rawId) index else places[item.rawId]
+            if (before != null && this.items[before] == item) apple[before] else item.toApple(providerInstanceId)
+        })
+    }
+}
+
+internal fun LibraryPublication.toApple(
+    providerInstanceId: String,
+    sequence: Int,
+    rows: List<AppleLibraryReaderItem> = items.map { it.toApple(providerInstanceId) },
+): AppleLibraryWindowPublication =
     AppleLibraryWindowPublication(
         sequence = sequence,
         freshness = freshness.toApple(),
@@ -438,7 +459,7 @@ internal fun LibraryPublication.toApple(providerInstanceId: String, sequence: In
         total = total,
         leadingOffset = leadingOffset,
         header = header?.toApple(providerInstanceId),
-        items = items.map { it.toApple(providerInstanceId) },
+        items = rows,
         itemsState = itemsState.appleKind(),
         order = order.appleKind(),
         anchorRawId = anchor?.itemRawId,

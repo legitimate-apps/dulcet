@@ -1205,7 +1205,9 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
         )
     }
 
-    nonisolated static func copy(_ publication: AppleLibraryWindowPublication) -> DulcetLibraryWindow {
+    nonisolated static func copy(
+        _ publication: AppleLibraryWindowPublication, items: [DulcetReaderItem]? = nil
+    ) -> DulcetLibraryWindow {
         DulcetLibraryWindow(
             sequence: Int(publication.sequence),
             freshness: copy(publication.freshness),
@@ -1213,7 +1215,7 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
             total: publication.total?.intValue,
             leadingOffset: Int(publication.leadingOffset),
             header: publication.header.flatMap(copy(_:)),
-            items: publication.items.compactMap(copy(_:)),
+            items: items ?? publication.items.compactMap(copy(_:)),
             itemsState: publication.itemsState,
             order: publication.order,
             anchorRawID: publication.anchorRawId,
@@ -1291,17 +1293,41 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
     }
 }
 
-// Unchecked because its one stored property is an immutable main-actor closure, and the facade
-// delivers on the main thread (spec §16.18), where the closure is entered.
+// Unchecked: the closure is immutable and entered on the main thread, where the facade delivers
+// (spec §16.18); `rows` and `copies` are used only on the reader's thread; the lock guards the rest.
 private final class DulcetCoreWindowListener: NSObject, AppleLibraryWindowListener, @unchecked Sendable {
     private let handler: @MainActor (DulcetLibraryWindow) -> Void
+    /// The last publication's rows and their copies. The core hands out the same object for a row
+    /// that did not change, and one of these is held as long as it is compared.
+    private var rows: [AppleLibraryReaderItem] = []
+    private var copies: [DulcetReaderItem?] = []
+    private let lock = NSLock()
+    private var prepared: [Int32: DulcetLibraryWindow] = [:]
 
     init(handler: @escaping @MainActor (DulcetLibraryWindow) -> Void) {
         self.handler = handler
     }
 
+    func prepareWindowPublication(publication: AppleLibraryWindowPublication) {
+        let rows = publication.items
+        var places: [ObjectIdentifier: Int]?
+        let copies = rows.enumerated().map { index, row -> DulcetReaderItem? in
+            if index < self.rows.count, self.rows[index] === row { return self.copies[index] }
+            if places == nil {
+                places = Dictionary(self.rows.enumerated().map { (ObjectIdentifier($1), $0) }, uniquingKeysWith: { first, _ in first })
+            }
+            return places?[ObjectIdentifier(row)].map { self.copies[$0] } ?? DulcetCoreLibraryReader.copy(row)
+        }
+        (self.rows, self.copies) = (rows, copies)
+        let window = DulcetCoreLibraryReader.copy(publication, items: copies.compactMap { $0 })
+        lock.withLock { prepared[publication.sequence] = window }
+    }
+
     func onWindowPublication(publication: AppleLibraryWindowPublication) {
-        let window = DulcetCoreLibraryReader.copy(publication)
+        let window = lock.withLock {
+            defer { prepared = prepared.filter { $0.key > publication.sequence } }
+            return prepared[publication.sequence]
+        } ?? DulcetCoreLibraryReader.copy(publication)
         MainActor.assumeIsolated { handler(window) }
     }
 }
