@@ -581,8 +581,33 @@ internal class MyLibrary(
             lastError = (outcome as? MyLibraryRefreshOutcome.Failed)?.error
             refreshedThisSession = refreshedThisSession || outcome !is MyLibraryRefreshOutcome.Failed
             changed()
+            if (outcome !is MyLibraryRefreshOutcome.Failed) reader.scope.launch { guardedSuspend { readArtistPictures() } }
             outcome
         }
+    }
+
+    private val picturesAskedFor = mutableSetOf<String>()
+
+    /**
+     * An artist who is here only for a song or an album is known by the name in its credits, which carry
+     * no picture. One `getArtists` answers for all of them, and each is asked for once.
+     */
+    private suspend fun readArtistPictures() {
+        if (!reader.online || availability() != MyLibraryAvailability.Available) return
+        val missing = snapshot(MyLibrarySort.RecentlyAdded).artists.filter { it.record.artworkKey == null }
+            .mapTo(mutableSetOf()) { it.record.rawId }.apply { removeAll(picturesAskedFor) }
+        if (missing.isEmpty()) return
+        picturesAskedFor += missing
+        val sent = try {
+            reader.sendChecked("getArtists", emptyMap())
+        } catch (_: LibraryRequestFailure) {
+            // Another refresh asks again.
+            picturesAskedFor -= missing
+            return
+        }
+        val artists = parseReaderArtists(sent.response.body).filter { it.rawId in missing }
+        reader.cache.writeEntities(CacheWriteStamp(sent.issueSeq, reader.cache.now(), null), CacheEntitySource.ListPage, CacheEntities(artists = artists))
+        if (artists.any { it.artworkKey != null }) changed()
     }
 
     /**
@@ -880,15 +905,15 @@ internal class MyLibrary(
             syncState = syncState,
             lastError = if (syncState == MyLibrarySyncState.Offline) null else lastError,
             lastReadAtWall = state?.readAtWall,
-            albums = reader.applyMyLibraryCategory(albums.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = true)), "myLibrary.albums", { it.record.rawId }, { it.rank }, if (sort == MyLibrarySort.RecentlyAdded) "recentlyAdded" else "title") { entry ->
+            albums = ordered(sort, albums.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = true)), "myLibrary.albums", { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Album(r.rawId, r.title, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.year, r.genre, r.durationMilliseconds, r.songCount, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, false, r.releaseTypes, r.originalReleaseDate, discographyGroup(r.releaseTypes), r.releaseDate)
             },
-            artists = reader.applyMyLibraryCategory(artists.sortedWith(order(sort, { it.rank }, { it.record.name }, { it.record.rawId }, stripArticles = true)), "myLibrary.artists", { it.record.rawId }, { it.rank }, if (sort == MyLibrarySort.RecentlyAdded) "recentlyAdded" else "title") { entry ->
+            artists = ordered(sort, artists.sortedWith(order(sort, { it.rank }, { it.record.name }, { it.record.rawId }, stripArticles = true)), "myLibrary.artists", { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Artist(r.rawId, r.name, r.albumCount, r.artworkKey, r.userState.starred, r.userState.userRating)
             },
-            songs = reader.applyMyLibraryCategory(songs.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = false)), "myLibrary.songs", { it.record.rawId }, { it.rank }, if (sort == MyLibrarySort.RecentlyAdded) "recentlyAdded" else "title") { entry ->
+            songs = ordered(sort, songs.sortedWith(order(sort, { it.rank }, { it.record.title }, { it.record.rawId }, stripArticles = false)), "myLibrary.songs", { it.record.rawId }, { it.rank }) { entry ->
                 val r = entry.record
                 LibraryItem.Track(r.rawId, r.title, r.albumRawId, r.albumTitle, r.credits.firstOrNull()?.name, r.credits.firstOrNull()?.artistRawId, r.discNumber, r.trackNumber, r.durationMilliseconds, r.sourceContainer, r.artworkKey, r.userState.starred, r.userState.userRating, r.userState.playCount, reader.trackPlayability(r.rawId, downloads.local), false, atmos = r.atmos,
                 trackGainDb = r.trackGainDb, trackPeak = r.trackPeak)
@@ -903,6 +928,11 @@ internal class MyLibrary(
             playlistLibraries = state?.playlistLibraries,
         )
     }
+
+    /** Recently Added is newest first whatever order and filter were chosen on the pages of one kind. */
+    private fun <T> ordered(
+        sort: MyLibrarySort, items: List<T>, category: String, id: (T) -> String, rank: (T) -> Long, item: (T) -> LibraryItem,
+    ): List<T> = if (sort == MyLibrarySort.RecentlyAdded) items else reader.applyMyLibraryCategory(items, category, id, rank, item = item)
 
     private fun <T> order(sort: MyLibrarySort, rank: (T) -> Long, name: (T) -> String, id: (T) -> String, stripArticles: Boolean): Comparator<T> = when (sort) {
         MyLibrarySort.RecentlyAdded -> compareByDescending<T> { rank(it) }.thenBy { id(it) }

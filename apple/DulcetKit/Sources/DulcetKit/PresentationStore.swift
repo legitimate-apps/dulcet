@@ -388,6 +388,12 @@ public final class DulcetPresentationStore {
     public var myLibraryAvailable: Bool { librarySession?.myLibrary.availability == .available }
     /// There are two libraries, the person's own and the server's, so the server's music is named and added apart.
     public var libraryIsPicked: Bool { myLibraryAvailable }
+#if os(macOS) || os(iOS)
+    /// What is folded in the sidebar and on the Library page, kept on this device.
+    var foldedLists = DulcetFoldedLists.saved { didSet { DulcetFoldedLists.saved = foldedLists } }
+#endif
+    /// How much music is on the server.
+    let serverCounts = DulcetServerLibraryCounts()
     /// Whether Search asks the person's server or Everywhere. Kept here with the query, because a
     /// window that changes width can rebuild Search's views.
     var searchScope = DulcetDiscoverSearchScope.server
@@ -443,6 +449,10 @@ public final class DulcetPresentationStore {
         pageWillShow?()
     }
     var findInPage: DulcetMacFindInPage?
+    /// Counts View > Refresh; the page on screen answers a change.
+    var pageRefreshes = 0
+    /// How many pages on screen answer it.
+    var refreshablePages = 0
     /// Dulcet's own volume on the Mac.
     @ObservationIgnored public let playerVolume = DulcetMacPlayerVolume()
     /// What the player bar has open beside the page.
@@ -1233,14 +1243,14 @@ public final class DulcetPresentationStore {
         readerArrival = nil
     }
 
-    /// The sidebar row for a section. The server's albums, artists and genres have none while the
-    /// Library holds what the person added: they are in New.
+    /// The sidebar row for a section. Albums, artists and genres are the server's where the person has a
+    /// library of their own beside it.
     private func libraryRow(for section: DulcetLibrarySection) -> DulcetReaderRoute? {
         switch section {
         case .home: nil
-        case .albums: libraryIsPicked ? nil : .myLibrarySection(.albums)
-        case .artists: libraryIsPicked ? nil : .myLibrarySection(.artists)
-        case .genres: libraryIsPicked ? nil : .section(.genres)
+        case .albums: myLibraryAvailable ? .serverSection(.albums) : .myLibrarySection(.albums)
+        case .artists: myLibraryAvailable ? .serverSection(.artists) : .myLibrarySection(.artists)
+        case .genres: .section(.genres)
         case .playlists: .myLibrarySection(.playlists)
         case .favourites: .section(.favourites)
         }

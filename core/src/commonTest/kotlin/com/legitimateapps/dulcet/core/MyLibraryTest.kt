@@ -26,6 +26,9 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
     var shows: String = "added"
     var atmosSongId: String? = null
 
+    /** `getArtists` names a picture for every artist; song and album credits never do. */
+    var artistPictures = false
+
     /** Overrides extension discovery only, leaving the supported library and writes intact. */
     var detectionResponse: LibraryEndpointResponse? = null
 
@@ -87,6 +90,10 @@ internal class DulcetLibraryTestServer(val inner: SessionTestServer = SessionTes
     override suspend fun request(endpoint: String, parameters: Map<String, String>): LibraryEndpointResponse {
         requests += SessionTestServer.Request(endpoint, parameters)
         return when (endpoint) {
+            "getArtists" -> inner.request(endpoint, parameters).let { answer ->
+                if (!artistPictures) return answer
+                answer.copy(body = answer.body.replace(Regex("\"id\":\"([^\"]+)\"")) { "${it.value},\"coverArt\":\"ar-${it.groupValues[1]}\"" })
+            }
             "getOpenSubsonicExtensions" -> when {
                 detectionResponse != null -> detectionResponse!!
                 else -> envelope(
@@ -528,6 +535,35 @@ class MyLibraryTest {
         assertEquals(MyLibraryMembership.Partial, session.myLibrary.membership(LibraryEntityRef(LibraryEntityKind.Album, albumId(7))))
         assertEquals(MyLibraryMembership.NotAdded, session.myLibrary.membership(LibraryEntityRef(LibraryEntityKind.Album, albumId(9))))
         assertEquals(MyLibrarySyncState.Current, recent.syncState)
+    }
+
+    @Test
+    fun recentlyAddedStaysNewestFirstWhateverTheAlbumsPageIsSortedBy() = sessionTest { env ->
+        val server = DulcetLibraryTestServer()
+        listOf(3, 5, 1).forEach { server.serverAdd("album", albumId(it)) }
+        val session = online(session(env, server))
+        session.myLibrary.refresh()
+        session.reader.cache.setLibraryCategory("myLibrary.albums", "title", "favorites")
+        assertEquals(listOf(albumId(1), albumId(5), albumId(3)), session.myLibrary.snapshot(MyLibrarySort.RecentlyAdded).albumIds())
+        assertEquals(emptyList(), session.myLibrary.snapshot(MyLibrarySort.Alphabetical).albumIds(), "control: the Albums page takes the filter")
+        session.reader.cache.setLibraryCategory("myLibrary.albums", "title", "all")
+        assertEquals(listOf(albumId(1), albumId(3), albumId(5)), session.myLibrary.snapshot(MyLibrarySort.Alphabetical).albumIds())
+    }
+
+    @Test
+    fun artistsKnownOnlyFromCreditsGetTheirPicturesInOneRead() = sessionTest { env ->
+        val server = DulcetLibraryTestServer().apply { artistPictures = true }
+        server.serverAdd("song", "${albumId(7)}-track-0")
+        val session = online(session(env, server))
+        val before = server.count("getArtists")
+        session.myLibrary.refresh()
+        assertEquals(listOf(null), session.myLibrary.snapshot(MyLibrarySort.Alphabetical).artists.map { it.record.artworkKey }, "control: credits carry none")
+        advanceUntilIdle()
+        val artist = session.myLibrary.snapshot(MyLibrarySort.Alphabetical).artists.single().record
+        assertEquals("ar-${artist.rawId}", artist.artworkKey)
+        session.myLibrary.refresh()
+        advanceUntilIdle()
+        assertEquals(before + 1, server.count("getArtists"), "asked for once")
     }
 
     @Test

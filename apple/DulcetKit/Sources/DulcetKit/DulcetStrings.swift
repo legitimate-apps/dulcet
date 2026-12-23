@@ -24,6 +24,9 @@ enum DulcetStrings {
     }
     static let myLibraryTitle = text("myLibrary.title", "My Library")
     static let serverLibraryTitle = text("serverLibrary.title", "Server Library")
+    static func libraryLine(_ library: String, _ count: String) -> String { formatted("library.line", "%1$@ \u{00B7} %2$@", library, count) }
+    static func fold(_ list: String) -> String { formatted("library.fold", "Hide %@", list) }
+    static func unfold(_ list: String) -> String { formatted("library.unfold", "Show %@", list) }
     static let myLibraryAlbums = text("myLibrary.albums", "Library Albums")
     static let myLibraryArtists = text("myLibrary.artists", "Library Artists")
     static let loadingAllAlbums = text("reader.loadingAllAlbums", "Loading all albums…")
@@ -745,12 +748,13 @@ enum DulcetStrings {
     static let findInSongs = text("find.songs", "Find in Songs")
     static let findInAlbum = text("find.album", "Find in Album")
     static let findInAlbums = text("find.albums", "Find in Albums")
+    static let findInRecentlyAdded = text("find.recentlyAdded", "Find in Recently Added")
     static let findInArtists = text("find.artists", "Find in Artists")
+    static let findInFavorites = text("find.favorites", "Find in Favorites")
     static let findInPlaylist = text("find.playlist", "Find in Playlist")
     static let findInPlaylists = text("find.playlists", "Find in All Playlists")
     static let readerGenres = text("reader.section.genres", "Genres")
     static let readerPlaylists = text("reader.section.playlists", "Playlists")
-    static let playlistsAll = text("reader.playlists.all", "All Playlists")
     static let readerFavorites = text("reader.section.favorites", "Favorites")
     static let readerSongs = text("reader.section.songs", "Songs")
     static let readerRecentlyAdded = text("reader.home.recentlyAdded", "Recently Added")
@@ -873,6 +877,7 @@ enum DulcetStrings {
         case .artists: pluralized("reader.count.artists", fallback: "%d artists", count: count)
         case .tracks: pluralized("reader.count.tracks", fallback: "%d songs", count: count)
         case .playlists: pluralized("reader.count.playlists", fallback: "%d playlists", count: count)
+        case .genres: pluralized("reader.count.genres", fallback: "%d genres", count: count)
         case .items: pluralized("reader.count.items", fallback: "%d items", count: count)
         }
     }
@@ -1119,6 +1124,7 @@ enum DulcetReaderCountKind {
     case artists
     case tracks
     case playlists
+    case genres
     case items
 }
 

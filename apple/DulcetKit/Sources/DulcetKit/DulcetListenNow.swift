@@ -81,7 +81,7 @@ struct DulcetListenNowView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var body: some View {
         let page = store.librarySession?.homePage
-        DulcetReaderPage(title: DulcetSidebarDestination.listenNow.windowTitle, sectionSpacing: 0) { width in
+        DulcetReaderPage(title: DulcetSidebarDestination.listenNow.windowTitle, sectionSpacing: 0, titleHeadsPage: true) { width in
             if let page { content(page, width: width) }
         }
         .preference(key: DulcetListenNowShelfItems.self, value: page?.drawn.mapValues(\.items) ?? [:])
@@ -89,15 +89,7 @@ struct DulcetListenNowView: View {
 #if !os(tvOS)
         .refreshable { await page?.refresh() }
 #endif
-#if os(macOS)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(DulcetStrings.homeRefresh, systemImage: "arrow.clockwise") { Task { await page?.refresh() } }
-                    .keyboardShortcut("r", modifiers: .command)
-                    .accessibilityIdentifier("dulcet.listenNow.refresh")
-            }
-        }
-#endif
+        .dulcetMacRefresh { Task { await page?.refresh() } }
         .accessibilityIdentifier("dulcet.listenNow")
         // The status comes by itself, so over shelves it floats. A Home with none says it at the top.
         .dulcetAccountStatusBar(serverReadFailed: page?.serverReadFailed == true, floats: page?.statusFloats == true)

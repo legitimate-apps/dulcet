@@ -1112,6 +1112,14 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .accessibilityIdentifier(selection.identifier)
             } else {
 #if os(macOS)
+                if let libraryQuickTarget {
+                    DulcetMyLibraryButton(
+                        target: libraryQuickTarget,
+                        albumRawID: store.libraryAlbumID(for: track)?.rawID,
+                        style: .inline,
+                        itemTitle: track.title
+                    )
+                }
                 DulcetMacRowMore(title: track.title, pair: drawnSurface.secondaryPair,
                                  identifier: moreIdentifier) {
                     trackMenuItems
@@ -1356,7 +1364,12 @@ struct DulcetTrackRow<Trailing: View>: View {
             titleStack
             Spacer(minLength: DulcetSpacing.xs)
 #endif
+#if os(macOS)
+            // In a list with columns the slot stays, or the columns before it would move over.
+            if macList != nil { ZStack { statusGlyph }.frame(width: DulcetMetrics.trailingStatusSlotWidth) } else { statusSlot }
+#else
             statusSlot
+#endif
             durationOrOffline
         }
     }
@@ -1394,8 +1407,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         }
     }
 
-    /// A fixed-width slot before the duration, empty without a status, so every duration in a
-    /// list ends on one edge.
+    /// A fixed-width slot before the duration. Without a status there is no slot: no glyph is no view.
     private var statusSlot: some View {
         statusGlyph
             .frame(width: DulcetMetrics.trailingStatusSlotWidth)

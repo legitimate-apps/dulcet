@@ -346,12 +346,13 @@
 "find.songs" = "Find in Songs";
 "find.album" = "Find in Album";
 "find.albums" = "Find in Albums";
+"find.favorites" = "Find in Favorites";
+"find.recentlyAdded" = "Find in Recently Added";
 "find.artists" = "Find in Artists";
 "find.playlist" = "Find in Playlist";
 "find.playlists" = "Find in All Playlists";
 "reader.section.genres" = "Genres";
 "reader.section.playlists" = "Playlists";
-"reader.playlists.all" = "All Playlists";
 "reader.section.favorites" = "Favorites";
 "reader.section.songs" = "Songs";
 "reader.home.recentlyAdded" = "Recently Added";
@@ -454,6 +455,9 @@
 "myLibrary.songs" = "Songs";
 "myLibrary.title" = "My Library";
 "serverLibrary.title" = "Server Library";
+"library.line" = "%1$@ · %2$@";
+"library.fold" = "Hide %@";
+"library.unfold" = "Show %@";
 "myLibrary.albums" = "Library Albums";
 "myLibrary.artists" = "Library Artists";
 "reader.loadingAllAlbums" = "Loading all albums…";
@@ -742,7 +746,7 @@
 "reader.page.refreshFailed" = "Couldn’t refresh · %@";
 
 "discover.sectionUnavailable" = "Couldn’t load this section.";
-"discover.wishlistEmptyBody" = "Add a wish from Discover to follow music you’d like in your library.";
+"discover.wishlistEmptyBody" = "Music you ask for shows up here.";
 "discover.wishlistFilters" = "Filter Wishlist";
 "discover.wishlistRefresh" = "Refresh Wishlist";
 "discover.wishlistNoMatches" = "No Matching Wishes";

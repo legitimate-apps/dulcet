@@ -128,6 +128,8 @@ extension DulcetMetrics {
     /// The Mac sidebar's symbol column, and a playlist's cover in it.
     static let macSidebarIconColumnWidth: CGFloat = 24
     static let macSidebarArtworkSize: CGFloat = 20
+    /// The arrow that folds a list in the Mac sidebar, and the + beside it.
+    static let macSidebarControlWidth: CGFloat = 22
     /// The Mac's player bar, as wide and tall as Music's. Its song area keeps room for a few words.
     static let macPlayerBarMaxWidth: CGFloat = 700
     static let macPlayerBarButtonSize: CGFloat = 32
@@ -144,6 +146,11 @@ extension DulcetMetrics {
     /// The Mac's Songs table: rows and type as dense as Music's, before Dynamic Type scaling.
     static let macSongTableRowHeight: CGFloat = 22
     static let macSongTableFontSize: CGFloat = 12
+    static let macFavoriteTileWidth: CGFloat = 150
+    static let macPageHeadingSize: CGFloat = 34
+    static let macPageHeadingLineHeight: CGFloat = 41
+    /// How far a page's heading reaches up into the page's margin, to stand as close under the toolbar as Music's.
+    static let macPageHeadingRise: CGFloat = 24
     /// A playlist's songs on the Mac, in columns once the page is wide enough: what Artist and Album take of
     /// it. The system's list keeps `macListRowMargin` free on both sides of a row by itself.
     static let macListColumnsMinWidth: CGFloat = 620
