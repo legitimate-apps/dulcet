@@ -124,8 +124,8 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     private var headingHeight: CGFloat = 0
     /// The outline is being changed to match the store, so what it reports is not the person's.
     private var isMatching = false
-    /// The click under way changed the row, so its action must not count as a second click on it.
-    private var clickChangedRow = false
+    /// The row that was lit when the mouse button went down: only a click on that one is a second click.
+    private var rowLitBeforeClick = -1
 
     fileprivate func show(_ updated: [DulcetMacSidebarSection], collapsed: Set<DulcetMacSidebarSection.ID>,
                           selection: DulcetMacSidebarRow?, rowHeight: CGFloat, headingHeight: CGFloat) {
@@ -236,18 +236,16 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
         (item as? DulcetMacSidebarNode)?.entryID.flatMap { entries[$0]?.title }
     }
 
-    fileprivate func clickBegins() { clickChangedRow = false }
+    fileprivate func clickBegins(in outline: NSOutlineView) { rowLitBeforeClick = outline.selectedRow }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isMatching, let outline, let entry = node(atRow: outline.selectedRow)?.entryID else { return }
-        clickChangedRow = NSApp.currentEvent?.type == .leftMouseDown
         onChoose(entry.row)
     }
 
     /// The end of a click on any row. One on the row that was already lit returns it to its first page.
     @objc fileprivate func clicked(_ sender: NSOutlineView) {
-        guard !clickChangedRow, let entry = node(atRow: sender.clickedRow)?.entryID,
-              sender.clickedRow == sender.selectedRow else { return }
+        guard sender.clickedRow == rowLitBeforeClick, let entry = node(atRow: sender.clickedRow)?.entryID else { return }
         onChoose(entry.row)
     }
 
@@ -262,7 +260,7 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 
 final class DulcetMacSidebarOutlineView: NSOutlineView {
     override func mouseDown(with event: NSEvent) {
-        (delegate as? DulcetMacSidebarCoordinator)?.clickBegins()
+        (delegate as? DulcetMacSidebarCoordinator)?.clickBegins(in: self)
         super.mouseDown(with: event)
     }
 
