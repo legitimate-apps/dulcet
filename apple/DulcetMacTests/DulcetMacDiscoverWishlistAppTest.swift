@@ -103,8 +103,6 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     }
     private func search(_ query: String = "Fixture", in app: HostedApp) async throws {
         try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.search")
-        // Switching scopes also returns a retained metadata page to the query root.
-        if let local = app.firstElement(where: { app.label($0) == "Your server" }) { try app.press(local, named: "Your server") }
         let everywhere = try await app.element(timeout: .seconds(15), described: "Everywhere") { app.label($0) == "Everywhere" }
         try app.press(everywhere, named: "Everywhere")
         try await type(query, in: app)
@@ -117,23 +115,9 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         try app.sendText(text)
     }
     private func item(_ title: String, in app: HostedApp) async throws -> Any {
-        try await reveal(title, in: app) {
+        try await app.reveal(title) {
             (app.identifier($0) ?? "").hasPrefix("discover.item.") && (app.label($0) ?? "").hasPrefix(title)
         }
-    }
-    private func reveal(_ title: String, in app: HostedApp, where matches: (Any) -> Bool) async throws -> Any {
-        for delta in [Int32(-500), Int32(500)] {
-            for _ in 0..<14 {
-                if let element = app.firstElement(where: matches) {
-                    let frame = try app.frame(element)
-                    if app.contentScreenFrame.contains(NSPoint(x: frame.midX, y: frame.midY)) { return element }
-                }
-                try await app.scrollDetail(by: delta)
-                try await Task.sleep(for: .milliseconds(150))
-            }
-        }
-        XCTFail("Could not reveal \(title) through the native detail scroll view")
-        throw HostedAppError.unexpected(title)
     }
     private func open(_ title: String, in app: HostedApp) async throws {
         try app.press(try await item(title, in: app), named: title)
@@ -157,7 +141,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         XCTFail("Server wish \(title) did not reach count \(count)"); throw HostedAppError.unexpected(title)
     }
     private func row(_ title: String, in app: HostedApp) async throws -> Any {
-        try await reveal("Wishlist row \(title)", in: app) {
+        try await app.reveal("Wishlist row \(title)") {
             (app.identifier($0) ?? "").hasPrefix("wishlist.row.") && app.containsLabel(title, in: $0)
         }
     }
@@ -370,7 +354,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         _ = try await item("Fixture Album 00", in: app)
         let busy = try await scenario("rate-limit-120")
         try await type("Fixture new", in: app)
-        let retry = try await reveal("rate-limit Retry", in: app) { app.identifier($0) == "discover.retry" }
+        let retry = try await app.reveal("rate-limit Retry") { app.identifier($0) == "discover.retry" }
         XCTAssertFalse(app.isAccessibilityEnabled(retry)); try await effect("rate-limit-120", revision: busy)
         try await capture("Search-Busy", app); app.close(); try await scenario("normal")
         let baseline = try await control("baseline")
@@ -482,7 +466,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     }
 
     private func shelfElement(_ id: String, in app: HostedApp) async throws -> Any {
-        try await reveal(id, in: app) { app.identifier($0) == id }
+        try await app.reveal(id) { app.identifier($0) == id }
     }
     /// `launch` ends on Albums, a page of New, and choosing New again keeps that page open.
     private func newRoot(_ app: HostedApp) async throws {
@@ -522,7 +506,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         try await capture("Shelves-Mixed", app)
         try app.press(try await shelfElement("discover.shelf.trendingArtists.all", in: app), named: "See all artists")
         _ = try await app.element(identifiedBy: "discover.shelfList.trendingArtists", timeout: .seconds(20))
-        let wish = try await reveal("shelf wish", in: app) {
+        let wish = try await app.reveal("shelf wish") {
             (app.identifier($0) ?? "").hasPrefix("discover.shelfList.trendingArtists.item.") && (app.identifier($0) ?? "").hasSuffix(".wish")
         }
         try app.press(wish, named: "Wish for artist")
@@ -538,7 +522,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         } while ContinuousClock.now < deadline
         XCTAssertTrue(rows.contains { ($0["source"] as? [String: Any])?["type"] as? String == "shelf" && ($0["source"] as? [String: Any])?["id"] as? String == "trendingArtists" })
         try app.press(try await shelfElement("discover.shelfList.trendingArtists.more", in: app), named: "Load more artists")
-        _ = try await reveal("artist tail", in: app) { (app.label($0) ?? "").hasPrefix("Fixture Artist 23") }
+        _ = try await app.reveal("artist tail") { (app.label($0) ?? "").hasPrefix("Fixture Artist 23") }
         XCTAssertNil(app.firstElement { app.identifier($0) == "discover.shelfList.trendingArtists.more" })
         try await capture("Shelves-Artists-Tail", app)
         print("DISCOVER_SHELVES_MAC mixed=true shelfPaging=24 shelfSource=trendingArtists")
@@ -550,7 +534,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         let id = "00000258-1111-4111-8111-111111111111"
         _ = try await app.element(identifiedBy: "discover.playlists.item." + id, timeout: .seconds(30))
         try app.press(try await shelfElement("discover.playlists.more", in: app), named: "Load more public playlists")
-        _ = try await reveal("public playlist tail", in: app) { (app.label($0) ?? "").contains("Fixture Public Mix 23") }
+        _ = try await app.reveal("public playlist tail") { (app.label($0) ?? "").contains("Fixture Public Mix 23") }
         XCTAssertNil(app.firstElement { app.identifier($0) == "discover.playlists.more" })
         try await capture("Shelves-Public-Playlists-Tail", app)
         let summary = try await shelfElement("discover.playlists.item." + id, in: app)
@@ -673,9 +657,9 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
             let selector = NSSelectorFromString("isAccessibilityFocused")
             return current.responds(to: selector) && (current.value(forKey: "accessibilityFocused") as? Bool == true)
         }
-        func send(_ characters: String, code: UInt16) throws {
+        func send(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) throws {
             for type in [NSEvent.EventType.keyDown, .keyUp] {
-                let event = try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: app.window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+                let event = try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: app.window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
                 NSApp.sendEvent(event)
             }
         }
@@ -688,6 +672,16 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         guard current.responds(to: setter) else { throw HostedAppError.unexpected("keyboard focus unavailable") }
         current.setValue(true, forKey: "accessibilityFocused")
         try await waitUntil(timeout: .seconds(3), "Native keyboard focus must reach \(identifier)") { focused() }
+        // Space is play and pause everywhere but on a control Tab reached (spec §18.9), so arrive the
+        // way a person does: back to the control before this one, then onto it with Tab.
+        try send("\u{19}", code: 48, modifiers: .shift)
+        try await waitUntil(timeout: .seconds(3), "Shift-Tab must leave \(identifier)") { !focused() }
+        // Before a page's first control stand the window's own: from the sidebar the toolbar comes first.
+        for _ in 0..<12 where !focused() {
+            try send("\t", code: 48)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try await waitUntil(timeout: .seconds(3), "Tab must reach \(identifier)") { focused() }
         print("DISCOVER_MAC_KEYBOARD identifier=\(identifier) focused=\(focused()) keyWindow=\(NSApp.keyWindow === app.window) responder=\(String(describing: app.window.firstResponder))")
         try send(key, code: code)
     }

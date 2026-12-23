@@ -80,7 +80,7 @@ public struct DulcetRootView: View {
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)
         .frame(minWidth: 900, minHeight: 600)
-        .background(DulcetMacSpaceKey())
+        .background(DulcetMacSpaceKey(store: store))
         .modifier(DulcetMacPlaylistDialogs(store: store))
         .dulcetPlainWindowToolbar()
         .tint(.dulcetAccent)

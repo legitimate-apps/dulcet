@@ -8711,6 +8711,14 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — On the Mac, Space presses the control with the focus ring (§18.9).** As in Music (OBSERVED,
+macOS 26.7, with no song to play: the ring was on the player bar's Lyrics button and Space pressed it). A
+control reached with Tab answers Space for as long as it has the keyboard, also after a click elsewhere or
+another key; everywhere else outside a text field Space is play and pause. A page opens without a ring: with
+keyboard navigation on, SwiftUI gave it to a button by itself when the view that had it went away, so Back
+after a click on a song put it on the first album. With VoiceOver on, whatever has the keyboard gets Space,
+and the ring stays where the system puts it.
+
 **2026-12-23 — On Apple an original file's first bytes are fetched once (§12.5).** AVFoundation asks for two
 bytes and then again from zero, and for an original file both questions fetched the same 256 KiB: 1.0 of the
 2.8 s to sound on "LTE" and 4 of 9 s on "3G" (OBSERVED for MP3 on an iPhone with iOS 27.2.1 and its Network
