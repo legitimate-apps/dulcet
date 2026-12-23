@@ -7572,7 +7572,11 @@ struct PlaybackPieceTests {
     func aLargeCoverInAnIndexAtTheEndComesInGrowingPieces() async throws {
         let link = PieceLink(wait: 1.4, bytesPerSecond: 97_000), cover = 6 * 1024 * 1024
         let (file, index) = try await PieceSong.m4a(withACoverOf: cover)
-        let song = PieceSong(link, waitsFrom: .max, file: file, .mp4), events = PlaybackEventRecorder(), engine = engine(link)
+        // The music in between stays away. Answered at once, as here, it can all be in before the player
+        // turns to the index.
+        let song = PieceSong(link, waitsFrom: 512 * Self.kilobyte, file: file, .mp4)
+        song.answers(from: index - 128 * Self.kilobyte)
+        let events = PlaybackEventRecorder(), engine = engine(link)
         defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
         engine.setEventListener { events.append($0) }
         _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan(resource: song.resource, expectedContainer: .mp4)))
