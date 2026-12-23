@@ -4,10 +4,11 @@ import SwiftUI
 /// An artist's page on the Mac: their photo across the column, up under the toolbar, with the name, Play
 /// and Shuffle over its bottom, as in Music. It scrolls away with the page, and the toolbar then takes
 /// the name. Beside the list of artists the page keeps the smaller header.
-struct DulcetMacArtistPhotoPage<Hero: View, Content: View>: View {
+struct DulcetMacArtistPhotoPage<Hero: View, MenuItems: View, Content: View>: View {
     let title: String
     /// Given the photo's height and the toolbar's bottom edge, both from the top of the window.
     @ViewBuilder let hero: (_ height: CGFloat, _ barBottom: CGFloat) -> Hero
+    @ViewBuilder let menu: () -> MenuItems
     @ViewBuilder let content: (CGFloat) -> Content
     @State private var titleInBar = false
 
@@ -40,6 +41,18 @@ struct DulcetMacArtistPhotoPage<Hero: View, Content: View>: View {
         }
         .background(Color.dulcetWindow)
         .dulcetDetailNavigationTitle(title, visible: titleInBar)
+        .toolbar {
+            if !title.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    // On its glass over the photo the symbol turns light or dark with what is behind it;
+                    // a colour set here would hold it to one.
+                    Menu(DulcetStrings.more, systemImage: "ellipsis", content: menu)
+                        .tint(runsUnderToolbar && !titleInBar ? nil : .primary)
+                        .accessibilityLabel(DulcetStrings.more)
+                        .accessibilityIdentifier("dulcet.artist.more")
+                }
+            }
+        }
     }
 }
 

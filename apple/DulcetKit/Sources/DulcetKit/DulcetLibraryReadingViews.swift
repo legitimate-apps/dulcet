@@ -3199,18 +3199,12 @@ struct DulcetReaderArtistPage: View {
                         store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: true)
                     }
                 }
-                .toolbar {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu(DulcetStrings.more, systemImage: "ellipsis") { DulcetReaderItemMenuItems(item: header) }
-                            .dulcetToolbarMenuTint()
-                            .accessibilityLabel(DulcetStrings.more)
-                            .accessibilityIdentifier("dulcet.artist.more")
-                    }
-                }
             } else {
                 // The toolbar's own space while the artist loads, so nothing starts under it.
                 Color.clear.frame(height: barBottom)
             }
+        } menu: {
+            if let header = model.window?.header { DulcetReaderItemMenuItems(item: header) }
         } content: { width in
             if let window = model.window {
                 DulcetArtistTopSongsSection(id: id, model: topSongs)
