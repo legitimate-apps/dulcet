@@ -2582,9 +2582,6 @@ private struct DulcetGoToArtistMenuItems: View {
                 }
             }
         }
-        if let target = targets.first {
-            DulcetCreateStationButton(artistID: target.id, name: target.name, onStart: onNavigate)
-        }
     }
 }
 

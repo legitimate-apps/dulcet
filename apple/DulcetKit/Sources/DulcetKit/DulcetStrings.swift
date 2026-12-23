@@ -98,7 +98,6 @@ enum DulcetStrings {
     static let radioPaused = text("radio.paused", "Paused")
     static let radioTapToPause = text("radio.tapToPause", "Pauses the station")
     static let radioTapToPlay = text("radio.tapToPlay", "Plays the station")
-    static let radioCreateStation = text("radio.createStation", "Create Station")
     static func radioNothingToPlay(_ title: String) -> String { formatted("radio.nothing", "%@ has nothing to play right now.", title) }
     static func radioCouldNotStart(_ title: String) -> String { formatted("radio.failed", "Couldn't start %@.", title) }
     static let homeEmptyTitle = text("home.empty.title", "Nothing Played Yet")

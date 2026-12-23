@@ -1659,7 +1659,6 @@ struct DulcetReaderItemMenuItems: View {
         if item.kind == .album, let artistID = item.artistID {
             Button(DulcetStrings.goToArtist, systemImage: "music.mic") { store.showReaderPage(.artist(artistID)) }
         }
-        if item.kind == .artist { DulcetCreateStationButton(artistID: item.id, name: item.displayTitle) }
         DulcetPlaylistItemMenuItems(item: item, offersDeletion: offersPlaylistDeletion)
     }
 
@@ -1718,7 +1717,6 @@ struct DulcetReaderItemMenuItems: View {
                     store.showReaderPage(.artist(artistID))
                 }
             }
-            if item.kind == .artist { DulcetCreateStationButton(artistID: item.id, name: item.displayTitle) }
             DulcetPlaylistItemMenuItems(item: item, offersDeletion: offersPlaylistDeletion)
         }
     }
