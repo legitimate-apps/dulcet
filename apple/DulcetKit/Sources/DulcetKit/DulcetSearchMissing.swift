@@ -113,7 +113,7 @@ struct DulcetSearchMissing: View {
 #if os(macOS)
                     .contentMargins(.horizontal, DulcetSpacing.lg, for: .scrollContent)
 #else
-                    .scrollDismissesKeyboard(.interactively)
+                    .scrollDismissesKeyboard(.immediately)
 #endif
             } else if isSettled {
                 ContentUnavailableView {

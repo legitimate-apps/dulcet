@@ -3743,6 +3743,8 @@ struct DulcetReaderSearchScreen: View {
     @State private var mine = DulcetReaderSearchModel(inMyLibrary: true)
     /// My Library has nothing for these words, so what the server has stands there instead.
     @State private var showsServerInstead = false
+    /// The words it does that for. While they stand it stays, so adding the first song doesn't take the others away.
+    @State private var serverInsteadFor: String?
 
 #if os(iOS) || os(macOS)
     private var offersScopes: Bool { store.myLibraryAvailable }
@@ -3752,12 +3754,13 @@ struct DulcetReaderSearchScreen: View {
     private var scope: DulcetLibraryPlace { offersScopes ? store.searchScope : .server }
     private var chosen: DulcetReaderSearchModel { scope == .myLibrary ? mine : server }
     private var model: DulcetReaderSearchModel { showsServerInstead ? server : chosen }
+    private struct Found: Equatable { let words: String?; let any: Bool }
     /// Whether My Library has anything; nil while that is still being found out.
-    private var mineFound: Bool? {
+    private var mineFound: Found? {
         guard scope == .myLibrary else { return nil }
         return switch content(of: mine).presentation {
-        case .rows, .idle: true
-        case .noMatches: false
+        case .rows, .idle: Found(words: mine.current?.query, any: true)
+        case .noMatches: Found(words: mine.current?.query, any: false)
         default: nil
         }
     }
@@ -3771,12 +3774,20 @@ struct DulcetReaderSearchScreen: View {
                 if showsServerInstead { server.updateQuery(query) }
             }
             .onChange(of: mineFound) { _, found in
-                guard let found, scope == .myLibrary, showsServerInstead == found else { return }
-                showsServerInstead = !found
-                if found { server.close() } else if let session = store.librarySession { server.open(in: session, query: store.searchQuery) }
+                guard let found, scope == .myLibrary else { return }
+                if !found.any {
+                    serverInsteadFor = found.words
+                    guard !showsServerInstead, let session = store.librarySession else { return }
+                    showsServerInstead = true
+                    server.open(in: session, query: store.searchQuery)
+                } else if showsServerInstead, found.words != serverInsteadFor {
+                    showsServerInstead = false
+                    server.close()
+                }
             }
             .onChange(of: scope) { _, scope in
                 showsServerInstead = false
+                serverInsteadFor = nil
                 (scope == .myLibrary ? server : mine).close()
                 open()
             }
@@ -3841,6 +3852,7 @@ struct DulcetReaderSearchScreen: View {
 #if os(iOS) || os(macOS)
         view.missing = missing
         view.offersAdd = offersScopes
+        view.offersGenres = scope == .server
         view.heading = showsServerInstead ? DulcetLibraryPlace.server.title : nil
 #endif
         return view

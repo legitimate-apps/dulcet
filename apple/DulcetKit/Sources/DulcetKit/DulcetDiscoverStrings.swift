@@ -2,6 +2,7 @@ import Foundation
 
 extension DulcetStrings {
     static let discoverCredit = dynamicText("discover.discoverCredit", fallback: "Data from MusicBrainz and ListenBrainz")
+    static let searchMyLibraryTitle = dynamicText("search.idle.myLibrary", fallback: "Search My Library")
     static let searchNotOnServer = dynamicText("search.missing.title", fallback: "Not on the Server")
     static let searchElsewhereFailed = dynamicText("search.elsewhere.failed", fallback: "Couldn’t Search")
     static let searchShowMore = dynamicText("search.missing.more", fallback: "Show More")

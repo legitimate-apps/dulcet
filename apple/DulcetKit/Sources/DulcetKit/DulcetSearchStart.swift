@@ -23,6 +23,7 @@ enum DulcetSearchStartMetrics {
 /// lead while the field is active, and always on a Mac.
 struct DulcetSearchStart<Words: View, Empty: View>: View {
     let isTyping: Bool
+    var offersGenres = true
     let hasWords: Bool
     let onOpen: (DulcetReaderItem) -> Void
     let onClear: () -> Void
@@ -35,7 +36,7 @@ struct DulcetSearchStart<Words: View, Empty: View>: View {
         DulcetReaderScreen(query: .recentlySearched) { searched in
             DulcetReaderScreen(query: .albums(.newest)) { albums in
                 page(searched: searched.window?.items ?? [],
-                     genres: DulcetSearchGenre.genres(of: albums.window?.items ?? []),
+                     genres: offersGenres ? DulcetSearchGenre.genres(of: albums.window?.items ?? []) : [],
                      isReading: albums.window == nil || albums.window?.freshness == .loading)
             }
         }
@@ -66,7 +67,7 @@ struct DulcetSearchStart<Words: View, Empty: View>: View {
             words()
         } else if !genres.isEmpty {
             ScrollView { DulcetSearchGenres(genres: genres).padding(.bottom, DulcetSpacing.lg) }
-                .scrollDismissesKeyboard(.interactively)
+                .scrollDismissesKeyboard(.immediately)
                 .modifier(DulcetSearchFieldEdge())
         } else if isReading {
             Color.clear
@@ -119,7 +120,7 @@ struct DulcetSearchStart<Words: View, Empty: View>: View {
             }
             .padding(.bottom, DulcetSpacing.lg)
         }
-        .scrollDismissesKeyboard(.interactively)
+        .scrollDismissesKeyboard(.immediately)
         .modifier(DulcetSearchFieldEdge())
     }
 #endif

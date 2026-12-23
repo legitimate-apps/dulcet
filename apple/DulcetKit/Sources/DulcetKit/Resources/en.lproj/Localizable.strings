@@ -113,6 +113,7 @@
 "search.clearQuery" = "Clear Search";
 "search.summary" = "Results come from the connected server. Search begins after two characters.";
 "search.idle.title" = "Search Your Server";
+"search.idle.myLibrary" = "Search My Library";
 "search.idle.body" = "Find artists, albums and songs on your server.";
 "search.loading" = "Searching the server…";
 "search.empty.title" = "No Results";

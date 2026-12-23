@@ -78,6 +78,8 @@ struct DulcetSearchView: View {
     var missing: DulcetSearchMissingSource?
     /// The server keeps a My Library: every song and album says whether it is there, and a tap changes it.
     var offersAdd = false
+    /// The genres are the server's, so they don't stand under My Library.
+    var offersGenres = true
     /// Where these results are from, when that is not the library that was chosen.
     var heading: String?
     /// The words for which the person went on to the last result.
@@ -372,8 +374,11 @@ struct DulcetSearchView: View {
             if reader == nil {
                 idleMessage
             } else {
-                DulcetSearchStart(isTyping: isTyping, hasWords: !recentSearches.isEmpty, onOpen: onOpenAgain,
-                                  onClear: onClearRecentSearches, words: { recentWords }, empty: { idleMessage })
+                DulcetSearchStart(isTyping: isTyping, offersGenres: offersGenres, hasWords: !recentSearches.isEmpty, onOpen: onOpenAgain,
+                                  onClear: onClearRecentSearches, words: { recentWords }) {
+                    ContentUnavailableView(offersGenres ? DulcetStrings.searchIdleTitle : DulcetStrings.searchMyLibraryTitle,
+                                           systemImage: "magnifyingglass")
+                }
             }
 #endif
         }
@@ -398,7 +403,12 @@ struct DulcetSearchView: View {
 
     @ViewBuilder private var pageHeading: some View {
         if let heading {
-            Text(heading).font(.title2.bold()).accessibilityAddTraits(.isHeader).accessibilityIdentifier("dulcet.search.from")
+            Text(heading).font(.title2.bold())
+#if os(iOS)
+                .padding(.top, DulcetSpacing.md)
+                .padding(.bottom, DulcetSpacing.xs)
+#endif
+                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("dulcet.search.from")
         }
     }
 
@@ -821,7 +831,7 @@ struct DulcetSearchView: View {
             // a TextEditor, and this is plain scrollable content. What `interactively` adds is that
             // the keyboard tracks the drag itself, so a partial drag can be reversed to cancel the
             // dismissal instead of committing to it the moment the scroll begins.
-            .scrollDismissesKeyboard(.interactively)
+            .scrollDismissesKeyboard(.immediately)
             .modifier(DulcetSearchFieldEdge())
             .modifier(DulcetSearchEnd { wentToEnd = searchQuery })
             // An inset rather than a sibling, which would part the scroll view from the screen's
