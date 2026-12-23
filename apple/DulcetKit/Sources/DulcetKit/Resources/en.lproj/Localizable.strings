@@ -1,4 +1,5 @@
 "app.name" = "Dulcet";
+"sidebar.title" = "Sidebar";
 "sidebar.library" = "Library";
 "sidebar.search" = "Search";
 "sidebar.nowPlaying" = "Now Playing";
@@ -333,6 +334,7 @@
 "reader.section.artists" = "Artists";
 "reader.section.genres" = "Genres";
 "reader.section.playlists" = "Playlists";
+"reader.playlists.all" = "All Playlists";
 "reader.section.favorites" = "Favorites";
 "reader.section.songs" = "Songs";
 "reader.home.recentlyAdded" = "Recently Added";

@@ -102,6 +102,12 @@ extension DulcetMetrics {
     static let macRowMoreButtonSize: CGFloat = 24
     /// The fill behind the selected song in a Mac list.
     static let macRowSelectionCornerRadius: CGFloat = 6
+    /// The Mac sidebar's rows and headings, as tall as Music's, before Dynamic Type scaling.
+    static let macSidebarRowHeight: CGFloat = 32
+    static let macSidebarHeadingHeight: CGFloat = 24
+    /// The Mac sidebar's symbol column, and a playlist's cover in it.
+    static let macSidebarIconColumnWidth: CGFloat = 24
+    static let macSidebarArtworkSize: CGFloat = 20
     /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
 
@@ -183,6 +189,9 @@ extension Color {
     static let dulcetControl = Color(nsColor: .controlBackgroundColor)
     /// The system's grey for a selection while the keyboard is elsewhere.
     static let dulcetUnfocusedSelection = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+    /// The sidebar's lit row as AppKit draws it, sampled on macOS 27.3. Only its text's contrast is
+    /// measured against this; nothing is filled with it.
+    static let dulcetSidebarSelection = Color(nsColor: DulcetContrastColor.sidebarSelection)
     static let dulcetSeparator = Color(nsColor: .separatorColor)
 #elseif os(iOS)
     static let dulcetAccent = Color(uiColor: DulcetContrastColor.accent)
@@ -246,6 +255,12 @@ enum DulcetContrastColor {
         dark: NSColor(red: 0.30, green: 0.84, blue: 0.42, alpha: 1)
     )
 
+    static let sidebarSelection = adaptive(
+        name: "DulcetSidebarSelection",
+        light: NSColor(red: 0.90, green: 0.91, blue: 0.91, alpha: 1),
+        dark: NSColor(red: 0.18, green: 0.18, blue: 0.19, alpha: 1)
+    )
+
     private static func adaptive(name: String, light: NSColor, dark: NSColor) -> NSColor {
         NSColor(name: NSColor.Name(name)) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
@@ -303,6 +318,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     /// The selected song's row while the keyboard is elsewhere.
     case primaryTextOnUnfocusedSelection = "primary-text/unfocused-selection"
     case secondaryTextOnUnfocusedSelection = "secondary-text/unfocused-selection"
+    /// The lit row of the sidebar.
+    case accentTextOnSidebarSelection = "accent-text/sidebar-selection"
 #endif
     case primaryTextOnOfflineTint = "primary-text/offline-tint"
     case secondaryTextOnOfflineTint = "secondary-text/offline-tint"
@@ -337,6 +354,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             .primary
         case .secondaryTextOnUnfocusedSelection:
             .dulcetSecondaryText
+        case .accentTextOnSidebarSelection:
+            .dulcetAccent
 #endif
         case .offlineIconOnTint:
             .dulcetOffline
@@ -377,6 +396,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
 #if os(macOS)
         case .primaryTextOnUnfocusedSelection, .secondaryTextOnUnfocusedSelection:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetUnfocusedSelection)]
+        case .accentTextOnSidebarSelection:
+            [AnyShapeStyle(Color.dulcetSidebarSelection)]
 #endif
         case .offlineIconOnTint:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetOffline.opacity(0.10))]

@@ -12,8 +12,11 @@ struct DulcetReaderStackPresentation<Route: Hashable, Context: Hashable> {
     private var replayed = false
     private(set) var presentedRoutes: Set<Route> = []
 
-    func displayedPath(for updated: Request) -> [Route] {
+    /// `showsAnyContextAtOnce`: the Mac's stack stays in place while its sidebar changes, and nothing
+    /// there resets it, so a row's pages are drawn with its first page, not pushed after it.
+    func displayedPath(for updated: Request, showsAnyContextAtOnce: Bool = false) -> [Route] {
         if request == updated { return path }
+        if showsAnyContextAtOnce { return updated.path }
         // A push changes the requested path before onChange records that request. Keep the
         // new path visible in the existing stack, rather than rendering an empty root first.
         // A different account/destination still waits for its own registration and replay.

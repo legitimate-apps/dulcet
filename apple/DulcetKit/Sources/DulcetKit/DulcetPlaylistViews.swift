@@ -153,7 +153,7 @@ struct DulcetPlaylistsView: View {
     /// With no playlists at all there is nothing to sort or filter. A filter that matched nothing
     /// keeps its controls, or there would be no way back.
     private func isEmptyAndUnfiltered(_ window: DulcetLibraryWindow?) -> Bool {
-#if os(tvOS)
+#if os(tvOS) || os(macOS)
         guard let window, window.items.isEmpty, window.freshness != .loading, window.itemsState != .loading else { return false }
         return (store.librarySession?.libraryDepth.filters["playlists"] ?? "all") == "all"
 #else
@@ -162,7 +162,7 @@ struct DulcetPlaylistsView: View {
     }
 
     private var playlistsEmptyState: DulcetReaderEmptyState? {
-#if os(tvOS)
+#if os(tvOS) || os(macOS)
         guard (store.librarySession?.libraryDepth.filters["playlists"] ?? "all") == "all" else { return nil }
         return DulcetReaderEmptyState(title: DulcetStrings.readerNoPlaylists, hint: DulcetStrings.readerAddPlaylistsHint,
                                       systemImage: "music.note.list")
@@ -436,26 +436,10 @@ private struct DulcetPlaylistPageContent: View {
 #endif
 
 #if !os(tvOS)
-    /// The page's More: Rename and Delete for the person's own playlist, around the actions every
-    /// playlist's menu offers. Delete here is the page's own, which closes the page once confirmed.
-    @ViewBuilder
+    /// The page's More. Delete here is the page's own, which closes the page once confirmed.
     private func playlistMenuItems(_ item: DulcetReaderItem) -> some View {
-        let editable = item.isEditable && store.playlistEditor != nil
-        if editable {
-            Section {
-                Button(DulcetStrings.playlistAddSongs, systemImage: "plus") { addingSongs = true }
-                    .accessibilityIdentifier("dulcet.playlist.addSongs")
-                Button(DulcetStrings.playlistRenameEllipsis, systemImage: "character.cursor.ibeam") { renaming = true }
-                    .accessibilityIdentifier("dulcet.playlist.rename")
-            }
-        }
-        DulcetReaderItemMenuItems(item: item, offersPlaylistDeletion: false)
-        if editable {
-            Section {
-                Button(DulcetStrings.playlistDelete, systemImage: "trash", role: .destructive) { confirmingDelete = true }
-                    .accessibilityIdentifier("dulcet.playlist.delete")
-            }
-        }
+        DulcetPlaylistMenuItems(item: item, addSongs: { addingSongs = true }, rename: { renaming = true },
+                                delete: { confirmingDelete = true })
     }
 #endif
 
@@ -710,6 +694,37 @@ struct DulcetPlaylistEditContext: Equatable {
 
 // MARK: - Context menus
 
+#if !os(tvOS)
+/// A playlist's own menu, on its page and in the Mac's sidebar: Add Songs, Rename and Delete for the
+/// person's own playlist, around the actions every playlist's menu offers.
+struct DulcetPlaylistMenuItems: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let item: DulcetReaderItem
+    let addSongs: () -> Void
+    let rename: () -> Void
+    let delete: () -> Void
+
+    var body: some View {
+        let editable = item.isEditable && store.playlistEditor != nil
+        if editable {
+            Section {
+                Button(DulcetStrings.playlistAddSongs, systemImage: "plus", action: addSongs)
+                    .accessibilityIdentifier("dulcet.playlist.addSongs")
+                Button(DulcetStrings.playlistRenameEllipsis, systemImage: "character.cursor.ibeam", action: rename)
+                    .accessibilityIdentifier("dulcet.playlist.rename")
+            }
+        }
+        DulcetReaderItemMenuItems(item: item, offersPlaylistDeletion: false)
+        if editable {
+            Section {
+                Button(DulcetStrings.playlistDelete, systemImage: "trash", role: .destructive, action: delete)
+                    .accessibilityIdentifier("dulcet.playlist.delete")
+            }
+        }
+    }
+}
+#endif
+
 /// Delete for the person's own playlist -- confirmed first, by the same dialog as its page -- and
 /// Add to Playlist for an album. Rename is on the playlist's page. Nothing for another user's
 /// playlist, which has no edit affordance at all (§18.6).
@@ -889,7 +904,31 @@ private struct DulcetPlaylistNamePrompt: ViewModifier {
             .onChange(of: isPresented) { _, presented in
                 if presented { name = initial }
             }
+#if os(macOS)
+            .task(id: isPresented) { if isPresented { await focusField() } }
+#endif
     }
+
+#if os(macOS)
+    /// With keyboard navigation on, the alert gives the keyboard to Cancel, and a focus binding on its
+    /// field changes nothing (OBSERVED on macOS 27.3).
+    private func focusField() async {
+        for _ in 0..<50 where !Task.isCancelled {
+            for sheet in NSApp.windows.compactMap(\.attachedSheet) {
+                guard let field = Self.nameField(in: sheet.contentView) else { continue }
+                sheet.makeFirstResponder(field)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private static func nameField(in view: NSView?) -> NSTextField? {
+        guard let view else { return nil }
+        if let field = view as? NSTextField, field.isEditable { return field }
+        return view.subviews.lazy.compactMap { nameField(in: $0) }.first
+    }
+#endif
 }
 
 private struct DulcetPlaylistSheets: ViewModifier {
