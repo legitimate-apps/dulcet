@@ -3,6 +3,7 @@ import SwiftUI
 
 public struct DulcetDiscoverSearchView: View {
     @Environment(\.dulcetShellSearchField) private var shellSearchField
+    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
     @State private var model: DulcetDiscoverModel
     @State private var localQuery = ""
     private let sharedQuery: Binding<String>?
@@ -15,76 +16,87 @@ public struct DulcetDiscoverSearchView: View {
         _model = State(initialValue: DulcetDiscoverModel(reader: reader)); self.openLibrary = openLibrary
     }
     public var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-                if !shellSearchField {
-                TextField(DulcetStrings.discoverSearchPrompt, text: queryBinding)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("discover.query")
-                }
-                Text(DulcetStrings.discoverCredit).font(.caption).dulcetForeground(.secondaryTextOnWindow)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: DulcetSpacing.md) {
-                        if let publication = model.publication {
-                            let statuses = publication.groups.map {
-                                DulcetDiscoverStatus(age: $0.page?.age, error: $0.error, connection: publication.connection)
-                            }
-                            let status = statuses.first(where: \.serverReadFailed)
-                                ?? statuses.first(where: { $0.error?.code == "rate-limited" })
-                                ?? statuses.first(where: { $0.notice != nil || $0.ageText != nil })
-                                ?? DulcetDiscoverStatus(age: nil, error: nil, connection: publication.connection)
-                            DulcetDiscoverStatusView(status: status) { model.reader.setQuery(query) }
-                            ForEach(publication.groups, id: \.kind) { group in
-                                VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
-                                    Text(groupTitle(group.kind)).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                                        .accessibilityIdentifier("discover.group.\(group.kind)")
-                                    if let page = group.page {
-                                        ForEach(page.items, id: \.id) { item in
-                                            metadataLink(item)
-                                            .buttonStyle(.plain)
-                                            .accessibilityIdentifier("discover.item.\(item.id)")
-                                            .accessibilityLabel(DulcetStrings.readerRowAccessibility(item.title, DulcetDiscoverItemPresentation(item: item).availabilityText))
-                                        }
-                                        if page.nextCursor != nil {
-                                            Button(DulcetStrings.libraryLoadMore) { model.reader.loadMore(kind: group.kind) }
-                                                .disabled(group.loading).accessibilityIdentifier("discover.more.\(group.kind)")
-                                        }
-                                    }
-                                    if group.loading { ProgressView().accessibilityLabel(DulcetStrings.loadingMore) }
-                                }
-                            }
-                            if !query.isEmpty, !publication.groups.isEmpty, publication.query == query.trimmingCharacters(in: .whitespacesAndNewlines), publication.groups.allSatisfy({ !$0.loading && $0.error == nil && $0.page != nil && $0.page?.items.isEmpty == true }) {
-                                Text(DulcetStrings.discoverNoResults).dulcetForeground(.secondaryTextOnWindow)
-                            }
-                        } else { ProgressView() }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-#if os(iOS)
-                .scrollDismissesKeyboard(.interactively)
-#endif
-            }
-            .padding(DulcetSpacing.md)
-#if os(macOS)
-            .navigationDestination(for: DulcetDiscoverDestination.self) { destination in
-                DulcetDiscoverDetailView(reader: model.reader, destination: destination, openLibrary: openLibrary)
-            }
-#endif
-        }
+        content
         .dulcetForeground(.primaryTextOnWindow)
         .onChange(of: query) { _, query in model.reader.setQuery(query) }
         .onAppear { model.open(); model.reader.setQuery(query) }
+#if os(iOS)
+        // A page opened from these results covers them. Keep the answer for the way back.
+        .onDisappear { model.close() }
+#else
         .onDisappear { model.close(); model.reader.setQuery("") }
+#endif
+    }
+    @ViewBuilder
+    private var content: some View {
+#if os(iOS)
+        // The results are Search's root. The pages they open belong to the store's Search path, as
+        // every other page does, so they stay open when the window changes width.
+        results.dulcetNavigationTitle(DulcetStrings.search)
+#else
+        NavigationStack {
+            results
+                .navigationDestination(for: DulcetDiscoverDestination.self) { destination in
+                    DulcetDiscoverDetailView(reader: model.reader, destination: destination, openLibrary: openLibrary)
+                }
+        }
+#endif
+    }
+    private var results: some View {
+        VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+            if !shellSearchField {
+            TextField(DulcetStrings.discoverSearchPrompt, text: queryBinding)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("discover.query")
+            }
+            Text(DulcetStrings.discoverCredit).font(.caption).dulcetForeground(.secondaryTextOnWindow)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: DulcetSpacing.md) {
+                    if let publication = model.publication {
+                        let statuses = publication.groups.map {
+                            DulcetDiscoverStatus(age: $0.page?.age, error: $0.error, connection: publication.connection)
+                        }
+                        let status = statuses.first(where: \.serverReadFailed)
+                            ?? statuses.first(where: { $0.error?.code == "rate-limited" })
+                            ?? statuses.first(where: { $0.notice != nil || $0.ageText != nil })
+                            ?? DulcetDiscoverStatus(age: nil, error: nil, connection: publication.connection)
+                        DulcetDiscoverStatusView(status: status) { model.reader.setQuery(query) }
+                        ForEach(publication.groups, id: \.kind) { group in
+                            VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+                                Text(groupTitle(group.kind)).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                                    .accessibilityIdentifier("discover.group.\(group.kind)")
+                                if let page = group.page {
+                                    ForEach(page.items, id: \.id) { item in
+                                        metadataLink(item)
+                                        .buttonStyle(.plain)
+                                        .accessibilityIdentifier("discover.item.\(item.id)")
+                                        .accessibilityLabel(DulcetStrings.readerRowAccessibility(item.title, DulcetDiscoverItemPresentation(item: item).availabilityText))
+                                    }
+                                    if page.nextCursor != nil {
+                                        Button(DulcetStrings.libraryLoadMore) { model.reader.loadMore(kind: group.kind) }
+                                            .disabled(group.loading).accessibilityIdentifier("discover.more.\(group.kind)")
+                                    }
+                                }
+                                if group.loading { ProgressView().accessibilityLabel(DulcetStrings.loadingMore) }
+                            }
+                        }
+                        if !query.isEmpty, !publication.groups.isEmpty, publication.query == query.trimmingCharacters(in: .whitespacesAndNewlines), publication.groups.allSatisfy({ !$0.loading && $0.error == nil && $0.page != nil && $0.page?.items.isEmpty == true }) {
+                            Text(DulcetStrings.discoverNoResults).dulcetForeground(.secondaryTextOnWindow)
+                        }
+                    } else { ProgressView() }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+#if os(iOS)
+            .scrollDismissesKeyboard(.interactively)
+#endif
+        }
+        .padding(DulcetSpacing.md)
     }
     @ViewBuilder
     private func metadataLink(_ item: DulcetDiscoverItem) -> some View {
 #if os(iOS)
-        // Search is embedded in the shell's navigation owner. Supply the destination
-        // here instead of relying on an inner value registration.
-        NavigationLink {
-            DulcetDiscoverDetailView(reader: model.reader, destination: DulcetDiscoverDestination(item: item), openLibrary: openLibrary)
-                .dulcetPageNowPlayingBar()
-        } label: {
+        Button { store?.pushReaderPage(.discover(DulcetDiscoverDestination(item: item))) } label: {
             DulcetDiscoverItemRow(item: item, reader: model.reader)
         }
 #else
@@ -303,16 +315,7 @@ struct DulcetDiscoverDetailView: View {
             if let openMetadata {
                 Button { openMetadata(destination) } label: { DulcetDiscoverItemRow(item: item, reader: model.reader) }
             } else {
-#if os(iOS)
-                NavigationLink {
-                    DulcetDiscoverDetailView(reader: model.reader, destination: destination, openLibrary: openLibrary)
-                        .dulcetPageNowPlayingBar()
-                } label: {
-                    DulcetDiscoverItemRow(item: item, reader: model.reader)
-                }
-#else
                 NavigationLink(value: destination) { DulcetDiscoverItemRow(item: item, reader: model.reader) }
-#endif
             }
         }
         .buttonStyle(.plain).accessibilityIdentifier("discover.item.\(item.id)")
