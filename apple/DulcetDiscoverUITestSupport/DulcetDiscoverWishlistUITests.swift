@@ -523,7 +523,7 @@ import UIKit
                                                    dy: visible.midY - root.frame.minY)).tap()
                     }
                 } else if libraryTabSelected,
-                          nodes.contains(where: { $0.elementType == .navigationBar && $0.identifier == "Library" }),
+                          nodes.contains(where: { $0.elementType == .navigationBar && ["Library", "My Library"].contains($0.identifier) }),
                           ProcessInfo.processInfo.systemUptime - started >= 5,
                           lazyRowScrolls < 6 {
                     // The Library Form only materializes nearby rows. Its reserved error status
