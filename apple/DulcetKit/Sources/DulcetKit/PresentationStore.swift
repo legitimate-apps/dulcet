@@ -499,6 +499,8 @@ public final class DulcetPresentationStore {
     /// The ways to support Dulcet (spec §18.13), installed at launch. Without one Settings says
     /// nothing about it.
     @ObservationIgnored public var support: DulcetSupportModel?
+    /// The server's own settings, for an administrator. Without one Settings says nothing about them.
+    @ObservationIgnored public var serverAdmin: DulcetServerAdminModel?
 #endif
     /// The device's streaming-quality setting (spec §12.5), installed by the production
     /// composition. Without one the settings screen offers no choice.

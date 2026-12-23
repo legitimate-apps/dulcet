@@ -235,6 +235,7 @@ struct DulcetAccountConnectionView: View {
         .background(Color.dulcetWindow)
 #if os(iOS)
         .modifier(DulcetSupportRefresh(support: store.support))
+        .modifier(DulcetServerAdminLook(store: store))
 #endif
 #if os(tvOS)
         .dulcetForeground(.primaryTextOnWindow)
@@ -926,6 +927,14 @@ struct DulcetAccountConnectionView: View {
                         }.accessibilityIdentifier("dulcet.account.downloadsStorage")
                         .dulcetAccessibilityNavigationRowInsets()
                     }
+#if os(iOS)
+                    if let admin = store.serverAdmin, admin.isAvailable {
+                        NavigationLink { DulcetServerAdminPage(model: admin) } label: {
+                            Label(DulcetStrings.serverSettings, systemImage: "server.rack")
+                        }.accessibilityIdentifier("dulcet.account.server")
+                        .dulcetAccessibilityNavigationRowInsets()
+                    }
+#endif
                 }
 #endif
                 savedServerSection

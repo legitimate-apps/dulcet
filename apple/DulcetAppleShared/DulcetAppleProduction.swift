@@ -355,6 +355,7 @@ enum DulcetAppleProduction {
         #if os(macOS) || os(iOS)
         store.downloadQualitySetting = downloadQuality
         store.support = makeSupport()
+        store.serverAdmin = DulcetCoreServerAdministration.model(credentialStore: credentialStore)
         #endif
         store.listeningSetting = listening
         store.dolbyAtmosSetting = dolbyAtmos
