@@ -135,50 +135,53 @@ enum DulcetReleaseDay {
 /// Every shelf is the same kind of shelf Home draws, and one the server has nothing for is absent.
 struct DulcetStorefrontView: View {
     @Environment(DulcetPresentationStore.self) private var store
-    @State private var serverReadFailed = false
-    @State private var shownItems: [DulcetListenNowShelf: [DulcetReaderItem]] = [:]
-    @State private var outcomes: [DulcetListenNowShelf: DulcetShelfOutcome] = [:]
-
-    static let shelves: [DulcetListenNowShelf] = [.newSongs, .newReleases, .newest, .essentials, .topSongs, .christmas, .hiRes]
-    private static let cardShelves: Set<DulcetListenNowShelf> = [.newReleases, .essentials, .christmas, .newest, .random]
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        let page = store.librarySession?.newPage
         DulcetReaderPage(title: DulcetSidebarDestination.browse.windowTitle, sectionSpacing: 0) { width in
-            let cards = DulcetStorefrontCard.plan(shownItems, outcomes: outcomes)
-            DulcetStorefrontCards(cards: cards, width: width)
-            DulcetShelfPageState(outcomes: outcomes, shelves: Self.shelves + [.random]) { EmptyView() }
-            ForEach(Self.shelves) { shelf in
-                DulcetListenNowShelfView(shelf: shelf, width: width,
-                    shownAbove: DulcetStorefrontCard.shownAbove(shelf, cards: cards, shelves: shownItems))
-            }
-            if store.librarySession?.discoverPublication?.access.discoverAvailable == true,
-               let reader = store.librarySession?.discover {
-                DulcetStorefrontNotOnServer(reader: reader, width: width)
-                    .id(store.librarySession?.readerGeneration)
-            }
-            DulcetListenNowShelfView(shelf: .random, width: width)
-            explore
+            if let page { content(page, width: width) }
         }
-        .onPreferenceChange(DulcetListenNowShelfItems.self) { items in
-            let items = items.filter { Self.cardShelves.contains($0.key) }
-            if items != shownItems { shownItems = items }
-        }
-        .onPreferenceChange(DulcetShelfOutcomes.self) { if $0 != outcomes { outcomes = $0 } }
-        .onPreferenceChange(DulcetReaderServerFailure.self) { serverReadFailed = $0 }
-        .refreshable { store.librarySession?.reconnect() }
+        .dulcetShelfPage(page)
+        .refreshable { await page?.refresh() }
 #if os(macOS)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button(DulcetStrings.homeRefresh, systemImage: "arrow.clockwise") { store.librarySession?.reconnect() }
+                Button(DulcetStrings.homeRefresh, systemImage: "arrow.clockwise") { Task { await page?.refresh() } }
                     .keyboardShortcut("r", modifiers: .command)
                     .accessibilityIdentifier("dulcet.new.refresh")
             }
         }
 #endif
         .accessibilityIdentifier("dulcet.new")
-        .dulcetAccountStatusBar(serverReadFailed: serverReadFailed)
+        .dulcetAccountStatusBar(serverReadFailed: page?.serverReadFailed == true)
         .environment(\.dulcetAccountMessageShown,
-            store.readerConnectionIndicator(serverReadFailed: serverReadFailed) != nil)
+            store.readerConnectionIndicator(serverReadFailed: page?.serverReadFailed == true) != nil)
+    }
+
+    @ViewBuilder private func content(_ page: DulcetShelfPageModel, width: CGFloat) -> some View {
+        // Before anything of the page is read: its first frame is made of what the device has.
+        let _ = page.showStored(store: store, width: width, scale: displayScale,
+                                accessibilityText: dynamicTypeSize.isAccessibilitySize)
+        DulcetShelfPageTop(page: page)
+        DulcetShelfPagePictures(page: page, next: store.librarySession?.homePage, width: width)
+        if page.isReady {
+            if page.layout.shown.contains(.cards) {
+                DulcetStorefrontCards(page: page, width: width).dulcetShelfPagePlace(.cards, in: page)
+            }
+            DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.storefront + [.random]) { EmptyView() }
+            ForEach(DulcetListenNowShelf.storefront) { DulcetListenNowShelfView(page: page, shelf: $0, width: width) }
+            if page.layout.shown.contains(.notOnServer), let model = page.discover, let releases = page.releases {
+                DulcetStorefrontNotOnServer(model: model, page: releases, width: width)
+                    .dulcetShelfPagePlace(.notOnServer, in: page)
+            }
+            DulcetListenNowShelfView(page: page, shelf: .random, width: width)
+            DulcetShelfPagePlaceholders(page: page, width: width)
+            // Where the page's shelves end. Until every one has been decided they may still go on.
+            Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
+            if page.layout.isComplete { explore }
+        }
     }
 
     private var explore: some View {
@@ -205,34 +208,22 @@ struct DulcetStorefrontView: View {
 
 /// The wide cards that page sideways at the top of New.
 private struct DulcetStorefrontCards: View {
-    let cards: [DulcetStorefrontCard]
+    let page: DulcetShelfPageModel
     let width: CGFloat
-    /// Which cards' artists have a photo, as each answer comes.
-    @State private var photos: [DulcetProviderItemID: DulcetArtistPhoto] = [:]
-    /// The cards whose order is settled. Until then quiet shapes hold their place, so none trades
-    /// places under the listener.
-    @State private var settled: [DulcetStorefrontCard] = []
-
-    private var leadingGroup: [DulcetStorefrontCard] { cards.filter { $0.shelf == cards.first?.shelf } }
-
-    private func settle() {
-        settled = DulcetStorefrontCard.leadingWithPhotos(cards, photos: photos.mapValues { $0.artwork != nil })
-    }
-
-    private func settleWhenKnown() {
-        if Set(settled) != Set(cards), leadingGroup.allSatisfy({ photos[$0.id] != nil }) { settle() }
-    }
 
     var body: some View {
+        // Until it is known which cards have a photo, and so which come first, quiet shapes hold
+        // their place, and none trades places under the listener. Once up they stay for the visit.
+        let ready = !page.cards.isEmpty
+        let cards = ready ? page.cards : page.plannedCards
         if !cards.isEmpty {
             let inset = DulcetLibraryMetrics.horizontalInset(forWidth: width)
             let cardWidth = DulcetStorefrontMetrics.cardWidth(pageWidth: width, inset: inset)
-            let ready = Set(settled) == Set(cards)
             ScrollView(.horizontal, showsIndicators: false) {
                 // Five cards at most. Their words can take different heights; the pictures line up.
                 HStack(alignment: .bottom, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
-                    ForEach(Array((ready ? settled : cards).enumerated()), id: \.element.id) { index, card in
-                        DulcetStorefrontCardView(card: card, photo: photos[card.id], width: cardWidth, index: index)
+                    ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
+                        DulcetStorefrontCardView(card: card, photo: page.photos[card.id], width: cardWidth, index: index)
                     }
                 }
                 .scrollTargetLayout()
@@ -255,15 +246,14 @@ private struct DulcetStorefrontCards: View {
                 }
             }
             .background {
-                ForEach(cards) { card in
-                    DulcetArtistPhotoQuestion(artist: card.item.artistID, size: cardWidth) { photos[card.id] = $0 }
+                ForEach(page.cardsToAsk) { card in
+                    DulcetArtistPhotoQuestion(artist: card.item.artistID, size: cardWidth) { page.learned($0, for: card.id) }
                 }
             }
-            .onChange(of: photos) { _, _ in settleWhenKnown() }
-            .task(id: cards) {
-                settleWhenKnown()
+            .task(id: ready) {
+                guard !ready else { return }
                 try? await Task.sleep(for: DulcetStorefrontMetrics.photoWait)
-                if !Task.isCancelled, Set(settled) != Set(cards) { settle() }
+                if !Task.isCancelled { page.settleCards(latest: true) }
             }
             .padding(.bottom, DulcetSpacing.lg)
             .accessibilityElement(children: .contain)
@@ -335,7 +325,7 @@ private struct DulcetStorefrontCardView: View {
 }
 
 /// What the server has for an artist's picture.
-private enum DulcetArtistPhoto: Equatable {
+enum DulcetArtistPhoto: Equatable {
     case photo(DulcetArtwork)
     /// The server has none, or only its stock one.
     case none
@@ -357,11 +347,13 @@ private struct DulcetArtistPhotoQuestion: View {
                 if let artwork = model.window?.header?.artwork, artwork.remoteReference != nil {
                     DulcetArtistPhotoLoad(artwork: artwork, size: size, answer: answer)
                 } else {
-                    Color.clear.onChange(of: model.window?.freshness, initial: true) { _, freshness in
-                        switch freshness {
+                    Color.clear.onChange(of: model.window, initial: true) { _, window in
+                        switch window?.freshness {
                         case nil, .loading: break
                         case .unavailable: answer(.failed)
-                        case .live, .cached: answer(.none)
+                        case .live: answer(.none)
+                        // An artist the device knows only by name says nothing about a photo.
+                        case .cached: if window?.itemsState == .present { answer(.none) }
                         }
                     }
                 }
@@ -608,15 +600,11 @@ private struct DulcetShelfSongMenu: ViewModifier {
 struct DulcetStorefrontNotOnServer: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var model: DulcetDiscoverModel
+    let model: DulcetDiscoverModel
+    let page: DulcetDiscoverShelfPage
     let width: CGFloat
     private var tileWidth: CGFloat {
         DulcetListenNowShelfMetrics.tileWidth(pageWidth: width, accessibilityText: dynamicTypeSize.isAccessibilitySize)
-    }
-
-    init(reader: any DulcetDiscoverReading, width: CGFloat) {
-        _model = State(initialValue: .init(reader: reader))
-        self.width = width
     }
 
     /// Discover's own list is everybody's new releases. The heading here promises artists the listener already has
@@ -627,10 +615,9 @@ struct DulcetStorefrontNotOnServer: View {
 
     var body: some View {
         let shelf = DulcetDiscoverShelf.newReleases
-        let state = model.publication?.home?.shelves.first { $0.id == shelf.rawValue }
-        // A concrete view stays up before the first answer, so `onAppear` can ask for it.
+        let items = Self.shown(page.items)
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-            if let page = state?.page, case let items = Self.shown(page.items), !items.isEmpty {
+            if !items.isEmpty {
                 let source = DulcetWishSource(type: "shelf", id: shelf.rawValue)
                 DulcetShelfHeader(title: DulcetStrings.newNotOnServer,
                                   identifier: "dulcet.new.notOnServer.all") {
@@ -654,8 +641,6 @@ struct DulcetStorefrontNotOnServer: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dulcet.new.notOnServer")
-        .onAppear { model.open(); model.reader.openHome() }
-        .onDisappear { model.close() }
     }
 }
 #endif

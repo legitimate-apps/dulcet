@@ -1,0 +1,243 @@
+#if os(macOS) || os(iOS)
+import Foundation
+import Testing
+@testable import DulcetKit
+
+struct ShelfPageLayoutTests {
+    private typealias Layout = DulcetShelfPageLayout<Int>
+
+    private func orders(_ items: [Int]) -> [[Int]] {
+        guard let first = items.first else { return [[]] }
+        return orders(Array(items.dropFirst())).flatMap { rest in
+            (0...rest.count).map { Array(rest[..<$0]) + [first] + Array(rest[$0...]) }
+        }
+    }
+
+    /// Every order five shelves can answer in, with every choice of which of them have something.
+    @Test func noPartChangesItsPlaceInAnyOrderOfAnswers() {
+        for order in orders(Array(0..<5)) {
+            for choice in 0..<32 {
+                func answer(_ slot: Int) -> Layout.Answer { choice & (1 << slot) == 0 ? .nothing : .content }
+                var layout = Layout(Array(0..<5))
+                var answers: [Int: Layout.Answer] = [:]
+                for slot in order {
+                    let before = layout.shown
+                    answers[slot] = answer(slot)
+                    layout.take(answers) { _ in false }
+                    #expect(Array(layout.shown.prefix(before.count)) == before)
+                    // What follows the shelves waits for every one of them.
+                    #expect(layout.isComplete == (answers.count == 5))
+                }
+                #expect(layout.shown == (0..<5).filter { answer($0) == .content })
+            }
+        }
+    }
+
+    /// The page as it was: complete to its last stored shelf at once, whatever else is unknown.
+    @Test func aStoredPageStandsAtOnce() {
+        var layout = Layout(Array(0..<5))
+        layout.restore([0: .content, 2: .content, 3: .nothing])
+        #expect(layout.shown == [0, 2])
+        #expect(!layout.isComplete)
+        // One that has something after all waits until its place is out of sight.
+        layout.take([0: .content, 1: .content, 2: .content, 3: .nothing, 4: .nothing]) { _ in false }
+        #expect(layout.shown == [0, 2] && layout.isComplete)
+        layout.take([0: .content, 1: .content, 2: .content, 3: .nothing, 4: .nothing]) { $0 == 2 }
+        #expect(layout.shown == [0, 1, 2])
+    }
+
+    @Test func aShelfLeavesOnlyFromBelowTheScreen() {
+        var layout = Layout([0, 1, 2])
+        layout.take([0: .content, 1: .content, 2: .content]) { _ in false }
+        let emptied: [Int: Layout.Answer] = [0: .content, 1: .nothing, 2: .nothing]
+        layout.take(emptied) { $0 == 2 }
+        #expect(layout.shown == [0, 1])
+        layout.take(emptied) { _ in true }
+        #expect(layout.shown == [0])
+    }
+
+    /// Nothing was up, so nothing is held still: a page that was empty offline fills from its top.
+    @Test func anEmptyPageStartsAgain() {
+        var layout = Layout([0, 1])
+        layout.take([0: .nothing, 1: .nothing]) { _ in false }
+        #expect(layout.isComplete)
+        layout.take([0: .waiting, 1: .content]) { _ in false }
+        #expect(layout.shown.isEmpty && layout.waiting.count == 2)
+        layout.take([0: .content, 1: .content]) { _ in false }
+        #expect(layout.shown == [0, 1])
+    }
+}
+
+@MainActor
+struct ShelfPageModelTests {
+    private func open(_ reader: StoredPageReader) -> DulcetLibrarySession {
+        let session = DulcetLibrarySession(factory: reader, reachabilityLog: { _ in })
+        session.open(account: DulcetLibraryReaderAccount(providerInstanceID: "server",
+            normalizedServerURL: "https://music.example.invalid", username: "fixture", password: "fixture",
+            allowLocalHTTP: false), mode: .deviceOnly)
+        session.setConnectionPending(true)
+        return session
+    }
+
+    private func wait(_ ready: () -> Bool) async throws {
+        for _ in 0..<200 where !ready() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(ready())
+    }
+
+    /// Both pages are asked for before any of them is drawn, and before the reader's other work.
+    @Test func theStoredPageIsThereBeforeItsPageOpens() async throws {
+        let reader = StoredPageReader(stored: [.newReleases: 8, .newest: 8, .random: 8, .recent: 6])
+        let session = open(reader)
+        defer { session.close() }
+        #expect(reader.firstRequestWasTheStoredPages)
+        let page = try #require(session.newPage)
+        try await wait { page.storedPageWasRead }
+        #expect(page.layout.shown == [.cards, .shelf(.newReleases), .shelf(.newest), .shelf(.random)])
+        #expect(page.layout.isComplete)
+        #expect(page.drawn[.newReleases]?.items.count == 8)
+        #expect(session.homePage?.layout.shown.contains(.shelf(.recent)) == true)
+        // A page nobody looks at follows nothing.
+        #expect(reader.open == 0)
+    }
+
+    /// The refresh answers in place. What came or went above the last shelf waits for the next visit.
+    @Test func aRefreshMovesNothingUntilTheNextVisit() async throws {
+        let reader = StoredPageReader(stored: [.newReleases: 8, .newest: 8, .random: 8])
+        let session = open(reader)
+        defer { session.close() }
+        let page = try #require(session.newPage)
+        try await wait { page.storedPageWasRead }
+        page.appear()
+        let before = page.layout.shown
+        let cards = page.plannedCards.map(\.id)
+        let random = page.drawn[.random]?.items.map(\.id)
+        reader.publish(.newSongs, count: 8)
+        reader.publish(.newest, count: 0)
+        reader.publish(.random, count: 5, from: 100)
+        #expect(page.layout.shown == before)
+        #expect(page.plannedCards.map(\.id) == cards)
+        #expect(page.drawn[.newest]?.items.count == 8)
+        #expect(page.drawn[.random]?.items.map(\.id) == random)
+        page.disappear()
+        page.appear()
+        #expect(page.layout.shown == [.cards, .shelf(.newSongs), .shelf(.newReleases), .shelf(.random)])
+        #expect(page.drawn[.random]?.items.count == 5)
+    }
+
+    /// Nothing stored and the server not reached yet: every place is held, and nothing is called empty.
+    @Test func aPageNeverShownHoldsItsPlaces() async throws {
+        let reader = StoredPageReader(stored: [:])
+        let session = open(reader)
+        defer { session.close() }
+        let page = try #require(session.newPage)
+        try await wait { page.storedPageWasRead }
+        #expect(page.isReady && page.layout.shown.isEmpty && !page.layout.isComplete)
+        session.setConnectionPending(false)
+        page.update()
+        #expect(page.layout.isComplete)
+    }
+
+    /// Home's cards go up once the first of them are certain, and later ones only join at the end.
+    @Test func homesCardsOnlyGrowAtTheirEnd() {
+        func tracks(_ name: String) -> [DulcetReaderItem] { (0..<4).map { StoredPageReader.item("track", "\(name)-\($0)") } }
+        let shelves: [DulcetListenNowShelf: [DulcetReaderItem]] = [
+            .hearTheRest: [StoredPageReader.item("album", "rest")], .dailyMix: tracks("daily"),
+            .recent: [StoredPageReader.item("album", "recent")], .artistStation: tracks("artist"),
+            .rediscover: [StoredPageReader.item("album", "again")], .genreStation: tracks("genre"),
+            .favourites: tracks("loved"), .frequent: [StoredPageReader.item("album", "often")],
+        ]
+        let whole = DulcetListenNowPicks.plan(shelves).map(\.id)
+        var answered: Set<DulcetListenNowShelf> = []
+        var last: [String] = []
+        for shelf in [.genreStation, .recent, .favourites, .hearTheRest, .rediscover, .dailyMix, .recentPlaylists, .frequent,
+                      .because1, .because2, .because3, .newReleases, .artistStation] as [DulcetListenNowShelf] {
+            answered.insert(shelf)
+            let now = DulcetListenNowPicks.plan(shelves.filter { answered.contains($0.key) }, answered: answered).map(\.id)
+            #expect(Array(now.prefix(last.count)) == last)
+            last = now
+        }
+        #expect(last == whole && whole.count > 3)
+    }
+}
+
+@MainActor
+private final class StoredPageReader: DulcetLibraryReaderMaking, DulcetLibraryReading, DulcetStoredPageReading {
+    private let stored: [DulcetListenNowShelf: Int]
+    private var listeners: [DulcetListenNowShelf: @MainActor (DulcetLibraryWindow) -> Void] = [:]
+    private var sequence = 1
+    private(set) var open = 0
+    private var asked: [String] = []
+    var firstRequestWasTheStoredPages: Bool { asked.first == "stored" }
+
+    init(stored: [DulcetListenNowShelf: Int]) { self.stored = stored }
+
+    static func item(_ kind: String, _ id: String) -> DulcetReaderItem {
+        DulcetReaderItem(kind: kind, providerInstanceID: "server", rawID: id, title: id, artistName: "Artist",
+            artistRawID: nil, albumTitle: nil, albumRawID: nil, year: 2026, genre: nil, durationMilliseconds: 180_000,
+            songCount: 9, albumCount: nil, discNumber: nil, trackNumber: nil, sourceContainer: nil, artworkKey: nil,
+            owner: nil, favourite: nil, rating: nil, playCount: nil, playability: kind == "track" ? "streamable" : nil,
+            detailComplete: false, metadataMissing: false)!
+    }
+
+    private func window(_ shelf: DulcetListenNowShelf, _ count: Int, from first: Int = 0,
+                        _ freshness: DulcetReaderFreshness) -> DulcetLibraryWindow {
+        sequence += 1
+        return DulcetLibraryWindow(sequence: sequence, freshness: freshness, coverage: "complete", total: count, leadingOffset: 0,
+            header: nil, items: (first..<(first + count)).map { Self.item("album", "\(shelf.rawValue)-\($0)") },
+            itemsState: "present", order: "server", anchorRawID: nil, anchorIndex: nil)
+    }
+
+    func publish(_ shelf: DulcetListenNowShelf, count: Int, from first: Int = 0) {
+        listeners[shelf]?(window(shelf, count, from: first, .live))
+    }
+
+    func makeReader(account: DulcetLibraryReaderAccount, foreground: Bool) -> any DulcetLibraryReading { self }
+    func readStoredPages(_ queries: [DulcetLibraryQuery]) -> DulcetStoredPages {
+        asked.append("stored")
+        let pages = DulcetStoredPages(queries)
+        for query in queries {
+            guard case let .listenNow(shelf) = query else { continue }
+            _ = pages.take(stored[shelf].map { window(shelf, $0, .cached(.offline, asOf: nil)) }
+                ?? window(shelf, 0, .unavailable(.notCachedOffline)), for: query)
+        }
+        pages.finish()
+        return pages
+    }
+    func subscribeWindow(_ query: DulcetLibraryQuery,
+                         onPublication: @escaping @MainActor (DulcetLibraryWindow) -> Void) -> any DulcetLibraryWindowSubscribing {
+        asked.append("window")
+        open += 1
+        if case let .listenNow(shelf) = query {
+            listeners[shelf] = onPublication
+            onPublication(stored[shelf].map { window(shelf, $0, .cached(.offline, asOf: nil)) }
+                ?? window(shelf, 0, .unavailable(.notCachedOffline)))
+        }
+        return StoredPageSubscription { [weak self] in self?.open -= 1 }
+    }
+    func subscribeSearch(onPublication: @escaping @MainActor (DulcetReaderSearchPublication) -> Void) -> any DulcetLibrarySearchSubscribing { StoredPageSubscription {} }
+    func setFavourite(_ target: DulcetFavouriteTarget, favourite: Bool) -> Bool { true }
+    func setRating(_ target: DulcetFavouriteTarget, rating: Int) -> Bool { true }
+    func subscribeFavouriteOutcomes(_ handler: @escaping @MainActor (DulcetFavouriteOutcome) -> Void) -> any DulcetLibraryReaderCancellable { StoredPageSubscription {} }
+    func pendingChangeCount(completion: @escaping @MainActor (DulcetPendingChanges) -> Void) -> any DulcetLibraryReaderCancellable { asked.append("pending"); return StoredPageSubscription {} }
+    func connect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable { StoredPageSubscription {} }
+    func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable { StoredPageSubscription {} }
+    func setupFailed(completion: @escaping @MainActor (Bool) -> Void) -> any DulcetLibraryReaderCancellable { asked.append("setup"); return StoredPageSubscription {} }
+    func setOnline(_ reachable: Bool) {}
+    func setForeground(_ foreground: Bool) {}
+    func setNetworkConstrained(_ constrained: Bool) {}
+    func close(completion: @escaping @MainActor () -> Void) { completion() }
+}
+
+@MainActor
+private final class StoredPageSubscription: DulcetLibrarySearchSubscribing, DulcetLibraryWindowSubscribing, DulcetLibraryReaderCancellable {
+    private var closed: (@MainActor () -> Void)?
+    init(_ closed: @escaping @MainActor () -> Void) { self.closed = closed }
+    func updateQuery(_ text: String) {}
+    func refresh() {}
+    func loadMore() {}
+    func loadBefore() {}
+    func setViewport(first: Int, last: Int) {}
+    func close() { closed?(); closed = nil }
+    func cancel() { close() }
+}
+#endif

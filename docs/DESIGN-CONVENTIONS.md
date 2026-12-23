@@ -245,6 +245,22 @@ A screen picks a text style; it never sets a point or sp size.
   bound. A confirm is `TvConfirmDialog` (safe answer first and focused, destructive answer to its right);
   a single choice is `TvChoiceDialog`; a third answer uses `TvMessageDialog` with `TvDialogButton`.
 
+## Pages of shelves: Home and New
+
+Nothing that is on the screen moves because an answer came. On iPhone, iPad and Mac
+`DulcetShelfPageLayout` keeps that promise, and `ShelfPageTests` and `ShelfPageHostingTests` check it with
+the answers in every order:
+
+- **A page this device has shown before** opens with its last content and pictures in its first frame, and
+  is refreshed in place.
+- **A page it has never shown** holds quiet shapes of the shelves' own heights and fills from the top. A
+  shelf that has answered waits for the ones above it.
+- **A shelf comes or goes** only below the screen; anywhere else at the next visit. The cards at the top
+  keep their order for a visit and may only grow at their end.
+- **What closes a page** ("More to Explore") waits until everything above it is decided.
+- Pulling to refresh is the person's own change, so it may take everything at once.
+- No spinner, and no view that measures itself to decide what the page shows.
+
 ## Dark mode and the largest text sizes
 
 - Every screen is designed and checked in light and dark, and at the largest accessibility text size.

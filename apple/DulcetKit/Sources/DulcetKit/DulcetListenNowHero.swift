@@ -66,7 +66,6 @@ struct DulcetListenNowHero: View {
                     HStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
                         ForEach(Array(picks.enumerated()), id: \.element.id) { index, pick in
                             DulcetListenNowPickCard(pick: pick, index: index, width: cardWidth)
-                                .transition(motion ? .opacity.combined(with: .scale(scale: 0.96)) : .opacity)
                         }
                     }
                     .scrollTargetLayout()
@@ -84,7 +83,6 @@ struct DulcetListenNowHero: View {
                     .scaleEffect(motion ? DulcetListenNowHeroMetrics.stretchScale(offset: offset) : 1, anchor: .bottom)
                     .opacity(motion ? DulcetListenNowHeroMetrics.scrolledOpacity(offset: offset) : 1)
             }
-            .animation(motion ? .smooth(duration: 0.45) : nil, value: picks.map(\.id))
             .padding(.bottom, DulcetSpacing.lg)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dulcet.listenNow.hero")

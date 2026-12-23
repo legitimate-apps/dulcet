@@ -134,6 +134,16 @@ public protocol DulcetArtworkLoading: AnyObject {
         sizeBucket: DulcetArtworkSizeBucket,
         completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
     ) -> (any DulcetArtworkFetchOperation)?
+
+    /// Brings pictures this device has into memory before it returns, as many as `limit` allows, for
+    /// a page whose first frame is being made. The server is not asked.
+    func bringStoredArtwork(_ pictures: [(reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket)], within limit: Duration)
+}
+
+/// A fetcher whose stored pictures can be read without the main thread taking part.
+public protocol DulcetStoredArtworkReading: AnyObject {
+    /// The picture as it was saved, or nil when there is none or it is due to be asked for again.
+    @MainActor func storedArtworkReader(serverID: String) -> @Sendable (DulcetArtworkCacheKey) async -> Data?
 }
 
 @MainActor
@@ -142,6 +152,7 @@ public protocol DulcetArtworkCacheRemoving: AnyObject {
 }
 
 public extension DulcetArtworkLoading {
+    func bringStoredArtwork(_ pictures: [(reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket)], within limit: Duration) {}
     func isMadeCover(_ reference: DulcetArtworkReference) -> Bool { false }
     func setArtworkReplacedHandler(_ handler: @escaping @MainActor () -> Void) {}
     func cachedArtwork(

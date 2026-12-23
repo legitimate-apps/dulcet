@@ -101,10 +101,21 @@ enum DulcetListenNowPicks {
     /// A mix shorter than this is not worth a card of its own.
     static let minimumMixTracks = 3
 
+    /// The shelves the first cards are made of. Once they have answered the row can go up: every
+    /// later answer only adds a card at its end.
+    static func leadIsDecided(_ answered: Set<DulcetListenNowShelf>) -> Bool {
+        answered.isSuperset(of: [.hearTheRest, .recent, .dailyMix, .recentPlaylists])
+    }
+
     /// `savedSongs` counts the Library's songs on each Hear the Rest album, by the album's id.
+    /// `answered` names the shelves that have answered, nil for all: the row stops before the first
+    /// card a shelf still to come could make or change.
     static func plan(_ shelves: [DulcetListenNowShelf: [DulcetReaderItem]],
-                     savedSongs: [String: Int] = [:]) -> [DulcetListenNowPick] {
+                     savedSongs: [String: Int] = [:],
+                     answered: Set<DulcetListenNowShelf>? = nil) -> [DulcetListenNowPick] {
+        func isKnown(_ sources: DulcetListenNowShelf...) -> Bool { answered?.isSuperset(of: sources) ?? true }
         var picks: [DulcetListenNowPick] = []
+        func row() -> [DulcetListenNowPick] { Array(picks.prefix(maximum)) }
         var usedCollections = Set<DulcetProviderItemID>()
 
         func mix(_ shelf: DulcetListenNowShelf, reason: (([DulcetReaderItem]) -> DulcetListenNowPickReason?)? = nil) {
@@ -133,6 +144,7 @@ enum DulcetListenNowPicks {
         // The album they know part of leads, then the mix made from their own taste; then the music
         // they were last in the middle of, something new from an artist they play, and the stations
         // named after what they play.
+        guard isKnown(.hearTheRest, .recent) else { return row() }
         let unfinished = (shelves[.hearTheRest] ?? []).filter { $0.kind == .album }
         // Recently Played opens on the latest album just below, so another one leads when it can.
         let latest = shelves[.recent]?.first?.id
@@ -146,12 +158,15 @@ enum DulcetListenNowPicks {
                 subtitle: saved.map { DulcetStrings.homePickSongsSaved(artist, $0) } ?? artist,
                 content: .collection(item)))
         }
+        guard isKnown(.dailyMix) else { return row() }
         mix(.dailyMix)
+        guard isKnown(.recentPlaylists) else { return row() }
         if shelves[.recent]?.isEmpty == false {
             collection(.recent, reason: .jumpBackIn)
         } else {
             collection(.recentPlaylists, reason: .jumpBackIn)
         }
+        guard isKnown(.newReleases, .frequent, .rediscover, .because1, .because2, .because3) else { return row() }
         let played = playedArtists(shelves)
         if let item = shelves[.newReleases]?.first(where: { item in
             item.kind == .album && !usedCollections.contains(item.id) && item.artistID.map { played.contains($0.rawID) } == true
@@ -160,12 +175,15 @@ enum DulcetListenNowPicks {
             picks.append(DulcetListenNowPick(reason: .newRelease(artist: artist), title: item.displayTitle,
                 subtitle: artist, content: .collection(item)))
         }
+        guard isKnown(.artistStation) else { return row() }
         mix(.artistStation) { tracks in stationArtist(tracks).map { .becauseYouPlay(artist: $0) } }
         collection(.rediscover, reason: .rediscover)
+        guard isKnown(.genreStation) else { return row() }
         mix(.genreStation) { tracks in stationGenre(tracks).map { .becauseYouLove(genre: $0) } }
+        guard isKnown(.favourites) else { return row() }
         mix(.favourites)
         collection(.frequent, reason: .onRepeat)
-        return Array(picks.prefix(maximum))
+        return row()
     }
 
     /// The albums Home has already shown by the time Hear the Rest or Heavy Rotation comes: every Top

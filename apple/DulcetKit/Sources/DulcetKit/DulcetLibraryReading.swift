@@ -354,6 +354,17 @@ public final class DulcetLibrarySession {
         mode == .deviceOnly || connectionFailure != nil || isDeviceOffline
     }
 
+    /// The saved account's first sign-in is still on its way, so nothing is known of the server yet.
+    private var awaitsFirstAnswer = false
+    /// The server is away as far as anyone can tell now, rather than not reached yet.
+    var isSettledOffline: Bool { ownsConnectionMessage && !(mode == .deviceOnly && awaitsFirstAnswer && !isDeviceOffline) }
+
+    /// Home and New, made with each reader so that neither starts empty when the device has it.
+    private(set) var homePage: DulcetShelfPageModel?
+    private(set) var newPage: DulcetShelfPageModel?
+
+    func logPage(_ line: String) { reachabilityLog("page " + line) }
+
     /// The platform has reported no network path for longer than the unreachable grace. This is
     /// the device's own state, never the server's: with a path, an unanswered server is
     /// "unreachable" instead. nil (no report yet) and a report still inside the grace are not
@@ -474,6 +485,9 @@ public final class DulcetLibrarySession {
         readerSetupFailed = false
         let generation = readerGeneration
         forgetSurfaceFailures()
+        // Before anything else the reader is asked for: its one thread answers in order, and the
+        // page that is about to be drawn should not wait for the whole library to be counted.
+        openPages(storedFirst: requested == .deviceOnly, reader: made)
         refreshLibraryDepth()
 #if !os(tvOS)
         discoverHomeFailed = false
@@ -483,6 +497,7 @@ public final class DulcetLibrarySession {
                       self.account?.providerInstanceID == publication.providerInstanceId else { return }
                 guard publication.generation > (self.discoverPublication?.generation ?? -1) else { return }
                 self.discoverPublication = publication
+                self.newPage?.update()
                 // A publication repeats the failure it still shows; only a new one is news.
                 guard let home = publication.home else { return }
                 let failed = DulcetDiscoverStatus.home(home, connection: publication.connection).serverReadFailed
@@ -532,9 +547,27 @@ public final class DulcetLibrarySession {
         }
     }
 
+    private func openPages(storedFirst: Bool, reader: any DulcetLibraryReading) {
+        let home = DulcetShelfPageModel(kind: .home, session: self)
+#if os(tvOS)
+        // Apple TV's shelves open as they appear: its focus follows the first one up.
+        home.startEmpty()
+#else
+        let new = DulcetShelfPageModel(kind: .new, session: self)
+        let stored = storedFirst ? (reader as? any DulcetStoredPageReading)?
+            .readStoredPages(DulcetShelfPageModel.storedQueries()) : nil
+        for page in [home, new] {
+            if let stored { page.start(from: stored) } else { page.startEmpty() }
+        }
+        newPage = new
+#endif
+        homePage = home
+    }
+
     /// The saved account's sign-in began, or ended without a connection. Once connected, the
     /// reader's own first answer ends it.
     public func setConnectionPending(_ pending: Bool) {
+        awaitsFirstAnswer = pending
         guard mode == .deviceOnly else { return }
         reader?.expectServer(pending)
     }
@@ -565,6 +598,9 @@ public final class DulcetLibrarySession {
         }
         detachReader(reader, completion: completion)
         self.reader = nil
+        homePage = nil
+        newPage = nil
+        awaitsFirstAnswer = false
         libraryDepth = DulcetLibraryDepthState()
         libraryDepthRevision += 1
         account = nil
@@ -1377,6 +1413,8 @@ public final class DulcetLibraryWindowModel {
     /// The window's shape -- its length and its start -- when the screen last asked for more.
     @ObservationIgnored private var requestedMoreAtShape: WindowShape?
     @ObservationIgnored private var requestedBeforeAtOffset: Int?
+    /// Called after each publication, for a page that decides what of itself to show.
+    @ObservationIgnored var onPublication: (() -> Void)?
 
     public init(query: DulcetLibraryQuery) {
         self.query = query
@@ -1458,6 +1496,12 @@ public final class DulcetLibraryWindowModel {
         }
         self.window = window
         scheduleViewport()
+        onPublication?()
+    }
+
+    /// Gives a window that has not been opened yet what the device had of it at launch.
+    func startFrom(_ stored: DulcetLibraryWindow) {
+        if window == nil { window = stored }
     }
 
     public func loadMore() { subscription?.loadMore() }
