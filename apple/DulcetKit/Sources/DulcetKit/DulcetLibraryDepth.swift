@@ -472,7 +472,7 @@ struct DulcetLibrarySongsPage: View {
     private func songRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
             DulcetReaderTrackRow(item: item, index: window.leadingOffset + index + 1, showsLibraryQuickAction: !downloaded) { track in
-                store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: title)
+                store.playReaderTracks(window.playableTracks.songsRun(around: track), startingAt: track, sourceKind: .library, sourceID: nil, sourceName: title)
             }
             .id(item.id)
             .dulcetReaderRow(index, in: model)

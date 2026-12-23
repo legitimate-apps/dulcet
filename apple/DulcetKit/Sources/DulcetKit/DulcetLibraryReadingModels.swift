@@ -481,6 +481,16 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     }
 }
 
+extension [DulcetTrack] {
+    /// What a tap in Songs queues: the tapped song with those around it in list order, up to 100
+    /// before it and 499 after (spec §14.1). Songs may hold 10,000, and every change to a queue
+    /// that long is written whole.
+    func songsRun(around track: DulcetTrack) -> [DulcetTrack] {
+        guard let index = firstIndex(where: { $0.id == track.id }) else { return self }
+        return Array(self[Swift.max(0, index - 100) ..< Swift.min(count, index + 500)])
+    }
+}
+
 // MARK: - Requests
 
 /// A `getAlbumList2` order (§16.9).

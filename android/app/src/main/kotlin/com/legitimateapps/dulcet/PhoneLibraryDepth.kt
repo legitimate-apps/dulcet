@@ -122,7 +122,7 @@ internal fun DeviceSongs(account: SearchAccount, session: LibrarySession, action
                 download = TrackDownload(downloads[track.rawId], onDownload = { requests.download(listOf(track)) }.takeIf { track.downloadItem() != null }, onRemove = { requests.remove(listOf(track.rawId)) }),
                 pin = TrackPin(depth?.let { session.isPinned(track) } == true, "library.$key.pin.$position") { session.togglePin(track) },
                 queue = actions.trackQueue(track, null),
-                onClick = { actions.playTracksFrom(shown, track.rawId, title, false) })
+                onClick = { actions.playTracksFrom(if (downloaded) shown else songsRun(shown, track.rawId), track.rawId, title, false) })
         }
         if (tracks.isNotEmpty() && publication?.growsAtEnd() == true) item {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),

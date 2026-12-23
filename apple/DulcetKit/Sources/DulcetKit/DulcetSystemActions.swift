@@ -151,9 +151,10 @@ public final class DulcetSystemActions {
 
     /// A song tapped in a list plays that list from there, as it does in the app: the rest of the
     /// album or playlist follows. `header` is the album, artist or playlist the list belongs to.
-    public func play(_ item: DulcetReaderItem, among items: [DulcetReaderItem], of header: DulcetReaderItem?, named name: String) throws {
+    public func play(_ item: DulcetReaderItem, among items: [DulcetReaderItem], of header: DulcetReaderItem?, named name: String, inSongs: Bool = false) throws {
         guard let track = item.playableTrack, !item.isUnavailableOffline else { throw Failure.unavailable }
-        let tracks = items.compactMap(\.playableTrack).filter { $0.availability == .playable }
+        var tracks = items.compactMap(\.playableTrack).filter { $0.availability == .playable }
+        if inSongs { tracks = tracks.songsRun(around: track) }
         guard let start = tracks.firstIndex(where: { $0.id == track.id }) else { throw Failure.unavailable }
         let kind: DulcetPlaybackQueueSourceKind = switch header?.kind {
         case .album: .album

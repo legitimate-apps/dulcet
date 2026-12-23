@@ -234,7 +234,7 @@ internal fun TvDeviceSongs(account: SearchAccount, session: LibrarySession, play
         itemsIndexed(tracks, key = { _, track -> track.rawId }) { position, track ->
             val pinned = session.isPinned(track)
             TvTrackRow(track, position, track.rawId == playingRawId, onPlay = {
-                playTracks(plays, account.providerInstanceId, tracks, track.rawId, title) { context.startActivity(PlaybackIntents.showNowPlaying(context)) }
+                playTracks(plays, account.providerInstanceId, if (downloaded) tracks else songsRun(tracks, track.rawId), track.rawId, title) { context.startActivity(PlaybackIntents.showNowPlaying(context)) }
             }, onUnavailable = {}, tagPrefix = "library.$key.track", byPosition = false, default = position == 0,
                 account = account, session = session,
                 queue = tvTrackAddition(context, playback, account.providerInstanceId, track, null),

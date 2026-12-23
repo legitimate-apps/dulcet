@@ -108,6 +108,17 @@ public fun playTracks(
     return true
 }
 
+/**
+ * What a tap in Songs queues: the tapped song with those around it in list order, up to 100 before
+ * it and 499 after (spec §14.1). Songs may hold 10,000, and every change to a queue that long is
+ * written whole.
+ */
+public fun <T : AndroidLibraryItem> songsRun(songs: List<T>, trackRawId: String): List<T> {
+    val index = songs.indexOfFirst { it.rawId == trackRawId }
+    if (index < 0) return songs
+    return songs.subList(maxOf(0, index - 100), minOf(songs.size, index + 500))
+}
+
 /*
  * Play Next and Add to Queue from the library (spec §14.1), one implementation for the phone and the
  * TV. What is added is what a play would queue: only tracks the core says can play now (§16.14).

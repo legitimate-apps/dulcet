@@ -603,6 +603,15 @@ func readerTitlesUseTheSameLocalizedFallbackAsSearch() {
 }
 
 @Test
+func aTapInSongsQueuesABoundedRunAroundTheSong() {
+    let songs = window((0 ..< 2_000).map { item("track", "t\($0)") }).playableTracks
+    func run(_ index: Int) -> [String] { songs.songsRun(around: songs[index]).map(\.id.rawID) }
+    #expect(run(1_000) == (900 ..< 1_500).map { "t\($0)" })
+    #expect(run(0) == (0 ..< 500).map { "t\($0)" })
+    #expect(run(1_999) == (1_899 ..< 2_000).map { "t\($0)" })
+}
+
+@Test
 func anUnavailableOfflineTrackIsNeverHandedToThePlayer() {
     let offline = item("track", "t1", playability: "unavailableOffline")
     #expect(offline.isUnavailableOffline)
