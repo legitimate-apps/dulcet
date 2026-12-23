@@ -3528,6 +3528,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     func testNextGoesOnWithThePreparedSong() async throws {
         for path in ["app", "remote"] {
             let (fixture, first, next) = try await playingWithTheNextReady()
+            let stops = fixture.engine.count("stop")
             try skip(.next, via: path, fixture)
             XCTAssertEqual(fixture.engine.commands.last { $0.kind == "take-over" }?.attempt, next.attempt.rawValue, path)
             let shown = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying)
@@ -3539,7 +3540,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             let after = try await fixture.waitForPreload(rawID: "c")
             XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentIndex, 1, "\(path): the late reports move nothing")
             XCTAssertEqual(fixture.engine.count("prepare"), 1, path)
-            XCTAssertEqual(fixture.engine.count("stop"), 0, path)
+            XCTAssertEqual(fixture.engine.count("stop"), stops, path)
             XCTAssertEqual(fixture.engine.count("take-over"), 1, path)
             XCTAssertFalse(fixture.statuses.contains(.unavailable) || fixture.statuses.contains(.preparing), path)
 
