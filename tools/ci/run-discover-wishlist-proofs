@@ -282,7 +282,7 @@ def apple_proof(mode):
                 # Xcode boots the leased device. Starting log stream before that boot exits
                 # immediately; launch only after launchd_sim appears, retrying bootstrap races.
                 if udid and navigation_ready.is_set() and time.monotonic() >= next_navigation_attempt and (navigation_stream is None or navigation_stream.poll() is not None):
-                    navigation_stream=owner.spawn(['xcrun','simctl','spawn',udid,'log','stream','--style','compact','--level','debug','--predicate','subsystem == "com.dulcet.navigation" OR eventMessage CONTAINS "navigationDestination" OR eventMessage CONTAINS "NavigationLink is presenting"'],stdout=navigation_log,stderr=subprocess.STDOUT)
+                    navigation_stream=owner.spawn(['xcrun','simctl','spawn',udid,'log','stream','--style','compact','--level','default','--predicate','subsystem == "com.dulcet.navigation" OR eventMessage CONTAINS "navigationDestination" OR eventMessage CONTAINS "NavigationLink is presenting"'],stdout=navigation_log,stderr=subprocess.STDOUT)
                     next_navigation_attempt=time.monotonic()+10
                 if completed is None:
                     completed=completed_native_report(output/'proof.xcresult',suite,selected,output)
