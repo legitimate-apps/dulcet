@@ -879,7 +879,7 @@ private struct DulcetCompactShell: View {
                     TabSection {
                         ForEach(section.entries) { sidebarTab($0) }
                     } header: {
-                        Text(section.title ?? "")
+                        if let title = section.title { Text(title) }
                     }
                     .tabPlacement(.sidebarOnly)
                     .sectionActions {

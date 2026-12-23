@@ -554,6 +554,19 @@ private struct DulcetShelfHeaderAccessibility: ViewModifier {
     }
 }
 
+/// What a setting does, in a sentence, on the Mac alone: on iPhone and iPad its name says it.
+struct DulcetSettingNote: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+#if os(macOS)
+        Text(text)
+#endif
+    }
+}
+
 struct DulcetPlaybackSettingsPage: View {
     @Bindable var store: DulcetPresentationStore
     var body: some View {
