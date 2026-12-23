@@ -315,6 +315,35 @@ private struct DulcetPlaylistPageContent: View {
 #endif
 
     private func stackedPage(_ model: DulcetLibraryWindowModel) -> some View {
+        listing(model)
+#if !os(tvOS)
+            .toolbar {
+                if let window = model.window { pageToolbar(window) }
+            }
+#endif
+    }
+
+    @ViewBuilder
+    private func listing(_ model: DulcetLibraryWindowModel) -> some View {
+#if os(macOS)
+        if let window = model.window, !window.items.isEmpty {
+            DulcetMacPlaylistSongs(
+                model: model, window: window, playlistID: id,
+                sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window)
+            ) { width in
+                header(window, width: width)
+                awaitingChoiceBanner
+                problemBanner
+            }
+        } else {
+            scrollingPage(model)
+        }
+#else
+        scrollingPage(model)
+#endif
+    }
+
+    private func scrollingPage(_ model: DulcetLibraryWindowModel) -> some View {
         DulcetReaderListPage(
             title: model.window?.header?.displayTitle ?? "",
             keepsTVNavigationBar: false,
@@ -350,11 +379,6 @@ private struct DulcetPlaylistPageContent: View {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 120)
             }
         }
-#if os(iOS)
-        .toolbar {
-            if let window = model.window { pageToolbar(window) }
-        }
-#endif
     }
 
     private static func isUnavailable(_ window: DulcetLibraryWindow) -> Bool {
@@ -415,14 +439,11 @@ private struct DulcetPlaylistPageContent: View {
                 }
             }
         }
-#if os(macOS)
-        .toolbar { pageToolbar(window) }
-#endif
     }
 
 #if !os(tvOS)
-    /// Edit and More. On iOS the header is a `List` cell, and a cell scrolled out of the list
-    /// takes its toolbar items with it, so the page carries them instead of the header.
+    /// Edit and More. The header is a `List` cell, and a cell scrolled out of the list takes its
+    /// toolbar items with it, so the page carries them instead of the header.
     @ToolbarContentBuilder
     private func pageToolbar(_ window: DulcetLibraryWindow) -> some ToolbarContent {
         let item = window.header
@@ -746,6 +767,29 @@ struct DulcetPlaylistEditContext: Equatable {
 
     func move(_ from: Int, to: Int) -> DulcetPlaylistEdit {
         .move(playlistID: playlistID, from: from, to: to, expected: expected)
+    }
+
+    /// Rows dragged together, as moves of one row each, every one made against the list the ones before
+    /// it leave.
+    func moves(_ source: IndexSet, toOffset destination: Int) -> [DulcetPlaylistEdit] {
+        var view = expected
+        return DulcetRowMoves.steps(count: expected.count, from: source, to: destination).map { step in
+            defer { view.insert(view.remove(at: step.from), at: step.to) }
+            return .move(playlistID: playlistID, from: step.from, to: step.to, expected: view)
+        }
+    }
+
+    /// Puts removed rows back where they were: added at the end, then moved up one by one.
+    func undoing(removalOf offsets: IndexSet) -> [DulcetPlaylistEdit] {
+        let removed = offsets.map { expected[$0] }
+        var view = expected.enumerated().filter { !offsets.contains($0.offset) }.map(\.element)
+        let end = view.count
+        view += removed
+        return [.append(playlistID: playlistID, songs: removed)]
+            + offsets.enumerated().filter { end + $0.offset != $0.element }.map { place, offset in
+                defer { view.insert(view.remove(at: end + place), at: offset) }
+                return .move(playlistID: playlistID, from: end + place, to: offset, expected: view)
+            }
     }
 
     /// `List.onMove` names the gap to drop into, counted before the row is taken out; the core

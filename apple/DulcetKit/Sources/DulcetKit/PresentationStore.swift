@@ -1239,8 +1239,7 @@ public final class DulcetPresentationStore {
     }
 
     /// ⌘F: on the Mac the page's own find field, where it has one. Otherwise go to Search, and ask
-    /// its field for focus where the platform lets the shell move
-    /// focus into it (iOS; the Mac field deliberately carries no focus binding).
+    /// its field for focus.
     public func focusSearch() {
 #if os(macOS)
         if let findInPage, selectedDestination != .nowPlaying {
@@ -1255,8 +1254,10 @@ public final class DulcetPresentationStore {
         if searchKeepsPages, !readerPath.isEmpty {
             popReader(to: [])
         }
-        searchFocusRequested = true
+        askForSearchFocus()
     }
+
+    func askForSearchFocus() { searchFocusRequested = true }
 
     /// Ask the search field to give up the keyboard: a result was used.
     func dismissSearchKeyboard() {

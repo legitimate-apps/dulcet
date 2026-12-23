@@ -65,6 +65,34 @@ public enum DulcetQueueEditIntent: Sendable, Hashable {
     case jump(DulcetQueueEntryID)
 }
 
+/// Rows dragged together to one gap, as moves of a single row.
+enum DulcetRowMoves {
+    /// `row` is where the row stood before any move; `from` and `to` are its places when its turn comes.
+    struct Step: Equatable {
+        let row: Int
+        let from: Int
+        let to: Int
+    }
+
+    /// `destination` is the gap as SwiftUI's `onMove` names it, counted with every row still in place.
+    static func steps(count: Int, from source: IndexSet, to destination: Int) -> [Step] {
+        let rows = source.filter { (0..<count).contains($0) }
+        guard rows.count == source.count, (0...count).contains(destination) else { return [] }
+        var order = Array(0..<count)
+        var steps: [Step] = []
+        // A row above the gap lands just before it; one below lands behind those already there.
+        let targets = rows.filter { $0 < destination }.map { ($0, destination - 1) }
+            + rows.filter { $0 >= destination }.enumerated().map { ($0.element, destination + $0.offset) }
+        for (row, to) in targets {
+            guard let from = order.firstIndex(of: row), from != to else { continue }
+            order.remove(at: from)
+            order.insert(row, at: to)
+            steps.append(Step(row: row, from: from, to: to))
+        }
+        return steps
+    }
+}
+
 @MainActor
 public protocol DulcetQueueEditing: AnyObject {
     /// Applies an edit, returning whether the queue accepted it. A refused edit -- an entry that
@@ -133,6 +161,14 @@ public struct DulcetUpNextModel: Sendable, Hashable {
         let target = destination > from ? destination - 1 : destination
         guard target != from else { return nil }
         return .move(upcoming[from].id, toIndex: upcomingBase + target)
+    }
+
+    /// The same for several rows, which arrive together at the gap in the order they had: one move
+    /// after the other, each named as the queue stands once the ones before it are made.
+    public func moveIntents(fromOffsets source: IndexSet, toOffset destination: Int) -> [DulcetQueueEditIntent] {
+        DulcetRowMoves.steps(count: upcoming.count, from: source, to: destination).map {
+            .move(upcoming[$0.row].id, toIndex: upcomingBase + $0.to)
+        }
     }
 
     public func removeIntents(atOffsets offsets: IndexSet) -> [DulcetQueueEditIntent] {

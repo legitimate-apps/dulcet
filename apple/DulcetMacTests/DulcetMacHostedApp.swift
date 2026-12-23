@@ -15,25 +15,24 @@ enum HostedAppError: Error {
     case unexpected(String)
 }
 
-/// Wait for the shipping SwiftUI toolbar to publish its AppKit search control.
+/// Wait for the shipping SwiftUI toolbar to publish its search field.
 @MainActor
-func waitForSearchToolbarItem(in window: NSWindow) async throws -> NSSearchToolbarItem {
+func waitForSearchToolbarField(in window: NSWindow) async throws -> NSSearchField {
     let deadline = ContinuousClock.now.advanced(by: .seconds(10))
     repeat {
         window.contentView?.superview?.layoutSubtreeIfNeeded()
-        if let item = window.toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first,
-           item.searchField.window === window, !item.searchField.frame.isEmpty {
-            return item
+        if let field = window.toolbar?.items.lazy.compactMap(\.dulcetSearchField).first,
+           field.window === window, !field.frame.isEmpty {
+            return field
         }
         try await Task.sleep(for: .milliseconds(50))
     } while ContinuousClock.now < deadline
-    return try XCTUnwrap(nil, "The Search destination must attach and lay out its NSSearchToolbarItem")
+    return try XCTUnwrap(nil, "The Search destination must attach and lay out its toolbar field")
 }
 
 @MainActor
 func focusSearchToolbarField(in window: NSWindow) async throws -> NSSearchField {
-    let item = try await waitForSearchToolbarItem(in: window)
-    let field = item.searchField
+    let field = try await waitForSearchToolbarField(in: window)
     // The hosted window may be inactive while it runs. Assign its responder before sending
     // window-targeted key events, and wait for AppKit to supply the field editor.
     window.makeKeyAndOrderFront(nil)
@@ -147,16 +146,20 @@ final class HostedApp {
         UserDefaults.standard.removePersistentDomain(forName: defaultsSuite)
     }
 
-    /// Search from the sidebar, the query typed into the field, the track's row selected and
-    /// Return pressed; then the now-playing bar pressed, opening Now Playing on that track.
+    /// The window's own toolbar, with the search field and what stands beside it.
+    func showToolbar() {
+        window.toolbarStyle = .unifiedCompact
+        enableToolbar()
+    }
+
+    /// Search from the sidebar, the query typed into the field and the track's row pressed; then the now-playing bar pressed, opening Now Playing on that track.
     func play(query: String, track: String, requiresServerResult: Bool = false) async throws {
         let destination = try await element(identifiedBy: "dulcet.sidebar.search", timeout: .seconds(10))
         _ = try selectTableRow(destination)
         try await waitUntil(timeout: .seconds(5), "search destination: \(store.selectedDestination)") {
             self.store.selectedDestination == .search
         }
-        window.toolbarStyle = .unifiedCompact
-        enableToolbar()
+        showToolbar()
         let field = try await focusSearchToolbarField(in: window)
         // A query an earlier step typed is selected, so the typing replaces it.
         field.currentEditor()?.selectAll(nil)
@@ -172,9 +175,7 @@ final class HostedApp {
             guard let value = self.value("accessibilityValue", of: $0) as? String else { return false }
             return !value.contains(DulcetStrings.readerSearchRowDevice)
         }
-        let table = try selectTableRow(row)
-        XCTAssertTrue(window.makeFirstResponder(table), "The results must take focus")
-        try sendReturn()
+        try press(row, named: track)
         try await waitUntil(timeout: .seconds(15), "now playing=\(String(describing: store.snapshot.nowPlaying?.current.title))") {
             self.store.snapshot.nowPlaying?.current.title == track
         }

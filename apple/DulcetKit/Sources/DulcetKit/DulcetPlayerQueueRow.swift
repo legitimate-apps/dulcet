@@ -16,6 +16,10 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
     @ViewBuilder let editingActions: () -> EditingActions
     /// Up Next's grabber, at the trailing edge where the system player's queue has it.
     var reorderHandle: AnyView? = nil
+#if os(macOS)
+    /// What the row stands on: the list chooses rows, and a chosen one is filled.
+    var surface: DulcetTrackRowSurface = .window
+#endif
     @Environment(DulcetPresentationStore.self) private var store
     @State private var hovered = false
     @FocusState private var menuFocused: Bool
@@ -58,7 +62,7 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
                         // The time holds the row's trailing edge; More takes its place on hover,
                         // so a row at rest doesn't keep an empty column beyond the time.
                         ZStack(alignment: .trailing) {
-                            Text(track.duration.dulcetDuration).font(.caption.monospacedDigit()).dulcetForeground(.primaryTextOnWindow)
+                            Text(track.duration.dulcetDuration).font(.caption.monospacedDigit()).dulcetForeground(primaryPair)
                                 .opacity(moreIsShown ? 0 : 1)
                             more
                         }
@@ -77,11 +81,28 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
 #if os(macOS)
         .onHover { hovered = $0 }
-#endif
+        .background {
+            if surface != .window {
+                RoundedRectangle(cornerRadius: DulcetMetrics.macRowSelectionCornerRadius, style: .continuous)
+                    .fill(surface == .selection ? Color.dulcetAccent : Color.dulcetUnfocusedSelection)
+                    .padding(-DulcetSpacing.xxs)
+            }
+        }
+#else
+        // The Mac's list opens the menu, for every row chosen in it.
         .contextMenu { actions }
+#endif
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(activationIdentifier + ".container")
     }
+
+#if os(macOS)
+    func standing(on surface: DulcetTrackRowSurface) -> Self {
+        var row = self
+        row.surface = surface
+        return row
+    }
+#endif
 
     private var moreIsShown: Bool { hovered || menuFocused }
 
@@ -108,34 +129,56 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
         return album
     }
 
-    private var activation: some View {
-        Button(action: onActivate) {
-            VStack(alignment: .leading, spacing: compact ? 1 : 4) {
-                Text(track.title)
-                    .font(compact ? .body : .headline)
-                    .lineLimit(accessibilityLayout ? nil : (compact ? 1 : 2))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(DulcetStrings.artistNames(track.artistNames))
-                    .font(.subheadline)
-                    .dulcetForeground(.primaryTextOnWindow)
-                    .lineLimit(accessibilityLayout ? nil : 1)
-                if !compact, let album = albumLine {
-                    Text(album)
-                        .font(.caption)
-                        .dulcetForeground(.primaryTextOnWindow)
-                        .lineLimit(accessibilityLayout ? nil : 1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-#if os(iOS)
-        .accessibilityValue(spokenDetails)
-#elseif os(macOS)
-        .accessibilityValue(compact ? albumLine ?? String() : String())
+    private var primaryPair: DulcetRegisteredContrastPair {
+#if os(macOS)
+        surface.primaryPair
+#else
+        .primaryTextOnWindow
 #endif
-        .accessibilityIdentifier(activationIdentifier)
+    }
+
+    /// On the Mac a click chooses the row and a double click plays it, which is the list's to see.
+    @ViewBuilder private var activation: some View {
+#if os(macOS)
+        words
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(surface == .window ? .isButton : [.isButton, .isSelected])
+            .accessibilityAction { onActivate() }
+            .accessibilityHint(DulcetStrings.play)
+            .accessibilityValue(compact ? albumLine ?? String() : String())
+            .accessibilityIdentifier(activationIdentifier)
+#else
+        Button(action: onActivate) { words }
+            .buttonStyle(.plain)
+#if os(iOS)
+            .accessibilityValue(spokenDetails)
+#endif
+            .accessibilityIdentifier(activationIdentifier)
+#endif
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: compact ? 1 : 4) {
+            Text(track.title)
+                .font(compact ? .body : .headline)
+                .lineLimit(accessibilityLayout ? nil : (compact ? 1 : 2))
+                .fixedSize(horizontal: false, vertical: true)
+            Text(DulcetStrings.artistNames(track.artistNames))
+                .font(.subheadline)
+                .dulcetForeground(primaryPair)
+                .lineLimit(accessibilityLayout ? nil : 1)
+            if !compact, let album = albumLine {
+                Text(album)
+                    .font(.caption)
+                    .dulcetForeground(primaryPair)
+                    .lineLimit(accessibilityLayout ? nil : 1)
+            }
+        }
+#if os(macOS)
+        .dulcetForeground(primaryPair)
+#endif
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
 #if os(iOS)
@@ -150,6 +193,7 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
             Image(systemName: "ellipsis")
                 .font(.body.weight(.semibold))
 #if os(macOS)
+                .dulcetForeground(primaryPair)
                 .opacity(moreIsShown ? 1 : 0)
 #endif
                 .frame(minWidth: 44, minHeight: 44)
@@ -169,13 +213,23 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
     }
 
     @ViewBuilder private var actions: some View {
+#if os(macOS)
+        menuActions()
+#else
+        songActions
+        menuActions()
+#endif
+    }
+
+#if !os(macOS)
+    private var songActions: some View {
         DulcetTrackMenuItems(
             track: track.replacingDownloadState(store.downloadState(for: track)),
             onPlay: onActivate, queueAddition: nil, offersAlbum: true, publishedRating: nil,
             onDownload: store.downloadAction(for: track), onNavigate: {}
         )
-        menuActions()
     }
+#endif
 }
 
 /// Queue covers use the shared fetch/cache pipeline with a neutral loading and failure surface.

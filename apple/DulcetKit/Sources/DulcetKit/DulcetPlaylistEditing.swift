@@ -578,6 +578,20 @@ public final class DulcetPlaylistEditor {
         }
     }
 
+    /// Edits that build on each other, each sent once the one before it is recorded. `completion` hears
+    /// whether all of them were.
+    func perform(inOrder edits: [DulcetPlaylistEdit], showsResult: Bool = false, completion: @escaping @MainActor (Bool) -> Void) {
+        guard let edit = edits.first else { return completion(true) }
+        perform(edit, showsResult: showsResult) { [weak self] result in
+            switch result.record {
+            case .pending, .compactedAway, .unchanged:
+                guard let self else { return completion(false) }
+                perform(inOrder: Array(edits.dropFirst()), showsResult: showsResult, completion: completion)
+            default: completion(false)
+            }
+        }
+    }
+
     /// Adds what the chooser is adding to `playlistID`, and closes the chooser. The chooser takes
     /// one choice: a second tap that lands while the sheet is still leaving the screen finds the
     /// chooser already closed and adds nothing, rather than appending the same songs again.

@@ -23,7 +23,7 @@ enum DulcetMacPlaylistDrag {
         return item
     }
 
-    fileprivate static func provider(for addition: DulcetPlaylistAddition?) -> NSItemProvider {
+    static func provider(for addition: DulcetPlaylistAddition?) -> NSItemProvider {
         begin(addition)
         let provider = NSItemProvider()
         guard addition != nil else { return provider }
