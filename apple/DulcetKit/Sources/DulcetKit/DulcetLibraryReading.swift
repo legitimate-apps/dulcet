@@ -987,6 +987,11 @@ public final class DulcetLibrarySession {
 
     // MARK: Windows
 
+#if os(macOS)
+    /// What the pages left last showed, so that opening one again does not start with an empty page.
+    @ObservationIgnored var leftContent = DulcetLeftContent()
+#endif
+
     func register(_ window: DulcetLibraryWindowModel) {
         forgetSurface(DulcetReaderSurface(window))
         windows.add(window)
@@ -1389,11 +1394,29 @@ public final class DulcetLibraryWindowModel {
             self.session = session
         }
         session.register(self)
+#if os(macOS)
+        if let left = session.leftContent.window(for: query, of: session.account?.providerInstanceID) { startFrom(left) }
+#endif
         subscribe()
     }
 
+#if os(macOS)
+    /// The rows shown are the page's last ones, and the reader has not answered yet.
+    @ObservationIgnored private var showsLeftContent = false
+
+    /// Gives a window that has not been opened yet what the page last showed.
+    func startFrom(_ stored: DulcetLibraryWindow) {
+        guard window == nil else { return }
+        window = stored
+        showsLeftContent = true
+    }
+#endif
+
     /// Closes the subscription and keeps the last publication.
     public func close() {
+#if os(macOS)
+        if let window, let session { session.leftContent.keep(window, for: query, of: session.account?.providerInstanceID) }
+#endif
         dropSubscription()
         session?.unregister(self)
     }
@@ -1436,6 +1459,11 @@ public final class DulcetLibraryWindowModel {
     private func receive(_ window: DulcetLibraryWindow) {
         if let lastWindowSequence, window.sequence < lastWindowSequence { return }
         lastWindowSequence = window.sequence
+#if os(macOS)
+        // A reader that is still looking has nothing better to show than the page's last rows.
+        if showsLeftContent, window.items.isEmpty, window.freshness == .loading || window.itemsState == .loading { return }
+        showsLeftContent = false
+#endif
         if window.freshness.isConnectionFailure {
             session?.noteSurfaceTransportFailure(from: DulcetReaderSurface(self))
         } else if window.freshness == .live, self.window?.freshness != .live {
