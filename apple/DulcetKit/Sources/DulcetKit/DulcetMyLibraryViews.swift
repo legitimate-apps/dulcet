@@ -324,7 +324,7 @@ struct DulcetMyLibraryCollection: View {
     @ViewBuilder
     private func trackRows(_ items: [DulcetReaderItem]) -> some View {
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-            DulcetReaderTrackRow(item: item, index: index + 1) { track in
+            DulcetReaderTrackRow(item: item, index: index + 1, showsAlbum: false) { track in
                 store.playSong(track, inSongs: items.compactMap(\.playableTrack), sourceName: DulcetStrings.library)
             }
             .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)

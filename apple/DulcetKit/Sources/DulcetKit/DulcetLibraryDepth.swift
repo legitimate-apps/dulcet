@@ -512,7 +512,7 @@ struct DulcetLibrarySongsPage: View {
     @ViewBuilder
     private func songRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-            DulcetReaderTrackRow(item: item, index: window.leadingOffset + index + 1, showsLibraryQuickAction: !downloaded) { track in
+            DulcetReaderTrackRow(item: item, index: window.leadingOffset + index + 1, showsAlbum: false, showsLibraryQuickAction: !downloaded) { track in
                 if downloaded {
                     store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: title)
                 } else {
