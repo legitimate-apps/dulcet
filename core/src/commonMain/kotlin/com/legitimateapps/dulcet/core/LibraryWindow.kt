@@ -694,8 +694,9 @@ internal class ListWindow(
     private suspend fun followChoiceAndRead(): Boolean {
         if (closed || !followChoice()) return false
         endOtherReads()
-        revalidationPending = reader.online
-        launchRead {
+        // Said only of a read that comes: the read this is inside of publishes last when none does.
+        revalidationPending = reader.online && needsRevalidation()
+        if (revalidationPending) launchRead {
             try {
                 performRevalidate(RevalidateCause.Open)
             } finally {
