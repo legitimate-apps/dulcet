@@ -1583,11 +1583,13 @@ struct DulcetTrackRow<Trailing: View>: View {
         ].compactMap { $0 }.joined(separator: ", ")
     }
 
-    /// Where this row's download stands, read with the row: nothing until a download exists.
+    /// Where this row's download stands, read with the row: nothing until a download exists. It
+    /// does not ask for `onDownload`: a queued or downloading song has nothing to offer in its
+    /// menu, and those are the states a person waits on.
     private var downloadStateAccessibilityValue: String {
         if track.downloadState == .missingFile { return DulcetStrings.downloadMissing }
-        guard !offline || track.downloadState == .downloaded || track.downloadState == .stale || track.downloadState == .waitingForWiFi,
-              onDownload != nil || track.downloadState == .waitingForWiFi else { return "" }
+        guard !offline || track.downloadState == .downloaded || track.downloadState == .stale
+            || track.downloadState == .waitingForWiFi else { return "" }
         switch track.downloadState {
         case .notDownloaded: return ""
         case .cached: return "Cached for offline playback"
