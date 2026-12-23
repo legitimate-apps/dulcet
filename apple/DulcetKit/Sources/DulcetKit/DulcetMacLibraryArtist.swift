@@ -191,6 +191,11 @@ struct DulcetMacLibraryArtistAlbumView: View {
         .accessibilityIdentifier("dulcet.myLibrary.artist.album.\(album.id.rawID)")
     }
 
+    private var genreAndYear: String {
+        [album.item.genre, album.item.displayReleaseYear.map(String.init)].compactMap { $0 }.filter { !$0.isEmpty }
+            .joined(separator: " \u{00B7} ")
+    }
+
     private var heading: some View {
         HStack(spacing: DulcetSpacing.xs) {
             VStack(alignment: .leading, spacing: 0) {
@@ -198,9 +203,8 @@ struct DulcetMacLibraryArtistAlbumView: View {
                     .font(.title3.weight(.semibold))
                     .lineLimit(2)
                     .accessibilityAddTraits(.isHeader)
-                let line = [album.item.genre, album.item.displayReleaseYear.map(String.init)].compactMap { $0 }.filter { !$0.isEmpty }
-                if !line.isEmpty {
-                    Text(line.joined(separator: " \u{00B7} "))
+                if !genreAndYear.isEmpty {
+                    Text(genreAndYear)
                         .font(.subheadline)
                         .dulcetForeground(.secondaryTextOnWindow)
                 }
