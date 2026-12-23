@@ -896,6 +896,13 @@ internal fun AppleLibraryWindowRequest.toTarget(): AppleLibraryWindowTarget {
 
 /** Receives a window's publications, on the main thread, until its subscription is closed. */
 public interface AppleLibraryWindowListener {
+    /**
+     * The same publication on the reader's thread, before it is delivered: a shell copies the rows
+     * here, so that a list of 10,000 is never copied on the main thread. A row that did not change
+     * since the last publication is the same object, so only the others need a new copy (§16.18).
+     */
+    public fun prepareWindowPublication(publication: AppleLibraryWindowPublication) {}
+
     public fun onWindowPublication(publication: AppleLibraryWindowPublication)
 }
 
@@ -959,6 +966,7 @@ public class AppleLibraryWindowSubscription internal constructor(
     private var providerInstanceId = ""
     private var sequence = 0
     private var emitted: AppleLibraryWindowPublication? = null
+    private var rows = AppleReaderRows()
 
     /** The reader's wall clock, and its reading when the latest `live` publication was emitted. */
     private var clock: (() -> Long)? = null
@@ -1107,7 +1115,8 @@ public class AppleLibraryWindowSubscription internal constructor(
     /** The core's publication, copied into the closed shape on the reader's thread. */
     private fun publish(publication: LibraryPublication) {
         val converted = try {
-            publication.toApple(providerInstanceId, sequence + 1)
+            rows = rows.next(publication.items, providerInstanceId)
+            publication.toApple(providerInstanceId, sequence + 1, rows.apple)
         } catch (failure: Throwable) {
             AppleReaderDiagnostics.failed("window publication", failure)
             failurePublication()
@@ -1124,6 +1133,11 @@ public class AppleLibraryWindowSubscription internal constructor(
             } catch (_: Throwable) {
                 null
             }
+        }
+        try {
+            listener.load()?.prepareWindowPublication(publication)
+        } catch (_: Throwable) {
+            // As its delivery: a listener's own failure is not the facade's to propagate (§7.2).
         }
         client.onMain { deliver(publication) }
     }

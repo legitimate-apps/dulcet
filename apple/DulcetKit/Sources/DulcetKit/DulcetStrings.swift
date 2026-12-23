@@ -45,7 +45,7 @@ enum DulcetStrings {
     static let downloadAtmos = text("offline.downloadAtmos", "Download in Dolby Atmos")
     #endif
     static let offlineAutomaticDownloadsOnCellular = text("offline.automaticDownloads.cellular", "Download Over Cellular")
-    static let offlineAutomaticHint = text("offline.automaticHint", "Keep music you add to Library available on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.")
+    static let offlineAutomaticHint = text("offline.automaticHint", "Keep every playlist, and music you add to Library, on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.")
     static let offlineDownloads = text("offline.downloads", "Downloads")
     static let offlineStreamingCache = text("offline.streamingCache", "Streaming Cache")
     static let offlineCacheSection = text("offline.cache.section", "Cache")
@@ -88,6 +88,7 @@ enum DulcetStrings {
     static let myLibraryEmptyBody = text("myLibrary.empty.body", "Find music in New and add the albums, artists and songs you want to keep here.")
 #endif
     static let findMusic = text("myLibrary.findMusic", "Find Music")
+    static let sidebar = text("sidebar.title", "Sidebar")
     static let listenNow = text("sidebar.listenNow", "Listen Now")
     static let homeTab = text("sidebar.home", "Home")
     static let newTab = text("sidebar.new", "New")
@@ -739,6 +740,7 @@ enum DulcetStrings {
     static let readerArtists = text("reader.section.artists", "Artists")
     static let readerGenres = text("reader.section.genres", "Genres")
     static let readerPlaylists = text("reader.section.playlists", "Playlists")
+    static let playlistsAll = text("reader.playlists.all", "All Playlists")
     static let readerFavorites = text("reader.section.favorites", "Favorites")
     static let readerSongs = text("reader.section.songs", "Songs")
     static let readerRecentlyAdded = text("reader.home.recentlyAdded", "Recently Added")

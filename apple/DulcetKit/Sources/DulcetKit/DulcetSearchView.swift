@@ -1034,16 +1034,16 @@ private struct DulcetSearchResultRowLabel: View {
                     .clipShape(result.kind == .artist
                         ? AnyShape(Circle())
                         : AnyShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: metrics.artworkSize), style: .continuous)))
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text(result.displayTitle)
-                        .font(.body)
+                        .font(DulcetSongRowMetrics.coverRowTitleFont)
                         .dulcetForeground(.primaryTextOnWindow)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
                     if !detail.isEmpty {
                         Text(detail)
-                            .font(.footnote)
+                            .font(DulcetSongRowMetrics.coverRowDetailFont)
                             .dulcetForeground(.secondaryTextOnWindow)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                            .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
                     }
                     if let readerRow, readerRow.source == .device || unavailableOffline {
                         Text(unavailableOffline
@@ -1060,8 +1060,7 @@ private struct DulcetSearchResultRowLabel: View {
                 DulcetFavouriteIndicator(id: readerRow.id, published: readerRow.isFavourite)
             }
         }
-        .padding(.vertical, DulcetSpacing.xs)
-        .contentShape(Rectangle())
+        .modifier(DulcetSongRowHeight(artwork: true))
     }
 }
 #endif
@@ -1108,13 +1107,13 @@ private struct DulcetSearchResultIdentity: View {
 
             VStack(alignment: .leading, spacing: 0) {
                 Text(result.displayTitle)
-                    .font(.callout.weight(.medium))
+                    .font(DulcetSongRowMetrics.coverRowTitleFont)
                     .dulcetForeground(.primaryTextOnWindow)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .accessibilityIdentifier("dulcet.search.result.\(rank)")
                 if !result.subtitle.isEmpty {
                     Text(result.subtitle)
-                        .font(.caption)
+                        .font(DulcetSongRowMetrics.coverRowDetailFont)
                         .dulcetForeground(.secondaryTextOnWindow)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 }

@@ -119,6 +119,9 @@ public class AppleLibraryReaderItem internal constructor(
  * - [anchorRawId]/[anchorIndex]: after a rebase, where the viewport should be so the first visible
  *   item stays first; both null otherwise, and [anchorRawId] alone may be null.
  * - [anchorIsChosen]: the anchor is a letter the person picked, so it goes to the top of the screen.
+ * - [songsOrder]: Songs only: the sort these rows are in, or `server` when it is the server's own
+ *   and no letter means a place in it (§16.9). [songsSortable]: whether another sort can be chosen.
+ *   [songsWhole]: every song is here, so the list neither grows nor waits for a letter.
  */
 public class AppleLibraryWindowPublication internal constructor(
     public val sequence: Int,
@@ -133,6 +136,9 @@ public class AppleLibraryWindowPublication internal constructor(
     public val anchorRawId: String?,
     public val anchorIndex: Int?,
     public val anchorIsChosen: Boolean,
+    public val songsOrder: String? = null,
+    public val songsSortable: Boolean = true,
+    public val songsWhole: Boolean = false,
 )
 
 /**
@@ -424,7 +430,28 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
     )
 }
 
-internal fun LibraryPublication.toApple(providerInstanceId: String, sequence: Int): AppleLibraryWindowPublication =
+/**
+ * One screen's rows as last published, and their Apple copies. A download or a favorite changes one
+ * row of a list that may hold 10,000: every other row keeps its object.
+ */
+internal class AppleReaderRows(private val items: List<LibraryItem> = emptyList(), val apple: List<AppleLibraryReaderItem> = emptyList()) {
+    fun next(items: List<LibraryItem>, providerInstanceId: String): AppleReaderRows {
+        // Asked for only once a row is not where it was.
+        val places by lazy(LazyThreadSafetyMode.NONE) {
+            buildMap { this@AppleReaderRows.items.forEachIndexed { index, item -> put(item.rawId, index) } }
+        }
+        return AppleReaderRows(items, items.mapIndexed { index, item ->
+            val before = if (this.items.getOrNull(index)?.rawId == item.rawId) index else places[item.rawId]
+            if (before != null && this.items[before] == item) apple[before] else item.toApple(providerInstanceId)
+        })
+    }
+}
+
+internal fun LibraryPublication.toApple(
+    providerInstanceId: String,
+    sequence: Int,
+    rows: List<AppleLibraryReaderItem> = items.map { it.toApple(providerInstanceId) },
+): AppleLibraryWindowPublication =
     AppleLibraryWindowPublication(
         sequence = sequence,
         freshness = freshness.toApple(),
@@ -432,12 +459,15 @@ internal fun LibraryPublication.toApple(providerInstanceId: String, sequence: In
         total = total,
         leadingOffset = leadingOffset,
         header = header?.toApple(providerInstanceId),
-        items = items.map { it.toApple(providerInstanceId) },
+        items = rows,
         itemsState = itemsState.appleKind(),
         order = order.appleKind(),
         anchorRawId = anchor?.itemRawId,
         anchorIndex = anchor?.index,
         anchorIsChosen = anchor?.chosen == true,
+        songsOrder = songsOrder?.shown,
+        songsSortable = songsOrder?.choosable != false,
+        songsWhole = songsOrder?.whole == true,
     )
 
 internal fun LibrarySearchPublication.toApple(): AppleLibrarySearchPublication {
@@ -535,6 +565,9 @@ internal fun readerFailurePublication(
             anchorRawId = null,
             anchorIndex = null,
             anchorIsChosen = false,
+            songsOrder = previous.songsOrder,
+            songsSortable = previous.songsSortable,
+            songsWhole = previous.songsWhole,
         )
     }
     return AppleLibraryWindowPublication(

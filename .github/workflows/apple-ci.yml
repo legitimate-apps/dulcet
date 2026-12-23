@@ -109,12 +109,15 @@ jobs:
   # §21.5 rule 5: 120 = ceil(1.5 x 77.4 / 5) x 5, from the platform leg's full-dispatch run
   # 47893604353 (103.6 minutes end to end), whose steps this leg now owns totalled about 77 minutes
   # including the iPadOS block and one framework link.
+  #
+  # 140 since 2026-12-23: ceil(1.5 x 91.4 / 5) x 5. The two support-page steps a full run gained are
+  # projected at 14 minutes, from 216 s of tests on hosted run 51239707047 (iPad) plus launches.
   apple-platform:
     name: apple-platform
     needs: [apple-plan]
     if: ${{ needs.apple-plan.outputs.platform == 'true' }}
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 140
     # The required job downloads this leg's artifacts by the attempt that PRODUCED them. See there.
     outputs:
       attempt: ${{ github.run_attempt }}
@@ -534,6 +537,36 @@ jobs:
             "$RUNNER_TEMP/dulcet-ipados-keychain-attributes.xcresult" \
             "$RUNNER_TEMP/dulcet-ipados-keychain-attributes-junit/TEST-DulcetKeychainIOSTests.xml" \
             DulcetKeychainIOSTests
+      - name: Prove supporting Dulcet against Xcode's local App Store on iPad
+        # Full runs only (spec §21.6). On the signed-in layout fixture and a .storekit file inside the
+        # test bundle, so it talks to no server and never to Apple. OBSERVED on hosted run 51239707047
+        # (iPad): 216 s in the three tests, before runner launches. 20 leaves room for those.
+        if: ${{ needs.apple-plan.outputs.conformance == 'true' }}
+        timeout-minutes: 20
+        env:
+          IPAD_UDID: ${{ steps.ipados_layout_destination.outputs.udid }}
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
+            -project apple/Dulcet.xcodeproj \
+            -scheme DulcetiOS \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$IPAD_UDID" \
+            -derivedDataPath "$RUNNER_TEMP/DulcetiPadOSDerivedData" \
+            -resultBundlePath "$RUNNER_TEMP/dulcet-ipados-support.xcresult" \
+            -parallel-testing-enabled NO \
+            -only-testing:DulcetiOSUITests/DulcetSupportUITests 2>&1 | \
+          tee "$RUNNER_TEMP/dulcet-ipados-support.log"
+          python3 tools/verify-xcode-test-execution \
+            "$RUNNER_TEMP/dulcet-ipados-support.xcresult" \
+            DulcetiOSUITests.DulcetSupportUITests \
+            testSupportingDulcetFromSettings \
+            testAPlanThatChangesAndThenCannotBePaid \
+            testSettingsSaysNothingWhenTheStoreListsNothing
+          python3 tools/swift-testing-junit \
+            "$RUNNER_TEMP/dulcet-ipados-support.xcresult" \
+            "$RUNNER_TEMP/dulcet-ipados-support-junit/TEST-DulcetiOSUITests.xml" \
+            DulcetiOSUITests
       - name: Leave only the iPhone booted before the compact-shell launch
         # Not measured -- the tool's own bounds: 120 s per `simctl shutdown` and for the boot, 300 s
         # for `bootstatus -b`, so 13 minutes with the iPad the iPadOS steps above boot and do not
@@ -619,6 +652,34 @@ jobs:
           if-no-files-found: warn
           compression-level: 0
           retention-days: 14
+      - name: Prove supporting Dulcet against Xcode's local App Store on iPhone
+        # Full runs only (spec §21.6). On the signed-in layout fixture and a .storekit file inside the
+        # test bundle, so it talks to no server and never to Apple. OBSERVED on hosted run 51239707047
+        # (iPad): 216 s in the three tests, before runner launches. 20 leaves room for those.
+        if: ${{ needs.apple-plan.outputs.conformance == 'true' }}
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
+            -project apple/Dulcet.xcodeproj \
+            -scheme DulcetiOS \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=latest' \
+            -derivedDataPath "$RUNNER_TEMP/DulcetiOSDerivedData" \
+            -resultBundlePath "$RUNNER_TEMP/dulcet-ios-support.xcresult" \
+            -parallel-testing-enabled NO \
+            -only-testing:DulcetiOSUITests/DulcetSupportUITests 2>&1 | \
+          tee "$RUNNER_TEMP/dulcet-ios-support.log"
+          python3 tools/verify-xcode-test-execution \
+            "$RUNNER_TEMP/dulcet-ios-support.xcresult" \
+            DulcetiOSUITests.DulcetSupportUITests \
+            testSupportingDulcetFromSettings \
+            testAPlanThatChangesAndThenCannotBePaid \
+            testSettingsSaysNothingWhenTheStoreListsNothing
+          python3 tools/swift-testing-junit \
+            "$RUNNER_TEMP/dulcet-ios-support.xcresult" \
+            "$RUNNER_TEMP/dulcet-ios-support-junit/TEST-DulcetiOSUITests.xml" \
+            DulcetiOSUITests
       - name: Assert Kotlin and Xcode OS floors
         run: >-
           python3 tools/verify_os_floors.py
@@ -792,7 +853,8 @@ jobs:
             -parallel-testing-enabled NO \
             -derivedDataPath "$RUNNER_TEMP/DulcetKitDerivedData"
       - name: Test native macOS presentation and registered-pair contrast ratios
-        timeout-minutes: 6
+        # §21.5 rule 5: 10 = ceil(1.5 x 5.8 / 5) x 5, from main run 51275259333 (5 min 46 s).
+        timeout-minutes: 10
         run: |
           set -o pipefail
           cd apple/DulcetKit
@@ -4627,6 +4689,8 @@ jobs:
             "$RUNNER_TEMP/dulcet-ios-keychain-attributes-junit" \
             "$RUNNER_TEMP/dulcet-ipados-swift-testing-junit" \
             "$RUNNER_TEMP/dulcet-ipados-ui-testing-junit" \
+            "$RUNNER_TEMP/dulcet-ipados-support-junit" \
+            "$RUNNER_TEMP/dulcet-ios-support-junit" \
             "$RUNNER_TEMP/dulcet-ipados-keychain-attributes-junit" \
             "$RUNNER_TEMP/dulcet-ipados-playback-junit" \
             "$RUNNER_TEMP/dulcet-ios-playback-junit" \

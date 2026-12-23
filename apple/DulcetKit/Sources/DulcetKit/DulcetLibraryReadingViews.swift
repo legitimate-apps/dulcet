@@ -505,6 +505,12 @@ extension DulcetPresentationStore {
         ))
     }
 
+    /// A song tapped in Songs, of the server or of a picked library: it plays with those around it,
+    /// never the whole list (spec §14.1).
+    func playSong(_ track: DulcetTrack, inSongs songs: [DulcetTrack], sourceName: String) {
+        playReaderTracks(songs.songsRun(around: track), startingAt: track, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+    }
+
     /// An album's or a playlist's tracks, read from the reader, then played or queued.
     func resolveAndPlay(_ item: DulcetReaderItem, shuffle: Bool) {
         guard let query = item.trackListQuery else { return }
@@ -1397,12 +1403,12 @@ struct DulcetReaderTrackRow: View {
             }
             VStack(alignment: .leading, spacing: 0) {
                 Text(item.displayTitle)
-                    .font(showsArtwork ? .callout.weight(.medium) : .body)
+                    .font(showsArtwork ? DulcetSongRowMetrics.coverRowTitleFont : .body)
                     .dulcetForeground(.secondaryTextOnWindow)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 if !unplayableSubtitle.isEmpty {
                     Text(unplayableSubtitle)
-                        .font(.caption)
+                        .font(DulcetSongRowMetrics.coverRowDetailFont)
                         .dulcetForeground(.secondaryTextOnWindow)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 }

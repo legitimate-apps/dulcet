@@ -1,0 +1,124 @@
+#if os(macOS)
+import Foundation
+import SwiftUI
+
+extension DulcetPresentationStore {
+    /// The sidebar row that is lit. The player covers the place it was opened from, whose row stays lit.
+    var sidebarRow: DulcetMacSidebarRow? {
+        guard let place = selectedDestination == .nowPlaying ? placeBehindPlayer : selectedDestination else { return nil }
+        guard place == .library, let row = libraryRow else { return .destination(place) }
+        // A playlist made here opens under a local id until the server has given it one.
+        if case let .playlist(id) = row, let playlists = librarySession?.playlists {
+            return .page(.playlist(.init(providerInstanceID: id.providerInstanceID, rawID: playlists.resolvedID(id.rawID))))
+        }
+        return .page(row)
+    }
+
+    /// A row was clicked, reached with the arrow keys or chosen in the menu bar.
+    func chooseSidebarRow(_ row: DulcetMacSidebarRow) {
+        if selectedDestination == .nowPlaying, row == sidebarRow {
+            leavePlayer()
+            return
+        }
+        switch row {
+        case let .destination(destination): navigate(to: destination)
+        case let .page(route): openLibraryRow(route)
+        }
+    }
+
+    /// The lit playlist was deleted, here or somewhere else: All Playlists takes its place.
+    func leaveDeletedPlaylist(before: [DulcetReaderRoute], now: [DulcetReaderRoute]) {
+        guard case let .page(row) = sidebarRow, before.contains(row), !now.contains(row),
+              // Hidden by the list's filter, which is still there.
+              librarySession?.libraryDepth.filters["playlists"] ?? "all" == "all" else { return }
+        openLibraryRow(.myLibrarySection(.playlists), atFirstPage: true)
+    }
+
+    // MARK: Between launches
+
+    /// Opens the row the window was left on, once, when the library it belongs to is there.
+    func restoreSidebarRow() {
+        guard !hasRestoredSidebar, readerOwnsLibrary, let sidebarMemory else { return }
+        hasRestoredSidebar = true
+        if let row = sidebarMemory.row(account: librarySession?.account?.providerInstanceID) { chooseSidebarRow(row) }
+    }
+
+    func rememberSidebarRow(_ row: DulcetMacSidebarRow?) {
+        // Before the restore, the lit row is only where every launch starts.
+        guard hasRestoredSidebar, let row else { return }
+        sidebarMemory?.remember(row)
+    }
+}
+
+/// The sidebar's lit row and closed headings, kept on this Mac between launches.
+@MainActor
+public final class DulcetMacSidebarMemory {
+    private let defaults: UserDefaults
+    private static let rowKey = "dulcet.mac.sidebar.row"
+    private static let collapsedKey = "dulcet.mac.sidebar.collapsed"
+
+    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    var collapsed: Set<DulcetMacSidebarSection.ID> {
+        get { Set((defaults.stringArray(forKey: Self.collapsedKey) ?? []).compactMap(DulcetMacSidebarSection.ID.init)) }
+        set { defaults.set(newValue.map(\.rawValue).sorted(), forKey: Self.collapsedKey) }
+    }
+
+    /// The kind of row, what it names, and for a playlist or pinned item the account it belongs to.
+    func remember(_ row: DulcetMacSidebarRow) {
+        let saved: [String]? = switch row {
+        case let .destination(destination):
+            // An account being connected is not a place to come back to.
+            destination == .settings ? nil : ["place", destination.rawValue]
+        case let .page(route):
+            switch route {
+            case let .myLibrarySection(section): ["library", section.rawValue]
+            case let .section(section): ["section", section.rawValue]
+            case .downloaded: ["downloaded"]
+            case .wishlist: ["wishlist"]
+            case let .playlist(id): ["playlist", id.rawID, id.providerInstanceID]
+            case let .album(id): ["album", id.rawID, id.providerInstanceID]
+            case let .artist(id): ["artist", id.rawID, id.providerInstanceID]
+            default: nil
+            }
+        }
+        if let saved { defaults.set(saved, forKey: Self.rowKey) }
+    }
+
+    /// The saved row, unless it belongs to an account other than `account`.
+    func row(account: String?) -> DulcetMacSidebarRow? {
+        guard let saved = defaults.stringArray(forKey: Self.rowKey), let kind = saved.first else { return nil }
+        let name = saved.dropFirst().first ?? ""
+        let id: DulcetProviderItemID? = saved.count == 3 && saved[2] == account
+            ? DulcetProviderItemID(providerInstanceID: saved[2], rawID: name) : nil
+        switch kind {
+        case "place": return DulcetSidebarDestination(rawValue: name).map(DulcetMacSidebarRow.destination)
+        case "library": return DulcetMyLibrarySection(rawValue: name).map { .page(.myLibrarySection($0)) }
+        case "section": return DulcetLibrarySection(rawValue: name).map { .page(.section($0)) }
+        case "downloaded": return .page(.downloaded)
+        case "wishlist": return .page(.wishlist)
+        case "playlist": return id.map { .page(.playlist($0)) }
+        case "album": return id.map { .page(.album($0)) }
+        case "artist": return id.map { .page(.artist($0)) }
+        default: return nil
+        }
+    }
+}
+
+/// Back, on the player: it has no row in the sidebar, so this is the way to the page it covers.
+struct DulcetMacPlayerBackButton: ViewModifier {
+    let store: DulcetPresentationStore
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if store.playerCoversPlace {
+                ToolbarItem(placement: .navigation) {
+                    Button(DulcetStrings.menuBack, systemImage: "chevron.backward") { store.goBackInLibrary() }
+                        .help(DulcetStrings.menuBack)
+                        .accessibilityIdentifier("dulcet.player.back")
+                }
+            }
+        }
+    }
+}
+#endif

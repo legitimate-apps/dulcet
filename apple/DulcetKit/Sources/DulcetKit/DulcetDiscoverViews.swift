@@ -413,7 +413,7 @@ struct DulcetDiscoverArtworkView: View {
         _image = State(initialValue: artworkId.flatMap { DulcetDiscoverImageMemory.image(for: $0) })
     }
     var body: some View {
-        Group {
+        DulcetPictureSquare(size: size) {
             if let image {
 #if os(iOS)
                 Image(uiImage: image).resizable().scaledToFill()
@@ -422,7 +422,7 @@ struct DulcetDiscoverArtworkView: View {
 #endif
             } else { placeholder }
         }
-        .frame(width: size, height: size).clipped().clipShape(outline).accessibilityHidden(true)
+        .clipped().clipShape(outline).accessibilityHidden(true)
         .onAppear(perform: load)
         .onChange(of: loadKey) { old, new in
             if old.artworkId != new.artworkId {

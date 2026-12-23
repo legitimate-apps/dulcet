@@ -22,6 +22,7 @@ struct DulcetMacApp: App {
         }
 #endif
         let composition = DulcetMacProduction.makeComposition()
+        composition.store.sidebarMemory = DulcetMacSidebarMemory()
         _presentation = State(initialValue: composition.store)
         downloadController = composition.downloads
 #if DEBUG

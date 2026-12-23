@@ -195,11 +195,15 @@ struct DulcetLibraryCategoryControls: View {
     var albumSort = false
     var offersArtist = true
     var menuPresentation = false
+    /// Songs: the order its rows are in. Where no other can be had, it is the only choice.
+    var songsOrder: DulcetSongsOrder? = nil
+
+    private var fixedOrder: String? { songsOrder?.choosable == false ? songsOrder?.shown : nil }
 
     var body: some View {
         if let session = store.librarySession {
-            let sort = Binding(get: { session.libraryDepth.sorts[category] ?? "title" },
-                               set: { session.setLibraryCategory(category, sort: $0) })
+            let sort = Binding(get: { fixedOrder ?? session.libraryDepth.sorts[category] ?? "title" },
+                               set: { if fixedOrder == nil { session.setLibraryCategory(category, sort: $0) } })
             let filter = Binding(get: { session.libraryDepth.filters[category] ?? "all" },
                                  set: { session.setLibraryCategory(category, filter: $0) })
 #if os(tvOS)
@@ -303,7 +307,18 @@ struct DulcetLibraryCategoryControls: View {
             .accessibilityIdentifier("dulcet.library.\(category).sort")
     }
 
+    @ViewBuilder
     private func sortChoices(_ binding: Binding<String>) -> some View {
+        if let fixedOrder {
+            Picker(DulcetStrings.readerSortBy, selection: binding) { Text(sortTitle(fixedOrder)).tag(fixedOrder) }
+            // A row of its own: iOS 27 does not draw a section's title in this menu.
+            Text(DulcetStrings.librarySongsTooManyToSort)
+        } else {
+            allSortChoices(binding)
+        }
+    }
+
+    private func allSortChoices(_ binding: Binding<String>) -> some View {
         Picker(DulcetStrings.readerSortBy, selection: binding) {
             Text(titleChoiceLabel).tag("title")
             if offersArtist {
@@ -326,6 +341,7 @@ struct DulcetLibraryCategoryControls: View {
         case "mostPlayed": DulcetStrings.readerSortMostPlayed
         case "titleDescending": DulcetStrings.librarySortDescending
         case "recentlyAdded": DulcetStrings.readerSortRecentlyAdded
+        case "server": DulcetStrings.librarySongsServerOrder
         default: titleChoiceLabel
         }
     }
@@ -342,8 +358,13 @@ struct DulcetLibraryCategoryControls: View {
     @ViewBuilder
     private func categoryFilter(_ binding: Binding<String>) -> some View {
         if category.hasSuffix("playlists") {
-            TextField(DulcetStrings.libraryFilter, text: Binding(get: { binding.wrappedValue == "all" ? "" : binding.wrappedValue },
-                                                                set: { binding.wrappedValue = $0.isEmpty ? "all" : $0 }))
+            // Marked as text, so that a name typed here -- "all", "favorites" -- is never a choice.
+            TextField(DulcetStrings.libraryFilter, text: Binding(
+                get: {
+                    let filter = binding.wrappedValue
+                    return filter == "all" ? "" : filter.hasPrefix("text:") ? String(filter.dropFirst(5)) : filter
+                },
+                set: { binding.wrappedValue = $0.isEmpty ? "all" : "text:" + $0 }))
 #if os(tvOS)
                 .dulcetTVFieldPlate()
                 .frame(maxWidth: 520)
@@ -381,13 +402,14 @@ struct DulcetLibrarySongsPage: View {
 #endif
     }
 
-    private var songsSort: String {
-        store.librarySession?.libraryDepth.sorts["songs"] ?? "title"
+    /// The order the rows are in; until there are rows, the one chosen.
+    private func songsSort(_ model: DulcetLibraryWindowModel) -> String {
+        model.window?.songsOrder?.shown ?? store.librarySession?.libraryDepth.sorts["songs"] ?? "title"
     }
 
     var body: some View {
         DulcetReaderScreen(query: downloaded ? .downloaded : .songs, showsDestinationStatus: !scrollsStatus) { model in
-            let showsIndex = !downloaded && DulcetCatalogIndex.isAvailable(for: .songs, songsSort: songsSort)
+            let showsIndex = !downloaded && DulcetCatalogIndex.isAvailable(for: .songs, songsSort: songsSort(model))
             DulcetReaderListPage(
                 title: title,
                 freshness: model.window?.freshness,
@@ -404,7 +426,7 @@ struct DulcetLibrarySongsPage: View {
                         DulcetLibraryCategoryControls(category: "downloaded")
                     } else {
 #if os(tvOS)
-                        DulcetLibraryCategoryControls(category: "songs")
+                        DulcetLibraryCategoryControls(category: "songs", songsOrder: model.window?.songsOrder)
 #endif
                     }
                     Button(DulcetStrings.libraryShuffleAll, systemImage: "shuffle") {
@@ -435,7 +457,7 @@ struct DulcetLibrarySongsPage: View {
             .toolbar {
                 if !downloaded {
                     ToolbarItem(placement: .primaryAction) {
-                        Menu { DulcetLibraryCategoryControls(category: "songs", menuPresentation: true) }
+                        Menu { DulcetLibraryCategoryControls(category: "songs", menuPresentation: true, songsOrder: model.window?.songsOrder) }
                         label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
                         .dulcetToolbarMenuTint()
                         .accessibilityIdentifier("dulcet.library.songs.sort")
@@ -450,7 +472,11 @@ struct DulcetLibrarySongsPage: View {
     private func songRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
             DulcetReaderTrackRow(item: item, index: window.leadingOffset + index + 1, showsLibraryQuickAction: !downloaded) { track in
-                store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: title)
+                if downloaded {
+                    store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: .library, sourceID: nil, sourceName: title)
+                } else {
+                    store.playSong(track, inSongs: window.playableTracks, sourceName: title)
+                }
             }
             .id(item.id)
             .dulcetReaderRow(index, in: model)

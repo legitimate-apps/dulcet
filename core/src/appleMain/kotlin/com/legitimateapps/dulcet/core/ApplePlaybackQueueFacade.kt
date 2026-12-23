@@ -207,6 +207,11 @@ public class ApplePlaybackQueueSnapshotDto internal constructor(
     public val crossfadeIntoNextMilliseconds: Long = 0,
     /** The station this queue plays, or null. Shuffle, repeat and AutoPlay do not apply to one. */
     public val station: AppleQueueStationDto? = null,
+    /**
+     * Changes whenever [entries] may have. Every position report brings a snapshot, about twice a
+     * second, and reading thousands of entries across the boundary each time is what this saves.
+     */
+    public val entriesRevision: Long = 0,
 )
 
 public class ApplePlaybackStartDirectiveDto internal constructor(
@@ -1187,12 +1192,22 @@ public class ApplePlaybackQueueClient private constructor(
             return ApplePlaybackQueueTransitionDto(null, null, initializationFailure)
         }
         return try {
-            operation().also { captureEffects(it.effects) }.toAppleDto()
+            operation().also { captureEffects(it.effects) }.let { it.toAppleDto(entryDtos(it.snapshot.entries)) }
         } catch (_: IllegalArgumentException) {
             ApplePlaybackQueueTransitionDto(null, null, "input")
         } catch (_: Throwable) {
             ApplePlaybackQueueTransitionDto(null, null, "persistence")
         }
+    }
+
+    private var entryDtos = EntryDtos(emptyList(), emptyList(), 0)
+
+    /** The core hands out the same list while the queue is the same, so nothing is mapped again. */
+    private fun entryDtos(entries: List<PlaybackQueueEntrySnapshot>): EntryDtos {
+        if (entryDtos.of !== entries) {
+            entryDtos = EntryDtos(entries, entries.map { it.toAppleDto() }, entryDtos.revision + 1)
+        }
+        return entryDtos
     }
 
     private fun controllerOrThrow(): PlaybackQueueController = checkNotNull(controller)
@@ -1494,8 +1509,24 @@ private fun List<String>.singleCode(): Int {
     return requireNotNull(this[1].toIntOrNull()) { "Unknown playback failure" }
 }
 
-private fun PlaybackQueueTransition.toAppleDto() = ApplePlaybackQueueTransitionDto(
-    snapshot = snapshot.toAppleDto(),
+private class EntryDtos(
+    val of: List<PlaybackQueueEntrySnapshot>,
+    val dtos: List<ApplePlaybackQueueEntryDto>,
+    val revision: Long,
+)
+
+private fun PlaybackQueueEntrySnapshot.toAppleDto() = ApplePlaybackQueueEntryDto(
+    queueEntryId = queueEntryId.value,
+    providerInstanceId = itemId.providerInstanceId,
+    rawId = itemId.rawId,
+    sourceDisplayName = sourceDisplayName,
+    sourceKind = sourceKind.storageValue,
+    sourceRawId = sourceRawId,
+    isAutoplay = isAutoplay,
+)
+
+private fun PlaybackQueueTransition.toAppleDto(entries: EntryDtos) = ApplePlaybackQueueTransitionDto(
+    snapshot = snapshot.toAppleDto(entries),
     startDirective = startDirective?.toAppleDto(),
     errorKind = null,
     preloadDirective = preloadDirective?.toAppleDto(),
@@ -1515,18 +1546,8 @@ private fun PlaybackQueueStartDirective.toAppleDto() = ApplePlaybackStartDirecti
     shouldAutoPlay = shouldAutoPlay,
 )
 
-private fun PlaybackQueueSnapshot.toAppleDto() = ApplePlaybackQueueSnapshotDto(
-    entries = entries.map { entry ->
-        ApplePlaybackQueueEntryDto(
-            queueEntryId = entry.queueEntryId.value,
-            providerInstanceId = entry.itemId.providerInstanceId,
-            rawId = entry.itemId.rawId,
-            sourceDisplayName = entry.sourceDisplayName,
-            sourceKind = entry.sourceKind.storageValue,
-            sourceRawId = entry.sourceRawId,
-            isAutoplay = entry.isAutoplay,
-        )
-    },
+private fun PlaybackQueueSnapshot.toAppleDto(entries: EntryDtos) = ApplePlaybackQueueSnapshotDto(
+    entries = entries.dtos,
     currentIndex = currentIndex ?: -1,
     repeatMode = repeatMode.storageValue,
     shuffleEnabled = shuffleState == QueueShuffleState.Enabled,
@@ -1559,6 +1580,7 @@ private fun PlaybackQueueSnapshot.toAppleDto() = ApplePlaybackQueueSnapshotDto(
     },
     crossfadeIntoNextMilliseconds = crossfadeIntoNext.inWholeMilliseconds,
     station = station?.toAppleDto(),
+    entriesRevision = entries.revision,
 )
 
 private class ApplePlaybackAvailability(var online: Boolean = true) {

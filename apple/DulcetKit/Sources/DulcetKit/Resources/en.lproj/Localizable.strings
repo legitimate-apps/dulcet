@@ -1,4 +1,5 @@
 "app.name" = "Dulcet";
+"sidebar.title" = "Sidebar";
 "sidebar.library" = "Library";
 "sidebar.search" = "Search";
 "sidebar.nowPlaying" = "Now Playing";
@@ -333,6 +334,7 @@
 "reader.section.artists" = "Artists";
 "reader.section.genres" = "Genres";
 "reader.section.playlists" = "Playlists";
+"reader.playlists.all" = "All Playlists";
 "reader.section.favorites" = "Favorites";
 "reader.section.songs" = "Songs";
 "reader.home.recentlyAdded" = "Recently Added";
@@ -556,6 +558,8 @@
 "libraryDepth.libraryShuffleAll" = "Shuffle All";
 "libraryDepth.libraryReleaseDate" = "Release Date";
 "libraryDepth.librarySortDescending" = "Title, Z–A";
+"libraryDepth.librarySongsServerOrder" = "Server’s Order";
+"libraryDepth.librarySongsTooManyToSort" = "Too many songs to sort another way";
 "libraryDepth.libraryFilter" = "Filter";
 "libraryDepth.libraryAll" = "All";
 "libraryDepth.libraryFilterFavorites" = "Favorites";
@@ -596,7 +600,7 @@
 "offline.music" = "Offline Music";
 "offline.automaticDownloads" = "Automatic Downloads";
 "offline.automaticDownloads.cellular" = "Download Over Cellular";
-"offline.automaticHint" = "Keep music you add to Library available on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.";
+"offline.automaticHint" = "Keep every playlist, and music you add to Library, on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.";
 "offline.downloads" = "Downloads";
 "offline.streamingCache" = "Streaming Cache";
 "offline.cache.section" = "Cache";

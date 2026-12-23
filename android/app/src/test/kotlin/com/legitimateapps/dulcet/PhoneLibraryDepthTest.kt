@@ -107,6 +107,17 @@ class PhoneLibraryDepthTest {
         assertEquals(listOf("hidden", "a", "z"), projectDownloadedTracks(rows, "mostPlayed", "all").map { it.rawId })
     }
 
+    @Test fun aTapInSongsQueuesABoundedRunAroundTheSong() {
+        fun song(id: String, playability: AndroidLibraryPlayability = AndroidLibraryPlayability.Downloaded) =
+            AndroidLibraryItem.Track(id, "Song", null, null, "Artist", null, null, null, 1_000L, null, null, false, null, 0, playability, false)
+        // One that cannot play now beside each that can: it takes no place in the run.
+        val songs = List(2_000) { listOf(song("t$it"), song("off$it", AndroidLibraryPlayability.UnavailableOffline)) }.flatten()
+        fun run(index: Int) = songsRun(songs, "t$index").map { it.rawId }
+        assertEquals((900 until 1_500).map { "t$it" }, run(1_000))
+        assertEquals((0 until 500).map { "t$it" }, run(0))
+        assertEquals((1_899 until 2_000).map { "t$it" }, run(1_999))
+    }
+
     @Test fun initialSavedCategorySnapshotArrivesWithoutAnotherRead() {
         val reader = AndroidLibraryReader.forAccount(context, account.toReaderAccount(), true)
         reader.setLibraryCategory("albums", "ByYear", "favorites")
