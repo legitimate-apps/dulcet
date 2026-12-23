@@ -525,16 +525,28 @@ final class DulcetMyLibraryUITests: XCTestCase {
         activate(element)
 #endif
     }
+#if os(iOS)
+    /// Taps the address field unless it has the keyboard, up to three times. Entry asks again right
+    /// before it types: iOS takes the keyboard away from an app that has not answered it for five to
+    /// six seconds, which a loaded runner reached while this field was being read (TRAPS 89).
+    private func connectionsFocusAddress(_ field: XCUIElement) {
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        for attempt in 1...3 {
+            if field.value(forKey: "hasKeyboardFocus") as? Bool == true { return }
+            print("DULCET MP09 ADDRESS TAP attempt=\(attempt)")
+            withoutIdleWaits { [self] in
+                XCTAssertTrue(activateDestination(field), "The HTTPS input must be visible and enabled")
+            }
+            if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: field)], timeout: 10) == .completed { return }
+        }
+        XCTFail("The HTTPS input must own the native keyboard before entry")
+    }
+#endif
     private func connectionsEnterAddress(_ value: String) throws {
         let field = app.textFields["dulcet.connections.https-address"].firstMatch
         try connectionsReveal(field, identifier: "dulcet.connections.https-address")
 #if os(iOS)
-        withoutIdleWaits { [self] in
-            XCTAssertTrue(activateDestination(field), "The HTTPS input must be visible and enabled")
-        }
-        let focused = NSPredicate(format: "hasKeyboardFocus == true")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: field)], timeout: 10),
-                       .completed, "The HTTPS input must own the native keyboard before entry")
+        connectionsFocusAddress(field)
 #else
         activate(field)
 #endif
@@ -558,6 +570,9 @@ final class DulcetMyLibraryUITests: XCTestCase {
             let empty = (field.value as? String).map { $0.isEmpty || $0 == field.placeholderValue } ?? true
             XCTAssertTrue(empty, "The previous address must be cleared before typing the next one")
         }
+#if os(iOS)
+        connectionsFocusAddress(field)
+#endif
         field.typeText(value)
 #if os(macOS)
         // typeText can return before the Mac field publishes its final accessibility value.

@@ -1088,3 +1088,16 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     before detaching the item. Cancelling the transport alone leaves the
     decoder waiting. A synchronous cache hit can install the next operation
     before the previous load returns, so fence installation by generation.
+
+89. **iOS takes the keyboard from an app that is slow to answer it, and a loaded runner is slow enough.**
+    OBSERVED 2026-12-22, run 51193313848: the HTTPS address field on Connections had focus, then lost
+    it with no touch and no change in the app. The simulator's own log has the cause: `InputUI`, the
+    keyboard process, wrote `timed out with 1 assertions remaining, disconnecting` 5.9 s after a
+    message the app had not answered. The keyboard goes at once with the caret still drawn; when the
+    app runs again, `-[_UIRemoteKeyboards queue_failedConnection:]` resigns the field. Freezing the
+    app for 8 s as its keyboard comes up did the same 5 times of 5 on iOS 27.0, with no Dulcet code
+    in the stack; reconnect attempts, leaving the app and a main thread stopped for 6 s did not. The
+    text stays and the next tap brings the keyboard back. A UI test that reads the screen between
+    focusing and typing checks the focus again right before it types. Look for that `InputUI` line in
+    the result bundle (`xcrun xcresulttool export diagnostics`, then `log show` on its
+    `system.logarchive`) before looking for a focus fault in the app.
