@@ -222,8 +222,50 @@ class WishOutboxTest {
         val wire=WishlistTestWire();val store=env.store();val out=outbox(store,wire)
         val add=assertIs<DiscoverResult.Value<WishEnqueued>>(out.enqueueAdd(sampleDiscoverItem(),WishSource("search",null))).value
         assertIs<DiscoverResult.Value<WishEnqueued>>(outbox(env.store(),wire).enqueueRemove(add.rowKey))
+        assertIs<DiscoverResult.Value<WishEnqueued>>(out.enqueueRemove(add.rowKey),"a second tap is no failure")
         assertEquals(0L,store.pendingCount());out.flush();assertTrue(wire.sent.isEmpty())
         assertTrue(out.overlay(WishListSnapshot(emptyList(),"clock")).isEmpty())
+    }
+    @Test fun addTappedTwiceThenRemovedAddsNothing() = discoverStoreTest { env ->
+        val wire=WishlistTestWire();val store=env.store();val out=outbox(store,wire)
+        val first=assertIs<DiscoverResult.Value<WishEnqueued>>(out.enqueueAdd(sampleDiscoverItem(),WishSource("search",null))).value
+        val second=assertIs<DiscoverResult.Value<WishEnqueued>>(out.enqueueAdd(sampleDiscoverItem(),WishSource("shelf","trendingSongs"))).value
+        assertEquals(first,second,"a wish that waits already is the same wish")
+        out.enqueueRemove(out.overlay(WishListSnapshot(emptyList(),"clock")).single().key);out.flush()
+        assertTrue(wire.sent.isEmpty());assertNull(wire.wish);assertEquals(0L,store.pendingCount())
+    }
+    @Test fun addTappedTwiceWhileTheFirstIsOnItsWayThenRemovedAddsNothing() = discoverStoreTest { env ->
+        val wire=WishlistTestWire();val store=env.store();val out=outbox(store,wire)
+        val held=CompletableDeferred<Unit>();wire.onApply={if(it is WishMutation.Add) held.await()}
+        out.enqueueAdd(sampleDiscoverItem(),WishSource("search",null))
+        val flush=launch {out.flush()};runCurrent();assertEquals(1,wire.sent.size)
+        out.enqueueAdd(sampleDiscoverItem(),WishSource("search",null))
+        out.enqueueRemove(out.overlay(WishListSnapshot(emptyList(),"clock")).single().key)
+        held.complete(Unit);flush.join();out.flush()
+        assertNull(wire.wish);assertEquals(0L,store.pendingCount())
+        assertEquals(1,wire.sent.count {it is WishMutation.Add})
+        assertTrue(out.overlay(WishListSnapshot(emptyList(),"clock")).isEmpty())
+    }
+    @Test fun aRemovalCoversEveryStoredAddOfTheItem() = discoverStoreTest { env ->
+        // Two adds of one item, as an earlier version stored them: none, one or both may have been sent.
+        for(sent in 0..2) {
+            val wire=WishlistTestWire();val store=env.store("stored-$sent");val out=outbox(store,wire)
+            for(id in listOf("A","B")) store.enqueue(sampleAdd(id).copy(target=sampleDiscoverItem().target!!))
+            store.pending().take(sent).forEach {store.markSent(it)}
+            out.enqueueRemove(out.overlay(WishListSnapshot(emptyList(),"clock")).single().key)
+            assertTrue(out.overlay(WishListSnapshot(emptyList(),"clock")).isEmpty())
+            out.flush()
+            assertTrue(wire.sent.none {it is WishMutation.Add},"$sent sent");assertEquals(sent,wire.sent.size)
+            assertEquals(0L,store.pendingCount());assertNull(wire.wish)
+        }
+    }
+    @Test fun anAddAnsweredWithoutAWishDoesNotHoldTheQueue() = discoverStoreTest { env ->
+        val stuck=songItem(1);val fine=songItem(2);val wire=WishlistTestWire();val store=env.store()
+        val out=outbox(store,wire);out.enqueueAdd(stuck,WishSource("search",null));out.enqueueAdd(fine,WishSource("search",null))
+        wire.receipts[store.pending().first().mutation.operationId]=WishReceipt(false,null,false)
+        out.flush();assertEquals(1L,store.pendingCount(),"the wish behind it is sent")
+        out.flush();out.flush();assertEquals(0L,store.pendingCount())
+        assertEquals("invalid-response",out.overlay(WishListSnapshot(emptyList(),"clock")).single {it.pendingAdd?.target==stuck.target}.error?.code)
     }
     @Test fun aWishEndedByACancelledRequestIsQueuedAgain() = discoverStoreTest { env ->
         val store=env.store();val out=outbox(store,WishlistTestWire())

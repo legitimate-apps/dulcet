@@ -115,13 +115,16 @@ internal class DiscoverAccount(
         if(answer is DiscoverResult.Failed) backoff.note(answer.error)
         return answer
     }
+    /** The wait before a cancelled request is sent again, doubled while that keeps happening. */
+    private var cancelledWait=LIBRARY_BUSY_FLOOR
     suspend fun flush(){
         if(store.pendingCount()==0L || !active() || !reader.canSend) return
         withContext(OutboxRequests) {detect(flushWaiting=false);outbox.flush()}
         // A change of route cancels what was on its way. Nobody else sends it again, so ask once more soon.
         if(active() && store.pendingCount()!=0L && "cancelled" in setOf(access.error?.code,outbox.lastError?.code)) {
-            reader.retryWishesAfter(LIBRARY_BUSY_FLOOR)
-        }
+            reader.retryWishesAfter(cancelledWait)
+            cancelledWait=(cancelledWait*2).coerceAtMost(LIBRARY_BUSY_CAP)
+        } else cancelledWait=LIBRARY_BUSY_FLOOR
         // A read may have imposed this deadline before the first wish was queued.
         if(active() && store.pendingCount()!=0L) backoff.remaining()?.let(reader::retryWishesAfter)
     }

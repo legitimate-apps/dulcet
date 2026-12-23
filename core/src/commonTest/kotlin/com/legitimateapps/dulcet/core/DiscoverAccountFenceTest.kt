@@ -23,6 +23,7 @@ internal class DiscoverSessionWire:LibraryEndpointTransport {
     var wishStatus:Int?=null
     var pingStatus:Int?=null
     var cancelNextAdd=false
+    var cancelEveryAdd=false
     override suspend fun request(endpoint:String,parameters:Map<String,String>):LibraryEndpointResponse {
         requests+=endpoint
         if(endpoint=="addToDulcetWishlist") {
@@ -33,7 +34,7 @@ internal class DiscoverSessionWire:LibraryEndpointTransport {
             val wait=if(retryHeaders.isNotEmpty())retryHeaders.removeFirst() else retryAfter.also {retryAfter=null}
             return LibraryEndpointResponse(429,"busy","https://fixture.invalid?<redacted>",retryAfter=wait)
         }
-        if(endpoint=="addToDulcetWishlist" && cancelNextAdd) {cancelNextAdd=false;throw LibraryRequestFailure(DomainError.Transport.Cancelled)}
+        if(endpoint=="addToDulcetWishlist" && (cancelNextAdd || cancelEveryAdd)) {cancelNextAdd=false;throw LibraryRequestFailure(DomainError.Transport.Cancelled)}
         wishStatus?.let {if(endpoint.endsWith("DulcetWishlist") && endpoint!="getDulcetWishlist") return LibraryEndpointResponse(it,"refused","https://fixture.invalid?<redacted>")}
         pingStatus?.let {if(endpoint=="ping") return LibraryEndpointResponse(it,"refused","https://fixture.invalid?<redacted>")}
         if(endpoint==hold){entered.complete(Unit);withContext(NonCancellable){release.await()}}
@@ -418,6 +419,29 @@ class DiscoverAccountFenceTest {
         assertEquals(1L,parent.pendingChangeCount());assertTrue(pubs.last().wishes.single().pending);assertNull(pubs.last().wishes.single().error)
         advanceTimeBy(LIBRARY_BUSY_FLOOR);runCurrent()
         assertEquals(2,wire.requests.count {it=="addToDulcetWishlist"});assertEquals(0L,parent.pendingChangeCount());c.close()
+    }
+    @Test fun aCancelledWishDoesNotKeepAskingAServerThatStaysAway()=readerTest {env ->
+        val wire=DiscoverSessionWire();val parent=open(env,wire);val c=parent.openDiscoverClient()
+        c.refreshWishlist(WishFilter());runCurrent()
+        wire.cancelNextAdd=true;c.add(sampleDiscoverItem(),WishSource("search",null)){};runCurrent()
+        assertEquals(1,wire.requests.count {it=="addToDulcetWishlist"});assertEquals(1L,parent.pendingChangeCount())
+        // The reconnect makes the features unknown before the planned retry comes.
+        wire.extensionFailure=true;parent.reader.reconnect();runCurrent()
+        val before=wire.requests.count {it=="getOpenSubsonicExtensions"}
+        repeat(60) {advanceTimeBy(1_000);runCurrent()}
+        val asked=wire.requests.count {it=="getOpenSubsonicExtensions"}-before
+        assertTrue(asked<=1,"asked $asked times in a minute")
+        assertEquals(1L,parent.pendingChangeCount());c.close()
+    }
+    @Test fun repeatedCancellationWaitsLongerEachTime()=readerTest {env ->
+        val wire=DiscoverSessionWire();val parent=open(env,wire);val c=parent.openDiscoverClient()
+        c.refreshWishlist(WishFilter());runCurrent()
+        wire.cancelEveryAdd=true;c.add(sampleDiscoverItem(),WishSource("search",null)){};runCurrent()
+        // At 0, 2, 6, 14 and 30 seconds; the next would be at 62.
+        repeat(60) {advanceTimeBy(1_000);runCurrent()}
+        assertEquals(5,wire.requests.count {it=="addToDulcetWishlist"});assertEquals(1L,parent.pendingChangeCount())
+        wire.cancelEveryAdd=false;advanceTimeBy(5_000);runCurrent()
+        assertEquals(0L,parent.pendingChangeCount());c.close()
     }
     @Test fun waitingWishesAreSentOnceTheFeaturesAreKnownAgain()=readerTest {env ->
         val wire=DiscoverSessionWire();val parent=open(env,wire);val c=parent.openDiscoverClient()

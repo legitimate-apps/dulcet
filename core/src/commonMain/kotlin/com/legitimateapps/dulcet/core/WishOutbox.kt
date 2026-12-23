@@ -28,24 +28,34 @@ internal class WishOutbox(
         if(!access().canAddWish) return@enqueue failure("unsupported")
         val target=item.target ?: return@enqueue failure("invalid-response")
         if(!item.wishable) return@enqueue failure("invalid-response")
+        // Already waiting: the same wish, however often it is asked for.
+        store.intents().lastOrNull {it.targetKey==discoverTargetKey(target) && it.mutation !is WishMutation.Reject}
+            ?.takeIf {it.status=="pending" && it.mutation is WishMutation.Add}
+            ?.let {return@enqueue DiscoverResult.Value(WishEnqueued(it.mutation.operationId,it.rowKey))}
         store.enqueue(WishMutation.Add(uuid(),store.nextActionTime(),target,WishSnapshot(item.title,item.artist,item.year,item.artworkId),source))
     }
     suspend fun enqueueRemove(rowKey: String): DiscoverResult<WishEnqueued> = enqueue {
-        val add=store.intents().lastOrNull {it.rowKey==rowKey && it.mutation is WishMutation.Add}
+        val intents=store.intents()
+        val add=intents.lastOrNull {it.rowKey==rowKey && it.mutation is WishMutation.Add}
         // An add the server cannot have, or has refused, ends here and is not sent.
         val endsHere=add!=null && (add.status=="failed" || add.status=="pending" && !add.sent)
         val wish=store.knownWish(rowKey) ?: if(endsHere) store.knownWish((add!!.mutation as WishMutation.Add).target) else null
         if(add==null && wish==null) return@enqueue failure("invalid-response")
-        if(endsHere && wish==null && (!add!!.sent || !access().canRemoveWish)) {
-            store.acknowledge(add.mutation.operationId,ENDED_HERE)
-            return@enqueue DiscoverResult.Value(WishEnqueued(add.mutation.operationId,rowKey))
-        }
-        if(!access().canRemoveWish) return@enqueue failure("unsupported")
         val targetKey=add?.targetKey ?: wish?.target?.let(::discoverTargetKey) ?: "wish:${wish!!.id}"
-        val operation=WishMutation.Remove(uuid(),store.nextActionTime(),wish?.id,if(wish==null) add?.mutation?.operationId else null)
-        store.enqueue(operation,rowKey,targetKey).also {
-            if(endsHere && it is DiscoverResult.Value) store.acknowledge(add!!.mutation.operationId,ENDED_HERE)
-        }
+        // One row can stand for several waiting adds of its item, and removing it takes back all of them.
+        val waiting=intents.filter {it.targetKey==targetKey && it.status=="pending" && it.mutation is WishMutation.Add}
+        val (sent,unsent)=waiting.partition {it.sent}
+        val failed=listOfNotNull(add?.takeIf {it.status=="failed"})
+        val ended=(unsent+failed).map {it.mutation.operationId}
+        val allowed=access().canRemoveWish
+        if(!allowed && (wish!=null || sent.isNotEmpty())) return@enqueue failure("unsupported")
+        fun remove(wishId: String?,addId: String?)=WishMutation.Remove(uuid(),store.nextActionTime(),wishId,addId)
+        // A refused add may still have reached the server, so its removal is sent as well when it can be.
+        val named=if(wish==null && allowed) sent+failed else sent
+        val removals=listOfNotNull(wish?.let {remove(it.id,null)})+named.map {remove(null,it.mutation.operationId)}
+        store.takeBack(removals,rowKey,targetKey,ended)
+        // With nothing left to end, the wish was taken back already: a second tap is no failure.
+        DiscoverResult.Value(WishEnqueued(removals.lastOrNull()?.operationId ?: ended.lastOrNull() ?: add!!.mutation.operationId,rowKey))
     }
     suspend fun enqueueReject(item: DiscoverItem,libraryItem: DiscoverLibraryRef,wishId: String?): DiscoverResult<WishEnqueued> = enqueue {
         if(!access().canRejectMatch) return@enqueue failure("unsupported")
@@ -66,6 +76,7 @@ internal class WishOutbox(
     private suspend fun flushChecked() = lock.withLock {
         // Renewing the account must never authorize a reply from a retired flush.
         val authorized=captureAuthorization()
+        lastError=null
         // Nothing for an item whose change failed in this flush: its later changes keep their order.
         val waiting=mutableSetOf<String>()
         var accountAnswers=false
@@ -90,7 +101,10 @@ internal class WishOutbox(
             when(result) {
                 is DiscoverResult.Value -> {
                     val receipt=result.value
-                    if(intent.mutation is WishMutation.Add && receipt.wish==null && !receipt.removed) {lastError=DiscoverFailure("invalid-response",null,true);return@withLock}
+                    if(intent.mutation is WishMutation.Add && receipt.wish==null && !receipt.removed) {
+                        val error=DiscoverFailure("invalid-response",null,true)
+                        lastError=error;count(intent,error,waiting);continue
+                    }
                     backoff?.wishAccepted()
                     store.acknowledge(intent.mutation.operationId,receipt)
                     if(intent.mutation is WishMutation.Remove) intent.mutation.addOperationId?.let {

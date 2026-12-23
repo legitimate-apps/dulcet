@@ -81,7 +81,16 @@ internal class DiscoverStore(
 
     suspend fun enqueue(mutation: WishMutation, rowKey: String = defaultKey(mutation), targetKey: String = mutationTarget(mutation)): DiscoverResult<WishEnqueued> {
         currentCoroutineContext().ensureActive()
-        return try {
+        return try { insert(mutation,rowKey,targetKey) }
+          catch (cancelled: CancellationException) { throw cancelled }
+          catch (_: Exception) { DiscoverResult.Failed(DiscoverFailure("storage",null,true)) }
+    }
+    /** Saves [removals] and ends the adds in [ended] together, so no add is left to go out after all. */
+    fun takeBack(removals: List<WishMutation.Remove>, rowKey: String, targetKey: String, ended: List<String>) = database.transaction {
+        removals.forEach { check(insert(it,rowKey,targetKey) is DiscoverResult.Value) }
+        ended.forEach { acknowledge(it,WishReceipt(applied=false,wish=null,removed=true)) }
+    }
+    private fun insert(mutation: WishMutation, rowKey: String, targetKey: String): DiscoverResult<WishEnqueued> =
             database.transactionWithResult {
                 val payload=Json.encodeToString(mutation)
                 val old=wishes.selectIntent(serverId,mutation.operationId).executeAsOneOrNull()
@@ -97,9 +106,6 @@ internal class DiscoverStore(
                 wishes.updateIntent("pending",UNSENT,serverId,mutation.operationId)
                 DiscoverResult.Value(WishEnqueued(mutation.operationId,rowKey))
             }
-        } catch (cancelled: CancellationException) { throw cancelled }
-          catch (_: Exception) { DiscoverResult.Failed(DiscoverFailure("storage",null,true)) }
-    }
     fun acknowledge(operationId: String, receipt: WishReceipt) = database.transaction {
         // Retain immutable history so a late generation cannot hide an intentional re-add.
         wishes.upsertReceipt(serverId,operationId,receipt.wish?.id,Json.encodeToString(receipt),nextIssue())
