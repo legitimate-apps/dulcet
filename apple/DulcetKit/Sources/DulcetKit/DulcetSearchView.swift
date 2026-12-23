@@ -714,6 +714,7 @@ struct DulcetSearchView: View {
             // the keyboard tracks the drag itself, so a partial drag can be reversed to cancel the
             // dismissal instead of committing to it the moment the scroll begins.
             .scrollDismissesKeyboard(.interactively)
+            .modifier(DulcetSearchFieldEdge())
             // An inset rather than a sibling, which would part the scroll view from the screen's
             // bottom edge; it stays reachable however far the rows have scrolled.
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -1002,6 +1003,27 @@ struct DulcetSearchRowQueueDrag: ViewModifier {
 
 /// A search result's context menu: its own activation (play a track, open an album or artist),
 /// then Go to Album and Go to Artist where the library has those pages.
+/// On iPhone the system's search field floats above the keyboard, over the results. Its glass alone let a
+/// row's words show through what is typed; the hard edge effect takes the rows away beneath it.
+private struct DulcetSearchFieldEdge: ViewModifier {
+#if os(iOS)
+    @Environment(\.isSearching) private var isSearching
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+#endif
+
+    func body(content: Content) -> some View {
+#if os(iOS)
+        if #available(iOS 26.0, *) {
+            content.scrollEdgeEffectStyle(isSearching && horizontalSizeClass == .compact ? .hard : .soft, for: .bottom)
+        } else {
+            content
+        }
+#else
+        content
+#endif
+    }
+}
+
 private struct DulcetSearchResultMenuItems: View {
     @Environment(DulcetPresentationStore.self) private var store
     let result: DulcetSearchResult

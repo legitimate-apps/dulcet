@@ -28,6 +28,8 @@ enum DulcetSpacing {
 
 enum DulcetMetrics {
     static let sidebarMinWidth: CGFloat = 210
+    /// Keeps a list from touching the sidebar, so that it ends there and does not run on beneath it.
+    static let listSidebarGap: CGFloat = 1
     /// The Mac's list of artists beside an artist's page.
     static let macArtistListWidth: CGFloat = 256
     static let macArtistRowArtworkSize: CGFloat = 36
