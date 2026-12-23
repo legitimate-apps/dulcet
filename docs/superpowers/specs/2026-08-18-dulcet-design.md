@@ -8711,6 +8711,37 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — The Mac's album, artist and genre pages take Music's sizes (§16.9).** An artist opened from
+anywhere but the list of artists shows their photo across the page, up under the toolbar, whose buttons
+stand on glass while it is there; a blurred cover that stands in for a missing photo is only a band. A page
+at least 760 points wide has a cover of 270 points, with the name and buttons at its bottom. An album's
+songs are found with Find in Album, and under the last one stand its release date, when the server knows
+more than the year, its number of songs and how long they run. Everywhere's artist and album pages have the
+same header. Opening Lyrics or Up Next makes the window wider by the panel when the screen has room, and
+closing it takes that back, unless the window was resized in between.
+
+**2026-12-23 — A page opened again on the Mac starts with the rows it last showed (§16.9, §16.14).** Every
+change of page passed through an empty one (OBSERVED, macOS 26.7: Songs drawn after 554 to 676 ms, in two
+steps or more). The first window of the last 24 pages is held in memory for the account in use, and the
+reader's answer replaces it. Home, New, a shuffle and what was found by typing are not held, and neither is
+a page left away from its start.
+
+**2026-12-23 — Up Next and playlists on the Mac are lists to work in (§12.10, §18.6).** One click on a song
+in Up Next played it and jumped over those before it. A click now selects, Shift and Command select several,
+a double click or Return plays, Delete removes, and dragging moves all that are selected. Songs jumped over
+are in Previously Played, as before. A playlist lists its songs in columns with Find in Playlist and works
+the same way; one's own playlist also takes Delete and dragging, and Undo puts removed songs back. A
+playlist of someone else and a smart one offer neither. Several rows are moved by one edit each, every one
+made against the list the one before it leaves, since the server answers an edit of another list with a
+refusal. Notices are drawn above the player bar.
+
+**2026-12-23 — Search on the Mac shows covers, not a table (§18.1).** The field is in the middle of the
+toolbar and has the keyboard as the page opens. Before typing the page shows recent searches and the
+library's genres, each with a cover. Results are cards of the best matches, then round artists, album
+covers, playlists from the library whose names match, and songs in columns; See All lists one kind. What was
+typed, its results and the place in them stay while a result is open. With Everywhere offered, both scopes
+are in the toolbar and share the words typed.
+
 **2026-12-23 — On the Mac, Space presses the control with the focus ring (§18.9).** As in Music (OBSERVED,
 macOS 26.7, with no song to play: the ring was on the player bar's Lyrics button and Space pressed it). A
 control reached with Tab answers Space for as long as it has the keyboard, also after a click elsewhere or
