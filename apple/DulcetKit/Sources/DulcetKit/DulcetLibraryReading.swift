@@ -363,6 +363,39 @@ public final class DulcetLibrarySession {
     private(set) var homePage: DulcetShelfPageModel?
     private(set) var newPage: DulcetShelfPageModel?
 
+    /// What was played here and the server's Recently Played may not say yet.
+    @ObservationIgnored private(set) var playedAlbums = DulcetPlayedAlbums()
+
+    /// Told of the song that is playing, and how far it is.
+    func played(_ playing: DulcetNowPlaying) {
+        let song = playing.current
+        guard playing.isPlaying, playing.progressBegan, let album = song.albumID,
+              album.providerInstanceID == account?.providerInstanceID else { return }
+        if playedAlbums.heard(song.id, of: album, at: playing.elapsed, length: playing.duration, item: {
+            knownAlbum(album) ?? .album(of: song)
+        }) { homePage?.showPlayed(playedAlbums) }
+    }
+
+    /// The album as an open screen or a shelf has it, which says more than one of its songs does.
+    private func knownAlbum(_ id: DulcetProviderItemID) -> DulcetReaderItem? {
+        for window in windows.allObjects + [homePage, newPage].compactMap({ $0 }).flatMap({ Array($0.windows.values) }) {
+            guard let shown = window.window else { continue }
+            if let header = shown.header, header.id == id, header.kind == .album { return header }
+            if let item = shown.items.first(where: { $0.id == id && $0.kind == .album }) { return item }
+        }
+        return nil
+    }
+
+    func recentlyPlayedAnswered(_ window: DulcetLibraryWindow) {
+        if window.freshness == .live { playedAlbums.answered(window.items) }
+    }
+
+    /// The player came up over the pages, or went away again: the next look at them is a new visit.
+    func pagesCovered(_ covered: Bool) {
+        homePage?.isCovered = covered
+        newPage?.isCovered = covered
+    }
+
     func logPage(_ line: String) { reachabilityLog("page " + line) }
 
     /// The platform has reported no network path for longer than the unreachable grace. This is
@@ -469,6 +502,9 @@ public final class DulcetLibrarySession {
         }
         serverIdentityRejected = false
         reader = made
+        if self.account?.providerInstanceID != account.providerInstanceID || self.account?.username != account.username {
+            playedAlbums = DulcetPlayedAlbums()
+        }
         self.account = account
         libraryDepth = DulcetLibraryDepthState()
         mode = requested
@@ -1401,6 +1437,8 @@ public final class DulcetLibraryWindowModel {
     @ObservationIgnored private var subscribedGeneration: Int?
     @ObservationIgnored private var subscriptionRevision = 0
     @ObservationIgnored private var lastWindowSequence: Int?
+    /// Recently Played as the reader said it, before what was just played here is put first.
+    @ObservationIgnored private var said: DulcetLibraryWindow?
     /// The rows on screen, by identity: a jump replaces every row at once, and the old rows leave
     /// after the new ones arrive, under positions the new ones already hold.
     @ObservationIgnored private var visible: [DulcetProviderItemID: VisibleRow] = [:]
@@ -1428,6 +1466,16 @@ public final class DulcetLibraryWindowModel {
         }
         session.register(self)
         subscribe()
+        showPlayed(session.playedAlbums)
+    }
+
+    /// Puts what was just played here first in Recently Played.
+    func showPlayed(_ played: DulcetPlayedAlbums) {
+        guard query == .listenNow(.recent), let said else { return }
+        let next = said.showing(played.leading(said.items))
+        guard next != window else { return }
+        window = next
+        onPublication?()
     }
 
     /// Closes the subscription and keeps the last publication.
@@ -1439,6 +1487,7 @@ public final class DulcetLibraryWindowModel {
     func readerChanged() {
         dropSubscription()
         window = nil
+        said = nil
         anchorRequest = nil
         subscribe()
     }
@@ -1471,7 +1520,8 @@ public final class DulcetLibraryWindowModel {
         }
     }
 
-    private func receive(_ window: DulcetLibraryWindow) {
+    private func receive(_ published: DulcetLibraryWindow) {
+        var window = published
         if let lastWindowSequence, window.sequence < lastWindowSequence { return }
         lastWindowSequence = window.sequence
         if window.freshness.isConnectionFailure {
@@ -1481,6 +1531,11 @@ public final class DulcetLibraryWindowModel {
             session?.noteSurfaceAnswered(DulcetReaderSurface(self))
         }
         session?.observe(window.items)
+        if query == .listenNow(.recent) {
+            said = window
+            session?.recentlyPlayedAnswered(window)
+            if let session { window = window.showing(session.playedAlbums.leading(window.items)) }
+        }
         if let header = window.header { session?.observe([header]) }
         let atStart = self.window?.leadingOffset == 0 && window.leadingOffset == 0
             && visible.values.contains { $0.index == 0 }
@@ -1501,7 +1556,7 @@ public final class DulcetLibraryWindowModel {
 
     /// Gives a window that has not been opened yet what the device had of it at launch.
     func startFrom(_ stored: DulcetLibraryWindow) {
-        if window == nil { window = stored }
+        if window == nil { window = stored; said = stored }
     }
 
     public func loadMore() { subscription?.loadMore() }

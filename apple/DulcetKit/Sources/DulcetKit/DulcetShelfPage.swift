@@ -140,6 +140,11 @@ final class DulcetShelfPageModel {
     /// Parts that filled a held place in this visit. They stay at least as tall as the place was.
     private(set) var filledPlaces: Set<Slot> = []
 
+    /// Under the player, or with the app in the background, nobody is looking: everything takes its
+    /// place at once, and coming back is a new visit.
+    @ObservationIgnored var isCovered = false { didSet { if isCovered != oldValue { beginVisit() } } }
+    @ObservationIgnored var isInBackground = false { didSet { if isInBackground != oldValue { beginVisit() } } }
+
     private(set) var storedPageWasRead = false
     @ObservationIgnored private(set) var windows: [DulcetListenNowShelf: DulcetLibraryWindowModel] = [:]
     @ObservationIgnored private weak var session: DulcetLibrarySession?
@@ -274,8 +279,10 @@ final class DulcetShelfPageModel {
         wasTouched = false
         if !filledPlaces.isEmpty { filledPlaces = [] }
         update()
-        visiting = true
+        visiting = !isCovered && !isInBackground
     }
+
+    func showPlayed(_ played: DulcetPlayedAlbums) { windows[.recent]?.showPlayed(played) }
 
     /// The listener asked for everything anew. The page takes it all at once, when it is there.
     func refresh() async {
@@ -336,6 +343,13 @@ final class DulcetShelfPageModel {
             guard let window = model.window, window.hasContent, window != drawn[shelf] else { continue }
             // Random music is new at every reading. It changes only where nobody is looking.
             if shelf == .random, visiting, layout.shown.contains(.shelf(shelf)), belowScreen[.shelf(shelf)] != true { continue }
+            if shelf == .recent, isReady, visiting, layout.shown.contains(.shelf(shelf)), belowScreen[.shelf(shelf)] != true,
+               let shown = drawn[shelf], shown.items.map(\.id) != window.items.map(\.id) {
+                // In sight the order changes only while the page is untouched, and gently.
+                if wasTouched { continue }
+                withAnimation(reducesMotion ? nil : .easeInOut(duration: DulcetShelfPageMetrics.closing)) { drawn[shelf] = window }
+                continue
+            }
             drawn[shelf] = window
         }
         if outcomes != self.outcomes { self.outcomes = outcomes }
@@ -662,7 +676,7 @@ enum DulcetShelfPageMetrics {
     static let refreshLimit: Duration = .seconds(8)
     /// More shelves than any first screen shows.
     static let firstScreenShelves = 5
-    /// How long a place on the screen takes to close.
+    /// How long a place on the screen takes to close, or an album to come to the front of its shelf.
     static let closing: TimeInterval = 0.3
     /// A heading's share of the page's width while its words are not known.
     static let headingWidth: CGFloat = 0.42
@@ -708,7 +722,13 @@ private struct DulcetShelfPageLifecycle: ViewModifier {
             .environment(\.dulcetScrollTouched) { page?.wasTouched = true }
             .onChange(of: savedSongs, initial: true) { _, songs in page?.savedSongs = songs }
             .onChange(of: store.librarySession?.isSettledOffline) { _, _ in page?.update() }
-            .onChange(of: scenePhase) { _, phase in if phase == .background { page?.beginVisit() } }
+            .onChange(of: scenePhase) { _, phase in 
+                switch phase {
+                case .background: page?.isInBackground = true
+                case .active: page?.isInBackground = false
+                default: break
+                }
+            }
     }
 
     private func open(_ next: DulcetShelfPageModel?) {

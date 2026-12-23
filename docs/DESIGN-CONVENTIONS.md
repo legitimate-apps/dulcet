@@ -256,6 +256,9 @@ the answers in every order:
 - **A page it has never shown** holds quiet shapes of the shelves' own heights, and each shelf fills its place
   the moment its own answer is there, whatever is above it. At the accessibility text sizes words wrap and no
   height can be known, so there the page fills from the top.
+- **What is played here** leads Recently Played at the next look at Home: after the player, another tab or the
+  background, without waiting for the server. While Home is in sight and untouched, only that shelf moves the
+  album to its front, gently; the large cards wait for the next look.
 - **New's large cards** go up with their albums' covers. An artist's photo fades in over the cover when it is
   known; no card waits for one, and none changes places for one during a visit.
 - **A place whose shelf has nothing** closes at once below the screen. On the screen it closes gently, and only
