@@ -58,7 +58,10 @@ private func windowStore(connected: Bool = true) -> DulcetPresentationStore {
         connector: SidebarConnector(), credentialStore: nil, providerInstanceIDFactory: { account }, librarySession: session))
     store.sidebarListsLibrary = true
     store.searchKeepsPages = true
-    if connected { connect(store) }
+    if connected {
+        connect(store)
+        store.selectDestination(.listenNow)
+    }
     return store
 }
 
@@ -68,8 +71,8 @@ private func connect(_ store: DulcetPresentationStore) {
     store.accountUsername = "listener"
     store.accountPassword = "fixture-password"
     store.submitAccountConnection()
+    // The window does this when the account's reader opens.
     store.resetReaderNavigation()
-    store.selectDestination(.listenNow)
 }
 
 private func id(_ raw: String) -> DulcetProviderItemID { .init(providerInstanceID: account, rawID: raw) }
@@ -183,10 +186,9 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
         let store = windowStore(connected: false)
         store.sidebarMemory = DulcetMacSidebarMemory(defaults: defaults)
         store.restoreSidebarRow()
-        #expect(store.sidebarRow == .destination(.listenNow), "nothing to open before the library is there")
-        store.rememberSidebarRow(store.sidebarRow)
+        #expect(store.sidebarRow != row, "nothing to open before the library is there")
+        store.rememberSidebarRow(.destination(.listenNow))
         connect(store)
-        store.restoreSidebarRow()
         #expect(store.sidebarRow == row)
         store.chooseSidebarRow(.destination(.browse))
         store.restoreSidebarRow()

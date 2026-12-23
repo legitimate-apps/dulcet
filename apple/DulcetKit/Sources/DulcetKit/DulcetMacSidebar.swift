@@ -40,11 +40,14 @@ struct DulcetMacSidebar: View {
                 onChoose: store.chooseSidebarRow,
                 onCollapse: collapse
             ) { section, entry, isLit in
-                if let entry {
-                    DulcetMacSidebarLabel(entry: entry, isLit: isLit)
-                } else {
-                    DulcetMacSidebarHeading(section: section)
+                Group {
+                    if let entry {
+                        DulcetMacSidebarLabel(entry: entry, isLit: isLit)
+                    } else {
+                        DulcetMacSidebarHeading(section: section)
+                    }
                 }
+                .environment(store)
             }
             .ignoresSafeArea(.container, edges: .top)
             DulcetSidebarServerStatus(store: store)
@@ -215,7 +218,7 @@ private struct DulcetMacSidebarLabel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(entry.title)
-        .accessibilityAddTraits(isLit ? .isSelected : [])
+        .accessibilityAddTraits(isLit ? [.isStaticText, .isSelected] : .isStaticText)
         .accessibilityIdentifier(entry.identifier)
         if let item = entry.item {
             row.help(entry.title).contextMenu { DulcetMacSidebarItemMenu(item: item) }

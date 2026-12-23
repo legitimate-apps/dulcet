@@ -84,9 +84,11 @@ struct DulcetMacSidebarOutline<Label: View>: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.onChoose = onChoose
         coordinator.onCollapse = onCollapse
-        let environment = context.environment
+        // The whole environment would carry its "accessibility is off" of the first drawing into every
+        // row, and VoiceOver would find the rows empty (OBSERVED on macOS 27.3).
+        let textSize = context.environment.dynamicTypeSize
         coordinator.makeLabel = { section, entry, isLit in
-            AnyView(label(section, entry, isLit).environment(\.self, environment))
+            AnyView(label(section, entry, isLit).environment(\.dynamicTypeSize, textSize))
         }
         coordinator.show(sections, collapsed: collapsed, selection: selection,
                          rowHeight: rowHeight, headingHeight: headingHeight)

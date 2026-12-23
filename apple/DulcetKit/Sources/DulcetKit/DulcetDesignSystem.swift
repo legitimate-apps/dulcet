@@ -186,8 +186,9 @@ extension Color {
     static let dulcetControl = Color(nsColor: .controlBackgroundColor)
     /// The system's grey for a selection while the keyboard is elsewhere.
     static let dulcetUnfocusedSelection = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
-    /// What the system's fill for a sidebar's lit row amounts to (sampled on macOS 27.3). AppKit draws it.
-    static let dulcetSidebarSelection = Color.primary.opacity(0.08)
+    /// The sidebar's lit row as AppKit draws it, sampled on macOS 27.3. Only its text's contrast is
+    /// measured against this; nothing is filled with it.
+    static let dulcetSidebarSelection = Color(nsColor: DulcetContrastColor.sidebarSelection)
     static let dulcetSeparator = Color(nsColor: .separatorColor)
 #elseif os(iOS)
     static let dulcetAccent = Color(uiColor: DulcetContrastColor.accent)
@@ -249,6 +250,12 @@ enum DulcetContrastColor {
         name: "DulcetOnline",
         light: NSColor(red: 0.10, green: 0.50, blue: 0.22, alpha: 1),
         dark: NSColor(red: 0.30, green: 0.84, blue: 0.42, alpha: 1)
+    )
+
+    static let sidebarSelection = adaptive(
+        name: "DulcetSidebarSelection",
+        light: NSColor(red: 0.90, green: 0.91, blue: 0.91, alpha: 1),
+        dark: NSColor(red: 0.18, green: 0.18, blue: 0.19, alpha: 1)
     )
 
     private static func adaptive(name: String, light: NSColor, dark: NSColor) -> NSColor {
@@ -387,7 +394,7 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
         case .primaryTextOnUnfocusedSelection, .secondaryTextOnUnfocusedSelection:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetUnfocusedSelection)]
         case .accentTextOnSidebarSelection:
-            [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetSidebarSelection)]
+            [AnyShapeStyle(Color.dulcetSidebarSelection)]
 #endif
         case .offlineIconOnTint:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetOffline.opacity(0.10))]

@@ -904,7 +904,31 @@ private struct DulcetPlaylistNamePrompt: ViewModifier {
             .onChange(of: isPresented) { _, presented in
                 if presented { name = initial }
             }
+#if os(macOS)
+            .task(id: isPresented) { if isPresented { await focusField() } }
+#endif
     }
+
+#if os(macOS)
+    /// With keyboard navigation on, the alert gives the keyboard to Cancel, and a focus binding on its
+    /// field changes nothing (OBSERVED on macOS 27.3).
+    private func focusField() async {
+        for _ in 0..<50 where !Task.isCancelled {
+            for sheet in NSApp.windows.compactMap(\.attachedSheet) {
+                guard let field = Self.nameField(in: sheet.contentView) else { continue }
+                sheet.makeFirstResponder(field)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private static func nameField(in view: NSView?) -> NSTextField? {
+        guard let view else { return nil }
+        if let field = view as? NSTextField, field.isEditable { return field }
+        return view.subviews.lazy.compactMap { nameField(in: $0) }.first
+    }
+#endif
 }
 
 private struct DulcetPlaylistSheets: ViewModifier {
