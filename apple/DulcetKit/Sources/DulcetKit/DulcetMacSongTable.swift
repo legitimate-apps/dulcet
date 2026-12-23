@@ -348,6 +348,11 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     private func fitColumns() {
         guard let table, let scroll else { return }
         table.sizeToFit()
+        // AppKit leaves the columns half a point wider than the page, which keeps a sideways scroller
+        // (macOS 27.3): whole points, and what is left goes to the first column.
+        for column in table.tableColumns { column.width = column.width.rounded(.down) }
+        let left = scroll.contentView.bounds.width - table.rect(ofColumn: table.numberOfColumns - 1).maxX
+        if left > 0, left < CGFloat(table.numberOfColumns) { table.tableColumns.first?.width += left }
         scroll.tile()
         scrolled()
     }
