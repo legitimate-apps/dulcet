@@ -142,7 +142,9 @@ import UIKit
         let reset = try control("reset", [:])
         XCTAssertEqual(reset["reset"] as? Bool, true)
     }
-    override func tearDownWithError() throws { XCUIApplication().terminate() }
+    override func tearDownWithError() throws { putWindowBack(); XCUIApplication().terminate() }
+    /// Runs after every test, failed ones too, while the app is still open.
+    func putWindowBack() {}
     func activate(_ element: XCUIElement) {
 #if os(macOS)
         element.click()
@@ -1353,14 +1355,11 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         widenWindow()
     }
     private var resizesWindow = false
-    override func tearDownWithError() throws {
-        // Also after a failure: the window would otherwise stay narrow for the tests that follow.
-        if resizesWindow {
-            if app.state != .runningForeground { app.activate() }
-            widenWindow()
-            XCUIDevice.shared.orientation = .portrait
-        }
-        try super.tearDownWithError()
+    override func putWindowBack() {
+        guard resizesWindow else { return }
+        if app.state != .runningForeground { app.activate() }
+        widenWindow()
+        XCUIDevice.shared.orientation = .portrait
     }
     /// Drags the bottom right corner to the screen's. The window grows evenly around its middle, so one
     /// corner is enough. A window that is narrow in landscape looks full in portrait: turn first.
