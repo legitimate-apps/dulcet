@@ -853,7 +853,8 @@ jobs:
             -parallel-testing-enabled NO \
             -derivedDataPath "$RUNNER_TEMP/DulcetKitDerivedData"
       - name: Test native macOS presentation and registered-pair contrast ratios
-        timeout-minutes: 6
+        # §21.5 rule 5: 10 = ceil(1.5 x 5.8 / 5) x 5, from main run 51275259333 (5 min 46 s).
+        timeout-minutes: 10
         run: |
           set -o pipefail
           cd apple/DulcetKit

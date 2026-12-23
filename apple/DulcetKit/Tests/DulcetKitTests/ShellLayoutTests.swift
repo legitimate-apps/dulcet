@@ -402,6 +402,11 @@ func artworkGridFollowsItsPageBothWaysWhenThePageChangesWidth() async throws {
     defer { window.close() }
     let show = { (width: CGFloat) in window.setContentSize(NSSize(width: width, height: 700)) }
     let layOut = { view.layoutSubtreeIfNeeded() }
+    // A Mac that always shows scroll bars gives the grid the page less the bar.
+    func scroller(in view: NSView) -> NSScrollView? {
+        (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scroller).first
+    }
+    let bar = { (width: CGFloat) in width - (scroller(in: view)?.contentView.bounds.width ?? 0) }
 #else
     let controller = UIHostingController(rootView: page)
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1_194, height: 700))
@@ -410,6 +415,7 @@ func artworkGridFollowsItsPageBothWaysWhenThePageChangesWidth() async throws {
     defer { window.isHidden = true }
     let show = { (width: CGFloat) in window.frame = CGRect(x: 0, y: 0, width: width, height: 700) }
     let layOut = { controller.view.layoutIfNeeded() }
+    let bar = { (_: CGFloat) in CGFloat(0) }
 #endif
     // Full screen, upright, the two Split View shares, and back.
     for width: CGFloat in [1_194, 834, 590, 375, 834, 1_194] {
@@ -418,7 +424,8 @@ func artworkGridFollowsItsPageBothWaysWhenThePageChangesWidth() async throws {
             layOut()
             try await Task.sleep(for: .milliseconds(20))
         }
-        let content = width - 2 * DulcetLibraryMetrics.horizontalInset(forWidth: width)
+        #expect(bar(width) < 30, "page \(width): the scroll view takes \(bar(width))")
+        let content = width - bar(width) - 2 * DulcetLibraryMetrics.horizontalInset(forWidth: width)
         let expected = DulcetResponsiveGridLayout.albums(
             availableWidth: content, compact: width < 600, accessibility: false,
             regularMinimum: DulcetResponsiveGridLayout.platformRegularMinimum
