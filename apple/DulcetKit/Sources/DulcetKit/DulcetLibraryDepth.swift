@@ -828,7 +828,7 @@ struct DulcetArtistDiscography: View {
         let titleLineLimit = 1
 #endif
         return DulcetReaderTile(item: item, width: width,
-                                subtitle: item.displayReleaseDate ?? DulcetStrings.libraryDateUnknown,
+                                subtitle: item.displayReleaseText ?? DulcetStrings.libraryDateUnknown,
                                 titleLineLimit: titleLineLimit, showsLibraryQuickAction: true)
     }
 }

@@ -271,7 +271,7 @@ struct DulcetDiscoverDetailView: View {
         guard let edition = album.editions.first(where: { $0.releaseId == releaseId }) else {
             return DulcetStrings.discoverUnknownDate
         }
-        return DulcetStrings.discoverEditionTitle(DulcetReleaseDatePresentation.originalDate(edition.releaseDate) ?? DulcetStrings.discoverUnknownDate, edition.trackCount)
+        return DulcetStrings.discoverEditionTitle(DulcetReleaseDatePresentation.text(edition.releaseDate) ?? DulcetStrings.discoverUnknownDate, edition.trackCount)
     }
 
     private func editionPicker(_ album: DulcetDiscoverAlbum) -> some View {
@@ -281,7 +281,7 @@ struct DulcetDiscoverDetailView: View {
             if case let .album(mbid, _) = destination { detail.loadAlbum(mbid, releaseId: releaseId) }
         })) {
             ForEach(album.editions, id: \.releaseId) { edition in
-                Text(DulcetStrings.discoverEditionTitle(DulcetReleaseDatePresentation.originalDate(edition.releaseDate) ?? DulcetStrings.discoverUnknownDate, edition.trackCount)).tag(edition.releaseId)
+                Text(DulcetStrings.discoverEditionTitle(DulcetReleaseDatePresentation.text(edition.releaseDate) ?? DulcetStrings.discoverUnknownDate, edition.trackCount)).tag(edition.releaseId)
             }
         }
     }
