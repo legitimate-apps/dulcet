@@ -17977,8 +17977,8 @@ how the other works, so a different program needs a different worker and no chan
 and updates jobs through the same calls as a worker outside, and the wish code doesn't mention it.
 
 **An album is asked for once.** The worker looks before it adds, and after a lost answer it looks again and never
-repeats blindly. An artist new to Lidarr is added unmonitored, and then only the requested album is monitored and
-searched for.
+repeats blindly. Lidarr turns down everything it finds later for an artist it doesn't monitor, so an artist new to
+it is added monitored, with the requested album named as the only one to monitor and none that come out later.
 
 **Arrival is seen, not reported.** Only a scan that finds the complete album ends a job as `done` and fulfils its
 wishes. A worker that says it is finished has only passed the album on.

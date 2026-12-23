@@ -1147,8 +1147,8 @@ shown only to administrators.
 the server can talk to itself as a worker of this same contract. An administrator can ask to see every
 request first; the wish then says `waitingForApproval`. Turning it on sends what is asked for from then
 on; earlier wishes only with `includeEarlier`. Lidarr's key is stored encrypted, never returned and never
-logged, and goes only to the address it was entered for. An artist that Lidarr doesn't know yet is added
-unmonitored, so that one request never brings a whole discography.
+logged, and goes only to the address it was entered for. An artist that Lidarr doesn't know yet is added with
+this one album monitored and nothing else, now or later, so that one request never brings a whole discography.
 
 `wishlist.requested` and the admin wish routes work as before, with or without this capability.
 

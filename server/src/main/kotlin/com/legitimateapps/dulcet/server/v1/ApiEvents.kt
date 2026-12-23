@@ -157,6 +157,7 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
         if("catalog:read" in p.scopes || "user:read" in p.scopes) add("changes")
         if("user:read" in p.scopes) addAll(listOf("queue","playback","command","nowPlaying"))
         if("admin" in p.scopes && p.user.isAdmin) add("scan")
+        if("wish:fulfil" in p.scopes) add("wishJob")
     }
     private fun data(p:Principal,e:Event):JsonObject = if(e.type=="changes") {
         val types=e.data["types"]?.jsonArray?.filter { it.jsonPrimitive.content in syncTypes(p).split(',') } ?: JsonArray(emptyList())

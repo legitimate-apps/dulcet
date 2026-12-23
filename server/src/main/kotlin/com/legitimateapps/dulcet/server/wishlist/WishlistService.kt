@@ -80,6 +80,7 @@ class WishlistService(private val ctx:ServerContext,private val clock:()->Long=S
             val id="wi_"+UUID.randomUUID();val now=clock()
             execute("""INSERT INTO wishlist_wish(id,user_id,kind,canonical_mbid,external_ids,title,artist,year,artwork_id,source_type,source_id,added,state,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'wanted',?)""",id,userId,a.kind.wire,target,json(a.externalIds).toString(),a.snapshot.title,a.snapshot.artist,a.snapshot.year,a.snapshot.artworkId,a.source.type,a.source.id,time,now)
             save(userId,a.operationId,"add",fp,id,a.kind.wire,target,time,null,false)
+            ctx.wishJobs.wished(this,store.read(this,userId,id)!!)?.let { (state,note) -> execute("UPDATE wishlist_wish SET state=?,note=?,note_at=? WHERE id=?",state,note,note?.let { now },id) }
             changed(userId,id,requested=true)
             WishMutation(true,store.read(this,userId,id),false)
         }
@@ -112,6 +113,7 @@ class WishlistService(private val ctx:ServerContext,private val clock:()->Long=S
             advance(userId,kind,mbid,time,true)
             save(userId,r.operationId,"remove",fp,wish.id,kind,mbid,time,r.addOperationId,true)
             changed(userId,wish.id,deleted=true)
+            ctx.wishJobs.settle(this)
             WishMutation(true,null,true)
         }
     }
@@ -128,7 +130,7 @@ class WishlistService(private val ctx:ServerContext,private val clock:()->Long=S
         val linked=wish.libraryItem?.takeIf { ctx.access.canReadCatalog(wish.userId,it.type,it.id) }
         val availability=if(refs.size==wish.availability.libraryItems.size && (wish.libraryItem==null || linked!=null))wish.availability
             else Availability(if(refs.isEmpty())"notHeld" else "partlyHeld",refs,if(refs.isEmpty())null else wish.availability.matchedBy)
-        return wish.copy(libraryItem=linked,availability=availability)
+        return wish.copy(libraryItem=linked,availability=availability,waitingForApproval=ctx.wishJobs.waitsForApproval(wish.id))
     }
     fun setState(actor:Principal,wishId:String,state:String,note:String?,expectedRevision:String?,noteProvided:Boolean=true):Wish {
         if(!ctx.config.discover.wishlistEnabled)throw ApiProblem(404,"not-found")
@@ -146,6 +148,7 @@ class WishlistService(private val ctx:ServerContext,private val clock:()->Long=S
                 val now=clock()
                 val noteAt=if(!noteProvided)wish.noteAt else if(note==null)null else now
                 execute("UPDATE wishlist_wish SET state=?,note=?,note_at=?,updated=? WHERE id=?",state,nextNote,noteAt,now,wishId)
+                if(wish.state!=state)ctx.wishJobs.setByHand(this,store.read(this,wish.userId,wishId)!!,state)
                 changed(wish.userId,wishId)
             }
             store.read(this,wish.userId,wishId)!!
@@ -183,7 +186,7 @@ class WishlistService(private val ctx:ServerContext,private val clock:()->Long=S
             val now=clock()
             val inserted=execute("INSERT OR IGNORE INTO wishlist_rejected_match VALUES(?,?,?,?,?,?)",userId,target.kind.wire,mbid,libraryItem.type,libraryItem.id,now)>0
             val reopen=linked && ctx.config.discover.wishlistEnabled
-            if(reopen) {execute("UPDATE wishlist_wish SET state='wanted',note=NULL,note_at=NULL,fulfilled=NULL,library_id=NULL,library_type=NULL,availability='{}',updated=? WHERE id=?",now,wish!!.id);changed(userId,wish.id)}
+            if(reopen) {execute("UPDATE wishlist_wish SET state='wanted',note=NULL,note_at=NULL,fulfilled=NULL,library_id=NULL,library_type=NULL,availability='{}',updated=? WHERE id=?",now,wish!!.id);ctx.wishJobs.wished(this,store.read(this,userId,wish.id)!!);changed(userId,wish.id)}
             save(userId,op,"reject",fp,wish?.id,target.kind.wire,mbid,now,null,wishId!=null && wish==null)
             WishMutation(inserted || reopen,wish?.let { store.read(this,userId,it.id) },false)
         }
@@ -208,7 +211,17 @@ class WishlistService(private val ctx:ServerContext,private val clock:()->Long=S
         }
         execute("UPDATE wishlist_wish SET state='fulfilled',fulfilled=?,library_id=?,library_type=?,availability=?,updated=? WHERE id=?",now,libraryItem.id,libraryItem.type,encodeAvailability(availability),now,wishId)
         changed(userId,wishId)
+        ctx.wishJobs.settle(this)
         true
+    }
+    /** What a worker says of the album. A fulfilled wish is past that. */
+    internal fun report(session:Db.Session,wish:Wish,state:String,note:String?)=with(session) {
+        val now=clock()
+        if(execute("UPDATE wishlist_wish SET state=?,note=?,note_at=?,updated=? WHERE id=? AND state<>'fulfilled'",state,note,note?.let { now },now,wish.id)>0)changed(wish.userId,wish.id)
+    }
+    /** Something beside the wish itself changed that its owner sees with it. */
+    internal fun touch(session:Db.Session,wish:Wish)=with(session) {
+        if(execute("UPDATE wishlist_wish SET updated=? WHERE id=?",clock(),wish.id)>0)changed(wish.userId,wish.id)
     }
 
 }

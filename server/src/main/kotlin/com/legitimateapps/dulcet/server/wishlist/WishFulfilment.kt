@@ -58,6 +58,12 @@ class WishFulfilment(private val ctx:ServerContext,private val clock:()->Long=Sy
             else execute("UPDATE wishlist_scan_pending SET next_attempt=? WHERE scan_id=?",clock()+retry!!,pending.scanId)
         }
     }
+    /** Whether the server has what is wished for by now, whichever scan brought it. */
+    internal suspend fun onServer(wish:Wish):Availability? {
+        if(wish.kind!=DiscoverKind.Album)return ctx.discoverMatcher.match(wish.userId,DiscoverItem(kind=wish.kind,title=wish.snapshot.title,artist=wish.snapshot.artist,year=wish.snapshot.year,externalIds=wish.externalIds))
+        val albums=ctx.db.read { query("SELECT DISTINCT album_id FROM track WHERE mbz_release_group_id=? COLLATE NOCASE OR album=? COLLATE NOCASE",wish.externalIds.getValue(wish.kind.registryKey),wish.snapshot.title) { it.string("album_id") } }.toSet()
+        return if(albums.isEmpty())null else evaluate(wish,ScanDelta("",emptySet(),albums,emptySet()))
+    }
     private suspend fun evaluate(wish:Wish,delta:ScanDelta):Availability? {
         val item=DiscoverItem(kind=wish.kind,title=wish.snapshot.title,artist=wish.snapshot.artist,year=wish.snapshot.year,externalIds=wish.externalIds)
         val target=wish.externalIds.getValue(wish.kind.registryKey)
