@@ -8732,8 +8732,8 @@ a double click or Return plays, Delete removes, and dragging moves all that are 
 are in Previously Played, as before. A playlist lists its songs in columns with Find in Playlist and works
 the same way; one's own playlist also takes Delete and dragging, and Undo puts removed songs back. A
 playlist of someone else and a smart one offer neither. Several rows are moved by one edit each, every one
-made against the list the one before it leaves, since the server answers an edit of another list with a
-refusal. Notices are drawn above the player bar.
+made against the list the one before it leaves, since the core refuses an edit of a list that is no longer
+the one it holds. Notices are drawn above the player bar.
 
 **2026-12-23 — Search on the Mac shows covers, not a table (§18.1).** The field is in the middle of the
 toolbar and has the keyboard as the page opens. Before typing the page shows recent searches and the

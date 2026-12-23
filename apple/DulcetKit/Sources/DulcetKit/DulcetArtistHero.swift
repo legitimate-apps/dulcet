@@ -20,10 +20,8 @@ enum DulcetArtistHeroLayout {
     /// The Mac's picture runs across the detail column: nearly half as tall as that is wide, never so
     /// tall that the page beneath it is out of sight.
     static func macHeight(width: CGFloat, pageHeight: CGFloat) -> CGFloat {
-        max(macBandHeight, min(width * 0.45, pageHeight * 0.6))
+        max(DulcetMetrics.macArtistBandHeight, min(width * 0.45, pageHeight * 0.6))
     }
-    static let macBandHeight: CGFloat = 240
-    static let macCutFromTop: CGFloat = 0.25
 #endif
 
     /// The navigation bar takes the artist's name only once the name on the hero has scrolled
@@ -207,7 +205,7 @@ struct DulcetArtistHero<Actions: View>: View {
 #if os(macOS)
         // Across a window, a blurred cover standing in for the artist is only a field of colour: a band is enough.
         let height = picture.isFallback || artwork.remoteReference == nil
-            ? min(height, DulcetArtistHeroLayout.macBandHeight) : height
+            ? min(height, DulcetMetrics.macArtistBandHeight) : height
 #endif
         return DulcetArtistHeroLayout.resolvedHeight(heroHeight: height, identityHeight: identityHeight, barBottom: barBottom)
     }
@@ -274,7 +272,7 @@ struct DulcetArtistHero<Actions: View>: View {
         let shown = resolvedHeight
         return Color.clear.overlay(alignment: .top) {
             image.resizable().scaledToFill()
-                .alignmentGuide(.top) { max(0, $0.height - shown) * DulcetArtistHeroLayout.macCutFromTop }
+                .alignmentGuide(.top) { max(0, $0.height - shown) * DulcetMetrics.macArtistPhotoCutFromTop }
         }
 #else
         return image.resizable().scaledToFill()
