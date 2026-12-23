@@ -20,7 +20,7 @@ extension DulcetReaderRoute {
 
 struct DulcetMacSidebarEntry: Hashable, Identifiable {
     struct ID: Hashable {
-        /// A pinned playlist is in two sections, so a row alone does not name an entry.
+        /// A playlist can be pinned or on the server too, so a row alone does not name an entry.
         let section: DulcetMacSidebarSection.ID
         let row: DulcetMacSidebarRow
     }
@@ -41,7 +41,14 @@ struct DulcetMacSidebarEntry: Hashable, Identifiable {
 }
 
 struct DulcetMacSidebarSection: Hashable, Identifiable {
-    enum ID: String, Hashable, CaseIterable { case places, library, server, pinned, playlists }
+    enum ID: String, Hashable, CaseIterable {
+        case places, library, server, pinned, playlists, serverPlaylists
+
+        /// Whose library its rows belong to.
+        var library: DulcetLibraryPlace { self == .server || self == .serverPlaylists ? .server : .myLibrary }
+        /// Its rows are playlists by name, under the row that lists them all.
+        var namesPlaylists: Bool { self == .playlists || self == .serverPlaylists }
+    }
 
     let id: ID
     /// Nil for the places at the top, which have no heading and do not collapse.
@@ -51,11 +58,11 @@ struct DulcetMacSidebarSection: Hashable, Identifiable {
     /// Its rows with those that stand under one of them.
     var listedEntries: [DulcetMacSidebarEntry] { listedEntries(folded: []) }
 
-    /// `keeping` stays listed in a folded list: a tab view loses its page with the lit tab.
-    func listedEntries(folded: Set<ID>, keeping row: DulcetMacSidebarRow? = nil) -> [DulcetMacSidebarEntry] {
+    /// `lit` stays listed in a folded list: a tab view loses its page with the lit tab.
+    func listedEntries(folded: Set<ID>, keeping lit: DulcetMacSidebarEntry.ID? = nil) -> [DulcetMacSidebarEntry] {
         entries.flatMap { entry in
             guard let list = entry.list else { return [entry] }
-            return [entry] + (folded.contains(list.id) ? list.entries.filter { $0.id.row == row } : list.entries)
+            return [entry] + (folded.contains(list.id) ? list.entries.filter { $0.id == lit } : list.entries)
         }
     }
 }

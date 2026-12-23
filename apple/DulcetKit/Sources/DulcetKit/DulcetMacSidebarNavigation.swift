@@ -26,10 +26,10 @@ extension DulcetPresentationStore {
         }
     }
 
-    /// The lit playlist was deleted, here or somewhere else: All Playlists takes its place.
-    func leaveDeletedPlaylist(before: [DulcetReaderRoute], now: [DulcetReaderRoute]) {
-        guard case let .page(row) = sidebarRow, before.contains(row), !now.contains(row) else { return }
-        openLibraryRow(.myLibrarySection(.playlists), atFirstPage: true)
+    /// The lit playlist was deleted, here or somewhere else: the page that listed it takes its place.
+    func leaveDeletedPlaylist(before: [DulcetReaderRoute: DulcetReaderRoute], now: [DulcetReaderRoute: DulcetReaderRoute]) {
+        guard case let .page(row) = sidebarRow, let page = before[row], now[row] == nil else { return }
+        openLibraryRow(page, atFirstPage: true)
     }
 }
 #endif

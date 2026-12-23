@@ -61,12 +61,3 @@ private let mine = DulcetPlaylistStanding(ownerName: "Alex", isOwn: true, inServ
     #expect(notice("unchanged", true) == nil)
     #expect(notice("notEditable", true) == DulcetStrings.playlistPublishRefused)
 }
-
-#if os(macOS) || os(iOS)
-@MainActor
-@Test func serverLibraryListsPlaylistsFirstWhereTheServerKeepsThem() {
-    #expect(DulcetMacSidebarContent(hasMyLibrary: true, hasServerPlaylists: true).serverRoutes.first == .serverSection(.playlists))
-    #expect(!DulcetMacSidebarContent(hasMyLibrary: true).serverRoutes.contains(.serverSection(.playlists)))
-    #expect(DulcetMacSidebarContent(hasServerPlaylists: true).serverRoutes.isEmpty)
-}
-#endif

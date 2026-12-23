@@ -132,6 +132,8 @@ struct DulcetPlaylistsView: View {
 extension DulcetLibraryPlace {
     /// Each library's page of playlists keeps its own order.
     var playlistsCategory: String { self == .server ? "server.playlists" : "playlists" }
+    /// The sidebar's button for a new playlist here.
+    var newPlaylistIdentifier: String { self == .server ? "dulcet.sidebar.server.newPlaylist" : "dulcet.sidebar.newPlaylist" }
 }
 
 extension DulcetPresentationStore {

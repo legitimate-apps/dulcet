@@ -26,7 +26,7 @@ private struct DulcetNewPlaylistMenuItem: View {
     let store: DulcetPresentationStore
 
     var body: some View {
-        Button(DulcetStrings.playlistNewEllipsis) { store.playlistDialogs.namesNew = true }
+        Button(DulcetStrings.playlistNewEllipsis) { store.playlistDialogs.namesNewIn = .myLibrary }
             .keyboardShortcut("n", modifiers: .command)
             .disabled(store.librarySession?.playlists == nil)
     }
@@ -36,7 +36,7 @@ private struct DulcetLibraryMenuItems: View {
     let store: DulcetPresentationStore
 
     var body: some View {
-        let content = DulcetMacSidebarContent(store: store, playlists: [], pinned: [])
+        let content = DulcetMacSidebarContent(store: store, playlists: [], serverPlaylists: [], pinned: [])
         ForEach([DulcetSidebarDestination.listenNow, .browse, .radio], id: \.self) { place in
             item(place.windowTitle, .destination(place))
         }
@@ -44,7 +44,8 @@ private struct DulcetLibraryMenuItems: View {
         let library = content.libraryRoutes + [DulcetMacSidebarContent.playlistsRoute]
         if content.hasMyLibrary {
             Section(DulcetLibraryPlace.myLibrary.title) { ForEach(library, id: \.self, content: page) }
-            Section(DulcetLibraryPlace.server.title) { ForEach(content.serverRoutes, id: \.self, content: page) }
+            let server = content.serverRoutes + (content.hasServerPlaylists ? [DulcetMacSidebarContent.serverPlaylistsRoute] : [])
+            Section(DulcetLibraryPlace.server.title) { ForEach(server, id: \.self, content: page) }
         } else {
             ForEach(library, id: \.self, content: page)
         }
