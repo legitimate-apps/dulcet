@@ -44,10 +44,8 @@ struct DulcetMacArtistPhotoPage<Hero: View, MenuItems: View, Content: View>: Vie
         .toolbar {
             if !title.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
-                    // On its glass over the photo the symbol turns light or dark with what is behind it;
-                    // a colour set here would hold it to one.
                     Menu(DulcetStrings.more, systemImage: "ellipsis", content: menu)
-                        .tint(runsUnderToolbar && !titleInBar ? nil : .primary)
+                        .modifier(DulcetToolbarMenuFollowsItsGlass())
                         .accessibilityLabel(DulcetStrings.more)
                         .accessibilityIdentifier("dulcet.artist.more")
                 }

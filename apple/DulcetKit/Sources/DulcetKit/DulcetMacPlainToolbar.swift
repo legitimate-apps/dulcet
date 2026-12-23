@@ -121,4 +121,48 @@ struct DulcetToolbarOverPicture: NSViewRepresentable {
 
     func updateNSView(_ view: Probe, context: Context) { view.isOver = isOver }
 }
+
+/// Over a photo AppKit turns a toolbar item light or dark with what is behind its glass, and a button's
+/// symbol follows. A menu's keeps the window's look (OBSERVED on macOS 26.7: a black symbol on black glass
+/// over a dark forest), so this gives it the item's. The menu's arrow takes no colour and is left out.
+struct DulcetToolbarMenuFollowsItsGlass: ViewModifier {
+    @State private var isDark = false
+
+    func body(content: Content) -> some View {
+        content
+            .menuIndicator(.hidden)
+            .tint(isDark ? .white : .primary)
+            .background { DulcetToolbarItemLook(isDark: $isDark).accessibilityHidden(true) }
+    }
+}
+
+/// Tells whether AppKit drew the toolbar item this is in dark.
+private struct DulcetToolbarItemLook: NSViewRepresentable {
+    @Binding var isDark: Bool
+
+    final class Probe: NSView {
+        var changed: (Bool) -> Void = { _ in }
+        private var observation: NSKeyValueObservation?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // The item's own view has the look AppKit chose; what SwiftUI puts in it can keep the window's.
+            let items = window?.toolbar?.items.compactMap(\.view) ?? []
+            let item = sequence(first: self as NSView, next: \.superview).first(where: items.contains)
+            observation = item?.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] item, _ in
+                MainActor.assumeIsolated {
+                    let isDark = item.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                    // Not during the layout that changed it.
+                    DispatchQueue.main.async { self?.changed(isDark) }
+                }
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {
+        view.changed = { if isDark != $0 { isDark = $0 } }
+    }
+}
 #endif
