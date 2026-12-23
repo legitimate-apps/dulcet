@@ -8,6 +8,8 @@ enum DulcetSearchStartMetrics {
 #else
     /// Two beside each other on the narrowest phone.
     static let genreMinWidth: CGFloat = 150
+    /// With room to spare a tile is wide enough for its name in whole words.
+    static let regularGenreMinWidth: CGFloat = 210
     static let genreCover: CGFloat = 64
 #endif
     /// One a row at the accessibility text sizes on a phone, so a name keeps whole words.
@@ -247,20 +249,29 @@ private struct DulcetSearchedRow: View {
 
 private struct DulcetSearchGenres: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+#if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+#endif
     @Environment(DulcetPresentationStore.self) private var store
     let genres: [DulcetSearchGenre]
 
     var body: some View {
-        let minimum = dynamicTypeSize.isAccessibilitySize
-            ? DulcetSearchStartMetrics.largeTextGenreMinWidth : DulcetSearchStartMetrics.genreMinWidth
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
             DulcetShelfHeader(title: DulcetStrings.readerGenres, identifier: "dulcet.search.genres") {
                 store.pushReaderPage(.section(.genres))
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: DulcetSpacing.sm)], spacing: DulcetSpacing.sm) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: tileMinWidth), spacing: DulcetSpacing.sm)], spacing: DulcetSpacing.sm) {
                 ForEach(genres) { DulcetSearchGenreTile(genre: $0) }
             }
         }
+    }
+
+    private var tileMinWidth: CGFloat {
+        if dynamicTypeSize.isAccessibilitySize { return DulcetSearchStartMetrics.largeTextGenreMinWidth }
+#if os(iOS)
+        if horizontalSizeClass == .regular { return DulcetSearchStartMetrics.regularGenreMinWidth }
+#endif
+        return DulcetSearchStartMetrics.genreMinWidth
     }
 }
 
