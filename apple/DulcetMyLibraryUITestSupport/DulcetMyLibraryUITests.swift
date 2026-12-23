@@ -890,15 +890,21 @@ final class DulcetMyLibraryUITests: XCTestCase {
             format: "identifier == 'dulcet.track.more' AND label == %@", "More, " + title)).firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 30), "\(title) must offer More: " + app.debugDescription)
         try reveal(more)
+        try awaitLibraryAction(expected, for: title, from: more) { activate(more) }
+    }
+
+    /// Opens a song's menu until it offers the expected Library action.
+    @MainActor private func awaitLibraryAction(_ expected: String, for title: String, from anchor: XCUIElement,
+                                               opening open: () -> Void) throws {
         let action = app.buttons.matching(NSPredicate(
             format: "label IN %@", ["Add to Library", "Remove from Library", "Remove Album from Library"])).firstMatch
         var shown = "none"
         let deadline = Date().addingTimeInterval(30)
         repeat {
-            activate(more)
+            open()
             guard action.waitForExistence(timeout: 10) else { continue }
             shown = action.label
-            dismissToolbarMenu(more, action: action)
+            dismissToolbarMenu(anchor, action: action)
             if shown == expected { return }
         } while Date() < deadline
         XCTFail("\(title)'s menu must offer \(expected); it offered \(shown)")
@@ -959,16 +965,21 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try capture("r10-02-album-added-tracks-agree")
         try awaitServerMembership(album.id, added: true)
 
-        // 3. Search finds the same inherited membership; playing that row carries it to Now Playing.
+        // 3. Search finds the same inherited membership; playing that result carries it to Now Playing.
         try select("search")
         let searchField = dulcetSearchField(in: app)
         XCTAssertTrue(searchField.waitForExistence(timeout: 20))
         activate(searchField)
         searchField.typeText(trackTitles[0])
         searchField.typeText("\n")
-        try awaitTrackLibraryAction("Remove Album from Library", for: trackTitles[0])
-        let firstTrack = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", trackTitles[0])).firstMatch
-        XCTAssertTrue(firstTrack.waitForExistence(timeout: 20))
+        // The whole title finds one song, which leads as the Top Result card. Its trailing button is
+        // Play, so its menu opens from a long press.
+        let firstTrack = app.buttons.matching(NSPredicate(
+            format: "identifier == 'dulcet.search.topResult' AND label BEGINSWITH %@", trackTitles[0])).firstMatch
+        XCTAssertTrue(firstTrack.waitForExistence(timeout: 30), "Search must lead with \(trackTitles[0]): " + app.debugDescription)
+        try awaitLibraryAction("Remove Album from Library", for: trackTitles[0], from: firstTrack) {
+            firstTrack.press(forDuration: 1)
+        }
         activate(firstTrack)
         let miniPlayerOpen = app.buttons["dulcet.mini-player.open"].firstMatch
         XCTAssertTrue(miniPlayerOpen.waitForExistence(timeout: 30))

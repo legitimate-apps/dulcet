@@ -50,7 +50,7 @@ import UIKit
         print("DISCOVER_ACK scenario=\(name) revision=\(revision) flag=\(flag ?? "served")")
     }
     func launch(server: String? = nil, other: Bool = false, connect: Bool = true, variant: String = "light", navigationReceipts: Bool = true) throws {
-        if !prepared { try prepare(); prepared = true }
+        try prepareOnce()
         var args = ["-dulcet-debug-ui-markers", "-dulcet-debug-account-fixture", namespace, "-dulcet-debug-download-handoff", namespace, "-dulcet-debug-capture-hide-diagnostics", variant == "dark" ? "-dulcet-debug-dark-mode" : "-dulcet-debug-light-mode"]
         if navigationReceipts { args.append("-dulcet-debug-navigation-receipts") }
 #if os(iOS)
@@ -128,6 +128,11 @@ import UIKit
         print("DISCOVER_CATALOG home=empty new-album=\(shown)")
         select("listenNow")
         return shown
+    }
+    /// Resets the fixture before the first launch. A scenario New must meet on connecting, where it
+    /// reads Discover's shelves, is chosen between this and `launch`.
+    func prepareOnce() throws {
+        if !prepared { try prepare(); prepared = true }
     }
     private func prepare() throws {
         continueAfterFailure = false
@@ -727,8 +732,9 @@ import UIKit
         return element
     }
     func shelvesMixedPagesPlaylistAndWishes(largest: Bool = false) throws {
-        try launch(variant: largest ? "largest" : "light")
+        try prepareOnce()
         let revision = try scenario("shelves-mixed")
+        try launch(variant: largest ? "largest" : "light")
         discover()
         XCTAssertTrue(app.buttons["discover.shelf.trendingArtists.all"].waitForExistence(timeout: 30))
         try effect("shelves-mixed", revision: revision)
@@ -810,10 +816,11 @@ import UIKit
     }
 #if os(iOS)
     func shelvesPaintOnFirstCaptureAfterRelaunch() throws {
+        try prepareOnce()
+        let firstHold = try scenario("held-shelves")
         try launch()
         let populated = try control("populate-personal", [:])
         XCTAssertEqual(populated["populated"] as? Bool, true)
-        let firstHold = try scenario("held-shelves")
         openDiscover()
         try capture("Discover-01-First-Visit-Loading")
         let firstFrame = descendants(try app.snapshot())
@@ -853,8 +860,9 @@ import UIKit
 #endif
 
     func shelvesEmptyFailureAndNavidrome() throws {
-        try launch()
+        try prepareOnce()
         let empty = try scenario("shelves-empty")
+        try launch()
         discover()
         XCTAssertTrue(app.staticTexts["discover.shelf.trendingArtists.empty"].waitForExistence(timeout: 30))
         try effect("shelves-empty", revision: empty)
