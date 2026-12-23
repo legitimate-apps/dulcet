@@ -62,7 +62,7 @@ struct DulcetSearchTopResultCard<MenuItems: View>: View {
                         .font(.body.weight(.semibold))
                         .frame(width: DulcetMetrics.minimumTouchTarget, height: DulcetMetrics.minimumTouchTarget)
                 }
-                .modifier(DulcetTopResultPlayStyle())
+                .buttonStyle(.dulcetProminentCircle)
                 .accessibilityLabel(isPlaying ? DulcetStrings.pause : DulcetStrings.play)
                 .accessibilityIdentifier("dulcet.search.topResult.play")
             }
@@ -84,16 +84,6 @@ struct DulcetSearchTopResultCard<MenuItems: View>: View {
             result.duration == nil ? nil : result.duration.dulcetDuration,
             row.source == .device ? DulcetStrings.readerSearchRowDevice : nil,
         ].compactMap { $0 }.joined(separator: ", ")
-    }
-}
-
-private struct DulcetTopResultPlayStyle: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.buttonStyle(.glassProminent).buttonBorderShape(.circle)
-        } else {
-            content.buttonStyle(.borderedProminent).buttonBorderShape(.circle)
-        }
     }
 }
 #endif
