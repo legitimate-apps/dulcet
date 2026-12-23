@@ -674,14 +674,10 @@ struct DulcetSearchView: View {
                         if let track = result.playableTrack {
                             songRow(track, result: result, rank: place, subtitleKind: result.kind.displayTitle, isCard: true)
                         } else {
-                            HStack(spacing: DulcetSpacing.xs) {
-                                DulcetSearchResultIdentity(result: result, place: place, readerRow: readerRow(result.id)) {
-                                    activate(result.id)
-                                }
-                                if result.kind == .album, let target = addTarget(readerRow(result.id)) {
-                                    DulcetMyLibraryButton(target: target, style: .glyph, itemTitle: result.displayTitle)
-                                }
-                            }
+                            DulcetSearchResultIdentity(
+                                result: result, place: place, readerRow: readerRow(result.id),
+                                addTarget: result.kind == .album ? addTarget(readerRow(result.id)) : nil
+                            ) { activate(result.id) }
                         }
                     }
                 }
@@ -1312,11 +1308,15 @@ private struct DulcetSearchResultIdentity: View {
     let result: DulcetSearchResult
     let place: Int
     let readerRow: DulcetReaderSearchRow?
+    /// An album's + or ✓, where a song's stands.
+    let addTarget: DulcetFavouriteTarget?
     let onActivate: () -> Void
     private var metrics = DulcetSongRowMetrics()
 
-    init(result: DulcetSearchResult, place: Int, readerRow: DulcetReaderSearchRow?, onActivate: @escaping () -> Void) {
-        self.result = result; self.place = place; self.readerRow = readerRow; self.onActivate = onActivate
+    init(result: DulcetSearchResult, place: Int, readerRow: DulcetReaderSearchRow?, addTarget: DulcetFavouriteTarget?,
+         onActivate: @escaping () -> Void) {
+        self.result = result; self.place = place; self.readerRow = readerRow; self.addTarget = addTarget
+        self.onActivate = onActivate
     }
 
     private var subtitle: String {
@@ -1346,6 +1346,7 @@ private struct DulcetSearchResultIdentity: View {
             .accessibilityLabel(DulcetStrings.searchResultAccessibility(
                 title: result.displayTitle, subtitle: result.spokenSubtitle, kind: result.kind.displayTitle))
             .accessibilityIdentifier("dulcet.search.top.\(place)")
+            if let addTarget { DulcetMyLibraryButton(target: addTarget, style: .inline, itemTitle: result.displayTitle) }
             DulcetMacRowMore(title: result.displayTitle, pair: DulcetTrackRowSurface.plate.secondaryPair, identifier: "dulcet.search.more.\(place)") {
                 menuItems
             }
