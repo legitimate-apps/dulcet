@@ -86,21 +86,28 @@ extension DulcetPresentationStore {
         case .myLibrarySection(let section):
             place = .myLibrary
             kind = section.countKind
-        case .section(.favourites), .downloaded, .wishlist:
+        case .section(.favourites), .downloaded:
             place = .myLibrary
             kind = nil
+#if !os(tvOS)
+        case .wishlist:
+            place = .myLibrary
+            kind = nil
+#endif
         default: return nil
         }
         guard let kind, let count = libraryCount(of: route) else { return place.title }
         return DulcetStrings.libraryLine(place.title, DulcetStrings.readerCount(kind, count))
     }
 
+#if !os(tvOS)
     /// Whether the person has asked for music the server lacks.
     var hasRequests: Bool {
         guard let publication = librarySession?.discoverPublication, publication.access.showsWishlistDestination else { return false }
         // The page's own filter can leave it empty while it is open.
         return !publication.wishes.isEmpty || readerPath(for: .library).first == .wishlist
     }
+#endif
 }
 
 private extension DulcetMyLibrarySection {
