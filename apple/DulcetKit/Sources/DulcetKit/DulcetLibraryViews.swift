@@ -718,6 +718,10 @@ enum DulcetTrackRowSurface {
     case regularMaterial
     /// The selected song's row on the Mac, filled with the accent colour.
     case selection
+#if os(macOS)
+    /// The same row while the keyboard is elsewhere.
+    case unfocusedSelection
+#endif
 
     var primaryPair: DulcetRegisteredContrastPair {
         switch self {
@@ -725,6 +729,9 @@ enum DulcetTrackRowSurface {
         case .control: .primaryTextOnControl
         case .regularMaterial: .primaryTextOnRegularMaterial
         case .selection: .labelOnAccentFill
+#if os(macOS)
+        case .unfocusedSelection: .primaryTextOnUnfocusedSelection
+#endif
         }
     }
 
@@ -734,6 +741,9 @@ enum DulcetTrackRowSurface {
         case .control: .secondaryTextOnControl
         case .regularMaterial: .secondaryTextOnRegularMaterial
         case .selection: .labelOnAccentFill
+#if os(macOS)
+        case .unfocusedSelection: .secondaryTextOnUnfocusedSelection
+#endif
         }
     }
 
@@ -742,7 +752,7 @@ enum DulcetTrackRowSurface {
     var failurePair: DulcetRegisteredContrastPair {
         switch self {
         case .window: .dangerIconOnWindow
-        case .control, .regularMaterial, .selection: secondaryPair
+        default: secondaryPair
         }
     }
 }
@@ -1121,7 +1131,7 @@ struct DulcetTrackRow<Trailing: View>: View {
             if isSelectedMacRow {
                 // Past the text on both sides, as Music draws it, so the row's columns do not move.
                 RoundedRectangle(cornerRadius: DulcetMetrics.macRowSelectionCornerRadius, style: .continuous)
-                    .fill(showsKeyboardSelection ? Color.dulcetAccent : Color.dulcetControl.opacity(0.52))
+                    .fill(showsKeyboardSelection ? Color.dulcetAccent : Color.dulcetUnfocusedSelection)
                     .padding(.horizontal, -DulcetSpacing.xs)
             }
         }
@@ -1231,7 +1241,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     /// The selected row's text sits on the selection's fill, any other on the list's own surface.
     private var drawnSurface: DulcetTrackRowSurface {
 #if os(macOS)
-        if isSelectedMacRow { return showsKeyboardSelection ? .selection : .control }
+        if isSelectedMacRow { return showsKeyboardSelection ? .selection : .unfocusedSelection }
 #endif
         return surface
     }

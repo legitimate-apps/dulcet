@@ -98,7 +98,7 @@ struct DulcetReaderNavigationLink: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 #endif
 #if os(macOS)
-    @Environment(DulcetPresentationStore.self) private var store
+    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
 #endif
     let title: String
     let symbol: String
@@ -108,7 +108,7 @@ struct DulcetReaderNavigationLink: View {
 #if os(macOS)
         // The Mac's list keeps a navigation link's row selected after Back, and a click on the row it has
         // selected already opens nothing.
-        Button { store.pushReaderPage(route) } label: {
+        Button { store?.pushReaderPage(route) } label: {
             destinationLabel
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
