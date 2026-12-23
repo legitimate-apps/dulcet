@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 /** Typing mistakes and the order of an artist's songs, over the production device search. */
 class SearchTyposTest {
     private fun withCache(test: (BoundSeenCache) -> Unit) {
-        val store = DulcetDriverFactory(":memory:").openDulcetDatabase()
+        val store = DulcetDatabaseStore.open(createTestDriver())
         try {
             test(SeenCacheStore(store, SeenCacheWallClock { 1L }).bind(CacheBinding("account", "https://music.example", "listener")))
         } finally { store.close() }
@@ -95,7 +95,7 @@ class SearchTyposTest {
     }
 
     @Test fun listensSurviveARelaunch() {
-        val store = DulcetDriverFactory(":memory:").openDulcetDatabase()
+        val store = DulcetDatabaseStore.open(createTestDriver())
         try {
             fun bind() = SeenCacheStore(store, SeenCacheWallClock { 1L }).bind(CacheBinding("account", "https://music.example", "listener"))
             bind().rememberListens(mapOf("t" to 7L), 1)
