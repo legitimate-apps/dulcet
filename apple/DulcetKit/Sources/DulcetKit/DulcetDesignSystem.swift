@@ -128,6 +128,10 @@ extension DulcetMetrics {
     /// The Mac sidebar's symbol column, and a playlist's cover in it.
     static let macSidebarIconColumnWidth: CGFloat = 24
     static let macSidebarArtworkSize: CGFloat = 20
+    /// An artist's albums in My Library on the Mac: the cover above the songs, or, with this much room, beside them.
+    static let macLibraryArtistCover: CGFloat = 100
+    static let macLibraryArtistWideCover: CGFloat = 160
+    static let macLibraryArtistWideWidth: CGFloat = 600
     /// The arrow that folds a list in the Mac sidebar, and the + beside it.
     static let macSidebarControlWidth: CGFloat = 22
     /// The Mac's player bar, as wide and tall as Music's. Its song area keeps room for a few words.

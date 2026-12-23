@@ -372,17 +372,7 @@ struct DulcetMyLibrarySectionPage: View {
     @Environment(DulcetPresentationStore.self) private var store
     let section: DulcetMyLibrarySection
 
-    private var title: String {
-#if os(tvOS)
-        section.title
-#else
-        switch section {
-        case .albums: DulcetStrings.myLibraryAlbums
-        case .artists: DulcetStrings.myLibraryArtists
-        default: section.title
-        }
-#endif
-    }
+    private var title: String { section.title }
 
     var body: some View {
         if !store.libraryIsPicked {
@@ -423,7 +413,7 @@ struct DulcetMyLibrarySectionPage: View {
                 DulcetPlaylistsView()
             } else if let artists = artistsBesideTheirPages {
 #if os(macOS)
-                DulcetMacArtistColumns(artists: artists, title: title)
+                DulcetMacArtistColumns(artists: artists, title: title, isMyLibrary: true)
 #endif
             } else if let page = macPage {
                 page

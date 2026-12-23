@@ -3416,6 +3416,48 @@ func myLibraryMembershipUsesOnlyTheCurrentAccountAndClosesItsPublication() throw
     #expect(DulcetFavouriteOutcome(kind: "notSaved", targetKind: "album", rawID: "album", field: "inLibrary", errorKind: "forbidden").field == .inLibrary)
 }
 
+#if os(macOS)
+@Test @MainActor
+func anArtistInMyLibraryHasTheirAlbumsNewestFirstEachWithTheSongsThePersonHas() throws {
+    let factory = RecordingReaderFactory()
+    let session = DulcetLibrarySession(factory: factory)
+    session.open(account: readerAccount, mode: .deviceOnly)
+    let reader = try #require(factory.made.first)
+    func item(_ kind: String, _ id: String, artist: String, album: String? = nil, year: Int? = nil, number: Int? = nil) throws -> DulcetReaderItem {
+        try #require(DulcetReaderItem(kind: kind, providerInstanceID: readerAccount.providerInstanceID, rawID: id, title: id,
+            artistName: artist, artistRawID: artist, albumTitle: album, albumRawID: album, year: year, genre: nil, durationMilliseconds: nil,
+            songCount: kind == "album" ? 12 : nil, albumCount: nil, discNumber: nil, trackNumber: number, sourceContainer: nil, artworkKey: nil,
+            owner: nil, favourite: nil, rating: nil, playCount: nil, playability: nil, detailComplete: true, metadataMissing: false))
+    }
+    let artist = DulcetProviderItemID(providerInstanceID: readerAccount.providerInstanceID, rawID: "a")
+    let library = DulcetMyLibrarySnapshot(availability: .available, albums: [
+        try item("album", "old", artist: "a", year: 1999), try item("album", "new", artist: "a", year: 2020),
+        try item("album", "mix", artist: "various", year: 2010), try item("album", "other", artist: "b", year: 2024),
+    ], songs: [
+        try item("track", "new-2", artist: "guest", album: "new", number: 2), try item("track", "new-1", artist: "a", album: "new", number: 1),
+        try item("track", "mix-7", artist: "a", album: "mix", number: 7), try item("track", "mix-8", artist: "b", album: "mix", number: 8),
+        try item("track", "other-1", artist: "b", album: "other", number: 1),
+    ])
+
+    reader.libraryMembership = .partial
+    reader.libraryHandler?(library)
+    let some = DulcetMacLibraryArtistAlbum.albums(of: artist, in: session)
+    #expect(some.map(\.id.rawID) == ["new", "mix"], "an album without a song of it here is not listed")
+    #expect(some.map { $0.songs?.map(\.id.rawID) } == [["new-1", "new-2"], ["mix-7"]], "of someone else's album, only their songs")
+
+    reader.libraryMembership = .added
+    reader.libraryHandler?(library)
+    let whole = DulcetMacLibraryArtistAlbum.albums(of: artist, in: session)
+    #expect(whole.map(\.id.rawID) == ["new", "mix", "old"])
+    #expect(whole.map { $0.songs == nil } == [true, false, true], "an added album is read whole")
+    #expect(whole.map(\.songCount) == [12, 1, 12])
+
+    reader.libraryMembership = .notAdded
+    #expect(!DulcetMacLibraryArtistAlbum.keeps(.init(providerInstanceID: artist.providerInstanceID, rawID: "x"),
+                                               of: try #require(whole.first).id, in: session), "one taken out of an added album stays out")
+}
+#endif
+
 @Test @MainActor
 func myLibraryMembershipForwardsAlbumRawIDForTracksAndSearchRowsCarryAlbumID() throws {
     let factory = RecordingReaderFactory()
