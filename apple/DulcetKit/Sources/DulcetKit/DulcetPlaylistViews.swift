@@ -9,7 +9,7 @@ import SwiftUI
 // read-only with its owner, with no edit affordance at all. tvOS lists and plays playlists, and adds
 // to one or creates one from a track's or album's menu; its playlist page edits nothing.
 
-private extension DulcetPresentationStore {
+extension DulcetPresentationStore {
     var playlistEditor: DulcetPlaylistEditor? { librarySession?.playlists }
 
     /// Whether this item belongs to the account the session reads as (ids are per server).

@@ -1487,6 +1487,16 @@ public final class DulcetLibraryWindowModel {
         scheduleViewport()
     }
 
+#if os(macOS)
+    /// A table says at once which rows it shows, and holds its own place when rows arrive above them.
+    func showsRows(_ rows: Range<Int>) {
+        guard let items = window?.items else { return }
+        visible = Dictionary(rows.clamped(to: items.indices).map { (items[$0].id, VisibleRow(index: $0, views: 1)) },
+                             uniquingKeysWith: { first, _ in first })
+        scheduleViewport()
+    }
+#endif
+
     func rowMoved(id: DulcetProviderItemID?, to frame: CGRect?) {
         guard let id else { return }
         rowFrames[id] = frame

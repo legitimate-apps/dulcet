@@ -599,7 +599,7 @@ public final class DulcetPresentationStore {
 
     /// Bumped whenever the source says a download state may have changed; read by
     /// `downloadState(for:)` so every row showing one is drawn again.
-    private var downloadStateRevision = 0
+    private(set) var downloadStateRevision = 0
 
     /// Where this track's download stands now: the source's answer where it keeps downloads,
     /// otherwise what the track itself carries.
