@@ -77,22 +77,31 @@ internal class SeenCacheSearch(
 ) {
     data class Matches(val items: List<SearchResultItem>, val userStates: Map<CacheListMember, CacheUserState>)
 
-    /** [library] limits the search to My Library, before typing mistakes are considered. */
-    fun search(query: String, library: MyLibrarySearchable? = null, checkCurrent: () -> Unit = {}): Matches {
+    /**
+     * [library] limits the search to My Library, before typing mistakes are considered. One or two
+     * letters bring only the rows that would stand first ([firstLetters]) unless [everything] is asked for.
+     */
+    fun search(
+        query: String,
+        library: MyLibrarySearchable? = null,
+        everything: Boolean = false,
+        checkCurrent: () -> Unit = {},
+    ): Matches {
         val trimmed = query.trim()
         val normalized = nameSearchKey(trimmed)
         if (normalized.isEmpty()) return Matches(emptyList(), emptyMap())
         val needle = NameQuery(normalized)
         val provider = cache.serverId
         val userStates = mutableMapOf<CacheListMember, CacheUserState>()
-        val artists = cache.searchArtists(needle).filter {
+        val first = if (everything) FirstLetters.None else firstLetters(normalized, library, checkCurrent)
+        val artists = (first.artists ?: cache.searchArtists(needle)).filter {
             library.holds(SearchResultType.Artist, it.record.rawId) && normalized.matchesField(it.record.name)
         }.map {
             userStates[CacheListMember(CacheItemKind.Artist, it.record.rawId)] = it.record.userState
             it.record.toSearchResult(provider)
         }
         checkCurrent()
-        val albums = cache.searchAlbums(needle, checkCurrent).filter { cached ->
+        val albums = (first.albums ?: cache.searchAlbums(needle, { library.holds(SearchResultType.Album, it) }, checkCurrent)).filter { cached ->
             library.holds(SearchResultType.Album, cached.record.rawId) &&
                 (normalized.matchesField(cached.record.title) || cached.record.credits.any { normalized.matchesField(it.name) })
         }.map {
@@ -100,7 +109,7 @@ internal class SeenCacheSearch(
             it.record.toSearchResult(provider)
         }
         checkCurrent()
-        val matches = cache.searchTracks(needle, checkCurrent).filter { cached ->
+        val matches = (first.tracks ?: cache.searchTracks(needle, { id, album -> library.holds(SearchResultType.Track, id, album) }, checkCurrent)).filter { cached ->
             val track = cached.record ?: return@filter false
             library.holds(SearchResultType.Track, track.rawId, track.albumRawId) &&
                 (normalized.matchesField(track.title) || normalized.matchesField(track.albumTitle) ||
@@ -125,6 +134,47 @@ internal class SeenCacheSearch(
                 SongStanding(cache.listens(id), userStates[CacheListMember(CacheItemKind.Track, id)]?.playCount)
             },
             userStates,
+        )
+    }
+
+    /** The rows of each kind that would stand first, or null where too few begin with the text: then all are read. */
+    private class FirstLetters(val artists: List<CachedArtist>?, val albums: List<CachedAlbum>?, val tracks: List<CachedTrack>?) {
+        companion object { val None = FirstLetters(null, null, null) }
+    }
+
+    /**
+     * One or two letters stand somewhere in most of a library, and nobody reads that far. Where at
+     * least [FIRST_ROWS] names of a kind begin with the text, those lead the ranking, after what is
+     * named or carries exactly the text. Only these are read, found by index, so the first letter
+     * answers as fast as the next.
+     */
+    private fun firstLetters(text: String, library: MyLibrarySearchable?, checkCurrent: () -> Unit): FirstLetters {
+        val letter = text.first()
+        if (text.length > 2 || !letter.isLetterOrDigit() || letter.isSurrogate()) return FirstLetters.None
+        val between = OPENING_PUNCTUATION + (letter.toString() to (letter + 1).toString())
+        fun beginning(type: SearchResultType, read: (from: String, to: String) -> List<BoundSeenCache.NamedRow>) =
+            between.flatMap { (from, to) -> read(from, to) }.mapNotNull { row ->
+                val key = nameSearchKey(row.name)
+                val same = key.sameName(text)
+                row.takeIf { (same || key.startsWith(text)) && library.holds(type, row.rawId, row.albumRawId) }?.let { it to same }
+            }
+        fun leading(rows: List<Pair<BoundSeenCache.NamedRow, Boolean>>): List<String>? = if (rows.size < FIRST_ROWS) null else {
+            rows.sortedWith(compareBy({ !it.second }, { it.first.normalized }, { it.first.rawId })).take(FIRST_ROWS).map { it.first.rawId }
+        }
+        val artists = leading(beginning(SearchResultType.Artist, cache::artistNamesBetween))
+        checkCurrent()
+        val albumRows = beginning(SearchResultType.Album, cache::albumTitlesBetween)
+        val albums = leading(albumRows)
+        val tracks = leading(beginning(SearchResultType.Track, cache::trackTitlesBetween))
+        checkCurrent()
+        val exactly = if (albums == null && tracks == null) emptyList() else {
+            (between.flatMap { (from, to) -> cache.creditNamesBetween(from, to) }.filter { nameSearchKey(it).sameName(text) } +
+                albumRows.filter { it.second }.map { it.first.normalized }).distinct()
+        }
+        return FirstLetters(
+            artists?.let(cache::artistsForSearch),
+            albums?.let { cache.albumsForSearch((it + cache.albumIdsNamed(exactly)).distinct()) },
+            tracks?.let { cache.tracksForSearch((it + cache.trackIdsNamed(exactly)).distinct(), checkCurrent) },
         )
     }
 
@@ -245,6 +295,12 @@ internal class SeenCacheSearch(
 /** Everything belongs to a search that is not of My Library. */
 private fun MyLibrarySearchable?.holds(type: SearchResultType, rawId: String, albumRawId: String? = null): Boolean =
     this == null || holds(type, rawId, albumRawId)
+
+/** How many names of a kind must begin with a letter or two before only those are read. */
+internal const val FIRST_ROWS = 200
+
+/** Where names begin that open with a sign, which searching skips: "(I Can't Get No)", "¿", "“". */
+private val OPENING_PUNCTUATION = listOf("" to "0", ":" to "a", "{" to "\u00C0", "\u2000" to "\u3040")
 
 private const val NEAREST_WORDS = 3
 private const val NEAREST_NAMES = 250

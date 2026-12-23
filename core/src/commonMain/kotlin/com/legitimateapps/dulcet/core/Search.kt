@@ -436,7 +436,7 @@ internal class LibrarySearchSession(
         val trimmed = value.trim()
         val mine = library()
         searchedLibrary = mine
-        val matches = local.search(trimmed, mine, checkCurrent)
+        val matches = local.search(trimmed, mine, checkCurrent = checkCurrent)
         val device = matches.items
         checkCurrent()
         serverIds = emptySet()

@@ -765,6 +765,26 @@ selectCreditNamesAfter:
 SELECT rowid AS row, normalized_name AS name FROM cache_credit
 WHERE rowid > :after AND +server_id = :server_id ORDER BY rowid LIMIT :limit;
 
+-- What a first letter or two can begin, in name order and by index, without the rows themselves.
+selectArtistNamesBetween:
+SELECT raw_id, name, normalized_name FROM cache_artist
+WHERE server_id = :server_id AND normalized_name >= :from AND normalized_name < :to AND gone = 0;
+
+selectAlbumTitlesBetween:
+SELECT raw_id, title, normalized_title FROM cache_album
+WHERE server_id = :server_id AND normalized_title >= :from AND normalized_title < :to AND gone = 0;
+
+selectTrackTitlesBetween:
+SELECT raw_id, album_raw_id, title, normalized_title FROM cache_track
+WHERE server_id = :server_id AND normalized_title >= :from AND normalized_title < :to AND gone = 0 AND metadata_missing = 0;
+
+selectCreditNamesBetween:
+SELECT DISTINCT ifnull(normalized_name, '') AS name FROM cache_credit
+WHERE server_id = :server_id AND normalized_name >= :from AND normalized_name < :to;
+
+selectArtistsForSearch:
+SELECT * FROM cache_artist WHERE server_id = :server_id AND raw_id IN :raw_ids AND gone = 0 ORDER BY raw_id;
+
 -- What carries one of a mistyped search's possible names, by index.
 selectArtistsNamed:
 SELECT * FROM cache_artist WHERE server_id = :server_id AND normalized_name IN :names AND gone = 0;
