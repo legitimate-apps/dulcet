@@ -247,7 +247,7 @@ public class ApplePlaybackQueueTransitionDto internal constructor(
     public val skippedAfterFailureQueueEntryId: String? = null,
     /** The sleep timer's stop point was reached here; the owner ends its timer. */
     public val stopPointReached: Boolean = false,
-    /** Next reached the preload the engine holds ready: tell the engine to take this attempt over now. */
+    /** Next reached the preload the engine holds open: tell the engine to take this attempt over now. */
     public val takeOverAttemptId: String? = null,
 )
 
@@ -830,7 +830,7 @@ public class ApplePlaybackQueueClient private constructor(
     }
 
     /**
-     * Pass `takesOverPreloaded` when the engine can go on to its preloaded item on request; the
+     * Pass `takesOverPreloaded` when the engine holds its preloaded item open and can go on to it; the
      * transition then names `takeOverAttemptId` if Next uses it, and starts the entry afresh if not.
      */
     public fun nextForSession(

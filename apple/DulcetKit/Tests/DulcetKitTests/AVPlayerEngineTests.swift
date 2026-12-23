@@ -3272,10 +3272,11 @@ struct AVPlayerEngineTests {
     }
 
     #if os(macOS)
-    /// Next onto the song that stands ready, from the queue's own player and from a player of its own:
-    /// it plays with what it has read, and the one before it was skipped, not heard to its end.
+    /// Next onto the song that is open, from the queue's own player, which calls it ready only shortly
+    /// before its turn, and from a player of its own: it plays with what it has read, and the one before it
+    /// was skipped, not heard to its end.
     @Test(arguments: [false, true])
-    func theReadySongTakesOverAsASkip(hasOwnPlayer: Bool) async throws {
+    func theOpenSongTakesOverAsASkip(hasOwnPlayer: Bool) async throws {
         let boundary = try await PreloadBoundary.start()
         let (engine, clock, events, first, next) =
             (boundary.engine, boundary.clock, boundary.events, boundary.first, boundary.next)
@@ -3283,9 +3284,8 @@ struct AVPlayerEngineTests {
         if hasOwnPlayer {
             _ = await execute(engine, .setCrossfade(commandID: .init("fade"), attemptID: first.attemptID, duration: 2))
         }
-        try await waitUntil("the prepared song never got ready", engine: engine) {
-            events.snapshot.contains { if case .ready(next.attemptID, _, _) = $0 { true } else { false } }
-        }
+        try await waitUntil("the prepared song never opened", engine: engine) { engine.holdsOpenPreload(next.attemptID) }
+        #expect(!engine.holdsOpenPreload(first.attemptID))
         #expect((engine.preparedCrossfadeStateForTesting() != nil) == hasOwnPlayer)
         clock.tick(isPlaying: true, mediaPosition: 30, monotonicUptimeNanoseconds: 1_250_000_000)
         let before = events.snapshot.count, id = DulcetPlaybackCommandID("next")
@@ -3303,10 +3303,37 @@ struct AVPlayerEngineTests {
         #expect(after.count { if case .skipped = $0 { true } else { false } } == 1)
         #expect(!after.contains { if case .endedNaturally = $0 { true } else { false } })
         #expect(events.progressBeganAttemptIDs == [first.attemptID, next.attemptID])
+        #expect(!engine.holdsOpenPreload(next.attemptID), "it is the current one now")
+    }
+
+    /// The same in real time, over a server: nothing of the song is asked for twice, and the system shows
+    /// it before the player calls it ready.
+    @Test
+    func theOpenSongIsHeardWithoutBeingReadAgain() async throws {
+        let player = AVQueuePlayer(), controls = RecordingSystemMediaControls(), events = PlaybackEventRecorder()
+        player.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: controls)
+        engine.setEventListener { events.append($0) }
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let link = PieceLink(wait: 0.5, bytesPerSecond: 4_000_000)
+        let songs = [PieceSong(link, waitsFrom: .max), PieceSong(link, waitsFrom: .max)]
+        let plans = ["a", "b"].enumerated().map { plan(resource: songs[$0].resource, expectedContainer: .mp3, session: $1, attempt: $1, title: $1) }
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plans[0]))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("the first song did not play", engine: engine) { events.containsProgressBegan }
+        _ = await execute(engine, .preloadNext(commandID: .init("preload"), plan: plans[1]))
+        try await waitUntil("the second did not open", engine: engine) { engine.holdsOpenPreload(plans[1].attemptID) }
+        let id = DulcetPlaybackCommandID("next")
+        #expect(await execute(engine, .takeOverPreloaded(commandID: id, attemptID: plans[1].attemptID))
+            == .completed(commandID: id, result: .withoutData))
+        #expect(controls.publications.last?.metadata.title == "b" && controls.publications.last?.isPlaying == true)
+        try await waitUntil("the second song did not play", engine: engine) { events.progressBeganAttemptIDs.contains(plans[1].attemptID) }
+        #expect(songs[1].ranges.filter { $0.start == 0 }.count == 1, "\(songs[1].ranges)")
+        #expect(events.snapshot.count { if case .ready(plans[1].attemptID, _, _) = $0 { true } else { false } } == 1)
     }
 
     /// A refusal changes nothing: the owner opens the entry afresh.
-    @Test(arguments: ["not ready", "another song", "paused"])
+    @Test(arguments: ["not open", "another song", "paused"])
     func aSongThatCannotTakeOverIsRefused(why: String) async throws {
         let engine = DulcetAVPlayerEngine(player: AVQueuePlayer(), systemMediaControls: RecordingSystemMediaControls())
         let events = PlaybackEventRecorder()
@@ -3314,14 +3341,13 @@ struct AVPlayerEngineTests {
         defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
         let media = makePCMWave(duration: 60)
         let first = plan(resource: InMemoryPlaybackResource(data: media), session: "a", attempt: "a")
-        let next = why == "not ready" ? plan(session: "b", attempt: "b")
+        let next = why == "not open" ? plan(resource: SuspendedPlaybackResource(), session: "b", attempt: "b")
             : plan(resource: InMemoryPlaybackResource(data: media), session: "b", attempt: "b")
         _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
         _ = await execute(engine, .play(commandID: .init("play")))
         _ = await execute(engine, .preloadNext(commandID: .init("preload"), plan: next))
-        try await waitUntil("the songs never got ready", engine: engine) {
-            events.snapshot.count { if case .ready = $0 { true } else { false } } == (why == "not ready" ? 1 : 2)
-        }
+        if why == "not open" { #expect(!engine.holdsOpenPreload(next.attemptID)) }
+        else { try await waitUntil("the song never opened", engine: engine) { engine.holdsOpenPreload(next.attemptID) } }
         if why == "paused" { _ = await execute(engine, .pause(commandID: .init("pause"))) }
         let id = DulcetPlaybackCommandID("next")
         #expect(await execute(engine, .takeOverPreloaded(commandID: id,

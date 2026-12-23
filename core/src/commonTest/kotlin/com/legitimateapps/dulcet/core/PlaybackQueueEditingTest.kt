@@ -346,9 +346,9 @@ class PlaybackQueueEditingTest {
     }
 
     @Test
-    fun nextGoesOnWithTheReadyPreloadAndStartsNothing() {
+    fun nextGoesOnWithThePreloadAndStartsNothing() = listOf(true, false).forEach { ready ->
         val fixture = fixture()
-        val (first, preload) = fixture.playingWithReadyPreload("a", "b", "c")
+        val (first, preload) = fixture.playingWithPreload("a", "b", "c", ready = ready)
 
         val next = fixture.controller.next(takesOverPreloaded = true)
 
@@ -383,7 +383,7 @@ class PlaybackQueueEditingTest {
         listOf(20 to emptyList(), 100 to listOf("a")).forEach { (heard, plays) ->
             val (fresh, takenOver) = listOf(false, true).map { takesOver ->
                 val fixture = fixture()
-                val (first, _) = fixture.playingWithReadyPreload("a", "b")
+                val (first, _) = fixture.playingWithPreload("a", "b")
                 val listened = fixture.playPast(first.attemptId, heard)
                 val next = fixture.controller.next(takesOverPreloaded = takesOver)
                 assertEquals(takesOver, next.takeOverAttemptId != null)
@@ -400,10 +400,10 @@ class PlaybackQueueEditingTest {
 
     @Test
     fun everyOtherNextStartsTheEntryAfresh() {
-        fun fresh(name: String, expected: String = "b", ready: Boolean = true,
+        fun fresh(name: String, expected: String = "b",
             skip: PlaybackQueueController.(AttemptId) -> PlaybackQueueTransition) {
             val fixture = fixture()
-            val (first, preload) = fixture.playingWithReadyPreload("a", "b", "c", ready = ready)
+            val (first, preload) = fixture.playingWithPreload("a", "b", "c")
             val after = fixture.controller.skip(preload.attemptId)
             assertNull(after.takeOverAttemptId, name)
             val start = assertNotNull(after.startDirective, name)
@@ -415,8 +415,11 @@ class PlaybackQueueEditingTest {
             assertEquals(start.playbackSessionId, late.snapshot.currentSession?.playbackSessionId, name)
             fixture.driver.close()
         }
-        fresh("an engine that cannot") { next() }
-        fresh("not ready yet", ready = false) { next(takesOverPreloaded = true) }
+        fresh("an engine that cannot, or does not hold it open yet") { next() }
+        fresh("the preload failed") { preload ->
+            recordPlaybackEvent(PlaybackEngineEvent.FailedBeforeStart(preload, DomainError.Transport.Unreachable))
+            next(takesOverPreloaded = true)
+        }
         fresh("while paused") { next(shouldAutoPlay = false, takesOverPreloaded = true) }
         fresh("another entry since an edit", expected = "c") {
             remove(snapshot().entries[1].queueEntryId)
@@ -436,7 +439,7 @@ class PlaybackQueueEditingTest {
     @Test
     fun nextAtTheHeldEndGoesOnWithThePreload() {
         val fixture = fixture()
-        val (first, preload) = fixture.playingWithReadyPreload("a", "b", "c")
+        val (first, preload) = fixture.playingWithPreload("a", "b", "c")
         val listened = fixture.playPast(first.attemptId, 170)
         val ended = fixture.controller.recordPlaybackEvent(PlaybackEngineEvent.EndedNaturally(first.attemptId, 180.seconds))
 
@@ -558,7 +561,7 @@ class PlaybackQueueEditingTest {
     }
 
     /** The first entry sounds, and the engine holds the second behind it. */
-    private fun Fixture.playingWithReadyPreload(
+    private fun Fixture.playingWithPreload(
         vararg rawIds: String,
         ready: Boolean = true,
     ): Pair<PlaybackQueueStartDirective, PlaybackQueueStartDirective> {

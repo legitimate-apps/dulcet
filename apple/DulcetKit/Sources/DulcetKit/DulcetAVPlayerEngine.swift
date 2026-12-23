@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import OSLog
+import os
 #if !os(tvOS)
 import DulcetDSP
 #endif
@@ -80,7 +81,14 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private var remoteCommandCapabilities: DulcetRemoteCommandCapabilities
     private var listener: DulcetPlaybackEventHandler?
     private var current: PlayerItemContext?
-    private var preloaded: PlayerItemContext?
+    private var preloaded: PlayerItemContext? {
+        didSet {
+            let held = preloaded.map { (attemptID: $0.plan.attemptID, loader: $0.loader) }
+            heldPreload.withLock { $0 = held }
+        }
+    }
+    private let heldPreload = OSAllocatedUnfairLock<(attemptID: DulcetPlaybackAttemptID,
+        loader: DulcetAVAssetResourceLoaderDelegate)?>(initialState: nil)
     #if !os(tvOS)
     // Immutable tap references cross from MainActor to the engine queue.
     // Only EQSelect's atomic store touches the renderer from this queue.
@@ -1756,7 +1764,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         if current?.plan.attemptID == attemptID { return true }
         guard let outgoing = current, outgoing.playRequested, !outgoing.failureEmitted, !outgoing.rebuilding,
               !audioSessionNeedsActivation, let incoming = preloaded, incoming.plan.attemptID == attemptID,
-              incoming.readyEmitted, !incoming.failureEmitted, !incoming.waitingForRefresh,
+              incoming.isOpen, !incoming.failureEmitted, !incoming.waitingForRefresh,
               incoming.loadingMix == nil else { return false }
         let hasOwnPlayer = preparedCrossfadeIncoming?.context === incoming
         guard hasOwnPlayer || !usesAVFoundationMediaStack ||
@@ -1775,7 +1783,15 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             promotePreloaded(outgoing: outgoing, incoming: incoming, retainingTail: false)
             playWhenRestored()
         }
+        // Like any skip that keeps playing: the system shows the new song at once, not at its Ready.
+        if !incoming.readyEmitted { publishNowPlaying(incoming) }
         return true
+    }
+
+    /// Whether the prepared item has its opening, so that `takeOverPreloaded` makes sense. Asked by the
+    /// owner on its own thread.
+    public func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool {
+        heldPreload.withLock { $0?.attemptID == attemptID ? $0?.loader : nil }?.latestContentInformation != nil
     }
 
     private func promotePreloaded(
@@ -3064,6 +3080,9 @@ private final class PlayerItemContext: @unchecked Sendable {
         if mixedVolume != nil, let copy = item.copy() as? AVPlayerItem { item = copy }
         else { item = AVPlayerItem(asset: item.asset) }
     }
+
+    /// The server has answered for it and its first bytes are here.
+    var isOpen: Bool { loader.latestContentInformation != nil }
 
     func cancelPendingSeek() {
         let pending = pendingSeek

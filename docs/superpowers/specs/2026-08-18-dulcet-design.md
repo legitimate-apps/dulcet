@@ -2098,15 +2098,16 @@ nothing. When the queue reaches that entry it is started afresh, and a failure t
 §12.12 like any other. A jump in the queue or a
 queue replacement is a fresh start and discards every preload.
 
-**Next goes on with the preloaded item** when its shell says the engine can (`takeOverPreloaded` on Apple;
-Android's says it can't, and there Next is a fresh start), the item is the entry Next goes to and has
-reported `Ready`, and the next entry is to play. The core moves the selection at once and ends the outgoing
-session as any other skip does, at its last position, with no natural end; it starts nothing. The engine then
-plays what it holds and reports `Skipped` for the old attempt and `AdvancedToPreloaded`, which the core has
-seen happen by then and drops. Any other Next is a fresh start and discards the preload: while paused, after an
-edit or a quality change that replaced the preload, when it isn't `Ready`, failed or waits for a new source, and
-when the sleep timer stops there. So is one the engine refuses after all. Pressed in the moment of the natural
-end, Next is the same single step. (§28, 2026-12-23.)
+**Next goes on with the preloaded item** when its shell says that the engine holds it open and can go on to it
+(`takeOverPreloaded` on Apple; Android's never says so, and there Next is a fresh start), the item is the entry
+Next goes to, and the next entry is to play. Open means that its first bytes are here. `Ready` would be too much
+to ask: `AVQueuePlayer` reports it for the item behind the current one only shortly before its turn. The core
+moves the selection at once and ends the outgoing session as any other skip does, at its last position, with no
+natural end; it starts nothing. The engine then plays what it holds and reports `Skipped` for the old attempt and
+`AdvancedToPreloaded`, which the core has seen happen by then and drops. Any other Next is a fresh start and
+discards the preload: while paused, after an edit or a quality change that replaced the preload, when it isn't
+open, failed or waits for a new source, and when the sleep timer stops there. So is one the engine refuses after
+all. Pressed in the moment of the natural end, Next is the same single step. (§28, 2026-12-23.)
 
 **On the Apple legacy path every plan is direct play**, so the budget never blocks a preload there.
 A preload that meets `Server.Busy` is discarded, the budget records it (which matters only once a
@@ -8761,10 +8762,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 **2026-12-23 — On Apple, Next plays the song that is prepared already (§12.8).** Every Next used to throw the
 preloaded item away and open the same song again, so on a slow link the listener waited for bytes that had just
-been there. Next now takes the item over when it is ready and is the entry Next goes to. The outgoing session ends as
-with any skip, so what counts as a play and which position is kept have not changed. Under Automatic quality a wait
-after a jump no longer discards the preload. OBSERVED: `nextGoesOnWithTheReadyPreloadAndStartsNothing` and
-`aSkipOntoThePreloadRecordsWhatAFreshStartRecords` (core), `theReadySongTakesOverAsASkip` (engine),
+been there. Next now takes the item over when its first bytes are here and it is the entry Next goes to; the
+player calls it ready only shortly before its turn (OBSERVED in the log of an iPhone with iOS 27.2.1). The
+outgoing session ends as with any skip, so what counts as a play and which position is kept have not changed.
+Under Automatic quality a wait after a jump no longer discards the preload. OBSERVED:
+`nextGoesOnWithThePreloadAndStartsNothing` and `aSkipOntoThePreloadRecordsWhatAFreshStartRecords` (core),
+`theOpenSongTakesOverAsASkip` and `theOpenSongIsHeardWithoutBeingReadAgain` (engine),
 `testNextGoesOnWithThePreparedSong`, `testNextInTheMomentOfTheNaturalEndGoesOnByOneSong` and
 `testEveryOtherNextOpensTheEntryAfresh` (controller).
 

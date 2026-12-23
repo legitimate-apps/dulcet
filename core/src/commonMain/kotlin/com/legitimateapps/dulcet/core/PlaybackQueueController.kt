@@ -155,7 +155,7 @@ internal data class PlaybackQueueTransition(
      */
     val stopPointReached: Boolean = false,
     /**
-     * Next went on to the entry the engine already holds ready (§12.8), so nothing is to be
+     * Next went on to the entry the engine already holds open (§12.8), so nothing is to be
      * started: the owner tells the engine to take this attempt over now. If the engine cannot any
      * more, the owner starts the entry afresh ([PlaybackQueueController.replayCurrent]).
      */
@@ -748,10 +748,11 @@ internal class PlaybackQueueController(
      * too. The lock screen, Control Center, a headset and the app's own controls all pass it the
      * same way. The default plays, for the owners whose engine keeps its own play intent.
      *
-     * [takesOverPreloaded] says that the owner's engine can go on to its preloaded item on request
-     * and that nothing on the owner's side speaks against it. Then a playing Next uses the preload,
-     * if it is ready and is the entry Next reaches ([PlaybackQueueTransition.takeOverAttemptId]).
-     * Every other skip discards it and starts afresh.
+     * [takesOverPreloaded] says that the owner's engine holds the preloaded item open and can go on
+     * to it on request, and that nothing on the owner's side speaks against it. Then a playing Next
+     * uses the preload if it is the entry Next reaches ([PlaybackQueueTransition.takeOverAttemptId]).
+     * Whether the engine has reported Ready does not matter: a player with a queue of its own does so
+     * only shortly before the item's turn. Every other skip discards the preload and starts afresh.
      */
     fun next(shouldAutoPlay: Boolean = true, takesOverPreloaded: Boolean = false): PlaybackQueueTransition =
         moveBy(1, shouldAutoPlay, takesOverPreloaded)
@@ -1231,15 +1232,16 @@ internal class PlaybackQueueController(
                 )
             }
         if (takesOverPreloaded && shouldAutoPlay && direction == QueueTravel.Forward) {
-            readyPreload(state.entries[target])?.let { return takeOver(it) }
+            openPreload(state.entries[target])?.let { return takeOver(it) }
         }
         return applyStartIntent(startAt(state, target, travel = direction), shouldAutoPlay)
     }
 
-    /** The registered preload when it is [entry]'s and the engine has reported it ready. */
-    private fun readyPreload(entry: QueueEntry): RegisteredPreload? = registeredPreload?.takeIf {
+    /** The registered preload when it is [entry]'s and the engine is on its way with it or ready. */
+    private fun openPreload(entry: QueueEntry): RegisteredPreload? = registeredPreload?.takeIf {
+        val phase = playback.sessionSnapshot(it.start.playbackSessionId)?.currentAttempt?.phase
         it.queueEntryId == entry.queueEntryId &&
-            playback.sessionSnapshot(it.start.playbackSessionId)?.currentAttempt?.phase == PlaybackAttemptPhase.Ready
+            (phase == PlaybackAttemptPhase.Preparing || phase == PlaybackAttemptPhase.Ready)
     }
 
     /** Next onto the preload: the outgoing session ends as any skipped one does, and nothing starts. */
@@ -1527,7 +1529,7 @@ internal class PlaybackQueueController(
         this.travel = travel
         pausedStartAttempt = null
         // Every start here is a fresh one, and the owner's stop removes the engine's preloaded
-        // item with it. (Next onto a ready preload does not come here: [takeOver].) advanceToNext and replaceQueue discard every registered preload in the
+        // item with it. (Next onto an open preload does not come here: [takeOver].) advanceToNext and replaceQueue discard every registered preload in the
         // state machine; startPlaying runs only with no current session, when none is registered
         // by this controller except after an engine teardown, which is discarded here.
         registeredPreload?.let { playback.discardPreloaded(it.start.attemptId) }

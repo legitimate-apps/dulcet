@@ -124,8 +124,10 @@ public enum DulcetPlaybackCommand: Sendable {
     case discardPreloaded(commandID: DulcetPlaybackCommandID, attemptID: DulcetPlaybackAttemptID)
     /// Next onto the named preloaded item: it plays now, with what it has read. The current attempt
     /// reports `skipped(.user)` and then `advancedToPreloaded`, never `endedNaturally`. Completes too
-    /// when the item took over by itself just before. Rejected, with nothing changed, when it isn't
-    /// held, isn't ready, or nothing was asked to play; the owner then starts the entry afresh.
+    /// when the item took over by itself just before. It needs not have reported Ready, which the
+    /// player's own queue gives only shortly before an item's turn, but its opening must be here.
+    /// Rejected, with nothing changed, when that isn't so, when the item isn't held, or when nothing
+    /// was asked to play; the owner then starts the entry afresh.
     case takeOverPreloaded(commandID: DulcetPlaybackCommandID, attemptID: DulcetPlaybackAttemptID)
     /// How long the named attempt overlaps the preloaded item at its end (spec §12.8); zero is a
     /// gapless boundary. Replaces any earlier value for that attempt and lapses when another

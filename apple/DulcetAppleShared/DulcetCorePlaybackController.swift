@@ -18,21 +18,20 @@ protocol DulcetCorePlaybackEngine: DulcetApplePlaybackEngine {
     )
     func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID)
     func wakeTransportRetries(topologyChanged: Bool)
-    /// Whether `takeOverPreloaded` is more than a refusal: only then does Next use the prepared song.
-    var takesOverPreloaded: Bool { get }
+    /// Whether the engine holds that prepared song open, so that Next can use it (`takeOverPreloaded`).
+    /// An engine that can't take a prepared song over on request always says no.
+    func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool
 }
 
 extension DulcetCorePlaybackEngine {
-    var takesOverPreloaded: Bool { false }
+    func holdsOpenPreload(_ attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func presentPausedSelection(_ selection: DulcetSystemNowPlayingState?, attemptID: DulcetPlaybackAttemptID) -> Bool { false }
     func withdrawPausedSelection(for attemptID: DulcetPlaybackAttemptID?) {}
     func setNowPlayingArtwork(_ imageData: Data?, for sessionID: DulcetPlaybackSessionID) {}
     func wakeTransportRetries(topologyChanged: Bool) {}
 }
 
-extension DulcetAVPlayerEngine: DulcetCorePlaybackEngine {
-    var takesOverPreloaded: Bool { true }
-}
+extension DulcetAVPlayerEngine: DulcetCorePlaybackEngine {}
 
 /// What this process has done with scrobble effects, as counted by the core facade. Only
 /// `submittedPlaysDelivered` says a play reached the server: it moves on an `ok` envelope for
@@ -1633,10 +1632,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             continuingAtBoundary: asksServer && plays && !serverAvailable)
     }
 
-    /// The engine holds the next song opened, at the quality wanted now, and nothing about the current
+    /// The engine holds the next song open, at the quality wanted now, and nothing about the current
     /// one is still being settled. Whether it is the song Next goes to, the core says.
     private var canTakeOverPreload: Bool {
-        guard engine.takesOverPreloaded, let preload, preload.inEngine, preload.ready else { return false }
+        guard let preload, preload.inEngine,
+              engine.holdsOpenPreload(DulcetPlaybackAttemptID(preload.attemptID)) else { return false }
         return routeRecoveryTask == nil && heldRouteFailureAttempt == nil && pendingStarts.isEmpty
             && startAwaitingConnection == nil && startingTrackLookup == nil && attemptAwaitingLocalMedia == nil
     }
