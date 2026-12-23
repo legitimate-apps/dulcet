@@ -339,12 +339,17 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     /// The columns fill the page, and all of them stay in view when it gets narrower.
     @objc private func resized() {
-        guard let table, let width = scroll?.contentView.bounds.width, width > 0, width != fittedWidth else { return }
+        guard let width = scroll?.contentView.bounds.width, width > 0, width != fittedWidth else { return }
         fittedWidth = width
+        // The page is still being laid out here, and its scrollers change the width once more.
+        Task { [weak self] in self?.fitColumns() }
+    }
+
+    private func fitColumns() {
+        guard let table, let scroll else { return }
         table.sizeToFit()
+        scroll.tile()
         scrolled()
-        // The page is still being laid out here, with a scroller for the width the columns had before.
-        Task { [weak scroll] in scroll?.tile() }
     }
 
     /// Goes to a letter the reader found. Holding a place is this table's own work.
