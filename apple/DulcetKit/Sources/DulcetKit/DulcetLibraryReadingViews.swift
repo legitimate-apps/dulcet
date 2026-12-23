@@ -276,7 +276,7 @@ struct DulcetConnectionStatus: View {
             if let indicator, indicator.presentationDelay == .zero || isShown {
                 let title = indicator.cause == .deviceOffline ? offlineTitle ?? indicator.title : indicator.title
                 let status = DulcetDestinationStatus(title: title, symbol: indicator.symbol, identifier: identifier,
-                    retryIdentifier: retryIdentifier, fillsWidth: accountBannerStyle != .floating,
+                    retryIdentifier: retryIdentifier, floats: accountBannerStyle == .floating,
                     retry: indicator.offersRetry ? retry : nil)
                 if let accountBannerStyle {
                     status.modifier(DulcetAccountBannerFrame(style: accountBannerStyle))
@@ -333,7 +333,8 @@ private struct DulcetAccountBannerFrame: ViewModifier {
             content
                 .padding(.vertical, DulcetSpacing.xs)
                 .padding(.horizontal, DulcetSpacing.md)
-                .modifier(DulcetStatusGlass())
+                // The material of the playback notices: clear glass let the titles under it read through.
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DulcetSpacing.lg, style: .continuous))
                 .padding(.bottom, DulcetSpacing.xs)
                 .padding(.horizontal, DulcetSpacing.md)
         } else {
@@ -350,18 +351,6 @@ private struct DulcetAccountBannerFrame: ViewModifier {
 #else
             .background(style == .opaque ? AnyShapeStyle(.background) : AnyShapeStyle(.clear), ignoresSafeAreaEdges: [])
 #endif
-    }
-}
-
-/// System glass where the system has it. Earlier systems take the regular material.
-private struct DulcetStatusGlass: ViewModifier {
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: DulcetSpacing.lg, style: .continuous) }
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, *) {
-            content.glassEffect(.regular, in: shape)
-        } else {
-            content.background(.regularMaterial, in: shape)
-        }
     }
 }
 

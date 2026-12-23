@@ -258,7 +258,7 @@ the answers in every order:
 - **A shelf comes or goes** only below the screen; anywhere else at the next visit. The cards at the top
   keep their order for a visit and may only grow at their end.
 - **What closes a page** ("More to Explore") waits until everything above it is decided.
-- **The account's status** comes by itself, so over shelves it floats on glass at the page's foot, above the
+- **The account's status** comes by itself, so over shelves it floats on the notices' material at the page's foot, above the
   player and the tabs. A Home with nothing to show says it at the top.
 - Pulling to refresh is the person's own change, so it may take everything at once.
 - No spinner, and no view that measures itself to decide what the page shows.

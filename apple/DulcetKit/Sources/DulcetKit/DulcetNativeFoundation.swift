@@ -241,7 +241,7 @@ struct DulcetSystemScrollChrome: ViewModifier {
 /// earlier systems inset the page the same way, under an opaque status.
 ///
 /// `floats`: the page has content the status may not push down when it comes by itself. It then
-/// stands on glass at the page's foot, above the player and the tabs, and takes no room of its own.
+/// stands on a material at the page's foot, above the player and the tabs, and takes no room of its own.
 private struct DulcetAccountStatusBar: ViewModifier {
     let serverReadFailed: Bool
     let floats: Bool
@@ -371,8 +371,8 @@ struct DulcetDestinationStatus: View {
     var identifier = "dulcet.destination.status"
     var retryIdentifier = "dulcet.destination.retry"
     var retryEnabled = true
-    /// Across the page, or only as wide as its words.
-    var fillsWidth = true
+    /// Over the page's content on a material, only as wide as its words, rather than across the page.
+    var floats = false
     var retry: (() -> Void)?
     var body: some View {
         Group {
@@ -388,7 +388,7 @@ struct DulcetDestinationStatus: View {
                 }
             }
         }
-        .frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading)
+        .frame(maxWidth: floats ? nil : .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
@@ -400,7 +400,7 @@ struct DulcetDestinationStatus: View {
 #else
             .font(.subheadline)
 #endif
-            .dulcetForeground(.secondaryTextOnWindow)
+            .dulcetForeground(floats ? .primaryTextOnRegularMaterial : .secondaryTextOnWindow)
             .fixedSize(horizontal: false, vertical: true)
     }
 
