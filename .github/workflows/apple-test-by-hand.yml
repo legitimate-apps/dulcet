@@ -77,7 +77,9 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           path: source
-          sparse-checkout: apple
+          sparse-checkout: |
+            apple
+            tools/ci
           persist-credentials: false
       - name: Require every named class and method to exist there
         id: check
@@ -217,7 +219,7 @@ jobs:
               --ffmpeg-path "$BY_HAND_FFMPEG"
           fi
       - name: Build the app and the tests
-        run: python3 .by-hand/.github/scripts/apple_test_by_hand.py build
+        run: python3 .by-hand/.github/scripts/apple_test_by_hand.py build --source .
       - name: Stop the idle build daemons
         if: ${{ needs.check-request.outputs.core == 'true' }}
         timeout-minutes: 3
@@ -238,7 +240,7 @@ jobs:
       - name: Run the chosen tests
         run: |
           set -euo pipefail
-          tests=(python3 .by-hand/.github/scripts/apple_test_by_hand.py test)
+          tests=(python3 .by-hand/.github/scripts/apple_test_by_hand.py test --source .)
           if [[ "$BY_HAND_DEVICE" == mac ]]; then
             # Tab reaches every control, as in apple-ci's Mac app proofs.
             defaults write NSGlobalDomain AppleKeyboardUIMode -int 3

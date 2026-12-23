@@ -102,8 +102,7 @@ def request(source: Path | None) -> dict:
         raise Refused("tests is empty; name at least one Target/Class or Target/Class/method")
     files = [path.read_text(errors="replace")
              for path in sorted((source / "apple").rglob("*.swift"))] if source else []
-    swift = "\n".join(files)
-    schemes, tests, selectors = set(), [], []
+    schemes, tests, selectors, notes = set(), [], [], []
     for part in wanted:
         match = SELECTION.fullmatch(part)
         if not match:
@@ -118,9 +117,12 @@ def request(source: Path | None) -> dict:
             homes = [text for text in files if declared.search(text)]
             if not homes:
                 raise Refused(f"no test class named {suite} exists under apple/ at {ref}")
-            if method:
+            notes += require_tests(files, target, suite, method, ref)
+            bodies = declarations(files, suite)[0]
+            swift = "\n".join(bodies or files)
+            if method and "@Test" in swift:
                 arguments = arguments or swift_testing_arguments(swift, method, ref)
-            needed = servers_needed(homes, method)
+            needed = servers_needed("\n".join(homes), bodies, method)
             if server not in needed:
                 raise Refused(f"{'/'.join(filter(None, (suite, method)))} needs server="
                               f"{' or '.join(needed)}, not {server}")
@@ -135,21 +137,109 @@ def request(source: Path | None) -> dict:
     if scheme == "DulcetPlaybackIntegration" and server != "none":
         # Only this scheme hands a Mac test process the server's address.
         scheme = "DulcetMac"
-    return dict(device=device, repeat=int(repeat), server=server, scheme=scheme,
-                tests=tests, selectors=selectors)
+    url = SERVER_URLS.get(server)
+    if source and (behind_proxy := proxied_tests(source) & set(selectors)):
+        if server != NAVIDROME:
+            raise Refused(f"{', '.join(sorted(behind_proxy))} needs server={NAVIDROME}, not {server}")
+        if behind_proxy != set(selectors):
+            raise Refused(f"{', '.join(sorted(behind_proxy))} talks to the server through the fault proxy and "
+                          "the others do not; start one run for each")
+        url = FAULT_PROXY_URL
+    return dict(device=device, repeat=int(repeat), server=server, url=url, scheme=scheme,
+                tests=tests, selectors=selectors, notes=notes)
 
 
-def servers_needed(homes: list[str], method: str | None) -> tuple[str, ...]:
+def declarations(files: list[str], suite: str) -> tuple[list[str], str]:
+    """The bodies of a type and its extensions, and its superclass as written ('' for none)."""
+    bodies, parent = [], ""
+    for text in files:
+        if suite not in text:
+            continue
+        for found in re.finditer(rf"^([ \t]*)[^\n/]*?\b(class|struct|enum|actor|extension)\s+{suite}\b"
+                                 r"([^{]*)\{([^\n]*)", text, re.M):
+            indent, kind, inherits, line = found.groups()
+            if line.count("}") <= line.count("{"):
+                end = re.search(rf"^{indent}\}}", text[found.end():], re.M)
+                line = text[found.end():found.end() + end.start()] if end else text[found.end():]
+            bodies.append(line)
+            if kind == "class" and (named := re.match(r"\s*:\s*(?:\w+\.)*(\w+)", inherits)):
+                parent = named.group(1)
+    return bodies, parent
+
+
+def methods(bodies: list[str]) -> list[tuple[str, bool, str]]:
+    """Each method's name, whether XCTest can run it (not private or static, no parameters, no
+    result) and its own text."""
+    found = []
+    for body in bodies:
+        here = list(re.finditer(r"(?:^|;)([ \t]*)((?:@?\w+(?:\([^)\n]*\))?[ \t]+)*)func (\w+)\(([^)]*)\)"
+                                r"([^{\n]*)([^\n]*)", body, re.M))
+        outer = min((len(one.group(1)) for one in here), default=0)
+        for one in here:
+            indent, before, name, parameters, after, text = one.groups()
+            if len(indent) != outer:
+                continue  # a function inside a method
+            if text.count("{") > text.count("}") and (end := re.search(rf"^{indent}\}}", body[one.end():], re.M)):
+                text += body[one.end():one.end() + end.start()]
+            found.append((name, not parameters.strip() and "->" not in after and not re.search(
+                r"\b(?:private|fileprivate|static|class|override)\b", before), text))
+    return found
+
+
+def require_tests(files: list[str], target: str, suite: str, method: str | None, ref: str) -> list[str]:
+    """Refuse a type that has nothing to run. The lines to print about tests a class leaves out."""
+    own, parent = declarations(files, suite)
+    inherited, seen = [], {suite}
+    while parent and parent != "XCTestCase" and parent not in seen:
+        seen.add(parent)
+        bodies, parent = declarations(files, parent)
+        inherited += bodies
+    if parent != "XCTestCase":
+        if own and "@Test" not in "\n".join(own + inherited):
+            raise Refused(f"{suite} is not a test class at {ref}")
+        return []
+    names = [name for name, runs, _ in methods(own) if runs]
+    everything = names + [name for name, runs, _ in methods(inherited) if runs]
+    # XCTest finds only the methods whose names start with "test"; the others run when named.
+    unfound = [name for name in names if not name.startswith("test")]
+    if method:
+        if method not in everything:
+            raise Refused(f"no test method named {method} exists in {suite} at {ref}; "
+                          f"it has {', '.join(names) or 'none'}")
+        return []
+    if not any(name.startswith("test") for name in everything):
+        raise Refused(f"XCTest finds no test in {suite}, because no method name starts with \"test\"; name the "
+                      f"methods to run: {','.join(f'{target}/{suite}/{name}' for name in unfound) or 'it has none'}")
+    if unfound:
+        return [f"{suite} also has methods that run only when they are named: {', '.join(unfound)}"]
+    return []
+
+
+def proxied_tests(source: Path) -> set[str]:
+    """The Mac tests apple-ci gives the fault proxy's address as their server's, to count requests."""
+    found: set[str] = set()
+    for script in sorted((source / "tools/ci").glob("run-*")):
+        for line in script.read_text(errors="replace").replace("\\\n", " ").splitlines():
+            if 'DULCET_TEST_CONFORMANCE_BASE_URL="$proxy_url"' in line:
+                found.update(re.findall(r"-only-testing:(\S+)", line))
+    return found
+
+
+def servers_needed(text: str, bodies: list[str], method: str | None) -> tuple[str, ...]:
     """The choices of `server` the named tests can use, as far as their source says so outright."""
-    text = "\n".join(homes)
     if '"DULCET_DISCOVER_" +' in text:
         return (DISCOVER,)
     if re.search(r"http://127\.0\.0\.1:478[3-8]\b", text):
         return (MY_LIBRARY,)
-    if method:
-        body = re.search(rf"\bfunc\s+{method}\b.*?(?=\bfunc\b|\Z)", text, re.S)
-        if body and re.search(r"DULCET_(?:UI_TEST_SERVER_URL|CONFORMANCE_BASE_URL)\b", body.group()):
-            return (NAVIDROME, MY_LIBRARY)
+    # The method itself, or a helper beside it that the method calls, reads the server's address.
+    pieces = {name: body for name, _, body in methods(bodies)}
+    readers = [name for name, body in pieces.items()
+               if re.search(r"DULCET_(?:UI_TEST_SERVER_URL|CONFORMANCE_BASE_URL)\b", body)]
+    if method and (method in readers or re.search(rf"\b(?:{'|'.join(readers) or '(?!)'})\(",
+                                                  pieces.get(method, ""))):
+        # Some insist on Navidrome's address.
+        exact = f'"{SERVER_URLS[NAVIDROME]}"' in pieces.get(method, "")
+        return (NAVIDROME,) if exact else (NAVIDROME, MY_LIBRARY)
     return SERVERS
 
 
@@ -176,7 +266,7 @@ def command(action: str, plan: dict, work: Path) -> tuple[list[str], str]:
     if mac:
         line += ["CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=-", "CODE_SIGN_ENTITLEMENTS=",
                  "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER="]
-        if url := SERVER_URLS.get(plan["server"]):
+        if url := plan["url"]:
             line += [f"DULCET_TEST_CONFORMANCE_BASE_URL={url}",
                      "DULCET_TEST_CONFORMANCE_DISPOSABLE=true",
                      f"DULCET_TEST_LYRICS_FAULT_PROXY_URL={FAULT_PROXY_URL}",
@@ -221,8 +311,7 @@ def server_environment(plan: dict) -> dict[str, str]:
         return {**{f"TEST_RUNNER_{name}": value for name, value in discover_environment().items()},
                 "TEST_RUNNER_DULCET_DISCOVER_EXPECTED_IDIOM":
                     "pad" if plan["device"] == "ipad" else "phone"}
-    url = SERVER_URLS.get(plan["server"])
-    if not url:
+    if not (url := plan["url"]):
         return {}
     return {f"TEST_RUNNER_DULCET_{name}": value for name, value in {
         "UI_TEST_SERVER_URL": url,
@@ -406,7 +495,7 @@ def test(plan: dict, work: Path) -> int:
         # The same request would break the same way again.
         break
     return finish(report, 2 if problems else 1 if failed else 0, [
-        *messages, *(f"APPLE TEST ERROR {problem}" for problem in problems),
+        *messages, *(f"APPLE TEST NOTE {note}" for note in plan["notes"]), *(f"APPLE TEST ERROR {problem}" for problem in problems),
         f"APPLE TEST RESULT passed={passed} failed={failed} "
         f"repetitions={completed}/{plan['repeat']} pictures={pictures}"])
 
@@ -416,6 +505,8 @@ def main() -> int:
     parser.add_argument("action", choices=("check", "build", "test"))
     parser.add_argument("--source", type=Path, help="a checkout of the commit under test")
     arguments = parser.parse_args()
+    if arguments.action != "check" and not arguments.source:
+        parser.error("build and test read how each test is written; give --source")
     try:
         plan = request(arguments.source)
     except Refused as error:
@@ -424,6 +515,8 @@ def main() -> int:
     if arguments.action == "check":
         print(f"APPLE TEST PLAN device={plan['device']} scheme={plan['scheme']} "
               f"repeat={plan['repeat']} server={plan['server']} tests={','.join(plan['selectors'])}")
+        for note in plan["notes"]:
+            print(f"::notice title=Not every method runs::{note}")
         if output := os.environ.get("GITHUB_OUTPUT"):
             with open(output, "a") as stream:
                 stream.write(f"scheme={plan['scheme']}\ncore={str(plan['scheme'] != PACKAGE).lower()}\n")
