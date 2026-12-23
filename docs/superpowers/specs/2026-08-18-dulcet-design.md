@@ -8707,10 +8707,10 @@ argue against the recorded rationale — not as filling in a blank.
 **2026-12-23 — On the Mac, Space presses the control with the focus ring (§18.9).** As in Music (OBSERVED,
 macOS 26.7, with no song to play: the ring was on the player bar's Lyrics button and Space pressed it). A
 control reached with Tab answers Space for as long as it has the keyboard, also after a click elsewhere or
-another key; everywhere else outside a text field Space is play and pause. A page opens without a ring:
-SwiftUI gave it to a button by itself when the view that had it went away, so Back after a click on a song
-put it on the first album. With VoiceOver on, whatever has the keyboard gets Space, and the ring stays where
-the system puts it.
+another key; everywhere else outside a text field Space is play and pause. A page opens without a ring: with
+keyboard navigation on, SwiftUI gave it to a button by itself when the view that had it went away, so Back
+after a click on a song put it on the first album. With VoiceOver on, whatever has the keyboard gets Space,
+and the ring stays where the system puts it.
 
 **2026-12-23 — Songs and albums are dragged onto a playlist in the Mac's sidebar (§18.6).** A song from any
 list, every song selected in Songs, or an album goes to the end of a playlist the person can change, as Add
