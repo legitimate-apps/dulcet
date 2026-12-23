@@ -601,17 +601,7 @@ private struct DulcetPlaylistPageContent: View {
                     .accessibilityLabel(DulcetStrings.playlistRemove)
                     .accessibilityIdentifier("dulcet.playlist.entry.remove")
 #endif
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(item.displayTitle)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let artist = item.artistName, !artist.isEmpty {
-                            Text(artist)
-                                .font(.caption)
-                                .dulcetForeground(.secondaryTextOnWindow)
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                        }
-                    }
+                    DulcetPlaylistEditIdentity(item: item)
                     Spacer(minLength: 0)
                 }
                 .accessibilityIdentifier("dulcet.playlist.entry")
@@ -650,6 +640,37 @@ private struct DulcetPlaylistPageContent: View {
     }
 #endif
 }
+
+#if !os(tvOS)
+/// A song while its playlist is edited: the cover, title and artist its row has on the playlist's
+/// page, so Edit changes what can be done to the row and not which song it looks like.
+private struct DulcetPlaylistEditIdentity: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private var metrics = DulcetSongRowMetrics()
+    let item: DulcetReaderItem
+
+    var body: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: DulcetSpacing.xs))
+            : AnyLayout(HStackLayout(spacing: DulcetSpacing.xs))
+        layout {
+            DulcetArtworkView(artwork: item.artwork, size: metrics.artworkSize)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(item.displayTitle)
+                    .font(DulcetSongRowMetrics.coverRowTitleFont)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let artist = item.artistName, !artist.isEmpty {
+                    Text(artist)
+                        .font(DulcetSongRowMetrics.coverRowDetailFont)
+                        .dulcetForeground(.secondaryTextOnWindow)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                }
+            }
+        }
+    }
+}
+#endif
 
 /// The view a positional edit is made against: the entry ids of the publication on screen, whole
 /// and in order (§18.6). Nil when the list on screen cannot be edited by position: not the

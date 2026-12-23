@@ -54,6 +54,18 @@ struct DulcetCollectionActions<Primary: View, Secondary: View>: View {
     }
 }
 
+/// A mark beside its words, as one label. On iPhone and iPad the header is a `List` cell, where the
+/// system's label style puts the mark in the wide icon column list rows share, far from its words.
+struct DulcetDetailHeaderLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: DulcetSpacing.xxs) {
+            configuration.icon
+                .accessibilityHidden(true)
+            configuration.title
+        }
+    }
+}
+
 /// The one header of a collection page: album, artist, playlist and genre, on iPhone, iPad and
 /// Mac (Apple TV draws it only at accessibility sizes; otherwise `DulcetTVDetailHeader`).
 ///
@@ -152,6 +164,7 @@ struct DulcetDetailHeader<Artwork: View, Credit: View, Accessory: View, Actions:
                     .lineLimit(nil)
             }
             accessory()
+                .labelStyle(DulcetDetailHeaderLabelStyle())
         }
         .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .top))
     }
