@@ -53,6 +53,8 @@ security:
   - personalToken: []
 
 tags:
+  - name: Wish jobs
+    description: Optional. Requested albums, handed to a program that can find them.
   - name: Wishlist
     description: Optional per-user wishes for outside music, with scan fulfilment.
   - name: Discover
@@ -282,6 +284,7 @@ paths:
                   dulcet.home: {versions: [1]}
                   dulcet.discover: {versions: [1]}
                   dulcet.wishlist: {versions: [1]}
+                  dulcet.wishJobs: {versions: [1]}
                   dulcet.sync: {versions: [1]}
                   dulcet.events: {versions: [1]}
                   dulcet.webhooks: {versions: [1]}
@@ -301,7 +304,7 @@ paths:
                   artworkUrlTtlSeconds: 604800
                 auth:
                   flows: [authorization_code, device_code, refresh_token, personal_token]
-                  scopes: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, account, admin, offline_access]
+                  scopes: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, wish:fulfil, account, admin, offline_access]
                 permissions:
                   scopes: [catalog:read, media:read, user:read, user:write, plays:write]
                   download: true
@@ -365,7 +368,7 @@ paths:
                 token_endpoint_auth_methods_supported: [none]
                 client_id_metadata_document_supported: true
                 authorization_response_iss_parameter_supported: true
-                scopes_supported: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, account, admin, offline_access]
+                scopes_supported: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, wish:fulfil, account, admin, offline_access]
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -397,7 +400,7 @@ paths:
                 resource: https://music.example.com/dulcet/v1
                 authorization_servers: [https://music.example.com]
                 bearer_methods_supported: [header]
-                scopes_supported: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, account, admin, offline_access]
+                scopes_supported: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, wish:fulfil, account, admin, offline_access]
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -3562,10 +3565,11 @@ paths:
         - oauth2: [user:read]
         - personalToken: [catalog:read]
         - personalToken: [user:read]
+        - personalToken: ['wish:fulfil']
       parameters:
         - name: types
           in: query
-          description: 'Comma-separated event types; default all the token may read. Known values: `changes`, `queue`, `playback`, `command`, `nowPlaying`, `scan`, `revoked`, `heartbeat`.'
+          description: 'Comma-separated event types; default all the token may read. Known values: `changes`, `queue`, `playback`, `command`, `nowPlaying`, `scan`, `wishJob`, `revoked`, `heartbeat`.'
           schema: {type: string}
         - name: Last-Event-ID
           in: header
@@ -5533,6 +5537,422 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/WishStateUpdate'
+  /wish-jobs:
+    get:
+      tags: [Wish jobs]
+      operationId: listWishJobs
+      summary: Jobs that are open, and those this token took
+      description: |
+        Newest first. A token with `wish:fulfil` sees every open job and the jobs it took; an administrator's
+        token sees all of them, with `worker`.
+      security:
+        - oauth2: [wish:fulfil]
+        - personalToken: [wish:fulfil]
+      parameters:
+        - {name: state, in: query, schema: {type: string, description: 'One of the job states. Default: all but `done` and `cancelled`.'}}
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishJobList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /wish-jobs/claim:
+    post:
+      tags: [Wish jobs]
+      operationId: claimWishJob
+      summary: Take the next album to look for
+      description: |
+        One job at a time, oldest first, or `204`. A `wishJob` event says when there is one; asking once a minute as
+        well covers a missed event. Asking in vain writes nothing. An album that has come to the server meanwhile is
+        closed as `done` and not handed out. A job whose worker is silent for three minutes goes back in line.
+        Answers `204` while the administrator has requests go elsewhere (`WishDelivery.to`).
+      security:
+        - oauth2: [wish:fulfil]
+        - personalToken: [wish:fulfil]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WishJobClaim'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishJob'
+        '204':
+          description: Nothing to do now.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+  /wish-jobs/{jobId}:
+    get:
+      tags: [Wish jobs]
+      operationId: getWishJob
+      summary: One job
+      description: |
+        Its state says whether it is still wanted.
+      security:
+        - oauth2: [wish:fulfil]
+        - personalToken: [wish:fulfil]
+      parameters:
+        - $ref: '#/components/parameters/WishJobId'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishJob'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+    patch:
+      tags: [Wish jobs]
+      operationId: updateWishJob
+      summary: Say how an album is coming along
+      description: |
+        For a job this token has finished as `taken`: a download can take days. The state and the note are copied to
+        every wish for the album. Whether the music has arrived is never reported: the server sees that itself in
+        its next scan. `409` when the job isn't this token's, or is `cancelled` or `done`; an administrator's token
+        may update any.
+      security:
+        - oauth2: [wish:fulfil]
+        - personalToken: [wish:fulfil]
+      parameters:
+        - $ref: '#/components/parameters/WishJobId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WishJobUpdate'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishJob'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+  /wish-jobs/{jobId}/alive:
+    post:
+      tags: [Wish jobs]
+      operationId: keepWishJob
+      summary: Say that a job is still being worked on
+      description: |
+        Every `aliveEverySeconds`. Any state but `working` means the worker stops.
+      security:
+        - oauth2: [wish:fulfil]
+        - personalToken: [wish:fulfil]
+      parameters:
+        - $ref: '#/components/parameters/WishJobId'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishJobState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+  /wish-jobs/{jobId}/finish:
+    post:
+      tags: [Wish jobs]
+      operationId: finishWishJob
+      summary: Hand a job back
+      description: |
+        `taken`: another program has the album now and looks for it; its wishes become `requested`. `unavailable`: it
+        can't be had; its wishes say so. `failed`: something went wrong; the job goes back in line and is handed out
+        again after 1, 5, 30 and 120 minutes, and after a fifth failure becomes `unavailable`. A new wish for the
+        album, or an administrator setting a wish back to `wanted`, makes it wait again from zero. Finishing twice
+        changes nothing.
+      security:
+        - oauth2: [wish:fulfil]
+        - personalToken: [wish:fulfil]
+      parameters:
+        - $ref: '#/components/parameters/WishJobId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WishJobFinish'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishJobState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+  /admin/wish-delivery:
+    get:
+      tags: [Wish jobs]
+      operationId: getWishDelivery
+      summary: Where requests go
+      description: |
+        Off until an administrator sets it up.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishDelivery'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+    put:
+      tags: [Wish jobs]
+      operationId: setWishDelivery
+      summary: Choose where requests go
+      description: |
+        Only wishes made from then on become jobs; `includeEarlier: true` sends the open ones too. `409` for a
+        connection that isn't set up. Values the server was started with win and are refused here with `409`.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WishDeliveryUpdate'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WishDelivery'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+  /admin/wishes/{wishId}/approve:
+    post:
+      tags: [Wish jobs]
+      operationId: approveWish
+      summary: Let a waiting wish go out
+      description: |
+        Only with `WishDelivery.approval`. To say no, set the wish to `unavailable`.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      parameters:
+        - {name: wishId, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wish'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+  /admin/connections/lidarr:
+    get:
+      tags: [Wish jobs]
+      operationId: getLidarrConnection
+      summary: The connection to Lidarr
+      description: |
+        The API key is never returned.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LidarrConnection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
+    put:
+      tags: [Wish jobs]
+      operationId: setLidarrConnection
+      summary: Connect Lidarr
+      description: |
+        An omitted `apiKey` keeps the stored one, but only for the same address. Connecting doesn't send anything: that
+        is `/admin/wish-delivery`. `409` when the server was started with these values.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LidarrConnectionUpdate'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LidarrConnection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+    delete:
+      tags: [Wish jobs]
+      operationId: removeLidarrConnection
+      summary: Disconnect Lidarr
+      description: |
+        Forgets the address and the key. Requests that go to Lidarr are switched off.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      responses:
+        '204':
+          description: Gone.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        default:
+          $ref: '#/components/responses/Default'
+  /admin/connections/lidarr/test:
+    post:
+      tags: [Wish jobs]
+      operationId: testLidarrConnection
+      summary: Try a connection and list its choices
+      description: |
+        With the values in the body, or the stored ones for what is omitted; the stored key goes only to the stored
+        address. Reads from Lidarr and changes nothing there. No redirects are followed, and `problem` is this
+        server's own word, never text from the other side.
+      security:
+        - oauth2: [admin]
+        - personalToken: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LidarrConnectionUpdate'
+      responses:
+        '200':
+          description: Result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LidarrConnectionTest'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/Default'
 
 webhooks:
   delivery:
@@ -5585,6 +6005,7 @@ components:
             user:write: Add to and change the user's favourites, ratings, My Library, playlists and queue, and control playback. Never deletes a playlist, a playlist entry, a My Library member or a play.
             user:delete: Delete playlists and playlist entries, remove My Library members, delete plays. Granted separately from user:write.
             plays:write: Record plays and report now playing. Nothing else.
+            wish:fulfil: Fetch the albums people asked for and report what became of them. Never says who asked. Only granted to admins.
             account: Manage the user's profile, personal access tokens, app sessions and webhooks. Never granted to an unverified client.
             admin: Manage users, scans and server settings. Only granted to admins.
             offline_access: Receive a refresh token.
@@ -5598,6 +6019,7 @@ components:
         operation apply to personal tokens too.
 
   parameters:
+    WishJobId: {name: jobId, in: path, required: true, schema: {type: string}}
     DiscoverLimit:
       name: limit
       in: query
@@ -7499,6 +7921,7 @@ components:
         - $ref: '#/components/schemas/CommandEvent'
         - $ref: '#/components/schemas/NowPlayingEvent'
         - $ref: '#/components/schemas/ScanEvent'
+        - $ref: '#/components/schemas/WishJobEvent'
         - $ref: '#/components/schemas/RevokedEvent'
         - $ref: '#/components/schemas/HeartbeatEvent'
 
@@ -7568,6 +7991,14 @@ components:
       properties:
         reason: {type: string}
 
+    WishJobEvent:
+      type: object
+      description: '`wishJob`: a job is waiting to be claimed, or was cancelled. Also the data of the webhook `wishJob.waiting`, sent for waiting jobs only. Needs `wish:fulfil`.'
+      required: [id, state]
+      properties:
+        id: {type: string}
+        state: {type: string, description: '`waiting` or `cancelled`. Open set.'}
+
     HeartbeatEvent:
       type: object
       description: '`heartbeat`: sent at least every 30 seconds so dead connections are noticed.'
@@ -7588,12 +8019,19 @@ components:
           then:
             properties:
               data: {$ref: '#/components/schemas/WishlistRequestedEvent'}
+        - if:
+            properties:
+              type: {const: wishJob.waiting}
+            required: [type]
+          then:
+            properties:
+              data: {$ref: '#/components/schemas/WishJobEvent'}
       type: object
       description: The body of every webhook delivery. Unknown `type` values are skipped by receivers.
       required: [id, type, timestamp, data]
       properties:
         id: {type: string, description: Equal to the `webhook-id` header; a receiver dedupes on it.}
-        type: {type: string, description: 'Known values: `wishlist.changed` (user:read, owner only), `wishlist.requested` (admin, all owners), `play.recorded`, `nowPlaying.changed`, `itemState.changed`, `playlist.changed`, `queue.changed`, `catalog.changed`, `scan.completed`, `ping`.'}
+        type: {type: string, description: 'Known values: `wishlist.changed` (user:read, owner only), `wishlist.requested` (admin, all owners), `wishJob.waiting` (wish:fulfil), `play.recorded`, `nowPlaying.changed`, `itemState.changed`, `playlist.changed`, `queue.changed`, `catalog.changed`, `scan.completed`, `ping`.'}
         timestamp: {type: string, format: date-time}
         userId: {type: string}
         data:
@@ -7604,6 +8042,7 @@ components:
             `catalog.changed`: a `ChangesEvent`. `scan.completed`: a `Scan`. `ping`: empty.
             `wishlist.changed`: a `WishlistChangedEvent` (user:read, owner only).
             `wishlist.requested`: a `WishlistRequestedEvent` (admin, all owners).
+            `wishJob.waiting`: a `WishJobEvent` (wish:fulfil).
 
     Webhook:
       type: object
@@ -7613,7 +8052,7 @@ components:
         url: {type: string, format: uri}
         events:
           type: array
-          description: 'Known values: `wishlist.changed` (user:read, owner only), `wishlist.requested` (admin, all owners), `play.recorded`, `nowPlaying.changed`, `itemState.changed`, `playlist.changed`, `queue.changed`, `catalog.changed`, `scan.completed`, `ping`. `*` for all the creating token may read.'
+          description: 'Known values: `wishlist.changed` (user:read, owner only), `wishlist.requested` (admin, all owners), `wishJob.waiting` (wish:fulfil), `play.recorded`, `nowPlaying.changed`, `itemState.changed`, `playlist.changed`, `queue.changed`, `catalog.changed`, `scan.completed`, `ping`. `*` for all the creating token may read.'
           items: {type: string}
         description: {type: string}
         active: {type: boolean}
@@ -8051,6 +8490,9 @@ components:
             - id
             - type
           - type: 'null'
+        waitingForApproval:
+          type: boolean
+          description: An administrator has to let it go out first (`dulcet.wishJobs`). Absent when that isn't asked for.
         availability:
           $ref: '#/components/schemas/DiscoverAvailability'
         revision:
@@ -8136,6 +8578,124 @@ components:
       - applied
       - wish
       - removed
+    WishJob:
+      type: object
+      description: One album to be found, whoever asked for it and however many did. It never says who.
+      required: [id, state, album, song, reference, note, createdAt, updatedAt, aliveEverySeconds]
+      properties:
+        id: {type: string}
+        state:
+          type: string
+          description: 'Open set: `waiting`, `working`, `taken`, `unavailable`, `cancelled` (everyone withdrew it: stop, and delete nothing), `done` (it is on the server).'
+        album:
+          type: object
+          required: [musicbrainzReleaseGroupId, title]
+          properties:
+            musicbrainzReleaseGroupId: {type: string, format: uuid}
+            title: {type: string}
+            artist: {type: string}
+            musicbrainzArtistId: {type: string, format: uuid}
+            year: {type: integer}
+        song:
+          type: [object, 'null']
+          description: The song that was asked for, when it wasn't the whole album.
+          required: [musicbrainzRecordingId, title]
+          properties:
+            musicbrainzRecordingId: {type: string, format: uuid}
+            title: {type: string}
+        reference: {type: [string, 'null'], description: The worker's own name for it.}
+        note: {type: [string, 'null']}
+        worker:
+          type: [object, 'null']
+          description: Who took it. Only for administrators.
+          properties:
+            id: {type: string}
+            name: {type: string}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        aliveEverySeconds: {type: integer}
+    WishJobList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, maxItems: 500, items: {$ref: '#/components/schemas/WishJob'}}
+    WishJobClaim:
+      type: object
+      required: [worker]
+      properties:
+        worker:
+          type: object
+          required: [id, name]
+          properties:
+            id: {type: string, pattern: '^[a-z0-9][a-z0-9.-]*$', maxLength: 40}
+            name: {type: string, minLength: 1, maxLength: 80}
+    WishJobState:
+      type: object
+      required: [state]
+      properties:
+        state: {type: string}
+    WishJobFinish:
+      type: object
+      required: [outcome]
+      properties:
+        outcome: {type: string, enum: [taken, unavailable, failed]}
+        reference: {type: string, maxLength: 200}
+        note: {type: string, maxLength: 1000}
+    WishJobUpdate:
+      type: object
+      required: [state]
+      properties:
+        state: {type: string, enum: [requested, searching, unavailable]}
+        note: {type: [string, 'null'], maxLength: 1000, description: Omit to keep the note.}
+    WishDelivery:
+      type: object
+      required: [to, approval, from, waiting]
+      properties:
+        to: {type: string, description: 'Open set: `off`, `worker` (programs with `wish:fulfil`), `lidarr`.'}
+        approval: {type: boolean, description: An administrator lets each wish of someone else go out.}
+        from: {type: string, enum: [settings, start], description: '`start`: set when the server was started, and not changeable here.'}
+        waiting: {type: integer, description: Wishes waiting for an administrator.}
+    WishDeliveryUpdate:
+      type: object
+      required: [to]
+      properties:
+        to: {type: string, enum: ['off', worker, lidarr]}
+        approval: {type: boolean, default: false}
+        includeEarlier: {type: boolean, default: false}
+    LidarrConnection:
+      type: object
+      required: [url, hasKey, rootFolder, qualityProfile, metadataProfile, from]
+      properties:
+        url: {type: [string, 'null']}
+        hasKey: {type: boolean}
+        rootFolder: {type: [string, 'null']}
+        qualityProfile: {type: [integer, 'null']}
+        metadataProfile: {type: [integer, 'null']}
+        from: {type: string, enum: [settings, start]}
+    LidarrConnectionUpdate:
+      type: object
+      properties:
+        url: {type: string, maxLength: 500}
+        apiKey: {type: string, maxLength: 200, writeOnly: true}
+        rootFolder: {type: string, maxLength: 500}
+        qualityProfile: {type: integer}
+        metadataProfile: {type: integer}
+    LidarrConnectionTest:
+      type: object
+      required: [ok, problem, version, rootFolders, qualityProfiles, metadataProfiles]
+      properties:
+        ok: {type: boolean}
+        problem: {type: [string, 'null'], description: 'Open set: `unreachable`, `refused-key`, `not-lidarr`, `too-old`.'}
+        version: {type: [string, 'null']}
+        rootFolders: {type: array, items: {type: string}}
+        qualityProfiles: {type: array, items: {$ref: '#/components/schemas/LidarrProfile'}}
+        metadataProfiles: {type: array, items: {$ref: '#/components/schemas/LidarrProfile'}}
+    LidarrProfile:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: integer}
+        name: {type: string}
     WishStateUpdate:
       type: object
       properties:

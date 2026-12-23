@@ -59,6 +59,27 @@ the server's administrator and serve every user, because their answers are share
 | `integration-artist-images` | `lidarr,jellyfin,emby,lidarr-feed` | The artist-image sources in the order they are asked; `off` asks none. A configured connection left out of the list is not asked for images. Naming a source no configured connection offers stops the server at startup. |
 | `integration-lidarr-image-hosts` | `images.lidarr.audio` | Comma-separated exact host names from which a poster that Lidarr's lookup names may be fetched directly. |
 
+### Requests: albums the server doesn't have
+
+A person can ask for an album that isn't on the server. Where that goes is off until an administrator
+chooses, in the app or at start: to a program of your own ([wish jobs](../dulcet-api/README.md#optional-wish-jobs-version-1)),
+or to Lidarr, which the server can talk to itself.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `wish-delivery` | absent | `off`, `worker` or `lidarr`. Absent leaves the choice to an administrator in the app; set, the app only shows it. |
+| `wish-approval` | `off` | `on`: an administrator sees every request first. Read together with `wish-delivery`. |
+| `wish-lidarr-root-folder`, `wish-lidarr-quality-profile`, `wish-lidarr-metadata-profile` | absent | Where Lidarr puts a new artist: a folder path and two profile numbers. |
+
+Lidarr's address and key are `integration-lidarr-url` and `integration-lidarr-api-key`, or entered in the app.
+
+**What leaves the server.** Once requests go somewhere, a search in the app also looks for albums the server
+doesn't have. The server then sends **the words that were searched for** to MusicBrainz, and to the
+connected Lidarr when MusicBrainz is busy; Lidarr passes them on to its own catalogue. Nothing else goes
+with them: no account, no device, nothing of the library. The server doesn't log them. It keeps the
+answers for a while so the same search isn't asked twice. With `wish-delivery=off`, or `discover=off`,
+searching in the app's library sends nothing.
+
 An artist's image is chosen in this order: `artist.jpg`, `artist.jpeg` or `artist.png` in the
 artist's folder (the parent of its album folders), in any letter case, which needs no setting (at
 the library root itself only `artist.jpg` and `artist.png`, as before); then the configured sources in
@@ -237,7 +258,8 @@ Fixed during bring-up, each found by a suite:
 ## Discover and Wishlist
 
 Optional independent version 1 extensions: [dulcetDiscover](dulcet-discover-extension.md) and
-[dulcetWishlist](dulcet-wishlist-extension.md). The contracts include methods, payloads, paging,
+[dulcetWishlist](dulcet-wishlist-extension.md). `dulcetRequests` version 1 has no methods: it is there while
+requests go to a worker or to Lidarr, and tells an app that asking for an album leads somewhere. The contracts include methods, payloads, paging,
 errors, settings and durable offline operation sequences for client implementations.
 
 Server-only verification for these contracts is recorded in

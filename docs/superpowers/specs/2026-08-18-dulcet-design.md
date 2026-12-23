@@ -8761,6 +8761,14 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — Dulcet API v1 gains wish jobs (§30.7).** An optional capability, `dulcet.wishJobs` v1: a
+requested album becomes a job that a program outside the server takes, and the people who asked see what
+became of it. New are the scope `wish:fulfil`, the event `wishJob`, the webhook `wishJob.waiting`, four MCP
+tools and the settings `/admin/wish-delivery` and `/admin/connections/lidarr`. Delivery is off until an
+administrator turns it on. Additive: `wishlist.requested` and the wish routes are unchanged, `Wish` gains the
+optional `waitingForApproval`, and the tables are separate, so the server version before this one runs on the
+same database.
+
 **2026-12-23 — Home stands with held places from its first frame at a cold start (§16.9, §16.14).** Home's
 stored shelves are read first and by themselves; New's, and the artists of its cards, follow. OBSERVED on an
 iPhone 11 Pro Max, optimized builds, seconds from the launch command to the first screenshot that shows it
@@ -18050,3 +18058,24 @@ MCP tools search_discover, list_wishes and add_wish require both scope and the a
 capability version. Existing tools retain scope-only gating. There is no admin Wishlist tool.
 The registry and existing MCP conformance check understand optional tools. Planned profiles
 DA-DISCOVER-1 and DA-WISHLIST-1 are documented, but are not runnable profile claims in this lane.
+
+### 30.7 Optional wish jobs
+
+`dulcet.wishJobs` v1. The [API guide](../../dulcet-api/README.md#optional-wish-jobs-version-1) has the routes,
+scopes and states; this section has the reasons.
+
+**The server knows what is wanted, a worker knows where to get it.** The server keeps the wishes, joins those for
+one album and watches its own scans. A worker takes an album and hands it to another program. Neither knows
+how the other works, so a different program needs a different worker and no change here.
+
+**Lidarr is the first worker, not a special case.** The part of the server that talks to Lidarr claims, finishes
+and updates jobs through the same calls as a worker outside, and the wish code doesn't mention it.
+
+**An album is asked for once.** The worker looks before it adds, and after a lost answer it looks again and never
+repeats blindly. Lidarr turns down everything it finds later for an artist it doesn't monitor, so an artist new to
+it is added monitored, with the requested album named as the only one to monitor and none that come out later.
+
+**Arrival is seen, not reported.** Only a scan that finds the complete album ends a job as `done` and fulfils its
+wishes. A worker that says it is finished has only passed the album on.
+
+**A worker learns little.** Its token reaches jobs and nothing else, and a job never says who asked.

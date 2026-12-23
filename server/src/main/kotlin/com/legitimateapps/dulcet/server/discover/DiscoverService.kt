@@ -66,7 +66,7 @@ class DiscoverService(private val ctx:ServerContext) {
         enabled();require(query.isNotBlank() && query.codePointCount(0,query.length)<=500)
         val binding="search:${kind.wire}:$query"
         val prior=page.cursor?.let { continuation(userId,binding,it) }
-        val head=ctx.musicBrainz.search(kind,query,0,100)
+        val head=if(kind==DiscoverKind.Album && prior==null)ctx.lidarrCatalogue.albums(query) { ctx.musicBrainz.search(kind,query,0,100) } else ctx.musicBrainz.search(kind,query,0,100)
         if(prior!=null && prior.first.generation!=head.generation)throw ApiProblem(410,"cursor-expired")
         var snapshot=prior?.first ?: store(userId,binding,head,JsonArray(head.value.items.map(::itemJson)))
         var offset=prior?.second ?: 0;val result=mutableListOf<DiscoverItem>();val parts=mutableListOf<Cached<*>>(head)
@@ -82,7 +82,7 @@ class DiscoverService(private val ctx:ServerContext) {
         }
         ctx.db.write { execute("UPDATE discover_snapshot SET dependencies=? WHERE id=?",json(dependencies).toString(),snapshot.id) }
         val matching=ctx.discoverMatcher.session(userId)
-        return DiscoverPage(result.map { project(userId,it,matching=matching) },if(offset<head.value.total)cursor(userId,binding,snapshot,offset) else null,combineCached(parts,Unit).age)
+        return DiscoverPage(result.map { project(userId,it,matching=matching) },if(offset<head.value.total && !com.legitimateapps.dulcet.server.integrations.LidarrCatalogue.wrote(head.generation))cursor(userId,binding,snapshot,offset) else null,combineCached(parts,Unit).age)
     }
     suspend fun shelf(userId:String,id:String,page:PageRequest):DiscoverPage<DiscoverItem> {
         val matching=ctx.discoverMatcher.session(userId)
