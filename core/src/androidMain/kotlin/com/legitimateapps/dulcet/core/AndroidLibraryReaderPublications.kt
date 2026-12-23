@@ -534,7 +534,7 @@ internal fun LibrarySearchPublication.toAndroid(
         is SearchScope.DeviceOffline -> AndroidLibrarySearchScope.DeviceOffline(current.seen.toAndroid())
         is SearchScope.DeviceServerFailed -> AndroidLibrarySearchScope.DeviceServerFailed(current.error, current.seen.toAndroid())
     },
-    rows = rows.map { row ->
+    rows = rankedRows().map { row ->
         AndroidLibrarySearchRow(
             item = row.item,
             source = when (row.source) {

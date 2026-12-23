@@ -32,7 +32,7 @@ class AtmosBoundaryTest {
     private val ctx = ServerContext(
         Config(music, Files.createDirectory(root.resolve("data")), 0, "127.0.0.1", Fixtures.ffmpeg, probe.toString(), null,
             scanOnStart = false, discover = DiscoverSettings(enabled = false), atmosFolder = folder),
-        Db.inMemory(), null,
+        Db.temporary(), null,
     )
     private val user = ctx.users.create("reader", "reader-password", false)
     private val id = run {

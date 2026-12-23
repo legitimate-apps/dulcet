@@ -38,7 +38,7 @@ printf audio
         val music = Files.createDirectory(root.resolve("music"))
         val data = Files.createDirectory(root.resolve("data"))
         val config = Config(music, data, 0, "127.0.0.1", executable.toString(), Fixtures.ffprobe, null, scanOnStart = false)
-        val ctx = ServerContext(config, com.legitimateapps.dulcet.server.db.Db.inMemory())
+        val ctx = ServerContext(config, com.legitimateapps.dulcet.server.db.Db.temporary())
         Fixtures.track(music.resolve("song.flac"))
         ctx.scanner.scan()
         ctx.users.create("reader", "pw", false)

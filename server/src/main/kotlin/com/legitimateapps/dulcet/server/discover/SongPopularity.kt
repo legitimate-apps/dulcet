@@ -30,20 +30,38 @@ class SongPopularity(private val db: Db) {
         }
     }
 
-    /** After a scan: forgets songs and albums that are gone and re-reads every album's median, since its songs may have changed. */
-    fun reconcile() = db.write {
-        execute("DELETE FROM track_popularity WHERE track_id NOT IN (SELECT id FROM track)")
-        execute("DELETE FROM album_popularity WHERE album_id NOT IN (SELECT id FROM album)")
-        albums(this, "1=1")
+    /**
+     * After a scan: forgets songs and albums that are gone and re-reads every album's median, since its songs may
+     * have changed. Which ones are out of step is found by reading; only those are written.
+     */
+    fun reconcile() {
+        val (gone, stale) = db.read {
+            val before = query("SELECT album_id,listeners FROM album_popularity") { it.string("album_id") to it.long("listeners") }.toMap()
+            val medians = medians(this, "1=1")
+            query("SELECT track_id FROM track_popularity WHERE track_id NOT IN (SELECT id FROM track)") { it.string("track_id") } to
+                (medians.filter { before[it.key] != it.value }.keys + (before.keys - medians.keys)).toList()
+        }
+        if (gone.isEmpty() && stale.isEmpty()) return
+        db.write {
+            batch("DELETE FROM track_popularity WHERE track_id=? AND track_id NOT IN (SELECT id FROM track)", gone.map { listOf(it) })
+            for (albums in stale.chunked(500)) {
+                val marks = albums.joinToString { "?" }
+                execute("DELETE FROM album_popularity WHERE album_id IN ($marks) AND album_id NOT IN (SELECT id FROM album)", *albums.toTypedArray())
+                albums(this, "t.album_id IN ($marks)", *albums.toTypedArray())
+            }
+        }
     }
 
     fun artistMbids(): List<String> = db.read {
         query("SELECT DISTINCT lower(mbz_artist_id) AS mbid FROM artist WHERE mbz_artist_id IS NOT NULL AND mbz_artist_id != ''") { it.string("mbid") }
     }
 
-    private fun albums(session: Db.Session, where: String, vararg args: Any?) = with(session) {
-        val medians = query("SELECT t.album_id,COALESCE(p.listeners,0) AS listeners FROM track t LEFT JOIN track_popularity p ON p.track_id=t.id WHERE $where", *args) { it.string("album_id") to it.long("listeners") }
+    private fun medians(session: Db.Session, where: String, vararg args: Any?): Map<String, Long> =
+        session.query("SELECT t.album_id,COALESCE(p.listeners,0) AS listeners FROM track t LEFT JOIN track_popularity p ON p.track_id=t.id WHERE $where", *args) { it.string("album_id") to it.long("listeners") }
             .groupBy({ it.first }, { it.second }).mapValues { (_, songs) -> songs.sortedDescending()[songs.size / 2] }
+
+    private fun albums(session: Db.Session, where: String, vararg args: Any?) = with(session) {
+        val medians = medians(this, where, *args)
         val before = query("SELECT album_id,listeners FROM album_popularity") { it.string("album_id") to it.long("listeners") }.toMap()
         batch("INSERT OR REPLACE INTO album_popularity(album_id,listeners) VALUES(?,?)", medians.filter { before[it.key] != it.value }.map { listOf(it.key, it.value) })
     }

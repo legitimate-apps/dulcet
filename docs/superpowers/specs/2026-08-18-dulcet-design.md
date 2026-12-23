@@ -5253,9 +5253,9 @@ than a committed generation. What changes is that **the result carries an honest
 
 The counts in the offline label are the seen-cache's own, so the person can tell "no match" from "no
 match *among what this device has seen*". A local-only row — one the server's autocomplete matcher
-did not return (CONF-43 measures that divergence) — stays in the merged list and is marked as coming
-from this device, because it may be the match the person wanted; a local row that is `gone` is never
-shown. Search result *lists* are not cached; entities are (§16.13 item 4).
+did not return (CONF-43 measures that divergence) — stays in the merged list, because it may be the
+match the person wanted. Nothing on it says where it was found: with the server in reach it plays like
+any other (§28, 2026-12-23). A local row that is `gone` is never shown. Search result *lists* are not cached; entities are (§16.13 item 4).
 
 **One row per song (2026-12-08).** That "a local-only row stays" is what the row is, not a promise
 to show a second copy of a song the server did return. Once the server answers (`serverAndDevice`),
@@ -5264,7 +5264,7 @@ song's stale copy and is dropped. Two rows are the same recording when their nor
 primary artist and album title are equal, they are on the same disc (a missing disc is 1) with the
 same track number, and their durations are within 3 seconds when both are known. A row that cannot
 say — no track number, or an empty title, artist or album — is never a copy of anything. A device-only
-row that is *not* a copy of a returned song stays, marked as from this device, because a full page
+row that is *not* a copy of a returned song stays, because a full page
 proves nothing about what it left out and another server's matcher can miss what this device matched
 (CONF-43); a downloaded row always stays, because it is the copy that plays offline. Album and artist
 rows are unchanged, and no surviving row moves: a dropped row is the only change (§16.15's order
@@ -5744,9 +5744,21 @@ every result carries a scope — `serverAndDevice`, `deviceWhileServerPending`, 
   within a tier, a match on the result's own name before a match it only carries (its album's title or
   an artist it credits); then weighted by type (track > album > artist by default). So an artist or
   album searched by its exact name ranks before the tracks and albums that carry that name.
+  Songs found by their artist or album tie on all of that. They go by worldwide listens where the
+  server states them (`dulcetListens`, remembered on the device for the next search and offline),
+  then the person's own plays, then album order. The lists people see, and what plays after a song
+  picked from them, follow this ranking on every platform, also when the server's answer adds rows.
+- **Typing mistakes:** a search with fewer than three rows of its own is filled in, always after them,
+  with names that hold every typed word, as typed or a mistake away. A mistake is a missing, extra or
+  wrong letter or a swap of two neighbours; words of up to three letters allow none, four to seven
+  one, longer ones two, numbers none. The last word may be the start of one. The words need not stand in one field,
+  so a song and its artist typed together are found on the device too. The device compares against the
+  words of the distinct names it has seen, held in memory, and reads the rows of the nearest names by index. Guesses it made alone are dropped when the
+  server's answer brings three real matches. A guess leads only when nothing matches as typed.
 - **Merging:** identity is the opaque id, so a server result **replaces** the local row of the same id
-  (refreshing the cached object) rather than appearing twice. Late results never reorder items above the
-  user's current scroll position; they append or replace in place.
+  (refreshing the cached object) rather than appearing twice. In the core's publication late rows never reorder
+  the ones before them; they append or replace in place. The lists people see are ranked over all rows,
+  so a late row enters where it ranks and nothing moves further than that.
 - **Top Result:** device and server publications use the same match, type and personal-preference
   rules. When recordings share a title, a favorite leads. Three plays can establish a preference,
   and a marked alternate needs at least three more plays than the most-played matching unmarked
@@ -8711,6 +8723,20 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — A search row says "On this device" only without the server (§16.15).** The line stood under
+every row the server's answer did not hold, so a mistyped search the device corrected wore it on all rows,
+and people read it as downloaded. With the server in reach no row carries it. Without a connection Apple's
+rows keep it where the song plays, beside "Not Available Offline" where it does not; Android's rows say
+only the latter. A download keeps its own mark.
+
+**2026-12-23 — Search forgives typing mistakes and puts an artist's best-known songs first (§18.1).**
+OBSERVED on the device's own search: "radiohaed" and "bilie eilish" found nothing, and an artist's
+songs came A to Z because they all tie on the artist's name. The device now fills a search that finds
+hardly anything with names a typing mistake away, after every real match, and orders songs found by
+artist or album by worldwide listens, own plays and album order. `dulcetListens` used to order only
+the Top Result and was forgotten between searches; it is now kept per song beside the other library
+facts. The Songs and Albums groups follow the ranking instead of the order rows arrived in.
+
 **2026-12-23 — The Mac's album, artist and genre pages take Music's sizes (§16.9).** An artist opened from
 anywhere but the list of artists shows their photo across the page, up under the toolbar, whose buttons
 stand on glass while it is there; a blurred cover that stands in for a missing photo is only a band. A page
@@ -8744,6 +8770,23 @@ library's genres, each with a cover. Results are cards of the best matches, then
 covers, playlists from the library whose names match, and songs in columns; See All lists one kind. What was
 typed, its results and the place in them stay while a result is open. With Everywhere offered, both scopes
 are in the toolbar and share the words typed.
+
+**2026-12-23 — Dulcet Server answers while a scan writes.** Every read and write used to share one
+SQLite connection and one lock, and a scan ended with one write that read the whole catalog several
+times, so on a library of 40,000 songs nobody got an answer until it was done. Reads now have
+connections of their own, each on one committed snapshot; a request that finds it must store something
+still takes its turn among the writes. A scan works its changes out on a private copy and writes only
+the rows that differ; with more than 2,000 files read or gone, and for a separate Atmos folder, it
+writes directly. An unreadable file is left out until it changes or an hour, a day and then a week
+have passed, which the next scan after that checks. Last-use times of sign-ins and devices are kept in
+memory while something else writes and stored with the next write.
+
+An answer and the check of who asked are one transaction, on `/dulcet/v1` and `/rest`: a permission,
+role, password or sign-in taken away before a write is made refuses that write, and an answer and its
+sync cursor describe one state. Answers that wait for a file, ffmpeg or another service (audio,
+pictures, lyrics, Discover, setting up a webhook) check again when that wait is over; audio already
+being sent is not cut off. A webhook asks a last time, after any revocation under way, before its body
+goes out.
 
 **2026-12-23 — On the Mac, Space presses the control with the focus ring (§18.9).** As in Music (OBSERVED,
 macOS 26.7, with no song to play: the ring was on the player bar's Lyrics button and Space pressed it). A

@@ -17,7 +17,7 @@ class DiscoverCacheTest {
     private val key=CacheKey("http://127.0.0.1:1234/prefix","/search",mapOf("q" to "Björk"))
     private fun decode(bytes:ByteArray)=bytes.decodeToString().also { require(it.startsWith("[")) }
     @Test fun freshHitAndTwentyConcurrentMissesSendOnce() = runBlocking {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val c=DiscoverCache(db,Clock()); val count=AtomicInteger()
             val values=coroutineScope { (1..20).map { async { c.read(key,3600000,::decode) { count.incrementAndGet(); delay(10); UpstreamResponse(200,emptyMap(),"[]".toByteArray()) } } }.awaitAll() }
             assertEquals(1,count.get()); assertTrue(values.all { it.value=="[]" && !it.age.stale })
@@ -37,7 +37,7 @@ class DiscoverCacheTest {
         }
     }
     @Test fun noCacheFailureIsNotEmptyAnd404ExpiresAfter24Hours() = runBlocking {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val clock=Clock(); val c=DiscoverCache(db,clock); var calls=0
             assertFailsWith<UpstreamUnavailable> { c.read(key,100,::decode) { throw UpstreamUnavailable() } }
             suspend fun missing()=c.read(key,100,::decode) { calls++; UpstreamResponse(404,emptyMap(),byteArrayOf()) }
@@ -47,7 +47,7 @@ class DiscoverCacheTest {
         }
     }
     @Test fun baseParserAndNinetyDayRetentionSeparateEntries() = runBlocking {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val clock=Clock(); val c=DiscoverCache(db,clock,byteBudget=4); var calls=0
             for(k in listOf(key,key.copy(parserVersion=2),key.copy(baseUrl="http://localhost:1234"))) c.read(k,100,::decode) { calls++; UpstreamResponse(200,emptyMap(),"[]".toByteArray()) }
             assertEquals(3,calls); assertTrue(db.read { long("SELECT sum(bytes) FROM discover_cache") }<=4)

@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.api
 
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.SERVER_VERSION
 import com.legitimateapps.dulcet.server.auth.AuthOutcome
 import com.legitimateapps.dulcet.server.auth.User
@@ -20,6 +21,8 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.route
 import io.ktor.http.HttpMethod
+import com.legitimateapps.dulcet.server.db.Db
+import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 
 /** A Subsonic error: answered as a `status="failed"` envelope with this code. */
@@ -109,7 +112,7 @@ object Envelope {
  * GET or by POST with a form body (the `formPost` extension). Authentication is checked here once;
  * only `getOpenSubsonicExtensions` is open, as the OpenSubsonic spec requires.
  */
-class RestApi(private val users: Users, private val handlers: Map<String, Handler>, private val open: Set<String>, private val clientAddresses: com.legitimateapps.dulcet.server.auth.ClientAddresses = com.legitimateapps.dulcet.server.auth.ClientAddresses()) {
+class RestApi(private val users: Users, private val handlers: Map<String, Handler>, private val open: Set<String>, private val db: Db? = null, private val clientAddresses: com.legitimateapps.dulcet.server.auth.ClientAddresses = com.legitimateapps.dulcet.server.auth.ClientAddresses()) {
     private val log = LoggerFactory.getLogger(RestApi::class.java)
     private val failures = LinkedHashMap<String, Pair<Int, Long>>()
     private fun blocked(peer: String): Boolean = synchronized(failures) {
@@ -198,8 +201,22 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             return
         }
         val reply: Node = try {
-            val user = if (method in open) anonymous else authenticate(merged, clientAddresses.resolve(call))
-            when (val result = handler(Call(call, method, merged, format, callback, user, body))) {
+            val peer = clientAddresses.resolve(call)
+            suspend fun answer(): Reply {
+                val user = if (method in open) anonymous else authenticate(merged, peer)
+                return handler(Call(call, method, merged, format, callback, user, body))
+            }
+            val result = when {
+                db == null || method in OUTSIDE || method in open -> answer()
+                // One transaction, with the password in it: the answer is one state of the server, and a
+                // write follows from what the caller may do when it is made. A read that writes after all
+                // is run again as a write. Nothing in it may change threads, hence runBlocking.
+                else -> RequestFiles.answer {
+                    fun transaction() = RequestFiles.attempt { runBlocking { answer() } }
+                    if (method in WRITING) db.write { transaction() } else db.read { transaction() }
+                }
+            }
+            when (result) {
                 is Reply.Envelope -> result.node
                 Reply.Handled -> return
             }
@@ -245,6 +262,17 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
 
     companion object {
         val anonymous = User(id = "", name = "", isAdmin = false)
+
+        /** Answered with files, ffmpeg or somebody else's server, which no transaction may wait for. */
+        private val OUTSIDE = setOf(
+            "stream", "download", "getCoverArt", "getTranscodeDecision", "getTranscodeStream", "getLyrics", "getLyricsBySongId",
+            "searchDulcetDiscover", "getDulcetDiscoverShelf", "getDulcetDiscoverArtist", "getDulcetDiscoverArtistAlbums", "getDulcetDiscoverAlbum",
+            "getDulcetDiscoverAlbumTracks", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt",
+        )
+        private val WRITING = setOf(
+            "star", "unstar", "setRating", "scrobble", "createPlaylist", "updatePlaylist", "deletePlaylist", "setDulcetLibraryShows",
+            "addToDulcetLibrary", "removeFromDulcetLibrary", "addToDulcetWishlist", "removeFromDulcetWishlist", "rejectDulcetDiscoverMatch", "getDulcetConnections",
+        )
     }
 }
 

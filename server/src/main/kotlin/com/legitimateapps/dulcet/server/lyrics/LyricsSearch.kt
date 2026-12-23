@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.lyrics
 
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.db.Db
 import com.legitimateapps.dulcet.server.fold
 import com.legitimateapps.dulcet.server.media.artworkFileIdentity
@@ -192,8 +193,15 @@ internal class LyricsSearch(private val db: Db, private val root: Path, private 
         }
         return hits.filterKeys { id ->
             val (stamp, path) = sources[id] ?: return@filterKeys false
-            stamp == stamps[id] && (stamp.isEmpty() || stamp.substringBefore(':') == identity(path))
+            stamp == stamps[id] && (stamp.isEmpty() || stamp.substringBefore(':') == checkedIdentity(path))
         }
+    }
+
+    private fun checkedIdentity(path: String?): String? {
+        val files = RequestFiles.current
+        if (files == null || path == null) return identity(path)
+        return try { files.lyrics.get(path) { identity(path) } }
+        catch (_: RequestFiles.Missing) { null }
     }
 
     // Removing the damaged word leaves two intact phrases. A gap of two

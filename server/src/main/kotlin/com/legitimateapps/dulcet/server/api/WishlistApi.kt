@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.api
 
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.discover.*
 import com.legitimateapps.dulcet.server.v1.*
@@ -16,7 +17,7 @@ fun wishlistHandlers(ctx:ServerContext):Map<String,Handler> {
         "getDulcetWishlist" to handler {c ->
             val p=Principal(c.user,"",null,setOf("user:read"))
             val params=listOf("kind","state","includeFulfilledHistory","cursor").mapNotNull {key -> c.param(key)?.let {key to it}}.toMap()+mapOf("limit" to (c.param("size") ?: "20"))
-            ctx.wishFulfilment.wake()
+            RequestFiles.afterAnswer(ctx.wishFulfilment::wake)
             val page=ctx.apiWishlist.page(p,false,params)
             val changed=ctx.db.read {string("SELECT value FROM meta WHERE key=?","wishlist_changed:${c.user.id}")?.toLongOrNull()}
             extensionReply("dulcetWishlist",JsonObject(page+j("changed" to changed?.let(::iso))),"wish")

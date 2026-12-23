@@ -9,7 +9,7 @@ import kotlinx.serialization.json.*
 /** Key-enumerated snapshots followed by the journal boundary captured at their start. */
 class ApiSync(private val ctx:ServerContext) {
     private val codec=CursorCodec(ctx)
-    fun install(route:Route) { route.get("/sync/changes") {
+    fun install(route:Route) { route.whole(ctx).get("/sync/changes") {
         val p=call.principal(ctx)
         val q=call.request.queryParameters
         val cursor=q["cursor"]
@@ -31,7 +31,6 @@ class ApiSync(private val ctx:ServerContext) {
         if(limit !in 1..500) throw ApiProblem(400,"invalid-request","Invalid limit")
         if(cursor!=null && q["start"]!=null) throw ApiProblem(400,"invalid-request","Choose cursor or start")
         val page=ctx.db.read {
-            ctx.journal.prune()
             val head=ctx.journal.head()
             when {
                 cursor==null && q["start"]=="now" -> j("changes" to emptyList<JsonObject>(),"nextCursor" to ctx.journal.cursor(p.user.id,filter,head),"hasMore" to false,"phase" to "changes")
@@ -53,6 +52,8 @@ class ApiSync(private val ctx:ServerContext) {
                 }
             }
         }
+        if (com.legitimateapps.dulcet.server.media.RequestFiles.current?.coverStalled == true)
+            throw com.legitimateapps.dulcet.server.discover.UpstreamUnavailable(5_000)
         call.send(page)
     } }
     private fun allIds(p:Principal,type:String):List<String> = ctx.db.read {
