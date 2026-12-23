@@ -3761,6 +3761,7 @@ private final class BindingSavedOperation: DulcetAccountConnectOperation { func 
 
 private final class BindingLibraryListener: NSObject, AppleLibraryWindowListener, @unchecked Sendable {
     @MainActor var titles: [String] = []
+    func prepareWindowPublication(publication _: AppleLibraryWindowPublication) {}
     func onWindowPublication(publication: AppleLibraryWindowPublication) {
         let publishedTitles = publication.items.compactMap(\.title)
         MainActor.assumeIsolated { titles = publishedTitles }

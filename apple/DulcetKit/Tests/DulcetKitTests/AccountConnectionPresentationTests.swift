@@ -443,6 +443,16 @@ func playbackSurfaceIntentsReachTheSinglePlaybackControllerBoundary() throws {
     #expect(libraryIntent.startIndex == nil)
     #expect(libraryIntent.shuffle)
 
+    // A tap in Songs, the server's or a picked library's: the song with those around it.
+    let songs = (0 ..< 2_000).map { index in
+        DulcetTrack(id: .init(providerInstanceID: "server", rawID: "s\(index)"), title: "Song", credits: [], albumTitle: nil,
+            duration: .seconds(1), mediaSourceID: nil, artwork: DulcetArtwork(seed: "s", palette: .indigoCoral))
+    }
+    store.playSong(songs[1_000], inSongs: songs, sourceName: "Songs")
+    let songIntent = try #require(playback.queueIntents.last)
+    #expect(songIntent.tracks.map(\.id) == songs[900 ..< 1_500].map(\.id))
+    #expect(songIntent.startIndex == 100)
+
     store.selectDestination(.library)
     libraryBrowser.complete(.loaded(musicFolders: [], artists: [], albums: [album]))
     store.selectAlbum(album.id)

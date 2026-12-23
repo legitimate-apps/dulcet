@@ -371,7 +371,7 @@ private final class DulcetCarPlayList {
                     defer { completion() }
                     guard let self, let owner = self.owner else { return }
                     guard row.kind == .track else { return owner.open(row, downloaded: self.model.query.isDownloaded) }
-                    do { try await owner.startPlaying { try $0.play(row, among: items, of: page.header, named: self.title) } }
+                    do { try await owner.startPlaying { try $0.play(row, among: items, of: page.header, named: self.title, inSongs: self.model.query == .songs) } }
                     catch { owner.show(error) }
                 }
             }
@@ -444,7 +444,8 @@ private final class DulcetCarPlayList {
     /// Whether the rows are in name order, so a letter means a place in them.
     private var named: Bool {
         switch model.query {
-        case .artists, .songs, .albums(.alphabeticalByName): true
+        case .artists, .albums(.alphabeticalByName): true
+        case .songs: DulcetCatalogIndex.isAvailable(for: .songs, songsSort: model.window?.songsOrder?.shown ?? "title")
         default: false
         }
     }

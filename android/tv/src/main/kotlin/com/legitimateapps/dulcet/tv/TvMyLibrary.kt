@@ -38,6 +38,7 @@ import com.legitimateapps.dulcet.library.MyLibrarySong
 import com.legitimateapps.dulcet.library.MyLibrarySyncState
 import com.legitimateapps.dulcet.library.membershipOf
 import com.legitimateapps.dulcet.library.playTracks
+import com.legitimateapps.dulcet.library.songsRun
 import com.legitimateapps.dulcet.library.toLibraryItem
 import com.legitimateapps.dulcet.library.toTrack
 import com.legitimateapps.dulcet.library.toggleMembership
@@ -253,7 +254,7 @@ internal fun TvMySongsList(
                 position,
                 playing = song.rawId == playingRawId,
                 onPlay = {
-                    playTracks(plays, account.providerInstanceId, tracks, song.rawId, title) { showNowPlaying(context) }
+                    playTracks(plays, account.providerInstanceId, songsRun(tracks, song.rawId), song.rawId, title) { showNowPlaying(context) }
                 },
                 onUnavailable = {},
                 tagPrefix = "mylibrary.songs",

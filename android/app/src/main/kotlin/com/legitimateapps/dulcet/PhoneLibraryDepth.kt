@@ -85,13 +85,17 @@ internal fun DeviceSongs(account: SearchAccount, session: LibrarySession, action
         item {
             Column {
                 ConnectionNotices(session, accountNotices = false, local = downloaded)
-                LibraryFilterChips(
-                    controls.filter, controls::filterChoice, key, showDownloaded = !downloaded,
-                    sorts = titleSortChoices() + listOf(
+                val sorts = publication.songSorts(
+                    titleSortChoices() + listOf(
                         "artist" to stringResource(R.string.library_sort_artist),
                         "mostPlayed" to stringResource(SharedR.string.library_sort_most_played),
                     ),
-                    selectedSort = controls.sort, onSort = controls::choose,
+                    stringResource(SharedR.string.library_sort_server_order),
+                )
+                LibraryFilterChips(
+                    controls.filter, controls::filterChoice, key, showDownloaded = !downloaded,
+                    sorts = sorts,
+                    selectedSort = controls.sort, onSort = { if (sorts.size > 1) controls.choose(it) },
                 )
                 if (shown.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = DulcetSpacing.pageGutter, vertical = DulcetSpacing.m)) {
                     FilledTonalButton(onClick = {
@@ -118,7 +122,7 @@ internal fun DeviceSongs(account: SearchAccount, session: LibrarySession, action
                 download = TrackDownload(downloads[track.rawId], onDownload = { requests.download(listOf(track)) }.takeIf { track.downloadItem() != null }, onRemove = { requests.remove(listOf(track.rawId)) }),
                 pin = TrackPin(depth?.let { session.isPinned(track) } == true, "library.$key.pin.$position") { session.togglePin(track) },
                 queue = actions.trackQueue(track, null),
-                onClick = { actions.playTracksFrom(shown, track.rawId, title, false) })
+                onClick = { actions.playTracksFrom(if (downloaded) shown else songsRun(shown, track.rawId), track.rawId, title, false) })
         }
         if (tracks.isNotEmpty() && publication?.growsAtEnd() == true) item {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),

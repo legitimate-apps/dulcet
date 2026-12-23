@@ -21,6 +21,8 @@ extension DulcetStrings {
     static let libraryShuffleAll = dynamicText("libraryDepth.libraryShuffleAll", fallback: "Shuffle All")
     static let libraryReleaseDate = dynamicText("libraryDepth.libraryReleaseDate", fallback: "Release Date")
     static let librarySortDescending = dynamicText("libraryDepth.librarySortDescending", fallback: "Title, Z–A")
+    static let librarySongsServerOrder = dynamicText("libraryDepth.librarySongsServerOrder", fallback: "Server’s Order")
+    static let librarySongsTooManyToSort = dynamicText("libraryDepth.librarySongsTooManyToSort", fallback: "Too many songs to sort another way")
     static let libraryFilter = dynamicText("libraryDepth.libraryFilter", fallback: "Filter")
     static let libraryAll = dynamicText("libraryDepth.libraryAll", fallback: "All")
     static let libraryFilterFavorites = dynamicText("libraryDepth.libraryFilterFavorites", fallback: "Favorites")
