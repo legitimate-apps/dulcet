@@ -4,13 +4,13 @@ import SwiftUI
 import Testing
 @testable import DulcetKit
 
-/// Exercises the native Table cell hosts, not just Search's value projection. In particular,
-/// artwork and favourite indicators must receive the store supplied by the production root.
+/// Search's results drawn by the production root, not just their value projection: every cover and
+/// favourite indicator must receive the store the root supplies.
 @Suite(.serialized)
 @MainActor
 struct MacGroupedSearchHostingTests {
     @Test(arguments: [false, true])
-    func readerResultsRenderThroughTheRootAndNativeTable(startWithResults: Bool) async throws {
+    func readerResultsOfEveryKindRenderThroughTheRoot(startWithResults: Bool) async throws {
         let source = GroupedSearchHostingSource(startWithResults: startWithResults)
         let store = DulcetPresentationStore(source: source)
         let hosting = NSHostingView(rootView: DulcetRootView(store: store))
@@ -29,42 +29,17 @@ struct MacGroupedSearchHostingTests {
         // Do not add .environment(store) to the test host: the actual root owns injection.
         try await settle(hosting)
         if !startWithResults {
-            #expect(nativeTables(in: hosting).filter { $0.numberOfColumns == 2 }.allSatisfy { $0.numberOfRows == 0 })
+            #expect(source.artworkRequests.isEmpty)
             store.searchQuery = "Dulcet"
         }
-        for _ in 0..<100 {
-            try await settle(hosting)
-            if nativeTables(in: hosting).contains(where: { $0.numberOfRows == 15 }),
-               !source.artworkRequests.isEmpty { break }
-        }
-
-        let table = try #require(nativeTables(in: hosting).first { $0.numberOfRows == 15 },
-            "Six results of each kind must render five per group in the native results Table")
-        #expect(table.numberOfColumns == 2)
-        #expect(table.rect(ofColumn: 1).maxX <= table.visibleRect.maxX,
-            "The Type column must fit beside the shared song row at compact window widths")
-        let firstCell = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true))
-        #expect(firstCell.bounds.width > 0)
-        #expect(firstCell.bounds.height > 0)
-        #expect(source.artworkRequests.contains("cover:artist:0"),
-            "The first grouped artist cell must actually run the artwork view through the root store")
-
-        // Force the final group into native cell hosts as well, rather than passing with only
-        // the first screenful instantiated. Every reader row has a favourite target.
-        table.scrollRowToVisible(14)
-        for _ in 0..<100 {
-            try await settle(hosting)
-            if source.artworkRequests.contains("cover:track:4") { break }
-        }
-        #expect(table.view(atColumn: 0, row: 14, makeIfNecessary: true) != nil)
-        let resultHeights = (0..<table.numberOfRows).map { table.rect(ofRow: $0).height }
-        // AppKit adds its own cell insets to the shared content height.
-        #expect(Set(resultHeights).count == 1,
-            "The native results table must give all three result kinds the same height")
-        #expect(table.rect(ofRow: 14).height >= DulcetMetrics.rowMinHeight(artwork: true),
-            "The native song row must have room for the shared artwork-row content")
-        #expect(source.artworkRequests.contains("cover:track:4"),
-            "Scrolling must render the final Songs preview row with its real artwork consumer")
+        // The best matches are cards with a cover each, and the first songs are among them. The last song
+        // is on no card, so its cover is asked for by the Songs group, the last one on the page.
+        let last = GroupedSearchHostingReader.perKind - 1
+        let expected: Set<String> = ["cover:artist:0", "cover:artist:\(last)", "cover:album:\(last)",
+                                     "cover:track:0", "cover:track:\(last)"]
+        for _ in 0..<100 where !source.artworkRequests.isSuperset(of: expected) { try await settle(hosting) }
+        #expect(expected.subtracting(source.artworkRequests).isEmpty,
+            "Artists, albums and songs must each draw their covers through the root's store")
         #expect(source.reader.queries.contains("Dulcet"))
     }
 
@@ -73,10 +48,6 @@ struct MacGroupedSearchHostingTests {
         hosting.displayIfNeeded()
         // Yield the main actor so native cell hosting and SwiftUI transactions can complete.
         try await Task.sleep(for: .milliseconds(20))
-    }
-
-    private func nativeTables(in view: NSView) -> [NSTableView] {
-        (view as? NSTableView).map { [$0] } ?? view.subviews.flatMap(nativeTables)
     }
 }
 
@@ -132,11 +103,13 @@ private final class GroupedSearchHostingSource: DulcetDataSource, DulcetLibraryS
 private final class GroupedSearchHostingReader: DulcetLibraryReaderMaking, DulcetLibraryReading {
     private(set) var queries: [String] = []
 
-    // Deliberately put Songs first in the publication: the UI must group Artists first and
-    // cap each group at five, while still retaining all six entries for See All.
+    /// More than fit on the cards of the best matches.
+    static let perKind = 10
+
+    // Songs first, so the cards are songs.
     static var rows: [DulcetReaderSearchRow] {
         ["track", "album", "artist"].flatMap { kind in
-            (0..<6).map { index in
+            (0..<perKind).map { index in
                 DulcetReaderSearchRow(
                     kind: kind, providerInstanceID: "grouped-search-hosting", rawID: "\(kind):\(index)",
                     title: "Dulcet \(kind) \(index)", credits: [], albumTitle: nil, year: 2026,
