@@ -1060,32 +1060,39 @@ internal fun rankResultsStably(
     val typed = TypedName(query)
     val albumYears = HashMap<String, Int>()
     results.forEach { if (it.type == SearchResultType.Album && it.year != null) albumYears[it.id.rawId] = it.year }
-    data class Ranked(
-        val item: SearchResultItem, val match: Int, val type: Int, val title: String, val standing: SongStanding,
-        val album: String, val year: Int,
-    ) {
+    // A single letter can bring most of the library here, so only songs that need more than their
+    // title carry it, and the comparators are made once.
+    class Ranked(
+        val item: SearchResultItem, val match: Int, val type: Int, val title: String,
+        val listens: Long = 0, val plays: Long = 0, val year: Int = 0,
         /** A song that only carries the name searched for. */
-        val carried = item.type == SearchResultType.Track && isCarriedMatch(match)
-    }
-    val byAlbumOrder = compareBy<Ranked>(
-        { -it.year }, { it.album }, { it.item.albumRawId }, { it.item.discNumber ?: 1 }, { it.item.trackNumber ?: Int.MAX_VALUE },
+        val carried: Boolean = false,
     )
-    val byStanding = compareBy<Ranked>({ -(it.standing.listens ?: 0L) }, { -(it.standing.plays ?: 0L) })
+    val byStanding = Comparator<Ranked> { a, b ->
+        var order = b.listens.compareTo(a.listens)
+        if (order == 0) order = b.plays.compareTo(a.plays)
+        if (order == 0) order = b.year.compareTo(a.year)
+        if (order == 0) order = a.item.albumTitle.orEmpty().compareTo(b.item.albumTitle.orEmpty(), ignoreCase = true)
+        if (order == 0) order = a.item.albumRawId.orEmpty().compareTo(b.item.albumRawId.orEmpty())
+        if (order == 0) order = (a.item.discNumber ?: 1).compareTo(b.item.discNumber ?: 1)
+        if (order == 0) order = (a.item.trackNumber ?: Int.MAX_VALUE).compareTo(b.item.trackNumber ?: Int.MAX_VALUE)
+        order
+    }
     return results.map {
-        val song = it.type == SearchResultType.Track
-        Ranked(
-            it, matchRank(normalizedQuery, it, typed), typeRank(it.type), normalizeSearchText(it.title),
-            if (song) standing(it.id.rawId) else SongStanding.Unknown,
-            if (song) normalizeSearchText(it.albumTitle.orEmpty()) else "",
-            (if (song) it.year ?: it.albumRawId?.let(albumYears::get) else null) ?: 0,
-        )
-    }.sortedWith(
-        compareBy<Ranked>({ it.match }, { it.type })
-            .thenComparator { a, b ->
-                if (a.carried && b.carried) byStanding.then(byAlbumOrder).compare(a, b) else 0
-            }
-            .thenBy { it.title }.thenBy { it.item.id.rawId },
-    ).map(Ranked::item)
+        val match = matchRank(normalizedQuery, it, typed)
+        val title = normalizeSearchText(it.title)
+        if (it.type != SearchResultType.Track || !isCarriedMatch(match)) return@map Ranked(it, match, typeRank(it.type), title)
+        val known = standing(it.id.rawId)
+        Ranked(it, match, typeRank(it.type), title, known.listens ?: 0, known.plays ?: 0,
+            it.year ?: it.albumRawId?.let(albumYears::get) ?: 0, carried = true)
+    }.sortedWith { a, b ->
+        var order = a.match.compareTo(b.match)
+        if (order == 0) order = a.type.compareTo(b.type)
+        if (order == 0 && a.carried && b.carried) order = byStanding.compare(a, b)
+        if (order == 0) order = a.title.compareTo(b.title)
+        if (order == 0) order = a.item.id.rawId.compareTo(b.item.id.rawId)
+        order
+    }.map(Ranked::item)
 }
 
 private fun isCarriedMatch(match: Int): Boolean = match != TypedName.ALL_WORDS_RANK && match % 2 == 1
