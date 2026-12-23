@@ -9,8 +9,9 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlin.time.Clock
 
+/** [sent]: a request carrying it may have reached the server. [failures]: answers in a row that did not apply it. */
 internal data class StoredWishIntent(val mutation: WishMutation, val rowKey: String, val targetKey: String,
-    val status: String, val error: DiscoverFailure?)
+    val status: String, val error: DiscoverFailure?, val sent: Boolean = true, val failures: Int = 0)
 
 /** Confined to the account's database owner. Protected intent/receipts never participate in LRU. */
 internal class DiscoverStore(
@@ -60,8 +61,20 @@ internal class DiscoverStore(
         if (old == null || old.issue_seq < issue) wishes.upsertSnapshot(serverId,key,Json.encodeToString(snapshot),issue)
     }
     fun intents(): List<StoredWishIntent> = wishes.selectIntents(serverId).executeAsList().map {
+        // The error column of a pending row holds its delivery so far, since it has no error yet. A row
+        // written before that was recorded holds nothing there, and may have been sent.
+        val pending=it.status=="pending"
         StoredWishIntent(Json.decodeFromString(it.payload),it.row_key,it.target_key,it.status,
-            it.error?.let { code -> DiscoverFailure(code,null,false) })
+            if(pending) null else it.error?.let { code -> DiscoverFailure(code,null,false) },
+            sent=!pending || it.error!=UNSENT,failures=if(pending) it.error?.removePrefix(SENT)?.toIntOrNull() ?: 0 else 0)
+    }
+    /** Recorded before the request goes out, so a wish whose answer is lost is never taken for unsent. */
+    fun markSent(intent: StoredWishIntent, failures: Int = intent.failures) =
+        wishes.updateIntent("pending",SENT+failures,serverId,intent.mutation.operationId)
+    /** A wish ended by a request this device cancelled was never refused: it waits to be sent, unless a later change replaced it. */
+    fun requeueCancelled() = database.transaction {
+        intents().groupBy { it.targetKey }.values.map { it.last() }
+            .filter { it.status=="failed" && it.error?.code=="cancelled" }.forEach { markSent(it) }
     }
     fun pending(): List<StoredWishIntent> = intents().filter { it.status == "pending" }
     fun pendingCount(): Long? = try { wishes.countPending(serverId).executeAsOne() } catch (_: Exception) { null }
@@ -81,6 +94,7 @@ internal class DiscoverStore(
                 val clock=wishes.selectClock(serverId).executeAsOne()
                 wishes.updateClock(maxOf(clock.last_action_time,actionTime),clock.last_sequence,serverId)
                 wishes.insertIntent(serverId,mutation.operationId,rowKey,targetKey,payload,ordinal)
+                wishes.updateIntent("pending",UNSENT,serverId,mutation.operationId)
                 DiscoverResult.Value(WishEnqueued(mutation.operationId,rowKey))
             }
         } catch (cancelled: CancellationException) { throw cancelled }
@@ -98,6 +112,13 @@ internal class DiscoverStore(
         val listed=wishes.selectSnapshots(serverId).executeAsList().flatMap { Json.decodeFromString<WishListSnapshot>(it).items }
         return listed.firstOrNull { this.rowKey(it.id)==rowKey } ?: intents().firstOrNull {it.rowKey==rowKey}?.let {receipt(it.mutation.operationId)?.wish}
     }
+    /** The live wish for [target] a list read last showed, unless its removal has been asked for. */
+    fun knownWish(target: DiscoverTarget): DiscoverWish? {
+        val removed=intents().mapNotNull { (it.mutation as? WishMutation.Remove)?.wishId }.toSet()
+        return wishes.selectSnapshots(serverId).executeAsList().firstNotNullOfOrNull { payload ->
+            Json.decodeFromString<WishListSnapshot>(payload).items.firstOrNull { it.target==target && it.id !in removed }
+        }
+    }
     fun receipt(operationId: String): WishReceipt? = wishes.selectReceipt(serverId,operationId).executeAsOneOrNull()?.let { Json.decodeFromString(it.payload) }
     fun rowKey(wishId: String): String = wishes.selectReceiptsForWish(serverId,wishId).executeAsList()
         .mapNotNull { receipt -> wishes.selectIntent(serverId,receipt.operation_id).executeAsOneOrNull() }
@@ -111,6 +132,10 @@ internal class DiscoverStore(
         is WishMutation.Add -> discoverTargetKey(mutation.target)
         is WishMutation.Reject -> discoverTargetKey(mutation.target)
         is WishMutation.Remove -> intents().firstOrNull { it.mutation.operationId == mutation.addOperationId || (mutation.wishId != null && receipt(it.mutation.operationId)?.wish?.id == mutation.wishId) }?.targetKey ?: "wish:${mutation.wishId}"
+    }
+    private companion object {
+        const val UNSENT="unsent"
+        const val SENT="sent:"
     }
 }
 internal fun discoverTargetKey(target: DiscoverTarget): String = Json.encodeToString(target)

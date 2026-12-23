@@ -37,7 +37,7 @@ internal class RestWishlistTransport(
     }
     private suspend fun list(parameters: Map<String,String>) = wire.read("getDulcetWishlist",parameters).discoverObj("dulcetWishlist")
     override suspend fun wish(id: String) = wire.result { parseWish(wire.read("getDulcetWish",mapOf("id" to id)).discoverObj("dulcetWish")) }
-    override suspend fun apply(mutation: WishMutation) = wire.result {
+    override suspend fun apply(mutation: WishMutation) = wire.result(::wishWriteFailure) {
         val parameters = mutableMapOf("operationId" to mutation.operationId)
         val endpoint = when (mutation) {
             is WishMutation.Add -> {

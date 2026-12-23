@@ -8,7 +8,8 @@ internal object DiscoverCapabilityResolver {
     /**
      * A failed redetection retains metadata, but does not authorize new requests. It also retains
      * whether a wish may be added or removed: that only saves it on the device, and [WishOutbox]
-     * sends it after a known answer. [catalogAllowed] is false once the server has refused the account.
+     * sends it after a known answer. [catalogAllowed] is false once access was refused: Dulcet Server
+     * answers this read without sign-in, so a 401 or 403 comes from something in front of it.
      */
     fun resolve(extensions: Map<String, Set<Int>>?, catalogAllowed: Boolean, previous: DiscoverFeatureAccess?): DiscoverFeatureAccess {
         val known = extensions != null

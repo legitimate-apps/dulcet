@@ -1033,6 +1033,11 @@ internal class LibraryReaderSession(
         reader.identityAccepted = { discoverAccountRef?.reauthorize() }
         reader.setForeground(foreground)
         reader.localCollectionsChanged = { myLibrary.preferencesChanged() }
+        reader.serverAnswersAgain = {
+            reader.scope.launch {
+                flushRecordingFailure { if(discoverStore.pendingCount()!=0L)discoverAccount().flush() }
+            }
+        }
         reader.localPlayabilityChanged = {
             searches.removeAll { it.isClosed }
             searches.toList().forEach(LibrarySearchSession::republishLocalPlayability)

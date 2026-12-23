@@ -108,11 +108,24 @@ internal fun discoverFailure(error: DomainError): DiscoverFailure = when (error)
     }
     else -> DiscoverFailure("invalid-response", null, true)
 }
+/**
+ * A write needs to know more than a page does: a bare 403 or 407 refuses access and says nothing about
+ * the wish, only a gateway's 5xx means the server was not reached, and a request refused on this
+ * device for the connection's sake never went out.
+ */
+internal fun wishWriteFailure(error: DomainError): DiscoverFailure = when {
+    error is DomainError.Server.HttpStatus && error.status == 401 -> DiscoverFailure("unauthorized", null, false)
+    error is DomainError.Server.HttpStatus && error.refusesAccess -> DiscoverFailure("access-refused", null, false)
+    error is DomainError.Server.HttpStatus && error.status >= 500 && !error.gatewayCannotReachServer -> DiscoverFailure("invalid-response", null, true)
+    error is DomainError.Server.HttpStatus && error.gatewayCannotReachServer -> DiscoverFailure("upstream-unavailable", null, true)
+    error is DomainError.Security -> DiscoverFailure("offline", null, true)
+    else -> discoverFailure(error)
+}
 internal class DiscoverRestWire(private val reader: LibraryReader, private val wall: () -> Long) {
-    suspend fun <T> result(block: suspend () -> T): DiscoverResult<T> = try { DiscoverResult.Value(block()) }
+    suspend fun <T> result(failure: (DomainError) -> DiscoverFailure = ::discoverFailure, block: suspend () -> T): DiscoverResult<T> = try { DiscoverResult.Value(block()) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: DiscoverWireFailure) { DiscoverResult.Failed(failure.failure) }
-        catch (failure: LibraryRequestFailure) { DiscoverResult.Failed(if (failure is ReaderSendRefused && reader.identityIsRejected) DiscoverFailure("identity-changed",null,false) else discoverFailure(failure.error)) }
+        catch (thrown: LibraryRequestFailure) { DiscoverResult.Failed(if (thrown is ReaderSendRefused && reader.identityIsRejected) DiscoverFailure("identity-changed",null,false) else failure(thrown.error)) }
         catch (_: Exception) { DiscoverResult.Failed(DiscoverFailure("invalid-response", null, true)) }
 
     suspend fun read(endpoint: String, parameters: Map<String, String>): JsonObject {
@@ -136,7 +149,7 @@ internal class DiscoverRestWire(private val reader: LibraryReader, private val w
     }
     fun checkStatus(status: Int, retry: String?) {
         if (status == 429) throw DiscoverWireFailure(DiscoverFailure("rate-limited", discoverRetryAt(retry, wall()), true))
-        if (status !in 200..299) throw DiscoverWireFailure(discoverFailure(DomainError.Server.HttpStatus(status)))
+        if (status !in 200..299) throw LibraryRequestFailure(DomainError.Server.HttpStatus(status))
     }
 }
 /** HTTP delta seconds or IMF-fixdate, measured later against a monotonic deadline. */

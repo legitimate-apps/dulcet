@@ -27,6 +27,15 @@ internal class DiscoverAccount(
         store.read("capabilities")?.let {bytes -> Json.parseToJsonElement(bytes.decodeToString()).jsonObject.mapValues {(_,v)->v.jsonArray.map {it.jsonPrimitive.int}.toSet()} }
     } catch (_:Exception) {null}
     private var access=DiscoverCapabilityResolver.resolve(extensions,true)
+    init {
+        try {
+            store.requeueCancelled()
+            // A refusal outlives a relaunch, or the older saved answer would allow wishes again.
+            store.read(REFUSED)?.decodeToString()?.takeIf {it.isNotEmpty()}?.let {
+                access=DiscoverCapabilityResolver.resolve(null,false,access).copy(error=DiscoverFailure(it,null,false))
+            }
+        } catch(_:Exception) {/* An unreadable store is published as such by every client. */}
+    }
     private fun active()=!retired && lifetime()
     private fun gates():DiscoverFeatureAccess = if(active()) access else access.copy(
         error=DiscoverFailure("identity-changed",null,false),canSearch=false,canReadWishlist=false,canAddWish=false,canRemoveWish=false,canRejectMatch=false)
@@ -35,11 +44,16 @@ internal class DiscoverAccount(
     private val wishlistTransport=object:WishlistTransport {
         override suspend fun snapshot(filter:WishFilter):DiscoverResult<WishListSnapshot> = gated({it.canReadWishlist}) {restWishlist.snapshot(filter)}
         override suspend fun wish(id:String):DiscoverResult<DiscoverWish> = gated({it.canReadWishlist}) {restWishlist.wish(id)}
-        override suspend fun apply(mutation:WishMutation):DiscoverResult<WishReceipt> = gated({when(mutation){
-            is WishMutation.Add -> it.detection=="known" && it.canAddWish
-            is WishMutation.Remove -> it.detection=="known" && it.canRemoveWish
-            is WishMutation.Reject -> it.canRejectMatch
-        }}) {restWishlist.apply(mutation)}
+        override suspend fun apply(mutation:WishMutation):DiscoverResult<WishReceipt> {
+            // The outbox is already flushing. Features that are no longer known say nothing about this wish.
+            detect(flushWaiting=false)
+            if(active() && access.detection!="known") return DiscoverResult.Failed(DiscoverFailure("offline",null,true))
+            return gated({when(mutation){
+                is WishMutation.Add -> it.canAddWish
+                is WishMutation.Remove -> it.canRemoveWish
+                is WishMutation.Reject -> it.canRejectMatch
+            }}) {restWishlist.apply(mutation)}
+        }
     }
     /**
      * New reads every shelf at once, and each waits on the server's outside sources for many seconds.
@@ -57,27 +71,37 @@ internal class DiscoverAccount(
         override suspend fun playlist(mbid:String,cursor:String?,limit:Int)=gated({it.canSearch}) {restDiscover.playlist(mbid,cursor,limit)}
         override suspend fun artwork(artworkId:String)=gated({it.canSearch}) {restDiscover.artwork(artworkId)}
     }
-    val outbox=WishOutbox(store,wishlistTransport,::gates,::active,{reader.canSend},backoff=backoff,changed=::changed,captureAuthorization=reader::captureRequestAuthorization)
+    val outbox=WishOutbox(store,wishlistTransport,::gates,::active,{reader.canSend},backoff=backoff,changed=::changed,captureAuthorization=reader::captureRequestAuthorization,
+        ping={reader.pingAfterRefusal()?.let(::wishWriteFailure)})
     private fun changed(){clients.toList().forEach {it.publish()}}
-    private suspend fun detect(force:Boolean=false) = lock.withLock {
+    private suspend fun detect(force:Boolean=false,flushWaiting:Boolean=true) = lock.withLock {
         if(!active()) {changed();return@withLock}
         if(!reader.canSend) return@withLock
         if(!force && extensionRevision==reader.extensionRevision && access.detection=="known") return@withLock
         try {
             val result=reader.readOpenSubsonicExtensions()
             if(!active()) return@withLock
+            val learned=access.detection!="known"
             extensions=result;extensionRevision=reader.extensionRevision
             access=DiscoverCapabilityResolver.resolve(result,true)
             val json=buildJsonObject {result.forEach {(key,versions)->put(key,JsonArray(versions.sorted().map(::JsonPrimitive)))}}
             store.putRead("capabilities",json.toString().encodeToByteArray(),false,store.nextIssue())
+            rememberRefusal("")
+            if(learned && flushWaiting && store.pendingCount()!=0L) reader.scope.launch {flush()}
         } catch(cancelled:CancellationException){throw cancelled}
           catch(failure:LibraryRequestFailure){
               val error=if(reader.identityIsRejected) DiscoverFailure("identity-changed",null,false) else discoverFailure(failure.error)
-              val refused=error.code in setOf("identity-changed","unauthorized","forbidden")
-              access=DiscoverCapabilityResolver.resolve(null,!refused,access).copy(error=error)
+              val refused=error.code=="unauthorized" || error.code=="forbidden"
+              access=DiscoverCapabilityResolver.resolve(null,!refused && !reader.identityIsRejected,access).copy(error=error)
+              if(refused) rememberRefusal(error.code)
           }
           catch(_:Exception){access=DiscoverCapabilityResolver.resolve(null,!reader.identityIsRejected,access).copy(error=DiscoverFailure("invalid-response",null,true))}
         changed()
+    }
+    private fun rememberRefusal(code:String) {
+        try {
+            if((store.read(REFUSED)?.decodeToString() ?: "")!=code) store.putRead(REFUSED,code.encodeToByteArray(),false,store.nextIssue())
+        } catch(_:Exception) {/* The refusal still holds for this session. */}
     }
     private suspend fun <T> gated(allowed:(DiscoverFeatureAccess)->Boolean,work:suspend ()->DiscoverResult<T>):DiscoverResult<T> {
         val authorized=reader.captureRequestAuthorization()
@@ -93,7 +117,11 @@ internal class DiscoverAccount(
     }
     suspend fun flush(){
         if(store.pendingCount()==0L || !active() || !reader.canSend) return
-        withContext(OutboxRequests) {detect();outbox.flush()}
+        withContext(OutboxRequests) {detect(flushWaiting=false);outbox.flush()}
+        // A change of route cancels what was on its way. Nobody else sends it again, so ask once more soon.
+        if(active() && store.pendingCount()!=0L && "cancelled" in setOf(access.error?.code,outbox.lastError?.code)) {
+            reader.retryWishesAfter(LIBRARY_BUSY_FLOOR)
+        }
         // A read may have imposed this deadline before the first wish was queued.
         if(active() && store.pendingCount()!=0L) backoff.remaining()?.let(reader::retryWishesAfter)
     }
@@ -116,6 +144,10 @@ internal class DiscoverAccount(
     }
     fun close(){retired=true;reader.cancelWishRetry();clients.toList().forEach {it.close()};outbox.close()}
     private fun <T> failed(code:String):DiscoverResult<T> = DiscoverResult.Failed(DiscoverFailure(code,null,false))
+    private companion object {
+        /** Holds the code of the refusal that came last, empty once the features were read again. */
+        const val REFUSED="capabilities-refused"
+    }
 
     private enum class HomeLoad { Open, Refresh, Reconnect }
 
@@ -303,17 +335,18 @@ internal class DiscoverAccount(
             this.filter=filter;visibleWishlist=true
             refreshing?.cancel();refreshing=scope.launch {detect();if(!closed)wishlist.refresh(filter)}
         }
-        override fun add(item:DiscoverItem,source:WishSource,completion:(DiscoverResult<WishEnqueued>)->Unit)=command(completion){outbox.enqueueAdd(item,source)}
-        override fun remove(rowKey:String,completion:(DiscoverResult<WishEnqueued>)->Unit)=command(completion){outbox.enqueueRemove(rowKey)}
-        override fun reject(item:DiscoverItem,libraryItem:DiscoverLibraryRef,wishId:String?,completion:(DiscoverResult<WishEnqueued>)->Unit)=command(completion){outbox.enqueueReject(item,libraryItem,wishId)}
-        private fun <T> command(completion:(DiscoverResult<T>)->Unit,work:suspend ()->DiscoverResult<T>):DiscoverOperation {
+        override fun add(item:DiscoverItem,source:WishSource,completion:(DiscoverResult<WishEnqueued>)->Unit)=command(completion,{it.canAddWish}){outbox.enqueueAdd(item,source)}
+        override fun remove(rowKey:String,completion:(DiscoverResult<WishEnqueued>)->Unit)=command(completion,{it.canRemoveWish}){outbox.enqueueRemove(rowKey)}
+        override fun reject(item:DiscoverItem,libraryItem:DiscoverLibraryRef,wishId:String?,completion:(DiscoverResult<WishEnqueued>)->Unit)=command(completion,{it.canRejectMatch}){outbox.enqueueReject(item,libraryItem,wishId)}
+        private fun <T> command(completion:(DiscoverResult<T>)->Unit,allowed:(DiscoverFeatureAccess)->Boolean,work:suspend ()->DiscoverResult<T>):DiscoverOperation {
             reader.checkConfined()
             val operation=CommandOperation(completion);operations+=operation
             if(closed){operation.cancel();return operation}
             val authorized=reader.captureRequestAuthorization()
             operation.job=scope.launch {
                 try {
-                    detect()
+                    // Saved at once when the last known answer allows it; the server may not answer for a while.
+                    if(!allowed(gates())) detect()
                     operation.finish(if(active() && authorized())work() else failed("identity-changed"))
                     if(active() && authorized()) scope.launch {flush()}
                 } catch(cancelled:CancellationException){operation.cancel()}

@@ -17,6 +17,8 @@ internal class WishOutbox(
     private val backoff: DiscoverBackoff? = null,
     private val changed: ()->Unit = {},
     private val captureAuthorization: ()->(()->Boolean) = { active },
+    /** Asks whether the account is still accepted; null when the server answers. */
+    private val ping: suspend ()->DiscoverFailure? = {null},
 ) {
     var lastError: DiscoverFailure?=null;private set
     private val lock=Mutex()
@@ -29,13 +31,21 @@ internal class WishOutbox(
         store.enqueue(WishMutation.Add(uuid(),store.nextActionTime(),target,WishSnapshot(item.title,item.artist,item.year,item.artworkId),source))
     }
     suspend fun enqueueRemove(rowKey: String): DiscoverResult<WishEnqueued> = enqueue {
-        if(!access().canRemoveWish) return@enqueue failure("unsupported")
         val add=store.intents().lastOrNull {it.rowKey==rowKey && it.mutation is WishMutation.Add}
-        val wish=store.knownWish(rowKey)
+        // An add the server cannot have, or has refused, ends here and is not sent.
+        val endsHere=add!=null && (add.status=="failed" || add.status=="pending" && !add.sent)
+        val wish=store.knownWish(rowKey) ?: if(endsHere) store.knownWish((add!!.mutation as WishMutation.Add).target) else null
         if(add==null && wish==null) return@enqueue failure("invalid-response")
+        if(endsHere && wish==null && (!add!!.sent || !access().canRemoveWish)) {
+            store.acknowledge(add.mutation.operationId,ENDED_HERE)
+            return@enqueue DiscoverResult.Value(WishEnqueued(add.mutation.operationId,rowKey))
+        }
+        if(!access().canRemoveWish) return@enqueue failure("unsupported")
         val targetKey=add?.targetKey ?: wish?.target?.let(::discoverTargetKey) ?: "wish:${wish!!.id}"
         val operation=WishMutation.Remove(uuid(),store.nextActionTime(),wish?.id,if(wish==null) add?.mutation?.operationId else null)
-        store.enqueue(operation,rowKey,targetKey)
+        store.enqueue(operation,rowKey,targetKey).also {
+            if(endsHere && it is DiscoverResult.Value) store.acknowledge(add!!.mutation.operationId,ENDED_HERE)
+        }
     }
     suspend fun enqueueReject(item: DiscoverItem,libraryItem: DiscoverLibraryRef,wishId: String?): DiscoverResult<WishEnqueued> = enqueue {
         if(!access().canRejectMatch) return@enqueue failure("unsupported")
@@ -56,10 +66,13 @@ internal class WishOutbox(
     private suspend fun flushChecked() = lock.withLock {
         // Renewing the account must never authorize a reply from a retired flush.
         val authorized=captureAuthorization()
+        // Nothing for an item whose change failed in this flush: its later changes keep their order.
+        val waiting=mutableSetOf<String>()
+        var accountAnswers=false
         while(admitted() && authorized() && canSend() && backoff?.allowed()!=false) {
             val gates=access()
             if(gates.detection!="known") return@withLock
-            val pending=store.pending()
+            val pending=store.pending().filter {it.targetKey !in waiting}
             // An unresolved cancellation is delivered ahead of the add it cancels.
             val intent=pending.firstOrNull {it.mutation is WishMutation.Remove && it.mutation.addOperationId!=null}
                 ?: pending.firstOrNull() ?: return@withLock
@@ -68,9 +81,10 @@ internal class WishOutbox(
                 is WishMutation.Remove -> gates.canRemoveWish
                 is WishMutation.Reject -> gates.canRejectMatch
             }
-            if(!allowed) {store.refuse(intent.mutation.operationId,DiscoverFailure("unsupported",null,false));changed();continue}
+            if(!allowed) {end(intent,DiscoverFailure("unsupported",null,false));continue}
             if(!admitted() || !authorized() || !canSend()) return@withLock
             lastError=null
+            store.markSent(intent)
             val result=transport.apply(intent.mutation)
             if(!admitted() || !authorized() || !canSend()) return@withLock
             when(result) {
@@ -79,20 +93,45 @@ internal class WishOutbox(
                     if(intent.mutation is WishMutation.Add && receipt.wish==null && !receipt.removed) {lastError=DiscoverFailure("invalid-response",null,true);return@withLock}
                     backoff?.wishAccepted()
                     store.acknowledge(intent.mutation.operationId,receipt)
-                    if(intent.mutation is WishMutation.Remove && receipt.removed) {
-                        intent.mutation.addOperationId?.let {store.acknowledge(it,WishReceipt(false,null,true))}
+                    if(intent.mutation is WishMutation.Remove) intent.mutation.addOperationId?.let {
+                        // Whatever the server kept, the add this removal names is settled and is not sent again.
+                        store.acknowledge(it,if(receipt.removed) ENDED_HERE else WishReceipt(false,receipt.wish,false))
                     }
                     changed()
                 }
                 is DiscoverResult.Failed -> {
                     lastError=result.error
                     backoff?.wishFailed(result.error)
-                    // Authentication or an ambiguous response is not proof a write was refused.
-                    if(result.error.retryable || result.error.code in setOf("unauthorized","offline","rate-limited")) return@withLock
-                    store.refuse(intent.mutation.operationId,result.error);changed()
+                    when(result.error.wishDelivery()) {
+                        WishDelivery.Stop -> return@withLock
+                        WishDelivery.End -> end(intent,result.error)
+                        WishDelivery.Count -> count(intent,result.error,waiting)
+                        // One ping tells an account that is refused from a request that is.
+                        WishDelivery.Access -> {
+                            if(!accountAnswers) {
+                                val refused=ping()
+                                if(!admitted() || !authorized() || !canSend()) return@withLock
+                                if(refused!=null) {lastError=refused;backoff?.note(refused);return@withLock}
+                                accountAnswers=true
+                            }
+                            count(intent,result.error,waiting)
+                        }
+                    }
                 }
             }
         }
+    }
+    private fun count(intent: StoredWishIntent,error: DiscoverFailure,waiting: MutableSet<String>) {
+        val failures=intent.failures+1
+        if(failures>=LibraryFavourites.MAX_FAILURES) end(intent,error)
+        else {store.markSent(intent,failures);waiting+=intent.targetKey}
+    }
+    private fun end(intent: StoredWishIntent,error: DiscoverFailure) {
+        store.refuse(intent.mutation.operationId,error)
+        // The person took this item back: a refused removal must not let its add go out after all.
+        val removedAdd=(intent.mutation as? WishMutation.Remove)?.addOperationId
+        if(removedAdd!=null && store.pending().any {it.mutation.operationId==removedAdd}) store.acknowledge(removedAdd,ENDED_HERE)
+        changed()
     }
     fun close() {closed=true}
     fun overlay(snapshot: WishListSnapshot?, readIssue: Long = 0, filter: WishFilter = WishFilter()): List<WishRow> {
@@ -110,10 +149,12 @@ internal class WishOutbox(
                 else -> effective.any {it.mutation is WishMutation.Remove && it.mutation.wishId==wish.id}
             }
         }
-        for(intent in intents) {
+        for((position,intent) in intents.withIndex()) {
             val mutation=intent.mutation
             if(mutation is WishMutation.Add) {
                 if(intent.status=="failed") {
+                    // Removed, or wished for again: the later change speaks for the item.
+                    if(intents.drop(position+1).any {it.targetKey==intent.targetKey && it.mutation !is WishMutation.Reject}) continue
                     rows+=WishRow(intent.rowKey,null,mutation,false,intent.error)
                 } else if(latest[intent.targetKey]==intent) {
                     val receipt=store.receipt(mutation.operationId)
@@ -142,4 +183,25 @@ internal class WishOutbox(
         }.sortedWith(compareByDescending<WishRow> {it.pendingAdd?.actionTimeMillis ?: it.wish?.addedAtMillis ?: 0}.thenBy {it.key})
     }
     private fun failure(code: String)=DiscoverResult.Failed(DiscoverFailure(code,null,false))
+    private companion object {
+        /** An add that is taken back: no wish, and nothing to show. */
+        val ENDED_HERE=WishReceipt(applied=false,wish=null,removed=true)
+    }
+}
+/** What a failed wish request means for the wishes waiting to be sent, as for favourites (§18.6 "Failures"). */
+internal enum class WishDelivery {
+    /** No answer, or one that asks to wait: keep every wish and count nothing. */
+    Stop,
+    /** Access was refused, to the account or to this request alone. */
+    Access,
+    /** The server refused this wish; sending it again cannot help. */
+    End,
+    /** The server answered without applying it: send it again later, a few times at most. */
+    Count,
+}
+internal fun DiscoverFailure.wishDelivery(): WishDelivery = when(code) {
+    "offline","cancelled","rate-limited","upstream-unavailable","identity-changed" -> WishDelivery.Stop
+    "unauthorized","access-refused" -> WishDelivery.Access
+    "forbidden","unsupported","conflict" -> WishDelivery.End
+    else -> if(retryable) WishDelivery.Count else WishDelivery.End
 }
