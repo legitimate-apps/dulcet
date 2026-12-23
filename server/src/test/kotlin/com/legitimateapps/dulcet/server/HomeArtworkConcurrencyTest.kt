@@ -36,7 +36,7 @@ class HomeArtworkConcurrencyTest {
         val music=Files.createDirectory(root.resolve("music"))
         val config=Config(musicFolder=music,dataFolder=Files.createDirectory(root.resolve("data")),ffmpeg=fake.toString(),ffprobe=Fixtures.ffprobe,port=0,bind="127.0.0.1",scanOnStart=false,lrclibUrl=null,
             discover=com.legitimateapps.dulcet.server.discover.DiscoverSettings(enabled=false))
-        val ctx=ServerContext(config,Db.inMemory())
+        val ctx=ServerContext(config,Db.temporary())
         val user=ctx.users.create("generated-user","generated-password",false)
         val token=ctx.apiAuth.bootstrapPersonal(user,setOf("catalog:read","user:read"))
         try {

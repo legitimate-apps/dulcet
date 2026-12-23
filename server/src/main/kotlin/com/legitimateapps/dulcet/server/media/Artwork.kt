@@ -45,8 +45,46 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         class Remote(val key: String, val image: Image) : Source
     }
 
+    /** Where a picture is, known without reading it. [key] changes when the picture may have. */
+    internal class Original(val key: String, private val read: () -> Image?, private val instead: () -> Image) {
+        /** The picture, or the placeholder and false when it cannot be read. */
+        fun load(): Pair<Image, Boolean> = runCatching(read).getOrNull()?.let { it to true } ?: (instead() to false)
+    }
+
+    /** [image] without the reading, which can take a program or a slow disk and so belongs outside the database. */
+    internal fun original(id: String, user: com.legitimateapps.dulcet.server.auth.User): Original? {
+        val found = find(id, user) ?: return null
+        val nothing = Original("placeholder", { null }, { placeholder(null) })
+        val key = when (val source = found.source) {
+            null -> return nothing
+            is Source.Remote -> "remote|${source.key}"
+            is Source.FolderFile -> stamp(source.path) ?: return nothing
+            is Source.Embedded -> "embedded|" + (stamp(source.path) ?: return nothing)
+        }
+        return Original(key, { onPictureRead?.invoke(); load(found.source) }, { placeholder(null) })
+    }
+
+    internal var onPictureRead: (() -> Unit)? = null
+    internal var identity: (Path) -> String = ::artworkFileIdentity
+    private fun stamp(file: Path): String? {
+        val files = RequestFiles.current ?: return readStamp(file)
+        return files.stamps.get(file) { readStamp(file) }
+    }
+
+    private fun readStamp(file: Path): String? = runCatching { com.legitimateapps.dulcet.server.musicFile(musicFolder, file)?.let(identity) }.getOrNull()
+
     /** null means the id names nothing at all (error 70); a known item without art gets a placeholder. */
     fun image(id: String, size: Int?, user: com.legitimateapps.dulcet.server.auth.User? = null): Image? {
+        val (source, cacheSeconds) = find(id, user) ?: return null
+        if (source == null) return placeholder(size).cachedFor(cacheSeconds)
+        val original = runCatching { load(source) }.getOrNull() ?: return placeholder(size).cachedFor(cacheSeconds)
+        if (size == null || size <= 0) return original.cachedFor(cacheSeconds)
+        return resized(source, original, size).cachedFor(cacheSeconds)
+    }
+
+    private data class Found(val source: Source?, val cacheSeconds: Long?)
+
+    private fun find(id: String, user: com.legitimateapps.dulcet.server.auth.User?): Found? {
         if(user != null && !access.canReadArtwork(user,id)) return null
         val playlistId = if (id.startsWith("pl-")) id.removePrefix("pl-") else id.takeIf { exists("playlist", it) }
         if (playlistId != null) {
@@ -66,10 +104,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
             playlistId != null -> playlistSource(playlistId, user!!)
             else -> return null
         }
-        if (source == null) return placeholder(size).cachedFor(cacheSeconds)
-        val original = runCatching { load(source) }.getOrNull() ?: return placeholder(size).cachedFor(cacheSeconds)
-        if (size == null || size <= 0) return original.cachedFor(cacheSeconds)
-        return resized(source, original, size).cachedFor(cacheSeconds)
+        return Found(source, cacheSeconds)
     }
 
     private fun exists(table: String, id: String): Boolean = db.read { long("SELECT COUNT(*) FROM $table WHERE id = ?", id) > 0 }
@@ -106,7 +141,11 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         return albums.firstNotNullOfOrNull { albumSource(it,user) } to STAND_IN_CACHE_SECONDS
     }
 
-    private fun artistFolderImage(folder: Path?): Path? = artistFolderImage(musicFolder, folder)
+    private fun artistFolderImage(folder: Path?): Path? {
+        if (folder == null) return null
+        val files = RequestFiles.current ?: return artistFolderImage(musicFolder, folder)
+        return files.folders.get(folder) { artistFolderImage(musicFolder, folder) }
+    }
 
     private fun remoteArtistImage(artistId: String): Source? {
         val source = artistImages ?: return null

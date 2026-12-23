@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.v1
 
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.discover.*
 import com.legitimateapps.dulcet.server.wishlist.*
@@ -67,16 +68,16 @@ class ApiWishlist(private val ctx:ServerContext) {
         val pair=body.wishObject("libraryItem")
         return ctx.wishlist.rejectMatch(user,target,LibraryRef(pair.wishString("id",true)!!,pair.wishString("type",true)!!),wishId,body.wishString("operationId",true)!!)
     }
-    fun install(route:Route)=with(route) {
-        get("/me/wishes") {val p=call.principal(ctx,"user:read");requireEnabled("/me/wishes");ctx.wishFulfilment.wake();call.stamp(ctx,p);call.send(page(p,false,call.request.queryParameters.entries().associate {it.key to it.value.first()}))}
+    fun install(route:Route)=with(route.whole(ctx)) {
+        get("/me/wishes") {val p=call.principal(ctx,"user:read");requireEnabled("/me/wishes");RequestFiles.afterAnswer(ctx.wishFulfilment::wake);call.stamp(ctx,p);call.send(page(p,false,call.request.queryParameters.entries().associate {it.key to it.value.first()}))}
         post("/me/wishes") {
             val p=call.principal(ctx,"user:write");requireEnabled("/me/wishes");val result=ctx.wishlist.add(p.user.id,addWishInput(call.body(),wishActionTime(call.request.headers["Dulcet-Action-Time"])));call.stamp(ctx,p)
-            if(result.applied && result.wish!=null)call.response.headers.append(HttpHeaders.Location,call.apiLocation("/dulcet/v1/me/wishes/${result.wish.id}"))
+            if(result.applied && result.wish!=null)call.header(HttpHeaders.Location,call.apiLocation("/dulcet/v1/me/wishes/${result.wish.id}"))
             call.send(projectMutation(result),if(result.applied && result.wish!=null)201 else 200,cacheable=false)
         }
         post("/me/wishes/cancellations") {val p=call.principal(ctx,"user:delete");requireEnabled("/me/wishes");val body=call.body();val result=ctx.wishlist.remove(p.user.id,RemoveWish(null,body.wishString("addOperationId",true),body.wishString("operationId",true)!!,wishActionTime(call.request.headers["Dulcet-Action-Time"])));call.stamp(ctx,p);call.send(projectMutation(result),cacheable=false)}
         get("/me/wishes/{wishId}") {
-            val p=call.principal(ctx,"user:read");requireEnabled("/me/wishes");ctx.wishFulfilment.wake();val id=call.parameters["wishId"]!!
+            val p=call.principal(ctx,"user:read");requireEnabled("/me/wishes");RequestFiles.afterAnswer(ctx.wishFulfilment::wake);val id=call.parameters["wishId"]!!
             val value=resource(p.user.id,id) ?: throw ApiProblem(if(ctx.wishlist.wasRemoved(p.user.id,id))410 else 404,if(ctx.wishlist.wasRemoved(p.user.id,id))"gone" else "not-found")
             call.stamp(ctx,p);call.send(value,etag=value["revision"]!!.jsonPrimitive.content)
         }

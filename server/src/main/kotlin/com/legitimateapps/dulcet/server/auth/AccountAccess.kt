@@ -5,14 +5,21 @@ import kotlinx.serialization.json.*
 
 /** Live account policy for both HTTP protocols. A protocol's scopes never widen this policy. */
 class AccountAccess(private val db: Db) {
+    private class Policy(val sources: String?, val permissions: String?)
+
+    /** Null for somebody without an account, for one because it was just deleted: they may do nothing and see nothing. */
+    private fun Db.Session.policy(userId: String): Policy? =
+        single("SELECT a.source_ids,a.permissions FROM user u LEFT JOIN api_user_access a ON a.user_id=u.id WHERE u.id=?", userId) { Policy(it.stringOrNull("source_ids"), it.stringOrNull("permissions")) }
+
     fun sourceIds(userId: String): List<String> = db.read {
-        val configured = string("SELECT source_ids FROM api_user_access WHERE user_id=?", userId)
+        val configured = (policy(userId) ?: return@read emptyList()).sources
         if (configured == null) query("SELECT CAST(id AS TEXT) AS id FROM music_folder ORDER BY id") { it.string("id") }
         else Json.parseToJsonElement(configured).jsonArray.map { it.jsonPrimitive.content }
     }
 
     fun permissions(userId: String): JsonObject = db.read {
-        val configured = string("SELECT permissions FROM api_user_access WHERE user_id=?", userId)
+        val policy = policy(userId) ?: return@read JsonObject(mapOf("download" to JsonPrimitive(false), "share" to JsonPrimitive(false)))
+        val configured = policy.permissions
             ?.let { Json.parseToJsonElement(it).jsonObject } ?: JsonObject(emptyMap())
         JsonObject(mapOf("download" to JsonPrimitive(true), "share" to JsonPrimitive(true)) + configured)
     }
@@ -21,7 +28,7 @@ class AccountAccess(private val db: Db) {
     fun canReadSource(userId: String, sourceId: String): Boolean = sourceId in sourceIds(userId)
 
     fun isUnrestricted(userId: String): Boolean = db.read {
-        if (string("SELECT source_ids FROM api_user_access WHERE user_id=?", userId) != null) return@read false
+        if (policy(userId)?.let { it.sources == null } != true) return@read false
         val ids = query("SELECT id FROM music_folder ORDER BY id") { it.long("id") }
         if (ids.isEmpty()) return@read false
         if (long("SELECT EXISTS(SELECT 1 FROM track WHERE folder_id < ? OR folder_id > ?)", ids.first(), ids.last()) != 0L) {
@@ -39,8 +46,7 @@ class AccountAccess(private val db: Db) {
 
     /** SQL for filtering before pagination. Aliases and types come only from server code. */
     fun catalogPredicate(userId: String, type: String, alias: String): String {
-        val ids = sourceIds(userId)
-        val unrestricted = isUnrestricted(userId)
+        val (ids, unrestricted) = db.read { sourceIds(userId) to isUnrestricted(userId) }
         if (unrestricted && ids.isNotEmpty()) {
             return when (type) {
                 "song", "track", "album", "artist", "source" -> "1=1"

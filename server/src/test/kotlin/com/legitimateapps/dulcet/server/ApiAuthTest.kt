@@ -189,7 +189,7 @@ class ApiAuthTest {
 
     private fun testContext(root:java.nio.file.Path):ServerContext {
         val config=Config(root.resolve("music").also(Files::createDirectories),root.resolve("data").also(Files::createDirectories),0,"127.0.0.1",Fixtures.ffmpeg,Fixtures.ffprobe,null,scanOnStart=false,publicUrl="https://music.example",testMode=true)
-        return ServerContext(config,com.legitimateapps.dulcet.server.db.Db.inMemory())
+        return ServerContext(config,com.legitimateapps.dulcet.server.db.Db.temporary())
     }
     @Test fun `testing autoapproval preserves PKCE redirects scopes and client allowlist`() = testApplication {
         val ctx=testContext(Files.createTempDirectory("auto-code"));val user=ctx.users.create("alice","password-long",false)
