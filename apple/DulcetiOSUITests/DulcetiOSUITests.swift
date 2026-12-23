@@ -3038,18 +3038,30 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
 
         let nowPlayingTitle = app.staticTexts["dulcet.now-playing.title"].firstMatch
         let markersBefore = proofMarkers(in: app)
-        bar.swipeLeft()
-        XCTAssertTrue(waitForLabelContaining(order[2], of: bar, timeout: 5),
-                      "A left swipe on the bar must skip to the next track; label=\(bar.label)")
-        XCTAssertFalse(nowPlayingTitle.exists, "A horizontal swipe must not open the player")
-        bar.swipeRight()
+        // Once a song has played for three seconds, going back restarts it, so the right swipe must
+        // follow at once: idle waits on a slow host outlast that.
+        let swipesStarted = ProcessInfo.processInfo.systemUptime
+        var rightSwipes = 1
+        withoutIdleWaits(app) {
+            bar.swipeLeft()
+            XCTAssertTrue(self.waitForLabelContaining(order[2], of: bar, timeout: 5),
+                          "A left swipe on the bar must skip to the next track; label=\(bar.label)")
+            bar.swipeRight()
+            // On a host too slow even for this, the song restarted. One more swipe, at once, must go back.
+            let cameLate = ProcessInfo.processInfo.systemUptime - swipesStarted > 3
+            if cameLate, !self.waitForLabelContaining(order[1], of: bar, timeout: 1) {
+                print("DULCET SWIPE BACK came late; the song restarted")
+                rightSwipes = 2
+                bar.swipeRight()
+            }
+        }
         XCTAssertTrue(waitForLabelContaining(order[1], of: bar, timeout: 5),
                       "A right swipe on the bar must go back a track; label=\(bar.label)")
         XCTAssertFalse(nowPlayingTitle.exists, "A horizontal swipe must not open the player")
         let swiped = proofMarkers(in: app).dropFirst(markersBefore.count)
             .filter { $0.hasPrefix("mini-player-swipe:") || $0.hasPrefix("haptic:") }
-        XCTAssertEqual(Array(swiped), ["mini-player-swipe:next", "haptic:swipeSkip",
-                                       "mini-player-swipe:previous", "haptic:swipeSkip"],
+        XCTAssertEqual(Array(swiped), ["mini-player-swipe:next", "haptic:swipeSkip"]
+                       + (0..<rightSwipes).flatMap { _ in ["mini-player-swipe:previous", "haptic:swipeSkip"] },
                        "Each swipe must skip through the swipe handler, felt once")
 
         // The fixture's songs last half a minute: playing on through the two searches below reached
@@ -3094,10 +3106,17 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         // to the list's swipe action, not to the handle's vertical reorder recognizer.
         let beforeFlick = proofMarkers(in: app)
         print("DULCET QUEUE INPUT \(app.staticTexts["dulcet.debug.input-markers"].firstMatch.label)")
-        let rowContainer = app.descendants(matching: .any)["dulcet.queue.reorder.handle"].firstMatch
-        XCTAssertTrue(rowContainer.waitForExistence(timeout: 5), "The full row must locate the trailing handle")
-        XCTAssertTrue(scrollIntoView(rowContainer, in: app), "The handle must be on screen for the flick")
-        let flickStart = rowContainer.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+        // Every queued row has a handle, and the album's last song is still queued above this one.
+        let rowIdentifier = row.identifier
+        let handle = app.descendants(matching: .any)[rowIdentifier + ".container"]
+            .descendants(matching: .any)["dulcet.queue.reorder.handle"].firstMatch
+        XCTAssertTrue(handle.waitForExistence(timeout: 5), "\(removedTitle)'s row must have its trailing handle")
+        XCTAssertTrue(scrollIntoView(handle, in: app), "The handle must be on screen for the flick")
+        let queuedAbove = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@", "dulcet.upNext.row.", order[2]
+        )).firstMatch
+        XCTAssertTrue(queuedAbove.exists, "\(order[2]) must be queued above \(removedTitle)")
+        let flickStart = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
         let flickEnd = flickStart.withOffset(CGVector(dx: -220, dy: 0))
         withoutIdleWaits(app) {
             flickStart.press(forDuration: 0.05, thenDragTo: flickEnd,
@@ -3107,6 +3126,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(row.waitForNonExistence(timeout: 5),
                       "A fast 220-point flick over the handle must remove without a second tap: " + app.debugDescription)
         XCTAssertFalse(remove.exists, "A full swipe must commit Remove rather than only revealing it")
+        XCTAssertTrue(queuedAbove.exists && additionalQueueRow.exists, "The flick must remove only the row under it")
         XCTAssertTrue(waitForMarkers(after: beforeFlick, ["haptic:remove"], in: app, timeout: 10).contains("haptic:remove"),
                       "The full swipe must reach the removal handler: \(proofMarkers(in: app))")
         let gestureMarkers = proofMarkers(in: app)

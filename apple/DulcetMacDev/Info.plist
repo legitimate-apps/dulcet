@@ -34,5 +34,7 @@
 	<string>Copyright © 2026 Legitimate LLC. All rights reserved.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Dulcet connects to the music server you choose, which may be on your local network.</string>
+	<key>SKIncludeConsumableInAppPurchaseHistory</key>
+	<true/>
 </dict>
 </plist>

@@ -133,6 +133,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
     private var routeRecoveryTask: Task<Void, Never>?
     private var routeRecoveryBegan: ContinuousClock.Instant?
+    /// The attempt recovery started by itself, rather than a person's Play or Try Again.
+    private var attemptStartedByRecovery: String?
     private var routeRecoveryDelayMilliseconds: Int64 = 2_000
     private var heldRouteFailureAttempt: String?
     /// Automatic recovery episodes route recovery has started for one queue entry, and the
@@ -1387,7 +1389,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 // Next goes where the queue would have gone: round to the first entry under
                 // repeat-all. The presentation offers Next exactly when this can act, so an
                 // enabled button is never one that does nothing.
-                guard Self.hasEntryAfterCurrent(snapshot) else { return }
+                guard hasEntryAfterCurrent(snapshot) else { return }
                 let transition = queueClient.next(shouldAutoPlay: skipKeepsPlaying)
                 guard transition.errorKind == nil else { return publishFailure() }
                 start(transition.startDirective)
@@ -1450,7 +1452,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // knows whether an end is held.)
             if session.phase == Self.stoppedPhase, restartStoppedEntry() { return }
             execute(.play(commandID: commandID("play"))) { [weak self] outcome in
-                self?.withdrawRefusedPlay(outcome)
+                self?.withdrawRefusedPlay(outcome, of: session.attemptId)
             }
         case .pause:
             currentResource?.setPlaybackPaused(true)
@@ -1532,10 +1534,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     /// Whether Next has an entry to go to: one follows the current entry, or repeat-all wraps to
     /// the first. The same predicate decides the presentation's `canGoNext` without a session.
-    private static func hasEntryAfterCurrent(_ snapshot: ApplePlaybackQueueSnapshotDto) -> Bool {
-        let index = Int(snapshot.currentIndex)
-        guard snapshot.entries.indices.contains(index) else { return false }
-        return index + 1 < snapshot.entries.count
+    private func hasEntryAfterCurrent(_ snapshot: ApplePlaybackQueueSnapshotDto) -> Bool {
+        let index = Int(snapshot.currentIndex), entries = presentedQueue(snapshot).all
+        guard entries.indices.contains(index) else { return false }
+        return index + 1 < entries.count
             || DulcetRepeatMode(rawValue: snapshot.repeatMode) == .all
     }
 
@@ -1907,8 +1909,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // and installs the audio mix on the main actor before attaching the item.
         // Only from the top: a resumed start must not sound its first moments before the seek. And
         // not a restart that route recovery makes by itself: it may be one of many against a server
-        // that is away, and the system must not show each of them as a song playing.
-        let handOverPlaying = shouldAutoPlay && directive.resumePositionMilliseconds <= 0 && routeRecoveryBegan == nil
+        // that is away, and the system must not show each of them as a song playing. A Play or Try
+        // Again in the middle of a recovery is a person's own.
+        let handOverPlaying = shouldAutoPlay && directive.resumePositionMilliseconds <= 0
+            && attemptStartedByRecovery != directive.attemptId
         routePlaybackWanted = shouldAutoPlay
         let staged = presentsPausedSelection && !shouldAutoPlay && presentPausedSelection(track, directive: directive)
         if staged {
@@ -3323,9 +3327,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// the app, the Lock Screen or Control Center -- publish their cover at once.
     private func prefetchNeighbourArtwork(_ published: ApplePlaybackQueueSnapshotDto? = nil) {
         guard let snapshot = published ?? queueClient.snapshot().snapshot else { return }
-        let index = Int(snapshot.currentIndex)
-        for offset in [index + 1, index - 1, index + 2] where snapshot.entries.indices.contains(offset) {
-            let entry = snapshot.entries[offset]
+        // Every read of `snapshot.entries` copies the whole list across from the core.
+        let index = Int(snapshot.currentIndex), entries = presentedQueue(snapshot).all
+        for offset in [index + 1, index - 1, index + 2] where entries.indices.contains(offset) {
+            let entry = entries[offset]
             if let track = catalog[DulcetProviderItemID(providerInstanceID: entry.providerInstanceId, rawID: entry.rawId)] {
                 prefetchArtwork(for: track)
             }
@@ -3438,7 +3443,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if let pending = pendingStarts[session.attemptId], pending.isInEngine, pending.resumePositionMilliseconds <= 0 {
             pendingStarts[session.attemptId]?.engineAutoplays = true
             execute(.play(commandID: commandID("play"))) { [weak self] outcome in
-                self?.withdrawRefusedPlay(outcome)
+                self?.withdrawRefusedPlay(outcome, of: session.attemptId)
             }
         }
         return true
@@ -3446,11 +3451,13 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     /// The system kept the audio (a call still under way) and the engine refused a Play: it
     /// stays paused, so nothing may go on wanting Play -- not a later route recovery, not the
-    /// presentation's buffering cue.
-    private func withdrawRefusedPlay(_ outcome: DulcetPlaybackCommandOutcome) {
-        guard case .rejected(_, .failed(.engine)) = outcome else { return }
+    /// presentation's buffering cue. A refusal that arrives after another song took over says
+    /// nothing about that one.
+    private func withdrawRefusedPlay(_ outcome: DulcetPlaybackCommandOutcome, of attemptID: String) {
+        guard case .rejected(_, .failed(.engine)) = outcome,
+              let session = queueClient.snapshot().snapshot?.currentSession, session.attemptId == attemptID else { return }
         // Refused while the song was still opening: Ready must not play it either.
-        if let session = queueClient.snapshot().snapshot?.currentSession, pendingStarts[session.attemptId]?.shouldAutoPlay == true {
+        if pendingStarts[session.attemptId]?.shouldAutoPlay == true {
             pendingStarts[session.attemptId]?.shouldAutoPlay = false
             _ = queueClient.recordStartPauseRequested(playbackSessionId: session.playbackSessionId, attemptId: session.attemptId)
         }
@@ -3520,7 +3527,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                   session.phase != Self.failedPhase, session.phase != Self.stoppedPhase else { return }
             Self.startLog.notice("start stage play")
             self.execute(.play(commandID: self.commandID("autoplay"))) { [weak self] outcome in
-                self?.withdrawRefusedPlay(outcome)
+                self?.withdrawRefusedPlay(outcome, of: attemptID.rawValue)
             }
         }
         let capability = effectiveSeekability(seekability, attemptID: attemptID)
@@ -3993,7 +4000,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 progressBegan: false,
                 repeatMode: repeatMode,
                 shuffleEnabled: snapshot.shuffleEnabled,
-                canGoNext: Self.hasEntryAfterCurrent(snapshot),
+                canGoNext: hasEntryAfterCurrent(snapshot),
                 canGoPrevious: snapshot.currentSession.map { previousAction(for: $0) != "none" } ?? true,
                 queueEntries: queue.entries,
                 currentEntryIndex: queue.currentEntryIndex,
@@ -4284,6 +4291,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 artworkFetchGate?.beginOpening(id: directive.attemptId)
             }
             publishPreparing()
+            attemptStartedByRecovery = directive.attemptId
             start(directive, allowsUnavailableServerProbe: true, preservingRouteRecovery: true)
         }
     }
@@ -4484,7 +4492,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func remoteCapabilities(_ snapshot: ApplePlaybackQueueSnapshotDto,
                                     session: ApplePlaybackCoreSessionDto) -> DulcetRemoteCommandCapabilities {
         .init(seekableAttempt: session.seekability.presentationSeekability == .seekable ? .init(session.attemptId) : nil,
-              allowsNext: Self.hasEntryAfterCurrent(snapshot), allowsPrevious: previousAction(for: session) != "none")
+              allowsNext: hasEntryAfterCurrent(snapshot), allowsPrevious: previousAction(for: session) != "none")
     }
 
     private func commandID(_ purpose: String) -> DulcetPlaybackCommandID {

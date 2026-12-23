@@ -140,6 +140,9 @@ extension DulcetMetrics {
     static let minimumTouchTarget: CGFloat = 44
     /// An Up Next row lifted by its reorder handle: the card it floats on while it moves.
     static let liftedRowCornerRadius: CGFloat = 12
+    /// The app's own icon at the head of the support page, and its corner on iPhone and iPad.
+    static let appIconSize: CGFloat = 64
+    static let appIconCornerRadius: CGFloat = 14
     /// A list's leading icon column (settings rows, menus), before Dynamic Type scaling.
     static let listIconColumnWidth: CGFloat = 28
     /// A shelf tile on iPhone. Regular widths use an adaptive grid of `gridTileMinimumWidth`.
@@ -444,6 +447,11 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     }
 }
 
+private struct DulcetDisabledDimming: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    func body(content: Content) -> some View { content.opacity(isEnabled ? 1 : 0.35) }
+}
+
 private struct DulcetRegisteredContrastPairPreferenceKey: PreferenceKey {
     static let defaultValue: Set<DulcetRegisteredContrastPair> = []
 
@@ -470,6 +478,10 @@ extension View {
                 value.insert(pair)
             }
     }
+
+    /// For a text button inside a page that sets its own text colour: that colour replaces the
+    /// system's, and with it the system's dimming, so a disabled button would look live.
+    func dulcetDimsWhenDisabled() -> some View { modifier(DulcetDisabledDimming()) }
 
     func onDulcetRegisteredContrastPairs(
         perform action: @escaping (Set<DulcetRegisteredContrastPair>) -> Void

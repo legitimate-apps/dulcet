@@ -1444,6 +1444,10 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 XCTAssertTrue(backoffCancelled)
                 XCTAssertEqual(delays.count, 1)
                 XCTAssertEqual(fixture.engine.count("prepare"), 2)
+                // The person's own Play is no restart of recovery's: it opens as playing.
+                fixture.controller.send(.play)
+                _ = try await fixture.waitForPrepare(rawID: successor.id.rawID, after: 2)
+                XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(handOvers)), [true])
             } else {
                 let retry = try await fixture.waitForPrepare(rawID: successor.id.rawID, after: 2)
                 XCTAssertNotEqual(retry, attempt)
@@ -1821,6 +1825,35 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertEqual(fixture.engine.count("play"), 1)
         }
+    }
+
+    /// A Play the engine refuses late, when another song was tapped meanwhile, stops only itself.
+    func testARefusedPlayDoesNotStopTheSongThatFollowed() async throws {
+        let fixture = makeFixture(tracks: ["a", "b"])
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        fixture.controller.send(.pause)
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == false }
+        fixture.engine.holdPlayCompletions = true
+        fixture.controller.send(.play)
+        await fixture.waitFor { fixture.engine.heldPlayCount == 1 }
+
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 1))
+        let second = try await fixture.waitForPrepare(rawID: "b")
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
+        fixture.engine.refuseHeldPlays()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
+        // Refused for itself, it does stop.
+        fixture.controller.send(.pause)
+        fixture.controller.send(.play)
+        await fixture.waitFor { fixture.engine.heldPlayCount == 1 }
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.attemptId, second.rawValue)
+        fixture.engine.refuseHeldPlays()
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == false }
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, false)
     }
 
     /// The other side of a handed-over skip: the engine is already starting the new track, so a
@@ -6076,6 +6109,20 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
     private var heldSeeks: [(DulcetPlaybackCommandID, DulcetPlaybackCommandCompletion)] = []
     var holdPreloadCompletions = false
     var holdStopCompletions = false
+    /// When set, a play is recorded but not answered until `refuseHeldPlays()`.
+    var holdPlayCompletions = false
+    private var heldPlays: [(DulcetPlaybackCommandID, DulcetPlaybackCommandCompletion)] = []
+    var heldPlayCount: Int { lock.withLock { heldPlays.count } }
+
+    /// As the system does while a call keeps the audio.
+    func refuseHeldPlays() {
+        let held = lock.withLock { () -> [(DulcetPlaybackCommandID, DulcetPlaybackCommandCompletion)] in
+            defer { heldPlays = [] }
+            return heldPlays
+        }
+        held.forEach { commandID, completion in completion(.rejected(commandID: commandID, reason: .failed(.engine))) }
+    }
+
     private var handOverPlaying: [Bool] = []
     /// One value per `handOver`, its `playing`.
     var handOvers: [Bool] { lock.withLock { handOverPlaying } }
@@ -6196,6 +6243,10 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
         }
         if entry.kind == "preload", holdPreloadCompletions {
             lock.withLock { heldPreloads.append((outcome, completion)) }
+            return
+        }
+        if entry.kind == "play", holdPlayCompletions {
+            lock.withLock { heldPlays.append((command.commandID, completion)) }
             return
         }
         if entry.kind == "stop", holdStopCompletions {

@@ -2218,9 +2218,12 @@ nothing). So a song whose server is slow to answer reads as paused although it w
 iOS the engine therefore plays a silent file on a second player from 0.15 s after a wanted
 start until that song is Ready, and ends it at once at a Pause, a stop, a call, a lost output, a
 failure or when a preloaded song takes over. It never runs while nothing was asked to play. The file is
-part of the app, 150 s long and 19 KB, so it outlasts the 120 s a start may take, and the player is made
-on a queue of its own, not on the one that is opening the song. ASSUMED until a device log shows it: that the silent
-player is counted, and that both surfaces then offer Pause.
+part of the app, 150 s long, 44.1 kHz and 59 KB, so it outlasts the 120 s a start may take, and the player is made
+on a queue of its own, not on the one that is opening the song. OBSERVED on an iPhone 11 Pro Max with
+iOS 27.2.1 on 2026-12-23, first bytes held back 6 to 14 s: the Lock Screen and Control Center offered
+Pause from the start until the song played, with no elapsed time until then; Pause turned to Play and
+Play back to Pause; the phone's own output stayed at 48 kHz before, during and after the silence.
+ASSUMED: that CarPlay follows the same record.
 
 ### 12.11 External system surfaces
 
@@ -3220,7 +3223,8 @@ the queue is the same, every snapshot carries the same list of entries, and Appl
 `entriesRevision`: a shell maps the entries again only when that changed (2026-12-22).
 
 **What a tap in Songs queues (2026-12-22).** The tapped song with those around it in the list's order:
-up to 100 before it and 499 after. Songs may hold 10,000, and a queue is written whole. Every other
+up to 100 before it and 499 after, of those that can play now. Songs may hold 10,000, and a queue is
+written whole. It is the same in Songs of a picked library. Every other
 list plays all it shows: an album, a playlist, an artist, a genre, Favorites, Downloaded. Shuffle All
 is a server sample of 500 songs, or offline every downloaded song.
 
@@ -6806,6 +6810,46 @@ private CA at the macOS operating-system level. Raw paths, queries, credentials,
 exception detail remain unavailable to presentation. Other platform presentation mappings remain
 future work. "Unknown error" is not a permitted terminal state.
 
+### 18.13 Supporting Dulcet
+
+Dulcet is free and complete. Someone who likes it can leave a one-time tip or support it monthly, on
+iPhone, iPad and Mac. Neither unlocks anything, and no other code may ask whether someone has paid.
+
+- **Where it lives.** One row near the end of Settings (a pane of the Settings window on a Mac), present
+  once a server has been connected and for as long as one is saved, whatever its connection is doing.
+  Someone with a plan or a remembered tip keeps the row with no server at all. Never a popup, badge,
+  banner or reminder. Apple TV has none.
+- **What it offers.** Four App Store products named after the build's own bundle identifier: `.tip`
+  (consumable) and `.support.monthly.small`, `.medium` and `.large` (one subscription group). Names,
+  prices and periods are read from the App Store and never written in the app. While it lists nothing,
+  the row is absent and no error is shown, except to someone with a plan, who always keeps it.
+- **After someone supports.** With a monthly plan running, the row reads "Thank You" and its page shows
+  the plan, when it renews or ends, and the way to manage or cancel it, with nothing to buy. The price
+  beside the plan is the one its own transaction records, and what comes next is the App Store's renewal
+  product and renewal price, shown when either differs. Today's list price never stands for either. When
+  the plan ends or is refunded the choices return. A tip leaves no entitlement, so its transaction id is
+  kept on the device; the row then reads "Thank You" there too, and the choices stay on the page. A
+  refund takes back only its own tip. From iOS 18 and macOS 15 the App Store's history lists tips too
+  (`SKIncludeConsumableInAppPurchaseHistory`), so a tip left on another device or before a reinstall is
+  known here, and a refund is seen the next time the app comes back. On older systems a standing tip is
+  known only where it was left.
+- **Just bought.** The App Store's list can trail a purchase, so a plan bought or approved is kept until
+  the list has it or something later, or until it expires, is refunded, is upgraded away or is reported
+  over. What ended is matched by when its period was bought, so an old ending never clears a newer plan
+  for the same amount.
+- **A payment that fails.** While the App Store retries a card after any grace period, nothing is
+  running: the page gives no thanks, says there is a payment problem with the plan, keeps Manage
+  Subscription and sells nothing. In a grace period the thanks stay beside the same notice.
+- **Waiting for approval.** The page names what was asked for, and that row cannot be bought again. Only
+  that product's own purchase clears the wait, never a renewal. The App Store never reports a refusal, so
+  the notice says "if", the row can be tapped again once the page is opened anew, and the wait is not kept
+  across launches.
+- **Purchases.** Dulcet listens for transactions from launch, so one that is approved, renewed or refunded
+  elsewhere is recorded with Settings closed. Every verified transaction is finished. One whose signature
+  does not check out is neither thanked for nor finished. Cancelling says nothing.
+- **What stays private.** The purchase is between the person and Apple. Dulcet sends nothing about it
+  anywhere.
+
 ---
 
 ## 19. `FEATURES.yml` — the parity gate and the delegate brief format
@@ -7324,7 +7368,7 @@ nothing while carrying the fork-PR exposure that made §21.3 hard.
 | `parity-gate.yml` | `ubuntu-latest` | the `FEATURES.yml` gate (§19.3) |
 | `android-test-soak.yml` | `ubuntu-latest` | `workflow_dispatch` only: repeats one `--tests` filter of an Android host-test task N times, counting each repetition from its JUnit XML; fails on any failing repetition or on a filter that executes zero tests. A measurement instrument, never a gate |
 | `apple-core-test-soak.yml` | `xcode-27` | `workflow_dispatch` only: the same instrument for a Kotlin/Native core test task (default `:core:macosArm64Test`) on apple-ci's macOS image, with optional busy loops (`cpu_load`) because apple-ci runs these tests while linking every framework. A measurement instrument, never a gate |
-| `apple-test-by-hand.yml` | `ubuntu-latest` for the request check, `xcode-27` for the tests | `workflow_dispatch` only: runs the named iPhone, iPad, Mac or Apple TV test classes or methods of any pushed branch or commit, 1 to 20 times, with the disposable server on request, and uploads the result bundle and the pictures; refuses a request it cannot run before a Mac is asked for, and fails when a named class or method executes no test. An instrument, never a gate or `FEATURES.yml` evidence |
+| `apple-test-by-hand.yml` | `ubuntu-latest` for the request check, `xcode-27` for the tests | `workflow_dispatch` only: runs the named iPhone, iPad, Mac or Apple TV test classes or methods of any pushed branch or commit, 1 to 20 times, against no server, the pinned Navidrome, Dulcet Server beside it or the Discover fixture, and uploads the result bundle and the pictures; refuses a request it cannot run before a Mac is asked for, and fails when a named class or method executes no test. An instrument, never a gate or `FEATURES.yml` evidence |
 | `release.yml` | `xcode-27` (standard) | archive + TestFlight upload for **both channels** (§22.6). `workflow_dispatch` only, in the approval-gated `release` environment; DEV is dispatched on significant merges, PROD from a `v<version>`-tagged commit. Before any secret is read it requires every required check and every `apple-ci` leg green on the commit it archives (§21.6). The only workflow able to read signing secrets |
 
 **Note on the Linux-only claim:** GitHub Actions **service containers** require a Linux runner, so the
@@ -8659,6 +8703,26 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-22 — An optional way to support Dulcet, on iPhone, iPad and Mac (§18.13).** Settings gains one row
+that opens a page with a one-time tip and three monthly amounts, sold through StoreKit 2. Nothing in the
+app depends on it. The row is absent where the App Store lists no products and turns into "Thank You" once
+someone supports. Tests buy from a local StoreKit file that `validate-app-bundle` refuses to ship.
+
+**2026-12-22 — A wish can be added or removed while the server does not answer**
+
+When re-reading the server's features failed, the apps switched off adding and removing wishes, although both
+are saved on the device first. The last known answer now keeps them on, and a tap is saved at once instead of
+after a new read of the features. Nothing is sent until the features have been read again; then waiting wishes go
+out by themselves. A withdrawn feature, or access refused in front of the server (401, 403), turns them off until
+the features are known again, also after a relaunch.
+
+Wishes are delivered as favourites are (§18.6 "Failures"). No answer, a cancelled request, a 429 or a gateway that
+cannot reach the server stops the flush and keeps every wish. After refused access (401, 403, 407, code 40) one
+ping decides: refused too, everything waits; answered, it counts against that wish. A refusal of the wish itself
+(codes 50 and 70, an invalid request, a conflict) ends it. Any other answer counts, and three in a row end the
+wish; meanwhile wishes for other items go ahead. An ended wish says "Not saved" on its row and can be removed
+there. An add taken back before it was sent ends on the device, and a refused removal never lets its add go out.
+
 **2026-12-22 — On the Mac a click selects a song and Space is always play and pause (§18.9).**
 Every song list outside Search's table played on one click, and a clicked row took Space as "play again", so
 Space restarted the song instead of pausing it (OBSERVED, macOS 26.7 and 27.3). A click now selects, a
@@ -8685,8 +8749,14 @@ waited for Ready; a restart that recovery made by itself showed as playing; and 
 10 s long, shorter than a slow start. OBSERVED: `SongsOrderTest`, `AppleReaderRowsTest`,
 `PlaybackQueueControllerTest`, `aTapInSongsQueuesABoundedRunAroundTheSong`,
 `theElapsedTimeStandsUntilTheFirstProgress`, `testPlayAfterAPauseWhileASongOpensReachesTheEngineBeforeReady`,
-`theOpeningSilenceOutlastsTheLongestStart`. Not yet measured on a device: the time on the main thread, and
-from the tap to the sound.
+`theOpeningSilenceOutlastsTheLongestStart`. OBSERVED on 2026-12-23 on an iPhone 11 Pro Max, Release
+builds, 9,912 songs, before and after. The longest gap between frames when a star showed: 105 to 147 ms,
+then at most 101. While the last 14 of 50 downloads arrived: 17 publications with gaps of 68 to 303 ms,
+then 5, one with 113 and the others under 60. A position sample in a queue started from Songs: 91 ms,
+then under 1.5. From a tap in Songs to the song playing: 1.1 to 2.2 s, then 0.6 to 0.7. From a tap on an
+album's song nothing changed: medians of 599 and 593 ms, 23 starts each, the two builds in turn. A
+playlist of 5,000 songs is still queued whole: one Play took 2.7 s, then 3.1, with the main thread held
+for a second in both.
 
 **2026-12-22 — Playlists are in the order their menu names from the start (§16.9, §18.6).** The menu
 said Title before anyone had chosen, while the rows kept the order of `getPlaylists`, which promises

@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet
 
 import com.legitimateapps.dulcet.library.canBeQueued
+import com.legitimateapps.dulcet.library.songsRun
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -297,7 +298,7 @@ private fun MyLibraryTrackRow(
         rowTagOverride = tag,
         artwork = { Artwork(account, track.artworkKey, track.title.orEmpty(), DulcetSizes.rowArt, entity = ArtworkEntity.Song) },
         library = TrackLibrary(MyLibraryMembership.Added) { myLibrary.remove(target) }) {
-        actions.playTracks(tracks, track.rawId,
+        actions.playTracks(songsRun(tracks, track.rawId), track.rawId,
             track.albumTitle ?: track.artistName ?: track.title.orEmpty())
     }
 }
