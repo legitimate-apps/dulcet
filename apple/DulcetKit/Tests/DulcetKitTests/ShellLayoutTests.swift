@@ -419,9 +419,8 @@ func artworkGridFollowsItsPageBothWaysWhenThePageChangesWidth() async throws {
             try await Task.sleep(for: .milliseconds(20))
         }
         let content = width - 2 * DulcetLibraryMetrics.horizontalInset(forWidth: width)
-        let expected = DulcetResponsiveGridLayout.albums(
-            availableWidth: content, compact: width < 600, accessibility: false,
-            regularMinimum: DulcetResponsiveGridLayout.platformRegularMinimum
+        let expected = DulcetResponsiveGridLayout.covers(
+            availableWidth: content, compact: width < 600, accessibility: false
         ).tileWidth
         #expect(abs(drawn.tile - expected) < 1, "page \(width): tiles \(drawn.tile), wanted \(expected)")
     }

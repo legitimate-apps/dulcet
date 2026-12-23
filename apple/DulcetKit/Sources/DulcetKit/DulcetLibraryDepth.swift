@@ -805,10 +805,9 @@ struct DulcetArtistDiscography: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .focusSection()
 #else
-                let grid = DulcetResponsiveGridLayout.albums(
+                let grid = DulcetResponsiveGridLayout.covers(
                     availableWidth: width - DulcetLibraryMetrics.horizontalInset(forWidth: width) * 2,
-                    compact: width < 600, accessibility: dynamicTypeSize.isAccessibilitySize,
-                    regularMinimum: DulcetResponsiveGridLayout.platformRegularMinimum
+                    compact: width < 600, accessibility: dynamicTypeSize.isAccessibilitySize
                 )
                 LazyVGrid(columns: grid.gridItems, alignment: .leading, spacing: DulcetSpacing.md) {
                     ForEach(albums) { item in

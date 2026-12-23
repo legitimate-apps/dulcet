@@ -130,27 +130,25 @@ func albumGridFillsAvailableWidthIncludingAccessibilityAndResizing() {
 }
 
 @Test
-func macAlbumGridAddsColumnsFromADesktopTileInsteadOfStretchingCovers() {
-    // Round 6c measured a Mac pane of about 728 points: a 180-point minimum gave three
-    // 232-point covers. A desktop minimum adds a column and keeps covers near 170 points.
-    #if os(macOS)
-    #expect(DulcetResponsiveGridLayout.platformRegularMinimum == 160)
-    #else
-    #expect(DulcetResponsiveGridLayout.platformRegularMinimum == 180)
-    #endif
-    for (width, columns) in [(728.0, 4), (976.0, 5), (1200.0, 6)] {
-        let grid = DulcetResponsiveGridLayout.albums(
-            availableWidth: width, compact: false, accessibility: false, regularMinimum: 160
-        )
-        #expect(grid.columns == columns)
-        #expect(grid.tileWidth >= 160 && grid.tileWidth < 200)
+func aPageOfCoversHasMusicsColumnsOnTheMac() {
+    let columns = { (width: CGFloat, compact: Bool, accessibility: Bool) in
+        let grid = DulcetResponsiveGridLayout.covers(availableWidth: width, compact: compact, accessibility: accessibility)
         #expect(abs(CGFloat(grid.columns) * grid.tileWidth
                     + CGFloat(grid.columns - 1) * grid.spacing - width) < 0.001)
+        return grid.columns
     }
-    // Accessibility sizes keep their own minimum on every platform.
-    #expect(DulcetResponsiveGridLayout.albums(
-        availableWidth: 728, compact: false, accessibility: true, regularMinimum: 160
-    ).columns == 2)
+    #if os(macOS)
+    // Music beside its sidebar, in windows 1,180 and 1,518 points wide, and 900.
+    #expect(columns(930, false, false) == 4)
+    #expect(columns(1_268, false, false) == 5)
+    #expect(columns(650, false, false) == 3)
+    // The smallest window at the largest text, with the sidebar as wide as it then is.
+    #expect(columns(560, false, true) == 2)
+    #else
+    #expect(columns(820, false, false) == 4)
+    #expect(columns(820, false, true) == 3)
+    #expect(columns(351, true, false) == 2)
+    #endif
 }
 
 @Test @MainActor

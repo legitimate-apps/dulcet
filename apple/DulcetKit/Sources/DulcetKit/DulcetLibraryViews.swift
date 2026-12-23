@@ -99,16 +99,28 @@ enum DulcetResponsiveGridLayout {
 
     /// The content width excludes the page's equal side insets. Divide the entire proposal,
     /// including fractional points, so the final cover ends at the trailing content edge.
-    /// The smallest regular-width cover. A Mac window adds columns from a desktop-sized tile
-    /// rather than growing tablet-sized covers (Music on the Mac keeps roughly 160-190 point
-    /// covers); iPad keeps 180.
-    static let platformRegularMinimum: CGFloat = {
+    /// The smallest regular-width cover and the space between two. The Mac has Music's: four covers
+    /// of about 212 points in a window 1,180 points wide, five at 1,518. iPad keeps 180.
 #if os(macOS)
-        160
+    static let platformRegularMinimum: CGFloat = 200
+    static let platformSpacing: CGFloat = 20
 #else
-        180
+    static let platformRegularMinimum: CGFloat = 180
+    static let platformSpacing: CGFloat = 16
 #endif
-    }()
+
+    /// The covers of a page of albums or playlists on this platform.
+    static func covers(availableWidth: CGFloat, compact: Bool, accessibility: Bool) -> AlbumGeometry {
+#if os(macOS)
+        // Two still stand side by side in the smallest window at the largest text.
+        let largeText = accessibility && !compact
+        return albums(availableWidth: availableWidth, compact: compact, accessibility: accessibility && compact,
+                      spacing: platformSpacing, regularMinimum: largeText ? 220 : platformRegularMinimum)
+#else
+        return albums(availableWidth: availableWidth, compact: compact, accessibility: accessibility,
+                      spacing: platformSpacing, regularMinimum: platformRegularMinimum)
+#endif
+    }
 
     static func albums(
         availableWidth: CGFloat,
@@ -229,12 +241,10 @@ struct DulcetLibraryBrowseView: View {
                             .font(.title2.weight(.semibold))
                             .accessibilityAddTraits(.isHeader)
 
-                        let grid = DulcetResponsiveGridLayout.albums(
+                        let grid = DulcetResponsiveGridLayout.covers(
                             availableWidth: geometry.size.width - insets * 2,
                             compact: geometry.size.width < 600,
-                            accessibility: dynamicTypeSize.isAccessibilitySize,
-                            spacing: DulcetSpacing.md,
-                            regularMinimum: DulcetResponsiveGridLayout.platformRegularMinimum
+                            accessibility: dynamicTypeSize.isAccessibilitySize
                         )
                         LazyVGrid(
                             columns: grid.gridItems,
@@ -2596,12 +2606,10 @@ struct DulcetArtistDetailView: View {
     var body: some View {
         GeometryReader { geometry in
             let insets = DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width)
-            let grid = DulcetResponsiveGridLayout.albums(
+            let grid = DulcetResponsiveGridLayout.covers(
                 availableWidth: geometry.size.width - insets * 2,
                 compact: geometry.size.width < 600,
-                accessibility: dynamicTypeSize.isAccessibilitySize,
-                spacing: DulcetSpacing.md,
-                regularMinimum: DulcetResponsiveGridLayout.platformRegularMinimum
+                accessibility: dynamicTypeSize.isAccessibilitySize
             )
             ScrollView {
                 VStack(alignment: .leading, spacing: DulcetSpacing.lg) {
