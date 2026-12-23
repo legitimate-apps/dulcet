@@ -21,8 +21,12 @@ private final class RadioReader: DulcetLibraryReading, DulcetRadioReading {
     }
 
     func cachedRadioPage(_ completion: @escaping @MainActor ([DulcetRadioSection]?) -> Void) -> any DulcetLibraryReaderCancellable { Cancel() }
+    private(set) var pages: [@MainActor (DulcetRadioOutcome<[DulcetRadioSection]>) -> Void] = []
     func radioPage(_ completion: @escaping @MainActor (DulcetRadioOutcome<[DulcetRadioSection]>) -> Void)
-        -> any DulcetLibraryReaderCancellable { Cancel() }
+        -> any DulcetLibraryReaderCancellable {
+        pages.append(completion)
+        return Cancel()
+    }
     func startStation(_ station: DulcetRadioStation, count: Int,
                       _ completion: @escaping @MainActor (DulcetRadioOutcome<DulcetRadioStart>) -> Void) -> any DulcetLibraryReaderCancellable {
         held.append { completion($0) }
@@ -39,8 +43,15 @@ private final class RadioReader: DulcetLibraryReading, DulcetRadioReading {
         -> any DulcetLibraryReaderCancellable { Cancel() }
     func pendingChangeCount(completion: @escaping @MainActor (DulcetPendingChanges) -> Void)
         -> any DulcetLibraryReaderCancellable { Cancel() }
-    func connect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable { Cancel() }
-    func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable { Cancel() }
+    func connect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        connections.append(completion)
+        return Cancel()
+    }
+    private(set) var connections: [@MainActor (DulcetReaderConnection) -> Void] = []
+    func reconnect(completion: @escaping @MainActor (DulcetReaderConnection) -> Void) -> any DulcetLibraryReaderCancellable {
+        connections.append(completion)
+        return Cancel()
+    }
     func setOnline(_ reachable: Bool) {}
     func setForeground(_ foreground: Bool) {}
     func setNetworkConstrained(_ constrained: Bool) {}
@@ -98,6 +109,34 @@ private struct RadioApp {
 
 private let rock = DulcetRadioStation(id: "x:1", title: "Rock", kind: "genre", source: "server", artworkKey: nil,
                                       artistID: nil, queueTitle: "Rock Station")
+
+@MainActor
+@Test func radioReadsAgainOnceTheServerThatDidNotAnswerItHasAnswered() throws {
+    let app = RadioApp()
+    let page = DulcetRadioPageModel()
+    let answer = DulcetReaderConnection(epochKnown: true, serverReportsNoEpoch: false, discardedPendingChanges: 0, errorKind: nil)
+    page.read(in: app.session)
+    #expect(app.reader.pages.count == 1)
+
+    // A window reopens on Radio: its read was turned down before the connection, whose answer is here first.
+    let answers = app.session.answeredReconnects
+    try #require(app.reader.connections.last)(answer)
+    #expect(app.session.answeredReconnects > answers, "control: the server has answered")
+    app.reader.pages[0](.failed(.unreachable))
+    #expect(app.reader.pages.count == 2, "nothing else would bring the page back")
+    app.reader.pages[1](.answered([DulcetRadioSection(id: "yours", title: "Made for You", stations: [rock])]))
+    #expect(page.failure == nil && page.sections?.count == 1)
+
+    // No answer since: the page keeps what it has and waits for one.
+    page.read(in: app.session)
+    app.reader.pages[2](.failed(.unreachable))
+    #expect(app.reader.pages.count == 3 && page.failure != nil && page.sections?.count == 1)
+    page.readAgain(in: app.session)
+    #expect(app.reader.pages.count == 4)
+    app.reader.pages[3](.answered([]))
+    page.readAgain(in: app.session)
+    #expect(app.reader.pages.count == 4, "a page with its answer does not ask again")
+}
 
 @MainActor
 @Test func aStationStartsWhenNothingWasChosenWhileItsSongsLoaded() {
