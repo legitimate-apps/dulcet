@@ -1057,6 +1057,7 @@ struct DulcetDestinationStack: View {
             }
             .modifier(DulcetAccountToolbar(isEnabled: showsRoot))
 #if os(macOS)
+            .modifier(DulcetMacShowsPageBar())
             .modifier(DulcetMacPlayerBackButton(store: store))
 #endif
             .modifier(DulcetRootTitle(isEnabled: usesReader))
@@ -1120,6 +1121,9 @@ struct DulcetDestinationStack: View {
         switch path {
         case let .reader(route):
             DulcetReaderRouteView(route: route)
+#if os(macOS)
+                .modifier(DulcetMacShowsPageBar())
+#endif
                 .onAppear {
                     readerPresentation.appeared(route)
                     store.navigationBindingReceipt("DulcetDestinationStack.appeared", oldPath: String(describing: readerPresentation.path),

@@ -2519,16 +2519,14 @@ struct DulcetReaderAlbumGridView: View {
             .modifier(DulcetMacAlbumTyping(model: model))
 #endif
 #if !os(tvOS)
-            .toolbar {
+            .dulcetPageBarItem(.sort, isShown: category != nil || sort != nil) {
                 if let category {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu { DulcetLibraryCategoryControls(category: category, albumSort: true, menuPresentation: true) }
-                        label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
-                        .dulcetToolbarMenuTint()
-                        .accessibilityIdentifier("dulcet.library.\(category).options")
-                    }
+                    Menu { DulcetLibraryCategoryControls(category: category, albumSort: true, menuPresentation: true) }
+                    label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+                    .dulcetToolbarMenuTint()
+                    .accessibilityIdentifier("dulcet.library.\(category).options")
                 } else if let sort {
-                    ToolbarItem(placement: .primaryAction) { sortPicker(sort).dulcetToolbarMenuTint() }
+                    sortPicker(sort).dulcetToolbarMenuTint()
                 }
             }
 #endif
@@ -2566,15 +2564,11 @@ struct DulcetReaderSimpleListView: View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
             page(model)
 #if !os(tvOS)
-            .toolbar {
-                if query == .artists {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu { DulcetLibraryCategoryControls(category: "artists", offersArtist: false, menuPresentation: true) }
-                        label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
-                        .dulcetToolbarMenuTint()
-                        .accessibilityIdentifier("dulcet.library.artists.sort")
-                    }
-                }
+            .dulcetPageBarItem(.sort, isShown: query == .artists) {
+                Menu { DulcetLibraryCategoryControls(category: "artists", offersArtist: false, menuPresentation: true) }
+                label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+                .dulcetToolbarMenuTint()
+                .accessibilityIdentifier("dulcet.library.artists.sort")
             }
 #endif
         }
@@ -3379,15 +3373,13 @@ struct DulcetReaderArtistPage: View {
 #endif
         }
 #if !os(tvOS)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                // Built from a title, as the playlist page's is: a Mac menu with a custom label
-                // reached accessibility as no element at all.
-                Menu(DulcetStrings.more, systemImage: "ellipsis") { DulcetReaderItemMenuItems(item: header) }
-                    .dulcetToolbarMenuTint()
-                    .accessibilityLabel(DulcetStrings.more)
-                    .accessibilityIdentifier("dulcet.artist.more")
-            }
+        .dulcetPageBarItem(.more) {
+            // Built from a title, as the playlist page's is: a Mac menu with a custom label
+            // reached accessibility as no element at all.
+            Menu(DulcetStrings.more, systemImage: "ellipsis") { DulcetReaderItemMenuItems(item: header) }
+                .dulcetToolbarMenuTint()
+                .accessibilityLabel(DulcetStrings.more)
+                .accessibilityIdentifier("dulcet.artist.more")
         }
 #endif
     }

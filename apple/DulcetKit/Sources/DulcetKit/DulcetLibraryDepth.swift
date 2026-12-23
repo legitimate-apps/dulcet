@@ -433,10 +433,8 @@ struct DulcetLibrarySongsPage: View {
             if !downloaded, DulcetMacSongsPage.shows(model.window) {
                 DulcetMacSongsPage(model: model, window: model.window, title: title)
                     .dulcetNavigationTitle(title)
-                    .toolbar {
-                        ToolbarItem(placement: .primaryAction) { shuffleAll(model).labelStyle(.iconOnly) }
-                        songsMenu(model)
-                    }
+                    .dulcetPageBarItem(.action) { shuffleAll(model).labelStyle(.iconOnly) }
+                    .dulcetPageBarItem(.sort) { songsMenu(model) }
             } else {
                 list(model)
             }
@@ -458,13 +456,11 @@ struct DulcetLibrarySongsPage: View {
     }
 
 #if !os(tvOS)
-    private func songsMenu(_ model: DulcetLibraryWindowModel) -> some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            Menu { DulcetLibraryCategoryControls(category: "songs", menuPresentation: true, songsOrder: model.window?.songsOrder) }
-            label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
-            .dulcetToolbarMenuTint()
-            .accessibilityIdentifier("dulcet.library.songs.sort")
-        }
+    private func songsMenu(_ model: DulcetLibraryWindowModel) -> some View {
+        Menu { DulcetLibraryCategoryControls(category: "songs", menuPresentation: true, songsOrder: model.window?.songsOrder) }
+        label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+        .dulcetToolbarMenuTint()
+        .accessibilityIdentifier("dulcet.library.songs.sort")
     }
 #endif
 
@@ -506,9 +502,7 @@ struct DulcetLibrarySongsPage: View {
 #endif
             }
 #if !os(tvOS)
-            .toolbar {
-                if !downloaded { songsMenu(model) }
-            }
+            .dulcetPageBarItem(.sort, isShown: !downloaded) { songsMenu(model) }
 #endif
     }
 

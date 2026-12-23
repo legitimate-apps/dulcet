@@ -110,7 +110,7 @@ struct DulcetMacSearchCard<Content: View>: View {
             .padding(.horizontal, DulcetSpacing.xs)
             .padding(.vertical, DulcetSpacing.xxs)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.dulcetUnfocusedSelection, in: RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous))
+            .background(Color.dulcetPlate, in: RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous))
     }
 }
 

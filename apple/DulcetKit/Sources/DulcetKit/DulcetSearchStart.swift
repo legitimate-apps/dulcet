@@ -166,7 +166,7 @@ private struct DulcetSearchedRow: View {
 
     private func songRow(_ track: DulcetTrack) -> some View {
 #if os(macOS)
-        let surface = DulcetTrackRowSurface.unfocusedSelection
+        let surface = DulcetTrackRowSurface.plate
 #else
         let surface = DulcetTrackRowSurface.window
 #endif
@@ -237,8 +237,8 @@ private struct DulcetSearchedRow: View {
     }
 
 #if os(macOS)
-    private var titlePair: DulcetRegisteredContrastPair { DulcetTrackRowSurface.unfocusedSelection.primaryPair }
-    private var detailPair: DulcetRegisteredContrastPair { DulcetTrackRowSurface.unfocusedSelection.secondaryPair }
+    private var titlePair: DulcetRegisteredContrastPair { DulcetTrackRowSurface.plate.primaryPair }
+    private var detailPair: DulcetRegisteredContrastPair { DulcetTrackRowSurface.plate.secondaryPair }
 #else
     private var titlePair: DulcetRegisteredContrastPair { .primaryTextOnWindow }
     private var detailPair: DulcetRegisteredContrastPair { .secondaryTextOnWindow }

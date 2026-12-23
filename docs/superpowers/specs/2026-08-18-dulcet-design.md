@@ -8723,6 +8723,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — The Mac's library pages share one toolbar (§16.9, §18.1).** Each page used to bring its own
+buttons and find field, and a page that hides its title, as an album, artist or playlist does, had its buttons
+at the left edge. The pages now say what they have and one toolbar shows it: the buttons stand before Find at
+the right on every page, in one order, and stay while the page changes; an album's More still comes with the
+album. OBSERVED on a heavily loaded M1 Max, from the click to the finished page, medians of an optimized build
+before and after: Songs 234 to 196 ms, Artists 307 to 290, Albums 175 to 160, Recently Added and All Playlists
+no faster. Albums, Artists and Songs with nothing added say so in the middle of the page. Search's best matches
+and recent searches stand on a quiet fill instead of the grey of a selected row, which was too heavy in light mode.
+
 **2026-12-23 — A search row says "On this device" only without the server (§16.15).** The line stood under
 every row the server's answer did not hold, so a mistyped search the device corrected wore it on all rows,
 and people read it as downloaded. With the server in reach no row carries it. Without a connection Apple's
