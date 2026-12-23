@@ -151,7 +151,7 @@ public enum DulcetReaderCoverage: String, Sendable, Hashable, CaseIterable {
 }
 
 /// Whether a track can play now (§16.14): both a badge and a filter.
-public enum DulcetReaderPlayability: String, Sendable, Hashable, CaseIterable {
+public enum DulcetReaderPlayability: String, Sendable, Hashable, CaseIterable, Codable {
     case downloaded
     case streamable
     case unavailableOffline
@@ -182,7 +182,7 @@ public enum DulcetReaderItemsOrder: String, Sendable, Hashable {
     }
 }
 
-public enum DulcetReaderItemKind: String, Sendable, Hashable, CaseIterable {
+public enum DulcetReaderItemKind: String, Sendable, Hashable, CaseIterable, Codable {
     case album
     case artist
     case track
@@ -191,7 +191,7 @@ public enum DulcetReaderItemKind: String, Sendable, Hashable, CaseIterable {
 }
 
 /// One entity in a publication, as the core published it -- the pending-change overlay included.
-public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
+public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
     public let kind: DulcetReaderItemKind
     public let id: DulcetProviderItemID
     public let title: String?
@@ -315,6 +315,15 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
         self.local = itemKind == .playlist && local
         self.comment = comment
         self.isPublic = isPublic
+    }
+
+    /// An artist of whom no more is known than the photo.
+    init?(artist: DulcetProviderItemID, name: String?, artworkKey: String?) {
+        self.init(kind: "artist", providerInstanceID: artist.providerInstanceID, rawID: artist.rawID, title: name,
+            artistName: nil, artistRawID: nil, albumTitle: nil, albumRawID: nil, year: nil, genre: nil,
+            durationMilliseconds: nil, songCount: nil, albumCount: nil, discNumber: nil, trackNumber: nil,
+            sourceContainer: nil, artworkKey: artworkKey, owner: nil, favourite: nil, rating: nil, playCount: nil,
+            playability: nil, detailComplete: false, metadataMissing: false)
     }
 
     /// The name to draw. A genre's name is its id; an item whose name the server never gave says
@@ -457,6 +466,12 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         anchorID = anchorRawID
         self.anchorIndex = anchorIndex
         self.anchorIsChosen = anchorIsChosen
+    }
+
+    /// What a page's own file has of a shelf or an artist.
+    init(stored items: [DulcetReaderItem], header: DulcetReaderItem?) {
+        self.init(sequence: 0, freshness: .cached(.revalidating, asOf: nil), coverage: nil, total: nil, leadingOffset: 0,
+                  header: header, items: items, itemsState: "present", order: "server", anchorRawID: nil, anchorIndex: nil)
     }
 
     /// The same window over other items: those of Recently Played with what was just played first.

@@ -3237,6 +3237,20 @@ extension DulcetAccountDataSource: DulcetArtworkLoading {
         for (key, data, image) in found.pictures(within: limit) { artworkMemoryCache.insert(data, image: image, for: key) }
     }
 
+    public func artworkData(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket) -> (key: String, data: Data)? {
+        guard reference.serverID == providerInstanceID, accountRemovalID == nil,
+              let key = pictureKey(for: reference, bucket: sizeBucket, otherSizes: false), !key.isMade,
+              let data = artworkMemoryCache.data(for: key) else { return nil }
+        return (key.artworkKey, data)
+    }
+
+    public func bringArtwork(_ pictures: [(key: DulcetArtworkCacheKey, data: Data, image: CGImage)]) {
+        guard accountRemovalID == nil else { return }
+        for picture in pictures where picture.key.serverID == providerInstanceID && artworkMemoryCache.data(for: picture.key) == nil {
+            artworkMemoryCache.insert(picture.data, image: picture.image, for: picture.key)
+        }
+    }
+
     private func pictureKey(for reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket,
                             otherSizes: Bool) -> DulcetArtworkCacheKey? {
         // A song on a known album never borrows its artist's picture here: its album's made cover

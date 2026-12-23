@@ -108,11 +108,15 @@ struct ShelfPageLayoutTests {
 
 @MainActor
 struct ShelfPageModelTests {
-    private func open(_ reader: StoredPageReader) -> DulcetLibrarySession {
+    private func account(_ username: String) -> DulcetLibraryReaderAccount {
+        DulcetLibraryReaderAccount(providerInstanceID: "server", normalizedServerURL: "https://music.example.invalid",
+            username: username, password: "fixture", allowLocalHTTP: false)
+    }
+
+    private func open(_ reader: StoredPageReader, files: DulcetPageFiles? = nil, username: String = "fixture") -> DulcetLibrarySession {
         let session = DulcetLibrarySession(factory: reader, reachabilityLog: { _ in })
-        session.open(account: DulcetLibraryReaderAccount(providerInstanceID: "server",
-            normalizedServerURL: "https://music.example.invalid", username: "fixture", password: "fixture",
-            allowLocalHTTP: false), mode: .deviceOnly)
+        session.pageFiles = files
+        session.open(account: account(username), mode: .deviceOnly)
         session.setConnectionPending(true)
         return session
     }
@@ -137,6 +141,38 @@ struct ShelfPageModelTests {
         // A page nobody looks at follows nothing.
         #expect(reader.open == 0)
     }
+
+#if os(iOS) || os(macOS)
+    /// The next start has the page from its own file. The database behind it says nothing here, as on a
+    /// phone that is still opening it.
+    @Test func theNextStartHasThePageWithoutTheDatabase() async throws {
+        let files = DulcetPageFiles(folder: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { files.removeAll() }
+        let store = DulcetPresentationStore(source: SilentSource())
+        let first = open(StoredPageReader(stored: [.recent: 6, .newest: 8, .newReleases: 8]), files: files)
+        let shown = try #require(first.homePage)
+        try await wait { shown.storedPageWasRead }
+        shown.showStored(store: store, width: 402, scale: 3, accessibilityText: false)
+        shown.isInBackground = true
+        files.finishWriting()
+
+        let reader = StoredPageReader(stored: [:], isStuck: true)
+        let next = open(reader, files: files)
+        let page = try #require(next.homePage)
+        #expect(!page.isReady && !page.layout.held.isEmpty)
+        page.showStored(store: store, width: 402, scale: 3, accessibilityText: false)
+        #expect(page.isReady)
+        #expect(page.layout.shown == shown.layout.shown && page.picks == shown.picks)
+        #expect(page.drawn.mapValues(\.items) == shown.drawn.mapValues(\.items))
+
+        // Another account never sees it, and signing out leaves nothing.
+        let other = open(reader, files: files, username: "another")
+        try #require(other.homePage).showStored(store: store, width: 402, scale: 3, accessibilityText: false)
+        #expect(other.homePage?.layout.shown.isEmpty == true)
+        next.close()
+        #expect(files.read("home", account: account("fixture")) == nil)
+    }
+#endif
 
     /// Home is what the app opens on. It has its stored page while New's is still being read, and New
     /// holds its places without keeping anybody waiting.
@@ -269,7 +305,11 @@ private final class StoredPageReader: DulcetLibraryReaderMaking, DulcetLibraryRe
 
     private let otherPageIsSlow: Bool
 
-    init(stored: [DulcetListenNowShelf: Int], otherPageIsSlow: Bool = false) {
+    /// A database that is still being opened: nothing it is asked is answered.
+    private let isStuck: Bool
+
+    init(stored: [DulcetListenNowShelf: Int], otherPageIsSlow: Bool = false, isStuck: Bool = false) {
+        self.isStuck = isStuck
         self.stored = stored
         self.otherPageIsSlow = otherPageIsSlow
     }
@@ -297,6 +337,7 @@ private final class StoredPageReader: DulcetLibraryReaderMaking, DulcetLibraryRe
     func makeReader(account: DulcetLibraryReaderAccount, foreground: Bool) -> any DulcetLibraryReading { self }
     func readStoredPages(_ first: [DulcetLibraryQuery], then second: [DulcetLibraryQuery]) -> (DulcetStoredPages, DulcetStoredPages) {
         asked.append("stored")
+        if isStuck { return (DulcetStoredPages(first), DulcetStoredPages(second)) }
         // The other page's part may take as long as it likes.
         return (pages(first), otherPageIsSlow ? DulcetStoredPages(second) : pages(second))
     }

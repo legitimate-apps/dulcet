@@ -143,7 +143,7 @@ final class DulcetShelfPageModel {
     /// Under the player, or with the app in the background, nobody is looking: everything takes its
     /// place at once, and coming back is a new visit.
     @ObservationIgnored var isCovered = false { didSet { if isCovered != oldValue { beginVisit() } } }
-    @ObservationIgnored var isInBackground = false { didSet { if isInBackground != oldValue { beginVisit() } } }
+    @ObservationIgnored var isInBackground = false { didSet { if isInBackground != oldValue { beginVisit(); keepNow() } } }
 
     private(set) var storedPageWasRead = false
     @ObservationIgnored private(set) var windows: [DulcetListenNowShelf: DulcetLibraryWindowModel] = [:]
@@ -152,6 +152,16 @@ final class DulcetShelfPageModel {
     @ObservationIgnored private var visiting = false
     @ObservationIgnored private var stored: DulcetStoredPages?
 #if !os(tvOS)
+    /// How the page was last drawn, which decides the pictures its first screen has.
+    private struct Drawing {
+        weak var store: DulcetPresentationStore?
+        let width: CGFloat
+        let scale: CGFloat
+        let accessibilityText: Bool
+    }
+    @ObservationIgnored private var drawing: Drawing?
+    @ObservationIgnored private var keeping: Task<Void, Never>?
+    @ObservationIgnored private var kept: DulcetPageFiles.Page?
     /// How the page is drawn, for a stored page that comes after its first frame.
     @ObservationIgnored private var showsLate: (@MainActor () -> Void)?
 #endif
@@ -324,6 +334,7 @@ final class DulcetShelfPageModel {
         if next != layout { show(next) }
         settleAbove()
         openDiscover()
+        keepSoon()
 #endif
     }
 
@@ -596,7 +607,7 @@ final class DulcetShelfPageModel {
 
     private func pictures(width: CGFloat, scale: CGFloat, accessibilityText: Bool) -> [Picture] {
         let cardSize = cardWidth(width)
-        let photos = plannedCards.compactMap { storedPhoto($0).artwork }.map { ($0, cardSize) }
+        let photos = plannedCards.compactMap { photos[$0.id]?.artwork ?? storedPhoto($0).artwork }.map { ($0, cardSize) }
         var seen = Set<DulcetArtworkReference>()
         return (photos + firstPictures(width: width, accessibilityText: accessibilityText)).compactMap { artwork, size in
             guard let reference = artwork.remoteReference, seen.insert(reference).inserted || size == cardSize else { return nil }
@@ -611,7 +622,9 @@ final class DulcetShelfPageModel {
     /// The page as it was, with its first screen's pictures. Before the device has it the page shows
     /// the places it holds, and no frame waits for it.
     func showStored(store: DulcetPresentationStore, width: CGFloat, scale: CGFloat, accessibilityText: Bool) {
-        guard !isReady, width > 0 else { return }
+        guard width > 0 else { return }
+        drawing = Drawing(store: store, width: width, scale: scale, accessibilityText: accessibilityText)
+        guard !isReady else { return }
         fillsInOrder = accessibilityText
         takeStored()
         guard storedPageWasRead, !isReady else {
@@ -622,6 +635,7 @@ final class DulcetShelfPageModel {
             return
         }
         showsLate = nil
+        store.bringArtwork(stored?.pictures ?? [])
         store.bringStoredArtwork(pictures(width: width, scale: scale, accessibilityText: accessibilityText),
                                  within: DulcetShelfPageMetrics.firstPicturesLimit)
         show(store: store, width: width, scale: scale)
@@ -630,6 +644,8 @@ final class DulcetShelfPageModel {
     /// The same for a page that is not on screen, without holding anything up.
     func prepare(store: DulcetPresentationStore, width: CGFloat, scale: CGFloat, accessibilityText: Bool) async {
         guard storedPageWasRead, !isReady, width > 0 else { return }
+        drawing = Drawing(store: store, width: width, scale: scale, accessibilityText: accessibilityText)
+        store.bringArtwork(stored?.pictures ?? [])
         let wait = DulcetPictureWait()
         for picture in pictures(width: width, scale: scale, accessibilityText: accessibilityText) {
             wait.load(picture.reference, picture.bucket, from: store)
@@ -654,6 +670,56 @@ final class DulcetShelfPageModel {
         update()
         isReady = true
         session?.logPage("\(kind) ready ms=\(milliseconds)")
+        stored?.pictures = []
+        keepSoon()
+    }
+
+    // MARK: For the next start
+
+    nonisolated var fileName: String { kind == .home ? "home" : "new" }
+
+    /// Writes the page once it has come to rest. Its last pictures may still be on their way then,
+    /// so it looks again a few times.
+    private func keepSoon() {
+        guard isReady, drawing != nil, session?.pageFiles != nil else { return }
+        keeping?.cancel()
+        keeping = Task { [weak self] in
+            for _ in 0..<DulcetShelfPageMetrics.keepingTries {
+                try? await Task.sleep(for: DulcetShelfPageMetrics.keepingDelay)
+                guard !Task.isCancelled, let self, !self.keep() else { return }
+            }
+        }
+    }
+
+    private func keepNow() { if isInBackground { _ = keep() } }
+
+    /// Returns false while a picture of the first screen is missing.
+    private func keep() -> Bool {
+        guard isReady, !layout.shown.isEmpty, let drawing, let store = drawing.store, let session, session.shows(self),
+              let account = session.account, let files = session.pageFiles else { return true }
+        var shelves: [String: [DulcetReaderItem]] = [:]
+        for (shelf, model) in windows where outcomes[shelf] != .empty {
+            let latest = model.window.flatMap { $0.hasContent ? $0.items : nil }
+            // Random music stays what was seen; anything else starts from the newest answer.
+            shelves[shelf.rawValue] = shelf == .random ? drawn[shelf]?.items ?? latest : latest ?? drawn[shelf]?.items
+        }
+        for case let .mix(shelf, tracks) in picks.map(\.content) { shelves[shelf.rawValue] = tracks }
+        let artists = cardsToAsk.compactMap { card -> DulcetReaderItem? in
+            guard let artist = card.item.artistID, let photo = photos[card.id], photo != .failed else { return nil }
+            return DulcetReaderItem(artist: artist, name: card.item.artistName, artworkKey: photo.artwork?.remoteReference?.artworkKey)
+        }
+        var isWhole = true
+        var pictures: [DulcetPageFiles.Picture] = []
+        for picture in self.pictures(width: drawing.width, scale: drawing.scale, accessibilityText: drawing.accessibilityText) {
+            guard let found = store.artworkData(picture.reference, sizeBucket: picture.bucket) else { isWhole = false; continue }
+            pictures.append(.init(artworkKey: found.key, pixels: picture.bucket.rawValue, data: found.data))
+        }
+        let page = DulcetPageFiles.Page(owner: DulcetPageFiles.owner(account), shelves: shelves, artists: artists, pictures: pictures)
+        if page != kept {
+            kept = page
+            files.write(page, as: fileName)
+        }
+        return isWhole
     }
 #endif
 }
@@ -685,6 +751,9 @@ enum DulcetShelfPageMetrics {
     static let firstPicturesLimit: Duration = .milliseconds(100)
     /// How long a page that is not on screen yet waits for its first pictures.
     static let pictureLimit: Duration = .milliseconds(350)
+    /// How long a page is at rest before it is written down, and how often it looks for its last pictures.
+    static let keepingDelay: Duration = .milliseconds(1_500)
+    static let keepingTries = 6
     static let refreshCheck: Duration = .milliseconds(400)
     static let refreshLimit: Duration = .seconds(8)
     /// More shelves than any first screen shows.

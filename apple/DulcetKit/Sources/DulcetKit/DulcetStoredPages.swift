@@ -11,6 +11,7 @@ public final class DulcetStoredPages: @unchecked Sendable {
     private var expected: Set<DulcetLibraryQuery>
     private var isDone = false
     private var waiting: [@Sendable () -> Void] = []
+    private var decoded: [DulcetStoredArtwork.Picture] = []
 
     public init(_ queries: [DulcetLibraryQuery]) { expected = Set(queries) }
 
@@ -22,6 +23,14 @@ public final class DulcetStoredPages: @unchecked Sendable {
             return expected.isEmpty
         }
     }
+
+    /// Ready to be drawn. Only a page's own file has them.
+    var pictures: [DulcetStoredArtwork.Picture] {
+        get { lock.withLock { decoded } }
+        set { lock.withLock { decoded = newValue } }
+    }
+
+    func put(_ window: DulcetLibraryWindow, for query: DulcetLibraryQuery) { lock.withLock { windows[query] = window } }
 
     /// More to read before this is finished, chosen from what came first.
     public func expect(_ queries: [DulcetLibraryQuery]) { lock.withLock { expected.formUnion(queries) } }

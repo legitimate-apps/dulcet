@@ -362,6 +362,10 @@ public final class DulcetLibrarySession {
     /// Home and New, made with each reader so that neither starts empty when the device has it.
     private(set) var homePage: DulcetShelfPageModel?
     private(set) var newPage: DulcetShelfPageModel?
+#if os(iOS) || os(macOS)
+    /// Where both are kept for the next start. Nil keeps nothing.
+    @ObservationIgnored public var pageFiles: DulcetPageFiles?
+#endif
 
     /// What was played here and the server's Recently Played may not say yet.
     @ObservationIgnored private(set) var playedAlbums = DulcetPlayedAlbums()
@@ -583,6 +587,10 @@ public final class DulcetLibrarySession {
         }
     }
 
+#if os(iOS) || os(macOS)
+    func shows(_ page: DulcetShelfPageModel) -> Bool { page === homePage || page === newPage }
+#endif
+
     private func openPages(storedFirst: Bool, reader: any DulcetLibraryReading) {
         let home = DulcetShelfPageModel(kind: .home, session: self)
 #if os(tvOS)
@@ -592,8 +600,8 @@ public final class DulcetLibrarySession {
         let new = DulcetShelfPageModel(kind: .new, session: self)
         if storedFirst, let reader = reader as? any DulcetStoredPageReading {
             let stored = reader.readStoredPages(DulcetShelfPageModel.storedQueries(.home), then: DulcetShelfPageModel.storedQueries(.new))
-            home.start(from: stored.0)
-            new.start(from: stored.1)
+            home.start(from: account.flatMap { pageFiles?.read(home.fileName, account: $0) } ?? stored.0)
+            new.start(from: account.flatMap { pageFiles?.read(new.fileName, account: $0) } ?? stored.1)
         } else {
             for page in [home, new] { page.startEmpty() }
         }
@@ -621,6 +629,10 @@ public final class DulcetLibrarySession {
     /// Closes the reader. `completion` runs once its thread has stopped, which is when the
     /// account's rows may be deleted (§14.7 step 6).
     public func close(completion: @escaping @MainActor () -> Void = {}) {
+#if os(iOS) || os(macOS)
+        // Closing is what comes before an account's rows are deleted.
+        pageFiles?.removeAll()
+#endif
         // A reader waiting for the previous one to close is never made.
         awaitingOpen = nil
 #if os(macOS)
