@@ -24,5 +24,22 @@ struct MacSongTableTests {
         #expect(DulcetMacSongColumn.descriptor(for: "releaseDate") == nil, "no heading stands for it")
         #expect(DulcetMacSongColumn.descriptor(for: "server") == nil)
     }
+
+    @Test func aSongIsFoundByEveryWordInAnyNameItsRowShows() {
+        let songs = [song("1", "Déjà Vu", "Beyoncé", "B'Day"), song("2", "Halo", "Beyoncé", "I Am..."), song("3", "Vudu", nil, nil)]
+        let found = { (typed: String) in DulcetMacTypedWords(typed).find(in: songs).map(\.id.rawID) }
+        #expect(found("  ") == ["1", "2", "3"], "nothing typed hides nothing")
+        #expect(found("VU") == ["1", "3"])
+        #expect(found("beyonce vu") == ["1"], "one word in the title, one in the artist")
+        #expect(found("halo day").isEmpty)
+    }
+
+    private func song(_ raw: String, _ title: String, _ artist: String?, _ album: String?) -> DulcetReaderItem {
+        DulcetReaderItem(kind: "track", providerInstanceID: "server", rawID: raw, title: title, artistName: artist, artistRawID: nil,
+                         albumTitle: album, albumRawID: nil, year: nil, genre: nil,
+                         durationMilliseconds: nil, songCount: nil, albumCount: nil, discNumber: nil, trackNumber: nil,
+                         sourceContainer: nil, artworkKey: nil, owner: nil, favourite: nil, rating: nil, playCount: nil,
+                         playability: nil, detailComplete: true, metadataMissing: false, local: false)!
+    }
 }
 #endif

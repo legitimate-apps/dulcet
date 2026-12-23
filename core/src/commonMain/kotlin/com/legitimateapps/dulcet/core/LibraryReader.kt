@@ -1638,6 +1638,10 @@ internal sealed interface LibraryQuery {
     data object ShuffleSongs : LibraryQuery
     data object Starred : LibraryQuery
     data class Songs(val sort: String = "title", val filter: String = "") : LibraryQuery
+    /** The songs the server finds for what is typed on Songs, all of them, in its order (§18.6). */
+    data class SongsFound(val text: String) : LibraryQuery
+    /** The albums the server finds for what is typed on Albums. */
+    data class AlbumsFound(val text: String) : LibraryQuery
     data object Downloaded : LibraryQuery
     /** Downloaded, browsed by album, artist or playlist: each derived from the downloaded songs. */
     data object DownloadedAlbums : LibraryQuery

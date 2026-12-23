@@ -869,6 +869,8 @@ internal fun AppleLibraryWindowRequest.toTarget(): AppleLibraryWindowTarget {
         "shuffleSongs" -> AppleLibraryWindowTarget.Screen(LibraryQuery.ShuffleSongs)
         "starred" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Starred)
         "songs" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Songs(listType ?: "title", genre ?: ""))
+        "songs.found" -> AppleLibraryWindowTarget.Screen(LibraryQuery.SongsFound(requireNotNull(genre?.takeIf { it.isNotBlank() }) { "missing text" }))
+        "albums.found" -> AppleLibraryWindowTarget.Screen(LibraryQuery.AlbumsFound(requireNotNull(genre?.takeIf { it.isNotBlank() }) { "missing text" }))
         "downloaded" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Downloaded)
         "downloaded.albums" -> AppleLibraryWindowTarget.Screen(LibraryQuery.DownloadedAlbums)
         "downloaded.artists" -> AppleLibraryWindowTarget.Screen(LibraryQuery.DownloadedArtists)

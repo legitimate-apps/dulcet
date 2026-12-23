@@ -1,0 +1,198 @@
+#if os(macOS)
+import SwiftUI
+
+/// What was typed into a page's find field: a row is found by every word, anywhere in the names it shows.
+struct DulcetMacTypedWords: Equatable {
+    let text: String
+    private let words: [Substring]
+
+    init(_ typed: String) {
+        text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        words = Self.folded(text).split(whereSeparator: \.isWhitespace)
+    }
+
+    var isEmpty: Bool { words.isEmpty }
+    /// One Latin letter finds nothing on some servers and nearly everything on the others.
+    var isEnoughForServer: Bool { text.count > 1 || text.unicodeScalars.contains { $0.value > 0x24F } }
+
+    func find(in items: [DulcetReaderItem]) -> [DulcetReaderItem] {
+        isEmpty ? items : items.filter { matches(Self.names(of: $0)) }
+    }
+
+    fileprivate func matches(_ names: String) -> Bool { words.allSatisfy { names.contains($0) } }
+
+    fileprivate static func names(of item: DulcetReaderItem) -> String {
+        folded([item.displayTitle, item.artistName, item.albumTitle].compactMap { $0 }.joined(separator: "\n"))
+    }
+
+    private static func folded(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+    }
+}
+
+/// The names of a long list, made ready once and not again for every letter typed.
+@MainActor
+final class DulcetMacFoundSongs {
+    private var sequence: Int?
+    private var names: [String] = []
+
+    func find(_ typed: DulcetMacTypedWords, in window: DulcetLibraryWindow) -> [DulcetReaderItem] {
+        if sequence != window.sequence || names.count != window.items.count {
+            names = window.items.map(DulcetMacTypedWords.names(of:))
+            sequence = window.sequence
+        }
+        return zip(window.items, names).filter { typed.matches($0.1) }.map(\.0)
+    }
+}
+
+/// The find field of the page on screen, for Command-F.
+struct DulcetMacFindInPage {
+    let id: UUID
+    let title: String
+    let focus: () -> Void
+}
+
+extension View {
+    /// "Find in Songs", at the end of the toolbar, as in Music.
+    func dulcetMacFind(_ text: Binding<String>, title: String) -> some View {
+        modifier(DulcetMacFindField(text: text, title: title))
+    }
+}
+
+private struct DulcetMacFindField: ViewModifier {
+    @Environment(DulcetPresentationStore.self) private var store
+    @Binding var text: String
+    let title: String
+    @State private var isPresented = false
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .searchable(text: $text, isPresented: $isPresented, placement: .toolbar, prompt: Text(title))
+            .onAppear { store.findInPage = DulcetMacFindInPage(id: id, title: title) { isPresented = true } }
+            .onDisappear { if store.findInPage?.id == id { store.findInPage = nil } }
+    }
+}
+
+/// What the server finds for the typed words, in a list too long to be all here. The last answer stays
+/// until the next one arrives.
+struct DulcetMacServerFind<Content: View>: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let typed: DulcetMacTypedWords
+    let query: (String) -> DulcetLibraryQuery
+    @ViewBuilder let content: (DulcetLibraryWindowModel, DulcetLibraryWindow) -> Content
+    @State private var asked: DulcetLibraryWindowModel?
+    @State private var answered: DulcetLibraryWindowModel?
+
+    var body: some View {
+        Group {
+            if let answered, let window = answered.window {
+                if case let .unavailable(reason) = window.freshness, window.items.isEmpty {
+                    DulcetReaderUnavailableView(reason: reason, subject: .list)
+                } else if window.items.isEmpty {
+                    DulcetMacNothingFound()
+                } else {
+                    content(answered, window).id(ObjectIdentifier(answered))
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task(id: typed) {
+            // Asked once the typing pauses, not for every letter.
+            try? await Task.sleep(for: .milliseconds(asked == nil ? 150 : 300))
+            guard !Task.isCancelled, let session = store.librarySession else { return }
+            if asked !== answered { asked?.close() }
+            let model = DulcetLibraryWindowModel(query: query(typed.text))
+            model.open(in: session)
+            asked = model
+            takeAnswer()
+        }
+        .onChange(of: asked?.window) { _, _ in takeAnswer() }
+        .onDisappear {
+            asked?.close()
+            answered?.close()
+        }
+        .onAppear {
+            guard let session = store.librarySession else { return }
+            answered?.open(in: session)
+        }
+    }
+
+    private func takeAnswer() {
+        guard let asked, asked !== answered, let window = asked.window,
+              !window.items.isEmpty || (window.freshness != .loading && window.itemsState != .loading) else { return }
+        answered?.close()
+        answered = asked
+    }
+}
+
+struct DulcetMacNothingFound: View {
+    var body: some View {
+        DulcetStateMessage(symbol: "magnifyingglass", title: DulcetStrings.searchEmptyTitle)
+            .accessibilityIdentifier("dulcet.find.empty")
+    }
+}
+
+// MARK: - Songs
+
+/// Songs on the Mac: the table, and in the toolbar the field that finds in it.
+struct DulcetMacSongsPage: View {
+    let model: DulcetLibraryWindowModel
+    let window: DulcetLibraryWindow
+    let title: String
+    @State private var text = ""
+    @State private var found = DulcetMacFoundSongs()
+
+    private var holdsEverySong: Bool { window.leadingOffset == 0 && !window.growsAtEnd }
+
+    var body: some View {
+        let typed = DulcetMacTypedWords(text)
+        Group {
+            if typed.isEmpty || (!holdsEverySong && !typed.isEnoughForServer) {
+                DulcetMacSongTable(model: model, window: window, sourceName: title)
+            } else if holdsEverySong {
+                let songs = found.find(typed, in: window)
+                if songs.isEmpty {
+                    DulcetMacNothingFound()
+                } else {
+                    DulcetMacSongTable(model: model, window: window, sourceName: title, found: songs, typed: typed.text)
+                }
+            } else {
+                DulcetMacServerFind(typed: typed, query: { .songsFound($0) }) { model, window in
+                    DulcetMacSongTable(model: model, window: window, sourceName: title)
+                }
+            }
+        }
+        .dulcetMacFind($text, title: DulcetStrings.findInSongs)
+    }
+}
+
+// MARK: - Albums
+
+/// Albums on the Mac: the grid, and in the toolbar the field that finds in it.
+struct DulcetMacAlbumsPage: View {
+    let type: DulcetAlbumListType
+    let title: String
+    @State private var text = ""
+
+    var body: some View {
+        let typed = DulcetMacTypedWords(text)
+        Group {
+            if typed.isEmpty || !typed.isEnoughForServer {
+                DulcetReaderAlbumGridView(type: type, title: title, category: "albums").id(type)
+            } else {
+                DulcetMacServerFind(typed: typed, query: { .albumsFound($0) }) { model, _ in
+                    DulcetReaderPage(title: title, windowModel: model) { width in
+                        DulcetReaderListBody(model: model) { _ in
+                            DulcetReaderGrid(model: model, width: width, showsLibraryQuickActions: true)
+                        }
+                    }
+                }
+            }
+        }
+        .dulcetNavigationTitle(title)
+        .dulcetMacFind($text, title: DulcetStrings.findInAlbums)
+    }
+}
+#endif

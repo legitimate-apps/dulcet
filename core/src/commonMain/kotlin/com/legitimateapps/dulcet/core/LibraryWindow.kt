@@ -472,17 +472,28 @@ internal data class ListRequestSpec(
                     ParsedList(tracks.map { t -> CacheListMember(CacheItemKind.Track, t.rawId) }, CacheEntities(tracks = tracks))
                 }
             }
-            is LibraryQuery.Songs -> {
-                val parameters = mapOf("query" to "", "artistCount" to "0", "albumCount" to "0")
-                ListRequestSpec("search3", parameters, canonicalListKey("search3", parameters), true, "songCount", null, offsetParameter = "songOffset", parse = {
-                    val tracks = parseReaderAllSongs(it)
-                    ParsedList(tracks.map { t -> CacheListMember(CacheItemKind.Track, t.rawId) }, CacheEntities(tracks = tracks))
+            is LibraryQuery.Songs -> songsNamed("")
+            is LibraryQuery.SongsFound -> songsNamed(query.text)
+            is LibraryQuery.AlbumsFound -> {
+                val parameters = mapOf("query" to query.text, "artistCount" to "0", "songCount" to "0")
+                ListRequestSpec("search3", parameters, canonicalListKey("search3", parameters), true, "albumCount", null, offsetParameter = "albumOffset", parse = {
+                    val albums = parseReaderFoundAlbums(it)
+                    ParsedList(albums.map { a -> CacheListMember(CacheItemKind.Album, a.rawId) }, CacheEntities(albums = albums))
                 })
             }
             LibraryQuery.Downloaded, LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedArtists, LibraryQuery.DownloadedPlaylists,
             LibraryQuery.Pinned, is LibraryQuery.ArtistTopSongs,
             is LibraryQuery.Album, is LibraryQuery.Artist, is LibraryQuery.Playlist ->
                 error("a detail query is not a list")
+        }
+
+        /** Every song whose words hold [text]; with none, every song. */
+        private fun songsNamed(text: String): ListRequestSpec {
+            val parameters = mapOf("query" to text, "artistCount" to "0", "albumCount" to "0")
+            return ListRequestSpec("search3", parameters, canonicalListKey("search3", parameters), true, "songCount", null, offsetParameter = "songOffset", parse = {
+                val tracks = parseReaderAllSongs(it)
+                ParsedList(tracks.map { t -> CacheListMember(CacheItemKind.Track, t.rawId) }, CacheEntities(tracks = tracks))
+            })
         }
 
         fun homeRow(row: LibraryHomeRow, homeRowSize: Int): ListRequestSpec = when (row) {
@@ -1795,7 +1806,7 @@ internal class ListWindow(
             !reader.online ||
             reader.serverUnreachable ||
             failure is DomainError.Transport ||
-            (query is LibraryQuery.Songs && failure != null)
+            ((query is LibraryQuery.Songs || query is LibraryQuery.SongsFound || query is LibraryQuery.AlbumsFound) && failure != null)
         ) {
             when (val current = query) {
                 is LibraryQuery.AlbumList -> cache.localAlbums().let { albums ->
@@ -1813,14 +1824,20 @@ internal class ListWindow(
                         items
                     }
                 }
+                is LibraryQuery.AlbumsFound -> cache.localAlbums().let { albums ->
+                    val members = albums.map { CacheListMember(CacheItemKind.Album, it.record.rawId) }
+                    val pending = reader.overlay.pending(cache.serverId, members.toSet())
+                    albums.zip(members) { album, member -> album.toItem(pending[member]) }.filter { it.hasEveryWordOf(current.text) }
+                }
                 is LibraryQuery.Artists -> cache.localArtists().let { artists ->
                     val members = artists.map { CacheListMember(CacheItemKind.Artist, it.record.rawId) }
                     val pending = reader.overlay.pending(cache.serverId, members.toSet())
                     artists.zip(members) { artist, member -> artist.toItem(pending[member]) }
                 }
-                is LibraryQuery.Songs -> {
+                is LibraryQuery.Songs, is LibraryQuery.SongsFound -> {
                     val rows = cache.localTracks().mapIndexed { index, t -> CachedListRow(index, CacheItemKind.Track, track = t) }
-                    itemsOf(rows, true).first
+                    val songs = itemsOf(rows, true).first
+                    if (current is LibraryQuery.SongsFound) songs.filter { it.hasEveryWordOf(current.text) } else songs
                 }
                 // Never read, offline: only playlists created on this device can be shown.
                 LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> reader.playlistOverlay.overlayList(emptyList())

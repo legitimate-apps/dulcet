@@ -2382,8 +2382,12 @@ struct DulcetReaderAlbumsView: View {
     }
 
     var body: some View {
+#if os(macOS)
+        DulcetMacAlbumsPage(type: sort, title: title)
+#else
         DulcetReaderAlbumGridView(type: sort, title: title, category: "albums")
             .id(sort)
+#endif
     }
 }
 

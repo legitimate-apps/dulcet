@@ -535,6 +535,9 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case albums(DulcetAlbumListType)
     case artists
     case songs
+    /// The songs and the albums the server finds for what is typed on their pages.
+    case songsFound(String)
+    case albumsFound(String)
     case shuffleSongs
     case downloaded
     /// Downloaded, browsed by album, artist or playlist (spec §14.5.2).
@@ -573,6 +576,8 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case let .albums(type): ("albumList", nil, type.rawValue, nil)
         case .artists: ("artists", nil, nil, nil)
         case .songs: ("songs", nil, nil, nil)
+        case let .songsFound(text): ("songs.found", nil, nil, text)
+        case let .albumsFound(text): ("albums.found", nil, nil, text)
         case .shuffleSongs: ("shuffleSongs", nil, nil, nil)
         case .downloaded: ("downloaded", nil, nil, nil)
         case .downloadedAlbums: ("downloaded.albums", nil, nil, nil)

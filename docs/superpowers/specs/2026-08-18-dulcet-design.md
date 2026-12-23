@@ -8704,6 +8704,13 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — Songs, Albums, Artists and All Playlists are searched on their own page on the Mac (§16.9,
+§18.6).** Each has a field in its toolbar, "Find in Songs", and Command-F goes there; on other pages it goes
+to Search. A row is found by every typed word, anywhere in the names it shows. Artists, All Playlists and a
+library's songs that are all here answer at once. Albums and a longer list of songs ask the server for its
+own search, read page after page to the last match, from the second letter on (OBSERVED: Navidrome 0.63.2
+answers one Latin letter with nothing). Without the server they look through what this Mac has seen.
+
 **2026-12-23 — All Playlists on the Mac is a grid of covers (§18.6).** The order is chosen in the toolbar,
 where New Playlist is too. The page reads every playlist: a filter saved by an earlier version hides nothing.
 

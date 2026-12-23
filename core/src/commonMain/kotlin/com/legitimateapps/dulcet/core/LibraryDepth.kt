@@ -286,6 +286,18 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
     override fun setViewport(firstIndex: Int, lastIndex: Int) { reader.checkConfined() }
 }
 
+/** Whether every word of [text] is somewhere in the names a row shows, as the server's search matches them. */
+internal fun LibraryItem.hasEveryWordOf(text: String): Boolean {
+    val names = normalizeSearchText(when (this) {
+        is LibraryItem.Track -> listOfNotNull(title, artistName, albumTitle).joinToString("\n")
+        is LibraryItem.Album -> listOfNotNull(title, artistName).joinToString("\n")
+        is LibraryItem.Artist -> name
+        is LibraryItem.Playlist -> name
+        is LibraryItem.Genre -> rawId
+    })
+    return normalizeSearchText(text).split(' ').all { it in names }
+}
+
 internal fun String.isReleaseDateSort(): Boolean = lowercase() in setOf("year", "releasedate", "byyear")
 
 /** The sort and filter in force for [category]: the person's saved choice, or what the screen opened with. */

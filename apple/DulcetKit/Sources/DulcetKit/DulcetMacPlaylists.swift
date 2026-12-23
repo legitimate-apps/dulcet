@@ -5,16 +5,23 @@ import SwiftUI
 struct DulcetMacPlaylistsPage: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var naming = false
+    @State private var text = ""
 
     var body: some View {
         DulcetReaderScreen(query: .playlists, showsDestinationStatus: true) { model in
             DulcetReaderPage(title: DulcetStrings.playlistsAll) { width in
                 DulcetReaderListBody(model: model, emptyState: emptyState) { window in
-                    DulcetArtworkGrid(items: window.items, width: width) { item, _, size in
-                        DulcetReaderTile(item: item, width: size, titleLineLimit: 2)
+                    let found = DulcetMacTypedWords(text).find(in: window.items)
+                    if found.isEmpty, !window.items.isEmpty {
+                        DulcetMacNothingFound()
+                    } else {
+                        DulcetArtworkGrid(items: found, width: width) { item, _, size in
+                            DulcetReaderTile(item: item, width: size, titleLineLimit: 2)
+                        }
                     }
                 }
             }
+            .dulcetMacFind($text, title: DulcetStrings.findInPlaylists)
             .toolbar {
                 if store.playlistEditor != nil {
                     ToolbarItem(placement: .primaryAction) {

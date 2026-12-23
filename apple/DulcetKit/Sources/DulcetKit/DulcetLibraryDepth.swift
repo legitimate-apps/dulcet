@@ -425,7 +425,7 @@ struct DulcetLibrarySongsPage: View {
         DulcetReaderScreen(query: downloaded ? .downloaded : .songs, showsDestinationStatus: !scrollsStatus) { model in
 #if os(macOS)
             if !downloaded, let window = model.window, window.hasContent {
-                DulcetMacSongTable(model: model, window: window, sourceName: title)
+                DulcetMacSongsPage(model: model, window: window, title: title)
                     .dulcetNavigationTitle(title)
                     .toolbar {
                         ToolbarItem(placement: .primaryAction) { shuffleAll(model).labelStyle(.iconOnly) }

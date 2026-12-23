@@ -11,6 +11,7 @@ struct DulcetMacArtistColumns: View {
     /// The artist whose page is open. It follows the choice once the arrow keys come to rest: every page
     /// passed on the way would be read from the server.
     @State private var shown: DulcetProviderItemID?
+    @State private var text = ""
 
     var body: some View {
         GeometryReader { geometry in
@@ -23,6 +24,7 @@ struct DulcetMacArtistColumns: View {
         .background(Color.dulcetWindow)
         .dulcetForeground(.primaryTextOnWindow)
         .dulcetNavigationTitle(title)
+        .dulcetMacFind($text, title: DulcetStrings.findInArtists)
         .task(id: chosen) {
             guard let chosen, chosen != shown else { return }
             if shown != nil { try? await Task.sleep(for: .milliseconds(150)) }
@@ -34,12 +36,14 @@ struct DulcetMacArtistColumns: View {
 
     private var list: some View {
         ScrollViewReader { proxy in
-            List(artists, selection: $chosen) { artist in
+            let found = DulcetMacTypedWords(text).find(in: artists)
+            List(found, selection: $chosen) { artist in
                 DulcetMacArtistRow(artist: artist)
                     .typeSelectEquivalent(Text(verbatim: artist.displayTitle))
                     .contextMenu { DulcetReaderItemMenuItems(item: artist) }
             }
             .listStyle(.inset)
+            .overlay { if found.isEmpty { DulcetMacNothingFound() } }
             .scrollContentBackground(.hidden)
             .accessibilityLabel(title)
             .accessibilityIdentifier("dulcet.artists.list")
