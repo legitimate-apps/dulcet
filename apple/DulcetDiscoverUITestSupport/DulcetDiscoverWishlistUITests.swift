@@ -1405,6 +1405,133 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         try capture("Shelves-iPad-Compact-Back")
         XCUIDevice.shared.orientation = .portrait
     }
+    /// Drags the bottom right corner in, so the app gets the compact tab bar.
+    private func narrowWindow() {
+        let window = app.windows.firstMatch
+        let frame = window.frame
+        guard frame.width > 600 else { return }
+        let origin = window.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: frame.width - 4, dy: frame.height - 4))
+            .press(forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: 590, dy: frame.height - 20)))
+        let narrow = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.frame.width > 0 && window.frame.width <= 600
+        }, object: window)
+        XCTAssertEqual(XCTWaiter.wait(for: [narrow], timeout: 30), .completed, "The window must be narrow here")
+    }
+    /// Checks an open page narrow, wide, narrow again and, when asked, turned both ways while wide. Every loss is
+    /// noted and the tour goes on, so that one run tells which pages are lost and which way.
+    private func holds(_ name: String, turning: Bool = false, _ shows: () -> Bool) throws {
+        func check(_ size: String) throws {
+            let kept = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in shows() }, object: nil)
+            let ok = XCTWaiter.wait(for: [kept], timeout: size == "opened" ? 30 : 10) == .completed
+            print("DISCOVER_HOLD page=\(name) size=\(size) window=\(app.windows.firstMatch.frame.size) kept=\(ok)")
+            if !ok || size == "wide" || size == "narrow-again" { try capture("Hold-\(name)-\(size)" + (ok ? "" : "-LOST")) }
+            if !ok { lost.append(name + " " + size) }
+        }
+        narrowWindow(); try check("opened")
+        widenWindow(); try check("wide")
+        if turning {
+            XCUIDevice.shared.orientation = .portrait; try check("upright")
+            XCUIDevice.shared.orientation = .landscapeLeft; try check("turned-back")
+        }
+        narrowWindow(); try check("narrow-again")
+    }
+    private var lost: [String] = []
+    private func showsText(_ identifier: String, _ label: String) -> Bool {
+        let text = app.staticTexts[identifier].firstMatch
+        return text.exists && text.label == label && text.isHittable
+    }
+    private func showsResults(_ query: String) -> Bool {
+        let everywhere = app.buttons["Everywhere"].firstMatch
+        let field = dulcetSearchField(in: app, identifier: "discover.query")
+        return everywhere.exists && everywhere.isSelected && field.exists && field.value as? String == query
+    }
+    private func goBack() {
+        let back = app.navigationBars.buttons["BackButton"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 10) && back.isHittable); activate(back)
+    }
+    func testIPadOpenPagesAndTypedTextSurviveNarrowWideAndTurning() throws {
+        XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
+        useFullWindow()
+        try prepareOnce()
+        let found = try XCTUnwrap(rest("getAlbumList2", params: ["type": "alphabeticalByName", "size": "100"])["albumList2"] as? [String: Any])
+        let albumId = try XCTUnwrap((found["album"] as? [[String: Any]])?.first { $0["name"] as? String == "Fixture Album 00" }?["id"] as? String)
+        let songs = try XCTUnwrap((rest("getAlbum", params: ["id": albumId])["album"] as? [String: Any])?["song"] as? [[String: Any]])
+        _ = try rest("createPlaylist", params: ["name": "Window Playlist", "songId": try XCTUnwrap(songs.first?["id"] as? String)])
+        try launch(navigationReceipts: true)
+
+        // Search: the scope, the text and a page two levels deep.
+        narrowWindow(); try search()
+        _ = item("album", 200)
+        try holds("Search-results") { self.showsResults("Fixture") }
+        activate(item("artist", 100))
+        XCTAssertTrue(app.staticTexts["discover.artist.title"].waitForExistence(timeout: 30))
+        activate(item("album", 200))
+        try holds("Search-artist-album", turning: true) { self.showsText("discover.album.title", "Fixture Album 00") }
+        if app.staticTexts["discover.album.title"].exists {
+            goBack(); XCTAssertTrue(app.staticTexts["discover.artist.title"].waitForExistence(timeout: 15))
+            goBack(); XCTAssertTrue(item("album", 200).waitForExistence(timeout: 15))
+        } else { try search() }
+        XCTAssertTrue(showsResults("Fixture"), "Back must return to the same results")
+
+        // Library: an album, and the artist opened from it.
+        activate(item("album", 200))
+        let open = app.buttons["discover.openLibrary"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 30)); reveal(open, inViewport: true); activate(open)
+        try holds("Library-album", turning: true) { self.showsText("dulcet.album.title", "Fixture Album 00") }
+        activate(app.buttons["dulcet.album.artist"].firstMatch)
+        try holds("Library-album-artist") { self.showsText("dulcet.artist.title", "Fixture Artist") }
+
+        // A playlist from Library's own rows, and a name half typed into the new playlist prompt.
+        select("library")
+        let playlists = app.descendants(matching: .any)["dulcet.myLibrary.section.playlists"].firstMatch
+        if !playlists.waitForExistence(timeout: 5) { select("library") }
+        XCTAssertTrue(playlists.waitForExistence(timeout: 15)); reveal(playlists, inViewport: true); activate(playlists)
+        let new = app.buttons["dulcet.playlists.new"].firstMatch
+        XCTAssertTrue(new.waitForExistence(timeout: 15)); activate(new)
+        let name = app.textFields["dulcet.playlist.name"].firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 10)); activate(name); name.typeText("Half a na")
+        try holds("Playlist-name") { name.exists && name.value as? String == "Half a na" }
+        if app.alerts.buttons["Cancel"].firstMatch.exists { activate(app.alerts.buttons["Cancel"].firstMatch) }
+        let playlist = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Window Playlist")).firstMatch
+        XCTAssertTrue(playlist.waitForExistence(timeout: 15)); activate(playlist)
+        try holds("Library-playlist") { self.app.buttons["dulcet.playlist.play"].firstMatch.exists && self.app.navigationBars["Window Playlist"].exists }
+
+        // New and Home: the first page each one opens.
+        select("browse")
+        let card = app.buttons["dulcet.new.card.0"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 30)); activate(card)
+        let title = app.staticTexts["dulcet.album.title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 30))
+        let newTitle = title.label
+        try holds("New-album", turning: true) { self.showsText("dulcet.album.title", newTitle) }
+        activate(app.buttons["dulcet.album.play"].firstMatch)
+        let player = app.buttons["dulcet.mini-player.open"].firstMatch
+        XCTAssertTrue(player.waitForExistence(timeout: 30))
+        select("listenNow")
+        let played = app.buttons["dulcet.library.album"].firstMatch
+        if played.waitForExistence(timeout: 45) {
+            activate(played); XCTAssertTrue(title.waitForExistence(timeout: 30))
+            let homeTitle = title.label
+            try holds("Home-album") { self.showsText("dulcet.album.title", homeTitle) }
+        } else { print("DISCOVER_HOLD page=Home-album size=opened kept=unavailable: " + app.debugDescription) }
+
+        // The two sheets, then every tab once more: nothing above may have reset another tab.
+        activate(player)
+        try holds("Now-Playing") { self.app.buttons["dulcet.now-playing.play-pause"].firstMatch.isHittable }
+        app.swipeDown(velocity: .fast)
+        if app.buttons["dulcet.now-playing.play-pause"].firstMatch.waitForExistence(timeout: 2), app.buttons["dulcet.now-playing.play-pause"].firstMatch.isHittable { app.swipeDown(velocity: .fast) }
+        select("settings")
+        try holds("Account") { self.app.buttons["dulcet.account.close"].firstMatch.isHittable }
+
+        // The largest text, where a narrow window keeps Search's field in the page.
+        app.terminate(); try launch(variant: "largest", navigationReceipts: true)
+        narrowWindow(); try search()
+        try holds("Search-results-largest") { self.showsResults("Fixture") }
+        activate(item("album", 200))
+        try holds("Search-album-largest", turning: true) { self.showsText("discover.album.title", "Fixture Album 00") }
+        XCTAssertEqual(lost, [], "Every open page, scope and typed text must survive the window's sizes")
+    }
     func testEverywhereQueryPagesAndHeldRouting() throws { try everywherePagesAndHeldRouting() }
     func testOfflineWishRelaunchRemoveAndScanArrival() throws { try offlineWishRelaunchRemoveAndScanArrival() }
     func testBusyStaleAndNavidromeControl() throws { try busyStaleAndNavidromeControl() }
