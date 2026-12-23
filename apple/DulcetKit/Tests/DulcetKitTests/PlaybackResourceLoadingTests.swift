@@ -1172,9 +1172,9 @@ struct ChunkedMediaTransferTests {
 
     @Test
     func activeTransfersCanLastLongerThanTheirIdleTimeout() async throws {
-        // 21 bytes, one every 0.12 s: longer in all than the idle timeout, with room for a loaded test Mac
-        // to hold one byte back. At 0.3 s a pause of two bytes' time already failed it on hosted runners.
-        let timeout = 1.5
+        // The body takes about 1.3 s, longer than the idle timeout, and each pause is an eighth of it. At
+        // 0.3 s one late piece on a loaded test Mac was enough to fail.
+        let timeout = 1.0
         let server = try ChunkedMediaServer(ending: .complete, trickleInterval: 0.12)
         defer { server.stop() }
         let resource = DulcetURLSessionPlaybackResource(expectedContainer: .mp3,
