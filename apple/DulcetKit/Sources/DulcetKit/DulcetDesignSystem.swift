@@ -125,7 +125,7 @@ extension DulcetMetrics {
     /// Lyrics or Up Next beside a page on the Mac.
     static let macSidePanelMinWidth: CGFloat = 220
     static let macSidePanelMaxWidth: CGFloat = 360
-    static let macSidePanelShare: CGFloat = 0.27
+    static let macSidePanelShare: CGFloat = 0.21
     /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
 

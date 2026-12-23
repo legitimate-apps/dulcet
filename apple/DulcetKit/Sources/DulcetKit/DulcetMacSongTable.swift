@@ -172,6 +172,7 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         if scroll.contentInsets.bottom != bottomInset {
             scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: bottomInset, right: 0)
+            scroll.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
         }
         let coordinator = context.coordinator
         coordinator.sourceName = sourceName
@@ -204,6 +205,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     private var revealed: DulcetProviderItemID?
     /// The table is being changed to match the reader, so what it reports is not the person's.
     private var isMatching = false
+    private var fittedWidth: CGFloat = 0
     /// A letter was typed for a name that is not read yet: the row the reader finds takes the selection.
     private var awaitsLetter = false
 
@@ -223,6 +225,9 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         table.menuForRow = { [weak self] row, event in self?.menu(forRow: row, event: event) }
         scroll.addSubview(menuHost, positioned: .below, relativeTo: nil)
         scroll.contentView.postsBoundsChangedNotifications = true
+        scroll.contentView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(resized),
+                                               name: NSView.frameDidChangeNotification, object: scroll.contentView)
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
     }
@@ -329,6 +334,14 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         model.showsRows(rows)
     }
 
+    /// The columns fill the page, and all of them stay in view when it gets narrower.
+    @objc private func resized() {
+        guard let table, let width = scroll?.contentView.bounds.width, width > 0, width != fittedWidth else { return }
+        fittedWidth = width
+        table.sizeToFit()
+        scrolled()
+    }
+
     /// Goes to a letter the reader found. Holding a place is this table's own work.
     fileprivate func follow(_ request: DulcetListAnchorRequest?) {
         guard let request, request.isChosen, request != followed, let table,
@@ -384,6 +397,8 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         }
         return cell
     }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { DulcetMacSongRowView() }
 
     // MARK: Choosing and playing
 
@@ -578,6 +593,14 @@ final class DulcetMacSongNSTableView: NSTableView {
     }
 }
 
+/// A selected row takes the app's accent while the keyboard is in the table, as in every other list.
+private final class DulcetMacSongRowView: NSTableRowView {
+    override func drawSelection(in dirtyRect: NSRect) {
+        (isEmphasized ? DulcetContrastColor.accent : .unemphasizedSelectedContentBackgroundColor).setFill()
+        dirtyRect.intersection(bounds).fill()
+    }
+}
+
 /// One column of a song: its words, and beside a title what is playing and what is on this Mac.
 private final class DulcetMacSongCell: NSTableCellView {
     enum Playing { case playing, paused }
@@ -585,6 +608,7 @@ private final class DulcetMacSongCell: NSTableCellView {
     private let label = NSTextField(labelWithString: String())
     private let playing = NSImageView()
     private let download = NSImageView()
+    private var isAvailable = true
 
     init() {
         super.init(frame: .zero)
@@ -595,8 +619,7 @@ private final class DulcetMacSongCell: NSTableCellView {
         for view in [label, playing, download] { addSubview(view) }
         playing.isHidden = true
         download.isHidden = true
-        playing.contentTintColor = .controlAccentColor
-        download.contentTintColor = .secondaryLabelColor
+        color()
     }
 
     @available(*, unavailable)
@@ -607,7 +630,8 @@ private final class DulcetMacSongCell: NSTableCellView {
         label.alignment = isNumber ? .right : .left
         let font = isNumber ? NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .regular) : NSFont.systemFont(ofSize: fontSize)
         if label.font != font { label.font = font }
-        label.textColor = isAvailable ? .labelColor : .secondaryLabelColor
+        self.isAvailable = isAvailable
+        color()
         needsLayout = true
     }
 
@@ -628,11 +652,16 @@ private final class DulcetMacSongCell: NSTableCellView {
     }
 
     override var backgroundStyle: NSView.BackgroundStyle {
-        didSet {
-            let isLit = backgroundStyle == .emphasized
-            playing.contentTintColor = isLit ? .alternateSelectedControlTextColor : .controlAccentColor
-            download.contentTintColor = isLit ? .alternateSelectedControlTextColor : .secondaryLabelColor
-        }
+        didSet { color() }
+    }
+
+    /// On the accent everything takes the window's colour, light on dark blue and dark on light blue.
+    private func color() {
+        let isLit = backgroundStyle == .emphasized
+        let secondary = DulcetContrastColor.secondaryText
+        label.textColor = isLit ? .windowBackgroundColor : isAvailable ? .labelColor : secondary
+        playing.contentTintColor = isLit ? .windowBackgroundColor : DulcetContrastColor.accent
+        download.contentTintColor = isLit ? .windowBackgroundColor : secondary
     }
 
     override func layout() {

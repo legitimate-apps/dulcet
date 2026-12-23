@@ -28,8 +28,8 @@ extension DulcetPresentationStore {
 /// The panel's column at the window's trailing edge. The player has its own lyrics and queue, so the
 /// column stands aside while the player shows.
 ///
-/// A plain column: SwiftUI's inspector around this split view's navigation stack kept the page it
-/// first showed, so the player opened behind an album (macOS 27.3).
+/// It stands beside the whole split view: a page pushed in the detail column covers anything else in
+/// that column (macOS 27.3), and an inspector there kept the page it first showed.
 struct DulcetMacSidePanelColumn: ViewModifier {
     let store: DulcetPresentationStore
     @State private var available: CGFloat = 0
