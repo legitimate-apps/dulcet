@@ -324,6 +324,16 @@ internal data class CachePlaylistRecord(
      * Null when the server did not say — never read as "editable" (spec §18.6).
      */
     val readonly: Boolean? = null,
+    /** The maker's name as people know them; [owner] is the account's. */
+    val ownerName: String? = null,
+    /** `dulcetLibrary` version 3, for the person asking; null when the server did not say. */
+    val inLibrary: Boolean? = null,
+    /** Someone shared it with this account by name. */
+    val shared: Boolean? = null,
+    val mayRename: Boolean? = null,
+    /** May flip [isPublic] from what it is now: put it in the Server Library, or take it out. */
+    val mayPublish: Boolean? = null,
+    val mayDelete: Boolean? = null,
 )
 
 /** Entities carried by one response, written with it in one transaction. */
@@ -816,6 +826,8 @@ internal class BoundSeenCache internal constructor(
                 playlist.durationMilliseconds, playlist.owner, playlist.artworkKey,
                 stamp.fetchedAtWall, stamp.fetchedEpoch, stamp.issueSeq, now(),
                 playlist.comment, playlist.isPublic?.toLong(), playlist.readonly?.toLong(),
+                playlist.ownerName, playlist.inLibrary?.toLong(), playlist.shared?.toLong(),
+                playlist.mayRename?.toLong(), playlist.mayPublish?.toLong(), playlist.mayDelete?.toLong(),
             )
             return true
         }
@@ -829,6 +841,12 @@ internal class BoundSeenCache internal constructor(
             comment = playlist.comment,
             is_public = playlist.isPublic?.toLong(),
             readonly = playlist.readonly?.toLong(),
+            owner_name = playlist.ownerName,
+            in_library = playlist.inLibrary?.toLong(),
+            shared = playlist.shared?.toLong(),
+            may_rename = playlist.mayRename?.toLong(),
+            may_publish = playlist.mayPublish?.toLong(),
+            may_delete = playlist.mayDelete?.toLong(),
             fetched_at_wall = stamp.fetchedAtWall,
             fetched_epoch = stamp.fetchedEpoch,
             issue_seq = stamp.issueSeq,
@@ -1703,6 +1721,8 @@ internal class BoundSeenCache internal constructor(
         CachePlaylistRecord(
             raw_id, name, song_count?.toInt(), duration_milliseconds, owner, artwork_key,
             comment, is_public?.let { it == 1L }, readonly?.let { it == 1L },
+            owner_name, in_library?.let { it == 1L }, shared?.let { it == 1L },
+            may_rename?.let { it == 1L }, may_publish?.let { it == 1L }, may_delete?.let { it == 1L },
         ),
         CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
         detailComplete = detail_complete == 1L,

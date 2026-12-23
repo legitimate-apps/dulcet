@@ -92,6 +92,17 @@ public class AppleLibraryReaderItem internal constructor(
     public val comment: String? = null,
     /** A playlist's visibility; null when the server did not say. */
     public val isPublic: Boolean? = null,
+    /** A playlist only: its maker's name as people know them; [owner] is the account's. */
+    public val ownerName: String? = null,
+    /** A playlist only: whose library it is in (§29.9). Where the server has one list, every playlist is in My Library. */
+    public val inMyLibrary: Boolean = false,
+    public val inServerLibrary: Boolean = false,
+    /** A playlist only: somebody else's, which the person can keep in My Library and let go again. */
+    public val keepable: Boolean = false,
+    public val mayRename: Boolean = false,
+    /** A playlist only: may be put in the Server Library, or taken out if it is there. */
+    public val mayPublish: Boolean = false,
+    public val mayDelete: Boolean = false,
     public val releaseTypes: String = "",
     public val originalReleaseDate: String? = null,
     public val discographyGroup: String = "albums",
@@ -419,6 +430,8 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
         artworkKey = artworkKey, owner = owner, favourite = null, rating = null,
         playCount = null, playability = null, detailComplete = false, metadataMissing = false,
         editable = editable, pendingChanges = pendingChanges, local = local, comment = comment, isPublic = isPublic,
+        ownerName = ownerName, inMyLibrary = inMyLibrary, inServerLibrary = inServerLibrary, keepable = keepable,
+        mayRename = mayRename, mayPublish = mayPublish, mayDelete = mayDelete,
     )
     is LibraryItem.Genre -> AppleLibraryReaderItem(
         kind = "genre", providerInstanceId = providerInstanceId, rawId = rawId, title = rawId,

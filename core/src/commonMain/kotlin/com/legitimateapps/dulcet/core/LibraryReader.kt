@@ -953,6 +953,9 @@ internal class LibraryReader(
         visibleHandles().filter { it.mentionsAny(rawIds) }.forEach { it.republish() }
     }
 
+    /** Set by [MyLibrary]: null where the server has one list of playlists, or has not said. */
+    var playlistLibraries: () -> PlaylistLibraries? = { null }
+
     /**
      * Playlist editing's hook (§18.6): a pending playlist edit must be in the next publication of
      * the playlist list — which may not yet show the playlist at all (a create) — and of every screen
@@ -1612,9 +1615,12 @@ internal data class LibraryReaderConfig(
 
 // ---- Queries ------------------------------------------------------------------------------------------
 
-/** The query a re-read names: All Playlists and [LibraryQuery.Playlists] are one server list. */
+/** The query a re-read names: every list of playlists is a view of one server list. */
 internal val LibraryQuery.serverList: LibraryQuery
-    get() = if (this == LibraryQuery.PlaylistsPage) LibraryQuery.Playlists else this
+    get() = when (this) {
+        LibraryQuery.PlaylistsPage, LibraryQuery.MyPlaylists, LibraryQuery.ServerPlaylists -> LibraryQuery.Playlists
+        else -> this
+    }
 
 /** The closed set of screens of spec §16.9. Search is not here: it is §16.15's. */
 internal sealed interface LibraryQuery {
@@ -1645,6 +1651,10 @@ internal sealed interface LibraryQuery {
     data object Playlists : LibraryQuery
     /** All Playlists itself, with its filter (§18.6). The same server list as [Playlists]. */
     data object PlaylistsPage : LibraryQuery
+    /** Playlists in My Library (§29.9): the person's own, those shared with them and those they kept. Where the server has one list, all of it. */
+    data object MyPlaylists : LibraryQuery
+    /** Playlists in the Server Library: what somebody put there for everyone. */
+    data object ServerPlaylists : LibraryQuery
     data class Playlist(val rawId: String) : LibraryQuery
     data object ShuffleSongs : LibraryQuery
     data object Starred : LibraryQuery
@@ -1902,7 +1912,21 @@ internal sealed interface LibraryItem {
         val pendingChanges: Boolean = false,
         /** Created on this device and not yet on the server: its id is a local one, never sent. */
         val local: Boolean = false,
-    ) : LibraryItem
+        /** The maker's name as people know them; [owner] is the account's. */
+        val ownerName: String? = null,
+        /** This server keeps playlists in two libraries (§29.9): the person's, and the one everybody has. */
+        val twoLibraries: Boolean = false,
+        /** It is in the person's My Library: theirs, shared with them by name, or kept. Every playlist is, where there is one list. */
+        val inMyLibrary: Boolean = true,
+        /** Somebody else's, which the person can keep in My Library and let go again. */
+        val keepable: Boolean = false,
+        val mayRename: Boolean = false,
+        /** May put it in the Server Library, or take it out if it is there. */
+        val mayPublish: Boolean = false,
+        val mayDelete: Boolean = false,
+    ) : LibraryItem {
+        val inServerLibrary: Boolean get() = twoLibraries && isPublic == true
+    }
 
     data class Genre(override val rawId: String) : LibraryItem
 }
@@ -1986,6 +2010,9 @@ internal sealed interface ReaderConnectionOutcome {
 
 // ---- Hooks --------------------------------------------------------------------------------------------
 
+/** What this server says of playlists in its two libraries (§29.9). [publishes]: this account may put them in the Server Library. */
+internal data class PlaylistLibraries(val publishes: Boolean)
+
 /** A pending local change to one entity's user state (§16.20). Null fields are not pending. */
 internal data class PendingUserState(val starred: Boolean? = null, val userRating: Int? = null, val inLibrary: Boolean? = null)
 
@@ -2008,6 +2035,9 @@ internal fun interface LibraryMutationOverlay {
  * it is never written into the cache.
  */
 internal interface LibraryPlaylistOverlay {
+    /** A cached playlist as this account sees it: whose library it is in and what may be done with it. [pending] is an unsent + or its removal. */
+    fun item(cached: CachedPlaylist, pending: PendingUserState? = null): LibraryItem.Playlist = cached.toItem()
+
     /** The id a playlist screen reads: a playlist created here resolves to its server id once known. */
     fun resolve(rawId: String): String = rawId
 

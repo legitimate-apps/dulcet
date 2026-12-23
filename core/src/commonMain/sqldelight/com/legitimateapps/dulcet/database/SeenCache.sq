@@ -133,6 +133,14 @@ CREATE TABLE cache_playlist (
   comment TEXT,
   is_public INTEGER,
   readonly INTEGER,
+  -- Added by migrations/21.sqm: what Dulcet Server says of a playlist for the person asking
+  -- (`dulcetLibrary` version 3). NULL is "not stated", as above.
+  owner_name TEXT,
+  in_library INTEGER,
+  shared INTEGER,
+  may_rename INTEGER,
+  may_publish INTEGER,
+  may_delete INTEGER,
   PRIMARY KEY (server_id, raw_id)
 );
 
@@ -380,16 +388,23 @@ insertPlaylist:
 INSERT INTO cache_playlist(
   server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key,
   detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall,
-  gone, comment, is_public, readonly
+  gone, comment, is_public, readonly, owner_name, in_library, shared, may_rename, may_publish, may_delete
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 0, ?, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 updatePlaylist:
 UPDATE cache_playlist SET
   name = :name, song_count = :song_count, duration_milliseconds = :duration_milliseconds,
   owner = :owner, artwork_key = :artwork_key, comment = :comment, is_public = :is_public,
-  readonly = :readonly, fetched_at_wall = :fetched_at_wall,
+  readonly = :readonly, owner_name = :owner_name, in_library = :in_library, shared = :shared,
+  may_rename = :may_rename, may_publish = :may_publish, may_delete = :may_delete,
+  fetched_at_wall = :fetched_at_wall,
   fetched_epoch = :fetched_epoch, issue_seq = :issue_seq, gone = 0
+WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
+
+-- Adopt-on-echo for a playlist kept in My Library or let go again (§16.20 rule 5).
+adoptPlaylistInLibrary:
+UPDATE cache_playlist SET in_library = :in_library, issue_seq = :issue_seq
 WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
 
 markPlaylistDetail:

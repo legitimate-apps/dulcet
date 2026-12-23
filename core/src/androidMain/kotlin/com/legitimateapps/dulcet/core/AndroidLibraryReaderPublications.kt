@@ -307,7 +307,7 @@ public data class AndroidLibrarySearchPublication(
 )
 
 /** Something a person can favourite or rate. */
-public enum class AndroidLibraryEntityKind { Artist, Album, Track }
+public enum class AndroidLibraryEntityKind { Artist, Album, Track, Playlist }
 
 public data class AndroidLibraryEntity(val kind: AndroidLibraryEntityKind, val rawId: String)
 
@@ -552,6 +552,7 @@ internal fun AndroidLibraryEntityKind.toCore(): LibraryEntityKind = when (this) 
     AndroidLibraryEntityKind.Artist -> LibraryEntityKind.Artist
     AndroidLibraryEntityKind.Album -> LibraryEntityKind.Album
     AndroidLibraryEntityKind.Track -> LibraryEntityKind.Track
+    AndroidLibraryEntityKind.Playlist -> LibraryEntityKind.Playlist
 }
 
 internal fun LibraryEntityRef.toAndroid(): AndroidLibraryEntity = AndroidLibraryEntity(
@@ -559,6 +560,7 @@ internal fun LibraryEntityRef.toAndroid(): AndroidLibraryEntity = AndroidLibrary
         LibraryEntityKind.Artist -> AndroidLibraryEntityKind.Artist
         LibraryEntityKind.Album -> AndroidLibraryEntityKind.Album
         LibraryEntityKind.Track -> AndroidLibraryEntityKind.Track
+        LibraryEntityKind.Playlist -> AndroidLibraryEntityKind.Playlist
     },
     rawId,
 )

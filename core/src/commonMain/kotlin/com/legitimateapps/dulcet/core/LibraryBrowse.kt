@@ -909,6 +909,8 @@ internal data class DulcetLibraryPageBody(
     val songCount: Int,
     val entities: CacheEntities,
     val showsEverything: Boolean? = null,
+    /** `dulcetLibrary` version 3: this account may put playlists in the Server Library. */
+    val publishesPlaylists: Boolean = false,
 )
 
 internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
@@ -931,6 +933,7 @@ internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
             tracks = library.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) }.distinctBy { it.rawId },
         ),
         showsEverything = showsEverything,
+        publishesPlaylists = library.readerBoolean("publishesPlaylists") == true,
     )
 }
 
@@ -1132,6 +1135,12 @@ private fun JsonObject.readerPlaylist(): CachePlaylistRecord = CachePlaylistReco
     comment = string("comment"),
     isPublic = readerBoolean("public"),
     readonly = readerBoolean("readonly"),
+    ownerName = string("dulcetOwnerName")?.takeIf(String::isNotBlank),
+    inLibrary = readerBoolean("dulcetInLibrary"),
+    shared = readerBoolean("dulcetShared"),
+    mayRename = readerBoolean("dulcetMayRename"),
+    mayPublish = readerBoolean("dulcetMayPublish"),
+    mayDelete = readerBoolean("dulcetMayDelete"),
 )
 
 /** A JSON boolean; a string or number spelling is not one (null: "not stated"). */

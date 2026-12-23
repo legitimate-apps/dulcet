@@ -16,7 +16,11 @@ CREATE TABLE my_library_state (
   read_at_wall INTEGER,
   next_rank INTEGER NOT NULL DEFAULT 1 CHECK (next_rank >= 1),
   shows_everything INTEGER NOT NULL DEFAULT 0,
-  can_choose_shows INTEGER NOT NULL DEFAULT 0
+  can_choose_shows INTEGER NOT NULL DEFAULT 0,
+  -- Added by migrations/21.sqm: `dulcetLibrary` version 3 keeps playlists in both libraries, and
+  -- says whether this account may put them in the Server Library.
+  playlist_libraries INTEGER NOT NULL DEFAULT 0,
+  publishes_playlists INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE my_library_item (
@@ -32,7 +36,8 @@ CREATE TABLE my_library_item (
 CREATE INDEX my_library_item_member ON my_library_item(server_id, member, item_kind);
 
 selectState:
-SELECT advertised, library_clock, complete, read_issue_seq, read_at_wall, next_rank, shows_everything, can_choose_shows
+SELECT advertised, library_clock, complete, read_issue_seq, read_at_wall, next_rank, shows_everything, can_choose_shows,
+  playlist_libraries, publishes_playlists
 FROM my_library_state WHERE server_id = ?;
 
 ensureState:
@@ -42,11 +47,16 @@ updateAdvertised:
 UPDATE my_library_state
 SET advertised = :advertised,
     can_choose_shows = :can_choose_shows,
-    shows_everything = CASE WHEN :can_choose_shows = 1 THEN shows_everything ELSE 0 END
+    shows_everything = CASE WHEN :can_choose_shows = 1 THEN shows_everything ELSE 0 END,
+    playlist_libraries = :playlist_libraries,
+    publishes_playlists = CASE WHEN :playlist_libraries = 1 THEN publishes_playlists ELSE 0 END
 WHERE server_id = :server_id;
 
 updateShowsEverything:
 UPDATE my_library_state SET shows_everything = ? WHERE server_id = ?;
+
+updatePublishesPlaylists:
+UPDATE my_library_state SET publishes_playlists = ? WHERE server_id = ?;
 
 updateRead:
 UPDATE my_library_state SET library_clock = ?, complete = ?, read_issue_seq = ?, read_at_wall = ?
