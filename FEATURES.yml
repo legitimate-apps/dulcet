@@ -8124,6 +8124,54 @@
           ]
         }
       }
+    },
+    {
+      "id": "app.support",
+      "title": "Support Dulcet: an optional one-time tip or monthly amount from Settings, with nothing locked",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#1813-supporting-dulcet",
+      "gates": [],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "DulcetSupportTests (DulcetKit, 9 tests against a scripted App Store) cover a missing store list, a purchase, cancel, failure, an unverified answer, approval that comes later, expiry, a tip remembered across launches, and its refund as an event or from the history. The Settings pane was looked at in light and dark in a native window with scripted products. No purchase has been made in the Mac app.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "support-store-purchase",
+            "reason": "A TestFlight build on a Mac must list the App Store Connect products, complete a sandbox tip and a monthly plan, and open the App Store's subscription page."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "DulcetSupportTests (DulcetKit, 9 tests against a scripted App Store) cover a missing store list, a purchase, cancel, failure, an unverified answer, approval that comes later, expiry, a tip remembered across launches, and its refund as an event or from the history. DulcetSupportUITests passed step by step on an iPhone 18 Pro simulator, buying from a local store file: the row, names and prices, a monthly plan and its thank-you, a plan that ended, and a tip that waited for approval; with a store that lists nothing there is no row. A refund is not proven in the app, because the local store does not report one to it.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "support-store-purchase",
+            "reason": "A TestFlight build on an iPhone must list the App Store Connect products and complete a sandbox tip and a monthly plan, and DulcetSupportUITests must pass in required CI."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "DulcetSupportTests (DulcetKit, 9 tests against a scripted App Store) cover a missing store list, a purchase, cancel, failure, an unverified answer, approval that comes later, expiry, a tip remembered across launches, and its refund as an event or from the history. DulcetSupportUITests passed step by step on an iPad Pro 11-inch (M5) simulator, buying from a local store file: the row, names and prices, a monthly plan and its thank-you, a plan that ended, and a tip that waited for approval; with a store that lists nothing there is no row. A refund is not proven in the app, because the local store does not report one to it.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "support-store-purchase",
+            "reason": "A TestFlight build on an iPad must list the App Store Connect products and complete a sandbox tip and a monthly plan, and DulcetSupportUITests must pass in required CI."
+          }
+        },
+        "tvos": {
+          "status": "n/a",
+          "reason": "Support is offered on iPhone, iPad and Mac, never on a television (spec 18.13)."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "The support page is Apple only for now; Android would sell it through Google Play."
+        },
+        "androidtv": {
+          "status": "n/a",
+          "reason": "Support is not offered on a television (spec 18.13)."
+        }
+      }
     }
   ]
 }

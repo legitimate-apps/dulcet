@@ -53,7 +53,7 @@ PROJECT = APPLE / "Dulcet.xcodeproj" / "project.pbxproj"
 VERSIONS = REPO / "gradle" / "libs.versions.toml"
 
 # Modules that ship inside the platform SDK, so a standalone -typecheck resolves them.
-SYSTEM_MODULES = {"XCTest", "Foundation", "UIKit", "AppKit", "SwiftUI", "CoreGraphics", "Security", "CryptoKit", "ObjectiveC", "AppIntentsTesting"}
+SYSTEM_MODULES = {"XCTest", "Foundation", "UIKit", "AppKit", "SwiftUI", "CoreGraphics", "Security", "CryptoKit", "ObjectiveC", "AppIntentsTesting", "StoreKitTest"}
 
 SWIFT_VERSION = re.compile(r"SWIFT_VERSION = ([0-9]+)(?:\.[0-9]+)*;")
 IMPORT = re.compile(r"^\s*(?:@testable\s+)?import\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)
@@ -199,6 +199,8 @@ def typecheck(sources: list[Path], platform: Platform, language: str) -> subproc
                 "-sdk", sdk_path(platform.sdk),
                 "-target", platform.triple,
                 "-F", str(frameworks),
+                # StoreKitTest ships inside the SDK, not beside XCTest.
+                "-F", str(Path(sdk_path(platform.sdk)) / "Developer/Library/Frameworks"),
                 "-I", str(frameworks),
                 str(shim),
                 *[str(item) for item in sources],

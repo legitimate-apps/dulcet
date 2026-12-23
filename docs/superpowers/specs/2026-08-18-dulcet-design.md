@@ -6756,6 +6756,28 @@ private CA at the macOS operating-system level. Raw paths, queries, credentials,
 exception detail remain unavailable to presentation. Other platform presentation mappings remain
 future work. "Unknown error" is not a permitted terminal state.
 
+### 18.13 Supporting Dulcet
+
+Dulcet is free and complete. Someone who likes it can leave a one-time tip or support it monthly, on
+iPhone, iPad and Mac. Neither unlocks anything, and no other code may ask whether someone has paid.
+
+- **Where it lives.** One row near the end of Settings (a pane of the Settings window on a Mac), present
+  once a server has been connected. Never a popup, badge, banner or reminder. Apple TV has none.
+- **What it offers.** Four App Store products named after the build's own bundle identifier: `.tip`
+  (consumable) and `.support.monthly.small`, `.medium` and `.large` (one subscription group). Names,
+  prices and periods are read from the App Store and never written in the app. While it lists nothing,
+  the row is absent and no error is shown.
+- **After someone supports.** With a monthly plan running, the row reads "Thank You" and its page shows
+  the plan, when it renews or ends, and the way to manage or cancel it, with nothing to buy. When the plan
+  ends or is refunded the choices return. A tip leaves no entitlement, so its transaction id is
+  kept on the device; the row then reads "Thank You" there too, and the choices stay on the page. A
+  refund takes back only its own tip.
+- **Purchases.** Dulcet listens for transactions from launch, so one that is approved, renewed or refunded
+  elsewhere is recorded with Settings closed. Every verified transaction is finished. One whose signature
+  does not check out is neither thanked for nor finished. Cancelling says nothing.
+- **What stays private.** The purchase is between the person and Apple. Dulcet sends nothing about it
+  anywhere.
+
 ---
 
 ## 19. `FEATURES.yml` — the parity gate and the delegate brief format
@@ -8608,6 +8630,11 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-22 — An optional way to support Dulcet, on iPhone, iPad and Mac (§18.13).** Settings gains one row
+that opens a page with a one-time tip and three monthly amounts, sold through StoreKit 2. Nothing in the
+app depends on it. The row is absent where the App Store lists no products and turns into "Thank You" once
+someone supports. Tests buy from a local StoreKit file that `validate-app-bundle` refuses to ship.
 
 **2026-12-22 — Library lists all the music on every server**
 

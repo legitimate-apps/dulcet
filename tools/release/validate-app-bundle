@@ -14,6 +14,9 @@ Icons, per platform (each shape OBSERVED in a Release build with Xcode 26.6):
          name; the dictionary form is accepted too. A tvOS app also needs both top-shelf images
          (TVTopShelfImage -> TVTopShelfPrimaryImage and TVTopShelfPrimaryImageWide).
 
+Every channel:
+- No .storekit file. That is the pretend App Store tests and Xcode's Run use (spec §18.13).
+
 PROD only:
 - The Info.plist holds only the allowlisted keys for its platform plus the ones Xcode stamps into every
   build, and no value anywhere in it is a URL.
@@ -50,6 +53,8 @@ URL_HOSTS = {
     "",                        # a bare "http://" / "https://": UI copy and the prefix an entered address is checked against
     "www.apple.com",           # plist and privacy-manifest DTD references
     "support.apple.com",       # the Keychain help link on the connect screen
+    "getdulcet.com",           # the privacy policy linked from the support page (spec §18.13)
+    "apps.apple.com",          # the App Store's subscription settings, opened from the same page on a Mac
     "music.example.com",       # the server field's placeholder (a reserved example domain)
     "music.example.invalid",   # a design-capture fixture compiled into shared Swift (reserved .invalid)
     "query.invalid",           # a base the Kotlin core resolves relative queries against (reserved .invalid)
@@ -196,6 +201,11 @@ def url_hosts(data: bytes) -> set[str]:
     return found
 
 
+def store_file_problems(app: Path) -> list[str]:
+    return [f"{path.relative_to(app.parent)} is a local StoreKit configuration, which no shipped app carries"
+            for path in sorted(app.rglob("*")) if path.suffix.lower() == ".storekit"]
+
+
 def prod_problems(platform: str, info: dict, app: Path) -> list[str]:
     problems = []
     allowed = PROD_KEYS.get(platform)
@@ -236,7 +246,7 @@ def main(argv: list[str]) -> int:
     except Exception as error:  # noqa: BLE001 - an unreadable plist is a validation failure
         print(f"{info_path}: unreadable: {error}", file=sys.stderr)
         return 1
-    problems = icon_problems(platform, info)
+    problems = icon_problems(platform, info) + store_file_problems(app)
     if channel == "prod":
         problems += prod_problems(platform, info, app)
     for problem in problems:

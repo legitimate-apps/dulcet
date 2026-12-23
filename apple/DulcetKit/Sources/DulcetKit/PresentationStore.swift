@@ -373,6 +373,11 @@ public final class DulcetPresentationStore {
     @ObservationIgnored private var signOutOfferSequence = 0
     /// The lock screen's heart, kept for the store's lifetime by the app that installs it.
     @ObservationIgnored public var likeCommandDriver: DulcetLikeCommandDriver?
+#if os(iOS) || os(macOS)
+    /// The ways to support Dulcet (spec §18.13), installed at launch. Without one Settings says
+    /// nothing about it.
+    @ObservationIgnored public var support: DulcetSupportModel?
+#endif
     /// The device's streaming-quality setting (spec §12.5), installed by the production
     /// composition. Without one the settings screen offers no choice.
     @ObservationIgnored public var streamingQualitySetting: (any DulcetStreamingQualitySetting)? {

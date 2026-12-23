@@ -46,7 +46,7 @@ struct DulcetiOSApp: App {
             let failingTrack = Self.launchArgumentValue("-dulcet-layout-fixture-fail-track", in: arguments)
             let fixtureAutoplay = arguments.contains("-dulcet-layout-fixture-autoplay")
             let source = DulcetDeterministicDataSource(
-                initialState: .accountConnectIdle,
+                initialState: arguments.contains("-dulcet-layout-fixture-connected") ? .accountConnected : .accountConnectIdle,
                 failingTrackTitles: failingTrack.map { [$0] } ?? [],
                 // Up Next's gesture proofs need a queue with entry identities.
                 queueEditingEnabled: arguments.contains("-dulcet-layout-fixture-editable-queue"),
@@ -56,6 +56,7 @@ struct DulcetiOSApp: App {
             if fixtureAutoplay {
                 store.listeningSetting = source
             }
+            store.support = DulcetAppleProduction.makeSupport()
             _presentation = State(initialValue: store)
             downloadController = nil
             return

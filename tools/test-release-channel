@@ -418,6 +418,8 @@ VALIDATIONS = [
     ("iOS PROD with the server key as UTF-16 in a nested resource", "ios", "prod", IOS_PROD,
      {"Dulcet": b"bin", "DulcetKit_DulcetKit.bundle/settings.plist": "DulcetPreconfiguredServer".encode("utf-16-le")}, 1,
      "DulcetKit_DulcetKit.bundle/settings.plist contains DulcetPreconfiguredServer"),
+    ("iOS DEV carrying the local StoreKit configuration", "ios", "dev", IOS_PROD,
+     {"Dulcet": b"bin", "Dulcet.storekit": b"{}"}, 1, "Dulcet.app/Dulcet.storekit is a local StoreKit configuration"),
     ("iOS DEV with the server key, which DEV may carry", "ios", "dev", IOS_PROD,
      {"Dulcet": b"DulcetPreconfiguredServer"}, 0, ""),
     # Round 3: any address in a PROD bundle names an allowlisted host, whatever the file and encoding.

@@ -1,0 +1,122 @@
+{
+  "appPolicies": {
+    "eula": "",
+    "policies": [
+      {
+        "locale": "en_US",
+        "policyText": "",
+        "policyURL": ""
+      }
+    ]
+  },
+  "identifier": "D0C00000",
+  "nonRenewingSubscriptions": [],
+  "products": [
+    {
+      "displayPrice": "4.99",
+      "familyShareable": false,
+      "internalID": "D0C00001",
+      "localizations": [
+        {
+          "description": "Say thanks once. Nothing is locked.",
+          "displayName": "One-Time Tip",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "com.legitimateapps.dulcet.dev.tip",
+      "referenceName": "One-Time Tip",
+      "type": "Consumable"
+    }
+  ],
+  "settings": {
+    "_failTransactionsEnabled": false,
+    "_locale": "en_US",
+    "_storefront": "USA",
+    "_storeKitErrors": []
+  },
+  "subscriptionGroups": [
+    {
+      "id": "D0C00010",
+      "localizations": [
+        {
+          "description": "",
+          "displayName": "Monthly Support",
+          "locale": "en_US"
+        }
+      ],
+      "name": "Monthly Support",
+      "subscriptions": [
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "0.99",
+          "familyShareable": false,
+          "groupNumber": 3,
+          "internalID": "D0C00002",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Helps keep Dulcet going. Nothing is locked.",
+              "displayName": "Small Monthly Support",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "com.legitimateapps.dulcet.dev.support.monthly.small",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Small Monthly Support",
+          "subscriptionGroupID": "D0C00010",
+          "type": "RecurringSubscription",
+          "winbackOffers": []
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "4.99",
+          "familyShareable": false,
+          "groupNumber": 2,
+          "internalID": "D0C00003",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Helps keep Dulcet going. Nothing is locked.",
+              "displayName": "Medium Monthly Support",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "com.legitimateapps.dulcet.dev.support.monthly.medium",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Medium Monthly Support",
+          "subscriptionGroupID": "D0C00010",
+          "type": "RecurringSubscription",
+          "winbackOffers": []
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "24.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "D0C00004",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Helps keep Dulcet going. Nothing is locked.",
+              "displayName": "Large Monthly Support",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "com.legitimateapps.dulcet.dev.support.monthly.large",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Large Monthly Support",
+          "subscriptionGroupID": "D0C00010",
+          "type": "RecurringSubscription",
+          "winbackOffers": []
+        }
+      ]
+    }
+  ],
+  "version": {
+    "major": 4,
+    "minor": 0
+  }
+}

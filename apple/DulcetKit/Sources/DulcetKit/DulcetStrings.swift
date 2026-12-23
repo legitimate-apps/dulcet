@@ -993,6 +993,43 @@ enum DulcetStrings {
         value.formatted(.number.grouping(.never).locale(locale))
     }
 
+    // Supporting Dulcet (DulcetSupport.swift).
+    static let supportTitle = text("support.title", "Support Dulcet")
+    static let supportThanksTitle = text("support.thanks.title", "Thank You")
+    static let supportIntro = text("support.intro", "Dulcet is free, and nothing in it is locked. If you like it, you can chip in to help keep it going.")
+    static let supportThanksPlan = text("support.thanks.plan", "You\u{2019}re helping keep Dulcet going.")
+    static let supportThanksTip = text("support.thanks.tip", "Your tip helps keep Dulcet going.")
+    static let supportMonthlyFooter = text("support.monthly.footer", "Renews every month until you cancel. You can cancel anytime in your App Store account.")
+    static let supportPlanSection = text("support.plan.section", "Your Support")
+    static let supportPlanUnnamed = text("support.plan.unnamed", "Monthly Support")
+    static let supportRenews = text("support.plan.renews", "Renews")
+    static let supportEnds = text("support.plan.ends", "Ends")
+    static let supportManage = text("support.plan.manage", "Manage Subscription")
+    static let supportPlanFooter = text("support.plan.footer", "Change or cancel it anytime. Dulcet works the same either way.")
+    static let supportWaitingTitle = text("support.waiting.title", "Waiting for Approval")
+    static let supportWaitingBody = text("support.waiting.body", "It\u{2019}ll go through on its own once it\u{2019}s approved.")
+    static let supportRestore = text("support.restore", "Restore Purchases")
+    static let supportPrivacy = text("support.privacy", "Privacy Policy")
+    static let supportTerms = text("support.terms", "Terms of Use")
+    static let supportOfflineTitle = text("support.failed.offline.title", "Couldn\u{2019}t Reach the App Store")
+    static let supportOfflineBody = text("support.failed.offline.body", "Check your connection and try again.")
+    static let supportNotAllowedTitle = text("support.failed.notAllowed.title", "Purchases Are Turned Off")
+    static let supportNotAllowedBody = text("support.failed.notAllowed.body", "This device doesn\u{2019}t allow in-app purchases.")
+    static let supportUnavailableTitle = text("support.failed.unavailable.title", "Not Available Right Now")
+    static let supportUnavailableBody = text("support.failed.unavailable.body", "The App Store isn\u{2019}t offering this at the moment.")
+    static let supportFailedTitle = text("support.failed.other.title", "That Didn\u{2019}t Go Through")
+    static let supportFailedBody = text("support.failed.other.body", "Something went wrong at the App Store. Try again in a little while.")
+    static let supportUnverifiedTitle = text("support.unverified.title", "Couldn\u{2019}t Confirm the Purchase")
+    static let supportUnverifiedBody = text("support.unverified.body", "The App Store\u{2019}s receipt didn\u{2019}t check out, so Dulcet didn\u{2019}t count it. If you were charged, Apple can refund it at reportaproblem.apple.com.")
+    static let supportNothingTitle = text("support.nothingToRestore.title", "Nothing to Restore")
+    static let supportNothingBody = text("support.nothingToRestore.body", "There\u{2019}s no monthly plan on this Apple Account. One-time tips can\u{2019}t be restored, but thank you if you left one.")
+    static func supportPrice(_ price: String, _ period: String) -> String { formatted("support.price", "%1$@ %2$@", price, period) }
+    static let supportPerDay = text("support.period.day", "per day")
+    static let supportPerWeek = text("support.period.week", "per week")
+    static let supportPerMonth = text("support.period.month", "per month")
+    static let supportPerYear = text("support.period.year", "per year")
+    static func supportEvery(_ length: String) -> String { formatted("support.period.every", "every %@", length) }
+
     private static func formatted(
         _ key: StaticString,
         _ fallback: String.LocalizationValue,
@@ -1064,6 +1101,12 @@ enum DulcetReaderCountKind {
 }
 
 enum DulcetLinks {
+    static let privacyPolicy = URL(string: "https://getdulcet.com/privacy")!
+    /// Apple's standard licence agreement, which covers every app that brings none of its own.
+    static let termsOfUse = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
+    /// The App Store's own page for changing and cancelling subscriptions. A Mac opens it, because
+    /// the in-app sheet does not exist there before macOS 27.3.
+    static let manageSubscriptions = URL(string: "https://apps.apple.com/account/subscriptions")!
     static let certificateInstallationGuide = URL(
         string: "https://support.apple.com/guide/keychain-access/add-certificates-to-a-keychain-kyca2431/mac"
     )!

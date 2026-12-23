@@ -240,6 +240,8 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
     /// turn it on to append deterministic AutoPlay entries after the album's tracks.
     public let autoplayEnabled: Bool
     public private(set) var listeningPreference: DulcetListeningPreference
+    /// Started signed in, and stays so on every page: Settings shows the account, not the form.
+    private let startsConnected: Bool
 
     public init(
         fixture: DulcetDeterministicFixture = DulcetDeterministicFixture(),
@@ -255,6 +257,7 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
         self.fixture = fixture
         self.playbackStartNavigation = playbackStartNavigation
         self.failingTrackTitles = failingTrackTitles
+        startsConnected = initialState == .accountConnected
         currentSnapshot = fixture.snapshot(for: initialState)
     }
 
@@ -355,6 +358,11 @@ public final class DulcetDeterministicDataSource: DulcetDataSource, DulcetLibrar
         }
         if playing != nil || failed != nil {
             currentSnapshot = currentSnapshot.replacingPlayback(presentation)
+        }
+        if startsConnected, currentSnapshot.accountConnection == .idle {
+            currentSnapshot = currentSnapshot.replacingAccountForm(
+                currentSnapshot.accountForm, connection: fixture.snapshot(for: .accountConnected).accountConnection
+            )
         }
         snapshotHandler?(currentSnapshot)
     }
@@ -653,11 +661,13 @@ private extension DulcetSnapshot {
         )
     }
 
-    func replacingAccountForm(_ form: DulcetAccountConnectRequest) -> DulcetSnapshot {
+    func replacingAccountForm(
+        _ form: DulcetAccountConnectRequest, connection: DulcetAccountConnectionStatus? = nil
+    ) -> DulcetSnapshot {
         DulcetSnapshot(
             state: state,
             selectedDestination: selectedDestination,
-            accountConnected: accountConnected,
+            accountConnected: connection == nil ? accountConnected : true,
             connectivity: connectivity,
             albums: albums,
             looseTracks: looseTracks,
@@ -672,7 +682,7 @@ private extension DulcetSnapshot {
             searchFailure: searchFailure,
             captureDate: captureDate,
             accountForm: form,
-            accountConnection: accountConnection,
+            accountConnection: connection ?? accountConnection,
             accountRemoval: accountRemoval
         )
     }

@@ -614,6 +614,10 @@ targets:
       - DulcetMyLibraryUITestSupport
       - DulcetWindowUITestSupport
       - DulcetDiscoverUITestSupport
+      # The App Store the support proof buys from. Test bundles and the DEV Run schemes use it;
+      # no app target may, and tools/release/validate-app-bundle refuses an app that carries one.
+      - path: DulcetStoreKit/Dulcet.storekit
+        buildPhase: resources
     dependencies:
       - target: DulcetiOS
     settings:
@@ -871,6 +875,7 @@ schemes:
         DulcetiOS: all
     run:
       config: Debug
+      storeKitConfiguration: DulcetStoreKit/Dulcet.storekit
     test:
       targets:
         - DulcetKitIOSTests
@@ -895,6 +900,9 @@ schemes:
       targets:
         DulcetMac: all
         DulcetMacTests: [test]
+    run:
+      config: Debug
+      storeKitConfiguration: DulcetStoreKit/Dulcet.storekit
     test:
       targets:
         - DulcetMacTests
