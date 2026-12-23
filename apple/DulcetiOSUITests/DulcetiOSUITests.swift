@@ -4282,6 +4282,59 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         print("DULCET LYRICS PROOF PASS destination=\(compact ? "compact" : "regular") lit=\(lit.debugDescription)")
     }
 
+    /// Only one thing looks current in synced lyrics: the line being sung, or in a long instrumental the
+    /// dots, with no line lit. "Thirty One Seconds" has a line at 0.75 s, one at 5.25 s, a blank line
+    /// at 9.75 s and the next at 20 s. A tap on line one starts the walk at a known media time.
+    @MainActor
+    func testTheInstrumentalDotsStandAloneInALongGap() {
+        guard let configuration = livePlaybackConfiguration() else { return }
+        let app = XCUIApplication()
+        app.launchArguments += liveAccountLaunchArguments(
+            serverURL: configuration.serverURL, configuration: configuration)
+        app.launch()
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 10), "The app window must exist")
+        guard let width = settledWindowWidth(window) else { return }
+        let compact = width < 700
+        guard awaitLiveAccountConnection(in: app, compact: compact) else {
+            XCTFail("The live account connection must succeed first")
+            return
+        }
+        // Paused before anything else: on a slow runner the song was over before its lyrics were open.
+        guard playFromSearch("Thirty One Seconds", in: app, compact: compact) else { return }
+        let transport = app.buttons["dulcet.mini-player.play-pause"].firstMatch
+        guard transport.waitForExistence(timeout: 20), waitForLabel("Pause", of: transport, timeout: 10) else {
+            XCTFail("The song must start: " + app.debugDescription)
+            return
+        }
+        transport.tap()
+        guard waitForLabel("Play", of: transport, timeout: 10),
+              openNowPlayingFromBar(in: app, expectingTitle: "Thirty One Seconds"),
+              openLyricsPanel(in: app) != nil else {
+            XCTFail("The paused song must show its lyrics: " + app.debugDescription)
+            return
+        }
+        let current = app.staticTexts["dulcet.lyrics.line.current"].firstMatch
+        let dots = app.descendants(matching: .any)["dulcet.lyrics.instrumental"].firstMatch
+        let lineOne = app.staticTexts.matching(NSPredicate(format: "label == %@", "Dulcet synced line one")).firstMatch
+        guard lineOne.waitForExistence(timeout: 20) else {
+            XCTFail("Line one must be on screen: " + app.debugDescription)
+            return
+        }
+        lineOne.tap()
+        XCTAssertTrue(current.waitForExistence(timeout: 5), "The tap must light a line: " + app.debugDescription)
+        XCTAssertFalse(dots.exists, "No dots while a line is sung: " + app.debugDescription)
+        attachScreenshot(named: "lyrics-line-sung", app: app)
+        guard let play = visiblePlayerButton("Play", in: app) else {
+            XCTFail("The paused player must offer Play: " + app.debugDescription)
+            return
+        }
+        play.tap()
+        XCTAssertTrue(dots.waitForExistence(timeout: 20), "The dots must stand in the long gap: " + app.debugDescription)
+        XCTAssertFalse(current.exists, "No line may be lit beside the dots: " + app.debugDescription)
+        attachScreenshot(named: "lyrics-long-gap", app: app)
+    }
+
     /// Tapping a synced line seeks the track to the line's start through the player's control
     /// path (spec §18.4). The proof pauses first: with media time frozen, the target line cannot
     /// light on its own, so it lighting after the tap is the seek's own work. The tap goes in
@@ -5119,11 +5172,14 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             return false
         }
         print("DULCET LYRICS AUTOPLAY previous=\(previous) value=\(toggle.value ?? "nil")")
-        guard close.exists && close.isHittable else {
+        guard close.exists else {
             XCTFail("The player must stay open while choosing AutoPlay")
             return false
         }
-        close.tap()
+        // A touch where the control stands, and the player gone after it, is the proof. On iPad `isHittable`
+        // is false for it (OBSERVED on iPadOS 27.0, before and after the switch) though it is in plain view,
+        // no other control lies over it, and the touch works.
+        close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         guard close.waitForNonExistence(timeout: 5) else {
             XCTFail("The player must close before returning to the lyrics fixture")
             return false
