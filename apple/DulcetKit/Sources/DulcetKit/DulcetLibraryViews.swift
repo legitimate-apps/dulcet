@@ -817,28 +817,20 @@ enum DulcetDownloadIndicator: Equatable {
 }
 
 #if os(macOS)
+/// A row's menu button, there on every row as in Music: shown only under the pointer it left its column
+/// empty, and the times beside it looked out of line.
 struct DulcetMacRowMore<Items: View>: View {
     let title: String
-    let visible: Bool
     let pair: DulcetRegisteredContrastPair
     let identifier: String
     @ViewBuilder let items: () -> Items
 
     var body: some View {
         Menu(content: items) {
-            // Only the glyph comes and goes: the menu keeps its clear frame, so it stays in
-            // place and in the accessibility tree and VoiceOver and keyboard users reach it on
-            // every row. A label whose only content has zero opacity drops the whole menu from
-            // the accessibility tree on macOS 27.0 (probe in run 44538942142).
-            ZStack {
-                Color.clear
-                if visible {
-                    Image(systemName: "ellipsis")
-                        .font(.body)
-                }
-            }
-            .frame(width: DulcetMetrics.macRowMoreButtonSize, height: DulcetMetrics.macRowMoreButtonSize)
-            .contentShape(Rectangle())
+            Image(systemName: "ellipsis")
+                .font(.body)
+                .frame(width: DulcetMetrics.macRowMoreButtonSize, height: DulcetMetrics.macRowMoreButtonSize)
+                .contentShape(Rectangle())
         }
         // A plain button-style menu preserves SwiftUI label opacity when AppKit paints it.
         .menuStyle(.button)
@@ -895,7 +887,6 @@ struct DulcetTrackRow<Trailing: View>: View {
     @State private var trackMenuPresented = false
 #endif
 #if os(macOS)
-    /// The Mac row shows its More on hover and while it has keyboard focus, as Music's rows do.
     @State private var hovering = false
     @FocusState private var rowFocused: Bool
     @Environment(\.controlActiveState) private var controlActiveState
@@ -1112,7 +1103,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                 .accessibilityIdentifier(selection.identifier)
             } else {
 #if os(macOS)
-                DulcetMacRowMore(title: track.title, visible: showsMacMore, pair: drawnSurface.secondaryPair,
+                DulcetMacRowMore(title: track.title, pair: drawnSurface.secondaryPair,
                                  identifier: moreIdentifier) {
                     trackMenuItems
                 }
@@ -1655,10 +1646,6 @@ struct DulcetTrackRow<Trailing: View>: View {
 #if os(macOS)
     /// Whether the selection takes the accent colour: the keyboard is in this row, in the front window.
     private var showsKeyboardSelection: Bool { rowFocused && controlActiveState != .inactive }
-
-    private var showsMacMore: Bool {
-        hovering || rowFocused || isSelectedMacRow || isCurrent || searchPresentation?.tableSelection == true
-    }
 #endif
 
     #if os(macOS)
