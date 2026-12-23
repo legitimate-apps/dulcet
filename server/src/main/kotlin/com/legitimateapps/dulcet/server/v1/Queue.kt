@@ -65,7 +65,7 @@ class ApiQueue(private val ctx:ServerContext, private val clock:()->Long=System:
         ctx.apiEvents.publish(p.user.id,"queue",j("revision" to q["revision"],"activeDeviceId" to q["activeDeviceId"],"changed" to fields.map { when(it) { "currentEntry"->"current";"shuffle","repeat"->"mode";else->it } }.distinct()),setOf("user:read"))
         return q
     }
-    fun seen(userId:String,deviceId:String) { db.write { execute("UPDATE api_device SET last_seen=? WHERE user_id=? AND id=?",clock(),userId,deviceId) } }
+    fun seen(userId:String,deviceId:String) { db.writeIfFree { execute("UPDATE api_device SET last_seen=? WHERE user_id=? AND id=?",clock(),userId,deviceId) } }
     private fun device(user:String,id:String):JsonObject?=db.read { single("SELECT * FROM api_device WHERE user_id=? AND id=?",user,id) {
         j("id" to it.string("id"),"name" to it.string("name"),"canPlay" to it.bool("can_play"),"kind" to it.stringOrNull("kind"),"client" to it.stringOrNull("client"),"lastSeenAt" to iso(it.long("last_seen")),"online" to (it.long("last_seen")>clock()-120000 || ctx.apiEvents.onlineAny(user,id)),"active" to (string("SELECT active_device FROM api_queue WHERE user_id=?",user)==id)).let { d -> JsonObject(d.filter { (name,value) -> name !in setOf("kind","client") || value!=JsonNull }) }
     } }

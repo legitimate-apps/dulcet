@@ -206,12 +206,11 @@ class ApiEvents(private val ctx: ServerContext, private val clock: () -> Long = 
                     emit(Event("ev_heartbeat",p.user.id,"heartbeat",j(),emptySet()))
                     var heartbeatAt=clock()
                     while(true) {
-                        ctx.db.read {
-                            if(long("SELECT COUNT(*) FROM api_now_playing WHERE expires_at<=?",clock())>0) {
-                                execute("DELETE FROM now_playing WHERE EXISTS(SELECT 1 FROM api_now_playing n WHERE n.user_id=now_playing.user_id AND n.device_id=now_playing.client AND n.expires_at<=?)",clock())
-                                execute("DELETE FROM api_now_playing WHERE expires_at<=?",clock())
-                            }
-                            if(long("SELECT COUNT(*) FROM now_playing WHERE at<=?",clock()-120000)>0) execute("DELETE FROM now_playing WHERE at<=?",clock()-120000)
+                        val expired=ctx.db.read { long("SELECT COUNT(*) FROM api_now_playing WHERE expires_at<=?",clock())+long("SELECT COUNT(*) FROM now_playing WHERE at<=?",clock()-120000)>0 }
+                        if(expired) ctx.db.writeIfFree {
+                            execute("DELETE FROM now_playing WHERE EXISTS(SELECT 1 FROM api_now_playing n WHERE n.user_id=now_playing.user_id AND n.device_id=now_playing.client AND n.expires_at<=?)",clock())
+                            execute("DELETE FROM api_now_playing WHERE expires_at<=?",clock())
+                            execute("DELETE FROM now_playing WHERE at<=?",clock()-120000)
                         }
                         val live=ctx.apiAuth.currentPrincipal(p)
                         if(live==null || live.scopes.none { it in setOf("catalog:read","user:read") }) {

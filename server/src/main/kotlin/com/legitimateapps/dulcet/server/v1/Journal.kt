@@ -45,8 +45,7 @@ class Journal(private val db: Db, dataFolder: Path) {
             }
         }
         // A copied database or data directory cannot assert continuity on a different filesystem object.
-        val location = db.file?.let { "${it.toRealPath()}|${Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()}" }
-            ?: "memory:$identity"
+        val location = db.file.let { "${it.toRealPath()}|${Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()}" }
         databaseBinding = hash("$identity|$location|${dataFolder.toRealPath()}")
         instanceId = db.read {
             val saved = if (Files.exists(marker)) Files.readString(marker).split('\n') else emptyList()
@@ -206,6 +205,8 @@ class Journal(private val db: Db, dataFolder: Path) {
             return recorded
         }
         if (long("SELECT COUNT(*) FROM api_journal NOT INDEXED WHERE seq>? AND type IN ($CATALOG_TYPES)",recorded) == 0L) return null
+        val only = onlySource()
+        if (only != null) { recordOneSource(this, recorded, only); return recorded }
         execute("CREATE TEMP TABLE IF NOT EXISTS api_live_visibility(type TEXT NOT NULL,id TEXT NOT NULL,source_id TEXT NOT NULL,PRIMARY KEY(type,id,source_id))")
         execute("DELETE FROM api_live_visibility")
         execute("INSERT OR IGNORE INTO api_live_visibility $liveVisibility")
@@ -223,6 +224,38 @@ class Journal(private val db: Db, dataFolder: Path) {
             AND EXISTS(SELECT 1 FROM api_catalog_visibility v WHERE v.type=j.type AND v.id=j.id)""",recorded)
         execute("INSERT OR IGNORE INTO api_journal_visibility SELECT seq,json_array(id) FROM api_journal NOT INDEXED WHERE seq>? AND type='source'",recorded)
         return recorded
+    }
+
+    /** The music folder every song is in and every recorded entity was in, or null when there are several or none. */
+    private fun Db.Session.onlySource(): String? {
+        val first = string("SELECT CAST(MIN(folder_id) AS TEXT) FROM track") ?: return null
+        if (string("SELECT CAST(MAX(folder_id) AS TEXT) FROM track") != first) return null
+        return first.takeIf { long("SELECT EXISTS(SELECT 1 FROM api_catalog_visibility WHERE source_id<>? AND type<>'source')", it) == 0L }
+    }
+
+    /**
+     * With one music folder no entity can lose a source and stay, so only what the new rows are about
+     * can add a membership: reading the whole catalog for it held every other writer for seconds.
+     */
+    private fun recordOneSource(session: Db.Session, recorded: Long, source: String) = with(session) {
+        execute("INSERT OR IGNORE INTO api_catalog_visibility SELECT 'source',CAST(id AS TEXT),CAST(id AS TEXT) FROM music_folder")
+        for ((type, live) in listOf(
+            "track" to "SELECT 1 FROM track WHERE id=j.id",
+            "album" to "SELECT 1 FROM track WHERE album_id=j.id",
+            "artist" to "SELECT 1 FROM track_artist a JOIN track t ON t.id=a.track_id WHERE a.artist_id=j.id",
+            "genre" to "SELECT 1 FROM api_group_identity i JOIN track_genre g ON g.genre=i.key JOIN track t ON t.id=g.track_id WHERE i.type='genre' AND i.id=j.id",
+        )) execute("""INSERT OR IGNORE INTO api_catalog_visibility(type,id,source_id)
+            SELECT '$type',j.id,? FROM (SELECT DISTINCT id FROM api_journal NOT INDEXED WHERE seq>? AND type='$type') j WHERE EXISTS($live)""", source, recorded)
+        // Credits and genres of the songs that changed: a composer, for one, has no row of its own to be journalled.
+        val songs = "(SELECT DISTINCT id FROM api_journal NOT INDEXED WHERE seq>? AND type='track') j CROSS JOIN"
+        execute("INSERT OR IGNORE INTO api_catalog_visibility SELECT 'artist',a.artist_id,? FROM $songs track_artist a ON a.track_id=j.id JOIN track t ON t.id=j.id", source, recorded)
+        execute("INSERT OR IGNORE INTO api_catalog_visibility SELECT 'artist',t.artist_id,? FROM $songs track t ON t.id=j.id", source, recorded)
+        execute("INSERT OR IGNORE INTO api_catalog_visibility SELECT 'artist',t.album_artist_id,? FROM $songs track t ON t.id=j.id", source, recorded)
+        execute("INSERT OR IGNORE INTO api_catalog_visibility SELECT 'genre',i.id,? FROM $songs track_genre g ON g.track_id=j.id JOIN api_group_identity i ON i.type='genre' AND i.key=g.genre", source, recorded)
+        execute("""INSERT OR IGNORE INTO api_journal_visibility(seq,source_ids)
+            SELECT j.seq,json_array(v.source_id) FROM api_journal j NOT INDEXED CROSS JOIN api_catalog_visibility v ON v.type=j.type AND v.id=j.id
+            WHERE j.seq>? AND j.type IN ('track','album','artist','genre')""", recorded)
+        execute("INSERT OR IGNORE INTO api_journal_visibility SELECT seq,json_array(id) FROM api_journal NOT INDEXED WHERE seq>? AND type='source'", recorded)
     }
 
     /**

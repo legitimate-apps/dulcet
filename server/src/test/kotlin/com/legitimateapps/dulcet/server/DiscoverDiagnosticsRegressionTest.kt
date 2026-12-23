@@ -26,7 +26,7 @@ class DiscoverDiagnosticsRegressionTest {
     @Test fun statusBackoffParseAndStaleAreObservableWithoutQueryValues() = runBlocking {
         val canary="private-query-canary"
         val output=logs {
-            FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db ->
+            FixtureDiscoverUpstream().use { f -> Db.temporary().use { db ->
                 val clock=Clock(); val cache=DiscoverCache(db,clock)
                 PoliteHttp(clock).use { http ->
                     val key=CacheKey(f.baseUrl,"/private-path-canary",mapOf("query" to canary))

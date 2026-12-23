@@ -23,7 +23,7 @@ class WishFulfilmentTest {
         f.json("/ws/2/release","""{"release-count":1,"releases":[{"id":"${recording(99)}","release-group":{"id":"$group"},"artist-credit":[{"name":"Artist"}],"media":[{"position":1,"track-count":$count,"tracks":[$tracks]}]}]}""")
     }
     @Test fun scanArrivesSongAlbumArtistAndTheirOwnMembership() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { f -> val ctx=ServerContext(config(f),Db.inMemory())
+        FixtureDiscoverUpstream().use { f -> val ctx=ServerContext(config(f),Db.temporary())
             try {
                 val user=ctx.users.create("user","password",false)
                 val wishes=DiscoverKind.entries.map { add(ctx,user.id,it) };editions(f,1);track(ctx,1)
@@ -41,7 +41,7 @@ class WishFulfilmentTest {
         }
     }
     @Test fun eightOfTwelveStaysOpenUntilLastTracksScan() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { f -> val ctx=ServerContext(config(f),Db.inMemory())
+        FixtureDiscoverUpstream().use { f -> val ctx=ServerContext(config(f),Db.temporary())
             try {
                 val user=ctx.users.create("user","password",false);val w=add(ctx,user.id,DiscoverKind.Album);editions(f,12)
                 (1..8).forEach { track(ctx,it) };ctx.scanner.scan();ctx.wishFulfilment.drain()
@@ -71,7 +71,7 @@ class WishFulfilmentTest {
         }
     }
     @Test fun removalWinsAgainstLatchedMetadata() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { f -> val ctx=ServerContext(config(f),Db.inMemory())
+        FixtureDiscoverUpstream().use { f -> val ctx=ServerContext(config(f),Db.temporary())
             try {
                 val user=ctx.users.create("user","password",false);val wish=add(ctx,user.id,DiscoverKind.Album);track(ctx,1);editions(f,1)
                 ctx.scanner.scan();f.entered=java.util.concurrent.CountDownLatch(1);f.release=java.util.concurrent.CountDownLatch(1)
@@ -84,7 +84,7 @@ class WishFulfilmentTest {
         }
     }
     @Test fun onlyOpenWishCandidateUsesCachedReleaseLookup() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { f -> val ctx=ServerContext(config(f),Db.inMemory())
+        FixtureDiscoverUpstream().use { f -> val ctx=ServerContext(config(f),Db.temporary())
             try {
                 val user=ctx.users.create("user","password",false);val wish=add(ctx,user.id,DiscoverKind.Album)
                 Fixtures.track(ctx.config.musicFolder.resolve("one.flac"),tags=mapOf("title" to "Song 1","album" to "Album","artist" to "Artist","MUSICBRAINZ_ALBUMID" to recording(99),"MUSICBRAINZ_TRACKID" to recording(1)))
@@ -99,7 +99,7 @@ class WishFulfilmentTest {
         }
     }
     @Test fun discoverOffCanFulfilLocalSongButKeepsUnknownAlbumPending() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { f -> val c=config(f);val ctx=ServerContext(c.copy(discover=c.discover.copy(enabled=false)),Db.inMemory())
+        FixtureDiscoverUpstream().use { f -> val c=config(f);val ctx=ServerContext(c.copy(discover=c.discover.copy(enabled=false)),Db.temporary())
             try {
                 val user=ctx.users.create("user","password",false);val song=add(ctx,user.id,DiscoverKind.Song);val album=add(ctx,user.id,DiscoverKind.Album)
                 track(ctx,1);ctx.scanner.scan();ctx.wishFulfilment.drain()
@@ -109,7 +109,7 @@ class WishFulfilmentTest {
         }
     }
     @Test fun rollbackChangesNeitherWishNorMembership() = runBlocking<Unit> {
-        FixtureDiscoverUpstream().use { f -> val ctx=ServerContext(config(f),Db.inMemory())
+        FixtureDiscoverUpstream().use { f -> val ctx=ServerContext(config(f),Db.temporary())
             try {
                 val user=ctx.users.create("user","password",false);val wish=add(ctx,user.id,DiscoverKind.Song);track(ctx,1);ctx.scanner.scan()
                 val item=DiscoverItem(kind=wish.kind,title=wish.snapshot.title,artist=wish.snapshot.artist,externalIds=wish.externalIds)

@@ -14,7 +14,7 @@ class JournalSizeTest {
     private fun Db.rows() = read { long("SELECT COUNT(*) FROM api_journal") }
 
     @Test fun aLaterChangeReplacesTheEntitysEarlierRow() {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val journal = Journal(db, createTempDirectory("journal-replace"))
             db.source(1); db.source(2)
             val cursor = journal.cursor("user", "source")
@@ -33,7 +33,7 @@ class JournalSizeTest {
      * with all the old ones took a minute at this size and hours for a library's worth.
      */
     @Test fun oneEntityChangedThousandsOfTimesByTwoScansCostsNoMoreThanOnce() {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             Journal(db, createTempDirectory("journal-repeats"))
             db.source(1)
             fun scan() = db.write {

@@ -10,16 +10,34 @@ import java.sql.DriverManager
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.Types
+import java.util.concurrent.Semaphore
 import java.util.concurrent.locks.ReentrantLock
+import org.slf4j.LoggerFactory
 import kotlin.concurrent.withLock
 
 /**
- * One SQLite database file, opened once. SQLite serialises writers anyway, so the server holds a
- * single connection behind a lock: simple, and fast enough for a personal library. Every query goes
- * through [read] or [write]; a transaction is a [write] block.
+ * One SQLite database file in WAL mode: one connection that writes, behind a lock, and a few that
+ * only read. A [read] sees the last committed state for as long as it runs and never waits for a
+ * [write], however long that one takes; a transaction is a [write] block.
  */
-class Db private constructor(private val connection: Connection, val file: Path? = null) : AutoCloseable {
+class Db private constructor(private val connection: Connection, val file: Path, private val temporary: Path? = null) : AutoCloseable {
     private val lock = ReentrantLock()
+
+    /** Connections for [read], opened when needed and reused warmest first. */
+    private val readers = java.util.concurrent.ConcurrentLinkedDeque<Connection>()
+    private val readerSlots = Semaphore(READERS)
+    @Volatile private var closed = false
+    @Volatile private var replacing: Thread? = null
+
+    /** What this thread's outermost [read] is reading, so that nested ones share its snapshot. */
+    private class Reading(val connection: Connection) {
+        var wantsToWrite = false
+        fun refuse(): Nothing { wantsToWrite = true; throw ReadWantsToWrite() }
+    }
+    private val reading = ThreadLocal<Reading>()
+
+    /** Thrown to leave a [read] that turns out to write; it then runs again as a write. */
+    private class ReadWantsToWrite : RuntimeException("A read has to write", null, false, false)
 
     /** Internal, opt-in work accounting. Never receives bound parameters or result rows. */
     internal interface WorkObserver {
@@ -30,8 +48,15 @@ class Db private constructor(private val connection: Connection, val file: Path?
     }
     @Volatile internal var workObserver: WorkObserver? = null
 
-    /** Coordinate operations that must span several transactions, such as a restore. */
+    /** Keeps every other writer out for several transactions. Readers go on. */
     fun <T> exclusive(block: () -> T): T = lock.withLock(block)
+
+    /** [exclusive] for putting another database in place: reads that start meanwhile wait too. */
+    fun <T> replacing(block: () -> T): T = lock.withLock {
+        if (replacing != null) return@withLock block()
+        replacing = Thread.currentThread()
+        try { block() } finally { replacing = null }
+    }
 
     /**
      * Gives the disk back what the file no longer uses, when that is most of it. It rewrites what
@@ -52,7 +77,7 @@ class Db private constructor(private val connection: Connection, val file: Path?
     fun checkpoint(destination: Path) = lock.withLock {
         check(connection.autoCommit) { "Cannot checkpoint during a transaction" }
         val target = destination.toAbsolutePath().normalize()
-        require(file != target && (file == null || !Files.exists(target) || !Files.isSameFile(file, target))) { "Checkpoint must use a different file" }
+        require(file != target && (!Files.exists(target) || !Files.isSameFile(file, target))) { "Checkpoint must use a different file" }
         Files.createDirectories(target.parent)
         val temporary = Files.createTempFile(target.parent, ".checkpoint-", ".db")
         try {
@@ -66,10 +91,10 @@ class Db private constructor(private val connection: Connection, val file: Path?
     }
 
     /** Replace main through SQLite's backup API while keeping this connection and Db object. */
-    fun restore(source: Path) = lock.withLock {
+    fun restore(source: Path) = replacing {
         check(connection.autoCommit) { "Cannot restore during a transaction" }
         val backup = source.toAbsolutePath().normalize()
-        require(Files.isRegularFile(backup) && (file == null || !Files.isSameFile(file, backup))) { "Restore requires a separate database file" }
+        require(Files.isRegularFile(backup) && !Files.isSameFile(file, backup)) { "Restore requires a separate database file" }
         val config = org.sqlite.SQLiteConfig().apply { setReadOnly(true) }
         DriverManager.getConnection("jdbc:sqlite:$backup", config.toProperties()).use { candidate ->
             candidate.createStatement().use { statement ->
@@ -90,14 +115,72 @@ class Db private constructor(private val connection: Connection, val file: Path?
     fun afterCommit(listener: (Session) -> Unit) = lock.withLock { afterCommit.add(listener); Unit }
 
     /** True while this thread is inside a read or write; work that can wait on the network must not start then. */
-    fun heldByCurrentThread(): Boolean = lock.isHeldByCurrentThread
+    fun heldByCurrentThread(): Boolean = lock.isHeldByCurrentThread || reading.get() != null
 
-    /** Nested reads share the enclosing snapshot; every outer read is one SQLite transaction. */
-    fun <T> read(block: Session.() -> T): T = lock.withLock {
-        if (!connection.autoCommit) Session(connection, workObserver).block() else transaction(false, block)
+    /**
+     * Nested reads share the enclosing snapshot, and a read inside a write sees what that write has
+     * done so far. A block that writes after all is stopped there and run again as one write.
+     */
+    fun <T> read(block: Session.() -> T): T {
+        reading.get()?.let { return Session(it.connection, workObserver, readOnly = it::refuse).block() }
+        if (lock.isHeldByCurrentThread) return onWriter(block)
+        // A database being replaced is not read halfway.
+        if (replacing != null) lock.withLock { }
+        readerSlots.acquireUninterruptibly()
+        val state: Reading
+        try {
+            state = Reading(readers.pollFirst() ?: openReader())
+        } catch (error: Throwable) { readerSlots.release(); throw error }
+        reading.set(state)
+        val observer = workObserver
+        val started = if (observer == null) 0L else System.nanoTime()
+        observer?.let { synchronized(it) { it.transaction(false) } }
+        try {
+            state.connection.autoCommit = false
+            val result = try { Session(state.connection, observer, readOnly = state::refuse).block() }
+                finally { state.connection.rollback(); state.connection.autoCommit = true }
+            // The refusal may have been caught inside the block.
+            if (!state.wantsToWrite) return result
+        } catch (error: Throwable) {
+            if (!state.wantsToWrite) throw error
+        } finally {
+            reading.remove()
+            if (closed) runCatching { state.connection.close() } else {
+                readers.addFirst(state.connection)
+                if (closed) closeReaders()
+            }
+            readerSlots.release()
+            observer?.let { synchronized(it) { it.transactionFinished(false, System.nanoTime() - started) } }
+        }
+        return lock.withLock { onWriter(block) }
     }
 
-    fun <T> write(block: Session.() -> T): T = lock.withLock {
+    private fun <T> onWriter(block: Session.() -> T): T =
+        if (!connection.autoCommit) Session(connection, workObserver).block() else transaction(false, block)
+
+    fun <T> write(block: Session.() -> T): T {
+        reading.get()?.let { it.refuse() }
+        return writeNow(block)
+    }
+
+    /**
+     * A write of its own, also from inside a [read], which goes on with its older snapshot. For rows
+     * that say nothing about what is being read, such as a cache entry that may as well exist already.
+     */
+    fun <T> writeApart(block: Session.() -> T): T {
+        val outer = reading.get() ?: return writeNow(block)
+        reading.remove()
+        try { return writeNow(block) } finally { reading.set(outer) }
+    }
+
+    /** [writeApart] when nobody else is writing, otherwise nothing: for bookkeeping no request should wait for. */
+    fun writeIfFree(block: Session.() -> Unit): Boolean {
+        if (!lock.tryLock()) return false
+        try { writeApart(block) } finally { lock.unlock() }
+        return true
+    }
+
+    private fun <T> writeNow(block: Session.() -> T): T = lock.withLock {
         if (!connection.autoCommit) {
             val savepoint = connection.setSavepoint()
             try {
@@ -113,10 +196,33 @@ class Db private constructor(private val connection: Connection, val file: Path?
         transaction(true, block)
     }
 
+    /**
+     * An empty private database for [block], next to this one as it is now under the name it is given.
+     * Neither sees the other's changes, and nobody waits for it.
+     */
+    internal fun <T> scratch(block: (scratch: Connection, live: String) -> T): T =
+        DriverManager.getConnection("jdbc:sqlite::memory:", org.sqlite.SQLiteConfig().apply { setOpenMode(org.sqlite.SQLiteOpenMode.OPEN_URI) }.toProperties()).use { connection ->
+            connection.createStatement().use {
+                it.execute("PRAGMA foreign_keys=ON")
+                it.execute("ATTACH DATABASE '${file.toUri().toString().replace("'", "''")}?mode=ro' AS $LIVE")
+            }
+            connection.autoCommit = false
+            try { block(connection, LIVE) } finally { connection.rollback() }
+        }
+
+    private fun openReader(): Connection {
+        check(!closed) { "The database is closed" }
+        return connect(file, READER_CACHE_KIB).also { opened ->
+            opened.createStatement().use { it.execute("PRAGMA query_only=ON") }
+        }
+    }
+
+    private fun closeReaders() { while (true) runCatching { (readers.pollFirst() ?: return).close() } }
+
     private fun <T> transaction(notify: Boolean, block: Session.() -> T): T {
         val observer = workObserver
-        val started = if (observer == null) 0L else System.nanoTime()
-        observer?.transaction(notify)
+        val started = System.nanoTime()
+        observer?.let { synchronized(it) { it.transaction(notify) } }
         connection.autoCommit = false
         try {
             val session = Session(connection, workObserver)
@@ -134,13 +240,43 @@ class Db private constructor(private val connection: Connection, val file: Path?
             throw error
         } finally {
             connection.autoCommit = true
-            observer?.transactionFinished(notify, System.nanoTime() - started)
+            val nanos = System.nanoTime() - started
+            observer?.let { synchronized(it) { it.transactionFinished(notify, nanos) } }
+            // Every other writer waited this long.
+            val millis = nanos / 1_000_000
+            if (millis >= SLOW_WRITE_MILLIS) log.info("slow database write: {} ms in {}", millis, writer())
+            else if (log.isDebugEnabled) log.debug("database write: {} ms in {}", millis, writer())
         }
     }
 
-    override fun close() = lock.withLock { connection.close() }
+    /** The class outside this file that asked for the running transaction. */
+    private fun writer(): String = StackWalker.getInstance().walk { frames ->
+        frames.map { it.className.substringAfterLast('.') }.filter { !it.startsWith("Db") }.findFirst().orElse("unknown")
+    }
 
-    class Session internal constructor(val connection: Connection, private val observer: WorkObserver? = null) {
+    override fun close() = lock.withLock {
+        closed = true
+        // The writer goes last: it folds the write-ahead log back into the file.
+        closeReaders()
+        connection.close()
+        temporary?.toFile()?.deleteRecursively()
+        Unit
+    }
+
+    /** One write as it was made, to be made again elsewhere. */
+    internal sealed interface Step {
+        class Statement(val sql: String, val args: Array<out Any?>) : Step
+        class Batch(val sql: String, val rows: List<List<Any?>>) : Step
+        class Block(val block: Session.() -> Unit) : Step
+    }
+
+    class Session internal constructor(
+        val connection: Connection,
+        private val observer: WorkObserver? = null,
+        private val readOnly: (() -> Nothing)? = null,
+        /** When set, collects every write that changed a row. */
+        private val steps: MutableList<Step>? = null,
+    ) {
         // Only for top-level writes that change measurements and retry state exclusively.
         internal var measurementHead: Long? = null
             private set
@@ -151,10 +287,30 @@ class Db private constructor(private val connection: Connection, val file: Path?
 
         private inline fun <T> observed(sql: String, block: () -> T): T {
             val started = if (observer == null) 0L else System.nanoTime()
-            observer?.statement(sql)
-            try { return block() } finally { observer?.statementFinished(sql, System.nanoTime() - started) }
+            observer?.let { synchronized(it) { it.statement(sql) } }
+            try { return block() } finally { observer?.let { synchronized(it) { it.statementFinished(sql, System.nanoTime() - started) } } }
         }
-        fun execute(sql: String, vararg args: Any?): Int = observed(sql) { prepare(sql, args).use { it.executeUpdate() } }
+
+        fun execute(sql: String, vararg args: Any?): Int {
+            readOnly?.invoke()
+            val changed = observed(sql) { prepare(sql, args).use { it.executeUpdate() } }
+            if (changed > 0) steps?.add(Step.Statement(sql, args))
+            return changed
+        }
+
+        /**
+         * Work on rows that others write too. While writes are being collected it is only noted, and
+         * runs where they are made again; otherwise it runs here.
+         */
+        internal fun live(block: Session.() -> Unit) { if (steps != null) steps.add(Step.Block(block)) else block() }
+
+        internal fun repeat(steps: List<Step>) = steps.forEach { step ->
+            when (step) {
+                is Step.Statement -> execute(step.sql, *step.args)
+                is Step.Batch -> batch(step.sql, step.rows)
+                is Step.Block -> step.block(this)
+            }
+        }
 
         fun <T> query(sql: String, vararg args: Any?, map: (Row) -> T): List<T> =
             observed(sql) { prepare(sql, args).use { statement ->
@@ -174,13 +330,15 @@ class Db private constructor(private val connection: Connection, val file: Path?
 
         fun batch(sql: String, rows: List<List<Any?>>) {
             if (rows.isEmpty()) return
-            observed(sql) { connection.prepareStatement(sql).use { statement ->
+            readOnly?.invoke()
+            val changed = observed(sql) { connection.prepareStatement(sql).use { statement ->
                 for (row in rows) {
                     bind(statement, row.toTypedArray())
                     statement.addBatch()
                 }
                 statement.executeBatch()
             } }
+            steps?.let { all -> rows.filterIndexed { index, _ -> changed[index] > 0 }.takeIf { it.isNotEmpty() }?.let { all.add(Step.Batch(sql, it)) } }
         }
 
         private fun prepare(sql: String, args: Array<out Any?>): PreparedStatement {
@@ -224,29 +382,37 @@ class Db private constructor(private val connection: Connection, val file: Path?
     }
 
     companion object {
+        private val log = LoggerFactory.getLogger(Db::class.java)
         private const val PAGE_CACHE_KIB = 64 * 1024
+        // Each reader has its own cache, filled only as far as its reads go.
+        private const val READER_CACHE_KIB = 32 * 1024
+        private const val READERS = 8
+        private const val LIVE = "live"
+        private const val SLOW_WRITE_MILLIS = 250L
         private const val WORTH_SHRINKING_PAGES = 1_024L
 
-        fun open(file: Path): Db {
-            file.parent?.let(Files::createDirectories)
+        private fun connect(file: Path, cacheKib: Int): Connection {
             val connection = DriverManager.getConnection("jdbc:sqlite:${file.toAbsolutePath()}")
             connection.createStatement().use { statement ->
-                statement.execute("PRAGMA journal_mode=WAL")
+                statement.execute("PRAGMA busy_timeout=5000")
                 statement.execute("PRAGMA foreign_keys=ON")
                 statement.execute("PRAGMA synchronous=NORMAL")
-                statement.execute("PRAGMA busy_timeout=5000")
                 // SQLite's own default is 2 MB, which the indexes of one home shelf do not fit in.
-                statement.execute("PRAGMA cache_size=-$PAGE_CACHE_KIB")
+                statement.execute("PRAGMA cache_size=-$cacheKib")
             }
-            val db = Db(connection, file.toAbsolutePath().normalize())
-            Schema.migrate(db)
-            return db
+            return connection
         }
 
-        fun inMemory(): Db {
-            val connection = DriverManager.getConnection("jdbc:sqlite::memory:")
-            connection.createStatement().use { it.execute("PRAGMA foreign_keys=ON") }
-            val db = Db(connection)
+        fun open(file: Path): Db = open(file, null)
+
+        /** An empty database that goes away when it is closed. */
+        fun temporary(): Db = Files.createTempDirectory("dulcet-db-").let { open(it.resolve("dulcet.db"), it) }
+
+        private fun open(file: Path, temporary: Path?): Db {
+            file.parent?.let(Files::createDirectories)
+            val connection = connect(file, PAGE_CACHE_KIB)
+            connection.createStatement().use { it.execute("PRAGMA journal_mode=WAL") }
+            val db = Db(connection, file.toAbsolutePath().normalize(), temporary)
             Schema.migrate(db)
             return db
         }

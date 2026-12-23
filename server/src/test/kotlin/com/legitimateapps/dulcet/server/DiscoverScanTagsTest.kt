@@ -51,7 +51,7 @@ class DiscoverScanTagsTest {
     }
     @Test fun untaggedScanDoesNotSweepUpstream() {
         val root=Files.createTempDirectory("discover-untagged")
-        FixtureDiscoverUpstream().use { fixture -> Db.inMemory().use { db ->
+        FixtureDiscoverUpstream().use { fixture -> Db.temporary().use { db ->
             val config=Config(port=0,bind="127.0.0.1",musicFolder=root.resolve("music"),dataFolder=root.resolve("data"),ffmpeg=Fixtures.ffmpeg,ffprobe=Fixtures.ffprobe,scanOnStart=false,lrclibUrl=null,discover=DiscoverSettings(musicBrainzUrl=fixture.baseUrl,listenBrainzUrl=fixture.baseUrl,listenBrainzLabsUrl=fixture.baseUrl,coverArtArchiveUrl=fixture.baseUrl))
             val ctx=ServerContext(config,db)
             repeat(50) { Fixtures.track(config.musicFolder.resolve("$it.flac"),tags=mapOf("album" to "Album $it","artist" to "Artist")) }

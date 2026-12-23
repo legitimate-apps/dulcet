@@ -20,7 +20,7 @@ class JournalInitializationScaleTest {
         execute("INSERT INTO api_journal(type,id,op,at) VALUES('artist','generated-expired','upsert',1)")
     }
     @Test fun repeatedMigrationDoesNotRebuildCurrentRevisionsFromWholeHistory() {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             seed(db)
             val before=db.read {query("SELECT type,id,user_id,seq FROM api_revision ORDER BY type,id,user_id") {listOf(it.string("type"),it.string("id"),it.string("user_id"),it.long("seq").toString())}}
             db.write {execute("DELETE FROM api_journal WHERE id='generated-expired'")}
@@ -36,7 +36,7 @@ class JournalInitializationScaleTest {
         }
     }
     @Test fun genuinelyMissingRevisionTableBackfillsLatestRevisionsIncludingDeletion() {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             seed(db)
             val head=db.read {long("SELECT MAX(seq) FROM api_journal")}
             db.write {execute("DROP TABLE api_revision")}
@@ -52,7 +52,7 @@ class JournalInitializationScaleTest {
         }
     }
     @Test fun missingTriggerBackfillsOlderWriterEventsAndPreservesPrunedRevisions() {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             seed(db)
             val retained=db.read {long("SELECT seq FROM api_revision WHERE id='generated-expired'")}
             db.write {

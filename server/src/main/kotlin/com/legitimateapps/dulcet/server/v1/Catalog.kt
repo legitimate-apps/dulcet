@@ -33,7 +33,7 @@ class ApiCatalog(private val ctx: ServerContext) {
         if(album) query("SELECT artist_id,name FROM album_artist WHERE album_id=? ORDER BY position",id) { j("artist" to j("id" to it.string("artist_id"),"name" to it.string("name")),"role" to "albumArtist") }
         else query("SELECT artist_id,name,role FROM track_artist WHERE track_id=? ORDER BY position,role",id) { j("artist" to j("id" to it.string("artist_id"),"name" to it.string("name")),"role" to if(it.string("role")=="albumartist") "albumArtist" else it.string("role")) }
     }
-    private fun genreId(name:String):String = ctx.db.read { string("SELECT id FROM api_group_identity WHERE type='genre' AND key=?",name) } ?: ctx.db.write {
+    private fun genreId(name:String):String = ctx.db.read { string("SELECT id FROM api_group_identity WHERE type='genre' AND key=?",name) } ?: ctx.db.writeApart {
         execute("INSERT OR IGNORE INTO api_group_identity(type,key,id) VALUES('genre',?,?)",name,"gen_${UUID.randomUUID()}")
         string("SELECT id FROM api_group_identity WHERE type='genre' AND key=?",name)!!
     }

@@ -100,28 +100,32 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
         val secret = header.substring(7)
         val selector = secret.substringBefore('.').substringAfterLast('_')
         if (!secret.matches(Regex("dulcet_(?:at|pat)_[a-f0-9-]{36}\\.[A-Za-z0-9_-]{43}"))) return null
-        return db.write {
-            execute("UPDATE api_credential SET retry_pair=NULL WHERE used_at IS NOT NULL AND used_at < ? AND retry_pair IS NOT NULL",clock()-60_000)
-            val credential = single("SELECT * FROM api_credential WHERE id=? AND kind IN ('access','personal')", selector) { Triple(it.string("grant_id"),it.string("secret_hash"),it.long("expires")) } ?: return@write null
-            if (credential.third <= clock()) return@write null
+        val principal = db.read {
+            val credential = single("SELECT * FROM api_credential WHERE id=? AND kind IN ('access','personal')", selector) { Triple(it.string("grant_id"),it.string("secret_hash"),it.long("expires")) } ?: return@read null
+            if (credential.third <= clock()) return@read null
             val fingerprint=sha(secret)
             val cached=verifiedBearers[selector]
             val valid=cached?.let { it.second>clock() && MessageDigest.isEqual(it.first.toByteArray(),fingerprint.toByteArray()) } == true || SlowHash.verify(secret,credential.second)
-            if(!valid) return@write null
+            if(!valid) return@read null
             if(verifiedBearers.size>=1024) verifiedBearers.entries.removeIf { it.value.second<=clock() }
             if(verifiedBearers.size<1024) verifiedBearers[selector]=fingerprint to clock()+30_000
-            val g = grant(this,credential.first) ?: return@write null
-            if (!active(this,g)) return@write null
-            execute("UPDATE api_grant SET last_used=? WHERE id=?",clock(),g.id)
+            val g = grant(this,credential.first) ?: return@read null
+            if (!active(this,g)) return@read null
             Principal(ctx.users.byId(g.userId)!!,g.id,g.parent,g.scopes,selector)
+        } ?: return null
+        // When it was last used is worth a write, but no request waits for one because of it.
+        db.writeIfFree {
+            execute("UPDATE api_credential SET retry_pair=NULL WHERE used_at IS NOT NULL AND used_at < ? AND retry_pair IS NOT NULL",clock()-60_000)
+            execute("UPDATE api_grant SET last_used=? WHERE id=?",clock(),principal.tokenId)
         }
+        return principal
     }
     /** Test restores retain only the calling grant family, never unrelated post-checkpoint tokens. */
     fun withCarriedGrant(p: Principal, restore: () -> Unit) {
         if(!ctx.config.testMode) throw ApiProblem(404,"not-found")
         requireScopes(p,"admin")
         if(!p.user.isAdmin) throw ApiProblem(403,"permission-denied")
-        db.exclusive {
+        db.replacing {
             val snapshot=db.read {
             val ancestors=mutableListOf<Grant>()
             var next:String?=p.tokenId

@@ -9,7 +9,6 @@ import com.legitimateapps.dulcet.server.api.RestApi
 import com.legitimateapps.dulcet.server.api.browseHandlers
 import com.legitimateapps.dulcet.server.api.launchBackground
 import com.legitimateapps.dulcet.server.api.mediaHandlers
-import com.legitimateapps.dulcet.server.api.prepareNameSearch
 import com.legitimateapps.dulcet.server.api.userDataHandlers
 import com.legitimateapps.dulcet.server.auth.PasswordVault
 import com.legitimateapps.dulcet.server.auth.Users
@@ -120,6 +119,8 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
             execute("INSERT INTO music_folder(id,name,path) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,path=excluded.path WHERE name!=excluded.name OR path!=excluded.path", config.musicFolderName, config.musicFolder.toString())
         }
     }
+    // Before the journal, which may forget rows in the same commit.
+    private val nameSearch = com.legitimateapps.dulcet.server.api.NameSearch(db)
     val users = Users(db, PasswordVault(key))
     val journal = com.legitimateapps.dulcet.server.v1.Journal(db, config.dataFolder)
     val connections = Connections(this)
@@ -308,7 +309,6 @@ private fun serve(ctx: ServerContext) {
     // Fills the song popularity tables from answers already stored, without waiting for a scan to finish.
     ctx.artistPopularity.refreshLibrary()
     ctx.firstReleases.refresh()
-    launchBackground { ctx.db.read { prepareNameSearch() } }
     launchBackground { ctx.home.prepare(); ctx.radio.prepare() }
     if (ctx.config.watchSeconds > 0) {
         Thread({

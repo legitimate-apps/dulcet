@@ -34,8 +34,13 @@ class Scanner(
     private val atmosFolder: Path? = null,
     private val afterLyricsScan: () -> Unit = {},
     private val afterCatalogCommit:(ScanDelta)->Unit = {},
+    private val rehearsedChanges: Int = REHEARSED_CHANGES,
 ) {
-    init { db.write { execute("CREATE TABLE IF NOT EXISTS track_file_identity_v2(path TEXT PRIMARY KEY,identity TEXT NOT NULL)"); execute("DROP TABLE IF EXISTS track_file_identity_v1"); execute("CREATE TABLE IF NOT EXISTS wishlist_scan_pending(id TEXT PRIMARY KEY,scan_id TEXT NOT NULL,track_ids TEXT NOT NULL,album_ids TEXT NOT NULL,artist_ids TEXT NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0)"); execute("CREATE TABLE IF NOT EXISTS track_vanished_v1(id TEXT PRIMARY KEY,path TEXT NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,album_id TEXT NOT NULL,mbz_album_id TEXT,track_no INTEGER,disc_no INTEGER,duration REAL NOT NULL,created INTEGER NOT NULL,gone INTEGER NOT NULL)") } }
+    init { db.write { execute("CREATE TABLE IF NOT EXISTS track_file_identity_v2(path TEXT PRIMARY KEY,identity TEXT NOT NULL)"); execute("DROP TABLE IF EXISTS track_file_identity_v1"); execute("CREATE TABLE IF NOT EXISTS wishlist_scan_pending(id TEXT PRIMARY KEY,scan_id TEXT NOT NULL,track_ids TEXT NOT NULL,album_ids TEXT NOT NULL,artist_ids TEXT NOT NULL,next_attempt INTEGER NOT NULL DEFAULT 0)"); execute("CREATE TABLE IF NOT EXISTS track_vanished_v1(id TEXT PRIMARY KEY,path TEXT NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,album_id TEXT NOT NULL,mbz_album_id TEXT,track_no INTEGER,disc_no INTEGER,duration REAL NOT NULL,created INTEGER NOT NULL,gone INTEGER NOT NULL)")
+        // Issuance order must outlive journal retention and cannot be inferred from UUID order.
+        execute("CREATE TABLE IF NOT EXISTS api_album_issued (ordinal INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE)")
+        execute("CREATE TABLE IF NOT EXISTS track_unreadable_v1(path TEXT PRIMARY KEY,identity TEXT NOT NULL,failures INTEGER NOT NULL,due INTEGER NOT NULL)")
+    } }
     private val log = LoggerFactory.getLogger(Scanner::class.java)
     private val running = AtomicBoolean(false)
     private val progress = AtomicInteger(0)
@@ -144,17 +149,21 @@ class Scanner(
                 }.stamp else artworkFileIdentity(file)
             } ?: "missing"
         }
-        val changed = files.filter { file ->
+        // A broken file fails the same way every time, and until it is replaced there is nothing new to read in it.
+        val unreadable = db.read { query("SELECT path,identity,failures,due FROM track_unreadable_v1") { it.string("path") to Unreadable(it.string("identity"),it.int("failures"),it.long("due")) }.toMap() }
+        val differing = files.filter { file ->
             val old = existing[file.relative]
             val currentIdentity = identity(file.relative)
             old == null || file.relative in missingFingerprints || old.mtime != file.mtime || old.size != file.size || old.sidecar != file.sidecar ||
                 (file.relative !in withoutChangeTime && previousIdentities[file.relative]
                     ?.takeUnless { it.startsWith("metadata-only:") }?.let { it != currentIdentity } == true)
         }
-        val unchanged = files.size - changed.size
+        val (waiting, changed) = differing.partition { file -> unreadable[file.relative]?.let { it.identity == file.stamp(identity(file.relative)) && started < it.due } == true }
+        val waitingPaths = waiting.map { it.relative }.toSet()
+        val unchanged = files.size - differing.size
         val changedPaths = changed.map { it.relative }.toSet()
         fun Db.Session.saveIdentities(successful: Set<String>) {
-            val eligible = files.filter { it.relative !in changedPaths || it.relative in successful }
+            val eligible = files.filter { it.relative !in waitingPaths && (it.relative !in changedPaths || it.relative in successful) }
             batch("INSERT INTO track_file_identity_v2(path,identity) VALUES(?,?) ON CONFLICT(path) DO UPDATE SET identity=excluded.identity",
                 eligible.filter { previousIdentities[it.relative] != identities.getValue(it.relative) }.map { listOf(it.relative,identities.getValue(it.relative)) })
             removed.forEach { execute("DELETE FROM track_file_identity_v2 WHERE path=?",it) }
@@ -180,16 +189,18 @@ class Scanner(
         val mixes = AtmosScan.read(db, atmosFolder, probe)
         // Adopting pictures goes the long way once: an album may have gained or lost its cover since the last scan.
         if (!force && picturesKnown && !artworkChanged && !artChanged && changed.isEmpty() && removed.isEmpty()) {
-            if (files.any { previousIdentities[it.relative] != identities.getValue(it.relative) }) db.write { saveIdentities(emptySet()) }
-            if (mixes != null && mixes.hasChanges) db.write { mixes.attach(this, clock()) }
+            if (files.any { it.relative !in waitingPaths && previousIdentities[it.relative] != identities.getValue(it.relative) }) db.write { saveIdentities(emptySet()) }
+            if (mixes != null && mixes.hasChanges) rehearsed(changes = 0) { mixes.attach(this, clock()) }
             afterLyricsScan()
-            log.info("scan unchanged in {} ms: tracks={} tags_read=0 identities_adopted={}", clock()-started, unchanged, files.count { it.relative !in previousIdentities })
+            log.info("scan unchanged in {} ms: tracks={} tags_read=0 unreadable={} identities_adopted={}", clock()-started, unchanged, waiting.size, files.count { it.relative !in previousIdentities })
             return ScanResult(added = 0, updated = 0, removed = 0, unchanged = unchanged, failed = 0)
         }
         // ffprobe is a process per file; a few in parallel keep a first scan short.
         val pool = java.util.concurrent.Executors.newFixedThreadPool(PROBE_THREADS)
         val failures = java.util.concurrent.atomic.AtomicInteger(0)
         val fingerprints = java.util.concurrent.ConcurrentHashMap<String, String>()
+        // Only what ffprobe said about a file counts against it, not a missing ffprobe or a file that went away.
+        val broken = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val probed = try {
             changed.map { file ->
                 pool.submit<TrackInfo?> {
@@ -200,6 +211,7 @@ class Scanner(
                         TrackInfo.from(file.relative, file.parent, file.name, file.mtime, file.size, tags, file.sidecar)
                     } catch (error: Exception) {
                         failures.incrementAndGet()
+                        if (error is FfprobeException) broken.add(file.relative)
                         log.warn("could not read tags of a file ({}): {}", file.name, error.message)
                         null
                     } finally {
@@ -211,18 +223,17 @@ class Scanner(
             pool.shutdown()
         }
         val failed = failures.get()
+        val read = probed.mapTo(HashSet()) { it.path }
+        rememberUnreadable(changed.filter { it.relative in broken }.map { it.relative to it.stamp(identity(it.relative)) }, unreadable, present.keys, read)
         if (existing.isNotEmpty() && removed.size == existing.size && probed.isEmpty()) {
             log.warn("scan refused: no usable music files found; catalog retained")
             return ScanResult(0, 0, 0, unchanged, failed, "No usable music files found; catalog retained")
         }
-        progress.addAndGet(unchanged)
+        progress.addAndGet(unchanged + waiting.size)
         val now = clock()
-        var delta:ScanDelta?=null
-        db.write {
+        val delta = rehearsed(probed.size + removed.size) {
             // Persist only successful probes and unchanged adoptions. Failed reads must retry.
-            saveIdentities(probed.map { it.path }.toSet())
-            // Issuance order must outlive journal retention and cannot be inferred from UUID order.
-            execute("CREATE TABLE IF NOT EXISTS api_album_issued (ordinal INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE)")
+            live { saveIdentities(probed.map { it.path }.toSet()) }
             execute("INSERT OR IGNORE INTO api_album_issued(id) SELECT id FROM album ORDER BY created,rowid")
             fun issued(id: String): Long = long("SELECT ordinal FROM api_album_issued WHERE id=?",id)
             // Seed legacy group ids unchanged before minting any new random identities.
@@ -295,7 +306,7 @@ class Scanner(
                 if (holder != null && holder != track.path) id = java.util.UUID.randomUUID().toString()
                 // Lyrics fetched for the old audio may be timed for another master; look them up again.
                 val upgradedHere = upgraded != null && id == upgraded.id
-                if (id == rewrittenInPlace || upgradedHere) execute("DELETE FROM lyrics_cache WHERE track_id = ?", id)
+                if (id == rewrittenInPlace || upgradedHere) { val replaced = id; live { execute("DELETE FROM lyrics_cache WHERE track_id = ?", replaced) } }
                 // The old file's identity goes with its id, so a file returning at that path is a new song.
                 if (upgradedHere) execute("DELETE FROM track_identity WHERE path = ? AND track_id = ?", upgraded!!.path, id)
                 claimed[id] = track.path
@@ -403,13 +414,13 @@ class Scanner(
             val dirty = albumsBefore.filter { (id, members) ->
                 id in membership && members.map { it.first }.toSet() != membership[id]
             }.keys + finalTracks.filter { it.second in paths && it.third in albumsBefore }.map { it.third }
-            batch("UPDATE track SET measured_album_gain=NULL, measured_album_peak=NULL WHERE album_id=? AND measured_album_gain IS NOT NULL",
-                dirty.map { listOf(it) })
+            live { batch("UPDATE track SET measured_album_gain=NULL, measured_album_peak=NULL WHERE album_id=? AND measured_album_gain IS NOT NULL",
+                dirty.map { listOf(it) }) }
             val changedTracks=finalTracks.filter { it.second in paths }
             val trackIds=changedTracks.map { it.first }.toSet()
             val albumIds=changedTracks.map { it.third }.toSet()
             val artistIds=query("SELECT track_id,artist_id FROM track_artist WHERE role IN ('artist','albumartist')") { it.string("track_id") to it.string("artist_id") }.filter { it.first in trackIds }.map { it.second }.toSet()
-            delta=ScanDelta(scanId,trackIds,albumIds,artistIds)
+            live {
             fun pending(column:String,new:Set<String>):String {
                 val old=string("SELECT $column FROM wishlist_scan_pending WHERE id='pending'")
                 val values=old?.let { kotlinx.serialization.json.Json.parseToJsonElement(it) as kotlinx.serialization.json.JsonArray }?.map { (it as JsonPrimitive).content }.orEmpty()
@@ -417,22 +428,70 @@ class Scanner(
             }
             val tracksJson=pending("track_ids",trackIds);val albumsJson=pending("album_ids",albumIds);val artistsJson=pending("artist_ids",artistIds)
             execute("INSERT INTO wishlist_scan_pending VALUES('pending',?,?,?,?,0) ON CONFLICT(id) DO UPDATE SET scan_id=excluded.scan_id,track_ids=excluded.track_ids,album_ids=excluded.album_ids,artist_ids=excluded.artist_ids,next_attempt=0",scanId,tracksJson,albumsJson,artistsJson)
+            }
             execute("INSERT INTO meta(key,value) VALUES('discover_scan_stamp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",scanId)
             execute("INSERT INTO meta(key, value) VALUES('last_scan', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", Instant.ofEpochMilli(now).toString())
             mixes?.attach(this, now)
             execute("INSERT INTO meta(key, value) VALUES('folder_count', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", folderArt.size.toString())
             execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",FOLDER_ART_STAMP,artStamp)
             if (artChanged || !picturesKnown) saveSourceStamps(FOLDER_ART_SOURCES, folderPictures)
+            ScanDelta(scanId,trackIds,albumIds,artistIds)
         }
         afterLyricsScan()
-        delta?.let { runCatching { afterCatalogCommit(it) }.onFailure { log.warn("wish fulfilment wakeup deferred") } }
+        runCatching { afterCatalogCommit(delta) }.onFailure { log.warn("wish fulfilment wakeup deferred") }
         val result = ScanResult(added = probed.count { existing[it.path] == null }, updated = probed.count { existing[it.path] != null }, removed = removed.size, unchanged = unchanged, failed = failed)
-        log.info("scan work: tracks={} tags_read={} identities_adopted={}", files.size, changed.size, files.count { it.relative !in previousIdentities })
+        log.info("scan work: tracks={} tags_read={} unreadable={} identities_adopted={}", files.size, changed.size, waiting.size, files.count { it.relative !in previousIdentities })
         log.info("scan finished in {} ms: {}", clock() - started, result)
         return result
     }
 
+    /**
+     * Runs the closing work of a scan so that its write lasts only as long as the changes themselves.
+     * A first import or another one that touches most songs is written directly: worked out before,
+     * all of it would have to be held in memory. Reading goes on either way.
+     */
+    private fun <T> rehearsed(changes: Int, work: Db.Session.() -> T): T {
+        if (changes <= rehearsedChanges) {
+            val started = System.nanoTime()
+            val rehearsal = Rehearsal.of(db, work)
+            val ready = System.nanoTime()
+            if (db.write { rehearsal.perform(this) }) {
+                log.info("scan changes worked out in {} ms and written in {} ms: {} steps", (ready - started) / 1_000_000, (System.nanoTime() - ready) / 1_000_000, rehearsal.size)
+                return rehearsal.result
+            }
+            log.warn("the catalog changed while the scan was being worked out; doing it again in place")
+        }
+        return db.write(work)
+    }
+
+    private data class Unreadable(val identity: String, val failures: Int, val due: Long)
+
+    /** While this stays the same, reading the file again finds what was found before. */
+    private fun FileEntry.stamp(identity: String) = "$mtime|$size|$identity"
+
+    /**
+     * A network folder can fail for a moment as well, so a file that could not be read gets a second
+     * chance after an hour and a third after a day; from then on once a week, unless it changes.
+     */
+    private fun rememberUnreadable(failed: List<Pair<String, String>>, before: Map<String, Unreadable>, present: Set<String>, read: Set<String>) {
+        val settled = before.keys.filter { it !in present || it in read }
+        if (failed.isEmpty() && settled.isEmpty()) return
+        val now = clock()
+        db.write {
+            batch("DELETE FROM track_unreadable_v1 WHERE path=?", settled.map { listOf(it) })
+            batch("INSERT OR REPLACE INTO track_unreadable_v1(path,identity,failures,due) VALUES(?,?,?,?)", failed.map { (path, identity) ->
+                val failures = (before[path]?.takeIf { it.identity == identity }?.failures ?: 0) + 1
+                listOf(path, identity, failures, now + (UNREADABLE_WAITS.getOrNull(failures - 1) ?: UNREADABLE_WAITS.last()))
+            })
+        }
+    }
+
     private fun Db.Session.remapUserItem(type: String, old: String, replacement: String) {
+        execute("UPDATE api_group_identity SET id=? WHERE type=? AND id=?",replacement,type,old)
+        live { remapUserState(type, old, replacement) }
+    }
+
+    private fun Db.Session.remapUserState(type: String, old: String, replacement: String) {
         val clocksSuppressed = if(long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_state_mutation'")>0) {
             query("SELECT user_id FROM annotation WHERE item_id IN (?,?) UNION SELECT user_id FROM library_item WHERE item_id IN (?,?)",old,replacement,old,replacement) { it.string("user_id") }.flatMap { user ->
                 listOf(old,replacement).mapNotNull { item ->
@@ -461,7 +520,6 @@ class Scanner(
             play_count = annotation.play_count + excluded.play_count,
             played = MAX(COALESCE(annotation.played,0), COALESCE(excluded.played,0))""", replacement, type, old)
         execute("INSERT INTO library_item SELECT user_id, item_type, ?, added FROM library_item WHERE item_type = ? AND item_id = ? ON CONFLICT(user_id,item_type,item_id) DO UPDATE SET added=MIN(library_item.added,excluded.added)", replacement, type, old)
-        execute("UPDATE api_group_identity SET id=? WHERE type=? AND id=?",replacement,type,old)
         execute("DELETE FROM annotation WHERE item_type = ? AND item_id = ?", type, old)
         execute("DELETE FROM library_item WHERE item_type = ? AND item_id = ?", type, old)
         if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_rating'") > 0) {
@@ -567,11 +625,13 @@ class Scanner(
         }
         // The song's own return is journalled by the catalog. A playlist or queue read while it was away
         // listed the row without a song, under a revision that would still be current.
+        live {
         execute("""INSERT INTO api_journal(type,id,user_id,op,at) SELECT 'playlist',id,CASE WHEN public=1 THEN NULL ELSE owner_id END,'upsert',? FROM playlist
             WHERE id IN (SELECT playlist_id FROM playlist_track WHERE track_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track)))""", now)
         if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_queue_entry'") > 0)
             execute("""INSERT INTO api_journal(type,id,user_id,op,at) SELECT DISTINCT 'queue','queue',user_id,'upsert',? FROM api_queue_entry
                 WHERE item_id IN (SELECT id FROM track_vanished_v1 WHERE id IN (SELECT id FROM track))""", now)
+        }
         batch("DELETE FROM track_vanished_v1 WHERE id=?", settled.map { listOf(it) })
         execute("DELETE FROM track_vanished_v1 WHERE gone < ? OR id IN (SELECT id FROM track)", now - REMEMBER_VANISHED_MILLIS)
     }
@@ -727,16 +787,13 @@ class Scanner(
                 fold("${album.name} ${album.albumArtist}"),
             ))) changedAlbums.add(album.id)
         }
-        execute("CREATE TEMP TABLE IF NOT EXISTS scan_album_artist(album_id TEXT,artist_id TEXT,name TEXT,position INTEGER,PRIMARY KEY(album_id,artist_id))")
-        execute("DELETE FROM scan_album_artist")
-        execute("""INSERT INTO scan_album_artist
-            SELECT t.album_id,ta.artist_id,ta.name,MIN(ta.position) FROM track_artist ta JOIN track t ON t.id=ta.track_id
-            WHERE ta.role='albumartist' GROUP BY t.album_id,ta.artist_id""")
-        execute("DELETE FROM album_artist WHERE NOT EXISTS(SELECT 1 FROM scan_album_artist n WHERE n.album_id=album_artist.album_id AND n.artist_id=album_artist.artist_id)")
-        execute("""INSERT INTO album_artist SELECT * FROM scan_album_artist WHERE 1
-            ON CONFLICT(album_id,artist_id) DO UPDATE SET name=excluded.name,position=excluded.position
-            WHERE album_artist.name IS NOT excluded.name OR album_artist.position IS NOT excluded.position""")
-        execute("DELETE FROM album WHERE id NOT IN (SELECT DISTINCT album_id FROM track)")
+        val creditsBefore = query("SELECT album_id,artist_id,name,position FROM album_artist") { (it.string("album_id") to it.string("artist_id")) to (it.string("name") to it.int("position")) }.toMap()
+        val credits = query("""SELECT t.album_id,ta.artist_id,ta.name,MIN(ta.position) AS position FROM track_artist ta JOIN track t ON t.id=ta.track_id
+            WHERE ta.role='albumartist' GROUP BY t.album_id,ta.artist_id""") { (it.string("album_id") to it.string("artist_id")) to (it.string("name") to it.int("position")) }.toMap()
+        batch("DELETE FROM album_artist WHERE album_id=? AND artist_id=?", (creditsBefore.keys - credits.keys).map { it.toList() })
+        batch("INSERT INTO album_artist(album_id,artist_id,name,position) VALUES(?,?,?,?) ON CONFLICT(album_id,artist_id) DO UPDATE SET name=excluded.name,position=excluded.position",
+            credits.filter { creditsBefore[it.key] != it.value }.map { (key, credit) -> listOf(key.first, key.second, credit.first, credit.second) })
+        batch("DELETE FROM album WHERE id=?", query("SELECT id FROM album") { it.string("id") }.filter { it !in albums }.map { listOf(it) })
         // Artists are everyone credited as an album artist or a track artist.
         data class ArtistAcc(val id: String, var name: String, var mbz: String?, val albums: MutableSet<String>, var songs: Int)
         val artists = LinkedHashMap<String, ArtistAcc>()
@@ -760,7 +817,7 @@ class Scanner(
                 artist.id, artist.name, artistSort, catalogSortKey(artistSort), artist.mbz, artist.albums.size, artist.songs, fold(artist.name),
             ))) changedArtists.add(artist.id)
         }
-        execute("DELETE FROM artist WHERE id NOT IN (SELECT artist_id FROM track_artist WHERE role IN ('artist','albumartist'))")
+        batch("DELETE FROM artist WHERE id=?", query("SELECT id FROM artist") { it.string("id") }.filter { it !in artists }.map { listOf(it) })
         val embeddedSources = embeddedArtSources(identity)
         val changedEmbedded = embeddedSources.keys.filter { picturesKnown && sourceStampsBeforeEmbedded[it] != embeddedSources[it] }.toSet()
         val embeddedAlbums = query("SELECT id,album_id FROM track WHERE has_embedded_art=1") {
@@ -795,7 +852,7 @@ class Scanner(
         ?.mapValues { (_,value) -> (value as JsonPrimitive).content }.orEmpty()
 
     private fun Db.Session.saveSourceStamps(key: String, sources: Map<String, String>) {
-        execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value",
             key,JsonObject(sources.mapValues { JsonPrimitive(it.value) }).toString())
     }
 
@@ -831,6 +888,9 @@ class Scanner(
         private const val FOLDER_ART_SOURCES = "folder_art_sources_v2"
         private const val EMBEDDED_ART_SOURCES = "embedded_art_sources_v2"
         private const val ARTIST_ART_SOURCES = "artist_art_sources_v2"
+        /** Beyond this many files a scan is an import, and is not worked out before it is written. */
+        private const val REHEARSED_CHANGES = 2_000
+        private val UNREADABLE_WAITS = listOf(1L, 24L, 7 * 24L).map { it * 60 * 60 * 1000 }
         private val PROBE_THREADS = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
         val ART_NAMES = listOf("cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.jpeg", "folder.png", "front.jpg", "front.jpeg", "front.png", "album.jpg", "album.png", "albumart.jpg", "albumart.png")
         val LYRICS_SIDECARS = listOf("lrc", "txt")

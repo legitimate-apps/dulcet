@@ -8,8 +8,8 @@ import kotlin.test.*
 
 class JournalTest {
     @Test fun foreignTimelineWithAnIndependentSigningKeyExpiresWhileLocalTamperingIsInvalid() {
-        Db.inMemory().use { firstDb ->
-            Db.inMemory().use { secondDb ->
+        Db.temporary().use { firstDb ->
+            Db.temporary().use { secondDb ->
                 val first = Journal(firstDb, createTempDirectory("dulcet-first-key"))
                 val second = Journal(secondDb, createTempDirectory("dulcet-second-key"))
                 val cursor = first.cursor("u", "track")
@@ -34,7 +34,7 @@ class JournalTest {
         }
     }
     @Test fun shortenedRetentionCompactsLaterWritesButNotReads() {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val journal = Journal(db, createTempDirectory("dulcet-retention"))
             db.write { execute("INSERT INTO music_folder VALUES(1,'Before','music')") }
             val oldHead = journal.head()
@@ -51,7 +51,7 @@ class JournalTest {
         }
     }
     @Test fun journalAndNestedWritesRollbackWithTheirState() {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             db.write { execute("INSERT INTO user VALUES('u','User',X'01',0,1)") }
             val journal = Journal(db,createTempDirectory("dulcet-journal"))
             val head = journal.head()
@@ -75,7 +75,7 @@ class JournalTest {
     }
 
     @Test fun cursorBindsUserFilterTimelineAndHead() {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val journal = Journal(db,createTempDirectory("dulcet-journal"))
             val cursor = journal.cursor("u","track,album")
             assertEquals(journal.head(),journal.decodeCursor("u","album,track",cursor))
@@ -109,7 +109,7 @@ class JournalTest {
     }
 
     @Test fun sharedPlaylistVisibilityInvalidatesCursorsWithoutLeakingPrivateDeletes() {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val journal=Journal(db,createTempDirectory("dulcet-journal"))
             db.write {
                 execute("INSERT INTO user VALUES('u','User',X'01',0,1)")
@@ -127,7 +127,7 @@ class JournalTest {
     }
 
     @Test fun retentionPersistsFloorAndDoesNotReuseSequence() {
-        Db.inMemory().use { db ->
+        Db.temporary().use { db ->
             val journal=Journal(db,createTempDirectory("dulcet-journal"))
             db.write { execute("INSERT INTO music_folder VALUES(1,'Music','music')") }
             val head=journal.head()

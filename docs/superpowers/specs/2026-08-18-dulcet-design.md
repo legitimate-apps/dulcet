@@ -8704,6 +8704,14 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — Dulcet Server answers while a scan writes.** Every read and write used to share one
+SQLite connection and one lock, and a scan ended with one write that read the whole catalog several
+times, so on a library of 40,000 songs nobody got an answer until it was done. Reads now have
+connections of their own, each on one committed snapshot. A scan works its changes out on a private
+copy and writes only the rows that differ; beyond 2,000 files it writes directly. An unreadable file
+is tried again when it changes, otherwise after an hour, a day and then weekly. Last-use times of
+sign-ins and similar bookkeeping are left out while something else writes.
+
 **2026-12-22 — An optional way to support Dulcet, on iPhone, iPad and Mac (§18.13).** Settings gains one row
 that opens a page with a one-time tip and three monthly amounts, sold through StoreKit 2. Nothing in the
 app depends on it. The row is absent where the App Store lists no products and turns into "Thank You" once

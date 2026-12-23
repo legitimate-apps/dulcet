@@ -64,7 +64,8 @@ class ApiMedia(private val ctx:ServerContext) {
             try { Files.write(tmp,image.bytes);Files.move(tmp,path,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE) } finally { Files.deleteIfExists(tmp) }
         }
         val type=ctx.apiCatalog.kind(id) ?: return null
-        ctx.db.write {
+        val known=ctx.db.read { long("SELECT COUNT(*) FROM api_artwork_item WHERE artwork_id=? AND type=? AND item_id=?",artId,type,id)>0 }
+        if(!known) ctx.db.writeApart {
             // Cache files can outlive a rolled-back transaction; restore their database metadata.
             execute("INSERT OR IGNORE INTO api_artwork VALUES(?,?)",artId,image.contentType)
             execute("INSERT OR IGNORE INTO api_artwork_item VALUES(?,?,?)",artId,type,id)

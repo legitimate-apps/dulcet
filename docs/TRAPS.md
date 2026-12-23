@@ -1108,3 +1108,10 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     if it has not. Look for that `InputUI` line in the result bundle (`xcrun xcresulttool export
     diagnostics`, then `log show` on its `system.logarchive`) before looking for a focus fault in
     the app.
+
+90. **On Dulcet Server a `db.read` that writes takes the writer's turn.** Reads run on query-only
+    connections beside the one writer. A block that writes after all, itself or through a helper that
+    stores an identity or a cache row, is stopped at that write and run again from the start as a
+    write: correct, but it then waits for whoever is writing. Look the row up first and write only
+    when it is missing, with `writeApart`; use `writeIfFree` for what may be skipped. Nothing outside
+    the database may happen in such a block before the write, since it can run twice.

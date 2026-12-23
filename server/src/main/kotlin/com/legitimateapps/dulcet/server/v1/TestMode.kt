@@ -1,7 +1,6 @@
 package com.legitimateapps.dulcet.server.v1
 
 import com.legitimateapps.dulcet.server.ServerContext
-import com.legitimateapps.dulcet.server.api.resetNameSearch
 import com.legitimateapps.dulcet.server.auth.User
 import io.ktor.http.HttpHeaders
 import io.ktor.server.application.*
@@ -135,7 +134,6 @@ class TestMode(private val ctx:ServerContext) {
             val p=admin(call)
             val checkpoint=checkpoints[call.parameters["checkpointId"]] ?: throw ApiProblem(404,"not-found")
             ctx.apiAuth.withCarriedGrant(p) {
-                ctx.db.read { resetNameSearch() }
                 ctx.db.restore(checkpoint.first)
                 ctx.journal.rotateInstance()
             }

@@ -254,7 +254,10 @@ every restart each file looked changed and a library of 40,000 songs was read in
 (OBSERVED 2026-12-22). A file replaced by another has its own change time. The versioned
 `track_file_identity_v2` table is separate from catalog rows so an older scanner cannot reset the
 stronger baseline; an older server started on the same database adopts its own again.
-Failed probes retain the previous identity and retry on the next scan.
+Failed probes retain the previous identity. A file ffprobe cannot read is tried again as soon as
+it changes; as it is, after an hour, then after a day, then once a week. The scan log counts the
+files left alone this way as `unreadable`. A missing ffprobe, or a file that vanished meanwhile,
+is not held against the file, and the next scan tries again.
 
 On upgrade, an existing file that passes the old unchanged checks adopts its current identity
 without a tag read or catalog event, and folder, embedded and artist pictures adopt theirs without
@@ -275,6 +278,21 @@ scanning. Same-size, preserved-mtime edits can remain undetected on these provid
 ctime later adopts the stronger baseline without a library-wide probe. Standalone artwork files
 keep their content-digest fallback; on-demand embedded artwork extraction also keeps its existing
 cache identity behavior.
+
+#### What a scan holds up
+
+Requests read on connections of their own and see the last committed state, so nothing that is
+being written keeps them waiting. Writes take turns. A scan works out its changes on a private copy
+of the catalog tables in memory first and then writes only the rows that differ, so play counts,
+favourites and playlist edits wait for that short write alone. When one scan brings in or removes
+more than 2,000 files, as a first import does, it writes them directly: reading goes on, and other
+writes wait until it is done. A write that takes 250 ms or longer is logged as `slow database
+write` with the part of the server that made it.
+
+Java chooses its garbage collector by the size of the machine. If you set one in `JAVA_OPTS`, use
+`-XX:+UseG1GC`. OBSERVED 2026-12-23 with 40,000 songs and a 1 GB heap: under `-XX:+UseSerialGC`
+each scan stopped every request once for 1 to 2.5 seconds while memory was cleaned up; under G1 no
+request during a scan took longer than 0.2 seconds.
 
 #### A replaced file keeps the song's id
 

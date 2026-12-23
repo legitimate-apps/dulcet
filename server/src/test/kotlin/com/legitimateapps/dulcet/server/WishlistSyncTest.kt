@@ -39,7 +39,7 @@ class WishlistSyncTest {
     }
     @Test fun disabledWishlistStillDeliversPreviouslyRecordedTombstones() = testApplication {
         val base=Fixtures.context(Files.createTempDirectory("wish-disabled-feed"));val config=base.config.copy(discover=base.config.discover.copy(wishlistEnabled=false));base.close();base.db.close()
-        val ctx=ServerContext(config,com.legitimateapps.dulcet.server.db.Db.inMemory())
+        val ctx=ServerContext(config,com.legitimateapps.dulcet.server.db.Db.temporary())
         try {
             val user=ctx.users.create("user","password",false);val token=ctx.apiAuth.bootstrapPersonal(user,setOf("user:read"))
             // Simulate durable rows recorded before the switch was turned off.
