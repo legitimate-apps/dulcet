@@ -3047,14 +3047,11 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             XCTAssertTrue(self.waitForLabelContaining(order[2], of: bar, timeout: 5),
                           "A left swipe on the bar must skip to the next track; label=\(bar.label)")
             bar.swipeRight()
-        }
-        let cameLate = ProcessInfo.processInfo.systemUptime - swipesStarted > 3
-        if cameLate, !waitForLabelContaining(order[1], of: bar, timeout: 5) {
-            // The host was too slow and the song restarted. Two swipes in a row restart it and go back.
-            print("DULCET SWIPE BACK came late; the song restarted")
-            rightSwipes += 2
-            withoutIdleWaits(app) {
-                bar.swipeRight()
+            // On a host too slow even for this, the song restarted. One more swipe, at once, must go back.
+            let cameLate = ProcessInfo.processInfo.systemUptime - swipesStarted > 3
+            if cameLate, !self.waitForLabelContaining(order[1], of: bar, timeout: 1) {
+                print("DULCET SWIPE BACK came late; the song restarted")
+                rightSwipes = 2
                 bar.swipeRight()
             }
         }
