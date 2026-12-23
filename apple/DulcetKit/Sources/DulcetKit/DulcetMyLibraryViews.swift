@@ -32,6 +32,8 @@ struct DulcetMyLibraryButton: View {
         case cover
         /// A grey disc at the end of a song's row.
         case row
+        /// A small symbol in a Mac's song rows, no taller than they are.
+        case inline
     }
     var style: Style? = nil
     var itemTitle: String? = nil
@@ -69,7 +71,14 @@ struct DulcetMyLibraryButton: View {
                 .dulcetForeground(.accentIconOnWindow)
                 .frame(width: DulcetMetrics.coverButtonSize, height: DulcetMetrics.coverButtonSize)
                 .background(Color.dulcetControl, in: Circle())
+        case .inline:
+            Image(systemName: on ? "checkmark" : "plus").font(.callout.weight(.medium))
+                .dulcetForeground(on ? .accentIconOnWindow : .secondaryTextOnWindow)
         }
+    }
+
+    private func targetSize(_ style: Style) -> CGFloat {
+        style == .inline ? DulcetMetrics.macRowMoreButtonSize : DulcetMetrics.minimumTouchTarget
     }
 
     var body: some View {
@@ -94,7 +103,7 @@ struct DulcetMyLibraryButton: View {
                         // A disc over a cover or at a row's end keeps its size; its name is spoken.
                         .dynamicTypeSize(...(style == .glyph ? .accessibility5 : .xLarge))
                         .contentTransition(.symbolEffect(.replace))
-                        .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget)
+                        .frame(minWidth: targetSize(style), minHeight: targetSize(style))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
