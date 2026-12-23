@@ -346,9 +346,9 @@ class PlaybackQueueEditingTest {
     }
 
     @Test
-    fun nextGoesOnWithThePreloadAndStartsNothing() = listOf(true, false).forEach { ready ->
+    fun nextGoesOnWithThePreloadAndStartsNothing() = (0..2).forEach { reports ->
         val fixture = fixture()
-        val (first, preload) = fixture.playingWithPreload("a", "b", "c", ready = ready)
+        val (first, preload) = fixture.playingWithPreload("a", "b", "c", reports = reports)
 
         val next = fixture.controller.next(takesOverPreloaded = true)
 
@@ -563,13 +563,14 @@ class PlaybackQueueEditingTest {
     /** The first entry sounds, and the engine holds the second behind it. */
     private fun Fixture.playingWithPreload(
         vararg rawIds: String,
-        ready: Boolean = true,
+        /** What the engine has said of the preload: nothing, Preparing, or Ready after it. */
+        reports: Int = 2,
     ): Pair<PlaybackQueueStartDirective, PlaybackQueueStartDirective> {
         val first = assertNotNull(controller.replaceAndStart(request(rawIds.toList())).startDirective)
         controller.recordPlaybackEvent(PlaybackEngineEvent.PlaybackProgressBegan(first.attemptId, PlaybackWallClockTime(1), Duration.ZERO))
         val preload = assertNotNull(controller.preloadNext(first.playbackSessionId).preloadDirective)
-        controller.recordPlaybackEvent(PlaybackEngineEvent.Preparing(preload.attemptId))
-        if (ready) controller.recordPlaybackEvent(
+        if (reports > 0) controller.recordPlaybackEvent(PlaybackEngineEvent.Preparing(preload.attemptId))
+        if (reports > 1) controller.recordPlaybackEvent(
             PlaybackEngineEvent.Ready(preload.attemptId, 180.seconds, PlaybackSeekability.Seekable),
         )
         return first to preload
