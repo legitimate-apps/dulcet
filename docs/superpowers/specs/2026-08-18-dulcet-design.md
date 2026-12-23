@@ -7712,9 +7712,9 @@ because the median is above 75 minutes. Either reading adopts the split.
    `dulcet-apple-parity-evidence-apple-platform-36188503621-1` alongside the conformance leg's
    `…-2` and verified 55 tests in 44 reports, the same counts as the single job's green runs.
 5. **Each leg's timeout is 1.5 times its measured maximum, rounded up to a multiple of 5:**
-   *since 2026-12-08* 120 minutes for `apple-platform` (iOS: 77.4 projected from green run
+   *since 2026-12-23* 140 minutes for `apple-platform` (iOS: 77.4 projected from green run
    47893604353's 103.6-minute single job, whose steps this leg owns; OBSERVED 46.95 on run
-   48103325636), 40 for `apple-platform-macos` (23.6 projected from the same run: 16.0 of steps and
+   48103325636; plus 14 projected for the two support-page steps of a full run; 120 before them), 40 for `apple-platform-macos` (23.6 projected from the same run: 16.0 of steps and
    setup; OBSERVED 15.13 through its contrast step on 48103325636) and 45 for
    `apple-platform-tvos` (19.8 projected: 7.5 of steps and setup; OBSERVED 17.6-22.6 on passing
    attempts, and attempt 1 of run 48115618485 was cancelled at 30.17 minutes under a 30-minute cap). Before the split the single platform leg was 80 minutes from
@@ -7852,7 +7852,8 @@ tests: full display, credential entry clearing the action dock, the first-run li
 compact shell opening Now Playing), `apple-release-compile` in parallel (unsigned Release-configuration
 builds of all five app schemes `release.yml` archives), and `apple-core-native-test` in parallel when
 core or Gradle build inputs change (`:core:macosArm64Test` against the native SQLite driver).
-`apple-platform`'s iPadOS steps, the conformance, connections and Apple Discover/Wishlist jobs,
+`apple-platform`'s iPadOS steps and its two support-page steps (§18.13, on iPhone and iPad against a
+local `.storekit` file), the conformance, connections and Apple Discover/Wishlist jobs,
 `apple-design-tour`, and `core-ci`'s `discover-wishlist-android` run on `workflow_dispatch` only —
 neither `apple-ci` nor `apple-design-tour` carries a `schedule` trigger. The concurrency group includes
 the event name, so a merge cannot cancel a release's full dispatch.
