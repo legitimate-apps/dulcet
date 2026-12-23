@@ -36,8 +36,8 @@ internal class DiscoverAccount(
         override suspend fun snapshot(filter:WishFilter):DiscoverResult<WishListSnapshot> = gated({it.canReadWishlist}) {restWishlist.snapshot(filter)}
         override suspend fun wish(id:String):DiscoverResult<DiscoverWish> = gated({it.canReadWishlist}) {restWishlist.wish(id)}
         override suspend fun apply(mutation:WishMutation):DiscoverResult<WishReceipt> = gated({when(mutation){
-            is WishMutation.Add -> it.canAddWish
-            is WishMutation.Remove -> it.canRemoveWish
+            is WishMutation.Add -> it.detection=="known" && it.canAddWish
+            is WishMutation.Remove -> it.detection=="known" && it.canRemoveWish
             is WishMutation.Reject -> it.canRejectMatch
         }}) {restWishlist.apply(mutation)}
     }
@@ -71,8 +71,12 @@ internal class DiscoverAccount(
             val json=buildJsonObject {result.forEach {(key,versions)->put(key,JsonArray(versions.sorted().map(::JsonPrimitive)))}}
             store.putRead("capabilities",json.toString().encodeToByteArray(),false,store.nextIssue())
         } catch(cancelled:CancellationException){throw cancelled}
-          catch(failure:LibraryRequestFailure){access=DiscoverCapabilityResolver.resolve(null,false,access).copy(error=if(reader.identityIsRejected) DiscoverFailure("identity-changed",null,false) else discoverFailure(failure.error))}
-          catch(_:Exception){access=DiscoverCapabilityResolver.resolve(null,false,access).copy(error=DiscoverFailure("invalid-response",null,true))}
+          catch(failure:LibraryRequestFailure){
+              val error=if(reader.identityIsRejected) DiscoverFailure("identity-changed",null,false) else discoverFailure(failure.error)
+              val refused=error.code in setOf("identity-changed","unauthorized","forbidden")
+              access=DiscoverCapabilityResolver.resolve(null,!refused,access).copy(error=error)
+          }
+          catch(_:Exception){access=DiscoverCapabilityResolver.resolve(null,!reader.identityIsRejected,access).copy(error=DiscoverFailure("invalid-response",null,true))}
         changed()
     }
     private suspend fun <T> gated(allowed:(DiscoverFeatureAccess)->Boolean,work:suspend ()->DiscoverResult<T>):DiscoverResult<T> {

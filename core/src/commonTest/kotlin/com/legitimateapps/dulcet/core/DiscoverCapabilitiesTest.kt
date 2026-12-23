@@ -41,6 +41,10 @@ class DiscoverCapabilitiesTest {
         assertTrue(retained.discoverAvailable)
         assertEquals("unresolved", retained.detection)
         assertFalse(retained.canSearch)
+        assertFalse(retained.canAddWish || retained.canRemoveWish, "a server that never offered wishes gets none")
+        val wishes = DiscoverCapabilityResolver.resolve(null, true, access("dulcetDiscover", "dulcetWishlist"))
+        assertTrue(wishes.canAddWish && wishes.canRemoveWish)
+        assertFalse(wishes.canSearch || wishes.canReadWishlist || wishes.canRejectMatch)
     }
     @Test fun accountPolicyBlocksEveryOperation() {
         val gate = DiscoverCapabilityResolver.resolve(mapOf("dulcetDiscover" to setOf(1), "dulcetWishlist" to setOf(1)), false)

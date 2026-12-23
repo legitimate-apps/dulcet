@@ -19,6 +19,7 @@ internal class DiscoverSessionWire:LibraryEndpointTransport {
     var entered=CompletableDeferred<Unit>()
     var release=CompletableDeferred<Unit>()
     var extensionFailure=false
+    var extensionStatus=500
     override suspend fun request(endpoint:String,parameters:Map<String,String>):LibraryEndpointResponse {
         requests+=endpoint
         if(endpoint=="addToDulcetWishlist") {
@@ -31,7 +32,7 @@ internal class DiscoverSessionWire:LibraryEndpointTransport {
         }
         if(endpoint==hold){entered.complete(Unit);withContext(NonCancellable){release.await()}}
         val child=when(endpoint) {
-            "getOpenSubsonicExtensions" -> if(extensionFailure) return LibraryEndpointResponse(500,"failure","https://fixture.invalid?<redacted>") else "\"openSubsonicExtensions\":"+if(advertised) """[{"name":"dulcetDiscover","versions":[1]},{"name":"dulcetWishlist","versions":[1]}]""" else "[]"
+            "getOpenSubsonicExtensions" -> if(extensionFailure) return LibraryEndpointResponse(extensionStatus,"failure","https://fixture.invalid?<redacted>") else "\"openSubsonicExtensions\":"+if(advertised) """[{"name":"dulcetDiscover","versions":[1]},{"name":"dulcetWishlist","versions":[1]}]""" else "[]"
             "searchDulcetDiscover" -> "\"dulcetDiscover\":"+discoverPageJson()
             "getDulcetDiscoverShelf" -> if(parameters["id"]=="publicPlaylists") """"dulcetDiscoverPlaylists":{"playlist":[]}""" else "\"dulcetDiscover\":"+discoverPageJson()
             "getArtists" -> """"artists":{}"""
@@ -314,7 +315,71 @@ class DiscoverAccountFenceTest {
         parent.setOnline(false);c.add(sampleDiscoverItem(),WishSource("search",null)){};runCurrent()
         wire.extensionFailure=true;parent.reader.reconnect();runCurrent()
         assertEquals(1L,parent.pendingChangeCount());assertEquals(0,wire.requests.count {it=="addToDulcetWishlist"})
-        assertEquals("unresolved",pubs.last().access.detection);assertTrue(pubs.last().access.discoverAvailable);assertFalse(pubs.last().access.canAddWish);c.close()
+        assertEquals("unresolved",pubs.last().access.detection);assertTrue(pubs.last().access.discoverAvailable)
+        assertFalse(pubs.last().access.canSearch || pubs.last().access.canReadWishlist);c.close()
+    }
+    @Test fun wishesCanBeAddedAndRemovedWhileTheServerDoesNotAnswer()=readerTest {env ->
+        val wire=DiscoverSessionWire();val parent=open(env,wire);val c=parent.openDiscoverClient();val pubs=mutableListOf<DiscoverPublication>();c.observe {pubs+=it}
+        fun wishWrites()=wire.requests.filter {it=="addToDulcetWishlist" || it=="removeFromDulcetWishlist"}
+        c.refreshWishlist(WishFilter());runCurrent()
+        wire.extensionFailure=true;parent.reader.reconnect();runCurrent()
+        assertEquals("unresolved",pubs.last().access.detection)
+        assertTrue(pubs.last().access.canAddWish && pubs.last().access.canRemoveWish)
+        var added:DiscoverResult<WishEnqueued>?=null
+        c.add(sampleDiscoverItem(),WishSource("search",null)){added=it};runCurrent()
+        val row=assertIs<DiscoverResult.Value<WishEnqueued>>(added).value.rowKey
+        assertEquals(listOf(row),pubs.last().wishes.map {it.key})
+        var removed:DiscoverResult<WishEnqueued>?=null
+        c.remove(row){removed=it};runCurrent()
+        assertIs<DiscoverResult.Value<WishEnqueued>>(removed)
+        assertTrue(pubs.last().wishes.isEmpty(),"the removed wish leaves the list at once")
+        assertEquals(emptyList(),wishWrites(),"nothing is sent before the server's features are known again")
+        wire.extensionFailure=false;parent.reader.reconnect();runCurrent()
+        assertEquals("removeFromDulcetWishlist",wishWrites().first())
+        assertEquals(0L,parent.pendingChangeCount());c.close()
+    }
+    @Test fun aRefusedAccountCannotAddOrRemoveWishesUntilAKnownAnswer()=readerTest {env ->
+        for(status in listOf(401,403)) {
+            val wire=DiscoverSessionWire();val parent=open(env,wire);val c=parent.openDiscoverClient();val pubs=mutableListOf<DiscoverPublication>();c.observe {pubs+=it}
+            c.refreshWishlist(WishFilter());runCurrent();assertTrue(pubs.last().access.canRemoveWish)
+            wire.extensionFailure=true;wire.extensionStatus=status;parent.reader.reconnect();runCurrent()
+            assertFalse(pubs.last().access.canAddWish || pubs.last().access.canRemoveWish,"HTTP $status is an answer")
+            wire.extensionStatus=500;parent.reader.reconnect();runCurrent()
+            assertFalse(pubs.last().access.canAddWish || pubs.last().access.canRemoveWish,"no answer must not undo HTTP $status")
+            wire.extensionFailure=false;parent.reader.reconnect();runCurrent()
+            assertTrue(pubs.last().access.canAddWish && pubs.last().access.canRemoveWish);c.close()
+        }
+    }
+    @Test fun aWithdrawnWishlistStaysOffWhenTheServerStopsAnswering()=readerTest {env ->
+        val wire=DiscoverSessionWire();val parent=open(env,wire);val c=parent.openDiscoverClient();val pubs=mutableListOf<DiscoverPublication>();c.observe {pubs+=it}
+        c.refreshWishlist(WishFilter());runCurrent();assertTrue(pubs.last().access.canRemoveWish)
+        wire.advertised=false;parent.reader.reconnect();runCurrent()
+        assertFalse(pubs.last().access.canAddWish || pubs.last().access.canRemoveWish)
+        wire.extensionFailure=true;parent.reader.reconnect();runCurrent()
+        assertFalse(pubs.last().access.canAddWish || pubs.last().access.canRemoveWish);c.close()
+    }
+    @Test fun aRelaunchWithoutTheServerKeepsWishesForThatAccountOnly()=readerTest {env ->
+        val wire=DiscoverSessionWire();val first=open(env,wire);val c=first.openDiscoverClient()
+        c.refreshWishlist(WishFilter());runCurrent();c.close()
+        wire.extensionFailure=true
+        fun launch(binding:CacheBinding)=LibraryReaderSession(com.legitimateapps.dulcet.database.DulcetDatabase(env.driver),env.store.bind(binding),wire,
+            backgroundScope,config=LibraryReaderConfig(monotonic=testScheduler.timeSource),formPost=false,foreground=false,identityAuthorization={0L},validateServerIdentity={null})
+        suspend fun gates(binding:CacheBinding):DiscoverFeatureAccess {
+            val session=launch(binding);val client=session.openDiscoverClient();val pubs=mutableListOf<DiscoverPublication>();client.observe {pubs+=it}
+            session.reader.connect();client.refreshWishlist(WishFilter());runCurrent()
+            assertEquals("unresolved",pubs.last().access.detection)
+            if(binding==ReaderEnv.BINDING) {
+                var added:DiscoverResult<WishEnqueued>?=null
+                client.add(sampleDiscoverItem(),WishSource("search",null)){added=it};runCurrent()
+                assertIs<DiscoverResult.Value<WishEnqueued>>(added)
+            }
+            client.close();return pubs.last().access
+        }
+        val same=gates(ReaderEnv.BINDING)
+        assertTrue(same.canAddWish && same.canRemoveWish)
+        val other=gates(CacheBinding("server:other","https://music.example","someone-else"))
+        assertFalse(other.canAddWish || other.canRemoveWish,"another account's answer says nothing about this one")
+        assertTrue(wire.requests.none {it=="addToDulcetWishlist"})
     }
     @Test fun withdrawnWishlistRefusesPendingIntentWithoutSendingIt()=readerTest {env ->
         val wire=DiscoverSessionWire();val parent=open(env,wire);val c=parent.openDiscoverClient();val pubs=mutableListOf<DiscoverPublication>();c.observe {pubs+=it}

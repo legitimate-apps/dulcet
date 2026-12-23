@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import DulcetKit
 
@@ -118,6 +119,29 @@ import Testing
         #expect(presentation.showsDestination)
         #expect(!presentation.canRead && !presentation.canAdd && !presentation.canRemove)
         #expect(!DulcetWishlistPresentation(access: .init(detection: "known")).showsDestination)
+    }
+    @Test func aDisabledRemoveWishLooksDisabled() throws {
+        func darkestInk(canRemove: Bool) throws -> Int {
+            let item = DulcetDiscoverItem(id: "song", kind: "song", target: .init(kind: "song", mbid: "mbid"), title: "Song", wishable: true, availability: .init(status: "notHeld", completeness: "unknown"))
+            let source = DiscoverProofReader(); let model = DulcetDiscoverModel(reader: source); model.open()
+            var value = source.value; value.generation = 2; value.access.canRemoveWish = canRemove
+            value.wishes = [.init(key: "add:op", pendingAdd: .init(operationId: "op", actionTime: .now, target: item.target!, snapshot: .init(title: item.title), source: .init(type: "search")))]
+            source.emit(value)
+            #expect(model.row(for: item) != nil)
+            let renderer = ImageRenderer(content: DulcetDiscoverWishActions(model: model, item: item, source: .init(type: "search")) { _ in }
+                .buttonStyle(.borderless).dulcetForeground(.primaryTextOnWindow)
+                .padding(8).background(.white).environment(\.colorScheme, .light))
+            renderer.scale = 3
+            let image = try #require(renderer.cgImage)
+            var pixels = [UInt8](repeating: 255, count: image.width * image.height)
+            let context = try #require(CGContext(data: &pixels, width: image.width, height: image.height, bitsPerComponent: 8,
+                bytesPerRow: image.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return Int(try #require(pixels.min()))
+        }
+        let live = try darkestInk(canRemove: true), disabled = try darkestInk(canRemove: false)
+        #expect(live < 160, "the live button must be drawn at all")
+        #expect(disabled > live + 40, "live ink \(live), disabled ink \(disabled)")
     }
     @Test func permanentSaveFailureIsVisibleAndRollsBackIcon() {
         let source = DiscoverProofReader(); let model = DulcetDiscoverModel(reader: source); model.open()

@@ -331,10 +331,12 @@ struct DulcetDiscoverWishActions: View {
             if let row {
                 if row.pending { Text(DulcetStrings.discoverWaiting).accessibilityIdentifier("wishlist.pending") }
                 Button(DulcetStrings.discoverRemoveWish, systemImage: "bookmark.slash") { model.remove(row.key) }
+                    .dulcetDimsWhenDisabled()
                     .disabled(model.publication?.access.canRemoveWish != true)
                     .accessibilityIdentifier("discover.wish")
             } else if DulcetDiscoverItemPresentation(item: item).canWish && model.publication?.access.canAddWish == true {
                 Button(DulcetStrings.discoverAddWish, systemImage: "bookmark") { model.add(item, source: source) }
+                    .dulcetDimsWhenDisabled()
                     .accessibilityIdentifier("discover.wish")
             }
             ForEach(Array(DulcetDiscoverItemPresentation(item: item).libraryReferences.enumerated()), id: \.offset) { _, ref in

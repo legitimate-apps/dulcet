@@ -34,14 +34,15 @@ import UIKit
         XCTAssertEqual(ack["armed"] as? Bool, true)
         return try XCTUnwrap(ack["revision"] as? Int)
     }
-    func effect(_ name: String, revision: Int, flag: String? = nil) throws {
-        let deadline = Date().addingTimeInterval(15)
+    func effect(_ name: String, revision: Int, flag: String? = nil, endpoint: String? = nil, timeout: TimeInterval = 15) throws {
+        let deadline = Date().addingTimeInterval(timeout)
         var state: [String: Any] = [:]
         var witnessed = false
         repeat {
             state = try control("state")
             let effects = try XCTUnwrap(state["effects"] as? [[String: Any]])
-            witnessed = effects.contains { $0["scenario"] as? String == name && $0["revision"] as? Int == revision && (flag == nil || $0[flag!] as? Bool == true) }
+            witnessed = effects.contains { $0["scenario"] as? String == name && $0["revision"] as? Int == revision && (flag == nil || $0[flag!] as? Bool == true)
+                && (endpoint == nil || $0["endpoint"] as? String == endpoint) }
             if witnessed { break }
             Thread.sleep(forTimeInterval: 0.05)
         } while Date() < deadline
@@ -1357,10 +1358,13 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
         XCUIDevice.shared.orientation = .landscapeLeft
         try launch(navigationReceipts: true); try search(); activate(item("album", 200))
-        _ = try scenario("offline")
+        let offline = try scenario("offline")
         activate(app.buttons["discover.wish"].firstMatch)
         XCTAssertTrue(app.staticTexts["Not synced yet"].waitForExistence(timeout: 15))
         wishlist()
+        // The wish must stay removable after the app has asked for the server's features and
+        // got no answer, so wait for that failed request before looking at the row.
+        try effect("offline", revision: offline, endpoint: "getOpenSubsonicExtensions", timeout: 90)
         let sidebar = app.descendants(matching: .any)["wishlist.destination"].firstMatch
         let detail = app.buttons["wishlist.refresh"].firstMatch
         if sidebar.exists, sidebar.isSelected {

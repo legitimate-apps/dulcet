@@ -382,6 +382,11 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     }
 }
 
+private struct DulcetDisabledDimming: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    func body(content: Content) -> some View { content.opacity(isEnabled ? 1 : 0.35) }
+}
+
 private struct DulcetRegisteredContrastPairPreferenceKey: PreferenceKey {
     static let defaultValue: Set<DulcetRegisteredContrastPair> = []
 
@@ -408,6 +413,10 @@ extension View {
                 value.insert(pair)
             }
     }
+
+    /// For a text button inside a page that sets its own text colour: that colour replaces the
+    /// system's, and with it the system's dimming, so a disabled button would look live.
+    func dulcetDimsWhenDisabled() -> some View { modifier(DulcetDisabledDimming()) }
 
     func onDulcetRegisteredContrastPairs(
         perform action: @escaping (Set<DulcetRegisteredContrastPair>) -> Void

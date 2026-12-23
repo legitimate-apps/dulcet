@@ -8609,6 +8609,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-22 — A wish can be added or removed while the server does not answer**
+
+When re-reading the server's features failed, the apps switched off adding and removing wishes, although both
+are saved on the device first. The last known answer now keeps them on. Nothing is sent until the features have
+been read again, and a server that has withdrawn wishes still refuses what was saved.
+
 **2026-12-22 — Library lists all the music on every server**
 
 Where a server keeps no personal Library (`myLibrary` not advertised), Library showed only Playlists,
