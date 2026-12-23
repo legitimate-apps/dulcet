@@ -78,7 +78,8 @@ internal suspend fun connectionIntentContinuityProof(
                 receipts().any { it.text("routeId") == route && it.text("endpoint") == "addToDulcetWishlist" && it.flag("lostReply") }
             }
             session.reader.setOnline(false)
-            assertEquals(original.mutation, wishes.pending().single { it.mutation.operationId == added.operationId }.mutation,
+            // The outbox may already have sent it again over the alternate, and then it is no longer pending.
+            assertEquals(original.mutation, wishes.intents().single { it.mutation.operationId == added.operationId }.mutation,
                 "Operation ID, action time, desired target and order cannot be replaced during route recovery")
             ConnectionNetworkEvents.topologyChanged(); session.reader.setOnline(true)
             assertIs<ReaderConnectionOutcome.Read>(session.reader.reconnect())
