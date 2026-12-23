@@ -138,6 +138,10 @@ extension DulcetMetrics {
     static let macSongTableFontSize: CGFloat = 12
     /// Lyrics or Up Next beside a page on the Mac.
     static let macSidePanelMinWidth: CGFloat = 220
+    static let macMiniPlayerWidth: CGFloat = 300
+    static let macMiniPlayerCoverSize: CGFloat = 48
+    static let macMiniPlayerPanelHeight: CGFloat = 320
+    static let macMiniPlayerWindowButtonSize: CGFloat = 26
     static let macSidePanelMaxWidth: CGFloat = 360
     static let macSidePanelShare: CGFloat = 0.21
     /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.

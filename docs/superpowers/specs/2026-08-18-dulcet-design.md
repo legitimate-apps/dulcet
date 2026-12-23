@@ -8704,6 +8704,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — The Mac has a Mini Player (§12.10, §18.9).** Window > Mini Player (Option-Command-M) opens
+the player bar's controls in a small window with the cover, which a press makes large or small. Lyrics or
+Up Next opens beneath them. It stands over other windows unless Keep Mini Player on Top is off. Switch to
+Mini Player (Shift-Command-M) also puts the library's window away, and closing the Mini Player brings it
+back as it was left.
+
 **2026-12-23 — Typed letters go to a name on the Mac, and the A to Z strip is gone there (§16.9, §18.6).**
 As in Music, typing the start of a name in Songs, Artists or Albums goes to it, also straight after the page
 was chosen in the sidebar. In a list read a part at a time the reader finds the letter first. The strip of

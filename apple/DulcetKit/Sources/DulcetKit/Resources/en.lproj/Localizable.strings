@@ -336,6 +336,14 @@
 "reader.section.albums" = "Albums";
 "reader.section.artists" = "Artists";
 "artists.chooseOne" = "Select an Artist";
+"miniPlayer.window" = "Mini Player";
+"miniPlayer.nothing" = "Not Playing";
+"miniPlayer.switch" = "Switch to Mini Player";
+"miniPlayer.switchBack" = "Switch from Mini Player";
+"miniPlayer.onTop" = "Keep Mini Player on Top";
+"miniPlayer.mainWindow" = "Show Main Window";
+"miniPlayer.largeCover" = "Show Large Cover";
+"miniPlayer.smallCover" = "Show Small Cover";
 "find.songs" = "Find in Songs";
 "find.albums" = "Find in Albums";
 "find.artists" = "Find in Artists";

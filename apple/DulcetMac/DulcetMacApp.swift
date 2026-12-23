@@ -44,7 +44,7 @@ struct DulcetMacApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: DulcetMacMainWindow.id) {
             DulcetMacProduction.makeRootView(store: presentation)
 #if DEBUG
                 .overlay(alignment: .bottomTrailing) {
@@ -60,6 +60,7 @@ struct DulcetMacApp: App {
             DulcetPlaybackCommands(store: presentation)
             DulcetLibraryCommands(store: presentation)
             DulcetMacSidePanelCommands(store: presentation)
+            DulcetMacMiniPlayerCommands()
         }
         .backgroundTask(.urlSession(
             DulcetCoreDownloadController.productionBackgroundSessionIdentifier
@@ -69,6 +70,14 @@ struct DulcetMacApp: App {
 #endif
             await downloadController?.handleBackgroundSessionEvents()
         }
+        // Window > Mini Player.
+        Window(DulcetMacMiniPlayer.title, id: DulcetMacMiniPlayer.windowID) {
+            DulcetMacMiniPlayer(store: presentation)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentSize)
+        .defaultPosition(.topTrailing)
+        .keyboardShortcut(DulcetMacMiniPlayer.shortcut)
         // Dulcet > Settings…: the streaming quality (spec §12.5), also on the Connection screen.
         Settings {
             DulcetSettingsView(store: presentation)
