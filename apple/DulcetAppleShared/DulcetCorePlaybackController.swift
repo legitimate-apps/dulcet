@@ -284,6 +284,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// surface sees a new one exactly once, by its sequence, whatever is published after it.
     private var skipNotice: DulcetSkippedTrackNotice?
     private var skipNoticeSequence = 0
+    /// The output the current song is not heard on (spec §12.9).
+    private var silentOutput: (attemptID: String, device: String)?
     /// AutoPlay's track search (spec §14.8), one at a time.
     private lazy var autoplayClient = AppleAutoplayClient(databaseName: identityDatabaseName)
     private var autoplayOperation: (any AppleLibraryBrowseOperation)?
@@ -2254,6 +2256,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     func receiveEngineEvent(_ event: DulcetPlaybackEvent) {
+        if case let .outputSilent(attemptID, device) = event {
+            silentOutput = device.map { (attemptID.rawValue, $0) }
+            emitPresentation(currentPresentation)
+            return
+        }
         if let pendingSeek, pendingSeek.attemptID == event.attemptID.rawValue {
             switch event {
             case .failedBeforeStart, .failedAfterPartial,
@@ -3672,6 +3679,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 attemptId: attemptID.rawValue,
                 shouldResume: shouldResume
             )
+        case .outputSilent:
+            queueClient.snapshot()
         case let .attemptReplaced(oldAttemptID, newAttemptID):
             queueClient.recordAttemptReplaced(
                 oldAttemptId: oldAttemptID.rawValue,
@@ -4012,7 +4021,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     }
 
     private func emitPresentation(_ next: DulcetPlaybackPresentation) {
-        let presentation = next.carrying(skipNotice: skipNotice)
+        let silent = next.nowPlaying == nil || silentOutput?.attemptID != queueClient.snapshot().snapshot?.currentSession?.attemptId
+            ? nil : silentOutput?.device
+        let presentation = next.carrying(skipNotice: skipNotice, silentOutput: silent)
         // A coalesced position sample returns the last core position. An identical account
         // snapshot is a general refresh, so stop that playback echo before it reaches the source.
         guard presentation != currentPresentation else { return }

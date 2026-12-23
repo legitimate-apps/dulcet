@@ -4,6 +4,7 @@ import Foundation
 import AVFAudio
 import notify
 #elseif os(macOS)
+import AppKit
 import CoreAudio
 #endif
 
@@ -20,12 +21,29 @@ public enum DulcetAudioSessionEvent: Equatable, Sendable {
     /// audio object, the session's activation among them, is gone; the category is declared
     /// again at once, and the session must be activated again before audio can play.
     case mediaServicesReset
+    /// The output changed, or began or ceased to take sound: ``DulcetAudioSessionManaging/output`` says which.
+    case outputChanged
+}
+
+/// Where sound goes now. AVPlayer reports playing, and its clock runs on, whether or not the output takes
+/// anything (OBSERVED on macOS 26.7, another app holding the output).
+public struct DulcetAudioOutput: Equatable, Sendable {
+    public let id: UInt32
+    public let name: String
+    /// The device takes sound from this app.
+    public let isRunning: Bool
 }
 
 public protocol DulcetAudioSessionManaging: AnyObject, Sendable {
     func setEventHandler(_ handler: (@Sendable (DulcetAudioSessionEvent) -> Void)?)
     func activate() throws
     func deactivate()
+    /// Answers at once, from what the system last said. Nil where the system does not say it.
+    var output: DulcetAudioOutput? { get }
+}
+
+public extension DulcetAudioSessionManaging {
+    var output: DulcetAudioOutput? { nil }
 }
 
 #if os(iOS) || os(tvOS)
@@ -288,40 +306,54 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
     }
 }
 #elseif os(macOS)
-/// macOS has no AVAudioSession. Core Audio still reports output-route replacement.
+/// macOS has no AVAudioSession. Core Audio still reports output-route replacement, and whether the output
+/// takes this app's sound.
+///
+/// Every question goes from ``routeQueue``: with an audio driver that hangs, one can take 10 seconds and more
+/// (OBSERVED), so neither the main thread nor the player's queue may ask.
 public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unchecked Sendable {
     private let lock = NSLock()
     private var eventHandler: (@Sendable (DulcetAudioSessionEvent) -> Void)?
+    private var currentOutput: DulcetAudioOutput?
     private let routeQueue = DispatchQueue(label: "com.legitimateapps.dulcet.audio-route")
-    private var currentRoute: DulcetPlaybackRouteKind
+    // On `routeQueue`.
+    private var currentRoute: DulcetPlaybackRouteKind = .unknown
+    private var device = AudioDeviceID(kAudioObjectUnknown)
     private var routeListener: AudioObjectPropertyListenerBlock?
-    private var routeListenerInstalled = false
+    private var runningListener: AudioObjectPropertyListenerBlock?
+    private var wakeObserver: NSObjectProtocol?
 
     public init() {
-        currentRoute = Self.readCurrentRoute()
-        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            self?.routeDidChange()
+        routeListener = { [weak self] _, _ in self?.routeDidChange() }
+        runningListener = { [weak self] _, _ in self?.readOutput() }
+        // An output can take its time to come back with the Mac.
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: nil
+        ) { [weak self] _ in self?.publish(.outputChanged) }
+        routeQueue.async { [weak self] in
+            guard let self, let routeListener else { return }
+            Self.listen(true, to: AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice,
+                        on: routeQueue, routeListener)
+            device = Self.defaultOutputDevice
+            currentRoute = Self.route(of: device)
+            watchDevice(true)
+            readOutput()
         }
-        routeListener = listener
-        var address = Self.defaultOutputDeviceAddress
-        routeListenerInstalled = AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            routeQueue,
-            listener
-        ) == noErr
     }
 
     deinit {
-        guard routeListenerInstalled, let routeListener else { return }
-        var address = Self.defaultOutputDeviceAddress
-        AudioObjectRemovePropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            routeQueue,
-            routeListener
-        )
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        guard let routeListener else { return }
+        // Not here: the last owner may be the main thread.
+        let (queue, device, runningListener) = (routeQueue, device, runningListener)
+        queue.async {
+            Self.listen(false, to: AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice,
+                        on: queue, routeListener)
+            if let runningListener { Self.listen(false, to: device, kAudioDevicePropertyDeviceIsRunning, on: queue, runningListener) }
+        }
     }
+
+    public var output: DulcetAudioOutput? { lock.withLock { currentOutput } }
 
     public func setEventHandler(_ handler: (@Sendable (DulcetAudioSessionEvent) -> Void)?) {
         lock.lock()
@@ -333,60 +365,76 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
     public func deactivate() {}
 
     private func routeDidChange() {
-        let newRoute = Self.readCurrentRoute()
-        lock.lock()
-        let oldRoute = currentRoute
+        watchDevice(false)
+        device = Self.defaultOutputDevice
+        let (oldRoute, newRoute) = (currentRoute, Self.route(of: device))
         currentRoute = newRoute
-        let handler = eventHandler
-        lock.unlock()
-        guard oldRoute != newRoute else { return }
-        handler?(.routeChanged(
-            old: oldRoute,
-            new: newRoute,
-            becomingNoisy: DulcetMacAudioRouteClassifier.becomingNoisy(
+        watchDevice(true)
+        if oldRoute != newRoute {
+            publish(.routeChanged(
                 old: oldRoute,
-                new: newRoute
-            )
-        ))
+                new: newRoute,
+                becomingNoisy: DulcetMacAudioRouteClassifier.becomingNoisy(old: oldRoute, new: newRoute)
+            ))
+        }
+        readOutput()
     }
 
-    private static var defaultOutputDeviceAddress: AudioObjectPropertyAddress {
-        AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
+    private func readOutput() {
+        // AirPlay is left out: whether this answer can be relied on there is not known.
+        let output: DulcetAudioOutput? = if currentRoute == .remote || device == kAudioObjectUnknown {
+            nil
+        } else if let isRunning = Self.read(kAudioDevicePropertyDeviceIsRunning, of: device, as: UInt32(0)) {
+            DulcetAudioOutput(id: device, name: Self.name(of: device), isRunning: isRunning != 0)
+        } else {
+            nil
+        }
+        lock.withLock { currentOutput = output }
+        publish(.outputChanged)
     }
 
-    private static func readCurrentRoute() -> DulcetPlaybackRouteKind {
-        var device = AudioDeviceID(kAudioObjectUnknown)
-        var deviceSize = UInt32(MemoryLayout<AudioDeviceID>.size)
-        var defaultAddress = defaultOutputDeviceAddress
-        guard AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &defaultAddress,
-            0,
-            nil,
-            &deviceSize,
-            &device
-        ) == noErr, device != kAudioObjectUnknown else { return .unknown }
+    private func publish(_ event: DulcetAudioSessionEvent) { lock.withLock { eventHandler }?(event) }
 
-        var transport = UInt32(0)
-        var transportSize = UInt32(MemoryLayout<UInt32>.size)
-        var transportAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyTransportType,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        guard AudioObjectGetPropertyData(
-            device,
-            &transportAddress,
-            0,
-            nil,
-            &transportSize,
-            &transport
-        ) == noErr else { return .unknown }
-        return DulcetMacAudioRouteClassifier.kind(transportType: transport)
+    private func watchDevice(_ on: Bool) {
+        guard device != kAudioObjectUnknown, let runningListener else { return }
+        Self.listen(on, to: device, kAudioDevicePropertyDeviceIsRunning, on: routeQueue, runningListener)
+    }
+
+    private static func listen(_ on: Bool, to object: AudioObjectID, _ selector: AudioObjectPropertySelector,
+                               on queue: DispatchQueue, _ listener: @escaping AudioObjectPropertyListenerBlock) {
+        var address = address(selector)
+        if on {
+            AudioObjectAddPropertyListenerBlock(object, &address, queue, listener)
+        } else {
+            AudioObjectRemovePropertyListenerBlock(object, &address, queue, listener)
+        }
+    }
+
+    private static func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                   mElement: kAudioObjectPropertyElementMain)
+    }
+
+    private static func read<Value: BitwiseCopyable>(_ selector: AudioObjectPropertySelector, of object: AudioObjectID,
+                                                     as initial: Value) -> Value? {
+        var (value, size, address) = (initial, UInt32(MemoryLayout<Value>.size), address(selector))
+        return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr ? value : nil
+    }
+
+    private static func name(of device: AudioDeviceID) -> String {
+        read(kAudioObjectPropertyName, of: device, as: UnsafeRawPointer?.none)
+            .flatMap { $0 }.map { Unmanaged<CFString>.fromOpaque($0).takeRetainedValue() as String } ?? ""
+    }
+
+    private static var defaultOutputDevice: AudioDeviceID {
+        read(kAudioHardwarePropertyDefaultOutputDevice, of: AudioObjectID(kAudioObjectSystemObject),
+             as: AudioDeviceID(kAudioObjectUnknown)) ?? AudioDeviceID(kAudioObjectUnknown)
+    }
+
+    private static func route(of device: AudioDeviceID) -> DulcetPlaybackRouteKind {
+        guard device != kAudioObjectUnknown else { return .unknown }
+        return read(kAudioDevicePropertyTransportType, of: device, as: UInt32(0))
+            .map(DulcetMacAudioRouteClassifier.kind(transportType:)) ?? .unknown
     }
 }
 

@@ -342,6 +342,8 @@ public enum DulcetPlaybackEvent: Equatable, Sendable {
     )
     case interruptionBegan(attemptID: DulcetPlaybackAttemptID, shouldResume: Bool)
     case interruptionEnded(attemptID: DulcetPlaybackAttemptID, shouldResume: Bool)
+    /// The named output takes no sound; nil once that is over. A song held for it is reported as interrupted.
+    case outputSilent(attemptID: DulcetPlaybackAttemptID, device: String?)
     case attemptReplaced(
         oldAttemptID: DulcetPlaybackAttemptID,
         newAttemptID: DulcetPlaybackAttemptID
@@ -375,6 +377,7 @@ public enum DulcetPlaybackEvent: Equatable, Sendable {
              let .skipped(attemptID, _, _), let .failedBeforeStart(attemptID, _),
              let .failedAfterPartial(attemptID, _, _), let .routeChanged(attemptID, _, _, _, _),
              let .interruptionBegan(attemptID, _), let .interruptionEnded(attemptID, _),
+             let .outputSilent(attemptID, _),
              let .rateChanged(attemptID, _), let .engineTornDown(attemptID, _),
              let .sourceRefreshRequired(attemptID, _), let .observationResynced(attemptID, _):
             attemptID

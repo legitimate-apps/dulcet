@@ -951,6 +951,8 @@ public struct DulcetSnapshot: Sendable, Hashable,
     /// The latest track the queue skipped past because it could not be played (spec §12.12).
     /// Surfaces show and announce it once per new `sequence`.
     public let playbackSkipNotice: DulcetSkippedTrackNotice?
+    /// The name of the output that takes no sound, while the song waits for it.
+    public let silentOutput: String?
     public let searchQuery: String
     public let searchResults: [DulcetSearchResult]
     public let searchHasMoreKinds: Set<DulcetSearchResultKind>
@@ -984,6 +986,7 @@ public struct DulcetSnapshot: Sendable, Hashable,
         refusedQueueEdits: Int = 0,
         queueEditConfirmation: DulcetQueueEditConfirmation? = nil,
         playbackSkipNotice: DulcetSkippedTrackNotice? = nil,
+        silentOutput: String? = nil,
         searchQuery: String = "",
         searchResults: [DulcetSearchResult] = [],
         searchHasMoreKinds: Set<DulcetSearchResultKind> = [],
@@ -1014,6 +1017,7 @@ public struct DulcetSnapshot: Sendable, Hashable,
         self.refusedQueueEdits = refusedQueueEdits
         self.queueEditConfirmation = queueEditConfirmation
         self.playbackSkipNotice = playbackSkipNotice
+        self.silentOutput = silentOutput
         self.searchQuery = searchQuery
         self.searchResults = searchResults
         self.searchHasMoreKinds = searchHasMoreKinds
