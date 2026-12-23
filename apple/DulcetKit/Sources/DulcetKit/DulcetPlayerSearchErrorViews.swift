@@ -246,7 +246,7 @@ struct DulcetDeliberatelyBadControlView: View {
                     .foregroundStyle(Color.cyan) // dulcet-contrast-waiver: deliberately-bad-control
                 Spacer()
                 Button(DulcetStrings.playAll) {}
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.borderedProminent) // dulcet-contrast-waiver: deliberately-bad-control
                     .tint(.green)
                     .accessibilityLabel(DulcetStrings.playAll)
             }
@@ -262,7 +262,7 @@ struct DulcetDeliberatelyBadControlView: View {
                         .foregroundStyle(badAccent) // dulcet-contrast-waiver: deliberately-bad-control
                     Spacer()
                     Button(DulcetStrings.shuffle) {}
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.borderedProminent) // dulcet-contrast-waiver: deliberately-bad-control
                         .tint(.green)
                         .accessibilityLabel(DulcetStrings.shuffle)
                 }

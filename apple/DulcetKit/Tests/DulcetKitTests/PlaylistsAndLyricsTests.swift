@@ -846,12 +846,21 @@ private func syncedDocument(_ lines: [(String, Int64)]) -> DulcetLyricsDocument 
 
 @Test
 func anInstrumentalGapShowsTheDotsWhereTheNextLineWillAppear() {
-    let song = syncedDocument([("one", 1_000), ("two", 5_000)])
-    // The gap before "two" runs four seconds: the dots stand at line 1 from the moment "one"
-    // lights, and are gone once "two" starts (nothing follows it).
-    #expect(DulcetLyricsPresentation.instrumentalGap(in: song, at: .milliseconds(1_000)) == 1)
-    #expect(DulcetLyricsPresentation.instrumentalGap(in: song, at: .milliseconds(4_999)) == 1)
-    #expect(DulcetLyricsPresentation.instrumentalGap(in: song, at: .milliseconds(5_000)) == nil)
+    let song = syncedDocument([("a line that is sung", 1_000), ("next one", 4_000), ("then silence", 6_500), ("two", 30_000)])
+    // The song's pace is 312 ms a character, so "then silence" is sung until 10.2 s. Until then it
+    // stays the current line; the dots stand at line 3 from there until "two" starts.
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: song, at: .milliseconds(6_500)) == nil)
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: song, at: .milliseconds(10_200)) == nil)
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: song, at: .milliseconds(10_300)) == 3)
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: song, at: .milliseconds(29_999)) == 3)
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: song, at: .milliseconds(30_000)) == nil)
+    // Lines that follow one another at a slow pace are sung, not silent.
+    let slow = syncedDocument([("a slow line of this song", 0), ("another slow line of it", 6_000), ("and a third one like it", 12_000), ("end", 18_000)])
+    #expect((0..<18).allSatisfy { DulcetLyricsPresentation.instrumentalGap(in: slow, at: .seconds($0)) == nil })
+    // While the dots stand no line is lit, and the lines keep their places.
+    let sung = DulcetLyricsCursor(index: 2, lastIndex: 2, isInterlude: false)
+    #expect(!sung.resting.contains(2) && sung.resting.index == 2)
+    #expect(DulcetLyricsDimming.distance(of: 2, cursor: sung.resting) == 1)
     // Under the threshold there are no dots: the first line starts one second in.
     #expect(DulcetLyricsPresentation.instrumentalGap(in: song, at: .zero) == nil)
     // A long silence before the first line gets the dots at line 0.
@@ -861,12 +870,15 @@ func anInstrumentalGapShowsTheDotsWhereTheNextLineWillAppear() {
     let atThreshold = syncedDocument([("one", 4_000), ("two", 4_500)])
     #expect(DulcetLyricsPresentation.instrumentalGap(in: atThreshold, at: .zero) == 0)
 
-    // A blank line is itself the mark of a gap: no dots where one sits, and none on a gap it
-    // already holds (the fixture shape of "Thirty One Seconds": sung, blank, sung).
+    // A blank line marks where the singing ends (the fixture shape of "Thirty One Seconds": sung,
+    // blank, sung): the dots stand in its row from its start, and a short one keeps its ellipsis.
     let withBlank = syncedDocument([("one", 1_000), ("", 2_000), ("three", 12_000)])
-    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(1_000)) == nil)
-    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(3_000)) == nil)
-    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(11_000)) == nil)
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(1_999)) == nil)
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(2_000)) == 1)
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(11_999)) == 1)
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: withBlank, at: .milliseconds(12_000)) == nil)
+    let shortBlank = syncedDocument([("one", 1_000), ("", 2_000), ("three", 5_000)])
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: shortBlank, at: .milliseconds(3_000)) == nil)
 
     // Unsynced lyrics carry no starts and never show the dots.
     let plain = DulcetLyricsDocument(
@@ -876,7 +888,7 @@ func anInstrumentalGapShowsTheDotsWhereTheNextLineWillAppear() {
     )
     #expect(DulcetLyricsPresentation.instrumentalGap(in: plain, at: .zero) == nil)
     // The control: a known long gap must be found, or the negatives above prove nothing.
-    #expect(DulcetLyricsPresentation.instrumentalGap(in: song, at: .milliseconds(2_000)) == 1)
+    #expect(DulcetLyricsPresentation.instrumentalGap(in: song, at: .milliseconds(20_000)) == 3)
 }
 
 @Test

@@ -4282,6 +4282,59 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         print("DULCET LYRICS PROOF PASS destination=\(compact ? "compact" : "regular") lit=\(lit.debugDescription)")
     }
 
+    /// Only one thing looks current in synced lyrics: the line being sung, or in a long instrumental the
+    /// dots, with no line lit. "Thirty One Seconds" has a line at 0.75 s, one at 5.25 s, a blank line
+    /// at 9.75 s and the next at 20 s. A tap on line one starts the walk at a known media time.
+    @MainActor
+    func testTheInstrumentalDotsStandAloneInALongGap() {
+        guard let configuration = livePlaybackConfiguration() else { return }
+        let app = XCUIApplication()
+        app.launchArguments += liveAccountLaunchArguments(
+            serverURL: configuration.serverURL, configuration: configuration)
+        app.launch()
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 10), "The app window must exist")
+        guard let width = settledWindowWidth(window) else { return }
+        let compact = width < 700
+        guard awaitLiveAccountConnection(in: app, compact: compact) else {
+            XCTFail("The live account connection must succeed first")
+            return
+        }
+        // Paused before anything else: on a slow runner the song was over before its lyrics were open.
+        guard playFromSearch("Thirty One Seconds", in: app, compact: compact) else { return }
+        let transport = app.buttons["dulcet.mini-player.play-pause"].firstMatch
+        guard transport.waitForExistence(timeout: 20), waitForLabel("Pause", of: transport, timeout: 10) else {
+            XCTFail("The song must start: " + app.debugDescription)
+            return
+        }
+        transport.tap()
+        guard waitForLabel("Play", of: transport, timeout: 10),
+              openNowPlayingFromBar(in: app, expectingTitle: "Thirty One Seconds"),
+              openLyricsPanel(in: app) != nil else {
+            XCTFail("The paused song must show its lyrics: " + app.debugDescription)
+            return
+        }
+        let current = app.staticTexts["dulcet.lyrics.line.current"].firstMatch
+        let dots = app.descendants(matching: .any)["dulcet.lyrics.instrumental"].firstMatch
+        let lineOne = app.staticTexts.matching(NSPredicate(format: "label == %@", "Dulcet synced line one")).firstMatch
+        guard lineOne.waitForExistence(timeout: 20) else {
+            XCTFail("Line one must be on screen: " + app.debugDescription)
+            return
+        }
+        lineOne.tap()
+        XCTAssertTrue(current.waitForExistence(timeout: 5), "The tap must light a line: " + app.debugDescription)
+        XCTAssertFalse(dots.exists, "No dots while a line is sung: " + app.debugDescription)
+        attachScreenshot(named: "lyrics-line-sung", app: app)
+        guard let play = visiblePlayerButton("Play", in: app) else {
+            XCTFail("The paused player must offer Play: " + app.debugDescription)
+            return
+        }
+        play.tap()
+        XCTAssertTrue(dots.waitForExistence(timeout: 20), "The dots must stand in the long gap: " + app.debugDescription)
+        XCTAssertFalse(current.exists, "No line may be lit beside the dots: " + app.debugDescription)
+        attachScreenshot(named: "lyrics-long-gap", app: app)
+    }
+
     /// Tapping a synced line seeks the track to the line's start through the player's control
     /// path (spec §18.4). The proof pauses first: with media time frozen, the target line cannot
     /// light on its own, so it lighting after the tap is the seek's own work. The tap goes in
@@ -4448,14 +4501,14 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         let dots = app.descendants(matching: .any)["dulcet.lyrics.instrumental"].firstMatch
         frame("01-open-paused", app)
 
-        // Seek onto line one (0.75 s) with a tap: the line lights and, the next line being 4.5 s
-        // away, the instrumental dots stand where it will appear.
+        // Seek onto line one (0.75 s) with a tap: the line lights and, being sung until the next one
+        // 4.5 s later, stands alone, with no instrumental dots beside it.
         let lineOne = app.staticTexts.matching(NSPredicate(format: "label == %@", "Dulcet synced line one")).firstMatch
         XCTAssertTrue(lineOne.waitForExistence(timeout: 10) && lineOne.isHittable, "Line one must be on screen: " + app.debugDescription)
         lineOne.tap()
         XCTAssertTrue(poll(5, { current.exists && current.label == "Dulcet synced line one" }), "The tap must seek to line one")
-        XCTAssertTrue(dots.waitForExistence(timeout: 5), "The instrumental dots must show in the 4.5 s gap: " + app.debugDescription)
-        frame("02-gap-dots", app)
+        XCTAssertFalse(dots.exists, "No dots while a line is sung: " + app.debugDescription)
+        frame("02-line-one", app)
 
         // Resume and catch the follow spring as line two lights at 5.25 s.
         playerButton("Play")?.tap()
@@ -4468,11 +4521,12 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.35))
         }
 
-        // The blank line at 9.75 s is the interlude: nothing lit, the line drawn as an ellipsis.
+        // The blank line at 9.75 s is the interlude: nothing lit, and the dots in the line's row.
         guard poll(10, { !current.exists }) else {
             XCTFail("The blank line must begin an interlude (nothing lit): " + app.debugDescription)
             return
         }
+        XCTAssertTrue(dots.waitForExistence(timeout: 5), "The dots must stand in the interlude: " + app.debugDescription)
         frame("04-interlude", app)
 
         // Line four at 20 s, then a hand scroll: every line drawn plainly, follow paused.
@@ -5118,11 +5172,14 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             return false
         }
         print("DULCET LYRICS AUTOPLAY previous=\(previous) value=\(toggle.value ?? "nil")")
-        guard close.exists && close.isHittable else {
+        guard close.exists else {
             XCTFail("The player must stay open while choosing AutoPlay")
             return false
         }
-        close.tap()
+        // A touch where the control stands, and the player gone after it, is the proof. On iPad `isHittable`
+        // is false for it (OBSERVED on iPadOS 27.0, before and after the switch) though it is in plain view,
+        // no other control lies over it, and the touch works.
+        close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         guard close.waitForNonExistence(timeout: 5) else {
             XCTFail("The player must close before returning to the lyrics fixture")
             return false
@@ -9244,23 +9301,26 @@ extension DulcetiOSUITests {
         // with the finger in the partial strip below the last full slot: runs 47891593685 and
         // 47997448362 land 55.67 and 52.33 pt from that slot's centre, both legitimate. Among
         // the rows fully inside the list, the one nearest the lift point owns the slot under the
-        // finger, and the carried row must be that row. A row that lands a slot or more away has
-        // another row nearer the finger, so this still fails then.
+        // finger. The strip's own slot counts too when it is nearer still: runs 51415735114 and
+        // 51431449581 land there, 3.67 and 2 pt from the finger, with up to 2 pt of the row under the
+        // edge. The carried row must be one of the two. A row that lands further away is neither,
+        // so this still fails then.
         let slots = laidOut.filter { offset in
             let frame = row(offset).frame
             return frame.minY >= list.frame.minY && frame.maxY <= visibleBottom
         }
-        guard let nearest = slots.min(by: {
-            abs(row($0).frame.midY - liftY) < abs(row($1).frame.midY - liftY)
-        }) else {
+        func nearer(_ first: Int, _ second: Int) -> Bool {
+            abs(row(first).frame.midY - liftY) < abs(row(second).frame.midY - liftY)
+        }
+        guard let nearest = slots.min(by: nearer), let nearestOfAll = laidOut.min(by: nearer) else {
             return XCTFail("No Up Next row was fully inside the list after the carry")
         }
         print("DULCET UPNEXT EDGE SLOT nearest=\(nearest) nearestMidY=\(row(nearest).frame.midY) "
               + "carried=\(landed) carriedMidY=\(row(landed).frame.midY) liftY=\(liftY)")
-        XCTAssertEqual(landed, nearest,
-                       "The carried row must land in the slot under the finger: row \(landed) "
-                       + "at midY \(row(landed).frame.midY), slot \(nearest) at midY "
-                       + "\(row(nearest).frame.midY), lifted at \(liftY)")
+        XCTAssertTrue(landed == nearest || landed == nearestOfAll,
+                      "The carried row must land in the slot under the finger: row \(landed) "
+                      + "at midY \(row(landed).frame.midY), slot \(nearest) at midY "
+                      + "\(row(nearest).frame.midY), nearest of all \(nearestOfAll), lifted at \(liftY)")
     }
 
     /// The same distance cancels at rest and finishes when flicked: distance alone is insufficient.
