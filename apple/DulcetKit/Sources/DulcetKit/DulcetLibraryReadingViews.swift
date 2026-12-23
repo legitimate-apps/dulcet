@@ -2071,6 +2071,7 @@ struct DulcetReaderPage<Content: View>: View {
                     .focusSection()
 #endif
                 }
+                .modifier(DulcetScrollTouchReader())
                 .modifier(DulcetSystemScrollChrome())
 #if os(tvOS)
                 .modifier(DulcetTVScrolledAwayReader(scrolled: $tvContentScrolled))

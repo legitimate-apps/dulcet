@@ -1,66 +1,84 @@
 #if os(macOS) || os(iOS) || os(tvOS)
 import SwiftUI
 
-/// Which parts of a page of shelves are up, and in what order they may come and go. Pure, so the
+/// Which parts of a page of shelves are up, and which still have a place held for them. Pure, so the
 /// promise is pinned by tests: whatever order the answers come in, a part that is on screen is
 /// never pushed or pulled by another one.
 ///
-/// Parts are decided from the top. One that has answered waits until everything above it has, so the
-/// page only ever grows at its foot. After that a part comes or goes only where the change is below
-/// the screen; anywhere else it waits for the next visit.
+/// A page never shown holds a place for every part, and each fills when its own answer comes. A place
+/// whose part has nothing closes where nobody sees it, or while the listener has not touched the
+/// page. After that a part comes or goes only where the change is below the screen; anywhere else it
+/// waits for the next visit.
 struct DulcetShelfPageLayout<Slot: Hashable & Sendable>: Equatable, Sendable {
     enum Answer: Hashable, Sendable { case waiting, content, nothing }
 
     let slots: [Slot]
+    /// Parts of a height nobody can know before they come. No place is held for them: they join
+    /// below the screen or at the next visit.
+    let placeless: Set<Slot>
     /// The parts that are up, in page order.
     private(set) var shown: [Slot] = []
-    /// How many slots, from the top, have been decided.
-    private(set) var decided = 0
+    /// The parts a quiet place is held for.
+    private(set) var held: Set<Slot>
+    /// The parts that have answered.
+    private var decided: Set<Slot> = []
 
-    init(_ slots: [Slot]) { self.slots = slots }
+    init(_ slots: [Slot], placeless: Set<Slot> = []) {
+        self.slots = slots
+        self.placeless = placeless
+        held = Set(slots).subtracting(placeless)
+    }
 
-    var isComplete: Bool { decided == slots.count }
-    /// The slots a page still holds a place for.
-    var waiting: ArraySlice<Slot> { slots[decided...] }
+    var isComplete: Bool { decided.count == slots.count }
 
     /// The page as it was last seen. A part of it that this device has nothing of was not on it, so
     /// it holds nothing up; only what stands under the last stored part is still open.
     mutating func restore(_ answers: [Slot: Answer]) {
-        guard let last = slots.lastIndex(where: { answers[$0] == .content }) else { return take(answers) { _ in true } }
-        shown = slots[...last].filter { answers[$0] == .content }
-        decided = last + 1
-        take(answers) { _ in true }
+        if let last = slots.lastIndex(where: { answers[$0] == .content }) {
+            shown = slots[...last].filter { answers[$0] == .content }
+            decided = Set(slots[...last])
+            held.subtract(decided)
+        }
+        take(answers, mayClose: { _ in true }, mayMove: { _ in true })
     }
 
-    /// `mayMove` says whether what stands at a part may move: nil asks about what follows the last one.
-    mutating func take(_ answers: [Slot: Answer], mayMove: (Slot?) -> Bool) {
-        // With nothing up there is nothing to hold still: the page fills from the top again.
-        if shown.isEmpty { decided = 0 }
-        for (index, slot) in slots[..<decided].enumerated() {
-            let isUp = shown.contains(slot)
-            switch answers[slot] ?? .waiting {
-            case .waiting: break
-            case .nothing:
-                if isUp, mayMove(slot) { shown.removeAll { $0 == slot } }
-            case .content:
-                guard !isUp else { break }
-                let after = slots[(index + 1)...].first(where: shown.contains)
-                if mayMove(after) { insert(slot) }
+    /// `mayClose` says whether a held place may go, and `mayMove` whether what stands at a part may
+    /// move: nil asks about what follows the last one. `inOrder` fills the page from its top, for
+    /// sizes of text at which a held place cannot know the height of what comes.
+    mutating func take(_ answers: [Slot: Answer], inOrder: Bool = false,
+                       mayClose: (Slot) -> Bool, mayMove: (Slot?) -> Bool) {
+        // A page that turned out empty has nothing to hold still, so it starts again.
+        if shown.isEmpty, isComplete, slots.contains(where: { (answers[$0] ?? .waiting) != .nothing }) {
+            let empty = slots.filter { answers[$0] == .nothing }
+            self = Self(slots, placeless: placeless)
+            held.subtract(empty)
+        }
+        for (index, slot) in slots.enumerated() {
+            if inOrder, held.contains(slot) || !decided.contains(slot), !decided.isSuperset(of: slots[..<index]) { continue }
+            let answer = answers[slot] ?? .waiting
+            guard answer != .waiting else { continue }
+            decided.insert(slot)
+            if held.contains(slot) {
+                if answer == .content { insert(slot) } else if inOrder || mayClose(slot) { held.remove(slot) }
+            } else if shown.contains(slot) {
+                if answer == .nothing, mayMove(slot) { shown.removeAll { $0 == slot } }
+            } else if answer == .content {
+                let after = slots[(index + 1)...].first { shown.contains($0) || held.contains($0) }
+                // Filled from the top, there is nothing but quiet places underneath.
+                if inOrder && after.map(held.contains) == true || mayMove(after) { insert(slot) }
             }
         }
-        while decided < slots.count, let answer = answers[slots[decided]], answer != .waiting {
-            if answer == .content { shown.append(slots[decided]) }
-            decided += 1
-        }
+        if shown.isEmpty, isComplete { held = [] }
     }
 
     /// Every part that has something, in whatever order they come (Apple TV).
     mutating func showWhatIsThere(_ answers: [Slot: Answer]) {
         shown = slots.filter { answers[$0] == .content }
-        decided = slots.allSatisfy { (answers[$0] ?? .waiting) != .waiting } ? slots.count : 0
+        decided = Set(slots.filter { (answers[$0] ?? .waiting) != .waiting })
     }
 
     private mutating func insert(_ slot: Slot) {
+        held.remove(slot)
         shown = slots.filter { $0 == slot || shown.contains($0) }
     }
 }
@@ -112,7 +130,15 @@ final class DulcetShelfPageModel {
     }
     /// What the page's views say about where they are. Never observed: a change of it draws nothing.
     @ObservationIgnored var belowScreen: [Slot?: Bool] = [:]
-    @ObservationIgnored var isAtTop = true
+    @ObservationIgnored var isAtTop = true { didSet { if !isAtTop { wasTouched = true } } }
+    /// The listener has a hand on this visit's page: from now on no place on the screen closes.
+    @ObservationIgnored var wasTouched = false
+    @ObservationIgnored var reducesMotion = false
+    /// Words wrap at the accessibility sizes, and no place can be held for a height nobody knows. The
+    /// page then fills from its top.
+    @ObservationIgnored var fillsInOrder = false { didSet { if fillsInOrder != oldValue { update() } } }
+    /// Parts that filled a held place in this visit. They stay at least as tall as the place was.
+    private(set) var filledPlaces: Set<Slot> = []
 
     private(set) var storedPageWasRead = false
     @ObservationIgnored private(set) var windows: [DulcetListenNowShelf: DulcetLibraryWindowModel] = [:]
@@ -150,7 +176,7 @@ final class DulcetShelfPageModel {
     init(kind: Kind, session: DulcetLibrarySession) {
         self.kind = kind
         self.session = session
-        layout = DulcetShelfPageLayout(Self.slots(kind))
+        layout = DulcetShelfPageLayout(Self.slots(kind), placeless: [.notOnServer])
         for shelf in Self.reads(kind) {
             let model = DulcetLibraryWindowModel(query: .listenNow(shelf))
             model.onPublication = { [weak self] in self?.update() }
@@ -185,7 +211,8 @@ final class DulcetShelfPageModel {
         guard !storedPageWasRead, let stored, stored.isFinished(within: limit) else { return }
         for (shelf, model) in windows { stored.window(for: .listenNow(shelf)).map(model.startFrom) }
         readWindows()
-        // Home reads New Releases too, for a card. Having that one alone, New was never shown.
+        // Home reads New Releases too, for a card. Having that one alone, New was never shown: the shelf
+        // fills its place, and the others keep theirs.
         let own = drawn.keys.contains { kind == .home || $0 != .newReleases }
         guard own else { return storedReadEnded() }
 #if !os(tvOS)
@@ -244,6 +271,8 @@ final class DulcetShelfPageModel {
     /// A page scrolled down keeps what is above the screen as it is; one at its top takes everything.
     func beginVisit() {
         visiting = false
+        wasTouched = false
+        if !filledPlaces.isEmpty { filledPlaces = [] }
         update()
         visiting = true
     }
@@ -275,14 +304,26 @@ final class DulcetShelfPageModel {
 #else
         settlePlans(outcomes: outcomes)
         var next = layout
-        next.take(answers(outcomes: outcomes, trailing: outcomes)) { slot in
-            belowScreen[slot] == true || (!visiting && isAtTop)
-        }
-        if next != layout { layout = next }
+        next.take(answers(outcomes: outcomes, trailing: outcomes), inOrder: fillsInOrder,
+                  mayClose: { belowScreen[$0] == true || !wasTouched },
+                  mayMove: { belowScreen[$0] == true || (!visiting && isAtTop) })
+        if next != layout { show(next) }
         settleAbove()
         openDiscover()
 #endif
     }
+
+#if !os(tvOS)
+    private func show(_ next: DulcetShelfPageLayout<Slot>) {
+        let left = layout.held.subtracting(next.held)
+        let filled = left.intersection(next.shown)
+        // At the top-first sizes nothing real stands under a place that fills.
+        if isReady, visiting, !fillsInOrder, !filled.isEmpty { filledPlaces.formUnion(filled) }
+        // A place that closes in sight does it gently.
+        let closesInSight = isReady && visiting && left.subtracting(filled).contains { belowScreen[$0] != true }
+        withAnimation(closesInSight && !reducesMotion ? .easeInOut(duration: DulcetShelfPageMetrics.closing) : nil) { layout = next }
+    }
+#endif
 
     private var items: [DulcetListenNowShelf: [DulcetReaderItem]] {
         windows.compactMapValues { model in model.window.flatMap { $0.hasContent ? $0.items : nil } }
@@ -549,6 +590,7 @@ final class DulcetShelfPageModel {
     /// waits for the device, never long: whatever is not there by then comes in its own place.
     func showStored(store: DulcetPresentationStore, width: CGFloat, scale: CGFloat, accessibilityText: Bool) {
         guard !isReady, width > 0 else { return }
+        fillsInOrder = accessibilityText
         // Once: a page drawn again while the device is still busy goes on without waiting.
         takeStored(within: hasWaited ? .zero : DulcetShelfPageMetrics.firstFrameLimit)
         hasWaited = true
@@ -620,8 +662,8 @@ enum DulcetShelfPageMetrics {
     static let refreshLimit: Duration = .seconds(8)
     /// More shelves than any first screen shows.
     static let firstScreenShelves = 5
-    /// Quiet shapes under the last shelf that is up: enough to fill a tall window.
-    static let placeholders = 5
+    /// How long a place on the screen takes to close.
+    static let closing: TimeInterval = 0.3
     /// A heading's share of the page's width while its words are not known.
     static let headingWidth: CGFloat = 0.42
     /// Scrolled less than this, a page still counts as at its top.
@@ -649,6 +691,8 @@ extension View {
 private struct DulcetShelfPageLifecycle: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var textSize
     let page: DulcetShelfPageModel?
     let savedSongs: [String: Int]
     @State private var opened: DulcetShelfPageModel?
@@ -659,6 +703,9 @@ private struct DulcetShelfPageLifecycle: ViewModifier {
             .onDisappear { open(nil) }
             // Another account's reader has pages of its own.
             .onChange(of: page.map(ObjectIdentifier.init)) { _, _ in if opened != nil || page != nil { open(page) } }
+            .onChange(of: reduceMotion, initial: true) { _, reduces in page?.reducesMotion = reduces }
+            .onChange(of: textSize.isAccessibilitySize, initial: true) { _, isLarge in page?.fillsInOrder = isLarge }
+            .environment(\.dulcetScrollTouched) { page?.wasTouched = true }
             .onChange(of: savedSongs, initial: true) { _, songs in page?.savedSongs = songs }
             .onChange(of: store.librarySession?.isSettledOffline) { _, _ in page?.update() }
             .onChange(of: scenePhase) { _, phase in if phase == .background { page?.beginVisit() } }
@@ -717,23 +764,57 @@ struct DulcetShelfPagePictures: View {
     }
 }
 
-/// The quiet shapes that hold the places of the parts still to come.
-struct DulcetShelfPagePlaceholders: View {
+/// The quiet shape that holds the place of a part still to come.
+private struct DulcetShelfPagePlaceholder: View {
     let page: DulcetShelfPageModel
+    let slot: DulcetShelfPageModel.Slot
     let width: CGFloat
 
     var body: some View {
-        ForEach(page.layout.waiting.filter { $0 != .notOnServer }.prefix(DulcetShelfPageMetrics.placeholders), id: \.self) { slot in
+        Group {
             switch slot {
             case .cards: DulcetCardsPlaceholder(kind: page.kind, width: width)
-            case let .shelf(shelf): DulcetShelfPlaceholder(isSongs: shelf.isUsuallySongs, width: width)
+            case let .shelf(shelf):
+                // An album with songs of it in the Library says how many, on a line of its own.
+                DulcetShelfPlaceholder(isSongs: shelf.isUsuallySongs, width: width,
+                                       captions: shelf == .hearTheRest && !page.savedSongs.isEmpty ? 2 : 1)
             case .notOnServer: EmptyView()
             }
         }
         .accessibilityHidden(true)
     }
 }
+#endif
 
+/// One part of the page: what it has, its quiet place, or nothing.
+struct DulcetShelfPagePart<Content: View>: View {
+    let page: DulcetShelfPageModel
+    let slot: DulcetShelfPageModel.Slot
+    let width: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+#if os(tvOS)
+        content()
+#else
+        let isUp = page.layout.shown.contains(slot)
+        if isUp || page.layout.held.contains(slot) {
+            ZStack(alignment: .topLeading) {
+                if !isUp {
+                    DulcetShelfPagePlaceholder(page: page, slot: slot, width: width)
+                } else if page.filledPlaces.contains(slot) {
+                    // Shorter than its place, a shelf would pull up what already stands under it.
+                    DulcetShelfPagePlaceholder(page: page, slot: slot, width: width).hidden()
+                }
+                if isUp { content() }
+            }
+            .dulcetShelfPagePlace(slot, in: page)
+        }
+#endif
+    }
+}
+
+#if !os(tvOS)
 private struct DulcetQuietShape: View {
     var cornerRadius: CGFloat = DulcetMetrics.artworkCornerRadius(forSize: DulcetMetrics.rowArtworkSize)
     var body: some View {
@@ -755,6 +836,7 @@ private struct DulcetShelfPlaceholder: View {
     @Environment(\.dynamicTypeSize) private var textSize
     let isSongs: Bool
     let width: CGFloat
+    let captions: Int
 
     var body: some View {
         let inset = DulcetLibraryMetrics.horizontalInset(forWidth: width)
@@ -764,9 +846,15 @@ private struct DulcetShelfPlaceholder: View {
                 VStack(spacing: 0) {
                     ForEach(0..<DulcetStorefrontMetrics.songsPerColumn, id: \.self) { index in
                         if index > 0 { Divider() }
-                        DulcetQuietShape()
-                            .frame(width: DulcetMetrics.rowArtworkSize, height: DulcetMetrics.rowArtworkSize)
-                            .frame(maxWidth: .infinity, minHeight: DulcetMetrics.rowMinHeight(artwork: true), alignment: .leading)
+                        HStack(spacing: DulcetSpacing.sm) {
+                            DulcetQuietShape().frame(width: DulcetMetrics.rowArtworkSize, height: DulcetMetrics.rowArtworkSize)
+                            VStack(spacing: 0) {
+                                DulcetQuietLine(font: .body)
+                                DulcetQuietLine(font: .subheadline)
+                            }
+                        }
+                        .padding(.vertical, DulcetSpacing.xxs)
+                        .frame(maxWidth: .infinity, minHeight: DulcetMetrics.rowMinHeight(artwork: true), alignment: .leading)
                     }
                 }
                 .frame(width: DulcetStorefrontMetrics.cardWidth(pageWidth: width, inset: inset))
@@ -776,7 +864,7 @@ private struct DulcetShelfPlaceholder: View {
                     VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                         DulcetQuietShape(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: tile)).frame(width: tile, height: tile)
                         DulcetQuietLine(font: .subheadline.weight(.medium))
-                        DulcetQuietLine(font: .caption)
+                        ForEach(0..<captions, id: \.self) { _ in DulcetQuietLine(font: .caption) }
                     }
                 }
                 .padding(.vertical, DulcetSpacing.xs)

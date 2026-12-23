@@ -35,6 +35,17 @@ struct ShelfPageHostingTests {
         }
     }
 
+    /// A first visit fills wherever an answer is there, not from the top.
+    @Test func aShelfWithAnAnswerIsVisibleAlthoughTheOnesAboveAreOpen() async throws {
+        try await withPage { source, hosting in
+            for shelf in [DulcetListenNowShelf.newest, .newSongs] {
+                source.reader.answer(shelf)
+                for _ in 0..<3 { try await settle(hosting) }
+                #expect(try positions(in: hosting)[shelf] != nil, "\(shelf) has answered and is not on the page")
+            }
+        }
+    }
+
     /// The line about the connection comes and goes by itself, so it may not push the page either.
     @Test func theConnectionMessageMovesNoShelf() async throws {
         try await withPage { source, hosting in
@@ -83,7 +94,7 @@ struct ShelfPageHostingTests {
         let pixels = try #require(bitmap.bitmapData)
         var found: [DulcetListenNowShelf: Int] = [:]
         for row in stride(from: 0, to: bitmap.pixelsHigh, by: scale) {
-            let pixel = pixels + row * bitmap.bytesPerRow + 60 * scale * bitmap.bitsPerPixel / 8
+            let pixel = pixels + row * bitmap.bytesPerRow + 40 * scale * bitmap.bitsPerPixel / 8
             let colour = (0..<3).map { Double(pixel[$0]) / 255 }
             guard let high = colour.max(), let low = colour.min(), high > 0.4, (high - low) / high > 0.6 else { continue }
             let nearest = Self.watched.indices.min { Self.distance(colour, $0) < Self.distance(colour, $1) }!
@@ -150,11 +161,11 @@ private final class ShelfPageReader: DulcetLibraryReaderMaking, DulcetLibraryRea
 
     func answer(_ shelf: DulcetListenNowShelf) {
         let albums = (0..<8).map { index in
-            DulcetReaderItem(kind: "album", providerInstanceID: "shelves", rawID: "\(shelf.rawValue)-\(index)",
+            DulcetReaderItem(kind: shelf.isUsuallySongs ? "track" : "album", providerInstanceID: "shelves", rawID: "\(shelf.rawValue)-\(index)",
                 title: "Album \(index)", artistName: "Artist", artistRawID: nil, albumTitle: nil, albumRawID: nil,
                 year: 2026, genre: nil, durationMilliseconds: nil, songCount: 9, albumCount: nil, discNumber: nil,
                 trackNumber: nil, sourceContainer: nil, artworkKey: "\(shelf.rawValue)-\(index)", owner: nil,
-                favourite: nil, rating: nil, playCount: nil, playability: nil, detailComplete: false, metadataMissing: false)!
+                favourite: nil, rating: nil, playCount: nil, playability: shelf.isUsuallySongs ? "streamable" : nil, detailComplete: false, metadataMissing: false)!
         }
         windows[shelf]?(DulcetLibraryWindow(sequence: 1, freshness: .live, coverage: "complete", total: 8,
             leadingOffset: 0, header: nil, items: albums, itemsState: "present", order: "server",

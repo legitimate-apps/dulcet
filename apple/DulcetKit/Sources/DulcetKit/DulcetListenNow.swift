@@ -119,9 +119,7 @@ struct DulcetListenNowView: View {
         if page.isReady {
 #if !os(tvOS)
             // Apple TV keeps its shelves first: its remote arrives on the first shelf's first tile.
-            if page.layout.shown.contains(.cards) {
-                DulcetListenNowHero(picks: page.picks, width: width).dulcetShelfPagePlace(.cards, in: page)
-            }
+            DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetListenNowHero(picks: page.picks, width: width) }
             DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.home) {
                 DulcetStateMessage(
                     symbol: "music.note.house",
@@ -140,7 +138,6 @@ struct DulcetListenNowView: View {
                     savedSongs: savedSongs)
             }
 #if !os(tvOS)
-            DulcetShelfPagePlaceholders(page: page, width: width)
             Color.clear.frame(height: 0).accessibilityHidden(true).dulcetShelfPagePlace(nil, in: page)
             DulcetShelfPageFoot()
 #endif
@@ -333,6 +330,10 @@ struct DulcetListenNowShelfView: View {
     /// Albums this page has drawn higher up: the shelf keeps them, after the rest.
     private var shownAbove: Set<DulcetProviderItemID> { page.above[shelf] ?? [] }
     var body: some View {
+        DulcetShelfPagePart(page: page, slot: .shelf(shelf), width: width) { content }
+    }
+
+    @ViewBuilder private var content: some View {
         // The page decides whether this shelf is up. One the server doesn't offer, or has nothing
         // for, takes no space.
         if page.layout.shown.contains(.shelf(shelf)), let window = page.drawn[shelf], let model = page.windows[shelf] {
@@ -341,6 +342,10 @@ struct DulcetListenNowShelfView: View {
                     identifier: "dulcet.listenNow.\(shelf.rawValue).all") {
                     store.pushReaderPage(.listenNowShelf(shelf))
                 }
+#if !os(tvOS)
+                // One line, as its place had. The accessibility sizes let it wrap.
+                .lineLimit(textSize.isAccessibilitySize ? nil : 1)
+#endif
 #if !os(tvOS)
                 // Songs are rows wherever they are: a cover on its own looks like an album, and opens one.
                 if window.items.allSatisfy({ $0.kind == .track }) {
@@ -359,7 +364,9 @@ struct DulcetListenNowShelfView: View {
             // Only a shown shelf is spaced: hidden ones between two shelves once added
             // a stack gap each, three of them about 50 points of blank page.
             .padding(.bottom, DulcetSpacing.md)
+#if os(tvOS)
             .dulcetShelfPagePlace(.shelf(shelf), in: page)
+#endif
             .onChange(of: store.librarySession?.isOnline) { _, _ in missingMixPictures = [] }
         }
 #if os(tvOS)

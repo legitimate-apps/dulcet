@@ -206,6 +206,32 @@ extension EnvironmentValues {
     }
 }
 
+private struct DulcetScrollTouchedKey: EnvironmentKey {
+    static let defaultValue: @MainActor () -> Void = {}
+}
+
+extension EnvironmentValues {
+    /// Told when a person puts a finger or the pointer's wheel to a page or to a shelf of it.
+    var dulcetScrollTouched: @MainActor () -> Void {
+        get { self[DulcetScrollTouchedKey.self] }
+        set { self[DulcetScrollTouchedKey.self] = newValue }
+    }
+}
+
+/// Goes on a scroll view itself. Earlier systems don't say; there only scrolling the page counts.
+struct DulcetScrollTouchReader: ViewModifier {
+    @Environment(\.dulcetScrollTouched) private var touched
+    func body(content: Content) -> some View {
+#if os(tvOS)
+        content
+#else
+        if #available(iOS 18.0, macOS 15.0, *) {
+            content.onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting { touched() } }
+        } else { content }
+#endif
+    }
+}
+
 /// Native scroll edges veil content under system chrome. Only a person's scrolling may
 /// minimize the tab bar; a push or a restored offset must arrive with all destinations visible.
 struct DulcetSystemScrollChrome: ViewModifier {
@@ -277,6 +303,7 @@ struct DulcetEdgeToEdgeShelf: ViewModifier {
     init(pageWidth: CGFloat) { inset = DulcetLibraryMetrics.horizontalInset(forWidth: pageWidth) }
     func body(content: Content) -> some View {
         content
+            .modifier(DulcetScrollTouchReader())
             .contentMargins(.horizontal, inset, for: .scrollContent)
             .scrollClipDisabled()
             .padding(.horizontal, -inset)

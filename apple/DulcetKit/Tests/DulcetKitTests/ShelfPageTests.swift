@@ -13,22 +13,60 @@ struct ShelfPageLayoutTests {
         }
     }
 
-    /// Every order five shelves can answer in, with every choice of which of them have something.
-    @Test func noPartChangesItsPlaceInAnyOrderOfAnswers() {
+    /// Every order five shelves can answer in, with every choice of which of them have something: each
+    /// is up as soon as it has answered, in the place that was held for it.
+    @Test func everyPartFillsItsOwnPlaceInAnyOrderOfAnswers() {
         for order in orders(Array(0..<5)) {
-            for choice in 0..<32 {
+            for choice in 1..<32 {
                 func answer(_ slot: Int) -> Layout.Answer { choice & (1 << slot) == 0 ? .nothing : .content }
                 var layout = Layout(Array(0..<5))
                 var answers: [Int: Layout.Answer] = [:]
                 for slot in order {
-                    let before = layout.shown
                     answers[slot] = answer(slot)
-                    layout.take(answers) { _ in false }
-                    #expect(Array(layout.shown.prefix(before.count)) == before)
+                    layout.take(answers, mayClose: { _ in false }, mayMove: { _ in false })
+                    #expect(layout.shown == (0..<5).filter { answers[$0] == .content })
+                    // No place has come or gone.
+                    #expect(layout.held.union(layout.shown) == Set(0..<5))
                     // What follows the shelves waits for every one of them.
                     #expect(layout.isComplete == (answers.count == 5))
                 }
-                #expect(layout.shown == (0..<5).filter { answer($0) == .content })
+            }
+        }
+    }
+
+    @Test func aPlaceWithNothingForItClosesOnlyWhereItMay() {
+        var layout = Layout([0, 1, 2])
+        let answers: [Int: Layout.Answer] = [0: .content, 1: .nothing, 2: .nothing]
+        layout.take(answers, mayClose: { $0 == 2 }, mayMove: { _ in false })
+        #expect(layout.shown == [0] && layout.held == [1] && layout.isComplete)
+        layout.take(answers, mayClose: { _ in true }, mayMove: { _ in true })
+        #expect(layout.held.isEmpty)
+    }
+
+    /// One of a height nobody knows joins only where it pushes nothing in sight.
+    @Test func aPartWithoutAPlaceJoinsOutOfSight() {
+        var layout = Layout([0, 1, 2], placeless: [1])
+        #expect(layout.held == [0, 2])
+        let answers: [Int: Layout.Answer] = [0: .content, 1: .content]
+        layout.take(answers, mayClose: { _ in false }, mayMove: { _ in false })
+        #expect(layout.shown == [0])
+        layout.take(answers, mayClose: { _ in false }, mayMove: { $0 == 2 })
+        #expect(layout.shown == [0, 1])
+    }
+
+    /// The largest text: what has answered waits for everything above it.
+    @Test func inOrderThePageGrowsOnlyAtItsFoot() {
+        for order in orders(Array(0..<5)) {
+            for choice in 0..<32 {
+                var layout = Layout(Array(0..<5), placeless: [3])
+                var answers: [Int: Layout.Answer] = [:]
+                for slot in order {
+                    let before = layout.shown
+                    answers[slot] = choice & (1 << slot) == 0 ? .nothing : .content
+                    layout.take(answers, inOrder: true, mayClose: { _ in false }, mayMove: { _ in false })
+                    #expect(Array(layout.shown.prefix(before.count)) == before)
+                }
+                #expect(layout.shown == (0..<5).filter { choice & (1 << $0) != 0 } && layout.held.isEmpty)
             }
         }
     }
@@ -40,30 +78,30 @@ struct ShelfPageLayoutTests {
         #expect(layout.shown == [0, 2])
         #expect(!layout.isComplete)
         // One that has something after all waits until its place is out of sight.
-        layout.take([0: .content, 1: .content, 2: .content, 3: .nothing, 4: .nothing]) { _ in false }
+        layout.take([0: .content, 1: .content, 2: .content, 3: .nothing, 4: .nothing], mayClose: { _ in true }, mayMove: { _ in false })
         #expect(layout.shown == [0, 2] && layout.isComplete)
-        layout.take([0: .content, 1: .content, 2: .content, 3: .nothing, 4: .nothing]) { $0 == 2 }
+        layout.take([0: .content, 1: .content, 2: .content, 3: .nothing, 4: .nothing], mayClose: { _ in true }, mayMove: { $0 == 2 })
         #expect(layout.shown == [0, 1, 2])
     }
 
     @Test func aShelfLeavesOnlyFromBelowTheScreen() {
         var layout = Layout([0, 1, 2])
-        layout.take([0: .content, 1: .content, 2: .content]) { _ in false }
+        layout.take([0: .content, 1: .content, 2: .content], mayClose: { _ in true }, mayMove: { _ in false })
         let emptied: [Int: Layout.Answer] = [0: .content, 1: .nothing, 2: .nothing]
-        layout.take(emptied) { $0 == 2 }
+        layout.take(emptied, mayClose: { _ in true }, mayMove: { $0 == 2 })
         #expect(layout.shown == [0, 1])
-        layout.take(emptied) { _ in true }
+        layout.take(emptied, mayClose: { _ in true }, mayMove: { _ in true })
         #expect(layout.shown == [0])
     }
 
-    /// Nothing was up, so nothing is held still: a page that was empty offline fills from its top.
+    /// Nothing was up, so nothing is held still: a page that was empty offline holds its places again.
     @Test func anEmptyPageStartsAgain() {
         var layout = Layout([0, 1])
-        layout.take([0: .nothing, 1: .nothing]) { _ in false }
+        layout.take([0: .nothing, 1: .nothing], mayClose: { _ in true }, mayMove: { _ in false })
         #expect(layout.isComplete)
-        layout.take([0: .waiting, 1: .content]) { _ in false }
-        #expect(layout.shown.isEmpty && layout.waiting.count == 2)
-        layout.take([0: .content, 1: .content]) { _ in false }
+        layout.take([0: .waiting, 1: .content], mayClose: { _ in true }, mayMove: { _ in false })
+        #expect(layout.shown == [1] && layout.held == [0])
+        layout.take([0: .content, 1: .content], mayClose: { _ in true }, mayMove: { _ in false })
         #expect(layout.shown == [0, 1])
     }
 }
@@ -132,9 +170,43 @@ struct ShelfPageModelTests {
         let page = try #require(session.newPage)
         try await wait { page.storedPageWasRead }
         #expect(page.isReady && page.layout.shown.isEmpty && !page.layout.isComplete)
+        #expect(page.layout.held.count == page.layout.slots.count - 1)
         session.setConnectionPending(false)
         page.update()
         #expect(page.layout.isComplete)
+    }
+
+    /// New Releases alone is stored when Home was here first: it is there, and the others hold their places.
+    @Test func aShelfOfAnotherPageFillsItsPlaceOnAFirstVisit() async throws {
+        let reader = StoredPageReader(stored: [.newReleases: 8])
+        let session = open(reader)
+        defer { session.close() }
+        let page = try #require(session.newPage)
+        try await wait { page.storedPageWasRead }
+        #expect(page.layout.shown == [.shelf(.newReleases)])
+        #expect(page.layout.held.contains(.cards) && page.layout.held.contains(.shelf(.newSongs)))
+    }
+
+    /// Before the listener touches the page an empty place closes; afterwards it stays for the visit.
+    @Test func aTouchedPageKeepsItsEmptyPlaces() async throws {
+        let reader = StoredPageReader(stored: [:])
+        let session = open(reader)
+        defer { session.close() }
+        let page = try #require(session.newPage)
+        try await wait { page.storedPageWasRead }
+        page.appear()
+        reader.publish(.hiRes, count: 8)
+        reader.publish(.newSongs, count: 0)
+        #expect(!page.layout.held.contains(.shelf(.newSongs)))
+        page.wasTouched = true
+        reader.publish(.newest, count: 0)
+        #expect(page.layout.held.contains(.shelf(.newest)))
+        page.belowScreen[.shelf(.topSongs)] = true
+        reader.publish(.topSongs, count: 0)
+        #expect(!page.layout.held.contains(.shelf(.topSongs)))
+        page.disappear()
+        page.appear()
+        #expect(!page.layout.held.contains(.shelf(.newest)))
     }
 
     /// Home's cards go up once the first of them are certain, and later ones only join at the end.

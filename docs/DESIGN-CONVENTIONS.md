@@ -253,8 +253,11 @@ the answers in every order:
 
 - **A page this device has shown before** opens with its last content and pictures in its first frame, and
   is refreshed in place.
-- **A page it has never shown** holds quiet shapes of the shelves' own heights and fills from the top. A
-  shelf that has answered waits for the ones above it.
+- **A page it has never shown** holds quiet shapes of the shelves' own heights, and each shelf fills its place
+  the moment its own answer is there, whatever is above it. At the accessibility text sizes words wrap and no
+  height can be known, so there the page fills from the top.
+- **A place whose shelf has nothing** closes at once below the screen. On the screen it closes gently, and only
+  until the listener touches or scrolls the page; after that at the next visit.
 - **A shelf comes or goes** only below the screen; anywhere else at the next visit. The cards at the top
   keep their order for a visit and may only grow at their end.
 - **What closes a page** ("More to Explore") waits until everything above it is decided.
