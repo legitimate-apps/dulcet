@@ -130,7 +130,10 @@ class PhoneDetailHeadersTest {
             }
         }
         await("the artist's five top songs below the hero") { exists("artist.topSongs.4") }
-        compose.onNodeWithTag("artist.albums").performScrollToNode(hasTestTag("artist.album.0"))
+        // The albums come from a read of their own, which may end after the songs'.
+        await("the artist's albums below the songs") {
+            runCatching { compose.onNodeWithTag("artist.albums").performScrollToNode(hasTestTag("artist.album.0")) }.isSuccess
+        }
         await("the album card") { exists("artist.album.0") }
         val shown = compose.onNodeWithTag("artist.album.0").fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
         assertEquals(listOf("Artist Album One", "2026"), shown)
