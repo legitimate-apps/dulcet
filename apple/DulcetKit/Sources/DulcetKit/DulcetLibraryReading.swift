@@ -206,6 +206,7 @@ public struct DulcetLibraryNotice: Sendable, Hashable, Identifiable {
 /// A screen that reads through the session, for telling one screen's fault from the server's.
 enum DulcetReaderSurface: Hashable {
     case discoverHome
+    case radio
     /// A library window or search model, forgotten when it opens or closes.
     case model(ObjectIdentifier)
 
@@ -251,7 +252,8 @@ public final class DulcetLibrarySession {
     /// Screens whose reads got no answer. An answered reconnect does not clear a screen: the server
     /// answered that, and the screen failed again.
     @ObservationIgnored private var failingSurfaces: [DulcetReaderSurface: SurfaceFailures] = [:]
-    @ObservationIgnored private var answeredReconnects = 0
+    /// Observed: a page that reads once and failed reads again when the server has answered.
+    private(set) var answeredReconnects = 0
     @ObservationIgnored private var recoveryRetryWait: Duration = .zero
     @ObservationIgnored private var discoverHomeFailed = false
     private static let backgroundRecoveryRetryLimit = 3
