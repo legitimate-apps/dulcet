@@ -119,10 +119,13 @@ extension DulcetMetrics {
     /// A mode that is off, or a control with nothing to act on, in the Mac's player bar.
     static let macPlayerBarOffOpacity: Double = 0.4
     static let macVolumeSliderWidth: CGFloat = 200
+    /// The Mac's Songs table: rows and type as dense as Music's, before Dynamic Type scaling.
+    static let macSongTableRowHeight: CGFloat = 22
+    static let macSongTableFontSize: CGFloat = 12
     /// Lyrics or Up Next beside a page on the Mac.
     static let macSidePanelMinWidth: CGFloat = 220
-    static let macSidePanelIdealWidth: CGFloat = 280
-    static let macSidePanelMaxWidth: CGFloat = 420
+    static let macSidePanelMaxWidth: CGFloat = 360
+    static let macSidePanelShare: CGFloat = 0.27
     /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
 

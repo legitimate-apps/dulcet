@@ -27,25 +27,36 @@ extension DulcetPresentationStore {
 
 /// The panel's column at the window's trailing edge. The player has its own lyrics and queue, so the
 /// column stands aside while the player shows.
+///
+/// A plain column: SwiftUI's inspector around this split view's navigation stack kept the page it
+/// first showed, so the player opened behind an album (macOS 27.3).
 struct DulcetMacSidePanelColumn: ViewModifier {
     let store: DulcetPresentationStore
+    @State private var available: CGFloat = 0
+
+    private var panel: DulcetMacSidePanel? {
+        store.selectedDestination == .nowPlaying || !store.readerOwnsLibrary ? nil : store.sidePanel
+    }
 
     func body(content: Content) -> some View {
-        let standsAside = store.selectedDestination == .nowPlaying || !store.readerOwnsLibrary
-        content.inspector(isPresented: Binding(
-            get: { store.sidePanel != nil && !standsAside },
-            set: { if !$0, !standsAside { store.showSidePanel(nil) } }
-        )) {
-            Group {
-                switch store.sidePanel {
-                case .lyrics: lyrics
-                case .queue: queue
-                case nil: Color.clear
+        HStack(spacing: 0) {
+            content.frame(maxWidth: .infinity)
+            if let panel {
+                Divider().ignoresSafeArea()
+                Group {
+                    switch panel {
+                    case .lyrics: lyrics
+                    case .queue: queue
+                    }
                 }
+                .frame(width: min(DulcetMetrics.macSidePanelMaxWidth,
+                                  max(DulcetMetrics.macSidePanelMinWidth, available * DulcetMetrics.macSidePanelShare)))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dulcet.side-panel.\(panel.rawValue)")
             }
-            .inspectorColumnWidth(min: DulcetMetrics.macSidePanelMinWidth, ideal: DulcetMetrics.macSidePanelIdealWidth,
-                                  max: DulcetMetrics.macSidePanelMaxWidth)
         }
+        .background(Color.dulcetWindow)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
         .onAppear { if store.sidePanel == nil { store.sidePanel = store.sidebarMemory?.sidePanel } }
     }
 
