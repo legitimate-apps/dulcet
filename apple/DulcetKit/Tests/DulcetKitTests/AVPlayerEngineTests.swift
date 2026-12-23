@@ -3293,8 +3293,7 @@ struct AVPlayerEngineTests {
             == .completed(commandID: id, result: .withoutData))
         clock.tick(isPlaying: true, mediaPosition: 0.25, monotonicUptimeNanoseconds: 1_500_000_000)
         // The player's own notice of the change comes later, and a second Next may have been on its way.
-        #expect(await execute(engine, .takeOverPreloaded(commandID: id, attemptID: next.attemptID))
-            == .completed(commandID: id, result: .withoutData))
+        #expect(await execute(engine, .takeOverPreloaded(commandID: id, attemptID: next.attemptID)) == .accepted(commandID: id))
         try await Task.sleep(for: .milliseconds(300))
         let after = Array(events.snapshot.dropFirst(before))
         let skipped = try #require(after.firstIndex(of: .skipped(attemptID: first.attemptID, position: 30, reason: .user)))
@@ -3330,6 +3329,39 @@ struct AVPlayerEngineTests {
         try await waitUntil("the second song did not play", engine: engine) { events.progressBeganAttemptIDs.contains(plans[1].attemptID) }
         #expect(songs[1].ranges.filter { $0.start == 0 }.count == 1, "\(songs[1].ranges)")
         #expect(events.snapshot.count { if case .ready(plans[1].attemptID, _, _) = $0 { true } else { false } } == 1)
+    }
+
+    /// With the equalizer on, the prepared song's start is set for the natural end up to 0.8 s before it.
+    /// Next in that window starts it at once.
+    @Test
+    func nextJustBeforeTheEndDoesNotWaitForIt() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".flac")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try writeVariableFLAC(url)
+        let events = PlaybackEventRecorder(), player = AVQueuePlayer()
+        player.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.setEventListener { events.append($0) }
+        engine.selectEQ("Dance")
+        let first = plan(resource: InMemoryPlaybackResource(data: try Data(contentsOf: url)), expectedContainer: .flac)
+        let next = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 5)), session: "next", attempt: "next")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        try await waitUntil("ready", engine: engine) { events.containsReady(seekability: .seekable) }
+        _ = await execute(engine, .preloadNext(commandID: .init("next"), plan: next))
+        try await waitUntil("preroll", engine: engine) { engine.preparedCrossfadeStateForTesting()?.isReady == true }
+        _ = await execute(engine, .seek(commandID: .init("jump"), position: 34))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        // 36 s long. A scheduled start shows as a rate before the time moves.
+        try await waitUntil("the start was never set", engine: engine) { engine.preparedCrossfadeStateForTesting()?.rate ?? 0 > 0 }
+        let left = 36 - player.currentTime().seconds
+        try #require(left > 0.4, "too late to tell")
+        let id = DulcetPlaybackCommandID("now"), pressed = Date()
+        #expect(await execute(engine, .takeOverPreloaded(commandID: id, attemptID: next.attemptID))
+            == .completed(commandID: id, result: .withoutData))
+        while (engine.decoderItemsForTesting().first?.currentTime().seconds ?? 0) < 0.02 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(Date().timeIntervalSince(pressed) < left - 0.2, "\(left) s before the end")
+        try await waitUntil("the next song was not heard", engine: engine) { events.progressBeganAttemptIDs.contains(next.attemptID) }
     }
 
     /// A refusal changes nothing: the owner opens the entry afresh.

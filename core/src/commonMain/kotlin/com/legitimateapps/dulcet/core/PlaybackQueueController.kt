@@ -1531,9 +1531,10 @@ internal class PlaybackQueueController(
         this.travel = travel
         pausedStartAttempt = null
         // Every start here is a fresh one, and the owner's stop removes the engine's preloaded
-        // item with it. (Next onto an open preload does not come here: [takeOver].) advanceToNext and replaceQueue discard every registered preload in the
-        // state machine; startPlaying runs only with no current session, when none is registered
-        // by this controller except after an engine teardown, which is discarded here.
+        // item with it. (Next onto an open preload does not come here: [takeOver].) advanceToNext
+        // and replaceQueue discard every registered preload in the state machine; startPlaying
+        // runs only with no current session, when none is registered by this controller except
+        // after an engine teardown, which is discarded here.
         registeredPreload?.let { playback.discardPreloaded(it.start.attemptId) }
         registeredPreload = null
         endHeldForPreload = false

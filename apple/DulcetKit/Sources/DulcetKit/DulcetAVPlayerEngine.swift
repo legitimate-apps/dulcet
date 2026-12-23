@@ -813,8 +813,12 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             discardPreloadedItem(preloaded)
             completion(.completed(commandID: commandID, result: .withoutData))
         case let .takeOverPreloaded(commandID, attemptID):
-            completion(takeOverPreloaded(attemptID) ? .completed(commandID: commandID, result: .withoutData)
-                : .rejected(commandID: commandID, reason: .invalidState))
+            // The end came first. The command only repeats what has happened.
+            if current?.plan.attemptID == attemptID { completion(.accepted(commandID: commandID)) }
+            else {
+                completion(takeOverPreloaded(attemptID) ? .completed(commandID: commandID, result: .withoutData)
+                    : .rejected(commandID: commandID, reason: .invalidState))
+            }
         case let .release(commandID):
             releaseEngine()
             completion(.completed(commandID: commandID, result: .withoutData))
@@ -1760,8 +1764,6 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     /// What the end of the current item would do, now, and with a skip in place of the end.
     private func takeOverPreloaded(_ attemptID: DulcetPlaybackAttemptID) -> Bool {
-        // The end came first. The command only repeats what has happened.
-        if current?.plan.attemptID == attemptID { return true }
         guard let outgoing = current, outgoing.playRequested, !outgoing.failureEmitted, !outgoing.rebuilding,
               !audioSessionNeedsActivation, let incoming = preloaded, incoming.plan.attemptID == attemptID,
               incoming.isOpen, !incoming.failureEmitted, !incoming.waitingForRefresh,
@@ -1777,11 +1779,21 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             emit(.skipped(attemptID: outgoing.plan.attemptID, position: currentPosition(for: outgoing), reason: .user))
         }
         if hasOwnPlayer {
+            if let prepared = preparedCrossfadeIncoming, let start = prepared.scheduledStart {
+                // Its start was set for the natural end, up to 0.8 s from here.
+                let now = CMClockGetTime(CMClockGetHostTimeClock())
+                if start > now {
+                    prepared.scheduledStart = now
+                    prepared.player.setRate(desiredRate, time: .zero, atHostTime: now)
+                }
+            }
             promotePreparedIncoming(outgoing: outgoing, incoming: incoming, retainingTail: false)
         } else {
             if usesAVFoundationMediaStack, player.currentItem !== incoming.item { player.advanceToNextItem() }
             promotePreloaded(outgoing: outgoing, incoming: incoming, retainingTail: false)
             playWhenRestored()
+            // The song before may have ended just now, and the player's own advance then takes this one along.
+            if usesAVFoundationMediaStack { confirmTakeover(incoming) }
         }
         // Like any skip that keeps playing: the system shows the new song at once, not at its Ready.
         if !incoming.readyEmitted { publishNowPlaying(incoming) }
@@ -2395,7 +2407,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             interval: Self.sampleInterval
         ) { [weak self] in
             guard let self else { return }
-            guard let (context, sampledPlayer, seekGeneration) = contextForPositionSampling() else { return }
+            guard let (context, item, sampledPlayer, seekGeneration) = contextForPositionSampling() else { return }
+            // Around a takeover the player can still be at the song before: that is not this one's time.
+            if let playing = sampledPlayer.currentItem, playing !== item { return }
             let sample = clock.sample(player: sampledPlayer)
             performOnQueueSynchronously { [self] in
                 guard context.seekGeneration == seekGeneration else { return }
@@ -2407,11 +2421,11 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// AVFoundation media-time reads can block while the host is overloaded. Keep those reads off
     /// the serialized state queue, and pin each result to the exact attempt that requested it so a
     /// late sample can never mutate a replacement attempt or a new playback session.
-    private func contextForPositionSampling() -> (PlayerItemContext, AVQueuePlayer, UInt64)? {
-        var context: (PlayerItemContext, AVQueuePlayer, UInt64)?
+    private func contextForPositionSampling() -> (PlayerItemContext, AVPlayerItem, AVQueuePlayer, UInt64)? {
+        var context: (PlayerItemContext, AVPlayerItem, AVQueuePlayer, UInt64)?
         performOnQueueSynchronously { [self] in
             guard !released, let current, current.playRequested || current.isSeeking else { return }
-            context = (current, player, current.seekGeneration)
+            context = (current, current.item, player, current.seekGeneration)
         }
         return context
     }

@@ -1464,6 +1464,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             execute(.play(commandID: commandID("play"))) { [weak self] outcome in
                 self?.withdrawRefusedPlay(outcome, of: session.attemptId)
             }
+            publishBeforeFirstProgress(session)
         case .pause:
             setPlaybackPaused(true)
             invalidateMeasurements()
@@ -1496,6 +1497,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 publishFailure()
             }
             execute(.pause(commandID: commandID("pause")))
+            if !progressingSessions.contains(sessionID) {
+                // Should it fail unheard, what follows it stays paused as well.
+                _ = queueClient.recordStartPauseRequested(playbackSessionId: sessionID, attemptId: session.attemptId)
+            }
+            publishBeforeFirstProgress(session)
             settleAtmosSwitchNext()
         case .toggle:
             send(currentPresentation.nowPlaying?.isPlaying == true ? .pause : .play)
@@ -1651,18 +1657,23 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     /// reports of the song before is over for the core. Should it no longer be able to, the entry
     /// starts afresh, as after any other Next.
     private func takeOver(_ next: DulcetPreloadInFlight, _ transition: ApplePlaybackQueueTransitionDto) {
+        let outgoing = currentResource
         pendingSeek = nil
         retryLimitReachedForCurrentTrack = false
         routePlaybackWanted = true
         adopt(next)
-        publish(transition)
+        // Before publishing, which sends the new song's crossfade and what the lock screen may offer
+        // for it: the engine takes neither for a song that is not its current one.
         execute(.takeOverPreloaded(commandID: commandID("take-over"),
             attemptID: DulcetPlaybackAttemptID(next.attemptID))) { [weak self] outcome in
+            // A skipped song needs no more bytes. One that ended by itself may still be fading out.
+            if case .accepted = outcome {} else { outgoing?.cancelPlayback() }
             guard let self, case .rejected = outcome,
                   queueClient.snapshot().snapshot?.currentSession?.attemptId == next.attemptID else { return }
             preloadLog.append("take-over-refused")
             startOrStop(queueClient.replayCurrent(shouldAutoPlay: routePlaybackWanted), asksServer: true)
         }
+        publish(transition)
     }
 
     /// The prepared song is the current one from here on, whether the one before it ended or was skipped.
@@ -3463,6 +3474,14 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             heldSystemArtwork = []
             artworkPrefetchMisses = []
         }
+    }
+
+    /// The engine reports a Pause or a Play only of a song that has been heard. Until then the button
+    /// and the next skip learn of it here.
+    private func publishBeforeFirstProgress(_ session: ApplePlaybackCoreSessionDto) {
+        guard !progressingSessions.contains(session.playbackSessionId),
+              session.phase != Self.failedPhase, session.phase != Self.stoppedPhase else { return }
+        publish(queueClient.snapshot())
     }
 
     /// A Pause while the current entry's media is still opening: the start will not play it.

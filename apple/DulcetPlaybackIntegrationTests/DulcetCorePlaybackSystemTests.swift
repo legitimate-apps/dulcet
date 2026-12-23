@@ -3147,6 +3147,18 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.attemptId == attempt.rawValue }
             let after = try await timings()
             XCTAssertEqual(after, 1, way)
+
+            // The skipped song's reads are over. One that ended by itself may still be fading out.
+            let before = fixture.engine.commands.first { $0.attempt == first.rawValue && $0.resource != nil }
+            let old = try XCTUnwrap(before?.resource as? any DulcetPlaybackResourceLoading)
+            let end: DulcetPlaybackResourceLoadOutcome = await withCheckedContinuation { ended in
+                _ = old.load(.init(range: .init(start: 0, endInclusive: 4_095), requiresAudioSignature: true)) {
+                    ended.resume(returning: $0)
+                }
+            }
+            var reads = false
+            if case .loaded = end { reads = true }
+            XCTAssertEqual(reads, way.hasPrefix("the paused song"), "\(way): \(end)")
         }
     }
 
@@ -3602,7 +3614,6 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
-    /// The control for the test above: the same skips while playing keep playing.
     /// `a` plays and `b` is open behind it. The player calls it ready only shortly before its turn.
     private func playingWithTheNextOpen(isReady: Bool = false) async throws
         -> (fixture: Fixture, first: DulcetPlaybackAttemptID, next: (attempt: DulcetPlaybackAttemptID, session: String)) {
@@ -3656,21 +3667,62 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         }
     }
 
-    /// Taken over before the player calls it ready, and paused before that: it stays paused then.
+    /// Taken over before the player calls it ready, and paused before that. The engine has nothing to
+    /// report yet, so the button shows it by itself, and everything after it stays paused until Play.
     func testAPauseRightAfterATakeOverIsHonoured() async throws {
-        let (fixture, first, next) = try await playingWithTheNextOpen()
+        for then in ["ready", "Play", "Next", "it fails"] {
+            let (fixture, first, next) = try await playingWithTheNextOpen()
+            fixture.controller.send(.next)
+            fixture.emit(.skipped(attemptID: first, position: 20, reason: .user))
+            fixture.emit(.advancedToPreloaded(oldAttemptID: first, newAttemptID: next.attempt))
+            fixture.controller.send(.pause)
+            XCTAssertEqual(fixture.engine.commands.last?.kind, "pause", then)
+            let shown = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying)
+            XCTAssertEqual(shown.current.id.rawID, "b", then)
+            XCTAssertEqual(shown.isPlaying, false, "\(then): before the player calls it ready")
+            let plays = fixture.engine.count("play")
+            var song = "b", attempt = next.attempt
+            switch then {
+            case "Play":
+                fixture.controller.send(.toggle)
+                XCTAssertEqual(fixture.engine.count("play"), plays + 1)
+                XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
+                continue
+            case "Next":
+                fixture.controller.send(.next)
+                (song, attempt) = ("c", try await fixture.waitForPrepare(rawID: "c", after: 1))
+            case "it fails":
+                fixture.emit(.failedBeforeStart(attemptID: next.attempt, error: .sourceUnavailable))
+                (song, attempt) = ("c", try await fixture.waitForPrepare(rawID: "c", after: 1))
+            default: break
+            }
+            fixture.emit(.ready(attemptID: attempt, duration: 120, seekability: .seekable))
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(fixture.engine.count("play"), plays, then)
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.current.id.rawID, song, then)
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, false, then)
+        }
+    }
+
+    /// The engine takes a crossfade only for its current song, and the controller sends it once: sent
+    /// before the takeover it is lost, and the song ends with a cut.
+    func testTheFadeOfASongThatTookOverIsSentAfterTheTakeOver() async throws {
+        let fixture = makeFixture(tracks: ["a", "b", "x"])
+        let settings = DulcetCoreListeningSettings(
+            defaults: try XCTUnwrap(UserDefaults(suiteName: "dulcet.tests.takeover-fade.\(UUID().uuidString)")))
+        settings.setListeningPreference(DulcetListeningPreference(autoplayEnabled: false, crossfadeSeconds: 6))
+        fixture.controller.listeningSettings = settings
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        let next = try await fixture.waitForPreload(rawID: "b").attempt
+        fixture.engine.opens(next)
         fixture.controller.send(.next)
-        fixture.emit(.skipped(attemptID: first, position: 20, reason: .user))
-        fixture.emit(.advancedToPreloaded(oldAttemptID: first, newAttemptID: next.attempt))
-        fixture.controller.send(.pause)
-        XCTAssertEqual(fixture.engine.commands.last?.kind, "pause")
-        let plays = fixture.engine.count("play")
-        fixture.emit(.ready(attemptID: next.attempt, duration: 120, seekability: .seekable))
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(fixture.engine.count("play"), plays)
-        let shown = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying)
-        XCTAssertEqual(shown.current.id.rawID, "b")
-        XCTAssertEqual(shown.isPlaying, false)
+        reportTakeOver(fixture, first, next)
+        await fixture.waitFor { fixture.engine.count("crossfade") > 0 }
+        let kinds = fixture.engine.commands.filter { $0.attempt == next.rawValue && $0.kind != "preload" }.map(\.kind)
+        XCTAssertEqual(kinds, ["take-over", "crossfade"])
     }
 
     func testPreviousAfterATakeOverOpensTheSongBefore() async throws {
@@ -3747,6 +3799,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.engine.commands.last { $0.kind == "discard" }?.attempt, next.attempt.rawValue)
     }
 
+    /// The control for `testASkipWhilePausedReachesTheEntryPausedFromTheAppAndTheLockScreen`: the same
+    /// skips while playing keep playing.
     func testASkipWhilePlayingKeepsPlayingFromTheAppAndTheLockScreen() async throws {
         for path in ["app", "remote"] {
             let fixture = makeFixture(tracks: ["a", "b", "c"])
