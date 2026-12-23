@@ -357,7 +357,6 @@ private struct TwoPages: View {
     #expect(albums.stringValue.isEmpty)
     #expect(window.toolbar?.items.elementsEqual(items, by: ===) == true)
     #expect(window.titleVisibility == .hidden)
-    let page = items.drop { $0.itemIdentifier != .sidebarTrackingSeparator }.map(\.itemIdentifier)
-    #expect(page.dropFirst().first == .flexibleSpace, "without a title the buttons would go to the left: \(page.map(\.rawValue))")
+    #expect(items.suffix(3).first?.itemIdentifier == .flexibleSpace, "without a title the buttons would go to the left edge")
 }
 #endif
