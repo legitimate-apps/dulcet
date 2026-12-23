@@ -1343,9 +1343,51 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
 }
 @MainActor final class DulcetDiscoverWishlistIPadUITests: DulcetDiscoverWishlistProof {
     func testDiscoverShelvesEmptyCachedFailureAndNavidrome() throws { try shelvesEmptyFailureAndNavidrome() }
+    /// The simulator keeps a resized window for the next launch and the next test. A test that resizes it
+    /// calls this once its app is open: the test then starts full size, and puts that back however it ends.
+    private func useFullWindow() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        resizesWindow = true
+        widenWindow()
+    }
+    private var resizesWindow = false
+    override func tearDownWithError() throws {
+        // Also after a failure: the window would otherwise stay narrow for the tests that follow.
+        if resizesWindow {
+            if app.state != .runningForeground { app.activate() }
+            widenWindow()
+            XCUIDevice.shared.orientation = .portrait
+        }
+        try super.tearDownWithError()
+    }
+    /// Drags the bottom right corner to the screen's. The window grows evenly around its middle, so one
+    /// corner is enough. A window that is narrow in landscape looks full in portrait: turn first.
+    private func widenWindow() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        // SpringBoard reports the screen upright whichever way the device is turned.
+        let upright = XCUIApplication(bundleIdentifier: "com.apple.springboard").frame.size
+        let screen = CGSize(width: max(upright.width, upright.height), height: min(upright.width, upright.height))
+        let window = app.windows.firstMatch
+        let turned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.exists && window.frame.width > 0 && abs(window.frame.height - screen.height) <= 2
+        }, object: window)
+        _ = XCTWaiter.wait(for: [turned], timeout: 15)
+        for _ in 0..<3 where window.frame.width < screen.width - 2 {
+            let frame = window.frame
+            let origin = window.coordinate(withNormalizedOffset: .zero)
+            origin.withOffset(CGVector(dx: frame.width - 4, dy: frame.height - 4))
+                .press(forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: screen.width - 2 - frame.minX, dy: screen.height - 4 - frame.minY)))
+            let widened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in window.frame.width >= screen.width - 2 }, object: window)
+            _ = XCTWaiter.wait(for: [widened], timeout: 5)
+        }
+        XCTAssertGreaterThanOrEqual(window.frame.width, screen.width - 2, "The window must fill the screen again")
+        print("DISCOVER_FULL_WINDOW window=\(window.frame)")
+    }
     func testIPadDiscoverShelvesSidebarCompactResizeAndBack() throws {
         XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
-        XCUIDevice.shared.orientation = .landscapeLeft
+        useFullWindow()
         try shelvesMixedPagesPlaylistAndWishes()
         let id = "00000258-1111-4111-8111-111111111111"
         let window = app.windows.firstMatch
@@ -1370,7 +1412,7 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
     func testAccountSwitchAndIdentityReplacementFence() throws { try accountSwitchAndIdentityReplacementFence() }
     func testIPadSidebarSelectionSurvivesWishlistDetailAndResize() throws {
         XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
-        XCUIDevice.shared.orientation = .landscapeLeft
+        useFullWindow()
         try launch(navigationReceipts: true); try search(); activate(item("album", 200))
         _ = try scenario("offline")
         activate(app.buttons["discover.wish"].firstMatch)
@@ -1409,7 +1451,7 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
                       "A Wishlist metadata page keeps its native destination selected")
         let window = app.windows.firstMatch
         let original = window.frame
-        XCTAssertGreaterThan(original.width, 600, "The window must start wide, or resizing it proves nothing")
+        XCTAssertGreaterThan(original.width, 600, "The window must be wide here, or resizing it proves nothing")
         // Drag the native iPad window corner; a width assertion prevents rotation alone
         // from masquerading as a compact-window proof.
         let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -4, dy: -4))
