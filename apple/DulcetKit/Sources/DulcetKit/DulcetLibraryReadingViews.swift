@@ -2017,9 +2017,10 @@ struct DulcetReaderPage<Content: View>: View {
     @ViewBuilder let content: (CGFloat) -> Content
 
     var body: some View {
-#if !os(tvOS)
+#if os(iOS)
         let showsIndexBar = catalogIndexModel != nil
 #else
+        // On the Mac a typed letter goes to its place, as in Music.
         let showsIndexBar = false
 #endif
         let page = GeometryReader { geometry in
@@ -2058,7 +2059,7 @@ struct DulcetReaderPage<Content: View>: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
-#if !os(tvOS)
+#if os(iOS)
         .overlay(alignment: .trailing) {
             if let catalogIndexModel {
                 DulcetCatalogIndexBar(model: catalogIndexModel)
@@ -2427,6 +2428,9 @@ struct DulcetReaderAlbumGridView: View {
                     DulcetReaderGrid(model: model, width: width, showsLibraryQuickActions: true)
                 }
             }
+#if os(macOS)
+            .modifier(DulcetMacAlbumTyping(model: model))
+#endif
 #if !os(tvOS)
             .toolbar {
                 if let category {

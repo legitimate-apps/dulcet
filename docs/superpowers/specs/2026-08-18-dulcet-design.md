@@ -8704,6 +8704,11 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — Typed letters go to a name on the Mac, and the A to Z strip is gone there (§16.9, §18.6).**
+As in Music, typing the start of a name in Songs, Artists or Albums goes to it, also straight after the page
+was chosen in the sidebar. In a list read a part at a time the reader finds the letter first. The strip of
+letters stays on iPhone and iPad.
+
 **2026-12-23 — Songs, Albums, Artists and All Playlists are searched on their own page on the Mac (§16.9,
 §18.6).** Each has a field in its toolbar, "Find in Songs", and Command-F goes there; on other pages it goes
 to Search. A row is found by every typed word, anywhere in the names it shows. Artists, All Playlists and a

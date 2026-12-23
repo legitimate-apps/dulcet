@@ -164,6 +164,7 @@ struct DulcetMacSongsPage: View {
                 }
             }
         }
+        .dulcetMacTypingGoesToList()
         .dulcetMacFind($text, title: DulcetStrings.findInSongs)
     }
 }

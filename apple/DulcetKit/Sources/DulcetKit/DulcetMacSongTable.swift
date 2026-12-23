@@ -468,7 +468,8 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, nextTypeSelectMatchFromRow startRow: Int, toRow endRow: Int,
                    for searchString: String) -> Int {
-        let rows = startRow <= endRow ? Array(startRow..<endRow) : Array(startRow..<items.count) + Array(0..<endRow)
+        // With nothing selected both are the first row, and the search goes all the way round.
+        let rows = startRow < endRow ? Array(startRow..<endRow) : Array(startRow..<items.count) + Array(0..<endRow)
         let options: String.CompareOptions = [.anchored, .caseInsensitive, .diacriticInsensitive]
         let found = rows.first { items.indices.contains($0) && items[$0].displayTitle.range(of: searchString, options: options) != nil }
         if let found { return found }

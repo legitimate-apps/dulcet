@@ -43,6 +43,7 @@ struct DulcetMacArtistColumns: View {
                     .contextMenu { DulcetReaderItemMenuItems(item: artist) }
             }
             .listStyle(.inset)
+            .dulcetMacTypingGoesToList()
             .overlay { if found.isEmpty { DulcetMacNothingFound() } }
             .scrollContentBackground(.hidden)
             .accessibilityLabel(title)
