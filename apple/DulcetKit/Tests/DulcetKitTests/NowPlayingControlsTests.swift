@@ -1,5 +1,6 @@
 #if os(macOS) || os(iOS) || os(tvOS)
 import Foundation
+import SwiftUI
 import Testing
 @testable import DulcetKit
 
@@ -256,5 +257,58 @@ func playerPanCommitsAShortFlickButReturnsFromTheSameTravelAtRest() {
     #expect(!DulcetPlayerTransition.commitsPan(distance: 36, velocity: -845, travel: 850))
     #expect(!DulcetPlayerTransition.commitsPan(distance: 8, velocity: 950, travel: 850))
     #expect(DulcetPlayerTransition.commitsPan(distance: 225, velocity: 0, travel: 850))
+}
+#endif
+
+#if os(macOS)
+// MARK: - Lyrics beside the page
+
+extension HeartReader: DulcetLyricsReading {
+    func readLyrics(
+        _ request: DulcetLyricsRequest,
+        mode: DulcetLyricsReadMode,
+        completion: @escaping @MainActor (DulcetLyricsPublication) -> Void
+    ) {
+        completion(DulcetLyricsPublication(trackRawID: request.trackRawID, state: "lyrics", document: DulcetLyricsDocument(
+            synced: true, lines: (0..<200).map { DulcetLyricsLine(text: "A line being sung", startMilliseconds: $0 * 3_000) },
+            language: nil, trimmed: false, cursor: { DulcetLyricsCursor(index: Int($0 / 3_000), lastIndex: Int($0 / 3_000), isInterlude: false) }
+        ), freshness: .live, breakerOpen: false, errorKind: nil))
+    }
+}
+
+/// The panel stands on the window, not on the player's artwork: its lines were white there, also in light mode.
+@Test(arguments: [NSAppearance.Name.aqua, .darkAqua]) @MainActor
+func theLyricsBesideThePageStandOutFromTheWindow(_ appearance: NSAppearance.Name) async throws {
+    let session = DulcetLibrarySession(factory: HeartReaderFactory())
+    let store = DulcetPresentationStore(source: NowPlayingWithSession(session: session))
+    let track = try #require(store.snapshot.nowPlaying?.current)
+    session.open(account: account(track.id.providerInstanceID), mode: .connected)
+    let view = NSHostingView(rootView: DulcetMacPanelContent(store: store, panel: .lyrics)
+        .background(Color.dulcetWindow)
+        .environment(store)
+        .environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
+    view.appearance = NSAppearance(named: appearance)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 500), styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    defer { window.close() }
+
+    func strongest() throws -> CGFloat {
+        view.layoutSubtreeIfNeeded()
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        func gray(_ x: Int, _ y: Int) -> CGFloat { bitmap.colorAt(x: x, y: y)?.usingColorSpace(.genericGamma22Gray)?.whiteComponent ?? 0 }
+        let window = gray(2, 2)
+        #expect(appearance == .darkAqua ? window < 0.3 : window > 0.8, "the window's own color, \(window)")
+        return stride(from: 0, to: bitmap.pixelsHigh, by: 2).lazy.flatMap { y in
+            stride(from: 0, to: bitmap.pixelsWide, by: 2).lazy.map { abs(gray($0, y) - window) }
+        }.max() ?? 0
+    }
+    var difference: CGFloat = 0
+    for _ in 0..<40 where difference < 0.6 {
+        try await Task.sleep(for: .milliseconds(25))
+        difference = try strongest()
+    }
+    #expect(difference >= 0.6, "the line being sung against the window: \(difference)")
 }
 #endif
