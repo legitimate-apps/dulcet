@@ -14,7 +14,8 @@ import kotlin.test.assertTrue
 /** Songs names only an order it is truly in, on servers that list by title and on those that do not (§16.9). */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SongsOrderTest {
-    private class Song(val id: String, val title: String, val artist: String = "Artist", val albumId: String = "al-1", val plays: Int = 0, val starred: Boolean = false)
+    private class Song(val id: String, val title: String, val artist: String = "Artist", val albumId: String = "al-1", val plays: Int = 0, val starred: Boolean = false,
+        val seconds: Int = 180, val track: Int = 1)
 
     /** In the order a server without a title order would hold them: as they were added. */
     private val added = listOf(
@@ -47,7 +48,7 @@ class SongsOrderTest {
     }
 
     private fun json(song: Song) = """{"id":"${song.id}","title":"${song.title}","album":"${song.albumId}","albumId":"${song.albumId}",""" +
-        """"artist":"${song.artist}","artistId":"ar-${song.artist}","duration":180,"suffix":"flac","playCount":${song.plays}${if (song.starred) ""","starred":"2026-01-01T00:00:00Z"""" else ""}}"""
+        """"artist":"${song.artist}","artistId":"ar-${song.artist}","duration":${song.seconds},"track":${song.track},"suffix":"flac","playCount":${song.plays}${if (song.starred) ""","starred":"2026-01-01T00:00:00Z"""" else ""}}"""
 
     private fun answer(payload: String) =
         LibraryEndpointResponse(200, """{"subsonic-response":{"status":"ok",$payload}}""", "<redacted>")
@@ -106,6 +107,8 @@ class SongsOrderTest {
         }
         assertEquals(listOf("s4", "s1", "s3", "s6", "s7", "s5", "s2"), sort("artist"))
         assertEquals(listOf("s2", "s1", "s7"), sort("mostPlayed").take(3))
+        assertEquals(listOf("s7", "s1", "s2"), sort("leastPlayed").takeLast(3))
+        assertEquals(listOf("s2", "s7", "s5", "s3"), sort("artistDescending").take(4))
         assertFalse(env.server.log.any { it.endpoint == "getAlbumList2" })
         // A song's date is its album's, which is read when it is asked for.
         assertEquals(setOf("s1", "s4", "s6"), sort("releaseDate").take(3).toSet())
@@ -113,6 +116,27 @@ class SongsOrderTest {
         sort("releaseDate")
         assertEquals(1, env.server.count("getAlbumList2"))
         assertNull(env.uncaught.firstOrNull())
+    }
+
+    @Test fun theHeadingsOfATableSortByTimeAndByAlbumWithEachAlbumsSongsInItsOrder() = readerTest { env ->
+        env.serveSongs({ listOf(
+            Song("n2", "Second", "Ash", "New", seconds = 200, track = 2),
+            Song("o2", "After", "Zed", "Old", seconds = 90, track = 2),
+            Song("n1", "Third", "Ash", "New", seconds = 300, track = 1),
+            Song("o1", "First", "Zed", "Old", seconds = 100, track = 1),
+        ) })
+        val reader = env.reader(config = whole)
+        val (_, pubs) = open(env, reader)
+        suspend fun sort(sort: String): List<String> {
+            reader.changeLibraryDepth { it.cache.setLibraryCategory("songs", sort, "all") }
+            advanceUntilIdle()
+            assertEquals(LibrarySongsOrder(sort, choosable = true, whole = true), pubs.last.songsOrder)
+            return pubs.ids()
+        }
+        assertEquals(listOf("o2", "o1", "n2", "n1"), sort("time"))
+        assertEquals(listOf("n1", "n2", "o1", "o2"), sort("timeDescending"))
+        assertEquals(listOf("n1", "n2", "o1", "o2"), sort("album"))
+        assertEquals(listOf("o1", "o2", "n1", "n2"), sort("albumDescending"))
     }
 
     @Test fun tooManySongsStayInTheServersOrderAndSaySo() = readerTest { env ->
