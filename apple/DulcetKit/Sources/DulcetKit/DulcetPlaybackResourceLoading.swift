@@ -1799,12 +1799,77 @@ enum DulcetPlaybackResourceLoaderTraceEvent: Sendable {
     case failed(requestID: Int, failure: DulcetPlaybackFailure)
 }
 
+/// How much one read of a song asks for (spec §12.5). A piece reaches the player only once all of it
+/// is here, so the first piece at a new place is small and is soon heard on a slow link. Every piece
+/// costs a connection of its own, so the pieces after it grow, but only while waiting for a larger one
+/// can't leave the listener in silence.
+struct DulcetPlaybackPieces: Equatable, Sendable {
+    static let first: Int64 = 128 * 1024
+    static let largest: Int64 = 1024 * 1024
+    /// A piece that is here sooner than this costs no noticeable wait at any size.
+    static let quick: TimeInterval = 1.5
+    /// Of what was handed over, this much doesn't count as music to come: a jump's bytes begin before
+    /// the place that is played, and the player pauses before the last of them.
+    static let reserve: TimeInterval = 2
+
+    /// The first piece at a new place: four seconds of music, or the next one comes too late on a slow
+    /// link. That is more than ``first`` only above 262 kbit/s.
+    static func first(bytesPerSecond: Double) -> Int64 {
+        min(max(first, Int64(4 * bytesPerSecond / 65_536) * 65_536 + 65_536), 2 * first)
+    }
+
+    /// The piece after one of `length` bytes that took `seconds`.
+    /// - Parameter lead: seconds of the song handed over beyond what can have been played since; nil
+    ///   for a song that is only being prepared, or whose duration isn't known yet.
+    static func next(after length: Int64, took seconds: TimeInterval, lead: TimeInterval?, fromTheTop: Bool) -> Int64 {
+        // The song's own data can start behind a large cover: a quick link fetches that in one go.
+        if seconds < quick { return fromTheTop ? largest : min(largest, length * 2) }
+        guard let lead, lead - reserve >= seconds else { return first }
+        return lead - reserve >= 2 * seconds ? min(largest, length * 2) : length
+    }
+}
+
+/// How fast pieces arrived lately, over all songs of one engine.
+final class DulcetPlaybackLinkPace: @unchecked Sendable {
+    private static let slowBytesPerSecond = 125_000.0
+    private static let staysTrueFor: Duration = .seconds(60)
+    /// Sooner than a slow link answers: these bytes were already here and say nothing about it. A phone
+    /// takes 25 ms to hand over what it has in memory.
+    private static let atHand: TimeInterval = 0.15
+    private let lock = NSLock()
+    private var last: (bytesPerSecond: Double, at: ContinuousClock.Instant)?
+    /// The clock of every measurement a piece's size depends on.
+    let now: @Sendable () -> ContinuousClock.Instant
+
+    init(now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) { self.now = now }
+
+    private var bytesPerSecond: Double? {
+        let instant = now()
+        return lock.withLock {
+            guard let last, last.at.duration(to: instant) < Self.staysTrueFor else { return nil }
+            return last.bytesPerSecond
+        }
+    }
+
+    var isSlow: Bool { bytesPerSecond.map { $0 < Self.slowBytesPerSecond } ?? false }
+
+    /// How long a piece took, or would have taken had it not been at hand.
+    func seconds(_ bytes: Int64, took: TimeInterval) -> TimeInterval {
+        guard took >= Self.atHand else { return bytesPerSecond.map { Double(bytes) / $0 } ?? took }
+        if bytes >= DulcetPlaybackPieces.first {
+            let instant = now()
+            lock.withLock { last = (Double(bytes) / took, instant) }
+        }
+        return took
+    }
+}
+
 public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDelegate,
     @unchecked Sendable {
     private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "PlaybackResource")
     public static let scheme = "dulcet-stream"
     static let initialChunkLength: Int64 = 256 * 1024
-    public static let maximumChunkLength: Int64 = 1024 * 1024
+    public static let maximumChunkLength: Int64 = DulcetPlaybackPieces.largest
 
     private let resource: any DulcetPlaybackResourceLoading
     private let attemptID: DulcetPlaybackAttemptID
@@ -1818,6 +1883,12 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
     private let lock = NSLock()
     private var contexts: [ObjectIdentifier: LoadingContext] = [:]
     private var contentInformation: DulcetPlaybackContentInformation?
+    /// ``PaddedFLAC`` reads in pieces of its own, whatever length it is asked for.
+    private let sizesPieces: Bool
+    private let pace: DulcetPlaybackLinkPace
+    /// The same for every read from the top, so that they share one answer.
+    private var openingLength: Int64?
+    private var audible: (duration: TimeInterval, since: ContinuousClock.Instant)?
 
     public var latestContentInformation: DulcetPlaybackContentInformation? {
         lock.lock()
@@ -1845,6 +1916,8 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         self.attemptID = attemptID
         self.expectedContainer = expectedContainer
         self.traceHandler = nil
+        self.pace = DulcetPlaybackLinkPace()
+        self.sizesPieces = Self.takesAnyPiece(resource)
         self.failureHandler = failureHandler
         super.init()
     }
@@ -1853,6 +1926,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         resource: any DulcetPlaybackResourceLoading,
         attemptID: DulcetPlaybackAttemptID,
         expectedContainer: DulcetAudioContainer,
+        pace: DulcetPlaybackLinkPace = DulcetPlaybackLinkPace(),
         traceHandler: (@Sendable (DulcetPlaybackResourceLoaderTraceEvent) -> Void)?,
         failureHandler: @escaping @Sendable (
             DulcetPlaybackAttemptID,
@@ -1864,8 +1938,22 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         self.attemptID = attemptID
         self.expectedContainer = expectedContainer
         self.traceHandler = traceHandler
+        self.pace = pace
+        self.sizesPieces = Self.takesAnyPiece(resource)
         self.failureHandler = failureHandler
         super.init()
+    }
+
+    private static func takesAnyPiece(_ resource: any DulcetPlaybackResourceLoading) -> Bool {
+        !(resource is PaddedFLAC) &&
+            (resource as? any DulcetProgressivePlaybackResourceLoading)?.loadsWholeRepresentationProgressively != true
+    }
+
+    /// The song is the one to be heard, and this long. Never said of a song only being prepared.
+    func noteAudible(duration: TimeInterval) {
+        guard duration.isFinite, duration > 0 else { return }
+        let now = pace.now()
+        lock.withLock { audible = (duration, audible?.since ?? now) }
     }
 
     // Only after detach. Old replies no longer own a context. Answers whether a read was refused
@@ -1965,7 +2053,8 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
         requestedEndExclusive: Int64,
         requestsToEnd: Bool,
         requiresAudioSignature: Bool,
-        contentLength: Int64?
+        contentLength: Int64?,
+        pieceLength: Int64 = maximumChunkLength
     ) -> DulcetPlaybackByteRange? {
         let desiredEndExclusive: Int64
         if let contentLength {
@@ -1976,7 +2065,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
             desiredEndExclusive = requestedEndExclusive
         }
         guard offset < desiredEndExclusive else { return nil }
-        let maximumLength = requiresAudioSignature ? initialChunkLength : maximumChunkLength
+        let maximumLength = requiresAudioSignature ? min(initialChunkLength, pieceLength) : pieceLength
         let boundedEndExclusive = requiresAudioSignature
             ? contentLength ?? Int64.max
             : desiredEndExclusive
@@ -1986,16 +2075,19 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
 
     private func loadNextChunk(_ context: LoadingContext) {
         guard !context.isCancelled else { return }
+        if sizesPieces { size(context) }
         guard let range = Self.nextRange(
             offset: context.nextOffset,
             requestedEndExclusive: context.requestedEndExclusive,
             requestsToEnd: context.requestsToEnd,
             requiresAudioSignature: context.requiresAudioSignature,
-            contentLength: context.contentInformation?.contentLength
+            contentLength: context.contentInformation?.contentLength,
+            pieceLength: context.pieceLength
         ) else {
             complete(context)
             return
         }
+        context.askedAt = pace.now()
         traceHandler?(.rangeRequested(requestID: context.requestID, range: range))
         if let progressive = resource as? any DulcetProgressivePlaybackResourceLoading {
             loadProgressively(context, range: range, resource: progressive)
@@ -2023,6 +2115,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
             case let .failed(error, refreshReason):
                 self.finish(context.loadingRequest, failure: error, refreshReason: refreshReason)
             case let .loaded(data, information):
+                self.noteArrival(context, Int64(data.count))
                 // A body longer than the chunk is accepted only as the whole representation from
                 // its first byte: a transcode the server has not cached honours no range and
                 // answers the first read with HTTP 200 and every byte (spec §12.5), which the
@@ -2123,6 +2216,7 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                 case let .failed(error, refreshReason):
                     self.finish(context.loadingRequest, failure: error, refreshReason: refreshReason)
                 case let .loaded(_, information):
+                    self.noteArrival(context, context.nextOffset - range.start)
                     if context.nextOffset >= information.contentLength ||
                        (!context.requestsToEnd && context.nextOffset >= context.requestedEndExclusive) {
                         self.complete(context)
@@ -2130,6 +2224,41 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
                 }
             })
         context.install(operation, generation: generation)
+    }
+
+    /// Settles how much the next read of this context asks for.
+    private func size(_ context: LoadingContext) {
+        let (audible, information) = lock.withLock { (self.audible, contentInformation) }
+        let bytesPerSecond = audible.flatMap { audible in
+            information.flatMap { $0.contentLength > 0 ? Double($0.contentLength) / audible.duration : nil }
+        }
+        guard let took = context.took else {
+            guard context.requiresAudioSignature else {
+                context.pieceLength = bytesPerSecond.map(DulcetPlaybackPieces.first(bytesPerSecond:)) ?? DulcetPlaybackPieces.first
+                return
+            }
+            let length = pace.isSlow ? DulcetPlaybackPieces.first : Self.initialChunkLength
+            context.pieceLength = lock.withLock {
+                openingLength = openingLength ?? length
+                return openingLength ?? length
+            }
+            return
+        }
+        var lead: TimeInterval?
+        if let audible, let bytesPerSecond, let since = context.firstAnswerAt {
+            lead = Double(context.nextOffset - context.startOffset) / bytesPerSecond
+                - max(since, audible.since).duration(to: pace.now()).playbackSeconds
+        }
+        context.pieceLength = DulcetPlaybackPieces.next(after: context.pieceLength, took: took, lead: lead,
+                                                        fromTheTop: context.startOffset == 0)
+    }
+
+    /// A read was answered in full. Before anything is handed over: the next read may start at once.
+    private func noteArrival(_ context: LoadingContext, _ bytes: Int64) {
+        guard sizesPieces, let asked = context.askedAt else { return }
+        let now = pace.now()
+        context.took = pace.seconds(bytes, took: asked.duration(to: now).playbackSeconds)
+        if context.firstAnswerAt == nil { context.firstAnswerAt = now }
     }
 
     private func fillContentInformation(
@@ -2195,8 +2324,14 @@ private final class LoadingContext: @unchecked Sendable {
     let requestID: Int
     let requestedEndExclusive: Int64
     let requestsToEnd: Bool
+    let startOffset: Int64
     var nextOffset: Int64
     var requiresAudioSignature: Bool
+    /// Written on one read of this request at a time, like `nextOffset`.
+    var pieceLength = DulcetPlaybackPieces.largest
+    var askedAt: ContinuousClock.Instant?
+    var took: TimeInterval?
+    var firstAnswerAt: ContinuousClock.Instant?
     var contentInformation: DulcetPlaybackContentInformation?
 
     private let lock = NSLock()
@@ -2212,6 +2347,7 @@ private final class LoadingContext: @unchecked Sendable {
     ) {
         self.loadingRequest = loadingRequest
         self.requestID = Int(bitPattern: ObjectIdentifier(loadingRequest))
+        self.startOffset = nextOffset
         self.nextOffset = nextOffset
         self.requestedEndExclusive = requestedEndExclusive
         self.requestsToEnd = requestsToEnd
@@ -2242,6 +2378,12 @@ private final class LoadingContext: @unchecked Sendable {
         let operation = operation
         lock.unlock()
         operation?.cancel()
+    }
+}
+
+private extension Duration {
+    var playbackSeconds: TimeInterval {
+        Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 }
 

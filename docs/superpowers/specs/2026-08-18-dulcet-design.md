@@ -1811,6 +1811,15 @@ answers the loader's first ranged read with 200 and the whole representation, wh
 accepts as the resource only from byte 0 and only at the length the validator measured (§28,
 2026-10-02). An original file read through the progressive loader has its opening range loaded once for a song
 (§28, 2026-12-23).
+
+On Apple a range reaches AVFoundation only when all of it has arrived, and each one is a connection of
+its own. So the first range at a new place is small: 128 KiB, and up to 256 KiB for a song of more than
+262 kbit/s, which plays through 128 KiB in under four seconds. The opening asks for 256 KiB, or 128 KiB
+when the link was seen to be slow within the last minute. After a range that took less than 1.5 s the
+next one is twice as long, up to 1 MiB, and behind a quick opening it is 1 MiB at once. After a slower
+one the song has to be ahead of the listener by two seconds and twice that wait for the next range to be
+twice as long, by two seconds and that wait for it to be as long, and otherwise it is 128 KiB again
+(§28, 2026-12-23).
 `TranscodeDecision.LegacyHint` records that we are on this path so the UI never claims a
 negotiated result.
 
@@ -8710,6 +8719,12 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-23 — On Apple a jump asks for 128 KiB first (§12.5).** It asked for 1 MiB, which the decoder gets
+only in full: 11 s on "3G" with the link to itself, more than 20 s beside a preparation (OBSERVED on an iPhone
+with iOS 27.2.1 and its Network Link Conditioner). The ranges grow from there as the link allows, and so do
+those behind an opening. An opening still asks for 256 KiB, because a smaller one is slower on "LTE" for a song
+with a cover in its tag, unless the last range came at less than 1 Mbit/s.
 
 **2026-12-23 — On the Mac, Space presses the control with the focus ring (§18.9).** As in Music (OBSERVED,
 macOS 26.7, with no song to play: the ring was on the player bar's Lyrics button and Space pressed it). A
