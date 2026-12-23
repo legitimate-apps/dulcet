@@ -29,7 +29,10 @@ class DiscoverCache(private val db:Db,private val clock:DiscoverClock=SystemDisc
         require(byteBudget>0)
         db.write {
             execute("CREATE TABLE IF NOT EXISTS discover_cache (key TEXT PRIMARY KEY,status INTEGER NOT NULL,body BLOB NOT NULL,fetched INTEGER NOT NULL,accessed INTEGER NOT NULL,generation TEXT NOT NULL,bytes INTEGER NOT NULL)")
-            execute("CREATE INDEX IF NOT EXISTS discover_cache_lru ON discover_cache(accessed)")
+            // Holds all that [pruneIn] asks for: the sizes come after the bodies in a row, and adding
+            // them up from the table read every stored answer on each new one.
+            execute("CREATE INDEX IF NOT EXISTS discover_cache_size ON discover_cache(accessed,key,bytes)")
+            execute("DROP INDEX IF EXISTS discover_cache_lru")
             execute("CREATE INDEX IF NOT EXISTS discover_cache_fetched ON discover_cache(fetched)")
         }
     }

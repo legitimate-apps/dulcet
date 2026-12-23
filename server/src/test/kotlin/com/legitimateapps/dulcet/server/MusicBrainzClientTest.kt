@@ -10,7 +10,7 @@ class MusicBrainzClientTest {
     private fun resource(name:String)=javaClass.getResource("/discover/musicbrainz/$name.json")!!.readText()
     private fun settings(f:FixtureDiscoverUpstream)=DiscoverSettings(musicBrainzUrl=f.baseUrl,musicBrainzMinGapMillis=0)
     @Test fun oneKindSearchUsesCorrectEntityAndEscapesQuery() = runBlocking {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             val c=MusicBrainzClient(h,DiscoverCache(db),settings(f))
             for((kind,entity) in listOf(DiscoverKind.Artist to "artist",DiscoverKind.Album to "release-group",DiscoverKind.Song to "recording")) {
                 f.json("/ws/2/$entity",resource("$entity-search"))
@@ -22,7 +22,7 @@ class MusicBrainzClientTest {
         } } }
     }
     @Test fun discographyPagesPastTwentyFiveNewestFirst() = runBlocking {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             val c=MusicBrainzClient(h,DiscoverCache(db),settings(f))
             fun query(offset:String)=mapOf("artist" to id,"inc" to "artist-credits","limit" to "100","offset" to offset,"fmt" to "json")
             f.respond("/ws/2/release-group",query("0"),body=resource("discography-page-1").toByteArray())
@@ -33,7 +33,7 @@ class MusicBrainzClientTest {
         } } }
     }
     @Test fun editionPagingUsesActualRowsAndEveryDisc() = runBlocking {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             val c=MusicBrainzClient(h,DiscoverCache(db),settings(f))
             fun query(offset:String)=mapOf("release-group" to id,"inc" to "recordings+artist-credits+release-groups","limit" to "100","offset" to offset,"fmt" to "json")
             f.respond("/ws/2/release",query("0"),body=resource("editions-page-1").toByteArray())
@@ -47,7 +47,7 @@ class MusicBrainzClientTest {
         } } }
     }
     @Test fun prematureEmptyBrowseAndMalformedSuccessAreUnavailable() = runBlocking {
-        FixtureDiscoverUpstream().use { f -> Db.inMemory().use { db -> PoliteHttp().use { h ->
+        FixtureDiscoverUpstream().use { f -> Db.temporary().use { db -> PoliteHttp().use { h ->
             val c=MusicBrainzClient(h,DiscoverCache(db),settings(f))
             f.json("/ws/2/release-group","{\"release-group-count\":26,\"release-groups\":[]}")
             assertFailsWith<UpstreamUnavailable> { c.discography(id) }

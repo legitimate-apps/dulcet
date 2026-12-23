@@ -122,7 +122,10 @@ class ApiMcp(private val ctx: ServerContext, private val clock: () -> Long = Sys
                     val args = params["arguments"] as? JsonObject ?: if ("arguments" !in params) j() else null
                     if (args == null || !valid(args, definition["inputSchema"]!!.jsonObject)) { call.send(rpcError(id, -32602, "Arguments do not match the tool schema")); return@post }
                     try {
-                        val value = execute(p, name!!, args)
+                        val scope = definition["x-dulcet-scope"]!!.jsonPrimitive.content
+                        // These two may ask an outside service, so the permission is asked again after them instead.
+                        val value = if (name in setOf("search_discover", "get_lyrics")) execute(p, name!!, args).also { ctx.apiAuth.live(p, scope) }
+                            else ctx.whole(write = scope !in setOf("catalog:read", "user:read")) { execute(ctx.apiAuth.live(p, scope), name!!, args) }
                         val schema = definition["outputSchema"]!!.jsonObject
                         val output = project(value, schema).jsonObject
                         check(valid(output, schema)) { "MCP result violates its published schema" }

@@ -65,9 +65,17 @@ class ApiQueue(private val ctx:ServerContext, private val clock:()->Long=System:
         ctx.apiEvents.publish(p.user.id,"queue",j("revision" to q["revision"],"activeDeviceId" to q["activeDeviceId"],"changed" to fields.map { when(it) { "currentEntry"->"current";"shuffle","repeat"->"mode";else->it } }.distinct()),setOf("user:read"))
         return q
     }
-    fun seen(userId:String,deviceId:String) { db.write { execute("UPDATE api_device SET last_seen=? WHERE user_id=? AND id=?",clock(),userId,deviceId) } }
+    /** Devices heard from whose rows may not say so yet: no request waits to write that down. */
+    private val heard=java.util.concurrent.ConcurrentHashMap<Pair<String,String>,Long>()
+    fun seen(userId:String,deviceId:String) {
+        val at=clock();val key=userId to deviceId
+        if(heard.size>=1000) heard.entries.removeIf { it.value<at-120000 }
+        heard[key]=at
+        db.later("seen" to key) { execute("UPDATE api_device SET last_seen=MAX(last_seen,?) WHERE user_id=? AND id=?",at,userId,deviceId) }
+    }
+    private fun lastSeen(userId:String,row:Db.Row):Long=maxOf(row.long("last_seen"),heard[userId to row.string("id")] ?: 0L)
     private fun device(user:String,id:String):JsonObject?=db.read { single("SELECT * FROM api_device WHERE user_id=? AND id=?",user,id) {
-        j("id" to it.string("id"),"name" to it.string("name"),"canPlay" to it.bool("can_play"),"kind" to it.stringOrNull("kind"),"client" to it.stringOrNull("client"),"lastSeenAt" to iso(it.long("last_seen")),"online" to (it.long("last_seen")>clock()-120000 || ctx.apiEvents.onlineAny(user,id)),"active" to (string("SELECT active_device FROM api_queue WHERE user_id=?",user)==id)).let { d -> JsonObject(d.filter { (name,value) -> name !in setOf("kind","client") || value!=JsonNull }) }
+        j("id" to it.string("id"),"name" to it.string("name"),"canPlay" to it.bool("can_play"),"kind" to it.stringOrNull("kind"),"client" to it.stringOrNull("client"),"lastSeenAt" to iso(lastSeen(user,it)),"online" to (lastSeen(user,it)>clock()-120000 || ctx.apiEvents.onlineAny(user,id)),"active" to (string("SELECT active_device FROM api_queue WHERE user_id=?",user)==id)).let { d -> JsonObject(d.filter { (name,value) -> name !in setOf("kind","client") || value!=JsonNull }) }
     } }
     private fun available(user:String,id:String) { val d=device(user,id);if(d==null || d["canPlay"]!=JsonPrimitive(true) || d["online"]!=JsonPrimitive(true)) throw ApiProblem(409,"device-unavailable") }
     fun register(p:Principal,id:String,body:JsonObject):JsonObject {
@@ -83,6 +91,7 @@ class ApiQueue(private val ctx:ServerContext, private val clock:()->Long=System:
     }
     fun forget(p:Principal,id:String) { requireScopes(p,"user:write");db.write {
         execute("DELETE FROM api_device WHERE user_id=? AND id=?",p.user.id,id)
+        heard.remove(p.user.id to id)
         if(string("SELECT active_device FROM api_queue WHERE user_id=?",p.user.id)==id) { execute("UPDATE api_queue SET active_device=NULL WHERE user_id=?",p.user.id);changed(p,null,listOf("activeDevice")) }
     } }
     fun entries(p:Principal,limit:Int=100,cursor:String?=null):JsonObject {
@@ -221,18 +230,18 @@ class ApiQueue(private val ctx:ServerContext, private val clock:()->Long=System:
             j("id" to id,"deviceId" to active)
         }
     }
-    fun install(route:Route)=with(route) {
-        get("/me/devices") { val p=call.principal(ctx,"user:read");val devices=db.read { query("SELECT id FROM api_device WHERE user_id=? AND last_seen>? ORDER BY last_seen DESC,id",p.user.id,clock()-30L*86400000) { it.string("id") } }.mapNotNull { device(p.user.id,it) };call.send(j("items" to devices)) }
+    fun install(route:Route)=with(route.whole(ctx)) {
+        get("/me/devices") { val p=call.principal(ctx,"user:read");val devices=db.read { query("SELECT id,last_seen FROM api_device WHERE user_id=?",p.user.id) { it.string("id") to lastSeen(p.user.id,it) } }.filter { it.second>clock()-30L*86400000 }.sortedWith(compareByDescending<Pair<String,Long>> { it.second }.thenBy { it.first }).mapNotNull { device(p.user.id,it.first) };call.send(j("items" to devices)) }
         put("/me/devices/{deviceId}") { call.send(register(call.principal(ctx,"user:write"),call.parameters["deviceId"]!!,call.body())) }
         delete("/me/devices/{deviceId}") { forget(call.principal(ctx,"user:write"),call.parameters["deviceId"]!!);call.send(JsonNull,204) }
-        get("/me/queue") { val p=call.principal(ctx,"user:read");val q=getQueue(p);call.stamp(ctx,p);call.send(q,etag=q["revision"]!!.jsonPrimitive.content) }
+        get("/me/queue") { val p=call.principal(ctx,"user:read");call.stamp(ctx,p);val q=getQueue(p);call.send(q,etag=q["revision"]!!.jsonPrimitive.content) }
         put("/me/queue") { val q=replace(call.principal(ctx,"user:write"),call.body(),call.request.headers["Dulcet-Device-Id"],call.request.headers["If-Match"]);call.send(q,etag=q["revision"]!!.jsonPrimitive.content) }
         patch("/me/queue") { val q=update(call.principal(ctx,"user:write"),call.body(),call.request.headers["Dulcet-Device-Id"],call.request.headers["If-Match"]);call.send(q,etag=q["revision"]!!.jsonPrimitive.content) }
         get("/me/queue/entries") { val p=call.principal(ctx,"user:read");val limit=call.request.queryParameters["limit"]?.let { it.toIntOrNull() ?: throw ApiProblem(400,"invalid-request") } ?: 100;val page=entries(p,limit,call.request.queryParameters["cursor"]);call.send(page,etag=page["revision"]!!.jsonPrimitive.content) }
         post("/me/queue/entries") { val result=insert(call.principal(ctx,"user:write"),call.body(),call.request.headers["Dulcet-Device-Id"],call.request.headers["If-Match"]);call.send(result,etag=result["queue"]!!.jsonObject["revision"]!!.jsonPrimitive.content) }
         patch("/me/queue/entries/{entryId}") { val q=move(call.principal(ctx,"user:write"),call.parameters["entryId"]!!,call.body(),call.request.headers["Dulcet-Device-Id"],call.request.headers["If-Match"]);call.send(q,etag=q["revision"]!!.jsonPrimitive.content) }
         delete("/me/queue/entries/{entryId}") { remove(call.principal(ctx,"user:write"),call.parameters["entryId"]!!,call.request.headers["Dulcet-Device-Id"],call.request.headers["If-Match"]);call.send(JsonNull,204) }
-        get("/me/queue/playback") { call.response.headers.append("Cache-Control","no-store");call.send(playback(call.principal(ctx,"user:read")),cacheable=false) }
+        get("/me/queue/playback") { call.header("Cache-Control","no-store");call.send(playback(call.principal(ctx,"user:read")),cacheable=false) }
         put("/me/queue/playback") { call.send(report(call.principal(ctx,"user:write"),call.body(),call.request.headers["Dulcet-Device-Id"])) }
         post("/me/queue/transfer") { val q=transfer(call.principal(ctx,"user:write"),call.body(),call.request.headers["Dulcet-Device-Id"],call.request.headers["If-Match"]);call.send(q,etag=q["revision"]!!.jsonPrimitive.content) }
         post("/me/queue/commands") { call.send(command(call.principal(ctx,"user:write"),call.body(),call.request.headers["Dulcet-Device-Id"]),202) }

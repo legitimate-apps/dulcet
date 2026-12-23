@@ -37,6 +37,7 @@ class ApiDiscover(private val ctx:ServerContext) {
             get("/artwork/{artworkId}") {
                 val p=call.reader();val image=ctx.discover.artwork(p.user.id,call.parameters["artworkId"]!!)
                 val etag="\"${ctx.journal.instanceId}.${hash(image.bytes)}\""
+                ctx.apiAuth.live(p,"catalog:read")
                 call.response.headers.append(HttpHeaders.ETag,etag);call.response.headers.append(HttpHeaders.CacheControl,"private");call.response.headers.append(HttpHeaders.Vary,"Authorization")
                 call.response.headers.append("Dulcet-Sync-Cursor",ctx.journal.cursor(p.user.id,syncTypes(p)))
                 if(call.request.headers[HttpHeaders.IfNoneMatch]?.split(',')?.map(String::trim)?.any { it==etag || it=="W/$etag" || it=="*" }==true)call.respond(HttpStatusCode.NotModified)

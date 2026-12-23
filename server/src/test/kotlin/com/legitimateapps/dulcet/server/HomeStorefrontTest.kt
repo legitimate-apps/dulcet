@@ -58,7 +58,7 @@ class HomeStorefrontTest {
                 ffmpeg = Fixtures.ffmpeg, ffprobe = Fixtures.ffprobe, scanOnStart = false, lrclibUrl = null,
                 discover = DiscoverSettings(musicBrainzUrl = lb.baseUrl, musicBrainzMinGapMillis = 0, coverArtArchiveUrl = lb.baseUrl, listenBrainzUrl = lb.baseUrl, listenBrainzLabsUrl = lb.baseUrl),
             ),
-            Db.inMemory(),
+            Db.temporary(),
         )
         ctx.discoverHttp.configureOrigin(lb.baseUrl, 0)
         try { kotlinx.coroutines.runBlocking { World(ctx, lb).block() } } finally { ctx.close(); ctx.db.close() }

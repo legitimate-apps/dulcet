@@ -38,7 +38,9 @@ private data class Media(val id: String, val path: Path, val suffix: String, val
 /** stream, download, getCoverArt, getTranscodeDecision, getTranscodeStream, getLyrics, getLyricsBySongId. */
 fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
 
-    fun media(id: String): Media? = ctx.db.read {
+    /** The song's file, for a caller who may have it at the moment the path is read. */
+    fun media(id: String, call: Call): Media? = ctx.db.read {
+        if (!ctx.access.canReadCatalog(call.user.id, "track", id) || call.method == "download" && !ctx.access.download(call.user.id)) return@read null
         single("SELECT id, path, suffix, content_type, bitrate, codec, channels, sample_rate, bit_depth, duration FROM track WHERE id = ?", id) {
             Media(
                 it.string("id"), ctx.config.musicFolder.resolve(it.string("path")), it.string("suffix"), it.string("content_type"),
@@ -47,7 +49,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
         }
     }?.let { media -> com.legitimateapps.dulcet.server.musicFile(ctx.config.musicFolder, media.path)?.let { media.copy(path = it) } }
 
-    fun atmos(id: String): Media? {
+    fun atmos(id: String, call: Call): Media? {
         val root = ctx.config.atmosFolder
         if (root != null) {
             val copy = ctx.db.read {
@@ -59,12 +61,12 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             if (copy != null) com.legitimateapps.dulcet.server.musicFile(root, copy.path)?.let { return copy.copy(path = it) }
         }
         val native = ctx.db.read { string("SELECT profile FROM track_profile WHERE track_id=? AND profile LIKE '%Dolby Atmos%'", id) }
-        return if (native != null) media(id) else null
+        return if (native != null) media(id, call) else null
     }
 
     fun requested(call: Call): Media {
         val id = call.required("id")
-        return (if (call.param("rendition") == "atmos") atmos(id) else media(id)) ?: throw SubsonicError.notFound("Song")
+        return (if (call.param("rendition") == "atmos") atmos(id, call) else media(id, call)) ?: throw SubsonicError.notFound("Song")
     }
 
     val cacheRoot = ctx.config.dataFolder.resolve("cache").resolve("transcode")
@@ -169,10 +171,10 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             val mediaId = call.required("mediaId")
             val mediaType = call.required("mediaType")
             if (mediaType != "song") throw SubsonicError(0, "Unsupported mediaType: $mediaType")
-            val media = media(mediaId) ?: throw SubsonicError.notFound("Song")
+            val media = media(mediaId, call) ?: throw SubsonicError.notFound("Song")
             val profile = runCatching { Json.parseToJsonElement(call.body ?: "{}").jsonObject }.getOrNull()
                 ?: throw SubsonicError(10, "Invalid client profile")
-            val mix = if (profile["atmos"] == JsonPrimitive(true)) atmos(mediaId) else null
+            val mix = if (profile["atmos"] == JsonPrimitive(true)) atmos(mediaId, call) else null
             ok { put(decide(ctx, mix ?: media, profile, fallback = if (mix != null) media else null)) }
         },
         "getTranscodeStream" to stream@{ call ->
@@ -182,7 +184,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 call.ktor.respondText("missing required parameter", status = HttpStatusCode.BadRequest)
                 return@stream Reply.Handled
             }
-            val media = media(mediaId)
+            val media = media(mediaId, call)
             if (media == null) {
                 call.ktor.respondText("Not Found\n", status = HttpStatusCode.NotFound)
                 return@stream Reply.Handled
@@ -200,6 +202,8 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             val song = ctx.db.read { single("SELECT artist, title FROM track WHERE id = ?", id) { it.string("artist") to it.string("title") } }
                 ?: throw SubsonicError.notFound("Song")
             val texts = withContext(Dispatchers.IO) { ctx.lyrics.forTrack(id) }.orEmpty()
+            // A lyrics service may have been asked meanwhile.
+            authorizeRest(ctx, call)
             ok {
                 child("lyricsList") {
                     texts.forEach { text -> add(structured(text, song.first, song.second)) }
@@ -216,6 +220,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
                 ) { it.string("id") }
             }
             val text = id?.let { withContext(Dispatchers.IO) { ctx.lyrics.forTrack(it) } }?.firstOrNull()
+                ?.takeIf { ctx.access.canReadCatalog(call.user.id, "track", id) }
             ok {
                 child("lyrics") {
                     if (text != null) {

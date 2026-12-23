@@ -54,7 +54,8 @@ class PasswordVault(private val key: ByteArray) {
 }
 
 sealed interface AuthOutcome {
-    data class Ok(val user: User) : AuthOutcome
+    /** [proof] is the stored verifier the password matched, for [Users.stillProven]. */
+    data class Ok(val user: User, val proof: String? = null) : AuthOutcome
     data object WrongCredentials : AuthOutcome
 }
 
@@ -70,10 +71,17 @@ class Users(private val db: Db, private val vault: PasswordVault, private val cl
 
     /** Header/browser Dulcet authentication never decrypts the OpenSubsonic password. */
     fun authenticateDulcet(name: String, password: String): AuthOutcome {
-        val encoded = db.read { string("SELECT password_hash FROM user WHERE name=?", name) }
-        val verifier = encoded ?: DUMMY_HASH
-        val valid = SlowHash.verify(password, verifier)
-        return if (valid && encoded != null) AuthOutcome.Ok(find(name)!!) else AuthOutcome.WrongCredentials
+        val found = db.read { single("SELECT id, name, is_admin, password_hash FROM user WHERE name=?", name) { User(it.string("id"), it.string("name"), it.bool("is_admin")) to it.string("password_hash") } }
+        val valid = SlowHash.verify(password, found?.second ?: DUMMY_HASH)
+        return if (valid && found != null) AuthOutcome.Ok(found.first, found.second) else AuthOutcome.WrongCredentials
+    }
+
+    /**
+     * Checking a password takes too long to do inside a transaction, so what follows from it asks here
+     * again: the user as they are now, or null when the password was changed or the account deleted since.
+     */
+    fun stillProven(outcome: AuthOutcome.Ok): User? = db.read {
+        byId(outcome.user.id)?.takeIf { outcome.proof != null && string("SELECT password_hash FROM user WHERE id=?", it.id) == outcome.proof }
     }
 
     fun create(name: String, password: String, isAdmin: Boolean): User {
@@ -106,16 +114,16 @@ class Users(private val db: Db, private val vault: PasswordVault, private val cl
 
     fun count(): Long = db.read { long("SELECT COUNT(*) FROM user") }
 
-    fun authenticateToken(name: String, token: String, salt: String): AuthOutcome {
-        val password = password(name) ?: return AuthOutcome.WrongCredentials
+    fun authenticateToken(name: String, token: String, salt: String): AuthOutcome = db.read {
+        val password = password(name) ?: return@read AuthOutcome.WrongCredentials
         val expected = md5Hex(password + salt)
-        return if (MessageDigest.isEqual(expected.toByteArray(), token.lowercase().toByteArray())) AuthOutcome.Ok(find(name)!!) else AuthOutcome.WrongCredentials
+        if (MessageDigest.isEqual(expected.toByteArray(), token.lowercase().toByteArray())) AuthOutcome.Ok(find(name)!!) else AuthOutcome.WrongCredentials
     }
 
-    fun authenticatePassword(name: String, given: String): AuthOutcome {
-        val password = password(name) ?: return AuthOutcome.WrongCredentials
-        val plain = if (given.startsWith("enc:")) decodeHex(given.removePrefix("enc:")) ?: return AuthOutcome.WrongCredentials else given
-        return if (MessageDigest.isEqual(password.toByteArray(), plain.toByteArray())) AuthOutcome.Ok(find(name)!!) else AuthOutcome.WrongCredentials
+    fun authenticatePassword(name: String, given: String): AuthOutcome = db.read {
+        val password = password(name) ?: return@read AuthOutcome.WrongCredentials
+        val plain = if (given.startsWith("enc:")) decodeHex(given.removePrefix("enc:")) ?: return@read AuthOutcome.WrongCredentials else given
+        if (MessageDigest.isEqual(password.toByteArray(), plain.toByteArray())) AuthOutcome.Ok(find(name)!!) else AuthOutcome.WrongCredentials
     }
 
     private fun password(name: String): String? =

@@ -40,7 +40,7 @@ class ApiScansTest {
             exec ${quote(Fixtures.ffprobe)} "${'$'}@"
         """.trimIndent()+"\n")
         assertTrue(wrapper.toFile().setExecutable(true))
-        val ctx=ServerContext(config(root,wrapper.toString()),Db.inMemory())
+        val ctx=ServerContext(config(root,wrapper.toString()),Db.temporary())
         Fixtures.track(ctx.config.musicFolder.resolve("song.flac"))
         val user=ctx.users.create("scan-admin","password",true)
         val token=ctx.apiAuth.bootstrapPersonal(user,setOf("admin"))
@@ -83,7 +83,7 @@ class ApiScansTest {
     }
 
     @Test fun `scanner transaction failure is recorded and another scan can complete`()=testApplication {
-        val ctx=ServerContext(config(Files.createTempDirectory("api-scan-failure")),Db.inMemory())
+        val ctx=ServerContext(config(Files.createTempDirectory("api-scan-failure")),Db.temporary())
         Fixtures.track(ctx.config.musicFolder.resolve("song.flac"))
         val user=ctx.users.create("scan-admin","password",true)
         val token=ctx.apiAuth.bootstrapPersonal(user,setOf("admin"))
