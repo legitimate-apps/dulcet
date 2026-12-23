@@ -510,7 +510,13 @@ import UIKit
                     if visible.isEmpty {
                         scrollContent(up: target.midY > top, nodes: nodes)
                     } else {
-                        let origin = app.coordinate(withNormalizedOffset: .zero)
+                        // The snapshot counts from the window, and a resized iPad window can sit
+                        // anywhere on the screen, so the tap has to count from the window too.
+                        var base: XCUIElement = app
+#if os(iOS)
+                        if UIDevice.current.userInterfaceIdiom == .pad { base = app.windows.firstMatch }
+#endif
+                        let origin = base.coordinate(withNormalizedOffset: .zero)
                         origin.withOffset(CGVector(dx: visible.midX - root.frame.minX,
                                                    dy: visible.midY - root.frame.minY)).tap()
                     }
@@ -1403,6 +1409,7 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
                       "A Wishlist metadata page keeps its native destination selected")
         let window = app.windows.firstMatch
         let original = window.frame
+        XCTAssertGreaterThan(original.width, 600, "The window must start wide, or resizing it proves nothing")
         // Drag the native iPad window corner; a width assertion prevents rotation alone
         // from masquerading as a compact-window proof.
         let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -4, dy: -4))
