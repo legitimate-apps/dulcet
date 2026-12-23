@@ -838,12 +838,17 @@ struct DulcetSearchView: View {
     ) -> some View {
         let row = readerRow(result.id)
         let downloadState = store.downloadState(for: track)
+#if os(macOS)
+        let surface: DulcetTrackRowSurface = isCard ? .unfocusedSelection : .window
+#else
+        let surface = DulcetTrackRowSurface.window
+#endif
         return DulcetTrackRow(
             track: track.replacingDownloadState(downloadState),
             showAlbum: true,
             index: isCard ? -rank - 1 : rank + 1,
             offline: row?.isUnavailableOffline == true,
-            surface: isCard ? .unfocusedSelection : .window,
+            surface: surface,
             isCurrent: store.isNowPlaying(track),
             showsIndex: false,
             queueAddition: .searchResult(track),
