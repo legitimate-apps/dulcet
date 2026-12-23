@@ -93,6 +93,17 @@ enum DulcetStackRoute: Hashable {
     case library(DulcetLibraryRoute)
 }
 
+/// The arrow at a row's end, as faint on iPhone and iPad as the system's own.
+struct DulcetRowArrow: ViewModifier {
+    func body(content: Content) -> some View {
+#if os(iOS)
+        content.opacity(0.5)
+#else
+        content
+#endif
+    }
+}
+
 struct DulcetReaderNavigationLink: View {
 #if os(iOS)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize

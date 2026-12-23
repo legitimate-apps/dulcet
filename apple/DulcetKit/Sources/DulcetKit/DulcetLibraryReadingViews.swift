@@ -1348,6 +1348,7 @@ struct DulcetReaderListRow: View {
                     Image(systemName: "chevron.forward")
                         .font(.caption.weight(.semibold))
                         .dulcetForeground(.secondaryTextOnWindow)
+                        .modifier(DulcetRowArrow())
                         .accessibilityHidden(true)
                 }
                 .padding(.vertical, DulcetSpacing.xxs)
@@ -2432,6 +2433,7 @@ struct DulcetReaderHomeLink: View {
                 Image(systemName: "chevron.forward")
                     .font(.caption.weight(.semibold))
                     .dulcetForeground(.secondaryTextOnWindow)
+                    .modifier(DulcetRowArrow())
                     .accessibilityHidden(true)
             }
             .frame(minHeight: 48)
