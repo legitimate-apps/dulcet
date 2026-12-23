@@ -1991,6 +1991,9 @@ changes neither the slot size nor the number of virtual frames.
 Clear the minimum frame size and MD5. Fill spare slot bytes with zeros.
 All opening requests share one decision based on STREAMINFO and the first
 frame. Unsupported or unseekable inputs use original bytes throughout.
+The header is read with the file's first 8 KiB. A metadata block that ends
+beyond them, usually a cover, is skipped. The read behind it takes 160 KiB:
+the remaining block headers and the first audio.
 
 Continue sequential reads from the previous frame. For jumps and tail reads,
 verify seek-table hints or narrow the byte interval by frame number.
@@ -8726,6 +8729,14 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-23 — On Apple a FLAC with a cover starts as soon as one without (§12.7).** The frame reader read
+four bytes behind every metadata block that ended beyond the first 8 KiB, each a connection of its own, and
+only then the audio: three trips one after the other cost 0.8 s on "LTE" and 1.4 s on "3G" (OBSERVED on an
+iPhone with iOS 27.2.1 and its Network Link Conditioner, against a local Dulcet Server). The read behind such a
+block now takes 160 KiB, which holds the remaining headers, the usual 8 KiB of padding and the first audio. A
+second large block costs one more read. The bytes handed to the decoder and the metadata read later for a
+complete copy are the same as before.
 
 **2026-12-23 — On Apple, Next goes on reading where the preparation stopped (§12.8).** A Next begins a session
 and an attempt of its own, and read the prepared song again from its first byte. Now it is given what the

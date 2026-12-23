@@ -205,6 +205,11 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
     private var blocks: [(start: Int, bytes: [UInt8])] = []
     private var contiguousEnd = 0
     private var metadataStarted = false
+    /// Metadata the start skipped over, read later so that a complete listen can keep the file.
+    private var skipped: [Range<Int>] = []
+    /// A read behind a cover: the block headers there, usually 8 KB of padding, and the 128 KB of audio
+    /// a start needs, in one trip.
+    private static let behindCover = 131072 + 32768
     private var trailerStarted = false
 
     init(_ source: any DulcetPlaybackResourceLoading) { self.source = source }
@@ -268,22 +273,24 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         if contiguousEnd >= min(idx.length, idx.audio + 524288), idx.audio > 8192, !metadataStarted,
            source is DulcetCachingPlaybackResource {
             metadataStarted = true
-            refill(8192..<idx.audio)
+            refill(skipped)
         }
         return result
     }
 
     // A short track may hand off immediately after the last audio byte.
     // Retain only the original resource until the skipped metadata arrives.
-    private func refill(_ gap: Range<Int>) {
+    private func refill(_ gaps: [Range<Int>]) {
         Task(priority: .utility) { [source] in
-            var at = gap.lowerBound
-            while at < gap.upperBound, !Task.isCancelled {
-                let range = DulcetPlaybackByteRange(start: Int64(at),
-                    endInclusive: Int64(min(gap.upperBound, at + 262144)-1))
-                guard case let .loaded(data, _) = await FLACProbe().read(source, range),
-                      !data.isEmpty else { return }
-                at += data.count
+            for gap in gaps {
+                var at = gap.lowerBound
+                while at < gap.upperBound, !Task.isCancelled {
+                    let range = DulcetPlaybackByteRange(start: Int64(at),
+                        endInclusive: Int64(min(gap.upperBound, at + 262144)-1))
+                    guard case let .loaded(data, _) = await FLACProbe().read(source, range),
+                          !data.isEmpty else { return }
+                    at += data.count
+                }
             }
         }
     }
@@ -332,6 +339,10 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
         guard let format = FLACIndex(stream, length: Int(info.contentLength)),
               format.pitch <= 262144, format.frames <= 2_000_000 else { return nil }
         var extra = [Int:[UInt8]]()
+        // A block that ends behind the first 8 KB is a cover, and what follows it is small: the
+        // remaining headers and the first audio come with one read. It takes one read for each such
+        // block, and the audio in the last of them isn't asked for again.
+        var behind = [(start: Int, bytes: [UInt8])]()
         do {
             var at = 4
             for _ in 0..<64 {
@@ -339,8 +350,16 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
                 let h: [UInt8]
                 if at+4 <= raw.count { h = Array(raw[at..<at+4]) }
                 else {
-                    h = Array(try await fetch(at, 4).0)
-                    guard h.count == 4 else { break }
+                    if let last = behind.last, at+4 <= last.start+last.bytes.count {
+                        h = Array(last.bytes[(at-last.start)...].prefix(4))
+                    } else {
+                        let count = min(Self.behindCover, Int(info.contentLength)-at)
+                        let (more, now) = try await fetch(at, count)
+                        guard more.count >= 4, more.count <= count else { break }
+                        h = Array(more.prefix(4))
+                        // The audio read finds out about a file that changed meanwhile.
+                        if now.contentLength == info.contentLength { behind.append((at, Array(more))) }
+                    }
                     extra[at] = h
                 }
                 if h[0] >= 128 { break }
@@ -348,7 +367,14 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
             }
         }
         guard let idx = FLACIndex(raw, length: Int(info.contentLength), extra: extra) else { return nil }
-        blocks = [(0, raw)]
+        blocks = [(0, raw)] + behind
+        skipped = []
+        var known = 8192
+        for (start, bytes) in behind {
+            if start > known { skipped.append(known..<start) }
+            known = max(known, start + bytes.count)
+        }
+        if known < idx.audio { skipped.append(known..<idx.audio) }
         if idx.audio + 16 <= raw.count, idx.header(raw, at: idx.audio) != 0 { return nil }
         let first = try await bytes(idx.audio, min(max(131072,2*idx.pitch + 32), idx.length-idx.audio), idx)
         guard idx.header(first, at: 0) == 0,
@@ -413,7 +439,7 @@ actor PaddedFLAC: DulcetPlaybackResourceLoading {
                             if !trailerStarted, contiguousEnd >= point.offset + raw.count,
                                contiguousEnd < idx.length-160, source is DulcetCachingPlaybackResource {
                                 trailerStarted = true
-                                refill(contiguousEnd..<(idx.length-160))
+                                refill([contiguousEnd..<(idx.length-160)])
                             }
                         }
                     } else {
