@@ -1283,7 +1283,7 @@ import UIKit
             XCTAssertFalse(wish.label.isEmpty)
             if variant == "largest" {
                 let edition = app.descendants(matching: .any)["discover.edition"].firstMatch
-                reveal(edition); XCTAssertTrue(edition.isHittable); activate(edition)
+                reveal(edition, inViewport: true); XCTAssertTrue(edition.isHittable); activate(edition)
                 let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Feb\u{00A0}1,\u{00A0}2026")).firstMatch
                 XCTAssertTrue(later.waitForExistence(timeout: 10)); activate(later)
                 let selectedEdition = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Feb\u{00A0}1,\u{00A0}2026 · 12 songs"), object: edition)
