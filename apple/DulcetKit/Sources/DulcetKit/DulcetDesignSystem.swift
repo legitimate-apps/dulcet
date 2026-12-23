@@ -68,6 +68,8 @@ extension DulcetMetrics {
     static let rowArtworkSize: CGFloat = 48
 #endif
     static let rowArtworkMaxSize: CGFloat = 88
+    /// Between the mark and the word of a collection's Play or Pause on iPhone and iPad. Grows with text.
+    static let playLabelGap: CGFloat = 6
     /// A row's artwork when it stacks above the text at accessibility sizes.
     static let stackedRowArtworkSize: CGFloat = 64
 

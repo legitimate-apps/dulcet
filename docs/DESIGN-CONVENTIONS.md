@@ -177,8 +177,9 @@ A screen picks a text style; it never sets a point or sp size.
 - One leading edge per page: the content margin. Android TV has one ink column,
   `TV_PAGE_GUTTER + TV_ROW_INSET`.
 - Detail header: artwork, then `DulcetSpacing.md`, then text, top-aligned; the iPhone artist and album
-  headers are centred. Its actions slot holds Play and Shuffle through `DulcetEqualWidthActions`
-  (`fillsWidth: true`, `DulcetSpacing.xs` gap); every other page action goes in the toolbar More menu.
+  headers are centred. Its actions slot holds Play and Shuffle through `DulcetCollectionActions`;
+  every other page action goes in the toolbar More menu. The status line's mark stands `DulcetSpacing.xxs` from its
+  words. Play and Pause keep `DulcetMetrics.playLabelGap`, scaled with text, and share one width.
 - Mac toolbar: buttons and menus are plain symbols on the bar, in the label colour, with no glass capsule of
   their own. `dulcetPlainWindowToolbar()` on the root view does it for every item, the system's sidebar and
   Back buttons included; a toolbar menu also takes `.dulcetToolbarMenuTint()`. Search keeps its field.
