@@ -8704,6 +8704,11 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — Songs and albums are dragged onto a playlist in the Mac's sidebar (§18.6).** A song from any
+list, every song selected in Songs, or an album goes to the end of a playlist the person can change, as Add
+to Playlist does. Another person's playlist takes no drop. The drag holds a marker and nothing of the
+library, so another app gets nothing from it.
+
 **2026-12-23 — The Mac has a Mini Player (§12.10, §18.9).** Window > Mini Player (Option-Command-M) opens
 the player bar's controls in a small window with the cover, which a press makes large or small. Lyrics or
 Up Next opens beneath them. It stands over other windows unless Keep Mini Player on Top is off. Switch to

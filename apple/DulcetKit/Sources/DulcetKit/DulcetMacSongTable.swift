@@ -152,6 +152,8 @@ private struct DulcetMacSongTableView: NSViewRepresentable {
         table.allowsColumnSelection = false
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.intercellSpacing = NSSize(width: DulcetSpacing.sm, height: 0)
+        table.setDraggingSourceOperationMask(.copy, forLocal: true)
+        table.setDraggingSourceOperationMask([], forLocal: false)
         for column in DulcetMacSongColumn.allCases {
             let tableColumn = NSTableColumn(identifier: .init(column.rawValue))
             tableColumn.title = column.heading
@@ -462,6 +464,21 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         }
         store.playReaderTracks(items.compactMap(\.playableTrack).songsRun(around: track), startingAt: track,
                                sourceKind: .library, sourceID: nil, sourceName: sourceName)
+    }
+
+    // MARK: Dragging to a playlist
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
+        guard items.indices.contains(row), let track = items[row].playableTrack,
+              store.playlistEditor != nil, store.isSessionItem(track.id) else { return nil }
+        return DulcetMacPlaylistDrag.pasteboardItem()
+    }
+
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
+                   forRowIndexes rows: IndexSet) {
+        let tracks = rows.compactMap { items.indices.contains($0) ? items[$0].playableTrack : nil }
+        let title = tracks.count == 1 ? tracks[0].title : DulcetStrings.trackCount(tracks.count)
+        DulcetMacPlaylistDrag.begin(.songs(tracks.map(\.id.rawID), title: title))
     }
 
     // MARK: Typing a name

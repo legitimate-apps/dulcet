@@ -1225,10 +1225,17 @@ struct DulcetTrackRow<Trailing: View>: View {
         selection == nil && onActivate != nil && !managedByTable && store.songSelection.selected == macRow
     }
 
+    @ViewBuilder
     private var playableMacRow: some View {
-        rowContent
+        let row = rowContent
             .dulcetMacSongRow(macRow, in: store.songSelection, focus: $rowFocused, play: performActivation)
-            .modifier(macRowAccessibility)
+        if allowsTrackDrag {
+            row.dulcetMacPlaylistDragSource(store: store, id: track.id, artwork: track.artwork,
+                                            addition: .songs([track.id.rawID], title: track.title))
+                .modifier(macRowAccessibility)
+        } else {
+            row.modifier(macRowAccessibility)
+        }
     }
 
     private var macRowAccessibility: MacRowAccessibility {

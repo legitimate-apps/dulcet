@@ -1489,7 +1489,8 @@ extension DulcetReaderItem {
 
 extension View {
     /// Lets an album or a playlist be dragged onto the queue (§3.1), whole and in the order the
-    /// reader lists it. iOS and iPadOS only; any other kind of item is left as it is.
+    /// reader lists it, and on the Mac an album onto a playlist in the sidebar. Any other kind of
+    /// item is left as it is.
     func dulcetReaderQueueDragSource(_ item: DulcetReaderItem) -> some View {
         modifier(DulcetReaderQueueDragSource(item: item))
     }
@@ -1502,6 +1503,14 @@ private struct DulcetReaderQueueDragSource: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         // Chosen by kind, which an item never changes, so no tile changes identity under a read.
+#if os(macOS)
+        if item.kind == .album {
+            content.dulcetMacPlaylistDragSource(store: store, id: item.id, artwork: item.artwork,
+                                                addition: .album(item.id.rawID, title: item.displayTitle))
+        } else {
+            content
+        }
+#else
         if item.isQueueDraggable {
             content.dulcetDeferredQueueDragSource(
                 store: store,
@@ -1513,6 +1522,7 @@ private struct DulcetReaderQueueDragSource: ViewModifier {
         } else {
             content
         }
+#endif
     }
 }
 

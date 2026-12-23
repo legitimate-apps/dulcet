@@ -51,6 +51,8 @@ struct DulcetMacSidebarOutline<Label: View>: NSViewRepresentable {
     /// Called when a row is chosen, and again when the lit row is clicked.
     let onChoose: (DulcetMacSidebarRow) -> Void
     let onCollapse: (DulcetMacSidebarSection.ID, Bool) -> Void
+    /// Songs or an album were dropped on a playlist the person can change.
+    let onDrop: (DulcetPlaylistAddition, DulcetReaderItem) -> Void
     /// Draws a heading (`entry` nil) or a row, lit when it is the selected one.
     @ViewBuilder let label: (DulcetMacSidebarSection, DulcetMacSidebarEntry?, Bool) -> Label
 
@@ -71,6 +73,7 @@ struct DulcetMacSidebarOutline<Label: View>: NSViewRepresentable {
         outline.delegate = context.coordinator
         outline.target = context.coordinator
         outline.action = #selector(DulcetMacSidebarCoordinator.clicked(_:))
+        outline.registerForDraggedTypes([DulcetMacPlaylistDrag.type])
         let scroll = NSScrollView()
         scroll.documentView = outline
         scroll.drawsBackground = false
@@ -84,6 +87,7 @@ struct DulcetMacSidebarOutline<Label: View>: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.onChoose = onChoose
         coordinator.onCollapse = onCollapse
+        coordinator.onDrop = onDrop
         // The whole environment would carry its "accessibility is off" of the first drawing into every
         // row, and VoiceOver would find the rows empty (OBSERVED on macOS 27.3).
         let textSize = context.environment.dynamicTypeSize
@@ -111,6 +115,7 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     fileprivate weak var outline: DulcetMacSidebarOutlineView?
     fileprivate var onChoose: (DulcetMacSidebarRow) -> Void = { _ in }
     fileprivate var onCollapse: (DulcetMacSidebarSection.ID, Bool) -> Void = { _, _ in }
+    fileprivate var onDrop: (DulcetPlaylistAddition, DulcetReaderItem) -> Void = { _, _ in }
     fileprivate var makeLabel: (DulcetMacSidebarSection, DulcetMacSidebarEntry?, Bool) -> AnyView = { _, _, _ in AnyView(EmptyView()) }
 
     private var sections: [DulcetMacSidebarSection] = []
@@ -220,6 +225,31 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
             }
             return self.makeLabel(section, node.entryID.flatMap { self.entries[$0] }, isLit)
         }
+    }
+
+    // MARK: Dropping on a playlist
+
+    private func playlist(_ item: Any?) -> DulcetReaderItem? {
+        guard let playlist = (item as? DulcetMacSidebarNode)?.entryID.flatMap({ entries[$0]?.item }),
+              playlist.isEditable else { return nil }
+        return playlist
+    }
+
+    /// Between two playlists the drop is the nearer one's, which the outline proposes as its parent's child.
+    func outlineView(_ outlineView: NSOutlineView, validateDrop info: any NSDraggingInfo, proposedItem item: Any?,
+                     proposedChildIndex index: Int) -> NSDragOperation {
+        guard DulcetMacPlaylistDrag.addition(on: info.draggingPasteboard) != nil else { return [] }
+        let row = outlineView.row(at: outlineView.convert(info.draggingLocation, from: nil))
+        guard let node = node(atRow: row), playlist(node) != nil else { return [] }
+        outlineView.setDropItem(node, dropChildIndex: NSOutlineViewDropOnItemIndex)
+        return .copy
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
+        guard let addition = DulcetMacPlaylistDrag.addition(on: info.draggingPasteboard), let playlist = playlist(item) else { return false }
+        DulcetMacPlaylistDrag.begin(nil)
+        onDrop(addition, playlist)
+        return true
     }
 
     // MARK: Choosing

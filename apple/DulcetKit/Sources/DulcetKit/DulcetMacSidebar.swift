@@ -39,7 +39,8 @@ struct DulcetMacSidebar: View {
                 rowHeight: rowHeight,
                 headingHeight: headingHeight,
                 onChoose: store.chooseSidebarRow,
-                onCollapse: collapse
+                onCollapse: collapse,
+                onDrop: { addition, playlist in store.playlistEditor?.perform(addition.edit(into: playlist.id.rawID)) }
             ) { section, entry, isLit in
                 Group {
                     if let entry {
