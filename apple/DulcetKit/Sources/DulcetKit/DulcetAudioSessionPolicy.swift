@@ -289,38 +289,35 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
 }
 #elseif os(macOS)
 /// macOS has no AVAudioSession. Core Audio still reports output-route replacement.
+///
+/// Every question goes from ``routeQueue``: with an audio driver that hangs, one can take 10 seconds and more
+/// (OBSERVED on macOS 26.7), and the app makes this object on the main thread as it opens.
 public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unchecked Sendable {
     private let lock = NSLock()
     private var eventHandler: (@Sendable (DulcetAudioSessionEvent) -> Void)?
     private let routeQueue = DispatchQueue(label: "com.legitimateapps.dulcet.audio-route")
-    private var currentRoute: DulcetPlaybackRouteKind
+    /// Nil until first read.
+    private var currentRoute: DulcetPlaybackRouteKind?
     private var routeListener: AudioObjectPropertyListenerBlock?
-    private var routeListenerInstalled = false
 
     public init() {
-        currentRoute = Self.readCurrentRoute()
-        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            self?.routeDidChange()
+        routeListener = { [weak self] _, _ in self?.routeDidChange() }
+        routeQueue.async { [weak self] in
+            guard let self, let routeListener else { return }
+            // Listening first: a change between the two is read twice rather than missed.
+            var address = Self.defaultOutputDeviceAddress
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, routeQueue, routeListener)
+            routeDidChange()
         }
-        routeListener = listener
-        var address = Self.defaultOutputDeviceAddress
-        routeListenerInstalled = AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            routeQueue,
-            listener
-        ) == noErr
     }
 
     deinit {
-        guard routeListenerInstalled, let routeListener else { return }
-        var address = Self.defaultOutputDeviceAddress
-        AudioObjectRemovePropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            routeQueue,
-            routeListener
-        )
+        guard let routeListener else { return }
+        let queue = routeQueue
+        queue.async {
+            var address = Self.defaultOutputDeviceAddress
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, routeListener)
+        }
     }
 
     public func setEventHandler(_ handler: (@Sendable (DulcetAudioSessionEvent) -> Void)?) {
@@ -339,7 +336,7 @@ public final class DulcetPlatformAudioSession: DulcetAudioSessionManaging, @unch
         currentRoute = newRoute
         let handler = eventHandler
         lock.unlock()
-        guard oldRoute != newRoute else { return }
+        guard let oldRoute, oldRoute != newRoute else { return }
         handler?(.routeChanged(
             old: oldRoute,
             new: newRoute,
