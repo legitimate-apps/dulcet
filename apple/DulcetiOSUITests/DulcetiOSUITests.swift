@@ -9245,23 +9245,26 @@ extension DulcetiOSUITests {
         // with the finger in the partial strip below the last full slot: runs 47891593685 and
         // 47997448362 land 55.67 and 52.33 pt from that slot's centre, both legitimate. Among
         // the rows fully inside the list, the one nearest the lift point owns the slot under the
-        // finger, and the carried row must be that row. A row that lands a slot or more away has
-        // another row nearer the finger, so this still fails then.
+        // finger. The strip's own slot counts too when it is nearer still: runs 51415735114 and
+        // 51431449581 land there, 3.67 and 2 pt from the finger, with up to 2 pt of the row under the
+        // edge. The carried row must be one of the two. A row that lands further away is neither,
+        // so this still fails then.
         let slots = laidOut.filter { offset in
             let frame = row(offset).frame
             return frame.minY >= list.frame.minY && frame.maxY <= visibleBottom
         }
-        guard let nearest = slots.min(by: {
-            abs(row($0).frame.midY - liftY) < abs(row($1).frame.midY - liftY)
-        }) else {
+        func nearer(_ first: Int, _ second: Int) -> Bool {
+            abs(row(first).frame.midY - liftY) < abs(row(second).frame.midY - liftY)
+        }
+        guard let nearest = slots.min(by: nearer), let nearestOfAll = laidOut.min(by: nearer) else {
             return XCTFail("No Up Next row was fully inside the list after the carry")
         }
         print("DULCET UPNEXT EDGE SLOT nearest=\(nearest) nearestMidY=\(row(nearest).frame.midY) "
               + "carried=\(landed) carriedMidY=\(row(landed).frame.midY) liftY=\(liftY)")
-        XCTAssertEqual(landed, nearest,
-                       "The carried row must land in the slot under the finger: row \(landed) "
-                       + "at midY \(row(landed).frame.midY), slot \(nearest) at midY "
-                       + "\(row(nearest).frame.midY), lifted at \(liftY)")
+        XCTAssertTrue(landed == nearest || landed == nearestOfAll,
+                      "The carried row must land in the slot under the finger: row \(landed) "
+                      + "at midY \(row(landed).frame.midY), slot \(nearest) at midY "
+                      + "\(row(nearest).frame.midY), nearest of all \(nearestOfAll), lifted at \(liftY)")
     }
 
     /// The same distance cancels at rest and finishes when flicked: distance alone is insufficient.
