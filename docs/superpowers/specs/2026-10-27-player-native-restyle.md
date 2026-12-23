@@ -21,9 +21,6 @@ DOCUMENTED, retrieved 2026-10-27:
 - Xcode 27 bundled guides `SwiftUI-Implementing-Liquid-Glass-Design.md` and
   `SwiftUI-New-Toolbar-Features.md`: standard controls, explicit grouping, adaptive placement and
   availability checks are the implementation reference.
-- [Core Audio output volume](https://developer.apple.com/documentation/audiotoolbox/kaudiohardwareservicedeviceproperty_virtualmainvolume):
-  macOS output devices can expose an aggregate software-volume property. An output with no writable
-  control must not imply that software can change its volume.
 
 ## Presentation decisions
 
@@ -33,9 +30,9 @@ DOCUMENTED, retrieved 2026-10-27:
 - Track title and artist lead. Favorite stays a heart and uses the existing optimistic server-star
   path. Ratings, sleep timer, audio format and track navigation are in More. The bottom row contains
   Lyrics, AirPlay and Queue on iPhone, iPad and Mac; TV has Lyrics and Queue and names its output.
-- The native iOS volume view controls the active output. macOS observes the default output's
-  aggregate volume through Core Audio and reads back changes, including refused writes. Digital
-  outputs without software volume show a disabled control. TV volume belongs to the remote.
+- The native iOS volume view controls the active output. On macOS the volume is Dulcet's own, kept
+  between launches, and leaves the Mac's volume alone (changed 2026-12-22; it moved the output's
+  volume through Core Audio before). TV volume belongs to the remote.
 - Queue and lyrics retain transport. Compact layouts swap the centre region; regular layouts put
   queue or lyrics in the trailing column. Upcoming rows have native edit/reorder/delete support
   where available, with a visible More menu for equivalent actions on every platform.

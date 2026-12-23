@@ -1078,6 +1078,12 @@ internal fun parseReaderAllSongs(body: String): List<CacheTrackRecord> {
     return result.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) }
 }
 
+internal fun parseReaderFoundAlbums(body: String): List<CacheAlbumRecord> {
+    val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
+    val result = payload["searchResult3"] as? JsonObject ?: malformed()
+    return result.arrayOrEmpty("album").map { (it as? JsonObject ?: malformed()).readerAlbum() }
+}
+
 internal fun parseReaderRandomSongs(body: String): List<CacheTrackRecord> {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val result = payload["randomSongs"] as? JsonObject ?: malformed()

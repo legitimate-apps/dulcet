@@ -237,7 +237,7 @@ class LibraryDepthTest {
             val count = request.parameters.getValue("songCount").toInt()
             body(""""searchResult3":{"song":[${(0 until 5).drop(offset).take(count).joinToString(",") { """{"id":"song-$it","title":"Song $it"}""" }}]}""")
         } else null }
-        val reader = env.reader(config = LibraryReaderConfig(pageSize = 2))
+        val reader = env.reader(config = LibraryReaderConfig(pageSize = 2), dulcetServer = true)
         reader.connect()
         val pubs = Publications(env.server)
         val window = reader.open(LibraryQuery.Songs(), pubs)
@@ -290,31 +290,6 @@ class LibraryDepthTest {
         assertEquals(listOf("Z"), reader.applyCategory(items, "songs").map { it.rawId })
         assertEquals("title", cache.libraryDepthState().sort("artists"))
     }
-    @Test fun sortedWindowKeepsAbsolutePositionsAndRebasesVisibleServerPages() = readerTest { env ->
-        env.server.responseOverride = { request -> if (request.endpoint == "search3") {
-            val offset = request.parameters.getValue("songOffset").toInt()
-            val count = request.parameters.getValue("songCount").toInt()
-            body("\"searchResult3\":{\"song\":[" + (0 until 10).drop(offset).take(count).joinToString(",") { "{\"id\":\"song-$it\",\"title\":\"Song $it\"}" } + "]}")
-        } else null }
-        val reader = env.reader(config = LibraryReaderConfig(pageSize = 2))
-        reader.connect()
-        val pubs = Publications(env.server)
-        val window = reader.open(LibraryQuery.Songs(), pubs)
-        advanceUntilIdle()
-        repeat(6) { window.setViewport(pubs.last.items.lastIndex, pubs.last.items.lastIndex); window.loadMore(); advanceUntilIdle() }
-        assertEquals(10, pubs.last.items.size)
-        reader.cache.setLibraryCategory("songs", "titleDescending", "all")
-        reader.downloadsChanged()
-        assertEquals("song-9", pubs.last.items.first().rawId)
-        window.setViewport(0, 1)
-        env.server.lastScan = "new-scan"
-        window.refresh()
-        advanceUntilIdle()
-        assertEquals(8, pubs.last.leadingOffset)
-        assertEquals(listOf("song-9", "song-8"), pubs.ids())
-        assertEquals(LibraryItemsOrder.LocalView, pubs.last.order)
-    }
-
     @Test fun localCollectionChangesNotifyMyLibraryObserversWithoutServerReads() = readerTest { env ->
         val database = com.legitimateapps.dulcet.database.DulcetDatabase(env.driver)
         val localScope = CoroutineScope(coroutineContext + SupervisorJob())
@@ -368,6 +343,65 @@ class LibraryDepthTest {
         assertTrue(env.server.log.isEmpty())
     }
 
+    /** The menu says Title before anyone has chosen, and `getPlaylists` promises no order. */
+    @Test fun playlistsAreInTheOrderTheMenuNamesFromTheStart() = readerTest { env ->
+        env.server.playlists = listOf("Sunday Morning", "night drive", "Focus", "Favorites", "#1 Hits").map { it to emptyList() }
+        val reader = env.reader()
+        reader.connect()
+        assertEquals("title", reader.libraryDepthState().sort("playlists"))
+        val pubs = Publications(env.server)
+        reader.open(LibraryQuery.PlaylistsPage, pubs)
+        advanceUntilIdle()
+        val byTitle = listOf("Favorites", "Focus", "night drive", "Sunday Morning", "#1 Hits")
+        assertEquals(byTitle, pubs.ids())
+        assertEquals(LibraryCoverage.Complete, pubs.last.coverage)
+
+        fun choose(sort: String, filter: String = "all"): List<String> {
+            reader.changeLibraryDepth { it.cache.setLibraryCategory("playlists", sort, filter) }
+            return pubs.ids()
+        }
+        val sent = env.server.log.size
+        assertEquals(byTitle.reversed(), choose("titleDescending"))
+        assertEquals(byTitle, choose("title"))
+        assertEquals(listOf("Favorites", "Focus"), choose("title", "f"))
+        // A name, not the favorites filter of the other lists.
+        assertEquals(listOf("Favorites"), choose("title", "favorites"))
+        assertEquals(listOf("Focus"), choose("title", "text:focus"))
+        assertEquals(byTitle, choose("title"))
+        assertEquals(sent, env.server.log.size, "the list is whole, so another order needs no request")
+        reader.setOnline(false)
+        assertEquals(byTitle, pubs.ids())
+    }
+
+    /** The sidebar, Add to Playlist, Siri and CarPlay read the list the page filters (§18.6). */
+    @Test fun whatIsTypedOnAllPlaylistsHidesNothingElsewhere() = readerTest { env ->
+        env.server.playlists = listOf("Sunday Morning", "night drive", "Focus").map { it to emptyList() }
+        val reader = env.reader()
+        reader.connect()
+        val page = Publications(env.server)
+        val elsewhere = Publications(env.server)
+        reader.open(LibraryQuery.PlaylistsPage, page)
+        reader.open(LibraryQuery.Playlists, elsewhere)
+        advanceUntilIdle()
+
+        reader.changeLibraryDepth { it.cache.setLibraryCategory("playlists", "titleDescending", "focus") }
+        assertEquals(listOf("Focus"), page.ids())
+        assertEquals(listOf("Sunday Morning", "night drive", "Focus"), elsewhere.ids(), "the order, not the filter")
+        val opened = Publications(env.server)
+        reader.open(LibraryQuery.Playlists, opened)
+        advanceUntilIdle()
+        assertEquals(elsewhere.ids(), opened.ids())
+
+        // One server list: a re-read asked for either reaches both.
+        env.server.playlists = listOf("Focus", "Focus Two", "Winter").map { it to emptyList() }
+        reader.rereadList(LibraryQuery.Playlists)
+        advanceUntilIdle()
+        assertEquals(listOf("Focus Two", "Focus"), page.ids())
+        assertEquals(listOf("Winter", "Focus Two", "Focus"), elsewhere.ids())
+        reader.setOnline(false)
+        assertEquals(listOf("Winter", "Focus Two", "Focus"), elsewhere.ids())
+    }
+
     @Test fun explicitLoadMoreTraversesHiddenPagesWithoutAutomaticCatalogWalk() = readerTest { env ->
         env.server.responseOverride = { request -> if (request.endpoint == "search3") {
             val offset = request.parameters.getValue("songOffset").toInt()
@@ -377,23 +411,24 @@ class LibraryDepthTest {
                 "{\"id\":\"song-$it\",\"title\":\"$title\"}"
             } + "]}")
         } else null }
-        val reader = env.reader(config = LibraryReaderConfig(pageSize = 2))
+        // One song more than a list read whole may have (§16.9): two requests find that out.
+        val reader = env.reader(config = LibraryReaderConfig(pageSize = 2, wholeSongsLimit = 5), dulcetServer = true)
         reader.cache.setLibraryCategory("songs", "title", "text:Needle")
         reader.connect()
         val pubs = Publications(env.server)
         val window = reader.open(LibraryQuery.Songs(), pubs)
         advanceUntilIdle()
         assertTrue(pubs.last.items.isEmpty())
-        assertEquals(1, env.server.count("search3"))
+        assertEquals(3, env.server.count("search3"))
         window.loadMore()
         advanceUntilIdle()
         assertTrue(pubs.last.items.isEmpty())
-        assertEquals(2, env.server.count("search3"))
+        assertEquals(4, env.server.count("search3"))
         window.loadMore()
         advanceUntilIdle()
         assertEquals(listOf("song-4"), pubs.ids())
-        assertEquals(3, env.server.count("search3"))
-        assertEquals(listOf("0", "2", "4"), env.server.log.filter { it.endpoint == "search3" }.map { it.parameters["songOffset"] })
+        assertEquals(5, env.server.count("search3"))
+        assertEquals(listOf("0", "5", "0", "2", "4"), env.server.log.filter { it.endpoint == "search3" }.map { it.parameters["songOffset"] })
     }
 
     @Test fun myLibraryCategoryUsesTitleDefaultAndExplicitRecentKeepsMembershipOrder() = readerTest { env ->

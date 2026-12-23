@@ -45,7 +45,7 @@ enum DulcetStrings {
     static let downloadAtmos = text("offline.downloadAtmos", "Download in Dolby Atmos")
     #endif
     static let offlineAutomaticDownloadsOnCellular = text("offline.automaticDownloads.cellular", "Download Over Cellular")
-    static let offlineAutomaticHint = text("offline.automaticHint", "Keep music you add to Library available on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.")
+    static let offlineAutomaticHint = text("offline.automaticHint", "Keep every playlist, and music you add to Library, on this device. With Download Over Cellular off, downloads wait for Wi-Fi unless you choose Download Now.")
     static let offlineDownloads = text("offline.downloads", "Downloads")
     static let offlineStreamingCache = text("offline.streamingCache", "Streaming Cache")
     static let offlineCacheSection = text("offline.cache.section", "Cache")
@@ -88,6 +88,7 @@ enum DulcetStrings {
     static let myLibraryEmptyBody = text("myLibrary.empty.body", "Find music in New and add the albums, artists and songs you want to keep here.")
 #endif
     static let findMusic = text("myLibrary.findMusic", "Find Music")
+    static let sidebar = text("sidebar.title", "Sidebar")
     static let listenNow = text("sidebar.listenNow", "Listen Now")
     static let homeTab = text("sidebar.home", "Home")
     static let newTab = text("sidebar.new", "New")
@@ -97,7 +98,6 @@ enum DulcetStrings {
     static let radioPaused = text("radio.paused", "Paused")
     static let radioTapToPause = text("radio.tapToPause", "Pauses the station")
     static let radioTapToPlay = text("radio.tapToPlay", "Plays the station")
-    static let radioCreateStation = text("radio.createStation", "Create Station")
     static func radioNothingToPlay(_ title: String) -> String { formatted("radio.nothing", "%@ has nothing to play right now.", title) }
     static func radioCouldNotStart(_ title: String) -> String { formatted("radio.failed", "Couldn't start %@.", title) }
     static let homeEmptyTitle = text("home.empty.title", "Nothing Played Yet")
@@ -478,6 +478,9 @@ enum DulcetStrings {
     static let remainingTime = text("player.remaining", "Remaining")
     static let elapsedTime = text("player.elapsed", "Elapsed")
     static let menuSearch = text("menu.search", "Search Library")
+    static let menuGoToCurrentSong = text("menu.goToCurrentSong", "Go to Current Song")
+    static let menuVolumeUp = text("menu.volumeUp", "Increase Volume")
+    static let menuVolumeDown = text("menu.volumeDown", "Decrease Volume")
     static let menuShowNowPlaying = text("menu.showNowPlaying", "Show Now Playing")
     static let menuGo = text("menu.go", "Go")
     static let menuBack = text("menu.back", "Back")
@@ -736,8 +739,22 @@ enum DulcetStrings {
     static let readerHome = text("reader.section.home", "Home")
     static let readerAlbums = text("reader.section.albums", "Albums")
     static let readerArtists = text("reader.section.artists", "Artists")
+    static let artistsChooseOne = text("artists.chooseOne", "Select an Artist")
+    static let miniPlayerWindow = text("miniPlayer.window", "Mini Player")
+    static let miniPlayerNothing = text("miniPlayer.nothing", "Not Playing")
+    static let miniPlayerSwitch = text("miniPlayer.switch", "Switch to Mini Player")
+    static let miniPlayerSwitchBack = text("miniPlayer.switchBack", "Switch from Mini Player")
+    static let miniPlayerOnTop = text("miniPlayer.onTop", "Keep Mini Player on Top")
+    static let miniPlayerMainWindow = text("miniPlayer.mainWindow", "Show Main Window")
+    static let miniPlayerLargeCover = text("miniPlayer.largeCover", "Show Large Cover")
+    static let miniPlayerSmallCover = text("miniPlayer.smallCover", "Show Small Cover")
+    static let findInSongs = text("find.songs", "Find in Songs")
+    static let findInAlbums = text("find.albums", "Find in Albums")
+    static let findInArtists = text("find.artists", "Find in Artists")
+    static let findInPlaylists = text("find.playlists", "Find in All Playlists")
     static let readerGenres = text("reader.section.genres", "Genres")
     static let readerPlaylists = text("reader.section.playlists", "Playlists")
+    static let playlistsAll = text("reader.playlists.all", "All Playlists")
     static let readerFavorites = text("reader.section.favorites", "Favorites")
     static let readerSongs = text("reader.section.songs", "Songs")
     static let readerRecentlyAdded = text("reader.home.recentlyAdded", "Recently Added")
@@ -745,6 +762,9 @@ enum DulcetStrings {
     static let readerMostPlayed = text("reader.home.mostPlayed", "Most Played")
     static let readerSortBy = text("reader.sort", "Sort By")
     static let readerSortTitle = text("reader.sort.title", "Title")
+    static let songColumnTime = text("songs.column.time", "Time")
+    static let songColumnPlays = text("songs.column.plays", "Plays")
+    static func songColumnReversed(_ heading: String) -> String { formatted("songs.column.reversed", "%@, Reversed", heading) }
     static let readerSortName = text("reader.sort.name", "Name")
     static let readerSortArtist = text("reader.sort.artist", "Artist")
     static let readerSortRecentlyAdded = text("reader.sort.recentlyAdded", "Recently Added")
@@ -993,6 +1013,49 @@ enum DulcetStrings {
         value.formatted(.number.grouping(.never).locale(locale))
     }
 
+    // Supporting Dulcet (DulcetSupport.swift).
+    static let supportTitle = text("support.title", "Support Dulcet")
+    static let supportThanksTitle = text("support.thanks.title", "Thank You")
+    static let supportIntro = text("support.intro", "Dulcet is free, and nothing in it is locked. If you like it, you can chip in to help keep it going.")
+    static let supportThanksPlan = text("support.thanks.plan", "You\u{2019}re helping keep Dulcet going.")
+    static let supportThanksTip = text("support.thanks.tip", "Your tip helps keep Dulcet going.")
+    static let supportMonthlyFooter = text("support.monthly.footer", "Renews automatically until you cancel. You can cancel anytime in your App Store account.")
+    static let supportPlanUnnamed = text("support.plan.unnamed", "Monthly Support")
+    static let supportRenews = text("support.plan.renews", "Renews")
+    static let supportEnds = text("support.plan.ends", "Ends")
+    static let supportPaidUntil = text("support.plan.paidUntil", "Paid Until")
+    static let supportChangesTo = text("support.plan.changesTo", "Changes To")
+    static let supportNextPrice = text("support.plan.nextPrice", "New Price")
+    static let supportProblemTitle = text("support.problem.title", "Payment Problem")
+    static let supportProblemIntro = text("support.problem.intro", "The App Store couldn\u{2019}t take the payment for your monthly plan, so it isn\u{2019}t running right now.")
+    static let supportProblemFooter = text("support.problem.footer", "The App Store will keep trying for a while. Check the payment method in your App Store account, or cancel in Manage Subscription.")
+    static let supportManage = text("support.plan.manage", "Manage Subscription")
+    static let supportPlanFooter = text("support.plan.footer", "Change or cancel it anytime. Dulcet works the same either way.")
+    static let supportWaitingTitle = text("support.waiting.title", "Waiting for Approval")
+    static func supportWaitingBody(_ name: String) -> String { formatted("support.waiting.body", "If your request for %@ is approved, it\u{2019}ll go through on its own. If it isn\u{2019}t, you won\u{2019}t be charged.", name) }
+    static let supportRestore = text("support.restore", "Restore Purchases")
+    static let supportPrivacy = text("support.privacy", "Privacy Policy")
+    static let supportTerms = text("support.terms", "Terms of Use")
+    static let supportOfflineTitle = text("support.failed.offline.title", "Couldn\u{2019}t Reach the App Store")
+    static let supportOfflineBody = text("support.failed.offline.body", "Check your connection and try again.")
+    static let supportNotAllowedTitle = text("support.failed.notAllowed.title", "Purchases Are Turned Off")
+    static let supportNotAllowedBody = text("support.failed.notAllowed.body", "This device doesn\u{2019}t allow in-app purchases.")
+    static let supportUnavailableTitle = text("support.failed.unavailable.title", "Not Available Right Now")
+    static let supportUnavailableBody = text("support.failed.unavailable.body", "The App Store isn\u{2019}t offering this at the moment.")
+    static let supportFailedTitle = text("support.failed.other.title", "That Didn\u{2019}t Go Through")
+    static let supportFailedBody = text("support.failed.other.body", "Something went wrong at the App Store. Try again in a little while.")
+    static let supportUnverifiedTitle = text("support.unverified.title", "Couldn\u{2019}t Confirm the Purchase")
+    static let supportUnverifiedBody = text("support.unverified.body", "The App Store\u{2019}s receipt didn\u{2019}t check out, so Dulcet didn\u{2019}t count it. If you were charged, Apple can refund it at reportaproblem.apple.com.")
+    static let supportNothingTitle = text("support.nothingToRestore.title", "Nothing to Restore")
+    static let supportNothingBody = text("support.nothingToRestore.body", "There\u{2019}s no active monthly plan on this Apple Account. One-time tips can\u{2019}t always be restored, but thank you if you left one.")
+    static func supportOffer(_ name: String, _ price: String) -> String { formatted("support.offer", "%1$@, %2$@", name, price) }
+    static func supportPrice(_ price: String, _ period: String) -> String { formatted("support.price", "%1$@ %2$@", price, period) }
+    static let supportPerDay = text("support.period.day", "per day")
+    static let supportPerWeek = text("support.period.week", "per week")
+    static let supportPerMonth = text("support.period.month", "per month")
+    static let supportPerYear = text("support.period.year", "per year")
+    static func supportEvery(_ length: String) -> String { formatted("support.period.every", "every %@", length) }
+
     private static func formatted(
         _ key: StaticString,
         _ fallback: String.LocalizationValue,
@@ -1064,6 +1127,12 @@ enum DulcetReaderCountKind {
 }
 
 enum DulcetLinks {
+    static let privacyPolicy = URL(string: "https://getdulcet.com/privacy")!
+    /// Apple's standard licence agreement, which covers every app that brings none of its own.
+    static let termsOfUse = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
+    /// The App Store's own page for changing and cancelling subscriptions. A Mac opens it, because
+    /// the in-app sheet does not exist there before macOS 27.3.
+    static let manageSubscriptions = URL(string: "https://apps.apple.com/account/subscriptions")!
     static let certificateInstallationGuide = URL(
         string: "https://support.apple.com/guide/keychain-access/add-certificates-to-a-keychain-kyca2431/mac"
     )!

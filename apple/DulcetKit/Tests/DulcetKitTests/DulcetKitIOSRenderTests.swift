@@ -91,4 +91,16 @@ func songRowSurfacesMountInsideListCollectionViewsOnIOS() throws {
     #expect(containsCollectionView(searchController.view))
     window.isHidden = true
 }
+
+/// The player's words are white over every cover, so once it fills the window the status bar is
+/// light by its own word and not by the system's reading of the cover.
+@Test @MainActor
+func playerAnswersForTheStatusBarOnceItFillsTheWindow() {
+    let host = DulcetPlayerHost(rootView: AnyView(NavigationStack { Color.black }))
+    #expect(host.modalPresentationCapturesStatusBarAppearance)
+    #expect(host.childForStatusBarStyle == nil)
+    #expect(host.preferredStatusBarStyle == .default)
+    host.fillsWindow = true
+    #expect(host.preferredStatusBarStyle == .lightContent)
+}
 #endif

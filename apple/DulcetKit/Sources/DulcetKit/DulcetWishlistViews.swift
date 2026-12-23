@@ -137,7 +137,9 @@ public struct DulcetWishlistView: View {
                         .accessibilityIdentifier("wishlist.reject")
                 }
                 remove(row)
-            }.padding(.leading, 48 + DulcetSpacing.sm)
+            }
+            .labelStyle(DulcetWishRowLabelStyle())
+            .padding(.leading, 48 + DulcetSpacing.sm)
         }.padding(.vertical, DulcetSpacing.xs)
     }
     private var historyToggle: some View {
@@ -166,10 +168,22 @@ public struct DulcetWishlistView: View {
             DulcetUIProofMarkers.detail("wishlist.remove", context: "key=\(row.key)")
             model.remove(row.key)
         }
+            .dulcetDimsWhenDisabled()
             .disabled(model.publication?.access.canRemoveWish != true)
             .accessibilityIdentifier("wishlist.remove")
     }
     private func refresh() { model.reader.refreshWishlist(filter) }
+}
+
+/// In a `List` the system's label style gives the icon a column of its own, and at the largest text sizes
+/// it cuts the title's words short with room to spare ("Remov").
+private struct DulcetWishRowLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xs) {
+            configuration.icon
+            configuration.title.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        }
+    }
 }
 
 struct DulcetWishlistDestinationView: View {

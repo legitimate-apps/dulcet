@@ -699,7 +699,7 @@ public class AccountConnector private constructor(
         val serverType = pingEnvelope.string("type").orEmpty()
         // Dulcet advertises its public discovery document through its implementation identifier;
         // other implementations may advertise the explicit extension. Plain REST stays unchanged.
-        val instanceId = if (serverType.trim().lowercase() in setOf("dulcet", "dulcet server") ||
+        val instanceId = if (serverType.trim().lowercase() in DULCET_SERVER_TYPES ||
             1 in extensions["dulcetDiscovery"].orEmpty() || ServerIdentityPolicy.requiresDiscovery(expectedIdentity, serverType)
         ) discoverInstanceId(client, baseUrl, request.allowLocalHttp, routeScope) else ""
         if (identityOnly) return AccountConnectionResult.Connected(ConnectedAccount(

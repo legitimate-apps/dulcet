@@ -603,6 +603,15 @@ func readerTitlesUseTheSameLocalizedFallbackAsSearch() {
 }
 
 @Test
+func aTapInSongsQueuesABoundedRunAroundTheSong() {
+    let songs = window((0 ..< 2_000).map { item("track", "t\($0)") }).playableTracks
+    func run(_ index: Int) -> [String] { songs.songsRun(around: songs[index]).map(\.id.rawID) }
+    #expect(run(1_000) == (900 ..< 1_500).map { "t\($0)" })
+    #expect(run(0) == (0 ..< 500).map { "t\($0)" })
+    #expect(run(1_999) == (1_899 ..< 2_000).map { "t\($0)" })
+}
+
+@Test
 func anUnavailableOfflineTrackIsNeverHandedToThePlayer() {
     let offline = item("track", "t1", playability: "unavailableOffline")
     #expect(offline.isUnavailableOffline)
@@ -1767,6 +1776,36 @@ func backFromTheMenuBarLeavesOnePageAndOnlyOnTheLibrary() throws {
     store.goBackInLibrary()
     #expect(store.readerPath.isEmpty)
     #expect(!store.canGoBackInLibrary)
+}
+
+@Test @MainActor
+func searchKeepsItsScopeAndEverywherePagesUntilTheAccountChanges() throws {
+    let saved = DulcetAccountConnectRequest(
+        serverURL: "https://music.example.invalid",
+        username: "listener",
+        password: "fixture-password",
+        allowLocalHTTP: false
+    )
+    let (store, _, _) = readerModeStore(
+        persisted: saved, providerInstanceID: "provider-reader", factory: RecordingReaderFactory())
+    store.searchKeepsPages = true
+    #expect(store.searchScope == .server)
+    store.navigate(to: .search)
+    store.searchScope = .everywhere
+    store.searchQuery = "kali"
+    let artist = DulcetReaderRoute.discover(.artist(mbid: "artist-1"))
+    let album = DulcetReaderRoute.discover(.album(mbid: "album-1", releaseId: nil))
+    store.pushReaderPage(artist)
+    store.pushReaderPage(album)
+    #expect(store.selectedDestination == .search, "an Everywhere page opens inside Search")
+    store.navigate(to: .library)
+    store.navigate(to: .search)
+    #expect(store.readerPath(for: .search) == [artist, album])
+    #expect(store.searchScope == .everywhere)
+    #expect(store.searchQuery == "kali")
+    store.resetReaderNavigation()
+    #expect(store.readerPath(for: .search).isEmpty)
+    #expect(store.searchScope == .server, "another account starts on its own server")
 }
 
 @Test @MainActor
@@ -4526,6 +4565,18 @@ func unavailableAlbumSongsUseTheDevicePathForTheirLabel() {
     #expect(album(year: 1994, originalDate: "0001-01-01").displayReleaseDate == "1994")
     #expect(album(year: nil, originalDate: "0001").displayReleaseYear == nil)
     #expect(try #require(album(year: 1994).displayReleaseYear) == 1994)
+}
+
+@Test func releaseDatesReadInThePersonsOwnFormatAndDoNotBreak() {
+    func text(_ date: String?, _ locale: String = "en_US") -> String? {
+        DulcetReleaseDatePresentation.text(date, locale: Locale(identifier: locale))
+    }
+    #expect(text("2026-02-01") == "Feb\u{00A0}1,\u{00A0}2026")
+    #expect(text("2026-02") == "Feb\u{00A0}2026")
+    #expect(text("2026") == "2026")
+    #expect(text("2026-02-01", "de_DE")?.hasPrefix("1.") == true)
+    #expect(text("2026-02-00") == "Feb\u{00A0}2026" && text("2026-00-00") == "2026" && text("2026-02-31") == "Feb\u{00A0}2026")
+    #expect(text("0001-01-01") == nil && text(nil) == nil)
 }
 
 @Test func aLeadingEmptyDateComponentIsNotAYear() {

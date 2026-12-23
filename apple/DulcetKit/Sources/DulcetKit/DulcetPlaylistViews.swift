@@ -9,7 +9,7 @@ import SwiftUI
 // read-only with its owner, with no edit affordance at all. tvOS lists and plays playlists, and adds
 // to one or creates one from a track's or album's menu; its playlist page edits nothing.
 
-private extension DulcetPresentationStore {
+extension DulcetPresentationStore {
     var playlistEditor: DulcetPlaylistEditor? { librarySession?.playlists }
 
     /// Whether this item belongs to the account the session reads as (ids are per server).
@@ -118,11 +118,22 @@ struct DulcetTrackCollectionActions: View {
 // MARK: - The Playlists section
 
 struct DulcetPlaylistsView: View {
+    var body: some View {
+#if os(macOS)
+        DulcetMacPlaylistsPage()
+#else
+        DulcetPlaylistsListPage()
+#endif
+    }
+}
+
+#if !os(macOS)
+private struct DulcetPlaylistsListPage: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var naming = false
 
     var body: some View {
-        DulcetReaderScreen(query: .playlists, showsDestinationStatus: true) { model in
+        DulcetReaderScreen(query: .playlistsPage, showsDestinationStatus: true) { model in
             DulcetReaderPage(title: DulcetStrings.readerPlaylists) { _ in
                 if !isEmptyAndUnfiltered(model.window) {
                     DulcetLibraryCategoryControls(category: "playlists", offersArtist: false)
@@ -171,6 +182,7 @@ struct DulcetPlaylistsView: View {
 #endif
     }
 }
+#endif
 
 // MARK: - A playlist's page
 
@@ -194,6 +206,11 @@ private struct DulcetPlaylistPageContent: View {
     @State private var renaming = false
     @State private var confirmingDelete = false
     @State private var addingSongs = false
+#if os(iOS)
+    @State private var editTitleUnderBar = false
+    @State private var editTitleRowShown = true
+    @State private var editListTop: CGFloat = 0
+#endif
 
     var body: some View {
         DulcetReaderScreen(query: .playlist(rawID: id.rawID), showsDestinationStatus: true) { model in
@@ -302,7 +319,8 @@ private struct DulcetPlaylistPageContent: View {
             title: model.window?.header?.displayTitle ?? "",
             keepsTVNavigationBar: false,
             titleInHeader: true,
-            freshness: model.window?.freshness
+            freshness: model.window?.freshness,
+            songOrder: model.window?.items.map(\.id) ?? []
         ) { width in
             if let window = model.window {
                 // Gone from the server, or never read and offline, with nothing kept: the core has
@@ -435,26 +453,10 @@ private struct DulcetPlaylistPageContent: View {
 #endif
 
 #if !os(tvOS)
-    /// The page's More: Rename and Delete for the person's own playlist, around the actions every
-    /// playlist's menu offers. Delete here is the page's own, which closes the page once confirmed.
-    @ViewBuilder
+    /// The page's More. Delete here is the page's own, which closes the page once confirmed.
     private func playlistMenuItems(_ item: DulcetReaderItem) -> some View {
-        let editable = item.isEditable && store.playlistEditor != nil
-        if editable {
-            Section {
-                Button(DulcetStrings.playlistAddSongs, systemImage: "plus") { addingSongs = true }
-                    .accessibilityIdentifier("dulcet.playlist.addSongs")
-                Button(DulcetStrings.playlistRenameEllipsis, systemImage: "character.cursor.ibeam") { renaming = true }
-                    .accessibilityIdentifier("dulcet.playlist.rename")
-            }
-        }
-        DulcetReaderItemMenuItems(item: item, offersPlaylistDeletion: false)
-        if editable {
-            Section {
-                Button(DulcetStrings.playlistDelete, systemImage: "trash", role: .destructive) { confirmingDelete = true }
-                    .accessibilityIdentifier("dulcet.playlist.delete")
-            }
-        }
+        DulcetPlaylistMenuItems(item: item, addSongs: { addingSongs = true }, rename: { renaming = true },
+                                delete: { confirmingDelete = true })
     }
 #endif
 
@@ -603,7 +605,29 @@ private struct DulcetPlaylistPageContent: View {
     }
 #else
     private func editList(_ window: DulcetLibraryWindow, context: DulcetPlaylistEditContext) -> some View {
-        List {
+        let title = window.header?.displayTitle ?? DulcetStrings.playlistUntitledName
+#if os(iOS)
+        let barTitle = editTitleUnderBar || !editTitleRowShown ? title : ""
+#endif
+        return List {
+#if os(iOS)
+            // The bar's own large title keeps to one line, which cut a long name short.
+            Section {
+                Text(title)
+                    .font(.largeTitle.bold())
+                    .dulcetForeground(.primaryTextOnWindow)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .onGeometryChange(for: Bool.self) { [editListTop] proxy in
+                        proxy.frame(in: .global).maxY <= editListTop
+                    } action: { editTitleUnderBar = $0 }
+                    // A quick flick takes the row away before it reports its last place.
+                    .onAppear { editTitleRowShown = true }
+                    .onDisappear { editTitleRowShown = false }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+#endif
             ForEach(Array(window.items.enumerated()), id: \.offset) { index, item in
                 HStack(spacing: DulcetSpacing.xs) {
 #if os(macOS)
@@ -616,17 +640,7 @@ private struct DulcetPlaylistPageContent: View {
                     .accessibilityLabel(DulcetStrings.playlistRemove)
                     .accessibilityIdentifier("dulcet.playlist.entry.remove")
 #endif
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(item.displayTitle)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let artist = item.artistName, !artist.isEmpty {
-                            Text(artist)
-                                .font(.caption)
-                                .dulcetForeground(.secondaryTextOnWindow)
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                        }
-                    }
+                    DulcetPlaylistEditIdentity(item: item)
                     Spacer(minLength: 0)
                 }
                 .accessibilityIdentifier("dulcet.playlist.entry")
@@ -650,8 +664,14 @@ private struct DulcetPlaylistPageContent: View {
         }
 #if os(iOS)
         .environment(\.editMode, .constant(.active))
+        .listSectionSpacing(DulcetSpacing.xs)
+        .contentMargins(.top, 0, for: .scrollContent)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { editListTop = $0 }
+        .navigationTitle(barTitle)
+        .toolbarTitleDisplayMode(.inline)
+#else
+        .navigationTitle(title)
 #endif
-        .navigationTitle(window.header?.displayTitle ?? DulcetStrings.playlistUntitledName)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button(DulcetStrings.playlistAddSongs, systemImage: "plus") { addingSongs = true }
@@ -665,6 +685,37 @@ private struct DulcetPlaylistPageContent: View {
     }
 #endif
 }
+
+#if !os(tvOS)
+/// A song while its playlist is edited: the cover, title and artist its row has on the playlist's
+/// page, so Edit changes what can be done to the row and not which song it looks like.
+private struct DulcetPlaylistEditIdentity: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private var metrics = DulcetSongRowMetrics()
+    let item: DulcetReaderItem
+
+    var body: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: DulcetSpacing.xs))
+            : AnyLayout(HStackLayout(spacing: DulcetSpacing.xs))
+        layout {
+            DulcetArtworkView(artwork: item.artwork, size: metrics.artworkSize)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(item.displayTitle)
+                    .font(DulcetSongRowMetrics.coverRowTitleFont)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let artist = item.artistName, !artist.isEmpty {
+                    Text(artist)
+                        .font(DulcetSongRowMetrics.coverRowDetailFont)
+                        .dulcetForeground(.secondaryTextOnWindow)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                }
+            }
+        }
+    }
+}
+#endif
 
 /// The view a positional edit is made against: the entry ids of the publication on screen, whole
 /// and in order (§18.6). Nil when the list on screen cannot be edited by position: not the
@@ -708,6 +759,37 @@ struct DulcetPlaylistEditContext: Equatable {
 }
 
 // MARK: - Context menus
+
+#if !os(tvOS)
+/// A playlist's own menu, on its page and in the Mac's sidebar: Add Songs, Rename and Delete for the
+/// person's own playlist, around the actions every playlist's menu offers.
+struct DulcetPlaylistMenuItems: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let item: DulcetReaderItem
+    let addSongs: () -> Void
+    let rename: () -> Void
+    let delete: () -> Void
+
+    var body: some View {
+        let editable = item.isEditable && store.playlistEditor != nil
+        if editable {
+            Section {
+                Button(DulcetStrings.playlistAddSongs, systemImage: "plus", action: addSongs)
+                    .accessibilityIdentifier("dulcet.playlist.addSongs")
+                Button(DulcetStrings.playlistRenameEllipsis, systemImage: "character.cursor.ibeam", action: rename)
+                    .accessibilityIdentifier("dulcet.playlist.rename")
+            }
+        }
+        DulcetReaderItemMenuItems(item: item, offersPlaylistDeletion: false)
+        if editable {
+            Section {
+                Button(DulcetStrings.playlistDelete, systemImage: "trash", role: .destructive, action: delete)
+                    .accessibilityIdentifier("dulcet.playlist.delete")
+            }
+        }
+    }
+}
+#endif
 
 /// Delete for the person's own playlist -- confirmed first, by the same dialog as its page -- and
 /// Add to Playlist for an album. Rename is on the playlist's page. Nothing for another user's
@@ -888,7 +970,31 @@ private struct DulcetPlaylistNamePrompt: ViewModifier {
             .onChange(of: isPresented) { _, presented in
                 if presented { name = initial }
             }
+#if os(macOS)
+            .task(id: isPresented) { if isPresented { await focusField() } }
+#endif
     }
+
+#if os(macOS)
+    /// With keyboard navigation on, the alert gives the keyboard to Cancel, and a focus binding on its
+    /// field changes nothing (OBSERVED on macOS 27.3).
+    private func focusField() async {
+        for _ in 0..<50 where !Task.isCancelled {
+            for sheet in NSApp.windows.compactMap(\.attachedSheet) {
+                guard let field = Self.nameField(in: sheet.contentView) else { continue }
+                sheet.makeFirstResponder(field)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private static func nameField(in view: NSView?) -> NSTextField? {
+        guard let view else { return nil }
+        if let field = view as? NSTextField, field.isEditable { return field }
+        return view.subviews.lazy.compactMap { nameField(in: $0) }.first
+    }
+#endif
 }
 
 private struct DulcetPlaylistSheets: ViewModifier {

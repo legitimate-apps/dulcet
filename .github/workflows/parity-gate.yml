@@ -90,6 +90,8 @@ jobs:
         run: python3 tools/test-plan-apple-legs
       - name: Verify CI policy
         run: python3 tools/verify_ci_policy.py
+      - name: Prove the by-hand Apple test run refuses bad requests and never passes on zero tests
+        run: python3 .github/scripts/test_apple_test_by_hand.py
       - name: Prove the release channel's planner, uploader logic and policy gate
         run: python3 tools/test-release-channel
       - name: Test channel-specific system-surface provisioning

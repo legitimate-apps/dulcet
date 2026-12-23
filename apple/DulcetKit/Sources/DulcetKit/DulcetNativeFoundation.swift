@@ -97,12 +97,25 @@ struct DulcetReaderNavigationLink: View {
 #if os(iOS)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 #endif
+#if os(macOS)
+    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
+#endif
     let title: String
     let symbol: String
     let route: DulcetReaderRoute
     let identifier: String
     var body: some View {
-#if os(tvOS)
+#if os(macOS)
+        // The Mac's list keeps a navigation link's row selected after Back, and a click on the row it has
+        // selected already opens nothing.
+        Button { store?.pushReaderPage(route) } label: {
+            destinationLabel
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+#elseif os(tvOS)
         NavigationLink(value: route) {
             HStack(spacing: 24) {
                 Image(systemName: symbol).frame(width: 40)
@@ -116,7 +129,6 @@ struct DulcetReaderNavigationLink: View {
             .accessibilityIdentifier(identifier)
 #else
         NavigationLink(value: DulcetStackRoute.reader(route)) {
-#if os(iOS)
             if dynamicTypeSize.isAccessibilitySize {
                 // At accessibility sizes, give the destination name the whole row.
                 // Inline glyphs can split a single word and leave its continuation
@@ -127,9 +139,6 @@ struct DulcetReaderNavigationLink: View {
             } else {
                 destinationLabel
             }
-#else
-            destinationLabel
-#endif
         }
         .accessibilityIdentifier(identifier)
 #endif
@@ -551,9 +560,8 @@ struct DulcetArtworkGrid<Content: View>: View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: gutter, alignment: .topLeading), count: count)
         let rowSpacing = DulcetSpacing.xl + DulcetSpacing.xs
 #else
-        let grid = DulcetResponsiveGridLayout.albums(
-            availableWidth: available, compact: width < 600, accessibility: textSize.isAccessibilitySize,
-            regularMinimum: DulcetResponsiveGridLayout.platformRegularMinimum
+        let grid = DulcetResponsiveGridLayout.covers(
+            availableWidth: available, compact: width < 600, accessibility: textSize.isAccessibilitySize
         )
         let size = grid.tileWidth
         let columns = grid.gridItems
@@ -565,7 +573,9 @@ struct DulcetArtworkGrid<Content: View>: View {
             }
         }
 #if !os(tvOS)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // The columns are fixed, and a frame with no minimum is never narrower than what it holds:
+        // without the zero, a page that narrows keeps measuring the columns it had when it was wide.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { proxy in proxy.size.width } action: { value in
             if value.isFinite { contentWidth = max(0, value) }
         }

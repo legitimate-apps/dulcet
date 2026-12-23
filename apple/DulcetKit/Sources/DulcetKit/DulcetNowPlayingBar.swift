@@ -7,15 +7,9 @@ import SwiftUI
 /// It reads the snapshot's playback status as well as its now-playing value, so a track that is
 /// still opening, or one that failed, is said out loud rather than making the bar vanish and
 /// reappear between tracks. A failed track is not a dead end: the bar names it and offers Try
-/// Again and Skip in place of play/pause and next, and can be dismissed.
+/// Again and Skip in place of play/pause and next, and can be dismissed. The Mac window's bar is
+/// ``DulcetMacPlayerBar``.
 struct DulcetNowPlayingBar: View {
-    enum Style {
-        /// Artwork, title, play/pause and next. iPhone and iPad.
-        case compact
-        /// Adds previous and the elapsed/remaining progress. The Mac window's bottom bar.
-        case expanded
-    }
-
 #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 #endif
@@ -28,7 +22,6 @@ struct DulcetNowPlayingBar: View {
     }
 
     @Bindable var store: DulcetPresentationStore
-    var style: Style = .compact
     let onOpen: () -> Void
 
     static let identifier = "dulcet.mini-player"
@@ -87,16 +80,8 @@ struct DulcetNowPlayingBar: View {
     }
 
     private func bar(inline: Bool) -> some View {
-        HStack(spacing: style == .expanded ? DulcetSpacing.md : DulcetSpacing.sm) {
+        HStack(spacing: DulcetSpacing.sm) {
             openButton(inline: inline)
-            if style == .expanded {
-                Spacer(minLength: DulcetSpacing.sm)
-                if let player = store.snapshot.nowPlaying {
-                    DulcetNowPlayingBarProgress(store: store, player: player, onSeek: { store.sendPlaybackControl(.seek($0)) })
-                        .frame(maxWidth: 420)
-                }
-                Spacer(minLength: DulcetSpacing.sm)
-            }
             if store.snapshot.playbackFailed {
                 failureActions
             } else {
@@ -172,14 +157,14 @@ struct DulcetNowPlayingBar: View {
 #endif
         .dulcetHoverEffect()
         .accessibilityIdentifier("\(Self.identifier).open")
-        .accessibilityLabel(accessibilityLabel)
+        .accessibilityLabel(words.spoken(isBuffering: isBuffering))
         .accessibilityHint(DulcetStrings.openNowPlayingHint)
         .dulcetForeground(.primaryTextOnRegularMaterial)
     }
 
     @ViewBuilder
     private var artwork: some View {
-        let size: CGFloat = style == .expanded ? 44 : 36
+        let size: CGFloat = 36
         if !store.snapshot.playbackFailed, let player = store.snapshot.nowPlaying {
             DulcetPlayerTrackArtwork(artwork: player.current.artwork, size: size)
                 .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
@@ -214,12 +199,12 @@ struct DulcetNowPlayingBar: View {
     private func identity(inline: Bool) -> some View {
         let lines = 1
         return VStack(alignment: .leading, spacing: 1) {
-            Text(title)
+            Text(words.title)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(lines)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("\(Self.identifier).title")
-            if let subtitle, !inline {
+            if let subtitle = words.subtitle, !inline {
                 Text(subtitle)
                     .font(.caption)
                     .dulcetForeground(.secondaryTextOnRegularMaterial)
@@ -228,7 +213,7 @@ struct DulcetNowPlayingBar: View {
             }
             // Under the words it measures. Along the capsule's bottom edge a straight line
             // stopped short of the rounded ends and read as detached.
-            if wideCompact, style == .compact, !inline, let player = store.snapshot.nowPlaying {
+            if wideCompact, !inline, let player = store.snapshot.nowPlaying {
                 DulcetLivePlaybackTime(store: store) { elapsed in
                     ProgressView(value: player.progressFraction(at: elapsed) ?? 0)
                 }
@@ -242,9 +227,9 @@ struct DulcetNowPlayingBar: View {
     }
 
     private func transport(inline: Bool) -> some View {
-        HStack(spacing: style == .expanded ? DulcetSpacing.sm : DulcetSpacing.xxs) {
+        HStack(spacing: DulcetSpacing.xxs) {
             let player = store.snapshot.nowPlaying
-            if style == .expanded || (wideCompact && !inline) {
+            if wideCompact && !inline {
                 transportButton(
                     symbol: "backward.fill",
                     label: DulcetStrings.previous,
@@ -285,7 +270,7 @@ struct DulcetNowPlayingBar: View {
     /// none there said two different things about the same failure.
     private var failureActions: some View {
         let failure = store.snapshot.playbackFailure ?? .undescribed
-        return HStack(spacing: style == .expanded ? DulcetSpacing.sm : DulcetSpacing.xxs) {
+        return HStack(spacing: DulcetSpacing.xxs) {
             if failure.canRetry {
                 transportButton(
                     symbol: "arrow.clockwise",
@@ -338,48 +323,7 @@ struct DulcetNowPlayingBar: View {
 #endif
     }
 
-    /// The failed track's own name leads, as a playing track's does -- a bar this narrow
-    /// truncated "Couldn't play" plus the name to the first letters of the name -- and the line
-    /// under it says it failed. VoiceOver hears the failure first.
-    private var failedTrack: DulcetTrack? {
-        store.snapshot.playbackFailed ? store.snapshot.playbackFailure?.track : nil
-    }
-
-    private var title: String {
-        if store.snapshot.playbackFailed {
-            return failedTrack?.title ?? DulcetStrings.playbackFailedShort
-        }
-        if let player = store.snapshot.nowPlaying { return player.current.title }
-        return DulcetStrings.playbackLoading
-    }
-
-    private var subtitle: String? {
-        if store.snapshot.playbackFailed {
-            return failedTrack == nil ? nil : store.snapshot.playbackFailure.map(Self.failureLine(for:))
-        }
-        // The artist stays: a late stream is said by the spinner on the cover, and to
-        // VoiceOver, not by replacing who is playing.
-        return artists(of: store.snapshot.nowPlaying?.current)
-    }
-
-    private func artists(of track: DulcetTrack?) -> String? {
-        guard let track else { return nil }
-        let artists = DulcetStrings.artistNames(track.artistNames)
-        return artists.isEmpty ? nil : artists
-    }
-
-    private var accessibilityLabel: String {
-        if store.snapshot.playbackFailed {
-            return DulcetStrings.miniPlayerAccessibility(
-                title: store.snapshot.playbackFailure.map(Self.failureAnnouncement(for:))
-                    ?? DulcetStrings.playbackFailedShort,
-                artists: artists(of: failedTrack) ?? ""
-            )
-        }
-        let artists = [subtitle, isBuffering ? DulcetStrings.buffering : nil]
-            .compactMap { $0 }.joined(separator: ", ")
-        return DulcetStrings.miniPlayerAccessibility(title: title, artists: artists)
-    }
+    private var words: DulcetNowPlayingBarWords { .init(snapshot: store.snapshot) }
 
 #if os(iOS)
     // Warm only the neighbours the same queue can select. The full cover can then draw from
@@ -535,41 +479,48 @@ private struct DulcetMiniPlayerAccessoryLayout<Content: View>: View {
 }
 #endif
 
-/// The expanded bar's elapsed/remaining line. Read-only: seeking lives in the full player.
-/// It reads the live position itself, so each playback tick redraws only this.
-private struct DulcetNowPlayingBarProgress: View {
-    let store: DulcetPresentationStore
-    let player: DulcetNowPlaying
-    let onSeek: (Duration) -> Void
-    @State private var position: Double?
+/// What the now-playing bar says, the same on every platform that has one.
+///
+/// The failed track's own name leads, as a playing track's does -- a bar this narrow truncated
+/// "Couldn't play" plus the name to the first letters of the name -- and the line under it says it
+/// failed. VoiceOver hears the failure first.
+@MainActor
+struct DulcetNowPlayingBarWords {
+    let title: String
+    let subtitle: String?
+    private let failure: DulcetFailedPlayback?
+    private let failed: Bool
 
-    var body: some View {
-        let elapsed = store.playbackElapsed
-        let remaining = player.duration.map { max(.zero, $0 - elapsed) }
-        VStack(spacing: 2) {
-            Slider(value: Binding(get: { position ?? (player.duration == nil ? 0 : elapsed.dulcetSeconds) }, set: { position = $0 }), in: 0...(player.duration?.dulcetSeconds ?? 1)) { editing in
-                guard !editing, let position else { return }
-                onSeek(.milliseconds(Int64((position * 1_000).rounded())))
-                self.position = nil
-            }
-            .disabled(player.seekability != .seekable || player.duration == nil)
-            .controlSize(.small)
-            .accessibilityLabel(DulcetStrings.nowPlaying)
-            HStack {
-                Text(elapsed.dulcetDuration)
-                Spacer()
-                Text(remaining.map { DulcetStrings.remaining($0.dulcetDuration) } ?? DulcetStrings.readerTrackDurationUnknown)
-            }
-            .font(.caption2.monospacedDigit())
-            .dulcetForeground(.secondaryTextOnRegularMaterial)
+    init(snapshot: DulcetSnapshot) {
+        failed = snapshot.playbackFailed
+        failure = failed ? snapshot.playbackFailure : nil
+        if failed {
+            title = failure?.track?.title ?? DulcetStrings.playbackFailedShort
+            subtitle = failure?.track == nil ? nil : failure.map(DulcetNowPlayingBar.failureLine(for:))
+        } else {
+            title = snapshot.nowPlaying?.current.title ?? DulcetStrings.playbackLoading
+            // The artist stays: a late stream is said by the spinner on the cover, and to
+            // VoiceOver, not by replacing who is playing.
+            subtitle = Self.artists(of: snapshot.nowPlaying?.current)
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityValue(DulcetStrings.playbackProgress(
-            elapsed: elapsed.dulcetDuration,
-            duration: player.duration.dulcetDuration
-        ))
     }
 
+    func spoken(isBuffering: Bool) -> String {
+        if failed {
+            return DulcetStrings.miniPlayerAccessibility(
+                title: failure.map(DulcetNowPlayingBar.failureAnnouncement(for:)) ?? DulcetStrings.playbackFailedShort,
+                artists: Self.artists(of: failure?.track) ?? ""
+            )
+        }
+        let artists = [subtitle, isBuffering ? DulcetStrings.buffering : nil].compactMap { $0 }.joined(separator: ", ")
+        return DulcetStrings.miniPlayerAccessibility(title: title, artists: artists)
+    }
+
+    private static func artists(of track: DulcetTrack?) -> String? {
+        guard let track else { return nil }
+        let artists = DulcetStrings.artistNames(track.artistNames)
+        return artists.isEmpty ? nil : artists
+    }
 }
 
 /// Places the now-playing bar along the content's bottom edge: a floating card on iPhone and
@@ -635,10 +586,16 @@ struct DulcetNowPlayingBarPlacement: ViewModifier {
 
     @ViewBuilder
     private var presentedBar: some View {
-        if !isSuppressed, store.showsNowPlayingBar {
+        if !isSuppressed, showsBar {
             // With Reduce Motion the bar fades in place rather than sliding up the screen.
             bar.transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
+    }
+
+    /// The Mac's bar stays with nothing playing, as Music's does: it is where Play, the volume and the
+    /// queue are found.
+    private var showsBar: Bool {
+        store.showsNowPlayingBar || (placement == .detailColumn && store.readerOwnsLibrary)
     }
 
     /// A phone's card spans the screen inside a small margin. In a regular-width column (an
@@ -655,13 +612,12 @@ struct DulcetNowPlayingBarPlacement: ViewModifier {
 
     static let regularWidthBarInset: CGFloat = 20
     static let regularWidthBarMaxWidth: CGFloat = 640
-    static let detailColumnBarMaxWidth: CGFloat = 760
 
     @ViewBuilder
     private var bar: some View {
         switch placement {
         case .floating:
-            DulcetNowPlayingBar(store: store, style: .compact, onOpen: onOpen)
+            DulcetNowPlayingBar(store: store, onOpen: onOpen)
                 .background(
                     .regularMaterial,
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -678,14 +634,16 @@ struct DulcetNowPlayingBarPlacement: ViewModifier {
                 .padding(.bottom, regularWidth ? DulcetSpacing.sm : DulcetSpacing.xs)
                 .frame(maxWidth: .infinity)
         case .detailColumn:
-            DulcetNowPlayingBar(store: store, style: .expanded, onOpen: onOpen)
-                .padding(.leading, DulcetSpacing.xs)
-                .padding(.trailing, DulcetSpacing.xs)
+#if os(macOS)
+            DulcetMacPlayerBar(store: store, onOpen: onOpen)
                 .modifier(DulcetGlassCapsule())
-                .frame(maxWidth: Self.detailColumnBarMaxWidth)
-                .padding(.horizontal, Self.regularWidthBarInset)
+                .frame(maxWidth: DulcetMetrics.macPlayerBarMaxWidth)
+                .padding(.horizontal, DulcetSpacing.md)
                 .padding(.bottom, DulcetSpacing.sm)
                 .frame(maxWidth: .infinity)
+#else
+            EmptyView()
+#endif
         }
     }
 }

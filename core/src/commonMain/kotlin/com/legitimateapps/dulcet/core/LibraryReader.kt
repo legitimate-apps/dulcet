@@ -261,6 +261,7 @@ internal class LibraryReader(
             serverProbe?.cancel()
             serverProbe = null
             serverProbeDelayMillis = config.reconnectRetryInitialMillis
+            serverAnswersAgain?.invoke()
         }
         if (changed && value && foreground && serverProbe == null) {
             serverProbe = scope.launch { probeServer(rescheduled = true) }
@@ -465,6 +466,20 @@ internal class LibraryReader(
 
     /** Lists read live in this session, by list key: the wall-clock of the latest live read. */
     internal val liveListReads = mutableMapOf<String, Long>()
+
+    /** Whether this account's server lists every song by title. Only Dulcet Server does (§16.9). */
+    internal val listsSongsByTitle: Boolean
+        get() = hasPersonalLibrary() ||
+            ServerIdentityPolicy.isDulcetServer(cache.depthValue(SERVER_IDENTITY_CATEGORY, SERVER_IDENTITY_KEY).orEmpty())
+
+    /** The epoch keys under which the Songs list was found longer than the device sorts. */
+    internal val songsTooManyUnder = mutableSetOf<String?>()
+
+    /** A reading of every song that failed part way, for the next try to go on from. */
+    internal var songsPartRead: SongsPartRead? = null
+
+    /** The epoch keys under which the albums that date the songs were read. */
+    internal val songAlbumsReadUnder = mutableSetOf<String?>()
 
     /** When each list last had its last-access refreshed; touches are throttled (review S7). */
     internal val lastTouches = mutableMapOf<String, Long>()
@@ -901,13 +916,16 @@ internal class LibraryReader(
 
     internal var localCollectionsChanged: (() -> Unit)? = null
     internal var localPlayabilityChanged: (() -> Unit)? = null
+
+    /** The server answered after [serverUnreachable], while the reader stayed online: no reconnect follows. */
+    internal var serverAnswersAgain: (() -> Unit)? = null
     internal var tracksMarkedGone: ((Set<String>) -> Unit)? = null
 
     /** Recomputes local download playability without reading the server. */
     fun downloadsChanged() {
         checkConfined()
         downloads.readingOnce {
-            visibleHandles().forEach { it.republish() }
+            visibleHandles().forEach { it.showDownloads() }
             localCollectionsChanged?.invoke()
         }
         // Offline searches re-run entirely on the device. When the server is unreachable while
@@ -918,6 +936,12 @@ internal class LibraryReader(
         } else if (serverUnreachable) {
             localPlayabilityChanged?.invoke()
         }
+    }
+
+    /** A category's sort or filter changed: a screen that needs more of its list to show it reads it now. */
+    internal fun libraryOrderChanged() {
+        checkConfined()
+        visibleHandles().forEach { it.orderChanged() }
     }
 
     /**
@@ -936,7 +960,7 @@ internal class LibraryReader(
      */
     fun republishPlaylists(rawIds: Set<String>) {
         checkConfined()
-        visibleHandles().filter { it.query == LibraryQuery.Playlists || it.mentionsAny(rawIds) }.forEach { it.republish() }
+        visibleHandles().filter { it.query.serverList == LibraryQuery.Playlists || it.mentionsAny(rawIds) }.forEach { it.republish() }
     }
 
     /**
@@ -956,7 +980,7 @@ internal class LibraryReader(
             owedListRereads += query
             return
         }
-        val open = visibleHandles().filter { it.query == query }
+        val open = visibleHandles().filter { it.query.serverList == query }
         if (open.isNotEmpty()) {
             open.first().revalidate(RevalidateCause.Refresh)
             open.drop(1).forEach { it.republish() }
@@ -1524,6 +1548,15 @@ internal fun DomainError.automaticRetryFloorMillis(): Long? = when (this) {
 internal data class LibraryReaderConfig(
     /** Rows asked for per window page; the protocol caps a page at 500 (§16.2 rule 1). */
     val pageSize: Int = 100,
+    /**
+     * The longest Songs list read whole, so that it can be sorted on the device (§16.9). OBSERVED
+     * 2026-12-22 on Navidrome 0.63.2: 500 songs are 53 KB compressed (566 KB of JSON), so this many
+     * are 21 pages and about 1.1 MB.
+     */
+    val wholeSongsLimit: Int = 10_000,
+    /** Rows per page of that read (the protocol's most), and how many pages are in flight at once. */
+    val wholeSongsPageSize: Int = 500,
+    val wholeSongsInFlight: Int = 2,
     /** Rows per home-screen row (ASSUMED size, §16.9). */
     val homeRowSize: Int = 20,
     /** A screen read live under the current epoch this recently is not re-read (ASSUMED, §16.11). */
@@ -1538,6 +1571,12 @@ internal data class LibraryReaderConfig(
     val maxTearRetries: Int = 3,
     /** The in-foreground epoch cadence while a library screen is visible (ASSUMED, §16.11). */
     val epochIntervalMillis: Long = 5 * 60_000,
+    /**
+     * A list longer than [longListRows] is made again for a finished or removed download at most this
+     * often: each one reads and sorts every row, and an album or a playlist finishes one by one.
+     */
+    val longListRows: Int = 1_000,
+    val longListDownloadsMillis: Long = 1_000,
     /** How often showing a list refreshes its rows' last access (LRU needs minutes, not frames). */
     val touchIntervalMillis: Long = 60_000,
     /** The monotonic clock a `Retry-After` is measured on; a test passes its scheduler's. */
@@ -1552,6 +1591,7 @@ internal data class LibraryReaderConfig(
     init {
         require(pageSize in 1..500)
         require(homeRowSize in 1..500)
+        require(wholeSongsLimit > 0 && wholeSongsPageSize in 1..500 && wholeSongsInFlight >= 1)
         require(serverConcurrency > 0 && lookAheadInFlight in 1..serverConcurrency)
         require(lookAheadMaxPerViewport >= 0 && lookAheadSettleMillis >= 0 && maxTearRetries > 0)
         require(epochIntervalMillis > 0)
@@ -1560,6 +1600,10 @@ internal data class LibraryReaderConfig(
 }
 
 // ---- Queries ------------------------------------------------------------------------------------------
+
+/** The query a re-read names: All Playlists and [LibraryQuery.Playlists] are one server list. */
+internal val LibraryQuery.serverList: LibraryQuery
+    get() = if (this == LibraryQuery.PlaylistsPage) LibraryQuery.Playlists else this
 
 /** The closed set of screens of spec §16.9. Search is not here: it is §16.15's. */
 internal sealed interface LibraryQuery {
@@ -1586,11 +1630,18 @@ internal sealed interface LibraryQuery {
     data class Artist(val rawId: String) : LibraryQuery
     /** [downloadedOnly]: Downloaded's view of the album, only the songs downloaded here (§14.5.2). */
     data class Album(val rawId: String, val downloadedOnly: Boolean = false) : LibraryQuery
+    /** Every playlist, in the order All Playlists is in. What is typed there hides nothing here. */
     data object Playlists : LibraryQuery
+    /** All Playlists itself, with its filter (§18.6). The same server list as [Playlists]. */
+    data object PlaylistsPage : LibraryQuery
     data class Playlist(val rawId: String) : LibraryQuery
     data object ShuffleSongs : LibraryQuery
     data object Starred : LibraryQuery
     data class Songs(val sort: String = "title", val filter: String = "") : LibraryQuery
+    /** The songs the server finds for what is typed on Songs, all of them, in its order (§18.6). */
+    data class SongsFound(val text: String) : LibraryQuery
+    /** The albums the server finds for what is typed on Albums. */
+    data class AlbumsFound(val text: String) : LibraryQuery
     data object Downloaded : LibraryQuery
     /** Downloaded, browsed by album, artist or playlist: each derived from the downloaded songs. */
     data object DownloadedAlbums : LibraryQuery
@@ -1669,7 +1720,27 @@ internal data class LibraryPublication(
      * revalidation in flight is `cached(revalidating)` whatever the list's state.
      */
     val itemsUnavailableReason: LibraryUnavailableReason? = null,
+    /** The Songs list only: the order its rows are truly in. Null for every other screen. */
+    val songsOrder: LibrarySongsOrder? = null,
 )
+
+/**
+ * The order a Songs list is in, stated so that a screen never names another (§16.9). OpenSubsonic
+ * has no list of all songs by title: only a list held whole on this device, or one the server says
+ * it sorts, is in title order.
+ */
+internal data class LibrarySongsOrder(
+    /** The sort the rows are in (`title`, `artist`, ...), or [SERVER]: the server's own, by no name. */
+    val shown: String,
+    /** Whether another sort can be chosen, which needs the whole list on this device. */
+    val choosable: Boolean,
+    /** Whether every song was read, so there is nothing more to load. */
+    val whole: Boolean,
+) {
+    companion object {
+        const val SERVER = "server"
+    }
+}
 
 /** The freshness of §16.14, plus [Loading], which is only ever published with nothing cached. */
 internal sealed interface LibraryFreshness {

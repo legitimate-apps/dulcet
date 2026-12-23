@@ -556,13 +556,16 @@ public final class DulcetPlaylistEditor {
         deletionToConfirm = nil
     }
 
-    /// Makes an edit; `completion` sees what it did after the person has been told.
+    /// Makes an edit; `completion` sees what it did after the person has been told. With `showsResult`
+    /// the caller opens what the edit made, so only a refusal is said.
     public func perform(
         _ edit: DulcetPlaylistEdit,
+        showsResult: Bool = false,
         completion: (@MainActor (DulcetPlaylistEditResult) -> Void)? = nil
     ) {
         editing.editPlaylist(edit) { [weak self] result in
-            if let message = DulcetPlaylistPresentation.notice(for: result, edit: edit) {
+            let isShown = showsResult && result.record == .pending
+            if !isShown, let message = DulcetPlaylistPresentation.notice(for: result, edit: edit) {
                 self?.session?.post(message)
             }
             if let refused = DulcetPlaylistPresentation.problem(for: result, edit: edit) {

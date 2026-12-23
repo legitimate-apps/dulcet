@@ -452,8 +452,9 @@ class DiscoverShelvesTest {
     @Test fun shelfAndPlaylistWishSourcesUseExistingDurableOutbox() = discoverStoreTest {env ->
         val store=env.store();var serial=0
         val outbox=WishOutbox(store,WishlistTestWire(),{allDiscoverAccess()},uuid={"operation-${++serial}"})
-        for(source in listOf(WishSource("shelf","trendingSongs"),WishSource("playlist","playlist:/+?"))) {
-            assertIs<DiscoverResult.Value<WishEnqueued>>(outbox.enqueueAdd(sampleDiscoverItem(),source))
+        val other=sampleDiscoverItem().copy(target=DiscoverTarget(DiscoverKind.Song,"22222222-2222-4222-8222-222222222222"))
+        for((item,source) in listOf(sampleDiscoverItem() to WishSource("shelf","trendingSongs"),other to WishSource("playlist","playlist:/+?"))) {
+            assertIs<DiscoverResult.Value<WishEnqueued>>(outbox.enqueueAdd(item,source))
         }
         assertEquals(listOf("shelf","playlist"),store.intents().map {(it.mutation as WishMutation.Add).source.type})
         assertEquals("playlist:/+?",(store.intents().last().mutation as WishMutation.Add).source.id)

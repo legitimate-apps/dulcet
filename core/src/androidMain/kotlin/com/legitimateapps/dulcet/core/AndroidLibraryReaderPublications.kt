@@ -31,7 +31,10 @@ public sealed interface AndroidLibraryQuery {
     public data class Artists(val musicFolderId: String? = null) : AndroidLibraryQuery
     public data class Artist(val rawId: String) : AndroidLibraryQuery
     public data class Album(val rawId: String) : AndroidLibraryQuery
+    /** Every playlist; the filter typed on the Playlists page hides nothing here. */
     public data object Playlists : AndroidLibraryQuery
+    /** The Playlists page, with its filter. */
+    public data object PlaylistsPage : AndroidLibraryQuery
     public data class Playlist(val rawId: String) : AndroidLibraryQuery
     public data object Starred : AndroidLibraryQuery
     public data class Songs(val sort: String = "title", val filter: String = "") : AndroidLibraryQuery
@@ -241,7 +244,15 @@ public data class AndroidLibraryPublication(
      * cannot say it: a revalidation in flight is `cached(revalidating)` whatever the list's state.
      */
     val itemsUnavailableReason: AndroidLibraryUnavailableReason? = null,
+    /** Songs only: the order the rows are in, which is not always the one chosen (§16.9). */
+    val songsOrder: AndroidSongsOrder? = null,
 )
+
+/**
+ * [shown] is the sort the rows are in, or `server` when it is the server's own. [choosable]: whether
+ * another can be had. [whole]: every song is here, so the list does not grow.
+ */
+public data class AndroidSongsOrder(val shown: String, val choosable: Boolean, val whole: Boolean)
 
 /** The seen-cache's own counts, so "no match" can be told from "no match among what this device has seen". */
 public data class AndroidLibrarySeenCounts(val artists: Long, val albums: Long, val tracks: Long)
@@ -392,6 +403,7 @@ internal fun AndroidLibraryQuery.toCore(): LibraryQuery = when (this) {
     is AndroidLibraryQuery.Artist -> LibraryQuery.Artist(rawId.nonBlankId())
     is AndroidLibraryQuery.Album -> LibraryQuery.Album(rawId.nonBlankId())
     AndroidLibraryQuery.Playlists -> LibraryQuery.Playlists
+    AndroidLibraryQuery.PlaylistsPage -> LibraryQuery.PlaylistsPage
     is AndroidLibraryQuery.Playlist -> LibraryQuery.Playlist(rawId.nonBlankId())
     AndroidLibraryQuery.Starred -> LibraryQuery.Starred
     is AndroidLibraryQuery.Songs -> LibraryQuery.Songs(sort, filter)
@@ -437,6 +449,7 @@ internal fun LibraryPublication.toAndroid(sequence: Int): AndroidLibraryPublicat
     },
     anchorRawId = anchor?.itemRawId,
     anchorIndex = anchor?.index,
+    songsOrder = songsOrder?.let { AndroidSongsOrder(it.shown, it.choosable, it.whole) },
     itemsUnavailableReason = if (itemsState == LibraryItemsState.Unavailable) {
         // The core's own reason, or a whole screen's; a list unavailable for no stated reason is the
         // reader's own failure, never "offline".

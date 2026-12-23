@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Network
+import os
 import Testing
 @testable import DulcetKit
 
@@ -1172,15 +1173,18 @@ struct ChunkedMediaTransferTests {
 
     @Test
     func activeTransfersCanLastLongerThanTheirIdleTimeout() async throws {
+        // The body takes about 1.3 s, longer than the idle timeout, and each pause is an eighth of it. At
+        // 0.3 s one late piece on a loaded test Mac was enough to fail.
+        let timeout = 1.0
         let server = try ChunkedMediaServer(ending: .complete, trickleInterval: 0.12)
         defer { server.stop() }
         let resource = DulcetURLSessionPlaybackResource(expectedContainer: .mp3,
-            authorizer: ChunkedMediaAuthorizer(url: server.url("/rest/stream.view"), timeout: 0.3),
+            authorizer: ChunkedMediaAuthorizer(url: server.url("/rest/stream.view"), timeout: timeout),
             validator: ChunkedMediaValidator(), redirectEvaluator: ChunkedMediaRedirectEvaluator())
         let start = ContinuousClock.now
         guard case let .loaded(data, _) = await load(resource) else { Issue.record("an active transfer hit a total-duration deadline"); return }
         #expect(data == ChunkedMediaServer.body)
-        #expect(start.duration(to: .now) > .seconds(1))
+        #expect(start.duration(to: .now) > .seconds(timeout))
     }
 
     @Test
@@ -2228,4 +2232,428 @@ private final class AutomaticRangeValidator: DulcetPlaybackResponsePrefixValidat
         #expect(requiresAudioSignature == (requestedRange.start == 0))
         return .accepted(contentInformation: .init(contentLength: 900_000, supportsByteRanges: true, container: .mp3))
     }
+}
+
+// MARK: The opening bytes. AVFoundation asks an original file for two bytes and then again from zero.
+
+extension PlaybackResourceLoadingTests {
+    @Test(arguments: [false, true])
+    func theOpeningBytesOfAnOriginalFileAreReadOnce(whileRunning: Bool) async {
+        let server = OpeningServer()
+        let resource = server.resource()
+        let first = OpeningQuestion(resource)
+        await server.receives(1)
+        if !whileRunning { server.answer(0) }
+        if !whileRunning { #expect(await first.end == .loaded(OpeningServer.bytes)) }
+        let second = OpeningQuestion(resource)
+        if whileRunning { server.answer(0) }
+        #expect(await first.end == .loaded(OpeningServer.bytes))
+        #expect(await second.end == .loaded(OpeningServer.bytes))
+        #expect(server.requests.count == 1)
+    }
+
+    /// A server that ignores the range sends the whole file, which may be as large as it likes.
+    @Test
+    func aWholeFileInAnswerToTheOpeningRangeIsNotKept() async {
+        let server = OpeningServer()
+        let resource = server.resource()
+        let whole = OpeningServer.bytes + Data([0])
+        for number in 0..<2 {
+            let question = OpeningQuestion(resource)
+            await server.receives(number + 1)
+            server.answer(number, status: 200, whole)
+            #expect(await question.end == .loaded(whole))
+        }
+    }
+
+    @Test
+    func oneQuestionGivenUpLeavesTheOtherItsAnswer() async {
+        let server = OpeningServer()
+        let resource = server.resource()
+        let first = OpeningQuestion(resource), second = OpeningQuestion(resource)
+        await server.receives(1)
+        first.cancel()
+        #expect(await first.end == .cancelled(0))
+        server.answer(0)
+        #expect(await second.end == .loaded(OpeningServer.bytes))
+        #expect(await first.end == .cancelled(0))
+        #expect(server.requests.count == 1)
+    }
+
+    @Test
+    func theLastQuestionGivenUpStopsTheReadAndTheNextStartsAnother() async {
+        let server = OpeningServer()
+        let resource = server.resource()
+        let first = OpeningQuestion(resource), second = OpeningQuestion(resource)
+        await server.receives(1)
+        first.cancel(); second.cancel()
+        #expect(await first.end == .cancelled(0))
+        #expect(await second.end == .cancelled(0))
+        await until("the read went on") { server.requests[0].stopped }
+        let third = OpeningQuestion(resource)
+        await server.receives(2)
+        server.answer(1)
+        #expect(await third.end == .loaded(OpeningServer.bytes))
+        resource.cancelPlayback()
+        #expect(await OpeningQuestion(resource).end == .cancelled(0), "a song that was given up hands out nothing it kept")
+        #expect(server.requests.count == 2)
+    }
+
+    @Test
+    func refusedOpeningBytesReachNobody() async {
+        let server = OpeningServer()
+        let resource = server.resource()
+        let first = OpeningQuestion(resource), second = OpeningQuestion(resource)
+        await server.receives(1)
+        server.answer(0, Data("text".utf8))
+        #expect(await first.end == .failed(.undecodable, 0))
+        #expect(await second.end == .failed(.undecodable, 0))
+        #expect(await OpeningQuestion(resource).end == .failed(.undecodable, 0))
+        #expect(server.requests.count == 1)
+    }
+
+    @Test
+    func aBusyServerIsAskedOnceMoreForEveryoneWhoWaits() async {
+        let server = OpeningServer()
+        let resource = server.resource()
+        let first = OpeningQuestion(resource), second = OpeningQuestion(resource)
+        await server.receives(1)
+        server.answer(0, status: 429, Data())
+        await server.receives(2)
+        server.answer(1)
+        #expect(await first.end == .loaded(OpeningServer.bytes))
+        #expect(await second.end == .loaded(OpeningServer.bytes))
+        #expect(server.requests.count == 2)
+    }
+
+    @Test
+    func keptOpeningBytesDoNotOutliveTheirRoute() async {
+        let server = OpeningServer(), routes = OpeningRoutes()
+        let resource = server.resource(routes: routes)
+        let first = OpeningQuestion(resource)
+        await server.receives(1)
+        server.answer(0)
+        #expect(await first.end == .loaded(OpeningServer.bytes))
+        routes.replace()
+        let second = OpeningQuestion(resource)
+        await server.receives(2)
+        server.answer(1)
+        #expect(await second.end == .loaded(OpeningServer.bytes))
+        #expect(await OpeningQuestion(resource).end == .loaded(OpeningServer.bytes))
+        #expect(server.requests.count == 2)
+    }
+
+    @Test
+    func openingBytesWhoseRouteWentOnTheWayReachNobody() async {
+        let server = OpeningServer(), routes = OpeningRoutes()
+        let resource = server.resource(routes: routes)
+        let first = OpeningQuestion(resource), second = OpeningQuestion(resource)
+        await server.receives(1)
+        routes.replace()
+        server.answer(0)
+        #expect(await first.end == .failed(.transport, 0))
+        #expect(await second.end == .failed(.transport, 0))
+        let third = OpeningQuestion(resource)
+        await server.receives(2)
+        server.answer(1)
+        #expect(await third.end == .loaded(OpeningServer.bytes))
+    }
+
+    enum BetweenTwoAnswers: CaseIterable { case routeGoes, otherIsGivenUp, songIsGivenUp }
+
+    /// Whoever gets the bytes first may see the route go, or give up the other question or the song.
+    @Test(arguments: BetweenTwoAnswers.allCases)
+    func everyHandOutOfTheOpeningBytesIsDecidedByItself(event: BetweenTwoAnswers) async {
+        let server = OpeningServer(), routes = OpeningRoutes()
+        let resource = server.resource(routes: routes)
+        let second = OSAllocatedUnfairLock<OpeningQuestion?>(initialState: nil)
+        let first = OpeningQuestion(resource) {
+            switch event {
+            case .routeGoes: routes.replace()
+            case .otherIsGivenUp: second.withLock { $0 }?.cancel()
+            case .songIsGivenUp: resource.cancelPlayback()
+            }
+        }
+        await server.receives(1)
+        let other = OpeningQuestion(resource)
+        second.withLock { $0 = other }
+        server.answer(0)
+        #expect(await first.end == .loaded(OpeningServer.bytes))
+        #expect(await other.end == (event == .routeGoes ? .failed(.transport, 0) : .cancelled(0)))
+        #expect(server.requests.count == 1)
+    }
+
+    /// A later piece is refused for good: the bytes kept from the opening are not handed out either.
+    @Test
+    func keptOpeningBytesDoNotOutliveTheirSong() async {
+        let server = OpeningServer()
+        let resource = server.resource()
+        let first = OpeningQuestion(resource)
+        await server.receives(1)
+        server.answer(0)
+        #expect(await first.end == .loaded(OpeningServer.bytes))
+        let later = OpeningQuestion(resource, range: OpeningServer.later)
+        await server.receives(2)
+        server.answer(1, status: 401)
+        #expect(await later.end == .failed(.authentication, 0))
+        #expect(await OpeningQuestion(resource).end == .failed(.authentication, 0))
+        #expect(server.requests.count == 2)
+    }
+
+    /// Only a song that gave the player something rides out a lost connection.
+    @Test(arguments: [false, true])
+    func openingBytesCountAsDeliveredOnlyWhenSomeoneGotThem(someoneDid: Bool) async {
+        let server = OpeningServer(), routes = OpeningRoutes()
+        let resource = server.resource(routes: routes)
+        let first = OpeningQuestion(resource)
+        await server.receives(1)
+        if !someoneDid { routes.replace() }
+        server.answer(0)
+        #expect(await first.end == (someoneDid ? .loaded(OpeningServer.bytes) : .failed(.transport, 0)))
+        let next = OpeningQuestion(resource, range: someoneDid ? OpeningServer.later : OpeningServer.range)
+        await server.receives(2)
+        server.loseConnection(1)
+        if someoneDid {
+            await server.receives(3)
+            server.answer(2)
+            #expect(await next.end == .loaded(OpeningServer.bytes))
+        } else {
+            #expect(await next.end == .failed(.transport, 0))
+            #expect(server.requests.count == 2)
+        }
+    }
+
+    /// The answer of a read that was given up is refused while its replacement already runs.
+    @Test
+    func aRefusalForAReadThatWasGivenUpLeavesTheNextOneAlone() async {
+        let server = OpeningServer(), validator = OpeningValidator()
+        let resource = server.resource(validator: validator)
+        let first = OpeningQuestion(resource)
+        await server.receives(1)
+        validator.hold.close()
+        server.answer(0, status: 401)
+        await until("the refusal was not looked at") { validator.hold.isWaiting }
+        first.cancel()
+        #expect(await first.end == .cancelled(0))
+        let second = OpeningQuestion(resource)
+        await server.receives(2)
+        validator.hold.open()
+        server.answer(1)
+        #expect(await second.end == .loaded(OpeningServer.bytes))
+        #expect(await OpeningQuestion(resource).end == .loaded(OpeningServer.bytes))
+        #expect(server.requests.count == 2)
+    }
+
+    /// The network changes between the first attempt's authorization and its request. That attempt
+    /// goes on a little, but the bytes come from the second one and are judged by its route.
+    @Test
+    func theOpeningBytesAreJudgedByTheRouteOfTheAttemptTheyCameFrom() async {
+        let server = OpeningServer(), routes = OpeningRoutes()
+        let resource = server.resource(routes: routes)
+        routes.hold.close()
+        let first = OpeningQuestion(resource)
+        await until("the first attempt was not authorized") { routes.hold.isWaiting }
+        routes.replace()
+        resource.wakeTransportRetries(topologyChanged: true)
+        await server.receives(1)
+        #expect(server.requests[0].generation == "2")
+        routes.hold.open()
+        await until("the first attempt did not go on") { routes.dispatched == 2 }
+        server.answer(0)
+        #expect(await first.end == .loaded(OpeningServer.bytes))
+        #expect(await OpeningQuestion(resource).end == .loaded(OpeningServer.bytes))
+        #expect(server.requests.count == 1)
+    }
+}
+
+private func until(_ failure: Comment, _ condition: () -> Bool) async {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while !condition() {
+        guard ContinuousClock.now < deadline else { Issue.record(failure); return }
+        try? await Task.sleep(for: .milliseconds(2))
+    }
+}
+
+/// Stops the next one to pass until it is opened again.
+private final class OpeningGate: @unchecked Sendable {
+    private enum State { case open, closed, waiting }
+    private let condition = NSCondition()
+    private var state = State.open
+    var isWaiting: Bool { condition.withLock { state == .waiting } }
+    func close() { condition.withLock { state = .closed } }
+    func open() { condition.withLock { state = .open; condition.broadcast() } }
+    func pass() {
+        condition.withLock {
+            guard state == .closed else { return }
+            state = .waiting
+            while state == .waiting, condition.wait(until: Date(timeIntervalSinceNow: 10)) {}
+        }
+    }
+}
+
+/// One question of the player, for the opening range unless told otherwise: how it ended and what
+/// it was given.
+private final class OpeningQuestion: @unchecked Sendable {
+    enum End: Equatable { case loaded(Data), failed(DulcetPlaybackFailure, Int), cancelled(Int) }
+    private let lock = NSLock()
+    private var received = Data()
+    private var ends: [End] = []
+    private let resource: DulcetURLSessionPlaybackResource
+    private var operation: (any DulcetPlaybackResourceLoadOperation)?
+
+    init(_ resource: DulcetURLSessionPlaybackResource, range: DulcetPlaybackByteRange = OpeningServer.range,
+         whenItEnds: @escaping @Sendable () -> Void = {}) {
+        self.resource = resource
+        operation = resource.loadProgressively(.init(range: range, requiresAudioSignature: range.start == 0),
+            receive: { [self] data, _ in lock.withLock { received.append(data) } },
+            completion: { [self] outcome in
+                lock.withLock {
+                    switch outcome {
+                    case .loaded: ends.append(.loaded(received))
+                    case let .failed(error, _): ends.append(.failed(error, received.count))
+                    case .cancelled: ends.append(.cancelled(received.count))
+                    }
+                }
+                whenItEnds()
+            })
+    }
+    func cancel() { operation?.cancel() }
+
+    var end: End? {
+        get async {
+            await until("the question was never answered") { lock.withLock { !ends.isEmpty } }
+            return lock.withLock { ends.count == 1 && received.count == given ? ends.first : nil }
+        }
+    }
+    private var given: Int {
+        switch ends.first {
+        case let .loaded(data): data.count
+        case let .failed(_, count), let .cancelled(count): count
+        case nil: 0
+        }
+    }
+}
+
+/// Holds every request until the test answers it.
+private final class OpeningServer: @unchecked Sendable {
+    static let range = DulcetPlaybackByteRange(start: 0, endInclusive: 7)
+    static let later = DulcetPlaybackByteRange(start: 8, endInclusive: 15)
+    static let bytes = Data("ID3-open".utf8)
+    private let host = "\(UUID().uuidString.lowercased()).invalid"
+    private let lock = NSLock()
+    private var held: [OpeningURLProtocol] = []
+    init() {
+        OpeningURLProtocol.arrives.withLock { $0[host] = { [weak self] request in self?.lock.withLock { self?.held.append(request) } } }
+    }
+    deinit { OpeningURLProtocol.arrives.withLock { $0[host] = nil } }
+    var requests: [OpeningURLProtocol] { lock.withLock { held } }
+
+    func resource(routes: OpeningRoutes = OpeningRoutes(), validator: OpeningValidator = OpeningValidator()) -> DulcetURLSessionPlaybackResource {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OpeningURLProtocol.self]
+        return DulcetURLSessionPlaybackResource(expectedContainer: .mp3, authorizer: OpeningAuthorizer("https://\(host)", routes),
+            validator: validator, redirectEvaluator: routes, sessionConfiguration: configuration,
+            transportRetry: .playback)
+    }
+    func receives(_ count: Int) async { await until("request \(count) did not arrive") { requests.count >= count } }
+    func answer(_ number: Int, status: Int = 206, _ body: Data = OpeningServer.bytes) {
+        guard number < requests.count else { return }
+        requests[number].answer(status, body)
+    }
+    func loseConnection(_ number: Int) {
+        guard number < requests.count else { return }
+        requests[number].loseConnection()
+    }
+}
+
+private final class OpeningURLProtocol: URLProtocol, @unchecked Sendable {
+    /// By host: what one test left running never reaches the next.
+    static let arrives = OSAllocatedUnfairLock<[String: @Sendable (OpeningURLProtocol) -> Void]>(initialState: [:])
+    private let ended = OSAllocatedUnfairLock(initialState: false)
+    private var loop: RunLoop?
+    var stopped: Bool { ended.withLock { $0 } }
+    var generation: String? { request.value(forHTTPHeaderField: "X-Test-Route") }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        loop = .current
+        Self.arrives.withLock { $0[request.url?.host() ?? ""] }?(self)
+    }
+    override func stopLoading() { ended.withLock { $0 = true } }
+
+    func loseConnection() {
+        loop?.perform { [self] in
+            if !stopped { client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)) }
+        }
+    }
+    func answer(_ status: Int, _ body: Data) {
+        loop?.perform { [self] in
+            guard !stopped else { return }
+            var headers = ["Content-Type": "audio/mpeg", "Content-Length": "\(body.count)"]
+            if status == 206 { headers["Content-Range"] = "bytes 0-\(body.count - 1)/960" }
+            if status == 429 { headers["Retry-After"] = "0" }
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
+                httpVersion: "HTTP/1.1", headerFields: headers)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+}
+
+/// Authorizes on another thread, like the core, and notes the route's generation in the request.
+private final class OpeningAuthorizer: DulcetPlaybackRequestAuthorizing, @unchecked Sendable {
+    private let base: String
+    private let routes: OpeningRoutes
+    init(_ base: String, _ routes: OpeningRoutes) { self.base = base; self.routes = routes }
+    func authorize(range: DulcetPlaybackByteRange,
+        completion: @escaping @Sendable (Result<DulcetPlaybackAuthorizedRequest, DulcetPlaybackFailure>) -> Void
+    ) -> any DulcetPlaybackResourceLoadOperation {
+        let generation = routes.generation
+        var request = URLRequest(url: URL(string: "\(base)/stream")!, timeoutInterval: 10)
+        request.setValue("\(generation)", forHTTPHeaderField: "X-Test-Route")
+        let authorized = DulcetPlaybackAuthorizedRequest(request: request, routeBaseURL: base, routeGeneration: generation)
+        DispatchQueue.global().async { [routes] in
+            completion(.success(authorized))
+            routes.noteDispatched()
+        }
+        return ImmediatePlaybackOperation()
+    }
+}
+
+private final class OpeningValidator: DulcetPlaybackResponseValidating, @unchecked Sendable {
+    let hold = OpeningGate()
+    func validate(response: DulcetPlaybackHTTPResponse, expectedContainer: DulcetAudioContainer,
+        requestedRange: DulcetPlaybackByteRange, requiresAudioSignature: Bool) -> DulcetPlaybackResponseValidation {
+        hold.pass()
+        if response.statusCode == 401 { return .rejected(error: .authentication, refreshReason: .unauthorized) }
+        guard !requiresAudioSignature || response.body.starts(with: Data("ID3".utf8)), let length = response.contentLength else {
+            return .rejected(error: .undecodable, refreshReason: nil)
+        }
+        return .accepted(contentInformation: .init(contentLength: length, supportsByteRanges: response.statusCode == 206,
+            container: expectedContainer))
+    }
+}
+
+/// One route at a time. Replacing it withdraws everything authorized before.
+private final class OpeningRoutes: DulcetPlaybackScopedRedirectEvaluating, @unchecked Sendable {
+    /// Holds back an answer that was already found.
+    let hold = OpeningGate()
+    private let lock = NSLock()
+    private var current: Int64 = 1
+    private var finished = 0
+    var generation: Int64 { lock.withLock { current } }
+    /// Attempts that did everything there is to do with their authorization.
+    var dispatched: Int { lock.withLock { finished } }
+    func noteDispatched() { lock.withLock { finished += 1 } }
+    func replace() { lock.withLock { current += 1 } }
+
+    func isCurrent(routeBaseURL: String, routeGeneration: Int64) -> Bool {
+        let answer = routeGeneration == generation
+        hold.pass()
+        return answer
+    }
+    func evaluate(routeBaseURL: String, routeGeneration: Int64, sourceURL: URL, proposedURL: URL,
+        redirectsAlreadyFollowed: Int) -> DulcetPlaybackRedirectDecision { .reject(.transport) }
+    func evaluate(sourceURL: URL, proposedURL: URL, redirectsAlreadyFollowed: Int) -> DulcetPlaybackRedirectDecision { .reject(.transport) }
 }

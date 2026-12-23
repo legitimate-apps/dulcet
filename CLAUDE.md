@@ -134,6 +134,8 @@ Do not re-derive the architecture. If the spec is wrong, change it in the same s
   Android host test is suspected of flaking.
 - When several unrelated PRs go red together, check the Darwin conformance environment first: a source
   URL or cache failure in `install-darwin-ffmpeg` fails every run alike (`docs/TRAPS.md` 36).
+- **One Apple test class, on any pushed branch or commit**: dispatch `apple-test-by-hand` (device, tests, `repeat`,
+  `server`). It takes one hosted Mac; it is never a gate or evidence.
 - A test asserting on intermediate request logs must accept every request the design makes — e.g. a
   short page's end-confirming read — not only the ones one host's timing happened to produce.
 

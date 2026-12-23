@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.core
 
+import kotlin.concurrent.Volatile
 import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -1542,8 +1543,19 @@ internal class PlaybackQueueController(
     private fun nextQueueEntryId(): QueueEntryId =
         QueueEntryId(identities.next("queue-entry"))
 
-    private fun QueueState.snapshot() = PlaybackQueueSnapshot(
-        entries = entries.map {
+    private class EntrySnapshots(val of: List<QueueEntry>, val snapshots: List<PlaybackQueueEntrySnapshot>)
+
+    @Volatile
+    private var entrySnapshots: EntrySnapshots? = null
+
+    /**
+     * The same list object for as long as the queue is the same one. Every position report makes a
+     * snapshot, about twice a second, and a queue may hold thousands of entries: the shells compare
+     * the object and copy nothing that did not change.
+     */
+    private fun entrySnapshots(entries: List<QueueEntry>): List<PlaybackQueueEntrySnapshot> {
+        entrySnapshots?.takeIf { it.of === entries }?.let { return it.snapshots }
+        val snapshots = entries.map {
             PlaybackQueueEntrySnapshot(
                 it.queueEntryId,
                 it.providerItemId,
@@ -1552,7 +1564,13 @@ internal class PlaybackQueueController(
                 it.sourceContext.sourceId?.rawId,
                 isAutoplay = it.addedBy == QueueAddedBy.Autoplay,
             )
-        },
+        }
+        entrySnapshots = EntrySnapshots(entries, snapshots)
+        return snapshots
+    }
+
+    private fun QueueState.snapshot() = PlaybackQueueSnapshot(
+        entries = entrySnapshots(entries),
         currentIndex = currentIndex,
         repeatMode = repeatMode,
         shuffleState = shuffleState,

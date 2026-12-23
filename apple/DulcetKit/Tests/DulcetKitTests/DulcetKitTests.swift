@@ -130,27 +130,28 @@ func albumGridFillsAvailableWidthIncludingAccessibilityAndResizing() {
 }
 
 @Test
-func macAlbumGridAddsColumnsFromADesktopTileInsteadOfStretchingCovers() {
-    // Round 6c measured a Mac pane of about 728 points: a 180-point minimum gave three
-    // 232-point covers. A desktop minimum adds a column and keeps covers near 170 points.
-    #if os(macOS)
-    #expect(DulcetResponsiveGridLayout.platformRegularMinimum == 160)
-    #else
-    #expect(DulcetResponsiveGridLayout.platformRegularMinimum == 180)
-    #endif
-    for (width, columns) in [(728.0, 4), (976.0, 5), (1200.0, 6)] {
-        let grid = DulcetResponsiveGridLayout.albums(
-            availableWidth: width, compact: false, accessibility: false, regularMinimum: 160
-        )
-        #expect(grid.columns == columns)
-        #expect(grid.tileWidth >= 160 && grid.tileWidth < 200)
+func aPageOfCoversHasMusicsColumnsOnTheMac() {
+    let columns = { (width: CGFloat, compact: Bool, accessibility: Bool) in
+        let grid = DulcetResponsiveGridLayout.covers(availableWidth: width, compact: compact, accessibility: accessibility)
         #expect(abs(CGFloat(grid.columns) * grid.tileWidth
                     + CGFloat(grid.columns - 1) * grid.spacing - width) < 0.001)
+        return grid.columns
     }
-    // Accessibility sizes keep their own minimum on every platform.
-    #expect(DulcetResponsiveGridLayout.albums(
-        availableWidth: 728, compact: false, accessibility: true, regularMinimum: 160
-    ).columns == 2)
+    #if os(macOS)
+    // Music beside its sidebar, in windows 1,180 and 1,518 points wide, and the smallest: the same with
+    // scroll bars that are always shown.
+    for scrollBar in [0.0, 17] {
+        #expect(columns(930 - scrollBar, false, false) == 4)
+        #expect(columns(1_268 - scrollBar, false, false) == 5)
+        #expect(columns(620 - scrollBar, false, false) == 3)
+    }
+    // The smallest window at the largest text, with the sidebar as wide as it then is.
+    #expect(columns(560, false, true) == 2)
+    #else
+    #expect(columns(820, false, false) == 4)
+    #expect(columns(820, false, true) == 3)
+    #expect(columns(351, true, false) == 2)
+    #endif
 }
 
 @Test @MainActor
@@ -646,6 +647,19 @@ func renderedFixtureStatesExerciseEveryRegisteredContrastPair() {
     readerLink.layoutSubtreeIfNeeded()
     readerLink.displayIfNeeded()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+
+    // No fixture state selects a song: a selected row, without the keyboard, draws its own pairs.
+    let selecting = DulcetPresentationStore(source: DulcetDeterministicDataSource())
+    if let track = selecting.snapshot.albums.first?.tracks.first {
+        selecting.songSelection.select(.init(song: track.id, index: 1)) {}
+        let selectedRow = NSHostingView(rootView: DulcetTrackRow(track: track, showAlbum: true, index: 1, onActivate: {})
+            .environment(selecting)
+            .onDulcetRegisteredContrastPairs { observed.formUnion($0) })
+        selectedRow.frame = NSRect(x: 0, y: 0, width: 480, height: 60)
+        selectedRow.layoutSubtreeIfNeeded()
+        selectedRow.displayIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
 
     // A Listen Now card needs a library session too; render its caption, the artwork-tint pairs' site.
     let pickCaption = NSHostingView(rootView: DulcetListenNowPickCaption(title: "Album", subtitle: "Artist")

@@ -390,6 +390,23 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable {
     }
 }
 
+/// The order the rows of Songs are in, which is not always the one chosen (§16.9): a server may list
+/// its songs in an order of its own, and only a list held whole can be sorted here.
+public struct DulcetSongsOrder: Sendable, Hashable {
+    /// The sort the rows are in, or `server` for the server's own.
+    public let shown: String
+    /// Whether another sort can be chosen.
+    public let choosable: Bool
+    /// Every song is here, so the list does not grow.
+    public let whole: Bool
+
+    public init(shown: String, choosable: Bool, whole: Bool) {
+        self.shown = shown
+        self.choosable = choosable
+        self.whole = whole
+    }
+}
+
 /// One publication of one screen (§16.18). A window publishes many times, and nothing about a
 /// publication means "the open finished".
 public struct DulcetLibraryWindow: Sendable, Hashable {
@@ -409,6 +426,8 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     public let anchorIndex: Int?
     /// The anchor is a letter the person picked, so it goes to the top of the screen.
     public let anchorIsChosen: Bool
+    /// Songs only.
+    public let songsOrder: DulcetSongsOrder?
 
     public init(
         sequence: Int,
@@ -422,8 +441,10 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         order: String,
         anchorRawID: String?,
         anchorIndex: Int?,
-        anchorIsChosen: Bool = false
+        anchorIsChosen: Bool = false,
+        songsOrder: DulcetSongsOrder? = nil
     ) {
+        self.songsOrder = songsOrder
         self.sequence = sequence
         self.freshness = freshness
         self.coverage = DulcetReaderCoverage(coreName: coverage)
@@ -444,7 +465,8 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     /// runs). Not a complete window, and not one whose stamp kept moving, which waits for the next
     /// epoch reading to rebase it. The reader decides whether a page is read at all (never offline).
     public var growsAtEnd: Bool {
-        switch coverage {
+        if songsOrder?.whole == true { return false }
+        return switch coverage {
         case .open, .unverifiedScanning, .unverifiedNoEpoch: true
         case .complete, .unverifiedChanging, nil: false
         }
@@ -456,6 +478,16 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     /// The tracks in this publication the player can be handed, in order.
     public var playableTracks: [DulcetTrack] {
         items.compactMap(\.playableTrack).filter { $0.availability == .playable }
+    }
+}
+
+extension [DulcetTrack] {
+    /// What a tap in Songs queues: the tapped song with those around it in list order, up to 100
+    /// before it and 499 after (spec §14.1). Songs may hold 10,000, and every change to a queue
+    /// that long is written whole.
+    func songsRun(around track: DulcetTrack) -> [DulcetTrack] {
+        guard let index = firstIndex(where: { $0.id == track.id }) else { return self }
+        return Array(self[Swift.max(0, index - 100) ..< Swift.min(count, index + 500)])
     }
 }
 
@@ -503,6 +535,9 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case albums(DulcetAlbumListType)
     case artists
     case songs
+    /// The songs and the albums the server finds for what is typed on their pages.
+    case songsFound(String)
+    case albumsFound(String)
     case shuffleSongs
     case downloaded
     /// Downloaded, browsed by album, artist or playlist (spec §14.5.2).
@@ -515,7 +550,10 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case album(rawID: String)
     /// An album as Downloaded shows it: only its songs downloaded on this device (spec §14.5.2).
     case downloadedAlbum(rawID: String)
+    /// Every playlist; the filter typed on All Playlists hides nothing here.
     case playlists
+    /// All Playlists itself, with its filter.
+    case playlistsPage
     case playlist(rawID: String)
     case favourites
     case genres
@@ -538,6 +576,8 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case let .albums(type): ("albumList", nil, type.rawValue, nil)
         case .artists: ("artists", nil, nil, nil)
         case .songs: ("songs", nil, nil, nil)
+        case let .songsFound(text): ("songs.found", nil, nil, text)
+        case let .albumsFound(text): ("albums.found", nil, nil, text)
         case .shuffleSongs: ("shuffleSongs", nil, nil, nil)
         case .downloaded: ("downloaded", nil, nil, nil)
         case .downloadedAlbums: ("downloaded.albums", nil, nil, nil)
@@ -549,6 +589,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case let .album(rawID): ("album", rawID, nil, nil)
         case let .downloadedAlbum(rawID): ("album", rawID, "downloaded", nil)
         case .playlists: ("playlists", nil, nil, nil)
+        case .playlistsPage: ("playlists.page", nil, nil, nil)
         case let .playlist(rawID): ("playlist", rawID, nil, nil)
         case .favourites: ("starred", nil, nil, nil)
         case .genres: ("genres", nil, nil, nil)

@@ -20,6 +20,16 @@ public struct DulcetRootView: View {
     ) {
         self.store = store
         self.variant = variant
+#if os(macOS)
+        // One window shows one place at a time, and its sidebar lists Library's pages.
+        if !store.sidebarListsLibrary {
+            store.sidebarListsLibrary = true
+            store.searchKeepsPages = true
+        }
+#elseif os(iOS)
+        // A search result opens inside Search at every width, so a resized window keeps it.
+        if !store.searchKeepsPages { store.searchKeepsPages = true }
+#endif
     }
 
 #if os(iOS)
@@ -55,13 +65,14 @@ public struct DulcetRootView: View {
                 ZStack {
                     Color.dulcetWindow.ignoresSafeArea()
                     NavigationSplitView {
-                        DulcetSidebar(store: store)
+                        DulcetMacSidebar(store: store)
                     } detail: {
                         // The Mac's now-playing bar floats over the detail column as glass, and
                         // the sidebar keeps the window's full height beside it.
                         DulcetDestinationStack(store: store, barPlacement: .detailColumn)
                     }
                     .navigationSplitViewStyle(.balanced)
+                    .modifier(DulcetMacSidePanelColumn(store: store))
                     .dulcetForeground(.primaryTextOnWindow)
                     .dulcetPlaybackFeedback(store: store)
                 }
@@ -72,6 +83,8 @@ public struct DulcetRootView: View {
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)
         .frame(minWidth: 900, minHeight: 600)
+        .background(DulcetMacSpaceKey(store: store))
+        .modifier(DulcetMacPlaylistDialogs(store: store))
         .dulcetPlainWindowToolbar()
         .tint(.dulcetAccent)
         .dulcetUIProofMarkers()
@@ -193,7 +206,7 @@ public struct DulcetCaptureView: View {
             } else {
                 GeometryReader { geometry in
                     HStack(spacing: 0) {
-                        DulcetSidebar(store: store)
+                        DulcetMacSidebar(store: store)
                             .frame(width: 232)
                             .fixedSize(horizontal: true, vertical: false)
                             .zIndex(1)
@@ -520,13 +533,6 @@ private struct DulcetIOSShell: View {
     static let places: [DulcetSidebarDestination] = [.listenNow, .browse, .radio, .library, .search]
 
     private var compact: Bool { horizontalSizeClass == .compact }
-    /// Whether each place is a tab with its own navigation stack, rather than the detail column
-    /// of a split view that follows the selection.
-    private var usesTabStacks: Bool {
-        if #available(iOS 18.0, *) { return true }
-        return compact
-    }
-    private var usesSystemAccessory: Bool { if #available(iOS 26.1, *) { true } else { false } }
 
     var body: some View {
         // A concrete container keeps the UIKit presenter alive when its shell child changes.
@@ -563,15 +569,6 @@ private struct DulcetIOSShell: View {
             }
         }
 #endif
-        // Split-view destinations inherit from the split presentation owner, which is above
-        // its detail stack. Keep the existing player action and chrome available there too.
-        .environment(\.dulcetPageNowPlayingBar, DulcetOptionalNowPlayingBar(
-            store: store,
-            placement: usesSystemAccessory ? nil : .floating,
-            isSuppressed: store.selectedDestination == .nowPlaying,
-            drawsNotices: true,
-            onOpen: openPlayer
-        ))
         .environment(\.dulcetPlayerTransition, playerTransition)
         .background {
             DulcetPlayerPresenter(
@@ -595,8 +592,6 @@ private struct DulcetIOSShell: View {
         // The player carries its own while it is up; this one speaks for the shell under it.
         .dulcetPlaybackFeedback(store: store, isActive: !playerTransition.isPresented)
         .onAppear { DulcetPlayerFrameProbe.startIfRequested(); absorbNowPlayingDestination() }
-        // A search result opens inside Search when Search is a tab with its own stack.
-        .onChange(of: usesTabStacks, initial: true) { _, tabs in store.searchKeepsPages = tabs }
         .onChange(of: store.selectedDestination) { _, _ in absorbNowPlayingDestination() }
         .background {
             DulcetKeyboardShortcuts(store: store, onShowNowPlaying: openPlayer)
@@ -691,6 +686,52 @@ private struct DulcetKeyboardShortcuts: View {
     }
 }
 
+/// The system's iPad sidebar is as wide at every text size. At the largest one "Search" and a chosen
+/// "Library" no longer fit its line and broke inside the word, so the sidebar stops one size below.
+/// SwiftUI takes only the name and symbol of a tab's label, so the limit goes on the system's list,
+/// which is a new one each time the sidebar opens.
+@available(iOS 18.0, *)
+private struct DulcetSidebarTextLimit: View {
+    @Environment(\.tabBarPlacement) private var placement
+
+    var body: some View {
+        if placement == .sidebar { DulcetSidebarTextLimitView() }
+    }
+}
+
+private struct DulcetSidebarTextLimitView: UIViewRepresentable {
+    func makeUIView(context: Context) -> LimitView { LimitView() }
+    func updateUIView(_ view: LimitView, context: Context) {}
+
+    final class LimitView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            limitSidebar()
+            // The list can arrive with the page or just after it.
+            DispatchQueue.main.async { [weak self] in self?.limitSidebar() }
+        }
+
+        private func limitSidebar() {
+            var responder: UIResponder? = self
+            while let current = responder, !(current is UITabBarController) { responder = current.next }
+            guard let tabs = responder as? UITabBarController else { return }
+            limitLists(in: tabs.view, outside: tabs.selectedViewController?.view)
+        }
+
+        private func limitLists(in view: UIView, outside page: UIView?) {
+            guard view !== page else { return }
+            guard let list = view as? UICollectionView else {
+                view.subviews.forEach { limitLists(in: $0, outside: page) }
+                return
+            }
+            guard list.maximumContentSizeCategory != .accessibilityExtraExtraLarge else { return }
+            list.maximumContentSizeCategory = .accessibilityExtraExtraLarge
+            list.collectionViewLayout.invalidateLayout()
+        }
+    }
+}
+
 /// Native tab chrome owns the accessory and adapts to a sidebar on iPad.
 private struct DulcetCompactShell: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -750,6 +791,7 @@ private struct DulcetCompactShell: View {
             ForEach(places.filter { $0 != .search }) { destination in
                 Tab(value: destination) {
                     tabPage(destination, systemAccessory: hasSystemAccessory)
+                        .background { DulcetSidebarTextLimit() }
                 } label: { tabLabel(destination) }
             }
             Tab(value: DulcetSidebarDestination.search, role: usesInlineSearch ? nil : .search) {
@@ -757,6 +799,7 @@ private struct DulcetCompactShell: View {
                     tabPage(.search, systemAccessory: hasSystemAccessory)
                 } else {
                     tabPage(.search, systemAccessory: hasSystemAccessory)
+                        .background { DulcetSidebarTextLimit() }
                         // The search field belongs to this stack. A searchable ancestor
                         // also installs an inactive field on restored content tabs.
                         .searchable(text: searchText, isPresented: $searchPresented,
@@ -914,8 +957,7 @@ private struct DulcetCompactShell: View {
 /// One navigation stack showing a destination, with library pages pushed onto it.
 ///
 /// In a tab, `tab` names the destination this stack belongs to. Listen Now, Library and Browse
-/// push reader pages, and so does Search where the store's `searchKeepsPages` is on (the tab
-/// bar): a result opens inside Search and Back returns to the same results. Each destination's
+/// push reader pages, and so does Search, whose store keeps its pages (`searchKeepsPages`): a result opens inside Search and Back returns to the same results. Each destination's
 /// stack is kept by the store (`readerPath(for:)`, or `libraryPath` without the reader), which
 /// outlives the stack: a tab switched away from and back, or a split view's detail rebuilt for
 /// another destination, shows the pages it was left on.
@@ -947,15 +989,20 @@ struct DulcetDestinationStack: View {
         var destination: DulcetSidebarDestination
         var generation: Int
         var enabled: Bool
+        var row: DulcetReaderRoute?
     }
     private typealias ReaderPresentation = DulcetReaderStackPresentation<DulcetReaderRoute, ReaderContext>
     @State private var readerPresentation = ReaderPresentation()
 
     private var readerRequest: ReaderPresentation.Request {
         .init(context: .init(destination: destination, generation: store.librarySession?.readerGeneration ?? 0,
-                             enabled: usesReaderStack),
-              path: usesReaderStack ? store.readerPath(for: destination) : [])
+                             enabled: usesReaderStack, row: sidebarRow),
+              path: usesReaderStack ? Array(store.readerPath(for: destination).dropFirst(sidebarRow == nil ? 0 : 1)) : [])
     }
+
+    /// The Library row the sidebar has lit, where the sidebar lists Library's pages. The row's page is
+    /// the stack's root, not a page pushed on one, so it has no Back.
+    private var sidebarRow: DulcetReaderRoute? { destination == .library ? store.libraryRow : nil }
 
     private var destination: DulcetSidebarDestination { tab ?? store.selectedDestination }
     private var showing: Bool { tab.map { $0 == store.selectedDestination } ?? true }
@@ -974,7 +1021,7 @@ struct DulcetDestinationStack: View {
 
     /// Whether the stack shows its root, with no page pushed on it.
     private var showsRoot: Bool {
-        if usesReader { return store.readerPath.isEmpty }
+        if usesReader { return store.readerPath.count <= (sidebarRow == nil ? 0 : 1) }
         if usesReaderStack { return store.readerPath(for: destination).isEmpty }
         return libraryPath.wrappedValue.isEmpty
     }
@@ -985,7 +1032,11 @@ struct DulcetDestinationStack: View {
         // retained tab must keep the navigation owner even while those children change.
         NavigationStack(path: usesReaderStack ? readerPath : snapshotPath) {
             ZStack {
-                if usesReader {
+                if let sidebarRow {
+                    DulcetReaderRouteView(route: sidebarRow)
+                        .environment(\.dulcetReaderPage, sidebarRow)
+                        .id(sidebarRow)
+                } else if usesReader {
                     if destination == .listenNow {
                         DulcetListenNowView().environment(\.dulcetListenNowZoom, listenNowZoom)
                             .onPreferenceChange(DulcetListenNowShelfItems.self) { items in
@@ -1002,6 +1053,9 @@ struct DulcetDestinationStack: View {
                 }
             }
             .modifier(DulcetAccountToolbar(isEnabled: showsRoot))
+#if os(macOS)
+            .modifier(DulcetMacPlayerBackButton(store: store))
+#endif
             .modifier(DulcetRootTitle(isEnabled: usesReader))
             .allowsHitTesting(showing)
             .modifier(bar(drawsNotices: showing && showsRoot))
@@ -1009,8 +1063,6 @@ struct DulcetDestinationStack: View {
                 stackPage(path)
             }
         }
-        // Concrete NavigationLink destinations need the same page chrome as store routes.
-        .environment(\.dulcetPageNowPlayingBar, bar(drawsNotices: showing))
         // The split detail keeps its navigation owner when a destination changes. Recreating
         // it with an already-pushed path causes SwiftUI to write its initial [] over that push.
         .onAppear(perform: retainLibrary)
@@ -1035,12 +1087,16 @@ struct DulcetDestinationStack: View {
 
     private var readerPath: Binding<[StackRoute]> {
         let stackDestination = destination
+        let stackRow = sidebarRow
         return Binding(
-            get: { readerPresentation.displayedPath(for: readerRequest).map(StackRoute.reader) },
+            get: {
+                readerPresentation.displayedPath(for: readerRequest, showsAnyContextAtOnce: store.sidebarListsLibrary)
+                    .map(StackRoute.reader)
+            },
             set: { path in
                 // A departing Library stack must not pop the page after Search takes its place.
                 store.navigationBindingReceipt("DulcetDestinationStack.readerPath[\(stackDestination)]", oldPath: String(describing: store.readerPath(for: stackDestination)), newPath: String(describing: path), outcome: store.selectedDestination == stackDestination ? "received" : "guard-dropped:destination")
-                guard store.selectedDestination == stackDestination else { return }
+                guard store.selectedDestination == stackDestination, sidebarRow == stackRow else { return }
                 let routes: [DulcetReaderRoute] = path.compactMap { if case let .reader(route) = $0 { route } else { nil } }
                 guard routes.count == path.count else {
                     store.navigationBindingReceipt("DulcetDestinationStack.readerPath", oldPath: String(describing: store.readerPath), newPath: String(describing: path), outcome: "guard-dropped:route-type")
@@ -1050,7 +1106,8 @@ struct DulcetDestinationStack: View {
                 store.navigationBindingReceipt("DulcetDestinationStack.wrote[\(stackDestination)]",
                     oldPath: String(describing: readerPresentation.request?.path), newPath: String(describing: routes),
                     outcome: "accepted=\(accepted);presented=\(readerPresentation.presentedRoutes);replay=\(String(describing: readerPresentation.pendingReplay))")
-                store.receiveReaderPathFromStack(to: routes, presentedRoutes: readerPresentation.presentedRoutes)
+                store.receiveReaderPathFromStack(to: (stackRow.map { [$0] } ?? []) + routes,
+                                                 presentedRoutes: readerPresentation.presentedRoutes)
             }
         )
     }
@@ -1141,38 +1198,6 @@ struct DulcetDestinationStack: View {
                 store.popLibrary(to: path)
             }
         )
-    }
-}
-
-private struct DulcetPageNowPlayingBarKey: EnvironmentKey {
-    static let defaultValue: DulcetOptionalNowPlayingBar? = nil
-}
-
-private extension EnvironmentValues {
-    var dulcetPageNowPlayingBar: DulcetOptionalNowPlayingBar? {
-        get { self[DulcetPageNowPlayingBarKey.self] }
-        set { self[DulcetPageNowPlayingBarKey.self] = newValue }
-    }
-}
-
-extension View {
-    /// Gives a concrete destination the shell's existing transport and player action.
-    func dulcetPageNowPlayingBar() -> some View {
-        modifier(DulcetInheritedNowPlayingBar())
-    }
-}
-
-private struct DulcetInheritedNowPlayingBar: ViewModifier {
-    @Environment(\.dulcetPageNowPlayingBar) private var bar
-
-    func body(content: Content) -> some View {
-        Group {
-            if let bar { content.modifier(bar) }
-            else { content }
-        }
-        .onChange(of: bar?.store.showsNowPlayingBar, initial: true) { _, required in
-            DulcetUIProofMarkers.detail("pageBar", context: "present=\(bar != nil) required=\(required == true) suppressed=\(bar?.isSuppressed == true) placement=\(String(describing: bar?.placement))")
-        }
     }
 }
 
@@ -1320,15 +1345,14 @@ enum DulcetSidebarSelection: Hashable {
     }
 }
 
+#if os(iOS)
+/// An iPad's sidebar. The Mac's is ``DulcetMacSidebar``.
 struct DulcetSidebar: View {
     @Bindable var store: DulcetPresentationStore
-    /// The rows to show. The Mac lists Now Playing as a place; iOS presents it over the content
-    /// from the now-playing bar instead, and leaves it out.
-    var destinations: [DulcetSidebarDestination] = [.listenNow, .browse, .radio, .library, .search, .nowPlaying, .settings]
+    /// The rows to show. Now Playing is presented over the content from the now-playing bar, and
+    /// has none.
+    let destinations: [DulcetSidebarDestination]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-#if os(macOS)
-    @Environment(\.openSettings) private var openSettings
-#endif
 
     /// The column takes more room at the accessibility text sizes: at the default width the rows'
     /// labels wrapped inside words ("Li-brary").
@@ -1360,21 +1384,12 @@ struct DulcetSidebar: View {
                     if destinations.contains(.search) {
                         sidebarRow(DulcetStrings.search, symbol: DulcetSidebarDestination.search.symbolName, destination: .search)
                     }
-                    if destinations.contains(.nowPlaying) {
-                        sidebarRow(DulcetStrings.nowPlaying, symbol: DulcetSidebarDestination.nowPlaying.symbolName, destination: .nowPlaying)
-                    }
                 }
 
             }
             .listStyle(.sidebar)
 
-            // With no server, the Account row and the page itself say so; a footer would only
-            // repeat them, so the sidebar ends at its list, as Music's does.
-            if showsServerStatus {
-                Divider()
-                serverStatus
-                    .padding(DulcetSpacing.sm)
-            }
+            DulcetSidebarServerStatus(store: store)
         }
         .navigationSplitViewColumnWidth(
             min: columnWidth.min,
@@ -1397,28 +1412,18 @@ struct DulcetSidebar: View {
     // navigation path after the selection setter returns. That erased a route the setter
     // had just opened (the opt-in NAV receipt records the subsequent [] binding write).
     // The store owns navigation; these rows are explicit actions with the same selected
-    // appearance and accessibility state. AppKit's native source-list selection remains.
-    private var listSelection: Binding<DulcetSidebarSelection?>? {
-#if os(iOS)
-        nil
-#else
-        selection
-#endif
-    }
+    // appearance and accessibility state.
+    private var listSelection: Binding<DulcetSidebarSelection?>? { nil }
 
     @ViewBuilder private func sidebarChoice<Content: View>(
         _ choice: DulcetSidebarSelection, @ViewBuilder label: () -> Content
     ) -> some View {
-#if os(iOS)
         Button { selection.wrappedValue = choice } label: {
             label().frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .listRowBackground(selection.wrappedValue == choice ? Color.dulcetControl : Color.clear)
         .accessibilityAddTraits(selection.wrappedValue == choice ? .isSelected : [])
-#else
-        label().tag(choice)
-#endif
     }
 
     private var selection: Binding<DulcetSidebarSelection?> {
@@ -1443,6 +1448,22 @@ struct DulcetSidebar: View {
                 }
             }
         )
+    }
+}
+#endif
+
+/// The server and whether it answers, at the foot of the sidebar. With no server, the Account row and
+/// the page itself say so; a footer would only repeat them, so the sidebar ends at its list, as Music's
+/// does.
+struct DulcetSidebarServerStatus: View {
+    let store: DulcetPresentationStore
+
+    var body: some View {
+        if showsServerStatus {
+            Divider()
+            serverStatus
+                .padding(DulcetSpacing.sm)
+        }
     }
 
     private var showsServerStatus: Bool {

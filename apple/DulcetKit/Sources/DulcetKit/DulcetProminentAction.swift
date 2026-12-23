@@ -157,6 +157,9 @@ struct DulcetHeaderPlayAction: View {
                 controlSize: collectionControlSize,
                 action: action
             )
+#if os(iOS)
+            .labelStyle(DulcetCollectionPlayLabelStyle())
+#endif
         } else {
             Button(action: action) {
                 Label(shownTitle, systemImage: shownSymbol)
@@ -179,6 +182,34 @@ struct DulcetHeaderPlayAction: View {
 #endif
     }
 }
+
+#if os(iOS)
+/// Play and Pause with the mark beside the word, as Music sets them. A detail header is a `List`
+/// cell, where the system's label style puts the mark in the wide icon column list rows share.
+/// The label is as wide as the wider of the two, so pressing the button does not resize it.
+private struct DulcetCollectionPlayLabelStyle: LabelStyle {
+    @ScaledMetric(relativeTo: .body) private var gap = DulcetMetrics.playLabelGap
+
+    func makeBody(configuration: Configuration) -> some View {
+        ZStack {
+            Group {
+                pair(Image(systemName: "play.fill"), Text(DulcetStrings.play))
+                pair(Image(systemName: "pause.fill"), Text(DulcetStrings.pause))
+            }
+            .hidden()
+            .accessibilityHidden(true)
+            pair(configuration.icon, configuration.title)
+        }
+    }
+
+    private func pair(_ icon: some View, _ title: some View) -> some View {
+        HStack(spacing: gap) {
+            icon.accessibilityHidden(true)
+            title
+        }
+    }
+}
+#endif
 
 /// Shuffle has its own label on Mac and TV. The recognizable symbol gets a touch target and
 /// a spoken label on iPhone and iPad.

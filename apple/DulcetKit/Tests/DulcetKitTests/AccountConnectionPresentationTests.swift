@@ -443,6 +443,16 @@ func playbackSurfaceIntentsReachTheSinglePlaybackControllerBoundary() throws {
     #expect(libraryIntent.startIndex == nil)
     #expect(libraryIntent.shuffle)
 
+    // A tap in Songs, the server's or a picked library's: the song with those around it.
+    let songs = (0 ..< 2_000).map { index in
+        DulcetTrack(id: .init(providerInstanceID: "server", rawID: "s\(index)"), title: "Song", credits: [], albumTitle: nil,
+            duration: .seconds(1), mediaSourceID: nil, artwork: DulcetArtwork(seed: "s", palette: .indigoCoral))
+    }
+    store.playSong(songs[1_000], inSongs: songs, sourceName: "Songs")
+    let songIntent = try #require(playback.queueIntents.last)
+    #expect(songIntent.tracks.map(\.id) == songs[900 ..< 1_500].map(\.id))
+    #expect(songIntent.startIndex == 100)
+
     store.selectDestination(.library)
     libraryBrowser.complete(.loaded(musicFolders: [], artists: [], albums: [album]))
     store.selectAlbum(album.id)
@@ -2028,7 +2038,7 @@ func aRowsDownloadStateFollowsTheControllerAndIsRedrawnWhenItChanges() {
 }
 
 @MainActor
-private final class ControlledAccountConnector: DulcetAccountConnecting {
+final class ControlledAccountConnector: DulcetAccountConnecting {
     let operation = ControlledAccountOperation()
     private(set) var requests: [DulcetAccountConnectRequest] = []
     private var completion: (@MainActor (DulcetAccountConnectOutcome) -> Void)?
@@ -2049,7 +2059,7 @@ private final class ControlledAccountConnector: DulcetAccountConnecting {
 }
 
 @MainActor
-private final class ControlledAccountOperation: DulcetAccountConnectOperation {
+final class ControlledAccountOperation: DulcetAccountConnectOperation {
     private(set) var cancelCount = 0
 
     func cancel() {
@@ -4312,7 +4322,7 @@ func aFailedTracksBarKeepsOneLineEachAtAnyWidth() {
     playback.publish(failure(entry: "entry:1", attempt: "attempt:1", canSkip: true))
     #expect(store.snapshot.playbackFailed)
     func height(width: CGFloat) -> CGFloat {
-        let host = NSHostingView(rootView: DulcetNowPlayingBar(store: store, style: .compact, onOpen: {})
+        let host = NSHostingView(rootView: DulcetNowPlayingBar(store: store, onOpen: {})
             .environment(store)
             .frame(width: width))
         host.frame = NSRect(x: 0, y: 0, width: width, height: 400)

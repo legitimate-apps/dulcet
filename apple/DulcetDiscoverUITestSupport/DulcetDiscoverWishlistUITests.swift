@@ -34,14 +34,15 @@ import UIKit
         XCTAssertEqual(ack["armed"] as? Bool, true)
         return try XCTUnwrap(ack["revision"] as? Int)
     }
-    func effect(_ name: String, revision: Int, flag: String? = nil) throws {
-        let deadline = Date().addingTimeInterval(15)
+    func effect(_ name: String, revision: Int, flag: String? = nil, endpoint: String? = nil, timeout: TimeInterval = 15) throws {
+        let deadline = Date().addingTimeInterval(timeout)
         var state: [String: Any] = [:]
         var witnessed = false
         repeat {
             state = try control("state")
             let effects = try XCTUnwrap(state["effects"] as? [[String: Any]])
-            witnessed = effects.contains { $0["scenario"] as? String == name && $0["revision"] as? Int == revision && (flag == nil || $0[flag!] as? Bool == true) }
+            witnessed = effects.contains { $0["scenario"] as? String == name && $0["revision"] as? Int == revision && (flag == nil || $0[flag!] as? Bool == true)
+                && (endpoint == nil || $0["endpoint"] as? String == endpoint) }
             if witnessed { break }
             Thread.sleep(forTimeInterval: 0.05)
         } while Date() < deadline
@@ -141,7 +142,9 @@ import UIKit
         let reset = try control("reset", [:])
         XCTAssertEqual(reset["reset"] as? Bool, true)
     }
-    override func tearDownWithError() throws { XCUIApplication().terminate() }
+    override func tearDownWithError() throws { putWindowBack(); XCUIApplication().terminate() }
+    /// Runs after every test, failed ones too, while the app is still open.
+    func putWindowBack() {}
     func activate(_ element: XCUIElement) {
 #if os(macOS)
         element.click()
@@ -509,12 +512,18 @@ import UIKit
                     if visible.isEmpty {
                         scrollContent(up: target.midY > top, nodes: nodes)
                     } else {
-                        let origin = app.coordinate(withNormalizedOffset: .zero)
+                        // The snapshot counts from the window, and a resized iPad window can sit
+                        // anywhere on the screen, so the tap has to count from the window too.
+                        var base: XCUIElement = app
+#if os(iOS)
+                        if UIDevice.current.userInterfaceIdiom == .pad { base = app.windows.firstMatch }
+#endif
+                        let origin = base.coordinate(withNormalizedOffset: .zero)
                         origin.withOffset(CGVector(dx: visible.midX - root.frame.minX,
                                                    dy: visible.midY - root.frame.minY)).tap()
                     }
                 } else if libraryTabSelected,
-                          nodes.contains(where: { $0.elementType == .navigationBar && $0.identifier == "Library" }),
+                          nodes.contains(where: { $0.elementType == .navigationBar && ["Library", "My Library"].contains($0.identifier) }),
                           ProcessInfo.processInfo.systemUptime - started >= 5,
                           lazyRowScrolls < 6 {
                     // The Library Form only materializes nearby rows. Its reserved error status
@@ -953,16 +962,16 @@ import UIKit
         let edition = app.descendants(matching: .any)["discover.edition"].firstMatch
         XCTAssertTrue(edition.exists); activate(edition)
 #if os(macOS)
-        let later = app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "2026-02-01")).firstMatch
+        let later = app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "Feb 1, 2026")).firstMatch
 #else
-        let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "2026-02-01")).firstMatch
+        let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Feb\u{00A0}1,\u{00A0}2026")).firstMatch
 #endif
         XCTAssertTrue(later.waitForExistence(timeout: 10)); activate(later)
         for _ in 0..<30 {
-            if edition.value as? String == "2026-02-01 · 12 songs" { break }
+            if edition.value as? String == "Feb\u{00A0}1,\u{00A0}2026 · 12 songs" { break }
             Thread.sleep(forTimeInterval: 0.2)
         }
-        XCTAssertEqual(edition.value as? String, "2026-02-01 · 12 songs")
+        XCTAssertEqual(edition.value as? String, "Feb\u{00A0}1,\u{00A0}2026 · 12 songs")
         try capture("Album")
         let open = app.buttons["discover.openLibrary"].firstMatch
         reveal(open); XCTAssertTrue(open.exists); activate(open)
@@ -1274,10 +1283,10 @@ import UIKit
             XCTAssertFalse(wish.label.isEmpty)
             if variant == "largest" {
                 let edition = app.descendants(matching: .any)["discover.edition"].firstMatch
-                reveal(edition); XCTAssertTrue(edition.isHittable); activate(edition)
-                let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "2026-02-01")).firstMatch
+                reveal(edition, inViewport: true); XCTAssertTrue(edition.isHittable); activate(edition)
+                let later = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Feb\u{00A0}1,\u{00A0}2026")).firstMatch
                 XCTAssertTrue(later.waitForExistence(timeout: 10)); activate(later)
-                let selectedEdition = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "2026-02-01 · 12 songs"), object: edition)
+                let selectedEdition = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Feb\u{00A0}1,\u{00A0}2026 · 12 songs"), object: edition)
                 let editionResult = XCTWaiter.wait(for: [selectedEdition], timeout: 30)
                 if editionResult != .completed {
                     let hierarchy = XCTAttachment(string: app.debugDescription)
@@ -1336,9 +1345,48 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
 }
 @MainActor final class DulcetDiscoverWishlistIPadUITests: DulcetDiscoverWishlistProof {
     func testDiscoverShelvesEmptyCachedFailureAndNavidrome() throws { try shelvesEmptyFailureAndNavidrome() }
+    /// The simulator keeps a resized window for the next launch and the next test. A test that resizes it
+    /// calls this once its app is open: the test then starts full size, and puts that back however it ends.
+    private func useFullWindow() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        resizesWindow = true
+        widenWindow()
+    }
+    private var resizesWindow = false
+    override func putWindowBack() {
+        guard resizesWindow else { return }
+        if app.state != .runningForeground { app.activate() }
+        widenWindow()
+        XCUIDevice.shared.orientation = .portrait
+    }
+    /// Drags the bottom right corner to the screen's. The window grows evenly around its middle, so one
+    /// corner is enough. A window that is narrow in landscape looks full in portrait: turn first.
+    private func widenWindow() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        // SpringBoard reports the screen upright whichever way the device is turned.
+        let upright = XCUIApplication(bundleIdentifier: "com.apple.springboard").frame.size
+        let screen = CGSize(width: max(upright.width, upright.height), height: min(upright.width, upright.height))
+        let window = app.windows.firstMatch
+        let turned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.exists && window.frame.width > 0 && abs(window.frame.height - screen.height) <= 2
+        }, object: window)
+        _ = XCTWaiter.wait(for: [turned], timeout: 15)
+        for _ in 0..<3 where window.frame.width < screen.width - 2 {
+            let frame = window.frame
+            let origin = window.coordinate(withNormalizedOffset: .zero)
+            origin.withOffset(CGVector(dx: frame.width - 4, dy: frame.height - 4))
+                .press(forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: screen.width - 2 - frame.minX, dy: screen.height - 4 - frame.minY)))
+            let widened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in window.frame.width >= screen.width - 2 }, object: window)
+            _ = XCTWaiter.wait(for: [widened], timeout: 5)
+        }
+        XCTAssertGreaterThanOrEqual(window.frame.width, screen.width - 2, "The window must fill the screen again")
+        print("DISCOVER_FULL_WINDOW window=\(window.frame)")
+    }
     func testIPadDiscoverShelvesSidebarCompactResizeAndBack() throws {
         XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
-        XCUIDevice.shared.orientation = .landscapeLeft
+        useFullWindow()
         try shelvesMixedPagesPlaylistAndWishes()
         let id = "00000258-1111-4111-8111-111111111111"
         let window = app.windows.firstMatch
@@ -1357,18 +1405,235 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         try capture("Shelves-iPad-Compact-Back")
         XCUIDevice.shared.orientation = .portrait
     }
+    /// Drags the bottom right corner in, so the app gets the compact tab bar.
+    private func narrowWindow() {
+        let window = app.windows.firstMatch
+        let frame = window.frame
+        guard frame.width > 600 else { return }
+        let origin = window.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: frame.width - 4, dy: frame.height - 4))
+            .press(forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: 590, dy: frame.height - 20)))
+        let narrow = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.frame.width > 0 && window.frame.width <= 600
+        }, object: window)
+        XCTAssertEqual(XCTWaiter.wait(for: [narrow], timeout: 30), .completed, "The window must be narrow here")
+    }
+    /// Checks an open page narrow, wide, narrow again and, when asked, turned both ways while wide. Every loss is
+    /// noted and the tour goes on, so that one run tells which pages are lost and which way.
+    private func holds(_ name: String, turning: Bool = false, _ shows: @escaping () -> Bool) throws {
+        func check(_ size: String) throws {
+            let kept = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in shows() }, object: nil)
+            let ok = XCTWaiter.wait(for: [kept], timeout: size == "opened" ? 30 : 10) == .completed
+            print("DISCOVER_HOLD page=\(name) size=\(size) window=\(app.windows.firstMatch.frame.size) kept=\(ok)")
+            if !ok || size == "wide" || size == "narrow-again" { try capture("Hold-\(name)-\(size)" + (ok ? "" : "-LOST")) }
+            if !ok { lost.append(name + " " + size) }
+        }
+        narrowWindow(); try check("opened")
+        widenWindow(); try check("wide")
+        if turning {
+            XCUIDevice.shared.orientation = .portrait; try check("upright")
+            XCUIDevice.shared.orientation = .landscapeLeft; try check("turned-back")
+        }
+        narrowWindow(); try check("narrow-again")
+    }
+    private var lost: [String] = []
+    private func showsText(_ identifier: String, _ label: String) -> Bool {
+        let text = app.staticTexts[identifier].firstMatch
+        return text.exists && text.label == label && text.isHittable
+    }
+    private func showsResults(_ query: String, scope: String = "Everywhere") -> Bool {
+        let chosen = app.buttons[scope].firstMatch
+        let field = dulcetSearchField(in: app, identifier: "discover.query")
+        return chosen.exists && chosen.isSelected && field.exists && field.value as? String == query
+    }
+    private func firstSongId() throws -> String {
+        let list = try XCTUnwrap(rest("getAlbumList2", params: ["type": "alphabeticalByName", "size": "100"])["albumList2"] as? [String: Any])
+        let album = try XCTUnwrap((list["album"] as? [[String: Any]])?.first { $0["name"] as? String == "Fixture Album 00" }?["id"] as? String)
+        let songs = try XCTUnwrap((rest("getAlbum", params: ["id": album])["album"] as? [String: Any])?["song"] as? [[String: Any]])
+        return try XCTUnwrap(songs.first?["id"] as? String)
+    }
+    private func goBack() {
+        let back = app.navigationBars.buttons["BackButton"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 10) && back.isHittable); activate(back)
+    }
+    // SWEEP-TEMP
+    private func cpuSeconds() -> Double {
+        guard let pid = app.value(forKey: "processID") as? Int32 ?? (app.value(forKey: "processID") as? NSNumber)?.int32Value else { return -1 }
+        typealias F = @convention(c) (Int32, Int32, UnsafeMutableRawPointer) -> Int32
+        guard let s = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "proc_pid_rusage") else { return -1 }
+        var buf = [UInt64](repeating: 0, count: 64)
+        let rc = buf.withUnsafeMutableBytes { unsafeBitCast(s, to: F.self)(pid, 0, $0.baseAddress!) }
+        guard rc == 0 else { return -1 }
+        var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb)
+        return Double(buf[2] + buf[3]) * Double(tb.numer) / Double(tb.denom) / 1e9
+    }
+    private func rest(_ seconds: Double) -> Double {
+        let a = cpuSeconds(); Thread.sleep(forTimeInterval: seconds); let b = cpuSeconds()
+        return a < 0 || b < 0 ? -1 : (b - a) / seconds * 100
+    }
+    func testSweepStandard() throws { try sweep("light") }
+    func testSweepLargest() throws { try sweep("largest") }
+    private func sweep(_ size: String) throws {
+        useFullWindow()
+        try launch(variant: size, navigationReceipts: false)
+        continueAfterFailure = true
+        var loops: [String] = []
+        func measure(_ page: String) {
+            for width in ["narrow", "wide", "narrow-again"] {
+                if width == "wide" { widenWindow() } else { narrowWindow() }
+                Thread.sleep(forTimeInterval: 2)
+                var values = [rest(2)]; var moved = 0; var last = app.windows.firstMatch.screenshot().pngRepresentation
+                for dy in [90.0, 400, -250, 130, 60] {
+                    drag(dy); Thread.sleep(forTimeInterval: 1.5)
+                    var c = rest(2); if c > 60 { c = rest(4) }
+                    values.append(c)
+                    let now = app.windows.firstMatch.screenshot().pngRepresentation; if now != last { moved += 1 }; last = now
+                }
+                let bad = values.contains { $0 > 60 || $0 < 0 }
+                print("SWEEP \(size) \(page) \(width) w=\(Int(app.windows.firstMatch.frame.width)) moved=\(moved)/5 max=\(Int(values.max() ?? -1))% \(bad ? "LOOP" : "rest") \(values.map { Int($0) })")
+                if bad { loops.append(page + " " + width) }
+                try? capture("Sweep-\(size)-\(page)-\(width)")
+            }
+        }
+        narrowWindow(); try search(); measure("Everywhere-results")
+        try search(); activate(item("album", 200)); XCTAssertTrue(app.staticTexts["discover.album.title"].waitForExistence(timeout: 30))
+        measure("Everywhere-album")
+        narrowWindow(); wishlist(); measure("Wishlist")
+        XCTAssertEqual(loops, [])
+    }
+    private func drag(_ dy: Double) {
+        let w = app.windows.firstMatch, f = w.frame
+        let from = w.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.width * 0.6, dy: f.height * (dy > 0 ? 0.75 : 0.35)))
+        from.press(forDuration: 0.02, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -dy)), withVelocity: .default, thenHoldForDuration: 0.1)
+    }
+    func testIPadSearchAndLibraryPagesSurviveNarrowWideAndTurning() throws {
+        XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
+        useFullWindow()
+        try prepareOnce()
+        _ = try rest("createPlaylist", params: ["name": "Window Playlist", "songId": firstSongId()])
+        try launch(navigationReceipts: true)
+
+        // Search: the scope, the text and a page two levels deep.
+        narrowWindow(); try search()
+        _ = item("album", 200)
+        try holds("Search-results") { self.showsResults("Fixture") }
+        activate(item("artist", 100))
+        XCTAssertTrue(app.staticTexts["discover.artist.title"].waitForExistence(timeout: 30))
+        activate(item("album", 200))
+        try holds("Search-artist-album", turning: true) { self.showsText("discover.album.title", "Fixture Album 00") }
+        if app.staticTexts["discover.album.title"].exists {
+            goBack(); XCTAssertTrue(app.staticTexts["discover.artist.title"].waitForExistence(timeout: 15))
+            goBack(); XCTAssertTrue(item("album", 200).waitForExistence(timeout: 15))
+        } else { try search() }
+        XCTAssertTrue(showsResults("Fixture"), "Back must return to the same results")
+
+        // Everywhere's album opened from the server: a library page on Search's own stack.
+        activate(item("album", 200))
+        activate(app.buttons["discover.wish"].firstMatch); try waitForWish("Fixture Album 00", count: 1)
+        let open = app.buttons["discover.openLibrary"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 30)); reveal(open, inViewport: true); activate(open)
+        try holds("Search-server-album") { self.showsText("dulcet.album.title", "Fixture Album 00") }
+
+        // The other scope, with text typed and not submitted.
+        goBack(); goBack()
+        activate(app.buttons["Your server"].firstMatch)
+        let field = dulcetSearchField(in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 10)); activate(field)
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7) + "Fixt")
+        // The keyboard covers the corner that resizes the window.
+        let hide = app.keyboards.buttons["Hide keyboard"].firstMatch
+        if hide.waitForExistence(timeout: 5) { activate(hide); _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 10) }
+        try holds("Search-typed") { self.showsResults("Fixt", scope: "Your server") }
+
+        // Library, two levels deep: Wishlist, and an album opened from it.
+        wishlist(); activate(wishRow("Fixture Album 00").buttons["wishlist.metadata"].firstMatch)
+        try holds("Library-wishlist-album", turning: true) { self.showsText("discover.album.title", "Fixture Album 00") }
+        goBack(); XCTAssertTrue(app.buttons["wishlist.refresh"].firstMatch.waitForExistence(timeout: 15), "Back must return to Wishlist")
+
+        // A playlist from Library's own rows.
+        select("library")
+        let playlists = app.descendants(matching: .any)["dulcet.myLibrary.section.playlists"].firstMatch
+        if !playlists.waitForExistence(timeout: 5) { select("library") }
+        XCTAssertTrue(playlists.waitForExistence(timeout: 15)); reveal(playlists, inViewport: true); activate(playlists)
+        let playlist = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Window Playlist")).firstMatch
+        XCTAssertTrue(playlist.waitForExistence(timeout: 15)); activate(playlist)
+        try holds("Library-playlist") { self.app.buttons["dulcet.playlist.play"].firstMatch.isHittable && self.app.staticTexts["Window Playlist"].firstMatch.exists }
+
+        XCTAssertEqual(lost, [], "Every open page, scope and typed text must survive the window's sizes")
+    }
+    func testIPadNewHomeAndSheetsSurviveNarrowWideAndTurning() throws {
+        XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
+        useFullWindow()
+        try prepareOnce()
+        // Home draws only what the account has played.
+        _ = try rest("scrobble", params: ["id": firstSongId(), "submission": "true"])
+        try launch(navigationReceipts: true)
+
+        select("browse")
+        let card = app.buttons["dulcet.new.card.0"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 30)); activate(card)
+        let title = app.staticTexts["dulcet.album.title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 30))
+        let newTitle = title.label
+        try holds("New-album", turning: true) { self.showsText("dulcet.album.title", newTitle) }
+        activate(app.buttons["Fixture Artist"].firstMatch)
+        try holds("New-album-artist") { self.showsText("dulcet.artist.title", "Fixture Artist") }
+        goBack(); XCTAssertTrue(title.waitForExistence(timeout: 15), "Back must return to the album")
+        activate(app.buttons["dulcet.album.play"].firstMatch)
+        let player = app.buttons["dulcet.mini-player.open"].firstMatch
+        XCTAssertTrue(player.waitForExistence(timeout: 30))
+        select("listenNow")
+        let played = app.buttons["dulcet.library.album"].firstMatch
+        XCTAssertTrue(played.waitForExistence(timeout: 45)); activate(played)
+        XCTAssertTrue(title.waitForExistence(timeout: 30))
+        let homeTitle = title.label
+        try holds("Home-album") { self.showsText("dulcet.album.title", homeTitle) }
+
+        // The two sheets.
+        activate(player)
+        try holds("Now-Playing") { self.app.buttons["dulcet.now-playing.play-pause"].firstMatch.isHittable }
+        app.swipeDown(velocity: .fast)
+        if app.buttons["dulcet.now-playing.play-pause"].firstMatch.waitForExistence(timeout: 2), app.buttons["dulcet.now-playing.play-pause"].firstMatch.isHittable { app.swipeDown(velocity: .fast) }
+        select("settings")
+        try holds("Account") { self.app.buttons["dulcet.account.close"].firstMatch.isHittable }
+
+        XCTAssertEqual(lost, [], "Every open page and sheet must survive the window's sizes")
+    }
+    /// At the largest text a narrow window keeps Search's field in the page, so each change of width
+    /// builds Search anew.
+    func testIPadSearchAtTheLargestTextSurvivesNarrowWideAndTurning() throws {
+        XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
+        useFullWindow()
+        try launch(variant: "largest", navigationReceipts: true)
+        narrowWindow(); try search()
+        try holds("Search-results-largest") { self.showsResults("Fixture") }
+        if lost.contains(where: { $0.hasPrefix("Search-results") }) { try search() }
+        activate(item("album", 200))
+        try holds("Search-album-largest", turning: true) { self.showsText("discover.album.title", "Fixture Album 00") }
+        XCTAssertEqual(lost, [], "The scope, the typed text and the open page must survive the window's sizes")
+    }
     func testEverywhereQueryPagesAndHeldRouting() throws { try everywherePagesAndHeldRouting() }
     func testOfflineWishRelaunchRemoveAndScanArrival() throws { try offlineWishRelaunchRemoveAndScanArrival() }
     func testBusyStaleAndNavidromeControl() throws { try busyStaleAndNavidromeControl() }
     func testAccountSwitchAndIdentityReplacementFence() throws { try accountSwitchAndIdentityReplacementFence() }
     func testIPadSidebarSelectionSurvivesWishlistDetailAndResize() throws {
         XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
-        XCUIDevice.shared.orientation = .landscapeLeft
+        useFullWindow()
         try launch(navigationReceipts: true); try search(); activate(item("album", 200))
         _ = try scenario("offline")
         activate(app.buttons["discover.wish"].firstMatch)
         XCTAssertTrue(app.staticTexts["Not synced yet"].waitForExistence(timeout: 15))
         wishlist()
+        // The wish must stay removable when the server's features can't be read again. Coming back to
+        // the app makes it reconnect, which forgets the features and pings first. With that ping
+        // unanswered, the read that Refresh starts can only fail.
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 30) || app.state == .runningBackgroundSuspended)
+        let away = try scenario("offline")
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        try effect("offline", revision: away, endpoint: "ping", timeout: 60)
+        activate(app.buttons["wishlist.refresh"].firstMatch)
         let sidebar = app.descendants(matching: .any)["wishlist.destination"].firstMatch
         let detail = app.buttons["wishlist.refresh"].firstMatch
         if sidebar.exists, sidebar.isSelected {
@@ -1392,6 +1657,7 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
                       "A Wishlist metadata page keeps its native destination selected")
         let window = app.windows.firstMatch
         let original = window.frame
+        XCTAssertGreaterThan(original.width, 600, "The window must be wide here, or resizing it proves nothing")
         // Drag the native iPad window corner; a width assertion prevents rotation alone
         // from masquerading as a compact-window proof.
         let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -4, dy: -4))
@@ -1422,8 +1688,9 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         XCTAssertEqual(retained.identifier, pendingKey, "The same account's durable pending intent survives resize and Back")
         try capture("iPad-Compact-Wishlist")
         _ = try scenario("normal")
-        XCUIDevice.shared.orientation = .portrait
+        // Not turned first: the simulator keeps a size for each orientation, and upright it may be a wide one.
         try accessibilityVariants()
+        XCTAssertLessThanOrEqual(window.frame.width, 600, "The text sizes are for the narrow window")
     }
 }
 #endif

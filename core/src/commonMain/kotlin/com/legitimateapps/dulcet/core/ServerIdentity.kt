@@ -22,6 +22,8 @@ public object ServerIdentityPolicy {
     internal fun requiresDiscovery(previous: String, serverType: String): Boolean =
         decode(previous)?.let { it.first == serverType.trim().lowercase() && it.second.isNotEmpty() } == true
 
+    internal fun isDulcetServer(identity: String): Boolean = decode(identity)?.first in DULCET_SERVER_TYPES
+
     private fun decode(value: String): Pair<String, String>? = try {
         val parts = Json.parseToJsonElement(value).jsonArray
         if (parts.size != 2 || parts.any { !it.jsonPrimitive.isString }) null
@@ -44,8 +46,11 @@ public object SavedServerPolicy {
             !isServerReplacement(savedServerIdentity, connectedServerIdentity)
 }
 
-private const val SERVER_IDENTITY_CATEGORY = "account.serverIdentity"
-private const val SERVER_IDENTITY_KEY = "accepted"
+/** The envelope `type` Dulcet Server answers with, lowercased as an identity holds it. */
+internal val DULCET_SERVER_TYPES = setOf("dulcet", "dulcet server")
+
+internal const val SERVER_IDENTITY_CATEGORY = "account.serverIdentity"
+internal const val SERVER_IDENTITY_KEY = "accepted"
 
 /** Only accepted account negotiation writes this value; a reader can detect, never adopt a swap. */
 internal class ServerIdentityStore(private val database: DulcetDatabase) {

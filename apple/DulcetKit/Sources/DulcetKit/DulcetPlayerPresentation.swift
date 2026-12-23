@@ -21,7 +21,7 @@ final class DulcetPlayerTransition: NSObject, ObservableObject, UIViewController
     let morph = DulcetPlayerMorph()
     /// The playing track's cover at the best size already decoded, for the travelling copy.
     var artworkImage: () -> CGImage? = { nil }
-    @Published private var player: UIHostingController<AnyView>?
+    @Published private var player: DulcetPlayerHost?
     var isPresented: Bool { player != nil }
     private var regions = NSHashTable<DulcetPlayerGestureRegion>.weakObjects()
     private weak var sourceWindow: UIWindow?
@@ -102,7 +102,7 @@ final class DulcetPlayerTransition: NSObject, ObservableObject, UIViewController
             DulcetUIProofMarkers.record("player-open:modal-busy")
             return
         }
-        let host = UIHostingController(rootView: content())
+        let host = DulcetPlayerHost(rootView: content())
         host.modalPresentationStyle = .custom
         host.transitioningDelegate = self
         host.view.backgroundColor = .clear
@@ -121,6 +121,7 @@ final class DulcetPlayerTransition: NSObject, ObservableObject, UIViewController
     }
 
     private func beginTransition(presenting: Bool, interactive: Bool) {
+        player?.fillsWindow = false
         interaction = interactive ? UIPercentDrivenInteractiveTransition() : nil
         interaction?.completionCurve = .easeOut
         let window = sourceWindow ?? player?.view.window ?? presenter?.view.window
@@ -156,6 +157,8 @@ final class DulcetPlayerTransition: NSObject, ObservableObject, UIViewController
             player = nil
         } else if presenting && shouldClose {
             close()
+        } else {
+            player?.fillsWindow = true
         }
     }
 
@@ -356,6 +359,34 @@ private final class DulcetPlayerPan: UIPanGestureRecognizer {
         lastVelocity = distance / elapsed
         self.lastMove = (y, touch.timestamp)
     }
+}
+
+/// The player's page is dark in light and dark appearance alike, so the status bar over it is
+/// always light. A custom presentation leaves the status bar to the controller behind it unless the
+/// presented one asks for it, and the shell behind leaves the choice to the system, which judged the
+/// player's colours by itself: black over a mid-tone cover, and black over the leading half alone
+/// beside an open iPad sidebar (OBSERVED on iOS 27.0).
+final class DulcetPlayerHost: UIHostingController<AnyView> {
+    /// While the player grows or shrinks, the page behind it still shows at the top of the window
+    /// and the system goes on choosing.
+    var fillsWindow = false {
+        didSet {
+            guard fillsWindow != oldValue else { return }
+            UIView.animate(withDuration: 0.2) { self.setNeedsStatusBarAppearanceUpdate() }
+        }
+    }
+
+    override init(rootView: AnyView) {
+        super.init(rootView: rootView)
+        modalPresentationCapturesStatusBarAppearance = true
+    }
+
+    @available(*, unavailable)
+    required dynamic init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { fillsWindow ? .lightContent : .default }
+    /// The navigation stack inside would answer for its own bar.
+    override var childForStatusBarStyle: UIViewController? { nil }
 }
 
 @MainActor

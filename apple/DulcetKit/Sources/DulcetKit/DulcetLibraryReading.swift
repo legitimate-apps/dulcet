@@ -1357,6 +1357,9 @@ public final class DulcetLibraryWindowModel {
     /// rows arrive above what is on screen (§16.12's rebase).
     public private(set) var anchorRequest: DulcetListAnchorRequest?
 
+#if os(macOS)
+    @ObservationIgnored private var scrollsAsked = 0
+#endif
     @ObservationIgnored private weak var session: DulcetLibrarySession?
     @ObservationIgnored private var subscription: (any DulcetLibraryWindowSubscribing)?
     @ObservationIgnored private var subscribedGeneration: Int?
@@ -1486,6 +1489,22 @@ public final class DulcetLibraryWindowModel {
         if row.views <= 0 { rowFrames[id] = nil }
         scheduleViewport()
     }
+
+#if os(macOS)
+    /// Asks the page to scroll to a row it has.
+    func scroll(to id: DulcetProviderItemID) {
+        scrollsAsked += 1
+        anchorRequest = DulcetListAnchorRequest(id: id, sequence: -scrollsAsked, isChosen: true)
+    }
+
+    /// A table says at once which rows it shows, and holds its own place when rows arrive above them.
+    func showsRows(_ rows: Range<Int>) {
+        guard let items = window?.items else { return }
+        visible = Dictionary(rows.clamped(to: items.indices).map { (items[$0].id, VisibleRow(index: $0, views: 1)) },
+                             uniquingKeysWith: { first, _ in first })
+        scheduleViewport()
+    }
+#endif
 
     func rowMoved(id: DulcetProviderItemID?, to frame: CGRect?) {
         guard let id else { return }
