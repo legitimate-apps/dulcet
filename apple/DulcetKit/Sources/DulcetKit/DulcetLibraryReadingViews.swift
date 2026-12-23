@@ -3360,15 +3360,13 @@ struct DulcetReaderArtistPage: View {
 #endif
         }
 #if !os(tvOS)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                // Built from a title, as the playlist page's is: a Mac menu with a custom label
-                // reached accessibility as no element at all.
-                Menu(DulcetStrings.more, systemImage: "ellipsis") { DulcetReaderItemMenuItems(item: header) }
-                    .dulcetToolbarMenuTint()
-                    .accessibilityLabel(DulcetStrings.more)
-                    .accessibilityIdentifier("dulcet.artist.more")
-            }
+        .dulcetPageBarItem(.more) {
+            // Built from a title, as the playlist page's is: a Mac menu with a custom label
+            // reached accessibility as no element at all.
+            Menu(DulcetStrings.more, systemImage: "ellipsis") { DulcetReaderItemMenuItems(item: header) }
+                .dulcetToolbarMenuTint()
+                .accessibilityLabel(DulcetStrings.more)
+                .accessibilityIdentifier("dulcet.artist.more")
         }
 #endif
     }

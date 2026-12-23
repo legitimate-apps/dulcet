@@ -357,6 +357,8 @@ private struct TwoPages: View {
     #expect(albums.stringValue.isEmpty)
     #expect(window.toolbar?.items.elementsEqual(items, by: ===) == true)
     #expect(window.titleVisibility == .hidden)
-    #expect(items.suffix(3).first?.itemIdentifier == .flexibleSpace, "without a title the buttons would go to the left edge")
+    // The page's own items have a UUID for a name.
+    let first = try #require(items.firstIndex { UUID(uuidString: $0.itemIdentifier.rawValue) != nil })
+    #expect(items[max(0, first - 1)].itemIdentifier == .flexibleSpace, "without a title the buttons would go to the left edge")
 }
 #endif
