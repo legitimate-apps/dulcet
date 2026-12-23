@@ -1,0 +1,97 @@
+#if os(macOS)
+import AppKit
+import Testing
+@testable import DulcetKit
+
+/// The rules behind the Mac's song lists that a break would hide: who gets Space, and what the
+/// selection does. Clicks and arrow keys need a running app, so they are not driven here.
+@Suite(.serialized)
+@MainActor
+struct MacSongRowTests {
+    @Test
+    func playStartsTheSelectedSongAndTheSelectionGoesWithThePage() {
+        let store = DulcetPresentationStore(source: DulcetDeterministicDataSource())
+        let song = DulcetProviderItemID(providerInstanceID: "fixture", rawID: "song")
+        var played = 0
+        store.songSelection.select(.init(song: song, index: 1)) { played += 1 }
+        #expect(played == 0, "Selecting a song must not play it")
+        #expect(store.songSelection.canPlaySelected)
+        store.songSelection.playSelected()
+        #expect(played == 1)
+
+        store.selectDestination(.radio)
+        #expect(store.songSelection.selected == nil)
+        store.songSelection.playSelected()
+        #expect(played == 1, "A song on a page that was left must not start")
+    }
+
+    @Test
+    func spaceReachesThePlaybackMenuExceptFromATextFieldOrAControlReachedWithTab() throws {
+        // The application first: a window made before it is unknown to it.
+        let application = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let (space, list, text, button) = (DulcetMacSpaceKeyView(), NSOutlineView(), NSTextView(), FocusedControl())
+        [space, list, text, button].forEach { window.contentView?.addSubview($0) }
+        let menu = PlaybackMenu()
+        let before = application.mainMenu
+        application.mainMenu = menu.bar
+        defer { application.mainMenu = before }
+
+        /// Whether the menu took the key.
+        func press(_ characters: String, isRepeat: Bool = false) throws -> Bool {
+            space.handle(try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: isRepeat,
+                keyCode: characters == " " ? 49 : characters == "\t" ? 48 : 0
+            ))) == nil
+        }
+
+        #expect(window.makeFirstResponder(list))
+        #expect(try press(" "))
+        #expect(menu.presses == 1)
+        #expect(try press(" ", isRepeat: true))
+        #expect(menu.presses == 1, "Holding Space down is one press")
+        #expect(try !press("a"), "Letters stay with the list's type-to-select")
+
+        #expect(window.makeFirstResponder(text))
+        #expect(try !press(" "), "A space typed into a text field must stay there")
+        #expect(menu.presses == 1)
+
+        #expect(window.makeFirstResponder(button))
+        #expect(try press(" "), "A control that was given the keyboard as its page opened must not take Space")
+        #expect(menu.presses == 2)
+        #expect(try !press("\t"))
+        #expect(try !press(" "), "Space presses the control Tab reached")
+        #expect(try !press("a"))
+        #expect(try press(" "))
+        #expect(menu.presses == 3)
+    }
+}
+
+private final class FocusedControl: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
+@MainActor
+private final class PlaybackMenu: NSObject {
+    let bar = NSMenu()
+    var presses = 0
+
+    override init() {
+        super.init()
+        let playback = NSMenu(title: "Playback")
+        let item = NSMenuItem(title: "Play", action: #selector(play), keyEquivalent: " ")
+        item.keyEquivalentModifierMask = []
+        item.target = self
+        playback.addItem(item)
+        let holder = NSMenuItem(title: "Playback", action: nil, keyEquivalent: "")
+        holder.submenu = playback
+        bar.addItem(holder)
+    }
+
+    @objc private func play() { presses += 1 }
+}
+#endif

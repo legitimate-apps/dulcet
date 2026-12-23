@@ -299,6 +299,7 @@
 "player.remaining" = "Remaining";
 "player.elapsed" = "Elapsed";
 "menu.search" = "Search Library";
+"menu.goToCurrentSong" = "Go to Current Song";
 "menu.showNowPlaying" = "Show Now Playing";
 "menu.go" = "Go";
 "menu.back" = "Back";
