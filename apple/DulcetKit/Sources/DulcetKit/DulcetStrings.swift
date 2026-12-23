@@ -14,9 +14,9 @@ enum DulcetStrings {
     static let clearCacheTitle = text("offline.clear.title", "Clear Streaming Cache?")
     static let clearCacheBody = text("offline.clear.body", "Downloaded music stays on this device.")
     static let appName = text("app.name", "Dulcet")
-    static let addToLibrary = text("action.library.add", "Add to Library")
-    static let removeFromLibrary = text("action.library.remove", "Remove from Library")
-    static let removeAlbumFromLibrary = text("action.library.removeAlbum", "Remove Album from Library")
+    static let addToLibrary = text("action.library.add", "Add to My Library")
+    static let removeFromLibrary = text("action.library.remove", "Remove from My Library")
+    static let removeAlbumFromLibrary = text("action.library.removeAlbum", "Remove Album from My Library")
     static let myLibraryRefresh = text("myLibrary.refresh", "Refresh Library")
     static let myLibraryRefreshFailedTitle = text("myLibrary.refreshFailedTitle", "Couldn\u{2019}t Refresh")
     static func myLibraryRefreshFailed(_ phrase: String) -> String {

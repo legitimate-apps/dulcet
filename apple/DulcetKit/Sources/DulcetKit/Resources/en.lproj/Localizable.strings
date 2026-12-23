@@ -449,9 +449,9 @@
 "reader.seeAll" = "See All";
 "reader.signOut.title" = "Changes Not Sent";
 
-"action.library.add" = "Add to Library";
-"action.library.remove" = "Remove from Library";
-"action.library.removeAlbum" = "Remove Album from Library";
+"action.library.add" = "Add to My Library";
+"action.library.remove" = "Remove from My Library";
+"action.library.removeAlbum" = "Remove Album from My Library";
 "myLibrary.songs" = "Songs";
 "myLibrary.title" = "My Library";
 "serverLibrary.title" = "Server Library";
@@ -597,10 +597,10 @@
 "libraryDepth.libraryDiscography" = "Discography · Newest First";
 "libraryDepth.libraryNoReleaseTypes" = "With no server release types, one to six songs appear under Singles & EPs; larger releases appear under Albums.";
 "libraryDepth.libraryServerCatalog" = "Server Catalog";
-"libraryDepth.libraryBrowseHint" = "Browse all music on your server. Use Add to Library to keep favorites in your personal collection.";
+"libraryDepth.libraryBrowseHint" = "Browse all music on your server. Use Add to My Library to keep favorites in your personal collection.";
 "libraryDepth.libraryPersonalTitle" = "My Library";
 "libraryDepth.libraryPersonalHint" = "Your personal collection from the server catalog.";
-"libraryDepth.libraryPersonalEmpty" = "My Library is your personal collection. Browse the server catalog, open an album, artist or song, then choose Add to Library. Adding an album also adds its songs. Downloads and pins are separate and stay on this device.";
+"libraryDepth.libraryPersonalEmpty" = "My Library is your personal collection. Browse the server catalog, open an album, artist or song, then choose Add to My Library. Adding an album also adds its songs. Downloads and pins are separate and stay on this device.";
 "libraryDepth.libraryShufflePersonal" = "Shuffle My Library";
 "libraryDepth.searchRecentTitle" = "Recent Searches";
 "libraryDepth.searchRecentClear" = "Clear";

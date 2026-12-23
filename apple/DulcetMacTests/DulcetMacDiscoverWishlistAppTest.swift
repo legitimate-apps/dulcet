@@ -237,11 +237,11 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
             try app.press(album, named: "Album")
             // The album exposes membership in its native toolbar More menu.
             // Finding a menu item in the closed window hierarchy can never witness it.
-            let offered = try await app.chooseMenuItem("Add to Library", described: "album membership") {
+            let offered = try await app.chooseMenuItem("Add to My Library", described: "album membership") {
                 let more = try await app.windowElement(identifiedBy: "dulcet.album.more", timeout: .seconds(20))
                 try app.press(more, named: "Album More")
             }
-            XCTAssertTrue(offered.contains("Add to Library"), "The album menu must offer the membership action")
+            XCTAssertTrue(offered.contains("Add to My Library"), "The album menu must offer the membership action")
             try await waitUntil(timeout: .seconds(20), "album added") { !app.session.myLibrary.albums.isEmpty }
             let personalSeed = try await control("populate-personal", [:])
             XCTAssertEqual(personalSeed["populated"] as? Bool, true)

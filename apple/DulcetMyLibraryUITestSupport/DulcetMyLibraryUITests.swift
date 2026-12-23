@@ -761,7 +761,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 20)); activate(add)
         // Selecting the action closes its native menu, whose node keeps the label it opened
         // with: reopen the menu to read the change, and require the server's membership.
-        awaitLabel(add, "Remove from Library", albumMenu: true)
+        awaitLabel(add, "Remove from My Library", albumMenu: true)
         try awaitServerMembership(album.id, added: true)
         try select("library")
         // The add starts a My Library refresh whose spinner sits under the title until it
@@ -890,9 +890,9 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 20) && add.isHittable)
         XCTAssertGreaterThanOrEqual(add.frame.width, 44)
         XCTAssertGreaterThanOrEqual(add.frame.height, 44)
-        XCTAssertTrue(add.label.contains("Add to Library"), add.label)
+        XCTAssertTrue(add.label.contains("Add to My Library"), add.label)
         activate(add)
-        awaitLabel(add, "Remove from Library, " + album.title)
+        awaitLabel(add, "Remove from My Library, " + album.title)
         XCTAssertTrue(app.navigationBars["Albums"].exists)
         try capture("r9-03-catalog-album-added")
 
@@ -918,7 +918,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
     @MainActor private func awaitLibraryAction(_ expected: String, for title: String, from anchor: XCUIElement,
                                                opening open: () -> Void) throws {
         let action = app.buttons.matching(NSPredicate(
-            format: "label IN %@", ["Add to Library", "Remove from Library", "Remove Album from Library"])).firstMatch
+            format: "label IN %@", ["Add to My Library", "Remove from My Library", "Remove Album from My Library"])).firstMatch
         var shown = "none"
         let deadline = Date().addingTimeInterval(30)
         repeat {
@@ -977,12 +977,12 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try openAlbum(album.title)
         let headerButton = app.buttons["dulcet.membership.quick.album.\(album.id)"].firstMatch
         XCTAssertTrue(headerButton.waitForExistence(timeout: 20))
-        XCTAssertTrue(headerButton.label.contains("Add to Library"), headerButton.label)
-        for title in trackTitles { try awaitTrackLibraryAction("Add to Library", for: title) }
+        XCTAssertTrue(headerButton.label.contains("Add to My Library"), headerButton.label)
+        for title in trackTitles { try awaitTrackLibraryAction("Add to My Library", for: title) }
 
         activate(headerButton)
-        awaitLabel(headerButton, "Remove from Library, " + album.title)
-        for title in trackTitles { try awaitTrackLibraryAction("Remove Album from Library", for: title) }
+        awaitLabel(headerButton, "Remove from My Library, " + album.title)
+        for title in trackTitles { try awaitTrackLibraryAction("Remove Album from My Library", for: title) }
         try capture("r10-02-album-added-tracks-agree")
         try awaitServerMembership(album.id, added: true)
 
@@ -998,7 +998,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let firstTrack = app.buttons.matching(NSPredicate(
             format: "identifier == 'dulcet.search.topResult' AND label BEGINSWITH %@", trackTitles[0])).firstMatch
         XCTAssertTrue(firstTrack.waitForExistence(timeout: 30), "Search must lead with \(trackTitles[0]): " + app.debugDescription)
-        try awaitLibraryAction("Remove Album from Library", for: trackTitles[0], from: firstTrack) {
+        try awaitLibraryAction("Remove Album from My Library", for: trackTitles[0], from: firstTrack) {
             firstTrack.press(forDuration: 1)
         }
         XCTAssertFalse(app.buttons["dulcet.mini-player.open"].exists, "Opening the result's menu must not play it")
@@ -1018,7 +1018,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(nowPlayingMore.waitForExistence(timeout: 20))
         activate(nowPlayingMore)
         let nowPlayingRemove = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == %@ OR label == %@", "dulcet.membership.track.\(trackIDs[0])", "Remove Album from Library")).firstMatch
+            .matching(NSPredicate(format: "identifier == %@ OR label == %@", "dulcet.membership.track.\(trackIDs[0])", "Remove Album from My Library")).firstMatch
         XCTAssertTrue(nowPlayingRemove.waitForExistence(timeout: 15), app.debugDescription)
         let nowPlayingDownload = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'dulcet.now-playing.download' OR label IN %@", ["Download", "Remove Download", "Retry Download", "Download Again"])).firstMatch
@@ -1039,8 +1039,8 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["dulcet.album.title"].firstMatch.waitForExistence(timeout: 20))
         let offlineHeader = app.buttons["dulcet.membership.quick.album.\(album.id)"].firstMatch
         XCTAssertTrue(offlineHeader.waitForExistence(timeout: 20))
-        awaitLabel(offlineHeader, "Remove from Library, " + album.title)
-        for title in trackTitles { try awaitTrackLibraryAction("Remove Album from Library", for: title) }
+        awaitLabel(offlineHeader, "Remove from My Library, " + album.title)
+        for title in trackTitles { try awaitTrackLibraryAction("Remove Album from My Library", for: title) }
         try capture("r10-04-offline-relaunch-album-agrees")
     }
 #endif
@@ -1068,9 +1068,9 @@ final class DulcetMyLibraryUITests: XCTestCase {
         revealAlbumActions()
         let add = albumMembershipAction(album.id)
         XCTAssertTrue(add.waitForExistence(timeout: 30))
-        XCTAssertEqual(actionText(add), "Add to Library")
+        XCTAssertEqual(actionText(add), "Add to My Library")
         activate(add)
-        awaitLabel(add, "Remove from Library", albumMenu: true)
+        awaitLabel(add, "Remove from My Library", albumMenu: true)
         // The menu names no album: the server must record this album's membership.
         try awaitServerMembership(album.id, added: true)
 #if !os(tvOS)
@@ -1126,7 +1126,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         revealAlbumActions()
         let offlineAdd = albumMembershipAction(album.id)
         activate(offlineAdd)
-        awaitLabel(offlineAdd, "Remove from Library", albumMenu: true)
+        awaitLabel(offlineAdd, "Remove from My Library", albumMenu: true)
         try select("library")
         revealPhoneAlbumTile(albumTile(album.title))
         XCTAssertTrue(albumTile(album.title).waitForExistence(timeout: 20))
@@ -1440,9 +1440,9 @@ final class DulcetMyLibraryUITests: XCTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 20) && add.isHittable, app.debugDescription)
         XCTAssertGreaterThanOrEqual(add.frame.width, 44)
         XCTAssertGreaterThanOrEqual(add.frame.height, 44)
-        XCTAssertTrue(add.label.contains("Add to Library"), add.label)
+        XCTAssertTrue(add.label.contains("Add to My Library"), add.label)
         activate(add)
-        awaitLabel(add, "Remove from Library, " + album.title)
+        awaitLabel(add, "Remove from My Library, " + album.title)
         try awaitServerMembership(album.id, added: true)
         try capture("Library-Depth-Artist-Quick-Add")
         // The unrelated Songs proof starts at the catalog root, not a retained artist page.
@@ -1703,7 +1703,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
             revealAlbumActions()
             let add = albumMembershipAction(album.id)
             XCTAssertTrue(add.waitForExistence(timeout: 30))
-            XCTAssertEqual(actionText(add), "Add to Library")
+            XCTAssertEqual(actionText(add), "Add to My Library")
             try captureAlbumAdd("Album-Add-\(variant)", button: add)
         }
     }
@@ -1730,7 +1730,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         revealAlbumActions()
         let add = albumMembershipAction(album.id)
         XCTAssertTrue(add.waitForExistence(timeout: 30))
-        XCTAssertEqual(actionText(add), "Add to Library")
+        XCTAssertEqual(actionText(add), "Add to My Library")
         try captureAlbumAdd("Album-Add-largest-text", button: add)
 #else
         throw XCTSkip("Compact iPhone capture correction")
@@ -2446,7 +2446,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
 #endif
     }
     @MainActor private func albumMembershipAction(_ albumID: String? = nil) -> XCUIElement {
-        albumMenuAction(titles: ["Add to Library", "Remove from Library"],
+        albumMenuAction(titles: ["Add to My Library", "Remove from My Library"],
             identifier: albumID.map { NSPredicate(format: "identifier == %@", "dulcet.membership.album.\($0)") }
                 ?? NSPredicate(format: "identifier BEGINSWITH %@", "dulcet.membership.album."))
     }

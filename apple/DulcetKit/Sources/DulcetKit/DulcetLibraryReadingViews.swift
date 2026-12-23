@@ -3500,7 +3500,7 @@ struct DulcetReaderArtistPage: View {
     }
 
     /// The shared detail header: the artist's circle, name and album count, then Play and Shuffle.
-    /// Pin, Add to Library and Favorite are in the toolbar's More, as an album's are.
+    /// Pin, Add to My Library and Favorite are in the toolbar's More, as an album's are.
     private func artistHeader(
         _ header: DulcetReaderItem, width: CGFloat, playable: [DulcetTrack], albums: [DulcetReaderItem]
     ) -> some View {
