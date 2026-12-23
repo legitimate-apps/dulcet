@@ -39,7 +39,7 @@ struct DulcetMacPlaylistDialogs: ViewModifier {
     /// Makes the playlist and opens it, as Music does, ready for its first songs.
     private func create(named name: String) {
         guard let session = store.librarySession, let account = session.account?.providerInstanceID else { return }
-        session.playlists?.perform(.create(name: name, songs: [])) { result in
+        session.playlists?.perform(.create(name: name, songs: []), showsResult: true) { result in
             guard result.record == .pending, let playlist = result.localID else { return }
             store.openLibraryRow(.playlist(DulcetProviderItemID(providerInstanceID: account, rawID: playlist)))
         }
