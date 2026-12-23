@@ -26,7 +26,7 @@ struct MacSongRowTests {
     }
 
     @Test
-    func spaceReachesThePlaybackMenuExceptFromATextFieldOrAControlReachedWithTab() throws {
+    func spaceGoesToTheMenuExceptFromATextFieldOrAControlThePersonReached() throws {
         // The application first: a window made before it is unknown to it.
         let application = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
@@ -66,8 +66,24 @@ struct MacSongRowTests {
         #expect(try !press("\t"))
         #expect(try !press(" "), "Space presses the control Tab reached")
         #expect(try !press("a"))
-        #expect(try press(" "))
+        #expect(try !press(" "), "It answers Space for as long as it has the keyboard")
+        let other = FocusedControl()
+        window.contentView?.addSubview(other)
+        #expect(window.makeFirstResponder(other))
+        #expect(try press(" "), "A control that got the keyboard when the one Tab reached went away must not take Space")
         #expect(menu.presses == 3)
+
+        // Another page opens: no control of it starts with the keyboard, but a list or a text field keeps it.
+        let page = { (destination: DulcetSidebarDestination) in DulcetMacPageInWindow(destination: destination, path: []) }
+        space.show(page(.listenNow))
+        #expect(window.firstResponder === other, "The first page is not a change of page")
+        space.show(page(.browse))
+        #expect(window.firstResponder === window)
+        for holder in [list, text] {
+            #expect(window.makeFirstResponder(holder))
+            space.show(page(holder === list ? .radio : .listenNow))
+            #expect(window.firstResponder === holder)
+        }
     }
 }
 
