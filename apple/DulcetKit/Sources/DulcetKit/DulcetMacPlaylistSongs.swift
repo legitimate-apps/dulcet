@@ -22,6 +22,45 @@ struct DulcetMacListColumns: Equatable {
     }
 }
 
+/// A song at its place in a playlist. A playlist can hold one song twice, so the copy, counted from the top,
+/// is part of who it is.
+struct DulcetMacPlaylistRow: Identifiable {
+    struct ID: Hashable {
+        let song: DulcetProviderItemID
+        let copy: Int
+    }
+
+    let id: ID
+    let index: Int
+    let item: DulcetReaderItem
+
+    static func rows(of items: [DulcetReaderItem]) -> [DulcetMacPlaylistRow] {
+        var copies: [DulcetProviderItemID: Int] = [:]
+        return items.enumerated().map { index, item in
+            let copy = copies[item.id, default: 0]
+            copies[item.id] = copy + 1
+            return DulcetMacPlaylistRow(id: ID(song: item.id, copy: copy), index: index, item: item)
+        }
+    }
+
+    /// The songs still chosen once the list went from `old` to `new`. With one copy more or fewer a count
+    /// names another copy, and Delete must never take one that nobody chose.
+    static func chosen(_ chosen: Set<ID>, from old: [ID], to new: [ID]) -> Set<ID> {
+        let before = Dictionary(grouping: old, by: \.song).mapValues(\.count)
+        let after = Dictionary(grouping: new, by: \.song).mapValues(\.count)
+        return chosen.filter { before[$0.song] == after[$0.song] }
+    }
+
+    /// The same songs chosen at their new places: one moved past another copy of itself changes its count.
+    static func chosen(_ chosen: Set<ID>, moving source: IndexSet, to destination: Int, in items: [DulcetReaderItem])
+        -> (items: [DulcetReaderItem], chosen: Set<ID>) {
+        var order = rows(of: items)
+        order.move(fromOffsets: source, toOffset: destination)
+        let moved = order.map(\.item)
+        return (moved, Set(zip(order, rows(of: moved)).filter { chosen.contains($0.0.id) }.map(\.1.id)))
+    }
+}
+
 /// A playlist on the Mac: its header, then its songs in columns, as in Music. A click chooses a song, Shift
 /// and Command choose several, Return and a double click play. In a playlist of one's own dragging moves
 /// the songs chosen and Delete takes them out.
@@ -43,26 +82,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
     @State private var titleAboveViewport = false
     @FocusState private var hasKeyboard: Bool
 
-    /// A song at its place. A playlist can hold one song twice, so the copy is part of who it is.
-    private struct Row: Identifiable {
-        struct ID: Hashable {
-            let song: DulcetProviderItemID
-            let copy: Int
-        }
-
-        let id: ID
-        let index: Int
-        let item: DulcetReaderItem
-
-        static func rows(of items: [DulcetReaderItem]) -> [Row] {
-            var copies: [DulcetProviderItemID: Int] = [:]
-            return items.enumerated().map { index, item in
-                let copy = copies[item.id, default: 0]
-                copies[item.id] = copy + 1
-                return Row(id: ID(song: item.id, copy: copy), index: index, item: item)
-            }
-        }
-    }
+    private typealias Row = DulcetMacPlaylistRow
 
     private var title: String { window.header?.displayTitle ?? DulcetStrings.playlistUntitledName }
     private var words: DulcetMacTypedWords { DulcetMacTypedWords(typed) }
@@ -124,6 +144,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                     store.songSelection.select(.init(song: row.item.id, index: row.index)) { play(row) }
                 }
                 .onChange(of: rows.map(\.id)) { _, ids in selection.formIntersection(ids) }
+                .onChange(of: all.map(\.id)) { old, new in selection = Row.chosen(selection, from: old, to: new) }
                 .onChange(of: window.items) { _, items in
                     if items.map(\.id) == arranged?.map(\.id) { arranged = nil }
                 }
@@ -167,9 +188,9 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
 
     private func move(_ source: IndexSet, to destination: Int) {
         guard let edits else { return }
-        var items = window.items
-        items.move(fromOffsets: source, toOffset: destination)
-        make(edits.moves(source, toOffset: destination), leaving: items)
+        let moved = Row.chosen(selection, moving: source, to: destination, in: window.items)
+        make(edits.moves(source, toOffset: destination), leaving: moved.items)
+        selection = moved.chosen
     }
 
     private func remove(_ rows: [Row]) {

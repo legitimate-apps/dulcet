@@ -639,6 +639,23 @@ func editsOfSeveralRowsBuildOnEachOtherAndARemovalCanBeUndone() throws {
     }
 }
 
+#if os(macOS)
+/// Delete takes what is chosen, so a second one must find nothing chosen that the listener did not choose.
+@Test
+func aPlaylistsOtherCopyOfASongIsNeverChosenByAnEdit() {
+    typealias Row = DulcetMacPlaylistRow
+    let songs = playlistWindow(header: playlistItem(), tracks: ["a", "b", "c", "b"]).items
+    let rows = Row.rows(of: songs)
+    let withoutFirst = Row.rows(of: Array(songs.dropFirst(2)))
+    #expect(Row.chosen([rows[0].id, rows[1].id], from: rows.map(\.id), to: withoutFirst.map(\.id)).isEmpty)
+    #expect(Row.chosen([rows[2].id], from: rows.map(\.id), to: withoutFirst.map(\.id)) == [rows[2].id])
+
+    let moved = Row.chosen([rows[1].id], moving: [1], to: 4, in: songs)
+    #expect(moved.items.map(\.id.rawID) == ["a", "c", "b", "b"])
+    #expect(Row.rows(of: moved.items).filter { moved.chosen.contains($0.id) }.map(\.index) == [3])
+}
+#endif
+
 /// What the core makes of the edits, refusing one made against another list.
 private func applying(_ edits: [DulcetPlaylistEdit], to songs: [String]) throws -> [String] {
     var list = songs
