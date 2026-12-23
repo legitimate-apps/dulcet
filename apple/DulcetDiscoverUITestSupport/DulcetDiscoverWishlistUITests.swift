@@ -926,6 +926,8 @@ import UIKit
         try search("old")
         try effect("delayed-old-query", revision: revision, flag: "held")
 #if os(iOS)
+        // An iPad folds the submitted field into its Search button. Let that finish before looking for it.
+        if UIDevice.current.userInterfaceIdiom == .pad { _ = app.searchFields.firstMatch.waitForNonExistence(timeout: 5) }
         let field = dulcetSearchField(in: app, identifier: "discover.query")
 #else
         let field = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ OR elementType == %d", "discover.query", XCUIElement.ElementType.searchField.rawValue)).firstMatch

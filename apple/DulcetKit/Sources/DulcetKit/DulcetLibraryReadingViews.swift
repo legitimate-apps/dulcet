@@ -24,13 +24,36 @@ extension EnvironmentValues {
 /// Opens a window for `query` while on screen and hands it to `content`.
 struct DulcetReaderScreen<Content: View>: View {
     @Environment(DulcetPresentationStore.self) private var store
+    private let query: DulcetLibraryQuery
+    private let content: (DulcetLibraryWindowModel) -> Content
+    private let showsDestinationStatus: Bool
+
+    init(query: DulcetLibraryQuery, showsDestinationStatus: Bool = false, @ViewBuilder content: @escaping (DulcetLibraryWindowModel) -> Content) {
+        self.query = query
+        self.content = content
+        self.showsDestinationStatus = showsDestinationStatus
+    }
+
+    var body: some View {
+        DulcetReaderScreenBody(query: query, session: store.librarySession, showsDestinationStatus: showsDestinationStatus, content: content)
+    }
+}
+
+/// Apart from the screen, so its reader can start with the rows the page last showed: given to it only as
+/// the page appears, they had the page laid out twice, first empty.
+private struct DulcetReaderScreenBody<Content: View>: View {
+    @Environment(DulcetPresentationStore.self) private var store
     @State private var model: DulcetLibraryWindowModel
     @Environment(\.dulcetAccountMessageShown) private var accountMessageShown
     private let content: (DulcetLibraryWindowModel) -> Content
     private let showsDestinationStatus: Bool
 
-    init(query: DulcetLibraryQuery, showsDestinationStatus: Bool = false, @ViewBuilder content: @escaping (DulcetLibraryWindowModel) -> Content) {
-        _model = State(initialValue: DulcetLibraryWindowModel(query: query))
+    init(query: DulcetLibraryQuery, session: DulcetLibrarySession?, showsDestinationStatus: Bool, content: @escaping (DulcetLibraryWindowModel) -> Content) {
+        let model = DulcetLibraryWindowModel(query: query)
+#if os(macOS)
+        if let session { model.startWhereLeft(in: session) }
+#endif
+        _model = State(initialValue: model)
         self.content = content
         self.showsDestinationStatus = showsDestinationStatus
     }
@@ -170,7 +193,7 @@ struct DulcetReaderStatusView: View {
             reconnectAvailable: reconnectAvailable)
         if let indicator = plan.indicator {
             DulcetConnectionStatus(indicator: indicator, identifier: "dulcet.reader.status.connection",
-                retry: { dulcetReaderRetry(store) }, accountBannerOpaque: true)
+                retry: { dulcetReaderRetry(store) }, accountBannerStyle: .opaque)
         } else if !plan.isEmpty {
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
                 ForEach(plan.lines, id: \.self) { line in
@@ -266,7 +289,7 @@ struct DulcetConnectionStatus: View {
     var identifier = "dulcet.destination.status"
     var retryIdentifier = "dulcet.reader.retry"
     let retry: () -> Void
-    var accountBannerOpaque: Bool? = nil
+    var accountBannerStyle: DulcetAccountBannerStyle? = nil
     var freshness: String? = nil
     var offlineTitle: String? = nil
     @State private var isShown = false
@@ -276,9 +299,10 @@ struct DulcetConnectionStatus: View {
             if let indicator, indicator.presentationDelay == .zero || isShown {
                 let title = indicator.cause == .deviceOffline ? offlineTitle ?? indicator.title : indicator.title
                 let status = DulcetDestinationStatus(title: title, symbol: indicator.symbol, identifier: identifier,
-                    retryIdentifier: retryIdentifier, retry: indicator.offersRetry ? retry : nil)
-                if let accountBannerOpaque {
-                    status.modifier(DulcetAccountBannerFrame(opaque: accountBannerOpaque))
+                    retryIdentifier: retryIdentifier, floats: accountBannerStyle == .floating,
+                    retry: indicator.offersRetry ? retry : nil)
+                if let accountBannerStyle {
+                    status.modifier(DulcetAccountBannerFrame(style: accountBannerStyle))
                 } else { status }
             } else if indicator == nil, let freshness {
                 Text(freshness)
@@ -303,7 +327,7 @@ struct DulcetConnectionStatus: View {
 /// Connection state at the top of a landing page, including a failed read by a shelf.
 struct DulcetReaderAccountBanner: View {
     @Environment(DulcetPresentationStore.self) private var store
-    var opaque = true
+    var style = DulcetAccountBannerStyle.opaque
     var serverReadFailed = false
 
     var body: some View {
@@ -311,7 +335,7 @@ struct DulcetReaderAccountBanner: View {
         DulcetConnectionStatus(indicator: store.readerConnectionIndicator(serverReadFailed: serverReadFailed),
             identifier: deviceOnly ? "dulcet.reader.deviceOnly" : "dulcet.destination.status",
             retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
-            retry: { dulcetReaderRetry(store) }, accountBannerOpaque: opaque)
+            retry: { dulcetReaderRetry(store) }, accountBannerStyle: style)
     }
 }
 
@@ -321,18 +345,34 @@ struct DulcetReaderServerFailure: PreferenceKey {
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
+enum DulcetAccountBannerStyle { case opaque, clear, floating }
+
 /// The account banner's place over the page: on the content margin, `DulcetSpacing.xs` above and
 /// below, so the page's own top inset brings the first row `DulcetSpacing.lg` under the status.
 private struct DulcetAccountBannerFrame: ViewModifier {
-    let opaque: Bool
-    func body(content: Content) -> some View {
+    let style: DulcetAccountBannerStyle
+    @ViewBuilder func body(content: Content) -> some View {
+        if style == .floating {
+            content
+                .padding(.vertical, DulcetSpacing.xs)
+                .padding(.horizontal, DulcetSpacing.md)
+                // The material of the playback notices: clear glass let the titles under it read through.
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DulcetSpacing.lg, style: .continuous))
+                .padding(.bottom, DulcetSpacing.xs)
+                .padding(.horizontal, DulcetSpacing.md)
+        } else {
+            across(content)
+        }
+    }
+
+    private func across(_ content: Content) -> some View {
         content
             .padding(.vertical, DulcetSpacing.xs)
             .dulcetContentMarginPadding()
 #if os(tvOS)
             .background(Color.dulcetWindow, ignoresSafeAreaEdges: [])
 #else
-            .background(opaque ? AnyShapeStyle(.background) : AnyShapeStyle(.clear), ignoresSafeAreaEdges: [])
+            .background(style == .opaque ? AnyShapeStyle(.background) : AnyShapeStyle(.clear), ignoresSafeAreaEdges: [])
 #endif
     }
 }
@@ -2077,6 +2117,7 @@ struct DulcetReaderPage<Content: View>: View {
                     .focusSection()
 #endif
                 }
+                .modifier(DulcetScrollTouchReader())
                 .modifier(DulcetSystemScrollChrome())
 #if os(tvOS)
                 .modifier(DulcetTVScrolledAwayReader(scrolled: $tvContentScrolled))
@@ -2737,6 +2778,10 @@ struct DulcetReaderTrackListPage: View {
     var openedFromDownloaded = false
     /// Set on Downloaded's view of an album: the row under its songs that lists the whole album.
     var showCompleteAlbum: (() -> Void)? = nil
+#if os(macOS)
+    /// What was typed into Find in Album.
+    @State private var typed = ""
+#endif
 
     var body: some View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
@@ -2759,7 +2804,7 @@ struct DulcetReaderTrackListPage: View {
         DulcetReaderListPage(
             title: title(model.window),
             keepsTVNavigationBar: !(kind == .album && model.window?.header != nil),
-            titleInHeader: kind == .album && model.window?.header != nil,
+            titleInHeader: kind == .album ? model.window?.header != nil : kind == .genre && !Self.namesGenreInBar,
             freshness: model.window?.freshness,
             albumArtwork: kind == .album ? model.window?.header?.artwork : nil
         ) { width in
@@ -2784,6 +2829,17 @@ struct DulcetReaderTrackListPage: View {
         }
 #if os(iOS)
         .toolbar { pageToolbar(model.window) }
+#elseif os(macOS)
+        .modifier(DulcetMacFindInAlbum(typed: $typed, isAlbum: kind == .album))
+#endif
+    }
+
+    /// A genre's name is the navigation bar's large title. The Mac has none, and its page names itself.
+    private static var namesGenreInBar: Bool {
+#if os(macOS)
+        false
+#else
+        true
 #endif
     }
 
@@ -2917,12 +2973,11 @@ struct DulcetReaderTrackListPage: View {
         let arrangement = DulcetDetailHeaderArrangement.forWidth(width, accessibilitySize: accessibilitySize)
         let item = window.header
         DulcetDetailHeader(
-            // A genre's name is the navigation bar's large title.
-            title: kind == .genre ? nil : (genreName ?? item?.displayTitle ?? String()),
+            title: kind == .genre && Self.namesGenreInBar ? nil : (genreName ?? item?.displayTitle ?? String()),
             titleIdentifier: "dulcet.\(kind.rawValue).title",
             metadata: detailLine(item, window: window),
             arrangement: arrangement,
-            artworkSize: arrangement.artworkSize(width: width, accessibilitySize: accessibilitySize)
+            artworkSize: kind == .genre ? 0 : arrangement.artworkSize(width: width, accessibilitySize: accessibilitySize)
         ) { size in
             if let item, kind != .genre {
                 DulcetArtworkView(artwork: item.artwork, size: size)
@@ -3034,15 +3089,37 @@ struct DulcetReaderTrackListPage: View {
         }
     }
 
+    private struct SongRow {
+        let index: Int
+        let item: DulcetReaderItem
+        /// The disc of the song shown above, nil for the first.
+        let previousDisc: Int?
+    }
+
+    /// The page's songs, on the Mac those that Find in Album finds, each at its own place.
+    private func rows(of window: DulcetLibraryWindow) -> [SongRow] {
+        var shown = Array(window.items.enumerated())
+#if os(macOS)
+        let words = DulcetMacTypedWords(typed)
+        if !words.isEmpty { shown = shown.filter { words.matches($0.element) } }
+#endif
+        return shown.enumerated().map { place, song in
+            SongRow(index: song.offset, item: song.element,
+                    previousDisc: place == 0 ? nil : shown[place - 1].element.discNumber)
+        }
+    }
+
     @ViewBuilder
     private func trackRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
         let playable = window.playableTracks
         let discs = Set(window.items.compactMap(\.discNumber))
         let albumArtists = window.header?.artistName.map { [$0] } ?? []
-        ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
+        let rows = rows(of: window)
+        ForEach(rows, id: \.item.id) { row in
+            let (index, item) = (row.index, row.item)
             let startsDisc = kind == .album && discs.count > 1
                 && item.discNumber != nil
-                && (index == 0 || window.items[index - 1].discNumber != item.discNumber)
+                && row.previousDisc != item.discNumber
             if startsDisc, let disc = item.discNumber {
                 Text(DulcetStrings.discTitle(disc))
                     .font(.headline)
@@ -3066,11 +3143,18 @@ struct DulcetReaderTrackListPage: View {
             .dulcetReaderRow(index, in: model)
             // Between rows only: none above the first row, and none right below a disc's title.
             .dulcetSongRowSeparator(
-                above: index > 0 && !startsDisc,
+                above: index != rows.first?.index && !startsDisc,
                 songRowShowingIndex: Self.numbersTracks(kind),
                 artwork: kind != .album
             )
         }
+#if os(macOS)
+        if rows.isEmpty, !window.items.isEmpty {
+            DulcetMacNothingFound().frame(maxWidth: .infinity)
+        } else if kind == .album, rows.count == window.items.count {
+            DulcetMacAlbumLastLine(window: window, countsWholeAlbum: showCompleteAlbum == nil)
+        }
+#endif
         if let showCompleteAlbum {
             Button(DulcetStrings.showCompleteAlbum, action: showCompleteAlbum)
                 .buttonStyle(.borderless)
@@ -3120,12 +3204,61 @@ struct DulcetReaderArtistPage: View {
             } else {
                 readerPage(model: model, topSongs: topSongs)
             }
+#elseif os(macOS)
+            if listTitle == nil, !dynamicTypeSize.isAccessibilitySize {
+                photoPage(model: model, topSongs: topSongs)
+            } else {
+                readerPage(model: model, topSongs: topSongs)
+            }
 #else
             readerPage(model: model, topSongs: topSongs)
 #endif
           }
         }
     }
+
+#if os(macOS)
+    private func photoPage(model: DulcetLibraryWindowModel, topSongs: DulcetLibraryWindowModel) -> some View {
+        DulcetMacArtistPhotoPage(title: model.window?.header?.displayTitle ?? "") { height, barBottom in
+            if let header = model.window?.header {
+                let albums = model.window?.items.filter { $0.kind == .album } ?? []
+                let playable = topSongs.window?.playableTracks ?? []
+                DulcetArtistHero(
+                    title: header.displayTitle,
+                    metadata: DulcetArtistDiscography.releaseCountLabel(albums, publishedCount: header.albumCount),
+                    artwork: header.artwork,
+                    fallback: DulcetArtistHeroLayout.newestAlbum(albums)?.artwork,
+                    height: height,
+                    barBottom: barBottom
+                ) {
+                    DulcetMacArtistPhotoActions(isEnabled: !playable.isEmpty || !albums.isEmpty,
+                                                isPlaying: store.playsTarget(artistTarget)) {
+                        store.pressPlay(artistTarget) {
+                            store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: false)
+                        }
+                    } shuffle: {
+                        store.playArtist(id: id, name: header.displayTitle, topSongs: playable, albums: albums, shuffle: true)
+                    }
+                }
+            } else {
+                // The toolbar's own space while the artist loads, so nothing starts under it.
+                Color.clear.frame(height: barBottom)
+            }
+        } menu: {
+            if let header = model.window?.header { DulcetReaderItemMenuItems(item: header) }
+        } content: { width in
+            if let window = model.window {
+                DulcetArtistTopSongsSection(id: id, model: topSongs)
+                    .accessibilityIdentifier("dulcet.artist.topSongs")
+                DulcetReaderListBody(model: model, subject: window.header == nil ? .list : .albumTracks) { _ in
+                    DulcetArtistDiscography(items: window.items, width: width)
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 120) // design-token: allow the shared artist page's loading placeholder
+            }
+        }
+    }
+#endif
 
 #if os(iOS)
     private func heroPage(model: DulcetLibraryWindowModel, topSongs: DulcetLibraryWindowModel) -> some View {
@@ -3513,7 +3646,7 @@ struct DulcetReaderSearchScreen: View {
                     indicator: store.readerConnectionIndicator(serverReadFailed: model.current?.scope.isConnectionFailure == true),
                     identifier: "dulcet.search.connection",
                     retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
-                    retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerOpaque: true,
+                    retry: { model.retry { dulcetReaderRetry(store) } }, accountBannerStyle: .opaque,
                     offlineTitle: DulcetStrings.readerSearchServerOffline)
             }
         }

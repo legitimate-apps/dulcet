@@ -640,6 +640,18 @@ func editsOfSeveralRowsBuildOnEachOtherAndARemovalCanBeUndone() throws {
 }
 
 #if os(macOS)
+/// Songs is the table from the first frame, also while its rows are still being read; only a list that turned
+/// out empty or cannot be read is the general page's to explain.
+@Test
+func songsOnTheMacWaitsForItsRowsAsTheTable() {
+    let empty = playlistWindow(header: nil, tracks: [])
+    #expect(DulcetMacSongsPage.shows(nil))
+    #expect(DulcetMacSongsPage.shows(playlistWindow(header: nil, tracks: [], freshness: .loading)))
+    #expect(DulcetMacSongsPage.shows(playlistWindow(header: nil, tracks: ["a"])))
+    #expect(!DulcetMacSongsPage.shows(empty))
+    #expect(!DulcetMacSongsPage.shows(playlistWindow(header: nil, tracks: [], freshness: .unavailable(.notCachedOffline))))
+}
+
 /// Delete takes what is chosen, so a second one must find nothing chosen that the listener did not choose.
 @Test
 func aPlaylistsOtherCopyOfASongIsNeverChosenByAnEdit() {

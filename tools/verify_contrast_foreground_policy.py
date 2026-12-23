@@ -44,7 +44,7 @@ def verify_source_root(source_root: Path) -> None:
                     failures.append(
                         f"{path.name}:{line_number}: a system prominent button style leaves its label "
                         "colour outside DulcetRegisteredContrastPair; use .dulcetProminent or "
-                        ".dulcetProminentCircle"
+                        ".dulcetProminentGlass"
                     )
             if ".foregroundStyle(" in line:
                 if WAIVER not in line:

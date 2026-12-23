@@ -1314,6 +1314,10 @@ public final class DulcetPresentationStore {
             reference, sizeBucket: sizeBucket, allowingOtherSizes: allowingOtherSizes)
     }
 
+    func bringStoredArtwork(_ pictures: [(reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket)], within limit: Duration) {
+        (source as? any DulcetArtworkLoading)?.bringStoredArtwork(pictures, within: limit)
+    }
+
     func isMadeCover(_ reference: DulcetArtworkReference) -> Bool {
         (source as? any DulcetArtworkLoading)?.isMadeCover(reference) ?? false
     }

@@ -166,6 +166,9 @@ struct DulcetDiscoverDetailView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(DulcetPresentationStore.self) private var presentationStore: DulcetPresentationStore?
+#if os(macOS)
+    @State private var pageWidth: CGFloat = 0
+#endif
     let destination: DulcetDiscoverDestination
     let openLibrary: (DulcetDiscoverLibraryRef) -> Void
     let openMetadata: (DulcetDiscoverDestination) -> Void
@@ -184,14 +187,17 @@ struct DulcetDiscoverDetailView: View {
                 DulcetDiscoverStatusView(status: .init(age: detail.artist?.albums.age ?? detail.album?.tracks.age,
                     error: detail.error, connection: model.publication?.connection ?? "online")) { detail.load(destination) }
                 if let item {
+#if os(macOS)
+                    header(item)
+#else
                     DulcetDiscoverArtworkView(reader: model.reader, artworkId: item.artworkId, size: 160, title: item.title)
                     Text(verbatim: item.title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier(item.kind == "artist" ? "discover.artist.title" : "discover.album.title")
+                        .accessibilityIdentifier(titleIdentifier(item))
                     if let artist = item.artist { Text(verbatim: artist).font(.title3).dulcetForeground(.secondaryTextOnWindow) }
-                    if let year = DulcetReleaseDatePresentation.year(item.year, originalReleaseDate: item.releaseDate) { Text(year.formatted(.number.grouping(.never))).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
+                    if let year = year(of: item) { Text(year).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
                     Text(DulcetDiscoverItemPresentation(item: item).availabilityText).font(.callout)
-                    DulcetDiscoverWishActions(model: model, item: item, source: wishSource(item), openLibrary: openLibrary)
-                        .disabled(detail.loading)
+                    wishActions(item)
+#endif
                     if let error = model.mutationError, error.code != "cancelled" { Text(DulcetStrings.discoverNotSaved).accessibilityIdentifier("discover.save-error") }
                     ForEach(safeLinks(item.links), id: \.url) { link in
                         Button(DulcetStrings.discoverOpenLink(link.relation)) { if let url = URL(string: link.url) { openURL(url) } }
@@ -219,10 +225,14 @@ struct DulcetDiscoverDetailView: View {
                 if detail.loading { ProgressView() }
                 Text(DulcetStrings.discoverCredit).font(.caption).dulcetForeground(.secondaryTextOnWindow)
             }
+#if os(macOS)
+            .padding(.horizontal, DulcetMetrics.contentMargin(forWidth: pageWidth) - DulcetSpacing.md)
+#endif
             .padding(DulcetSpacing.md).frame(maxWidth: .infinity, alignment: .leading)
         }
         .dulcetForeground(.primaryTextOnWindow)
 #if os(macOS)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         // The page shows its name itself; the window's menu entry and VoiceOver need it too.
         .dulcetDetailNavigationTitle(item?.title ?? "", visible: false)
 #endif
@@ -235,6 +245,44 @@ struct DulcetDiscoverDetailView: View {
         }
         .onDisappear { model.close(); detail.close() }
     }
+
+    private func titleIdentifier(_ item: DulcetDiscoverItem) -> String {
+        item.kind == "artist" ? "discover.artist.title" : "discover.album.title"
+    }
+
+    private func year(of item: DulcetDiscoverItem) -> String? {
+        DulcetReleaseDatePresentation.year(item.year, originalReleaseDate: item.releaseDate)?.formatted(.number.grouping(.never))
+    }
+
+    private func wishActions(_ item: DulcetDiscoverItem) -> some View {
+        DulcetDiscoverWishActions(model: model, item: item, source: wishSource(item), openLibrary: openLibrary)
+            .disabled(detail.loading)
+    }
+
+#if os(macOS)
+    /// The same header as the library's album and artist pages.
+    private func header(_ item: DulcetDiscoverItem) -> some View {
+        let accessibilitySize = dynamicTypeSize.isAccessibilitySize
+        let arrangement = DulcetDetailHeaderArrangement.forWidth(pageWidth, accessibilitySize: accessibilitySize)
+        return DulcetDetailHeader(
+            title: item.title,
+            titleIdentifier: titleIdentifier(item),
+            metadata: year(of: item),
+            arrangement: arrangement,
+            artworkSize: arrangement.artworkSize(width: pageWidth, accessibilitySize: accessibilitySize)
+        ) { size in
+            DulcetDiscoverArtworkView(reader: model.reader, artworkId: item.artworkId, size: size,
+                                      shape: item.kind == "artist" ? .circle : .rounded, title: item.title)
+        } credit: {
+            if let artist = item.artist { Text(verbatim: artist).font(.title3).dulcetForeground(.secondaryTextOnWindow) }
+        } accessory: {
+            Text(DulcetDiscoverItemPresentation(item: item).availabilityText).font(.callout)
+        } actions: {
+            wishActions(item)
+        }
+    }
+#endif
+
     @ViewBuilder
     private func editionControl(_ album: DulcetDiscoverAlbum) -> some View {
 #if os(iOS)
@@ -451,9 +499,17 @@ struct DulcetDiscoverArtworkView: View {
         operation?.cancel()
         operation = nil
     }
+    /// The Mac's control background is as white as its page, so the circle takes a grey over it.
+    private var placeholderFill: some View {
+#if os(macOS)
+        Color.dulcetControl.overlay(Color.dulcetSeparator)
+#else
+        Color.dulcetControl
+#endif
+    }
     @ViewBuilder private var placeholder: some View {
         if shape == .circle, let initial = title.first(where: { $0.isLetter || $0.isNumber }) {
-            Color.dulcetControl.overlay {
+            placeholderFill.overlay {
                 Text(String(initial).uppercased()).font(.system(size: size * 0.42, weight: .semibold, design: .rounded))
                     .dulcetForeground(.secondaryTextOnControl)
             }

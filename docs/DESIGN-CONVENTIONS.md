@@ -235,7 +235,7 @@ A screen picks a text style; it never sets a point or sp size.
   status per shelf.
 - **Primary action:** Apple uses `DulcetProminentAction` or `.buttonStyle(.dulcetProminent)`
   (`DulcetProminentAction.swift`), never `.borderedProminent` or `.glassProminent` directly: the system's label
-  colour follows the text around the button. A round button with one symbol uses `.dulcetProminentCircle`.
+  colour follows the text around the button. A button on its own, such as a round Play, uses `.dulcetProminentGlass`.
 - **Recovery words:** "Try Again" when the server is unreachable and "Sign In Again" when credentials
   were refused (Apple Title Case; Android writes "Try again" and "Sign in again"). A retry appears only
   when retrying can help.
@@ -245,6 +245,32 @@ A screen picks a text style; it never sets a point or sp size.
 - **Dialogs on Android TV:** every dialog is `TvDialogShell`, which owns its padding, width and overscan
   bound. A confirm is `TvConfirmDialog` (safe answer first and focused, destructive answer to its right);
   a single choice is `TvChoiceDialog`; a third answer uses `TvMessageDialog` with `TvDialogButton`.
+
+## Pages of shelves: Home and New
+
+Nothing that is on the screen moves because an answer came. On iPhone, iPad and Mac
+`DulcetShelfPageLayout` keeps that promise, and `ShelfPageTests` and `ShelfPageHostingTests` check it with
+the answers in every order:
+
+- **A page this device has shown before** opens with its last content and pictures in its first frame, and
+  is refreshed in place.
+- **A page it has never shown** holds quiet shapes of the shelves' own heights, and each shelf fills its place
+  the moment its own answer is there, whatever is above it. At the accessibility text sizes words wrap and no
+  height can be known, so there the page fills from the top.
+- **What is played here** leads Recently Played at the next look at Home: after the player, another tab or the
+  background, without waiting for the server. While Home is in sight and untouched, only that shelf moves the
+  album to its front, gently; the large cards wait for the next look.
+- **New's large cards** go up with their albums' covers. An artist's photo fades in over the cover when it is
+  known; no card waits for one, and none changes places for one during a visit.
+- **A place whose shelf has nothing** closes at once below the screen. On the screen it closes gently, and only
+  until the listener touches or scrolls the page; after that at the next visit.
+- **A shelf comes or goes** only below the screen; anywhere else at the next visit. The cards at the top
+  keep their order for a visit and may only grow at their end.
+- **What closes a page** ("More to Explore") waits until everything above it is decided.
+- **The account's status** comes by itself, so over shelves it floats on the notices' material at the page's foot, above the
+  player and the tabs. A Home with nothing to show says it at the top.
+- Pulling to refresh is the person's own change, so it may take everything at once.
+- No spinner, and no view that measures itself to decide what the page shows.
 
 ## Dark mode and the largest text sizes
 
