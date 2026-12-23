@@ -1333,8 +1333,19 @@ internal class LibraryReader(
         return ReaderConnectionOutcome.Read(epoch)
     }
 
-    /** The session reading, read now if this session has none (a window cannot open without one). */
-    internal suspend fun ensureEpoch(): CatalogEpoch? = sessionEpoch ?: readEpoch()
+    private var firstEpoch: Deferred<Result<CatalogEpoch?>>? = null
+
+    /**
+     * The session reading, read now if this session has none (a window cannot open without one).
+     * A page opens many windows at once: they share one reading. It belongs to the reader, so a
+     * window closed while it runs does not take it away from the others.
+     */
+    internal suspend fun ensureEpoch(): CatalogEpoch? {
+        sessionEpoch?.let { return it }
+        val reading = firstEpoch?.takeIf { it.isActive }
+            ?: scope.async { runCatching { readEpoch() } }.also { firstEpoch = it }
+        return reading.await().getOrThrow()
+    }
 
     /**
      * A page's *after* reading. Every successful one becomes the session's reading — it is the

@@ -40,6 +40,30 @@ class ListenNowTest {
         assertTrue(env.uncaught.isEmpty())
     }
 
+    /** New opens every shelf at once on a session that has read nothing yet: one catalog reading serves them all. */
+    @Test fun shelvesOpenedTogetherShareOneCatalogReading() = readerTest { env ->
+        val log = mutableListOf<String>()
+        val wire = LibraryEndpointTransport { endpoint, parameters ->
+            log += endpoint
+            kotlinx.coroutines.delay(200)
+            when (endpoint) {
+                "getOpenSubsonicExtensions" -> envelope(""""openSubsonicExtensions":[{"name":"dulcetHome","versions":[1,2]}]""")
+                "getDulcetHome" -> envelope(""""dulcetHome":{"album":[{"id":"album","name":"Album"}]}""")
+                else -> env.server.request(endpoint, parameters)
+            }
+        }
+        val reader = env.reader(transport = wire)
+        val shelves = ListenNowShelf.entries.take(8).map { shelf ->
+            Publications(env.server).also { reader.open(LibraryQuery.ListenNow(shelf), it) }
+        }
+        advanceUntilIdle()
+        assertTrue(shelves.all { it.last.freshness == LibraryFreshness.Live })
+        assertEquals(1, log.count { it == "getMusicFolders" })
+        val firstShelf = log.indexOf("getDulcetHome")
+        assertTrue(log.take(firstShelf).count { it == "getScanStatus" } <= 2, log.toString())
+        assertTrue(env.uncaught.isEmpty())
+    }
+
     @Test fun plainServerUsesOnlyRestAndNeverCallsRandomAPersonalMix() = readerTest { env ->
         val log = mutableListOf<String>()
         val wire = LibraryEndpointTransport { endpoint, parameters ->
