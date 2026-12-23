@@ -68,6 +68,8 @@ extension DulcetMetrics {
     static let rowArtworkSize: CGFloat = 48
 #endif
     static let rowArtworkMaxSize: CGFloat = 88
+    /// Between the mark and the word of a collection's Play or Pause on iPhone and iPad. Grows with text.
+    static let playLabelGap: CGFloat = 6
     /// A row's artwork when it stacks above the text at accessibility sizes.
     static let stackedRowArtworkSize: CGFloat = 64
 
@@ -1012,6 +1014,23 @@ enum DulcetViewportReach {
     }
 }
 
+/// A square whose picture can come and go without anything around it being laid out again.
+///
+/// A cover gives its picture back when its row leaves the screen. While the picture was part of the
+/// row's layout, a lazy stack that had just dropped a row past the edge laid itself out again for
+/// that change, took the row back in, was changed again by the picture returning, dropped the row,
+/// and never came to rest: one processor core for as long as the page was open.
+struct DulcetPictureSquare<Picture: View>: View {
+    let size: CGFloat
+    @ViewBuilder let picture: Picture
+
+    var body: some View {
+        Color.clear
+            .frame(width: size, height: size)
+            .overlay { ZStack { picture } }
+    }
+}
+
 /// Draw real server art, or Dulcet's designed placeholder while it loads or when only a stock note exists.
 struct DulcetArtworkSurface: View {
     let artwork: DulcetArtwork
@@ -1020,7 +1039,7 @@ struct DulcetArtworkSurface: View {
     var role: DulcetArtworkView.Role = .cover
 
     var body: some View {
-        ZStack {
+        DulcetPictureSquare(size: size) {
             if let image {
                 image
                     .resizable()
@@ -1033,7 +1052,6 @@ struct DulcetArtworkSurface: View {
                 placeholder
             }
         }
-        .frame(width: size, height: size)
     }
 
     /// An artist with no picture: the system's grey and a dim silhouette, quieter than anything

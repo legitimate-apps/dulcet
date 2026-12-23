@@ -113,6 +113,7 @@ inside one component.
 
 - **Apple:** song rows are `DulcetTrackRow`, measured by `DulcetSongRowMetrics`. Minimum height is
   `DulcetMetrics.rowMinHeight(artwork:)` (56 / 44 on iPhone and iPad, 44 / 28 on Mac, 88 / 66 on tvOS).
+  Albums and artists listed among songs in Search take the same height and padding (`DulcetSongRowHeight`).
   The trailing status slot (`trailingStatusSlotWidth`) is always reserved, so durations share one edge.
   Separators are `DulcetTrackListSeparator` (or `.dulcetSongRowSeparator(...)` in lazy lists), inset to
   the title's leading edge.
@@ -162,7 +163,7 @@ A screen picks a text style; it never sets a point or sp size.
 | page title | system large title (`.navigationTitle`), beside the account button on iPhone's tab roots (`DulcetRootTitle`); tvOS `DulcetTVPageTitle` (`DulcetDesignSystem.swift`) | `TopAppBar` title (`LargeTopAppBar` on roots) | `TvPageHeader`: `displaySmall` |
 | detail title | `DulcetDetailHeader`: `.largeTitle` bold beside the artwork, `.title2` bold stacked | `LibraryDetailHeader` | the TV detail page's header |
 | section heading | `DulcetShelfHeader` | `DulcetSectionHeader(role = Shelf)`: `titleLarge`; `role = Detail`: `titleMedium` | shelf `headlineSmall`; settings `TvSettingsHeader` |
-| row title / secondary | `.body` / `.subheadline` in the secondary colour; duration `.monospacedDigit()` | `bodyLarge` / `bodyMedium` `onSurfaceVariant`; meta lines `MetadataText` | tv-material `ListItem` defaults; meta lines `tvMetaLineStyle()` |
+| row title / secondary | a row that leads with a cover: `DulcetSongRowMetrics.coverRowTitleFont` / `coverRowDetailFont` (`.callout` medium / `.caption`), the second line in the secondary colour; a numbered song's title `.body`; duration `.monospacedDigit()` | `bodyLarge` / `bodyMedium` `onSurfaceVariant`; meta lines `MetadataText` | tv-material `ListItem` defaults; meta lines `tvMetaLineStyle()` |
 | status, footers, field errors | `.footnote`, errors in the danger colour | `DulcetNotice`'s styles | `TvNotice`'s styles |
 | state message | `ContentUnavailableView`'s own fonts | `EmptyState` | `TvEmptyState` |
 
@@ -177,8 +178,9 @@ A screen picks a text style; it never sets a point or sp size.
 - One leading edge per page: the content margin. Android TV has one ink column,
   `TV_PAGE_GUTTER + TV_ROW_INSET`.
 - Detail header: artwork, then `DulcetSpacing.md`, then text, top-aligned; the iPhone artist and album
-  headers are centred. Its actions slot holds Play and Shuffle through `DulcetEqualWidthActions`
-  (`fillsWidth: true`, `DulcetSpacing.xs` gap); every other page action goes in the toolbar More menu.
+  headers are centred. Its actions slot holds Play and Shuffle through `DulcetCollectionActions`;
+  every other page action goes in the toolbar More menu. The status line's mark stands `DulcetSpacing.xxs` from its
+  words. Play and Pause keep `DulcetMetrics.playLabelGap`, scaled with text, and share one width.
 - Mac toolbar: buttons and menus are plain symbols on the bar, in the label colour, with no glass capsule of
   their own. `dulcetPlainWindowToolbar()` on the root view does it for every item, the system's sidebar and
   Back buttons included; a toolbar menu also takes `.dulcetToolbarMenuTint()`. Search keeps its field.

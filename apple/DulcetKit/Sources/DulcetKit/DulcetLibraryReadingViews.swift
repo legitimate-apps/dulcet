@@ -1403,12 +1403,12 @@ struct DulcetReaderTrackRow: View {
             }
             VStack(alignment: .leading, spacing: 0) {
                 Text(item.displayTitle)
-                    .font(showsArtwork ? .callout.weight(.medium) : .body)
+                    .font(showsArtwork ? DulcetSongRowMetrics.coverRowTitleFont : .body)
                     .dulcetForeground(.secondaryTextOnWindow)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 if !unplayableSubtitle.isEmpty {
                     Text(unplayableSubtitle)
-                        .font(.caption)
+                        .font(DulcetSongRowMetrics.coverRowDetailFont)
                         .dulcetForeground(.secondaryTextOnWindow)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 }
