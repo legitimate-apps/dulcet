@@ -31,7 +31,7 @@ struct DulcetMacAlbumLastLine: View {
             if countsWholeAlbum, !window.items.isEmpty {
                 let songs = DulcetStrings.readerCount(.tracks, window.header?.songCount ?? window.total ?? window.items.count)
                 let runtime = DulcetPlaylistPresentation.runtime(DulcetPlaylistPresentation.duration(of: window))
-                Text([songs, runtime].compactMap { $0 }.joined(separator: ", "))
+                Text(runtime.map { DulcetStrings.playlistLength(songs: songs, runtime: $0) } ?? songs)
             }
         }
         .font(.subheadline)
