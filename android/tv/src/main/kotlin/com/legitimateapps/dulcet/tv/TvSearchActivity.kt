@@ -65,8 +65,6 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
-import com.legitimateapps.dulcet.core.AndroidLibrarySearchRowSource
-import com.legitimateapps.dulcet.core.AndroidLibrarySearchScope
 import com.legitimateapps.dulcet.core.SearchResultItem
 import com.legitimateapps.dulcet.core.SearchResultType
 import com.legitimateapps.dulcet.library.libraryResources
@@ -206,7 +204,6 @@ internal fun TvSearchScreen(
     val currentHeaderPrefix by rememberUpdatedState(headerPrefix)
     val firstResult = rows.indexOfFirst { it.item.type == SearchResultType.Artist }.takeIf { it >= 0 }
         ?: rows.indexOfFirst { it.item.type == SearchResultType.Album }.takeIf { it >= 0 } ?: 0
-    val rowsScope = state.scope
     val resultFocus = remember(rowIds) {
         List(rows.size) { FocusRequester() }
     }
@@ -439,10 +436,6 @@ internal fun TvSearchScreen(
                             result = result,
                             note = listOfNotNull(
                                 result.credits.joinToString { it.name }.takeIf { it.isNotBlank() },
-                                resources.getString(SharedR.string.search_row_device_only).takeIf {
-                                    row.source == AndroidLibrarySearchRowSource.Device &&
-                                        rowsScope == AndroidLibrarySearchScope.ServerAndDevice
-                                },
                                 resources.getString(SharedR.string.library_not_available_offline)
                                     .takeIf { row.playability == AndroidLibraryPlayability.UnavailableOffline },
                             ).joinToString(" · ").ifEmpty { null },

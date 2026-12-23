@@ -172,6 +172,8 @@ final class HostedApp {
                   (self.label($0) ?? "").hasPrefix("\(track), "),
                   (self.label($0) ?? "").hasSuffix(", Song") else { return false }
             guard requiresServerResult else { return true }
+            // The list says "On this device" until the server answers, and a row does without a server.
+            guard self.firstElement(where: { self.identifier($0) == "dulcet.search.scope" }) == nil else { return false }
             guard let value = self.value("accessibilityValue", of: $0) as? String else { return false }
             return !value.contains(DulcetStrings.readerSearchRowDevice)
         }

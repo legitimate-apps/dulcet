@@ -117,7 +117,7 @@ struct DulcetSearchView: View {
     }
 
     private var allResults: [DulcetSearchResult] {
-        reader.map { $0.publication?.rows.map(\.result) ?? [] } ?? snapshot.searchResults
+        reader.map { $0.publication?.rankedResults ?? [] } ?? snapshot.searchResults
     }
 
     private let groupKinds: [DulcetSearchResultKind] = [.artist, .album, .track]
@@ -149,6 +149,11 @@ struct DulcetSearchView: View {
 
     private func readerRow(_ id: DulcetSearchResult.ID) -> DulcetReaderSearchRow? {
         reader?.publication?.rowsByID[id]
+    }
+
+    private func marksOnDevice(_ row: DulcetReaderSearchRow?) -> Bool {
+        guard let row else { return false }
+        return reader?.publication?.marksOnDevice(row) == true
     }
 
     private func activate(_ id: DulcetSearchResult.ID) {
@@ -502,7 +507,7 @@ struct DulcetSearchView: View {
                             .lineLimit(1)
                     }
                     DulcetSearchLyric(result, query: searchQuery)
-                    if let row, row.source == .device || muted {
+                    if muted || marksOnDevice(row) {
                         Text(muted ? DulcetStrings.readerNotAvailableOffline : DulcetStrings.readerSearchRowDevice)
                             .font(.caption2.weight(.medium))
                             .dulcetForeground(.secondaryTextOnWindow)
@@ -714,6 +719,7 @@ struct DulcetSearchView: View {
             // the keyboard tracks the drag itself, so a partial drag can be reversed to cancel the
             // dismissal instead of committing to it the moment the scroll begins.
             .scrollDismissesKeyboard(.interactively)
+            .modifier(DulcetSearchFieldEdge())
             // An inset rather than a sibling, which would part the scroll view from the screen's
             // bottom edge; it stays reachable however far the rows have scrolled.
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -784,6 +790,7 @@ struct DulcetSearchView: View {
                 row: row,
                 lyric: DulcetSearchLyric(row.result, query: searchQuery),
                 accessibilityLabel: resultAccessibilityLabel(row.result),
+                marksOnDevice: publication.marksOnDevice(row),
                 onOpen: { activate(row.id) },
                 onPlay: {
                     if !store.playsTopResult(row) { onRememberSearch(searchQuery) }
@@ -810,7 +817,7 @@ struct DulcetSearchView: View {
                         activate(result.id)
                     } label: {
                         DulcetSearchResultRowLabel(
-                            result: result, readerRow: row, showsKind: selectedGroup == nil
+                            result: result, readerRow: row, marksOnDevice: marksOnDevice(row), showsKind: selectedGroup == nil
                         )
                     }
                     .dulcetRowButtonStyle()
@@ -862,7 +869,7 @@ struct DulcetSearchView: View {
         }
         .showingDuration(false)
         .searchPresentation(
-            deviceOnly: row?.source == .device,
+            deviceOnly: marksOnDevice(row),
             label: resultAccessibilityLabel(result),
             subtitleKind: subtitleKind,
             lyric: DulcetSearchLyric(result, query: searchQuery)
@@ -882,7 +889,7 @@ struct DulcetSearchView: View {
         let row = readerRow(result.id)
         if result.kind != .track, row?.isUnavailableOffline == true {
             label += ", " + DulcetStrings.readerNotAvailableOffline
-        } else if result.kind != .track, row?.source == .device {
+        } else if result.kind != .track, marksOnDevice(row) {
             label += ", " + DulcetStrings.readerSearchRowDevice
         }
         return label
@@ -1002,6 +1009,27 @@ struct DulcetSearchRowQueueDrag: ViewModifier {
 
 /// A search result's context menu: its own activation (play a track, open an album or artist),
 /// then Go to Album and Go to Artist where the library has those pages.
+/// On iPhone the system's search field floats above the keyboard, over the results. Its glass alone let a
+/// row's words show through what is typed; the hard edge effect takes the rows away beneath it.
+private struct DulcetSearchFieldEdge: ViewModifier {
+#if os(iOS)
+    @Environment(\.isSearching) private var isSearching
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+#endif
+
+    func body(content: Content) -> some View {
+#if os(iOS)
+        if #available(iOS 26.0, *) {
+            content.scrollEdgeEffectStyle(isSearching && horizontalSizeClass == .compact ? .hard : .soft, for: .bottom)
+        } else {
+            content
+        }
+#else
+        content
+#endif
+    }
+}
+
 private struct DulcetSearchResultMenuItems: View {
     @Environment(DulcetPresentationStore.self) private var store
     let result: DulcetSearchResult
@@ -1084,6 +1112,7 @@ private struct DulcetSearchResultRowLabel: View {
     private var metrics = DulcetSongRowMetrics()
     let result: DulcetSearchResult
     var readerRow: DulcetReaderSearchRow?
+    var marksOnDevice = false
     let showsKind: Bool
 
     private var unavailableOffline: Bool { readerRow?.isUnavailableOffline == true }
@@ -1112,7 +1141,7 @@ private struct DulcetSearchResultRowLabel: View {
                             .dulcetForeground(.secondaryTextOnWindow)
                             .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
                     }
-                    if let readerRow, readerRow.source == .device || unavailableOffline {
+                    if unavailableOffline || marksOnDevice {
                         Text(unavailableOffline
                             ? DulcetStrings.readerNotAvailableOffline
                             : DulcetStrings.readerSearchRowDevice)
