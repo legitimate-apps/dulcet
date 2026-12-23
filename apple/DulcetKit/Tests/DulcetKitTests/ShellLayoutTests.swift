@@ -32,10 +32,16 @@ func albumHeaderStacksOnEveryPhoneWidthAndAtAccessibilitySizes() {
 }
 
 @Test
-func detailHeaderArtworkIsTwoTwentyBesideTheTextAndBoundedWhenStacked() {
+func detailHeaderArtworkHasItsSizeBesideTheTextAndIsBoundedWhenStacked() {
     let wide = DulcetDetailHeaderArrangement.forWidth(900, accessibilitySize: false)
     #expect(wide == .sideBySide)
+    #expect(wide.artworkSize(width: 700, accessibilitySize: false) == 220)
+#if os(macOS)
+    // A wide page on the Mac has room for a larger cover.
+    #expect(wide.artworkSize(width: 900, accessibilitySize: false) == 270)
+#else
     #expect(wide.artworkSize(width: 900, accessibilitySize: false) == 220)
+#endif
     let phone = DulcetDetailHeaderArrangement.forWidth(402, accessibilitySize: false)
     #expect(phone == .stacked)
     // A 402-point phone: capped at 260, with room on each side.

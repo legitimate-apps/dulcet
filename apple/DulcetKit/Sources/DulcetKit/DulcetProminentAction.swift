@@ -139,7 +139,7 @@ struct DulcetHeaderPlayAction: View {
     private var shownSymbol: String { isPlaying ? "pause.fill" : "play.fill" }
 
     private var collectionControlSize: ControlSize {
-#if os(iOS)
+#if os(iOS) || os(macOS)
         .large
 #else
         .regular
@@ -159,6 +159,8 @@ struct DulcetHeaderPlayAction: View {
             )
 #if os(iOS)
             .labelStyle(DulcetCollectionPlayLabelStyle())
+#else
+            .labelStyle(DulcetMacCollectionActionLabelStyle())
 #endif
         } else {
             Button(action: action) {
@@ -211,6 +213,19 @@ private struct DulcetCollectionPlayLabelStyle: LabelStyle {
 }
 #endif
 
+#if os(macOS)
+/// Play and Shuffle side by side, as wide as each other, and as wide with Pause as with Play.
+struct DulcetMacCollectionActionLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: DulcetSpacing.xxs) {
+            configuration.icon.accessibilityHidden(true)
+            configuration.title
+        }
+        .frame(minWidth: DulcetMetrics.macDetailActionMinWidth)
+    }
+}
+#endif
+
 /// Shuffle has its own label on Mac and TV. The recognizable symbol gets a touch target and
 /// a spoken label on iPhone and iPad.
 struct DulcetHeaderShuffleAction: View {
@@ -233,6 +248,9 @@ struct DulcetHeaderShuffleAction: View {
         .controlSize(.large)
         .buttonBorderShape(.circle)
         .accessibilityShowsLargeContentViewer()
+#elseif os(macOS)
+        .controlSize(.large)
+        .labelStyle(DulcetMacCollectionActionLabelStyle())
 #endif
         .accessibilityLabel(DulcetStrings.shuffle)
         .disabled(!isEnabled)
