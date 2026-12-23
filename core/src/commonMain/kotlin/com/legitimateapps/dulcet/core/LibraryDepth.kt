@@ -157,7 +157,7 @@ internal fun sortLibraryItems(items: List<LibraryItem>, sort: String, filter: St
     }
     fun artistSortKey(item: LibraryItem): String = when (item) {
         is LibraryItem.Album -> catalogSortKey(item.artistName.orEmpty(), stripArticles = false)
-        is LibraryItem.Track -> catalogSortKey(item.artistName.orEmpty(), stripArticles = false)
+        is LibraryItem.Track -> catalogSortKey(item.artistName.orEmpty(), stripArticles = true)
         else -> sortKey(item)
     }
     val order = sort.lowercase()
