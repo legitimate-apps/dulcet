@@ -8723,6 +8723,18 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — Home stands with held places from its first frame at a cold start (§16.9, §16.14).** Home's
+stored shelves are read first and by themselves; New's, and the artists of its cards, follow. OBSERVED on an
+iPhone 11 Pro Max, optimized builds, seconds from the launch command to the first screenshot that shows it
+(one every 0.3 to 0.5 s), every value from starts with a stored library; the system takes 0.3 to 0.8 of them
+before the process runs. Before the change (five starts, measured earlier the same day): first shelf 3.4 median, 3.8 worst; its covers 3.8
+and 4.0. With it (five starts, in turns with the build of 2026-12-22): first shelf 1.78 and 2.23, no white
+page after the launch screen and no shelf replaced by another. The build of 2026-12-22 in the same turns:
+first shelf 1.20 and 1.69, but of shelves that others then replaced; the lasting page 2.11 and 2.45, against
+1.81 and 2.37 with the change. The first start after an update (five): 1.90 and 2.25. One start without a
+network showed the same page at 2.26. By marks inside the app, Home is laid out 0.37 after the process starts and
+shown at 0.87 (medians).
+
 **2026-12-23 — A search row says "On this device" only without the server (§16.15).** The line stood under
 every row the server's answer did not hold, so a mistyped search the device corrected wore it on all rows,
 and people read it as downloaded. With the server in reach no row carries it. Without a connection Apple's
