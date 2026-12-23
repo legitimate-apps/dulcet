@@ -296,6 +296,19 @@ public class AppleLibraryReaderClient internal constructor(
         return subscription
     }
 
+    /**
+     * What the device has for one screen now: a single [AppleLibraryWindowListener.prepareWindowPublication]
+     * on the reader's thread. No window stays open, so nothing is read again when the server is
+     * expected or answers, and whatever is asked next waits for this one read only.
+     */
+    public fun readStoredWindow(request: AppleLibraryWindowRequest, listener: AppleLibraryWindowListener) {
+        val subscription = AppleLibraryWindowSubscription(this, listener)
+        onReader {
+            subscription.open(composition, request)
+            subscription.closeFromClient()
+        }
+    }
+
     // ---- Search -------------------------------------------------------------------------------------------
 
     /** Search as you type over what this device has seen and the server (§16.15, §18.1). Threading as [subscribeLibraryWindow]. */

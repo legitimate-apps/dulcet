@@ -10,10 +10,13 @@ public struct DulcetWishlistView: View {
     public init(reader: any DulcetDiscoverReading, openLibrary: @escaping (DulcetDiscoverLibraryRef) -> Void, openMetadata: @escaping (DulcetDiscoverDestination) -> Void) {
         _model = State(initialValue: DulcetDiscoverModel(reader: reader)); self.openLibrary = openLibrary; self.openMetadata = openMetadata
     }
+    private func status(_ publication: DulcetDiscoverPublication) -> DulcetDiscoverStatus {
+        .init(age: nil, error: publication.access.error ?? publication.wishlistError, connection: publication.connection)
+    }
     public var body: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
             if let publication = model.publication {
-                DulcetDiscoverStatusView(status: .init(age: nil, error: publication.access.error ?? publication.wishlistError, connection: publication.connection), retry: refresh)
+                DulcetDiscoverStatusView(status: status(publication), retry: refresh)
                     .padding(.horizontal, DulcetSpacing.md)
                 if let error = model.mutationError, error.code != "cancelled" { Text(DulcetStrings.discoverNotSaved).accessibilityIdentifier("wishlist.save-error") }
                 if publication.wishlistLoading {
@@ -41,6 +44,7 @@ public struct DulcetWishlistView: View {
             }
         }
         .buttonStyle(.borderless)
+        .dulcetDiscoverConnection(model.publication.map(status) ?? .init(age: nil, error: nil, connection: "online"), retry: refresh)
         .dulcetForeground(.primaryTextOnWindow)
         .navigationTitle(DulcetStrings.wishlist)
         .toolbar {

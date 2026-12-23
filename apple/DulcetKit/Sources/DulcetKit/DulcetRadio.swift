@@ -234,7 +234,9 @@ struct DulcetRadioView: View {
         .onDisappear { reads.forEach { $0.cancel() }; reads = [] }
         .dulcetMacRefresh { read() }
         .accessibilityIdentifier("dulcet.radio")
-        .dulcetAccountStatusBar(serverReadFailed: failure != nil && store.librarySession?.isOnline == true)
+        .dulcetPageStatus {
+            DulcetReaderAccountBanner(style: .page, serverReadFailed: failure != nil && store.librarySession?.isOnline == true)
+        }
         .environment(\.dulcetAccountMessageShown, store.readerConnectionIndicator(serverReadFailed: false) != nil)
     }
 
