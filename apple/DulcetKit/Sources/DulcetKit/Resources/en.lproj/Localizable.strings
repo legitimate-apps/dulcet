@@ -456,10 +456,10 @@
 "myLibrary.title" = "My Library";
 "serverLibrary.title" = "Server Library";
 "library.line" = "%1$@ · %2$@";
+"library.showInServer" = "Show in Server Library";
+"library.albumsAndSongs" = "%1$@, %2$@";
 "library.fold" = "Hide %@";
 "library.unfold" = "Show %@";
-"myLibrary.albums" = "Library Albums";
-"myLibrary.artists" = "Library Artists";
 "reader.loadingAllAlbums" = "Loading all albums…";
 "myLibrary.browseServerAlbums" = "Browse Server Albums";
 "myLibrary.browseServerArtists" = "Browse Server Artists";

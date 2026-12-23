@@ -871,7 +871,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         activate(albums)
         let browse = app.buttons["dulcet.myLibrary.albums.browse"].firstMatch
         XCTAssertTrue(browse.waitForExistence(timeout: 30))
-        XCTAssertTrue(app.navigationBars["Library Albums"].exists)
+        XCTAssertTrue(app.navigationBars["Albums"].exists)
         XCTAssertTrue(albumTile(seedTitle).exists)
         XCTAssertFalse(albumTile(album.title).exists)
         try capture("r9-01-sparse-library-albums")
@@ -897,7 +897,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try capture("r9-03-catalog-album-added")
 
         try select("library")
-        XCTAssertTrue(app.navigationBars["Library Albums"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.navigationBars["Albums"].firstMatch.waitForExistence(timeout: 20))
         XCTAssertTrue(albumTile(album.title).waitForExistence(timeout: 20),
                       "Returning to Library should show the added album without a manual refresh")
         try capture("r9-04-library-album-added")
@@ -933,7 +933,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
 
     /// Adding an album marks the album header and every track row as in My Library, keeps them
     /// in agreement after an offline relaunch, names album removal on inherited tracks, exposes
-    /// that action and Download in Now Playing, and links Library Artists to Server Artists.
+    /// that action and Download in Now Playing, and links My Library's Artists to the server's.
     func testAlbumMembershipAgreesOnTracksOfflineNowPlayingAndArtistsBridge() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone membership consistency proof") }
         continueAfterFailure = false
@@ -953,12 +953,12 @@ final class DulcetMyLibraryUITests: XCTestCase {
 
         try launch()
 
-        // 1. Library > Artists shows Library Artists and bridges directly to Server Artists.
+        // 1. Library > Artists shows Artists and bridges directly to the server's.
         try select("library")
         let artistsSection = app.buttons["dulcet.myLibrary.section.artists"].firstMatch
         XCTAssertTrue(artistsSection.waitForExistence(timeout: 30))
         activate(artistsSection)
-        XCTAssertTrue(app.navigationBars["Library Artists"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.navigationBars["Artists"].firstMatch.waitForExistence(timeout: 20))
         let browseArtists = app.buttons["dulcet.myLibrary.artists.browse"].firstMatch
         XCTAssertTrue(browseArtists.waitForExistence(timeout: 20))
         try capture("r10-01-library-artists-bridge")
