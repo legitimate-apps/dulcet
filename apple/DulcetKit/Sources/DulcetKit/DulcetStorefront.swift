@@ -10,8 +10,8 @@ enum DulcetStorefrontMetrics {
     /// Where a square photo is cut to that shape: the share of what is lost that goes from the top.
     /// Faces sit a little above the middle, and the caption covers the bottom.
     static let photoCrop: CGFloat = 0.4
-    /// How long the first cards wait to learn which artists have a photo.
-    static let photoWait: Duration = .seconds(4)
+    /// How long an artist's photo takes to come up over the album's cover.
+    static let photoFade: TimeInterval = 0.25
     /// The album's cover over the corner of its artist's photo.
     static let cornerCoverSize: CGFloat = 48
     /// The shade behind a card's caption: where it starts, and where it is full, at the caption's top.
@@ -41,13 +41,14 @@ struct DulcetStorefrontCard: Identifiable, Hashable, Sendable {
     private static let fallback = 3
 
     /// Three new releases, one album worth meeting and one for the season. A server that offers none
-    /// of those shelves gets cards from what was just added to it. Nothing until those shelves
-    /// have answered, so a card is never swapped for another under the listener.
+    /// of those shelves gets cards from what was just added to it. The new releases are first, so
+    /// they go up on their own answer; a later source only ever joins at the end, and none takes the
+    /// place of another under the listener.
     static func plan(_ shelves: [DulcetListenNowShelf: [DulcetReaderItem]],
                      outcomes: [DulcetListenNowShelf: DulcetShelfOutcome],
                      now: Date = .now, calendar: Calendar = .current) -> [Self] {
-        let sources: [DulcetListenNowShelf] = [.newReleases, .essentials, .christmas]
-        guard sources.allSatisfy({ (outcomes[$0] ?? .waiting) != .waiting }) else { return [] }
+        func isKnown(_ sources: DulcetListenNowShelf...) -> Bool { sources.allSatisfy { (outcomes[$0] ?? .waiting) != .waiting } }
+        guard isKnown(.newReleases) else { return [] }
         var used = Set<DulcetProviderItemID>()
         func take(_ shelf: DulcetListenNowShelf, _ count: Int, label: (DulcetReaderItem) -> String) -> [Self] {
             // An eager loop: a lazy filter asks its question of one item more than once, and `used`
@@ -60,10 +61,10 @@ struct DulcetStorefrontCard: Identifiable, Hashable, Sendable {
             }
             return cards
         }
-        let cards = take(.newReleases, newReleases, label: releaseLabel)
-            + take(.essentials, 1) { _ in DulcetStrings.newLabelUnplayed }
-            + take(.christmas, 1) { _ in DulcetStrings.newLabelSeason }
-        guard cards.isEmpty else { return cards }
+        var cards = take(.newReleases, newReleases, label: releaseLabel)
+        if isKnown(.essentials) { cards += take(.essentials, 1) { _ in DulcetStrings.newLabelUnplayed } }
+        if isKnown(.essentials, .christmas) { cards += take(.christmas, 1) { _ in DulcetStrings.newLabelSeason } }
+        guard cards.isEmpty, isKnown(.essentials, .christmas) else { return cards }
         return take(.newest, fallback) { _ in DulcetStrings.newLabelJustAdded }
             + take(.random, 1) { _ in DulcetStrings.newLabelFromServer }
     }
@@ -211,10 +212,9 @@ private struct DulcetStorefrontCards: View {
     let width: CGFloat
 
     var body: some View {
-        // Until it is known which cards have a photo, and so which come first, quiet shapes hold
-        // their place, and none trades places under the listener. Once up they stay for the visit.
-        let ready = !page.cards.isEmpty
-        let cards = ready ? page.cards : page.plannedCards
+        // Once up they stay for the visit. A photo learned later only takes the place of the album's
+        // cover in its own card, and leads at the next visit.
+        let cards = page.cards
         if !cards.isEmpty {
             let inset = DulcetLibraryMetrics.horizontalInset(forWidth: width)
             let cardWidth = DulcetStorefrontMetrics.cardWidth(pageWidth: width, inset: inset)
@@ -230,29 +230,10 @@ private struct DulcetStorefrontCards: View {
             .scrollTargetBehavior(.viewAligned)
             .modifier(DulcetEdgeToEdgeShelf(pageWidth: width))
             .dulcetReleasesFarCovers()
-            .opacity(ready ? 1 : 0)
-            .overlay(alignment: .bottomLeading) {
-                if !ready {
-                    HStack(spacing: DulcetLibraryMetrics.shelfTileSpacing) {
-                        ForEach(0..<2, id: \.self) { _ in
-                            RoundedRectangle(cornerRadius: DulcetStorefrontMetrics.cornerRadius, style: .continuous)
-                                .fill(Color.dulcetControl)
-                                .frame(width: cardWidth, height: cardWidth * DulcetStorefrontMetrics.pictureHeightPerWidth)
-                        }
-                    }
-                    .frame(width: width, alignment: .leading)
-                    .accessibilityHidden(true)
-                }
-            }
             .background {
                 ForEach(page.cardsToAsk) { card in
                     DulcetArtistPhotoQuestion(artist: card.item.artistID, size: cardWidth) { page.learned($0, for: card.id) }
                 }
-            }
-            .task(id: ready) {
-                guard !ready else { return }
-                try? await Task.sleep(for: DulcetStorefrontMetrics.photoWait)
-                if !Task.isCancelled { page.settleCards(latest: true) }
             }
             .padding(.bottom, DulcetSpacing.lg)
             .accessibilityElement(children: .contain)
@@ -425,14 +406,13 @@ private struct DulcetStorefrontPicture: View {
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             Group {
-                if let photo {
-                    DulcetArtworkView(artwork: photo.artwork ?? card.item.artwork, size: width,
-                                      role: photo.artwork == nil ? .cover : .artist, roundsCorners: false)
-                        .offset(y: (height - width) * DulcetStorefrontMetrics.photoCrop)
+                if let artist = photo?.artwork {
+                    DulcetArtworkView(artwork: artist, size: width, role: .artist, roundsCorners: false)
                 } else {
-                    DulcetPlayerBackdrop.brightestField
+                    DulcetArtworkView(artwork: card.item.artwork, size: width, role: .cover, roundsCorners: false)
                 }
             }
+            .offset(y: (height - width) * DulcetStorefrontMetrics.photoCrop)
             .frame(width: width, height: height, alignment: .top)
             .clipped()
             .overlay {
@@ -452,6 +432,7 @@ private struct DulcetStorefrontPicture: View {
             .padding(DulcetSpacing.sm)
         }
         .frame(width: width, height: height)
+        .animation(.easeInOut(duration: DulcetStorefrontMetrics.photoFade), value: photo?.artwork)
     }
 
     private var captioned: Bool { !dynamicTypeSize.isAccessibilitySize && !card.caption.isEmpty }

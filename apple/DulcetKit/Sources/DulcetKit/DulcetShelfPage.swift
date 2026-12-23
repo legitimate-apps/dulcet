@@ -118,7 +118,7 @@ final class DulcetShelfPageModel {
 #if !os(tvOS)
     private(set) var picks: [DulcetListenNowPick] = []
     private(set) var cards: [DulcetStorefrontCard] = []
-    /// The newest choice of cards, which may still be waiting for their photos or for the next visit.
+    /// The newest choice of cards, which may still be waiting for the next visit.
     private(set) var plannedCards: [DulcetStorefrontCard] = []
     private(set) var photos: [DulcetProviderItemID: DulcetArtistPhoto] = [:]
     private(set) var releases: DulcetDiscoverShelfPage?
@@ -455,17 +455,17 @@ final class DulcetShelfPageModel {
         }
     }
 
-    /// Puts the cards up once it is known which of the first ones have a photo, or at `latest`,
-    /// after the longest wait. Cards that are up stay for the visit.
-    func settleCards(latest: Bool = false) {
+    /// Puts the cards up as soon as there are any; no photo holds them back. Cards that are up stay for
+    /// the visit, and the next one takes a newer choice once its photos are known.
+    private func settleCards() {
         guard !plannedCards.isEmpty else { return }
-        if visiting, !cards.isEmpty {
+        if visiting, isReady, !cards.isEmpty {
             let held = DulcetHeldCards.updated(cards, with: plannedCards)
             if held != cards { cards = held }
             return
         }
         let leading = plannedCards.filter { $0.shelf == plannedCards[0].shelf }
-        guard latest || leading.allSatisfy({ photos[$0.id] != nil }) else { return }
+        guard cards.isEmpty || !isReady || leading.allSatisfy({ photos[$0.id] != nil }) else { return }
         let next = DulcetStorefrontCard.leadingWithPhotos(plannedCards, photos: photos.mapValues { $0.artwork != nil })
         if next != cards { cards = next }
     }
@@ -624,7 +624,7 @@ final class DulcetShelfPageModel {
             photos[card.id] = DulcetStockArtistImage.isStock(image) ? DulcetArtistPhoto.none : .photo(artwork)
         }
         settleCards()
-        settleAbove()
+        update()
         isReady = true
         session?.logPage("\(kind) ready ms=\(milliseconds)")
     }

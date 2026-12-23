@@ -259,8 +259,17 @@ struct StorefrontCardTests {
         #expect(DulcetStorefrontCard.shownAbove(.hiRes, cards: [], shelves: shelves).isEmpty)
     }
 
-    @Test func cardsWaitForEveryShelfTheyComeFrom() {
-        #expect(DulcetStorefrontCard.plan([.newReleases: [album("n1", "New")]], outcomes: [.newReleases: .shown]).isEmpty)
+    @Test func theNewestReleasesCardsWaitForNoOtherShelf() {
+        #expect(DulcetStorefrontCard.plan([.essentials: [album("e1", "Old")]], outcomes: [.essentials: .shown]).isEmpty)
+        // The new releases don't wait for the others, which only join after them, in their own order.
+        let all: [DulcetListenNowShelf: [DulcetReaderItem]] = [.newReleases: [album("n1", "New")],
+            .essentials: [album("e1", "Old")], .christmas: [album("c1", "Snow")]]
+        func cards(_ known: DulcetListenNowShelf...) -> [String] {
+            DulcetStorefrontCard.plan(all, outcomes: Dictionary(uniqueKeysWithValues: known.map { ($0, .shown) })).map(\.id.rawID)
+        }
+        #expect(cards(.newReleases) == ["n1"] && cards(.newReleases, .christmas) == ["n1"])
+        #expect(cards(.newReleases, .essentials) == ["n1", "e1"])
+        #expect(cards(.newReleases, .essentials, .christmas) == ["n1", "e1", "c1"])
     }
 
     /// A server without those shelves still opens New on what was just added to it.

@@ -183,8 +183,9 @@ struct ShelfPageModelTests {
         defer { session.close() }
         let page = try #require(session.newPage)
         try await wait { page.storedPageWasRead }
-        #expect(page.layout.shown == [.shelf(.newReleases)])
-        #expect(page.layout.held.contains(.cards) && page.layout.held.contains(.shelf(.newSongs)))
+        // The cards come from the same answer, and no photo holds them back.
+        #expect(page.layout.shown == [.cards, .shelf(.newReleases)] && !page.cards.isEmpty)
+        #expect( page.layout.held.contains(.shelf(.newSongs)))
     }
 
     /// Before the listener touches the page an empty place closes; afterwards it stays for the visit.

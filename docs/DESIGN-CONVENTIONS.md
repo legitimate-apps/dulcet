@@ -256,6 +256,8 @@ the answers in every order:
 - **A page it has never shown** holds quiet shapes of the shelves' own heights, and each shelf fills its place
   the moment its own answer is there, whatever is above it. At the accessibility text sizes words wrap and no
   height can be known, so there the page fills from the top.
+- **New's large cards** go up with their albums' covers. An artist's photo fades in over the cover when it is
+  known; no card waits for one, and none changes places for one during a visit.
 - **A place whose shelf has nothing** closes at once below the screen. On the screen it closes gently, and only
   until the listener touches or scrolls the page; after that at the next visit.
 - **A shelf comes or goes** only below the screen; anywhere else at the next visit. The cards at the top
