@@ -1943,7 +1943,6 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             refusedQueueEdits: refusedQueueEdits,
             queueEditConfirmation: queueEditConfirmation,
             playbackSkipNotice: playback.skipNotice,
-            silentOutput: playback.silentOutput,
             searchQuery: searchQuery,
             searchResults: searchResults,
             searchHasMoreKinds: searchHasMoreKinds,

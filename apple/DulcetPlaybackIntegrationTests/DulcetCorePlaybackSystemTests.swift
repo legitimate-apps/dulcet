@@ -3973,31 +3973,6 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(fixture.store).snapshot.playbackSkipNotice)
     }
 
-    /// An output that takes no sound is named for as long as the song waits for it, and for no other song.
-    func testAnOutputThatTakesNoSoundIsNamedForTheSongThatWaits() async throws {
-        let fixture = makeFixture(tracks: ["a", "b"])
-        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
-        let first = try await fixture.waitForPrepare(rawID: "a")
-        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
-        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
-        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
-
-        fixture.emit(.interruptionBegan(attemptID: first, shouldResume: false))
-        fixture.emit(.outputSilent(attemptID: first, device: "Headphones"))
-        await fixture.waitFor { fixture.store?.snapshot.silentOutput == "Headphones" }
-        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, false)
-
-        fixture.emit(.outputSilent(attemptID: first, device: nil))
-        fixture.emit(.interruptionEnded(attemptID: first, shouldResume: true))
-        await fixture.waitFor { fixture.store?.snapshot.silentOutput == nil }
-        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
-
-        fixture.emit(.outputSilent(attemptID: first, device: "Headphones"))
-        fixture.controller.send(.next)
-        _ = try await fixture.waitForPrepare(rawID: "b")
-        XCTAssertNil(fixture.controller.currentPresentation.silentOutput, "it belongs to the song before")
-    }
-
     /// Reaching another server withdraws the notice too: it names a track of the queue left
     /// behind. Configuring the same server again -- a reconnect -- keeps it.
     func testConfiguringAnotherAccountClearsTheSkipNoticeAndTheSameOneKeepsIt() async throws {

@@ -1111,10 +1111,6 @@ private struct DulcetPlaybackFeedback: ViewModifier {
                     withAnimation(.easeInOut(duration: 0.2)) { confirmation = nil }
                 }
             }
-            .onChange(of: store.snapshot.silentOutput) { _, current in
-                guard isActive, let current else { return }
-                AccessibilityNotification.Announcement(DulcetStrings.outputSilent(current)).post()
-            }
             .onChange(of: store.snapshot.playbackSkipNotice) { previous, current in
                 guard let current else {
                     // Withdrawn -- the account disconnected, or signed out: the track it named

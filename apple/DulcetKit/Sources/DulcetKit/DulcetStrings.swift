@@ -523,12 +523,6 @@ enum DulcetStrings {
         formatted("player.failed.track", "Couldn\u{2019}t play \u{201C}%@\u{201D}", title)
     }
 
-    static func outputSilent(_ output: String) -> String {
-        output.isEmpty
-            ? text("player.output.silent", "This output isn\u{2019}t playing sound. Choose another output.")
-            : formatted("player.output.silent.named", "%@ isn\u{2019}t playing sound. Choose another output.", output)
-    }
-
     static func playbackSkippedAfterFailure(title: String) -> String {
         formatted("player.skipped.track", "Couldn\u{2019}t play \u{201C}%@\u{201D}. Skipped.", title)
     }

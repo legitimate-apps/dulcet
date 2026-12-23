@@ -39,9 +39,6 @@ enum DulcetAVPlayerEngineQueueLiveness: Sendable {
 public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked Sendable {
     private static let log = Logger(subsystem: "com.legitimateapps.dulcet", category: "PlaybackEngine")
     public static let sampleInterval: TimeInterval = 0.5
-    /// A change of output or of the sample rate stops the device for up to 0.15 s (OBSERVED on macOS 26.7).
-    static let silentOutputLimit: TimeInterval = 2
-    static let unprovenOutputLimit: TimeInterval = 5
     private static let maximumRate: Double = 2
     public static let cadenceMaximum: TimeInterval = 2
     public static let emptyQueueAudioSessionGracePeriod: TimeInterval = 10
@@ -278,8 +275,6 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private var cancelAudioSessionGrace: (@Sendable () -> Void)?
     private var activeAudioSessionID: DulcetPlaybackSessionID?
     private var interruptionWasPlaying = false
-    /// The output last seen taking this app's sound.
-    private var provenOutput: UInt32?
     /// The system took the session away -- an interruption began, or media services restarted --
     /// so it must be activated again before audio plays, whatever session it was activated for.
     private var audioSessionNeedsActivation = false
@@ -2292,7 +2287,6 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     private func pause(context: PlayerItemContext) {
         interruptionWasPlaying = false
-        saySilentOutput(context, nil)
         endOverlap()
         context.playRequested = false
         crossfadeStartRequest = nil
@@ -2486,8 +2480,6 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             systemMediaControls.clear()
         case .mediaServicesReset:
             resetMediaServices(notification: true)
-        case .outputChanged:
-            outputChanged(current)
         }
     }
 
@@ -2643,7 +2635,6 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             }
         }
         guard context.playRequested else { return }
-        guard outputTakesSound(context, sample) else { return }
         guard sample.isPlaying, position > context.lastSampledPosition + 0.000_001 else {
             watchForSilentStall(context, at: sample.monotonicTime)
             return
@@ -2687,61 +2678,6 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             )
         )
         updateSystemTransport(for: context, isPlaying: true)
-    }
-
-    // MARK: An output that takes no sound (spec §12.9)
-
-    /// False when nothing of this sample was heard, so that it moves nothing and counts for no play.
-    ///
-    /// Only an output seen taking this app's sound, and then none for ``silentOutputLimit`` without a break, holds
-    /// the song. One that has not been seen to is only spoken of, later: a device still connecting looks the same.
-    private func outputTakesSound(_ context: PlayerItemContext, _ sample: DulcetAVPlayerEngineClockSample) -> Bool {
-        guard let output = audioSession.output else { return true }
-        if output.isRunning {
-            provenOutput = output.id
-            context.silence = nil
-            saySilentOutput(context, nil)
-            return true
-        }
-        guard context.readyEmitted, !context.buffering, !context.endEmitted, !context.waitingForRefresh else { return true }
-        let now = Double(sample.monotonicTime.uptimeNanoseconds) / 1_000_000_000
-        // Samples that did not follow one another say nothing of the time between them.
-        let since = context.silence.flatMap { now - $0.latest < 3 * Self.sampleInterval ? $0.since : nil } ?? now
-        context.silence = (since, now)
-        guard provenOutput == output.id, sample.isPlaying else {
-            if now - since >= Self.unprovenOutputLimit { saySilentOutput(context, output.name) }
-            return true
-        }
-        if now - since >= Self.silentOutputLimit { hold(context, for: output) }
-        return false
-    }
-
-    private func hold(_ context: PlayerItemContext, for output: DulcetAudioOutput) {
-        Self.log.notice("output takes no sound, held position=\(context.lastSampledPosition, privacy: .public)")
-        context.silence = nil
-        handleAudioSessionEvent(.interruptionBegan)
-        saySilentOutput(context, output.name)
-        // The player's clock ran on while nothing was heard.
-        seek(commandID: DulcetPlaybackCommandID("silent-output-\(UUID().uuidString)"),
-             position: context.lastSampledPosition) { _ in }
-    }
-
-    /// Another output, or this one takes sound again.
-    private func outputChanged(_ context: PlayerItemContext) {
-        guard context.silentOutput != nil else { return }
-        saySilentOutput(context, nil)
-        if interruptionWasPlaying {
-            handleAudioSessionEvent(.interruptionEnded(systemAllowsResume: true))
-        } else if context.playRequested, player.timeControlStatus == .paused {
-            // An output that cannot run at all leaves AVPlayer paused by itself, with no failure (OBSERVED).
-            playWhenRestored()
-        }
-    }
-
-    private func saySilentOutput(_ context: PlayerItemContext, _ device: String?) {
-        guard context.silentOutput != device else { return }
-        context.silentOutput = device
-        emit(.outputSilent(attemptID: context.plan.attemptID, device: device))
     }
 
     /// A song that has begun, with Play wanted and the player's rate above zero, whose time does
@@ -2836,7 +2772,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             true
         case .preparing, .skipped, .failedBeforeStart, .failedAfterPartial, .attemptReplaced,
              .advancedToPreloaded, .engineTornDown, .observationResynced, .routeChanged,
-             .interruptionBegan, .outputSilent:
+             .interruptionBegan:
             false
         }
     }
@@ -2999,10 +2935,6 @@ private final class PlayerItemContext: @unchecked Sendable {
     /// has already asked the player to play again (``DulcetAVPlayerEngine/stallWatchdogInterval``).
     var stallSince: TimeInterval?
     var stallReasserted = false
-    /// Monotonic seconds of the first and latest of the samples in a row that found the output not running.
-    var silence: (since: TimeInterval, latest: TimeInterval)?
-    /// The output the person was told takes no sound.
-    var silentOutput: String?
     var startupPlayRequestedAt: TimeInterval?
     var startupRecoveryToken: UUID?
     var cancelStartupRecoveryTimer: (@Sendable () -> Void)?

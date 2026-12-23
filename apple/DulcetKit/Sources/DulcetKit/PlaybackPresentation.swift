@@ -222,26 +222,22 @@ public struct DulcetPlaybackPresentation: Sendable, Hashable {
     /// The latest track skipped past because it could not be played (spec §12.12), whatever the
     /// status: the notice outlives the failure it reports, because the queue has moved on.
     public let skipNotice: DulcetSkippedTrackNotice?
-    /// The name of the output that takes no sound, while the song waits for it (spec §12.9).
-    public let silentOutput: String?
 
     public init(
         status: DulcetPlaybackSurfaceStatus,
         nowPlaying: DulcetNowPlaying?,
         failure: DulcetFailedPlayback? = nil,
-        skipNotice: DulcetSkippedTrackNotice? = nil,
-        silentOutput: String? = nil
+        skipNotice: DulcetSkippedTrackNotice? = nil
     ) {
         self.status = status
         self.nowPlaying = nowPlaying
         self.failure = status == .failed ? failure : nil
         self.skipNotice = skipNotice
-        self.silentOutput = silentOutput
     }
 
-    /// This presentation with the notices attached.
-    public func carrying(skipNotice notice: DulcetSkippedTrackNotice?, silentOutput: String? = nil) -> Self {
-        Self(status: status, nowPlaying: nowPlaying, failure: failure, skipNotice: notice, silentOutput: silentOutput)
+    /// This presentation with [notice] attached.
+    public func carrying(skipNotice notice: DulcetSkippedTrackNotice?) -> Self {
+        Self(status: status, nowPlaying: nowPlaying, failure: failure, skipNotice: notice)
     }
 
     public static let unavailable = Self(status: .unavailable, nowPlaying: nil)

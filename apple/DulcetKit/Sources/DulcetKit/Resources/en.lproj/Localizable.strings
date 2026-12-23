@@ -323,8 +323,6 @@
 "player.failed.track" = "Couldn’t play “%@”";
 "player.failed.track.partway" = "“%@” stopped partway through";
 "queue.edit.refused" = "Couldn’t change Up Next";
-"player.output.silent" = "This output isn’t playing sound. Choose another output.";
-"player.output.silent.named" = "%@ isn’t playing sound. Choose another output.";
 "player.skipped" = "Couldn’t play a song. Skipped.";
 "player.skipped.track" = "Couldn’t play “%@”. Skipped.";
 "queue.drag.refused" = "Can’t be added to Up Next";
