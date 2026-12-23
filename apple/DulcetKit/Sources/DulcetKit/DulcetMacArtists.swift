@@ -4,13 +4,43 @@ import SwiftUI
 /// The artists, and beside them the page of the one chosen, as in Music.
 struct DulcetMacArtistColumns: View {
     @Environment(DulcetPresentationStore.self) private var store
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let artists: [DulcetReaderItem]
     let title: String
     /// My Library's artists open on what the person has of them; the server's on everything there is.
     var isMyLibrary = false
+
+    var body: some View {
+        DulcetMacListAndPage(items: artists, title: title, find: DulcetStrings.findInArtists,
+                             symbol: "music.mic", chooseOne: DulcetStrings.artistsChooseOne, identifier: "dulcet.artists.list",
+                             left: store.sidebarMemory?.artist, onShow: { store.sidebarMemory?.artist = $0 }) { artist, choose in
+            DulcetMacArtistRow(artist: artist, onPress: choose)
+        } page: { id in
+            if isMyLibrary, let artist = artists.first(where: { $0.id == id }) {
+                DulcetMacLibraryArtistPage(artist: artist)
+            } else {
+                DulcetReaderArtistPage(id: id, listTitle: title)
+            }
+        }
+    }
+}
+
+/// A list of names, and beside it the page of the one chosen.
+struct DulcetMacListAndPage<Row: View, Page: View>: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let items: [DulcetReaderItem]
+    let title: String
+    let find: String
+    /// What the page says before anything is chosen.
+    let symbol: String
+    let chooseOne: String
+    let identifier: String
+    /// The one that was open when the page was left.
+    var left: DulcetProviderItemID? = nil
+    var onShow: (DulcetProviderItemID) -> Void = { _ in }
+    @ViewBuilder let row: (DulcetReaderItem, _ choose: @escaping () -> Void) -> Row
+    @ViewBuilder let page: (DulcetProviderItemID) -> Page
     @State private var chosen: DulcetProviderItemID?
-    /// The artist whose page is open. It follows the choice once the arrow keys come to rest: every page
+    /// The one whose page is open. It follows the choice once the arrow keys come to rest: every page
     /// passed on the way would be read from the server.
     @State private var shown: DulcetProviderItemID?
     @State private var text = ""
@@ -18,59 +48,57 @@ struct DulcetMacArtistColumns: View {
     var body: some View {
         GeometryReader { geometry in
             HStack(spacing: 0) {
-                list.frame(width: Self.listWidth(in: geometry.size.width, largeText: dynamicTypeSize.isAccessibilitySize))
+                list.frame(width: DulcetMacColumnWidth.list(in: geometry.size.width, largeText: dynamicTypeSize.isAccessibilitySize))
                 Divider().ignoresSafeArea()
-                page.frame(maxWidth: .infinity, maxHeight: .infinity)
+                Group {
+                    if let shown {
+                        page(shown).id(shown)
+                    } else {
+                        DulcetStateMessage(symbol: symbol, title: chooseOne)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(Color.dulcetWindow)
         .dulcetForeground(.primaryTextOnWindow)
         .dulcetNavigationTitle(title)
-        .dulcetMacFind($text, title: DulcetStrings.findInArtists)
+        .dulcetMacFind($text, title: find)
         .task(id: chosen) {
             guard let chosen, chosen != shown else { return }
             if shown != nil { try? await Task.sleep(for: .milliseconds(150)) }
             guard !Task.isCancelled else { return }
             shown = chosen
-            store.sidebarMemory?.artist = chosen
+            onShow(chosen)
         }
     }
 
     private var list: some View {
         ScrollViewReader { proxy in
-            let found = DulcetMacTypedWords(text).find(in: artists)
-            List(found, selection: $chosen) { artist in
-                DulcetMacArtistRow(artist: artist) { chosen = artist.id }
-                    .typeSelectEquivalent(Text(verbatim: artist.displayTitle))
-                    .contextMenu { DulcetReaderItemMenuItems(item: artist) }
+            let found = DulcetMacTypedWords(text).find(in: items)
+            List(found, selection: $chosen) { item in
+                row(item) { chosen = item.id }
+                    .typeSelectEquivalent(Text(verbatim: item.displayTitle))
+                    .contextMenu { DulcetReaderItemMenuItems(item: item) }
             }
             .listStyle(.inset)
             .dulcetMacTypingGoesToList()
             .overlay { if found.isEmpty { DulcetMacNothingFound() } }
             .scrollContentBackground(.hidden)
             .accessibilityLabel(title)
-            .accessibilityIdentifier("dulcet.artists.list")
+            .accessibilityIdentifier(identifier)
             .onAppear {
-                guard chosen == nil, let left = store.sidebarMemory?.artist,
-                      artists.contains(where: { $0.id == left }) else { return }
+                guard chosen == nil, let left, items.contains(where: { $0.id == left }) else { return }
                 chosen = left
                 proxy.scrollTo(left, anchor: .center)
             }
         }
     }
+}
 
-    @ViewBuilder private var page: some View {
-        if let shown, isMyLibrary, let artist = artists.first(where: { $0.id == shown }) {
-            DulcetMacLibraryArtistPage(artist: artist).id(shown)
-        } else if let shown {
-            DulcetReaderArtistPage(id: shown, listTitle: title).id(shown)
-        } else {
-            DulcetStateMessage(symbol: "music.mic", title: DulcetStrings.artistsChooseOne)
-        }
-    }
-
+enum DulcetMacColumnWidth {
     /// Music's width, and less of a window that has less to give.
-    static func listWidth(in available: CGFloat, largeText: Bool) -> CGFloat {
+    static func list(in available: CGFloat, largeText: Bool) -> CGFloat {
         min(max(available / 3, DulcetMetrics.macArtistListMinWidth),
             largeText ? DulcetMetrics.macArtistListLargeTextWidth : DulcetMetrics.macArtistListWidth)
     }

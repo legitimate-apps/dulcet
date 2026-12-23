@@ -32,38 +32,13 @@ struct DulcetMacLibraryArtistPage: View {
     }
 
     private func header(_ albums: [DulcetMacLibraryArtistAlbum]) -> some View {
-        VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-            HStack(spacing: DulcetSpacing.sm) {
-                Text(artist.displayTitle)
-                    .font(.title.weight(.semibold))
-                    .lineLimit(2)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: DulcetSpacing.sm)
-                Group {
-                    Button(DulcetStrings.play, systemImage: "play.fill") { play(albums, shuffle: false) }
-                        .accessibilityIdentifier("dulcet.myLibrary.artist.play")
-                    Button(DulcetStrings.shuffle, systemImage: "shuffle") { play(albums, shuffle: true) }
-                        .accessibilityIdentifier("dulcet.myLibrary.artist.shuffle")
-                    Menu(DulcetStrings.more, systemImage: "ellipsis") {
-                        Button(DulcetStrings.showInServerLibrary, systemImage: "music.mic") {
-                            store.pushReaderPage(.artist(artist.id))
-                        }
-                        Divider()
-                        DulcetReaderItemMenuItems(item: artist)
-                    }
-                    .menuIndicator(.hidden)
-                    .accessibilityIdentifier("dulcet.myLibrary.artist.more")
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.circle)
-                .controlSize(.large)
-                .tint(.dulcetAccent)
-            }
+        DulcetMacAlbumsHeader(title: artist.displayTitle, summary: DulcetMacLibraryArtistAlbum.summary(albums),
+                              identifier: "dulcet.myLibrary.artist") { shuffle in
+            play(albums, shuffle: shuffle)
+        } menu: {
+            Button(DulcetStrings.showInServerLibrary, systemImage: "music.mic") { store.pushReaderPage(.artist(artist.id)) }
             Divider()
-            Text(DulcetMacLibraryArtistAlbum.summary(albums))
-                .font(.subheadline)
-                .dulcetForeground(.secondaryTextOnWindow)
+            DulcetReaderItemMenuItems(item: artist)
         }
     }
 
@@ -89,11 +64,53 @@ struct DulcetMacLibraryArtistPage: View {
     }
 }
 
-/// An album on the page of an artist in My Library.
+/// The name over a list of albums with their songs, with Play, Shuffle and a menu at its end, as in Music.
+struct DulcetMacAlbumsHeader<MenuItems: View>: View {
+    let title: String
+    let summary: String
+    let identifier: String
+    let play: (_ shuffle: Bool) -> Void
+    @ViewBuilder let menu: () -> MenuItems
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+            HStack(spacing: DulcetSpacing.sm) {
+                Text(title)
+                    .font(.title.weight(.semibold))
+                    .lineLimit(2)
+                    .dulcetDetailTitleMarker()
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: DulcetSpacing.sm)
+                Group {
+                    Button(DulcetStrings.play, systemImage: "play.fill") { play(false) }
+                        .accessibilityIdentifier("\(identifier).play")
+                    Button(DulcetStrings.shuffle, systemImage: "shuffle") { play(true) }
+                        .accessibilityIdentifier("\(identifier).shuffle")
+                    Menu(DulcetStrings.more, systemImage: "ellipsis", content: menu)
+                        .menuIndicator(.hidden)
+                        .accessibilityIdentifier("\(identifier).more")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.circle)
+                .controlSize(.large)
+                .tint(.dulcetAccent)
+            }
+            Divider()
+            Text(summary)
+                .font(.subheadline)
+                .dulcetForeground(.secondaryTextOnWindow)
+        }
+    }
+}
+
+/// An album on the page of an artist or a genre.
 struct DulcetMacLibraryArtistAlbum: Identifiable {
     let item: DulcetReaderItem
-    /// The songs of it that are in My Library, or nil where the whole album is.
+    /// The songs of it that are listed, or nil for the whole album.
     let songs: [DulcetReaderItem]?
+    /// Of the whole album, only what is in My Library: a song can be taken out of an added one.
+    var isMyLibrary = true
 
     var id: DulcetProviderItemID { item.id }
     var songCount: Int { songs?.count ?? item.songCount ?? 0 }
@@ -131,7 +148,8 @@ struct DulcetMacLibraryArtistAlbum: Identifiable {
     }
 }
 
-private struct DulcetMacLibraryArtistAlbumView: View {
+/// An album with its songs under its name.
+struct DulcetMacLibraryArtistAlbumView: View {
     @Environment(DulcetPresentationStore.self) private var store
     let album: DulcetMacLibraryArtistAlbum
     let width: CGFloat
@@ -158,7 +176,8 @@ private struct DulcetMacLibraryArtistAlbumView: View {
                 } else {
                     DulcetReaderScreen(query: .album(rawID: album.id.rawID)) { model in
                         if let songs = model.window?.items, !songs.isEmpty {
-                            rows(songs.filter { DulcetMacLibraryArtistAlbum.keeps($0.id, of: album.id, in: store.librarySession) })
+                            rows(album.isMyLibrary
+                                ? songs.filter { DulcetMacLibraryArtistAlbum.keeps($0.id, of: album.id, in: store.librarySession) } : songs)
                         } else {
                             // The room its songs will take, so that the albums below stay where they are.
                             Color.clear.frame(height: CGFloat(album.songCount) * DulcetMetrics.rowMinHeight(artwork: false))

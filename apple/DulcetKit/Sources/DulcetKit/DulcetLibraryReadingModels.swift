@@ -584,6 +584,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case favourites
     case genres
     case songsByGenre(String)
+    case albumsByGenre(String)
     case homeRow(DulcetHomeRow)
 
     /// What is on this device, whichever way it is browsed.
@@ -620,6 +621,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case .favourites: ("starred", nil, nil, nil)
         case .genres: ("genres", nil, nil, nil)
         case let .songsByGenre(genre): ("songsByGenre", nil, nil, genre)
+        case let .albumsByGenre(genre): ("albumList", nil, "byGenre", genre)
         case let .homeRow(row): ("homeRow", nil, row.listType, nil)
         }
     }

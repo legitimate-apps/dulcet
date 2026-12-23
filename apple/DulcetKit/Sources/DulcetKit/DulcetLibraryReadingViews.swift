@@ -2697,6 +2697,8 @@ struct DulcetReaderSimpleListView: View {
 #if os(macOS)
         if query == .artists, let artists = model.window?.items, !artists.isEmpty {
             DulcetMacArtistColumns(artists: artists, title: title)
+        } else if query == .genres, let genres = model.window?.items, !genres.isEmpty {
+            DulcetMacGenreColumns(genres: genres, title: title)
         } else {
             list(model)
         }
@@ -2894,7 +2896,11 @@ struct DulcetReaderRouteView: View {
         case let .playlist(id): DulcetPlaylistPage(id: id)
         case let .artist(id): DulcetReaderArtistPage(id: id)
         case let .artistTopSongs(id): DulcetArtistTopSongsPage(id: id)
+#if os(macOS)
+        case let .genre(name): DulcetMacGenrePage(name: name)
+#else
         case let .genre(name): DulcetReaderTrackListPage(query: .songsByGenre(name), kind: .genre, id: nil, genreName: name)
+#endif
         case let .albumList(type): DulcetReaderAlbumGridView(type: type, title: type.title)
         case let .myLibrarySection(section): DulcetMyLibrarySectionPage(section: section)
         case let .serverSection(section): DulcetServerSectionPage(section: section)
