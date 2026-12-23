@@ -362,7 +362,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         XCTAssertEqual(baseline["login"] as? Bool, true); XCTAssertGreaterThan(baseline["albums"] as? Int ?? 0, 0)
         let nav = try await launch(nav: true)
         try await nav.selectSidebarRow(identifiedBy: "dulcet.sidebar.search")
-        XCTAssertNil(nav.firstElement { nav.label($0) == "Everywhere" })
+        XCTAssertNil(nav.windowFirstElement { nav.label($0) == "Everywhere" })
         XCTAssertNil(nav.firstElement { nav.identifier($0) == "wishlist.destination" })
         let requests = try await control("requests?since=0")["requests"] as? [[String: Any]] ?? []
         let observed = requests.filter { $0["channel"] as? String == "navidrome" }
