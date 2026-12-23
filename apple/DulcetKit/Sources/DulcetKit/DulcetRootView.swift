@@ -789,6 +789,7 @@ private struct DulcetTabSidebarLibrary: ViewModifier {
         }
         playlists.open(in: session)
         if !session.libraryDepth.pins.isEmpty { pinned.open(in: session) }
+        store.serverCounts.read(from: session)
     }
 }
 
@@ -863,22 +864,17 @@ private struct DulcetCompactShell: View {
                 } label: { tabLabel(destination) }
             }
             // Folded into the tab bar, Library is a page that lists its own; the open sidebar lists them instead.
-            Tab(value: Self.place(.library)) {
-                Group {
-                    if store.libraryRow == nil {
-                        tabPage(.library, systemAccessory: hasSystemAccessory)
-                    } else {
-                        Color.dulcetWindow.ignoresSafeArea()
-                    }
-                }
-                .modifier(DulcetTabSidebarProbe(store: store))
-            } label: { tabLabel(.library) }
-            // Its default visibility in the sidebar would take it from the tab bar too (OBSERVED on iPadOS 27.0).
-            .hidden(store.sidebarListsLibrary)
+            // Its default visibility in the sidebar would take it from the tab bar too (OBSERVED on iPadOS 27.0),
+            // and .hidden, even of false, takes the identifiers off an iPhone's tab buttons (OBSERVED on iOS 27).
+            if horizontalSizeClass == .regular {
+                libraryTab.hidden(store.sidebarListsLibrary)
+            } else {
+                libraryTab
+            }
             if listsLibrary {
                 ForEach(sidebar.sections.filter { $0.id != .places }) { section in
                     TabSection {
-                        ForEach(section.listedEntries) { sidebarTab($0) }
+                        ForEach(section.listedEntries(folded: store.foldedLists, keeping: store.sidebarRow)) { sidebarTab($0) }
                     } header: {
                         if let title = section.title { Text(title) }
                     }
@@ -887,6 +883,13 @@ private struct DulcetCompactShell: View {
                         if section.id == .library, store.librarySession?.playlists != nil {
                             Button(DulcetStrings.playlistNew, systemImage: "plus") { store.playlistDialogs.namesNew = true }
                                 .accessibilityIdentifier("dulcet.sidebar.newPlaylist")
+                        }
+                        // A tab's label takes no button, so the arrow of its Playlists row is an action here.
+                        if let row = section.entries.first(where: { $0.list?.entries.isEmpty == false }), let list = row.list {
+                            let isFolded = store.foldedLists.contains(list.id)
+                            Button(isFolded ? DulcetStrings.unfold(row.title) : DulcetStrings.fold(row.title),
+                                   systemImage: isFolded ? "chevron.right" : "chevron.down") { store.fold(list.id, !isFolded) }
+                                .accessibilityIdentifier("dulcet.sidebar.fold.\(list.id.rawValue)")
                         }
                     }
                 }
@@ -1035,6 +1038,20 @@ private struct DulcetCompactShell: View {
         .init(section: .places, row: .destination(destination))
     }
 
+    @available(iOS 18.0, *)
+    private var libraryTab: some TabContent<DulcetMacSidebarEntry.ID> {
+        Tab(value: Self.place(.library)) {
+            Group {
+                if store.libraryRow == nil {
+                    tabPage(.library, systemAccessory: hasSystemAccessory)
+                } else {
+                    Color.dulcetWindow.ignoresSafeArea()
+                }
+            }
+            .modifier(DulcetTabSidebarProbe(store: store))
+        } label: { tabLabel(.library) }
+    }
+
     /// One of Library's pages. Only the page showing is there: the others would all draw the one path.
     @available(iOS 18.0, *)
     private func sidebarTab(_ entry: DulcetMacSidebarEntry) -> some TabContent<DulcetMacSidebarEntry.ID> {
@@ -1051,7 +1068,10 @@ private struct DulcetCompactShell: View {
             Label(entry.title, systemImage: entry.item?.kind == .playlist ? "music.note.list" : entry.symbol)
                 .accessibilityIdentifier(entry.identifier)
         }
+        .badge(entry.list == nil ? store.libraryCount(of: entry.id.row) ?? 0 : 0)
         .tabPlacement(.sidebarOnly)
+        // Folded, the bar would show the last one chosen beside Library (OBSERVED on iPadOS 27.0).
+        .hidden(!store.sidebarListsLibrary)
         .dropDestination(for: DulcetQueueDragItem.self) { items in
             guard let playlist = entry.item, playlist.kind == .playlist else { return }
             DulcetQueueDragRegistry.drop(items, onto: playlist, store: store)

@@ -49,7 +49,15 @@ struct DulcetMacSidebarSection: Hashable, Identifiable {
     var entries: [DulcetMacSidebarEntry]
 
     /// Its rows with those that stand under one of them.
-    var listedEntries: [DulcetMacSidebarEntry] { entries.flatMap { [$0] + ($0.list?.entries ?? []) } }
+    var listedEntries: [DulcetMacSidebarEntry] { listedEntries(folded: []) }
+
+    /// `keeping` stays listed in a folded list: a tab view loses its page with the lit tab.
+    func listedEntries(folded: Set<ID>, keeping row: DulcetMacSidebarRow? = nil) -> [DulcetMacSidebarEntry] {
+        entries.flatMap { entry in
+            guard let list = entry.list else { return [entry] }
+            return [entry] + (folded.contains(list.id) ? list.entries.filter { $0.id.row == row } : list.entries)
+        }
+    }
 }
 #endif
 

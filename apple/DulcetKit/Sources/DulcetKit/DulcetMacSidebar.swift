@@ -47,7 +47,7 @@ struct DulcetMacSidebar: View {
             ) { section, entry, isLit in
                 Group {
                     if let entry {
-                        DulcetMacSidebarLabel(entry: entry, count: count(of: entry.id.row), isLit: isLit)
+                        DulcetMacSidebarLabel(entry: entry, count: store.libraryCount(of: entry.id.row), isLit: isLit)
                     } else {
                         DulcetMacSidebarHeading(section: section)
                     }
@@ -72,10 +72,6 @@ struct DulcetMacSidebar: View {
             playlists.close()
             pinned.close()
         }
-    }
-
-    private func count(of row: DulcetMacSidebarRow) -> Int? {
-        if case let .page(route) = row { store.libraryCount(of: route) } else { nil }
     }
 
     private func read() {
@@ -255,7 +251,7 @@ private struct DulcetMacSidebarLabel: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(entry.title)
-        .accessibilityValue(count.map(DulcetStrings.groupedNumber) ?? String())
+        .accessibilityValue(count.map { DulcetStrings.groupedNumber($0) } ?? String())
         .accessibilityAddTraits(isLit ? [.isStaticText, .isSelected] : .isStaticText)
         .accessibilityIdentifier(entry.identifier)
         // A playlist by name stands under the row that lists them all.
