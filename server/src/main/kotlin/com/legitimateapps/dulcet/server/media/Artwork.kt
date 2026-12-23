@@ -64,7 +64,13 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         return Original(key, { load(found.source) }, { placeholder(null) })
     }
 
-    private fun stamp(file: Path): String? = runCatching { com.legitimateapps.dulcet.server.musicFile(musicFolder, file)?.let(::artworkFileIdentity) }.getOrNull()
+    internal var identity: (Path) -> String = ::artworkFileIdentity
+    private fun stamp(file: Path): String? {
+        val files = RequestFiles.current ?: return readStamp(file)
+        return files.stamps.get(file) { readStamp(file) }
+    }
+
+    private fun readStamp(file: Path): String? = runCatching { com.legitimateapps.dulcet.server.musicFile(musicFolder, file)?.let(identity) }.getOrNull()
 
     /** null means the id names nothing at all (error 70); a known item without art gets a placeholder. */
     fun image(id: String, size: Int?, user: com.legitimateapps.dulcet.server.auth.User? = null): Image? {
@@ -134,7 +140,11 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         return albums.firstNotNullOfOrNull { albumSource(it,user) } to STAND_IN_CACHE_SECONDS
     }
 
-    private fun artistFolderImage(folder: Path?): Path? = artistFolderImage(musicFolder, folder)
+    private fun artistFolderImage(folder: Path?): Path? {
+        if (folder == null) return null
+        val files = RequestFiles.current ?: return artistFolderImage(musicFolder, folder)
+        return files.folders.get(folder) { artistFolderImage(musicFolder, folder) }
+    }
 
     private fun remoteArtistImage(artistId: String): Source? {
         val source = artistImages ?: return null

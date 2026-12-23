@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.v1
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import io.ktor.server.application.*
 import io.ktor.server.request.*
 import io.ktor.server.routing.*
@@ -48,7 +49,12 @@ class ApiScans(private val ctx:ServerContext) {
             val kind=body["kind"]?.jsonPrimitive?.content ?: "quick"
             if(kind !in setOf("quick","full")) throw ApiProblem(400,"invalid-request")
             val result=ctx.db.write {
-                val run=ctx.scanner.startOrJoin(force=kind=="full") { work -> com.legitimateapps.dulcet.server.api.launchBackground(work) }
+                var reserved: (() -> Unit)? = null
+                val run=ctx.scanner.startOrJoin(force=kind=="full") { reserved=it }
+                reserved?.let { work ->
+                    RequestFiles.onAbort { ctx.scanner.cancelReservation(run,it) }
+                    RequestFiles.afterAnswer { com.legitimateapps.dulcet.server.api.launchBackground(work) }
+                }
                 val value=find(run.id) ?: j("id" to run.id,"kind" to if(run.force) "full" else "quick","state" to "running","startedAt" to iso(run.startedAt),"finishedAt" to null).also {
                     execute("INSERT INTO api_scan VALUES(?,?,?)",run.id,run.startedAt,it.toString())
                 }

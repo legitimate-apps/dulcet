@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.v1
 
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.catalogSortKey
 import com.legitimateapps.dulcet.server.fold
@@ -137,7 +138,7 @@ class ApiCatalog(private val ctx: ServerContext) {
         val cursor=params["cursor"]?.let(codec::decode)
         if(cursor!=null && cursor["order"]?.jsonPrimitive?.intOrNull!=CATALOG_ORDER_VERSION) throw ApiProblem(410,"cursor-expired")
         if(cursor!=null && cursor["query"]?.jsonPrimitive?.content!=query) throw ApiProblem(400,"invalid-request","Cursor query mismatch")
-        val seed=cursor?.get("seed")?.jsonPrimitive?.content ?: UUID.randomUUID().toString()
+        val seed=cursor?.get("seed")?.jsonPrimitive?.content ?: RequestFiles.current?.seed ?: UUID.randomUUID().toString()
         val yearRange=params["year"]?.let { raw ->
             val parts=raw.split("..")
             if(parts.size !in 1..2) throw ApiProblem(400,"invalid-request","Invalid year")

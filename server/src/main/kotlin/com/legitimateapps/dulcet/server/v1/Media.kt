@@ -1,5 +1,7 @@
 package com.legitimateapps.dulcet.server.v1
 
+import com.legitimateapps.dulcet.server.media.RequestFiles
+import com.legitimateapps.dulcet.server.media.RequestFiles.Art
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.auth.PasswordVault
 import com.legitimateapps.dulcet.server.media.Artwork
@@ -11,11 +13,6 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.utils.io.*
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
@@ -32,7 +29,7 @@ import javax.crypto.spec.SecretKeySpec
 import javax.imageio.ImageIO
 
 class ApiMedia(private val ctx:ServerContext) {
-    private companion object { const val COVER_ROUNDS=3;const val RETRY_NANOS=60_000_000_000L }
+    private companion object { const val RETRY_NANOS=60_000_000_000L }
     private val key=PasswordVault.keyFromDataFolder(ctx.config.dataFolder)
     private val artRoot=ctx.config.dataFolder.resolve("cache/api-artwork")
     init {
@@ -43,8 +40,6 @@ class ApiMedia(private val ctx:ServerContext) {
             execute("CREATE TABLE IF NOT EXISTS api_artwork_grant(parent TEXT NOT NULL,user_id TEXT NOT NULL,id TEXT NOT NULL,size INTEGER NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(parent,user_id,id,size))")
         }
     }
-    /** A picture as clients know it, once it has been read: [id] names its bytes in [artRoot]. */
-    private class Art(val id:String,val mime:String)
     private class Bounded<K,V>(private val limit:Int):LinkedHashMap<K,V>(16,0.75f,true) { override fun removeEldestEntry(eldest:Map.Entry<K,V>)=size>limit }
     private val known:MutableMap<String,Art> = java.util.Collections.synchronizedMap(Bounded(50_000))
     /** The placeholder for a picture that could not be read just now, so that the next few answers do not each try. */
@@ -52,33 +47,8 @@ class ApiMedia(private val ctx:ServerContext) {
     private fun ready(key:String):Art? = (known[key] ?: unreadable[key]?.takeIf { System.nanoTime()<it.second }?.first)?.takeIf(::kept)
     /** What each picture was given out for that the database does not say yet: that waits until nobody is writing. */
     private val given:MutableMap<String,java.util.concurrent.ConcurrentHashMap<Pair<String,String>,String>> = java.util.Collections.synchronizedMap(Bounded(20_000))
-    /** Pictures an answer needs that nobody has read yet, and what became of them. */
-    private class Covers { val unread=LinkedHashMap<String,Artwork.Original>();val read=java.util.concurrent.ConcurrentHashMap<String,Art>() }
-    private val covers=ThreadLocal<Covers>()
-    private val reading=Semaphore(4)
+    suspend fun <T> withCovers(answer:()->T):T = RequestFiles.answer(answer)
 
-    /**
-     * Runs [answer], which opens the transaction it needs itself. Pictures it asks for that nobody has
-     * read yet are only noted, read once the database is let go, and [answer] is run again: reading one
-     * can take ffmpeg and a network drive, and a few answers waiting for that would hold every reader.
-     */
-    suspend fun <T> withCovers(answer:()->T):T {
-        val covers=Covers()
-        repeat(COVER_ROUNDS) {
-            this.covers.set(covers)
-            val result=try { Result.success(answer()) } catch(_:CoversUnread) { null } finally { this.covers.remove() }
-            if(result!=null && covers.unread.isEmpty()) return result.getOrThrow()
-            coroutineScope {
-                covers.unread.map { (key,original) -> async(Dispatchers.IO) { reading.withPermit { covers.read[key]=ready(key) ?: keep(original) } } }.awaitAll()
-            }
-            covers.unread.clear()
-        }
-        // Pictures that change faster than they are read: this once the answer waits for them.
-        return answer()
-    }
-    private class CoversUnread:RuntimeException("Covers have to be read first",null,false,false)
-    /** Leaves a write that [withCovers] will run again, before any of it is kept. */
-    fun requireCovers() { if(covers.get()?.unread?.isNotEmpty()==true) throw CoversUnread() }
     private fun kept(art:Art)=Files.exists(artRoot.resolve(art.id))
     private fun keep(original:Artwork.Original):Art {
         val (image,found)=original.load()
@@ -93,10 +63,12 @@ class ApiMedia(private val ctx:ServerContext) {
     }
 
     fun artworkRef(id:String,p:Principal):JsonObject? {
-        val original=ctx.artwork.original(id,p.user) ?: return null
-        val waiting=covers.get()
-        val art=ready(original.key) ?: waiting?.read?.get(original.key)
-            ?: if(waiting==null) keep(original) else { waiting.unread[original.key]=original;return null }
+        val files=RequestFiles.current
+        if(files==null && ctx.db.heldByCurrentThread()) return null
+        val art=try {
+            val original=ctx.artwork.original(id,p.user) ?: return null
+            ready(original.key) ?: files?.pictures?.get(original.key) { ready(original.key) ?: keep(original) } ?: keep(original)
+        } catch (_:RequestFiles.Missing) { return null }
         if(!art.mime.startsWith("image/")) return null
         val type=ctx.apiCatalog.kind(id) ?: return null
         val item=type to id
@@ -132,10 +104,22 @@ class ApiMedia(private val ctx:ServerContext) {
             return value
         } catch(e:ApiProblem) {throw e} catch(_:Exception) {throw ApiProblem(403,"media-grant-expired")}
     }
-    private fun source(id:String,userId:String):Triple<Path,String,JsonObject> = ctx.db.read {
+    private data class Audio(val path:Path,val mime:String,val format:JsonObject,val size:Long)
+    private fun source(id:String,userId:String):Audio = ctx.db.read {
         if(!ctx.access.canReadCatalog(userId,"track",id)) throw ApiProblem(404,"not-found")
         single("SELECT * FROM track WHERE id=?",id) { row -> Triple(row.string("path"),row.string("content_type"),j("codec" to row.string("codec"),"container" to container(row.string("suffix")),"bitrate" to row.long("bitrate")*1000,"size" to row.long("size"),"duration" to (row.double("duration")*1000).toLong(),"sampleRate" to row.intOrNull("sample_rate"),"bitDepth" to row.intOrNull("bit_depth"),"channels" to row.intOrNull("channels"))) }
-    }?.let { Triple(musicFile(ctx.config.musicFolder,ctx.config.musicFolder.resolve(it.first)) ?: throw ApiProblem(404,"not-found"),it.second,it.third) } ?: throw ApiProblem(404,"not-found")
+    }?.let { row ->
+        val path=ctx.config.musicFolder.resolve(row.first)
+        val file=try {
+            checkNotNull(RequestFiles.current).audio.get(path) {
+                musicFile(ctx.config.musicFolder,path)?.let { it to Files.size(it) }
+            }
+        } catch (missing:RequestFiles.Missing) {
+            if (RequestFiles.current?.lastRound == true) throw ApiProblem(404,"not-found")
+            throw missing
+        }
+        file?.let { Audio(it.first,row.second,row.third,it.second) }
+    } ?: throw ApiProblem(404,"not-found")
     fun install(plain:Route) {
         val route=plain.whole(ctx)
         plain.get("/artwork/{artworkId}") {
@@ -155,7 +139,7 @@ class ApiMedia(private val ctx:ServerContext) {
                 if(scope !in p.scopes) throw ApiProblem(403,"insufficient-scope",extra=j("requiredScopes" to listOf(scope)))
                 val size=obj["size"]?.jsonPrimitive?.intOrNull ?: 0
                 if(size!=0 && size !in 16..3000) throw ApiProblem(400,"invalid-request")
-                    if(kind=="original") { if(!ctx.access.download(p.user.id)) throw ApiProblem(403,"permission-denied");source(id,p.user.id) } else if(!visibleArtwork(p.user.id,id)) throw ApiProblem(404,"not-found")
+                    if(kind=="original") { if(!ctx.access.download(p.user.id)) throw ApiProblem(403,"permission-denied");try { source(id,p.user.id) } catch (_:RequestFiles.Missing) { return@map JsonNull } } else if(!visibleArtwork(p.user.id,id)) throw ApiProblem(404,"not-found")
                 val (token,expires)=grant(p,kind,id,size)
                 j("kind" to kind,"id" to id,"url" to "dulcet/v1/media/$token","expiresAt" to iso(expires))
             }
@@ -169,23 +153,23 @@ class ApiMedia(private val ctx:ServerContext) {
             val start=body["startMs"]?.let { it.jsonPrimitive.longOrNull ?: throw ApiProblem(400,"invalid-request") } ?: 0
             if(start<0) throw ApiProblem(400,"invalid-request")
             val direct=profile["directPlay"] as? JsonArray ?: throw ApiProblem(400,"invalid-request")
-            val source=source(id,p.user.id);val audio=source.third
+            val source=source(id,p.user.id);val audio=source.format
             val compatible=direct.any { raw -> val fmt=raw.jsonObject;fmt["container"]?.jsonPrimitive?.content==audio["container"]!!.jsonPrimitive.content && fmt["codec"]?.jsonPrimitive?.content==audio["codec"]!!.jsonPrimitive.content && listOf("maxSampleRate" to "sampleRate","maxBitDepth" to "bitDepth","maxChannels" to "channels").all { (max,source) -> val cap=fmt[max]?.jsonPrimitive?.intOrNull;val value=audio[source]?.jsonPrimitive?.intOrNull;cap==null || value==null || value<=cap } }
             val cap=profile["maxBitrate"]?.jsonPrimitive?.longOrNull
             if(!compatible || (cap!=null && audio["bitrate"]!!.jsonPrimitive.long>cap) || start>0) throw ApiProblem(422,"no-compatible-format","No compatible direct-play format; transcoding is not enabled for this API profile")
             val (token,expires)=grant(p,"original",id)
             call.header(HttpHeaders.CacheControl,"no-store")
-            call.send(j("id" to UUID.randomUUID().toString(),"trackId" to id,"mode" to "direct","url" to "dulcet/v1/media/$token","expiresAt" to iso(expires),"mimeType" to source.second,"container" to audio["container"],"codec" to audio["codec"],"bitrate" to audio["bitrate"],"offsetMs" to 0,"durationMs" to audio["duration"],"streamDurationMs" to audio["duration"],"contentLength" to Files.size(source.first),"lengthExact" to true,"byteRanges" to true))
+            call.send(j("id" to UUID.randomUUID().toString(),"trackId" to id,"mode" to "direct","url" to "dulcet/v1/media/$token","expiresAt" to iso(expires),"mimeType" to source.mime,"container" to audio["container"],"codec" to audio["codec"],"bitrate" to audio["bitrate"],"offsetMs" to 0,"durationMs" to audio["duration"],"streamDurationMs" to audio["duration"],"contentLength" to source.size,"lengthExact" to true,"byteRanges" to true))
         }
         plain.get("/media/{grant}") { serveGrant(call) }
         plain.head("/media/{grant}") { serveGrant(call) }
     }
     private suspend fun serveGrant(call:ApplicationCall) {
-        val (value,file)=ctx.db.read {
+        val (value,file)=withCovers { ctx.db.read {
             val value=decode(call.parameters["grant"]!!);val id=value["id"]!!.jsonPrimitive.content;val user=value["user"]!!.jsonPrimitive.content
             value to if(value["kind"]!!.jsonPrimitive.content=="artwork") artwork(user,id) to null else null to source(id,user)
-        }
-        file.second?.let { serveFile(call,it.first,ContentType.parse(it.second)) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
+        } }
+        file.second?.let { serveFile(call,it.path,ContentType.parse(it.mime)) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
     }
     private fun visibleArtwork(userId:String,id:String):Boolean = ctx.db.read {
         (query("SELECT type,item_id FROM api_artwork_item WHERE artwork_id=?",id) { it.string("type") to it.string("item_id") }+given[id].orEmpty().keys).distinct()

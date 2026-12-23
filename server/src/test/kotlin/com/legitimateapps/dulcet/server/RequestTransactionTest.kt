@@ -11,6 +11,7 @@ import com.legitimateapps.dulcet.server.v1.Principal
 import com.legitimateapps.dulcet.server.v1.WebhookResult
 import com.legitimateapps.dulcet.server.v1.WebhookTransport
 import com.legitimateapps.dulcet.server.v1.j
+import com.legitimateapps.dulcet.server.v1.whole
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.embeddedServer
 import kotlinx.coroutines.runBlocking
@@ -391,6 +392,77 @@ class RequestTransactionTest {
             val covers = answers.map { it.get(60, TimeUnit.SECONDS).json["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content }
             assertEquals(200, ask("GET", "/dulcet/v1/artwork/${covers.first()}", token).status)
         }
+    }
+
+    @Test fun stalledCoverMetadataLeavesReadersFree() = serving {
+        val token = token(listener)
+        val image = java.awt.image.BufferedImage(8, 8, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        javax.imageio.ImageIO.write(image, "png", ctx.config.musicFolder.resolve("cover.png").toFile())
+        db.write { execute("UPDATE album SET folder_art='cover.png'") }
+        val paths = listOf("albums", "albums/album", "search?q=album", "artists/artist")
+        fun page(path: String) = ask("GET", "/dulcet/v1/$path", token)
+        paths.forEach { assertTrue("\"artwork\"" in page(it).text, it) }
+        val started = CountDownLatch(4)
+        val release = CountDownLatch(1)
+        val held = AtomicBoolean()
+        val identity = ctx.artwork.identity
+        ctx.artwork.identity = {
+            if (db.heldByCurrentThread()) held.set(true)
+            started.countDown()
+            release.await(30, TimeUnit.SECONDS)
+            identity(it)
+        }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(25)
+        val pages = List(12) { i -> pool.submit<Answer> { page(paths[i % paths.size]) } }
+        try {
+            assertTrue(started.await(10, TimeUnit.SECONDS))
+            fun quick(request: () -> Unit) = pool.submit<Unit> { request() }.get(2, TimeUnit.SECONDS)
+            quick { assertEquals("ok", rest("ping", listener)["status"]!!.jsonPrimitive.content) }
+            val lists = List(12) { pool.submit<JsonObject> { rest("getAlbumList2", listener, "type" to "newest") } }
+            quick { assertEquals(200, page("sync/changes?start=now").status) }
+            lists.forEach { assertEquals("ok", it.get(10, TimeUnit.SECONDS)["status"]!!.jsonPrimitive.content) }
+            quick { assertEquals("ok", rest("star", listener, "id" to "t1")["status"]!!.jsonPrimitive.content) }
+            quick { assertTrue("Track 1" in page("me/favorites").text) }
+            quick { assertTrue("favorite" in page("me/export").text) }
+            assertFalse(held.get())
+        } finally {
+            release.countDown()
+            pool.shutdown()
+            pages.forEach { assertEquals(200, it.get(30, TimeUnit.SECONDS).status) }
+        }
+    }
+
+    @Test fun theLastRoundOmitsAnUnresolvedPictureEvenInAWrite() = serving {
+        val principal = Principal(listener, "", null, API_SCOPES)
+        for (i in 1..4) Files.write(ctx.config.musicFolder.resolve("cover-$i.png"), byteArrayOf(i.toByte()))
+        var rounds = 0
+        val result = runBlocking {
+            ctx.whole(true) {
+                rounds++
+                db.write { execute("UPDATE track SET title=title || '!' WHERE id='t1'") }
+                // A different file on every pass, even after the last lookup.
+                db.write { execute("UPDATE album SET folder_art=?", "cover-$rounds.png") }
+                ctx.apiMedia.artworkRef("album", principal)
+            }
+        }
+        assertNull(result)
+        assertEquals(4, rounds)
+        assertEquals("Track 1!", db.read { string("SELECT title FROM track WHERE id='t1'") })
+        assertEquals("cover-4.png", db.read { string("SELECT folder_art FROM album") })
+    }
+
+    @Test fun randomPagesKeepTheirCursorSeedWhilePicturesLoad() = serving {
+        val principal = Principal(listener, "", null, API_SCOPES)
+        val cursors = mutableListOf<JsonElement>()
+        val result = runBlocking {
+            ctx.whole(false) {
+                ctx.apiCatalog.page("track", principal, mapOf("sort" to "random", "limit" to "1"))
+                    .also { cursors += it.getValue("nextCursor") }
+            }
+        }
+        assertTrue(cursors.size > 1)
+        assertEquals(1, cursors.distinct().size)
+        assertTrue("artwork" in result.getValue("items").jsonArray.single().jsonObject)
     }
 
     /** An album page used to look at every song there is while it held a reader. */

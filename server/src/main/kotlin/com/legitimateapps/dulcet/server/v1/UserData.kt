@@ -8,7 +8,6 @@ import io.ktor.http.ContentType
 import io.ktor.server.application.*
 import io.ktor.server.response.respondOutputStream
 import java.nio.file.Files
-import java.io.BufferedWriter
 import io.ktor.server.routing.*
 import kotlinx.serialization.json.*
 import java.time.Instant
@@ -174,17 +173,14 @@ class ApiUserData(private val ctx: ServerContext) {
         // Streamed from a file, so it answers for itself.
         route.get("/me/export") {
             val asked=call.principal(ctx,"user:read")
-            val file=Files.createTempFile(ctx.config.dataFolder,"api-export-",".ndjson")
-            try {
-            db.read {
+            val lines=db.read {
             val p=ctx.apiAuth.live(asked,"user:read")
-            Files.newBufferedWriter(file).use { writer ->
-            val records=RecordSink(writer)
+            val records=RecordSink()
             records+=j("kind" to "header","standard" to "dulcet","apiVersion" to "1.0","exportedAt" to stamp(System.currentTimeMillis()),"userId" to p.user.id)
             db.read { query("SELECT item_id FROM annotation WHERE user_id=? UNION SELECT item_id FROM library_item WHERE user_id=?",p.user.id,p.user.id) { it.string("item_id") } }.forEach { id ->
                 val state=itemState(id,p)
                 val type=state["itemType"]!!.jsonPrimitive.content
-                val external=if(type=="playlist") null else ctx.apiCatalog.resource(type,id,p)?.get("externalIds")
+                val external=if(type=="playlist") null else externalIds(type,id,p)
                 val base=j("itemId" to id,"itemType" to type,"externalIds" to external)
                 records+=JsonObject(state+j("kind" to "itemState","externalIds" to external))
                 if(state["favoritedAt"]!=JsonNull) records+=JsonObject(base+j("kind" to "favorite","favoritedAt" to state["favoritedAt"]))
@@ -200,10 +196,14 @@ class ApiUserData(private val ctx: ServerContext) {
                 statement.setString(1,p.user.id)
                 statement.executeQuery().use { rows -> while(rows.next()) {
                     val play=Json.parseToJsonElement(rows.getString("payload")).jsonObject
-                    records+=JsonObject(play+j("kind" to "play","externalIds" to ctx.apiCatalog.resource("track",play["trackId"]!!.jsonPrimitive.content,p)?.get("externalIds")))
+                    records+=JsonObject(play+j("kind" to "play","externalIds" to externalIds("track",play["trackId"]!!.jsonPrimitive.content,p)))
                 } }
             }
-            } }
+            records.lines
+            }
+            val file=Files.createTempFile(ctx.config.dataFolder,"api-export-",".ndjson")
+            try {
+            Files.write(file,lines)
             call.header("Cache-Control","private, no-store")
             call.respondOutputStream(ContentType.parse("application/x-ndjson")) {
                 try { Files.newInputStream(file).use { it.copyTo(this) } } finally { Files.deleteIfExists(file) }
@@ -313,8 +313,14 @@ class ApiUserData(private val ctx: ServerContext) {
             else query("SELECT item_type,item_id,starred AS at FROM annotation WHERE user_id=? AND starred IS NOT NULL ORDER BY starred DESC,item_id",p.user.id) { Triple(apiType(it.string("item_type")),it.string("item_id"),it.long("at")) }
         }
         val items=rows.filter { types==null || it.first in types }.mapNotNull { (type,id,at) ->
-            val item=if(type=="playlist") resource(type,id,p) else ctx.apiCatalog.resource(type,id,p)
-            item?.let { j("item" to j("id" to id,"type" to type,"name" to (it[if(type=="track" || type=="album") "title" else "name"] ?: it["name"])),(if(library) "libraryAddedAt" else "favoritedAt") to stamp(at)) }
+            val name=when {
+                type=="playlist" -> string("SELECT name FROM playlist WHERE id=? AND (owner_id=? OR public=1)",id,p.user.id)
+                !ctx.access.canReadCatalog(p.user.id,type,id) -> null
+                type=="track" -> string("SELECT title FROM track WHERE id=?",id)
+                type=="artist" || type=="album" -> string("SELECT name FROM $type WHERE id=?",id)
+                else -> null
+            }
+            name?.let { j("item" to j("id" to id,"type" to type,"name" to it),(if(library) "libraryAddedAt" else "favoritedAt") to stamp(at)) }
         }
         val result=page(p,if(library) "library" else "favorites",items,params=params)
         if(library) JsonObject(result+mapOf("counts" to j("artist" to rows.count { it.first=="artist" },"album" to rows.count { it.first=="album" },"track" to rows.count { it.first=="track" }))) else result
@@ -430,8 +436,24 @@ class ApiUserData(private val ctx: ServerContext) {
         }
     }
 
-    private class RecordSink(private val writer:BufferedWriter) {
-        operator fun plusAssign(record:JsonObject) { writer.write(record.toString()); writer.newLine() }
+    private class RecordSink {
+        val lines=ArrayList<String>()
+        operator fun plusAssign(record:JsonObject) { lines.add(record.toString()) }
+    }
+
+    private fun Db.Session.externalIds(type:String,id:String,p:Principal):JsonObject? {
+        if(!ctx.access.canReadCatalog(p.user.id,type,id)) return null
+        return when(type) {
+            "artist" -> string("SELECT mbz_artist_id FROM artist WHERE id=?",id)?.takeIf(String::isNotEmpty)?.let { j("musicbrainzArtistId" to it) }
+            "album" -> string("SELECT mbz_album_id FROM album WHERE id=?",id)?.takeIf(String::isNotEmpty)?.let { j("musicbrainzReleaseId" to it) }
+            "track" -> single("SELECT mbz_track_id,mbz_recording_id FROM track WHERE id=?",id) {
+                buildJsonObject {
+                    it.stringOrNull("mbz_track_id")?.takeIf(String::isNotEmpty)?.let { put("musicbrainzTrackId",it) }
+                    it.stringOrNull("mbz_recording_id")?.takeIf(String::isNotEmpty)?.let { put("musicbrainzRecordingId",it) }
+                }
+            }
+            else -> null
+        }
     }
     private data class Entry(val id:String,val track:String,val added:Long)
     /** Reconcile legacy rewrites by occurrence, retaining identities for surviving duplicate tracks. */

@@ -72,7 +72,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
      * The songs of the folders [user] may read. Kept until a scan changes them; new popularity figures
      * and release dates, which arrive a few at a time for a while after startup, wait for an hour to pass.
      */
-    private fun library(user: String): RadioLibrary = ctx.db.read { // First the reader, then the lock: requests come with one.
+    private fun library(user: String): RadioLibrary = ctx.db.read {
         val visible = ctx.access.catalogPredicate(user, "track", "t")
         val (catalog, figures) = ctx.db.read {
             "${string("SELECT value FROM meta WHERE key='last_scan'")} ${long("SELECT COUNT(*) FROM track")}" to
@@ -80,7 +80,10 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         }
         synchronized(held) {
             held[visible]?.takeIf { it.catalog == catalog && (it.figures == figures || System.currentTimeMillis() - it.at < FIGURES_AGE) }?.let { return@read it.library }
-            RadioLibrary.read(ctx, visible).also { it.prepare(); held[visible] = Held(it, catalog, figures, System.currentTimeMillis()) }
+        }
+        RadioLibrary.read(ctx, visible).also {
+            it.prepare()
+            synchronized(held) { held[visible] = Held(it, catalog, figures, System.currentTimeMillis()) }
         }
     }
 

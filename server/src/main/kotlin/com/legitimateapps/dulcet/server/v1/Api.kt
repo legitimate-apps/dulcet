@@ -218,7 +218,12 @@ class DulcetApi(private val ctx: ServerContext) {
                     if(saved!=null) {
                         if(saved.first!=fingerprint) throw ApiProblem(422,"idempotency-key-reused")
                         if(operation=="/me/wishes") {
-                            ctx.apiWishlist.replayAdd(call,p,body);finish();return@intercept
+                            call.reply(call.buffered { ctx.whole(true) {
+                                call.startAnswer()
+                                ctx.apiWishlist.replayAdd(call,ctx.apiAuth.live(p,*scopes),body)
+                                call.finishedAnswer()
+                            } })
+                            finish();return@intercept
                         }
                         Json.parseToJsonElement(saved.third.second).jsonObject.forEach { (name,value) -> if(name.lowercase() !in setOf("content-type","content-length","access-control-allow-origin","access-control-expose-headers")) call.response.headers.append(name,if(name.equals(HttpHeaders.Location,true) && value.jsonPrimitive.content.startsWith("/dulcet/v1/")) call.apiLocation(value.jsonPrimitive.content) else value.jsonPrimitive.content) }
                         call.respondText(vault.open(Base64.getDecoder().decode(saved.third.first)),ContentType.Application.Json,HttpStatusCode.fromValue(saved.second)); finish()
@@ -231,7 +236,7 @@ class DulcetApi(private val ctx: ServerContext) {
                                 execute("DELETE FROM api_idempotency WHERE at<?",System.currentTimeMillis()-86400000)
                             }
                         }
-                        if(operation in setOf("/me/password","/webhooks")) {
+                        if(operation=="/me/password") {
                             // runBlocking confines the synchronous SQLite session to its owning thread.
                             call.reply(call.buffered { ctx.db.write { runBlocking { proceed() };call.finishedAnswer().also(keep) } })
                         } else {

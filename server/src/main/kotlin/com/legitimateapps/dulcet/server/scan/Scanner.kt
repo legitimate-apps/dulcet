@@ -102,6 +102,9 @@ class Scanner(
         } catch(error:Throwable) { finish(run,null,error); throw error }
     }
 
+    /** Release a new reservation if the transaction recording it failed before launch. */
+    internal fun cancelReservation(run: Run, cause: Throwable) = finish(run, null, cause)
+
     private fun finish(run:Run,result:ScanResult?,error:Throwable?) {
         synchronized(lifecycle) {
             if(active === run) { active=null; running.set(false); rescanRequested=false }

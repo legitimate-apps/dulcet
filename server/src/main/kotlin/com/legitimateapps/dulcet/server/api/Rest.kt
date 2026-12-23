@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.server.api
 
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import com.legitimateapps.dulcet.server.SERVER_VERSION
 import com.legitimateapps.dulcet.server.auth.AuthOutcome
 import com.legitimateapps.dulcet.server.auth.User
@@ -210,8 +211,10 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
                 // One transaction, with the password in it: the answer is one state of the server, and a
                 // write follows from what the caller may do when it is made. A read that writes after all
                 // is run again as a write. Nothing in it may change threads, hence runBlocking.
-                method in WRITING -> db.write { runBlocking { answer() } }
-                else -> db.read { runBlocking { answer() } }
+                else -> RequestFiles.answer {
+                    fun transaction() = runBlocking { answer() }.also { RequestFiles.requireReady() }
+                    if (method in WRITING) db.write { transaction() } else db.read { transaction() }
+                }
             }
             when (result) {
                 is Reply.Envelope -> result.node
