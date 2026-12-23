@@ -1420,7 +1420,7 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
     }
     /// Checks an open page narrow, wide, narrow again and, when asked, turned both ways while wide. Every loss is
     /// noted and the tour goes on, so that one run tells which pages are lost and which way.
-    private func holds(_ name: String, turning: Bool = false, _ shows: () -> Bool) throws {
+    private func holds(_ name: String, turning: Bool = false, _ shows: @escaping () -> Bool) throws {
         func check(_ size: String) throws {
             let kept = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in shows() }, object: nil)
             let ok = XCTWaiter.wait(for: [kept], timeout: size == "opened" ? 30 : 10) == .completed
