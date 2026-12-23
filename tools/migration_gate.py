@@ -1439,6 +1439,9 @@ def main() -> None:
          ("download_policy_state: compared cache rows changed",)),
     )
     prove_negative_controls(fixtures[20], 20, current, download_format_controls)
+    song_genre_controls = (("song_genre_erased", "UPDATE cache_track SET genre = NULL;",
+                            ("cache_track: compared cache rows changed",)),)
+    prove_negative_controls(fixtures[21], 21, current, song_genre_controls)
     context_controls = (("playlist_context_erased", "UPDATE scrobble_outbox SET playlist_raw_id = NULL;",
                          ("scrobble_outbox: protected rows changed",)),)
     prove_negative_controls(fixtures[current], current, current, context_controls)

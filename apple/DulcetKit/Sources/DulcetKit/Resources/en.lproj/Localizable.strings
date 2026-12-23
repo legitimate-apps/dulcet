@@ -361,7 +361,9 @@
 "reader.sort" = "Sort By";
 "reader.sort.title" = "Title";
 "songs.column.time" = "Time";
+"songs.column.genre" = "Genre";
 "songs.column.plays" = "Plays";
+"songs.column.lastPlayed" = "Last Played";
 "songs.column.reversed" = "%@, Reversed";
 "reader.sort.name" = "Name";
 "reader.sort.artist" = "Artist";

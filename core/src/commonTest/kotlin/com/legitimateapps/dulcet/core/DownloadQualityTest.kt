@@ -423,6 +423,7 @@ class DownloadQualityTest {
             atmos = 1,
             track_gain_db = null,
             track_peak = null,
+            genre = null,
         )
     }
 

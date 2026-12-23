@@ -111,6 +111,8 @@ public class AppleLibraryReaderItem internal constructor(
     public val atmos: Boolean = false,
     public val trackGainDb: Double? = null,
     public val trackPeak: Double? = null,
+    /** A track only: when this account last played it, in milliseconds since 1970. */
+    public val playedAtMilliseconds: Long? = null,
 )
 
 /**
@@ -132,6 +134,7 @@ public class AppleLibraryReaderItem internal constructor(
  * - [anchorIsChosen]: the anchor is a letter the person picked, so it goes to the top of the screen.
  * - [songsOrder]: Songs only: the sort these rows are in, or `server` when it is the server's own
  *   and no letter means a place in it (§16.9). [songsSortable]: whether another sort can be chosen.
+ *   [songsSortedByServer]: the orders to choose from are the server's, which has none by release date.
  *   [songsWhole]: every song is here, so the list neither grows nor waits for a letter.
  */
 public class AppleLibraryWindowPublication internal constructor(
@@ -150,6 +153,7 @@ public class AppleLibraryWindowPublication internal constructor(
     public val songsOrder: String? = null,
     public val songsSortable: Boolean = true,
     public val songsWhole: Boolean = false,
+    public val songsSortedByServer: Boolean = false,
 )
 
 /**
@@ -415,7 +419,8 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
     is LibraryItem.Track -> AppleLibraryReaderItem(
         kind = "track", providerInstanceId = providerInstanceId, rawId = rawId, title = title,
         artistName = artistName, artistRawId = artistRawId, albumTitle = albumTitle, albumRawId = albumRawId,
-        year = null, genre = null, durationMilliseconds = durationMilliseconds, songCount = null,
+        year = null, genre = genre, durationMilliseconds = durationMilliseconds, songCount = null,
+        playedAtMilliseconds = played?.let(::parseIsoInstantMillis),
         albumCount = null, discNumber = discNumber, trackNumber = trackNumber,
         atmos = atmos,
         trackGainDb = trackGainDb, trackPeak = trackPeak, sourceContainer = sourceContainer?.appleKind(), artworkKey = artworkKey, owner = null,
@@ -481,6 +486,7 @@ internal fun LibraryPublication.toApple(
         songsOrder = songsOrder?.shown,
         songsSortable = songsOrder?.choosable != false,
         songsWhole = songsOrder?.whole == true,
+        songsSortedByServer = songsOrder?.byServer == true,
     )
 
 internal fun LibrarySearchPublication.toApple(): AppleLibrarySearchPublication {
@@ -577,6 +583,7 @@ internal fun readerFailurePublication(
             songsOrder = previous.songsOrder,
             songsSortable = previous.songsSortable,
             songsWhole = previous.songsWhole,
+            songsSortedByServer = previous.songsSortedByServer,
         )
     }
     return AppleLibraryWindowPublication(
