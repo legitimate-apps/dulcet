@@ -216,6 +216,7 @@ private struct DulcetMacSidebarLabel: View {
         }
         .dulcetForeground(isLit ? .accentTextOnSidebarSelection : .primaryTextOnWindow)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(entry.title)
         .accessibilityAddTraits(isLit ? [.isStaticText, .isSelected] : .isStaticText)
