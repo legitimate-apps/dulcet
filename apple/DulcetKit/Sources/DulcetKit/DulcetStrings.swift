@@ -748,6 +748,7 @@ enum DulcetStrings {
     static let miniPlayerLargeCover = text("miniPlayer.largeCover", "Show Large Cover")
     static let miniPlayerSmallCover = text("miniPlayer.smallCover", "Show Small Cover")
     static let findInSongs = text("find.songs", "Find in Songs")
+    static let findInAlbum = text("find.album", "Find in Album")
     static let findInAlbums = text("find.albums", "Find in Albums")
     static let findInArtists = text("find.artists", "Find in Artists")
     static let findInPlaylist = text("find.playlist", "Find in Playlist")

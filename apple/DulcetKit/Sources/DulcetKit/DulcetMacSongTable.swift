@@ -649,9 +649,13 @@ private final class DulcetMacSongCell: NSTableCellView {
     enum Playing { case playing, paused }
 
     private let label = NSTextField(labelWithString: String())
-    private let playing = NSImageView()
-    private let download = NSImageView()
+    /// Made when a row first needs one: most cells never do, and a page of rows has more than a hundred.
+    private var playing: NSImageView?
+    private var download: NSImageView?
     private var isAvailable = true
+    /// Every cell's text has the one height its font has.
+    private static var heights: [NSFont: CGFloat] = [:]
+    private static var symbols: [String: NSImage] = [:]
 
     init() {
         super.init(frame: .zero)
@@ -659,9 +663,7 @@ private final class DulcetMacSongCell: NSTableCellView {
         label.cell?.truncatesLastVisibleLine = true
         label.allowsExpansionToolTips = true
         textField = label
-        for view in [label, playing, download] { addSubview(view) }
-        playing.isHidden = true
-        download.isHidden = true
+        addSubview(label)
         color()
     }
 
@@ -679,19 +681,28 @@ private final class DulcetMacSongCell: NSTableCellView {
     }
 
     func showMarks(playing state: Playing?, download downloadState: DulcetDownloadState) {
-        playing.isHidden = state == nil
-        if let state {
-            playing.image = NSImage(systemSymbolName: state == .playing ? "speaker.wave.2.fill" : "speaker.fill",
-                                    accessibilityDescription: DulcetStrings.nowPlaying)
-        }
+        let symbol = state.map { $0 == .playing ? "speaker.wave.2.fill" : "speaker.fill" }
+        playing = mark(playing, symbol, says: DulcetStrings.nowPlaying)
         // A download on its way keeps the waiting mark: a table of spinning rows is hard to read.
-        let mark = DulcetDownloadIndicator(downloadState).map { $0.systemImage ?? DulcetDownloadIndicator.waiting.systemImage }
-        download.isHidden = mark == nil
-        if case let symbol?? = mark {
-            download.image = NSImage(systemSymbolName: symbol, accessibilityDescription: downloadState == .downloaded
-                ? DulcetStrings.downloaded : DulcetStrings.download)
-        }
+        let kept = DulcetDownloadIndicator(downloadState).flatMap { $0.systemImage ?? DulcetDownloadIndicator.waiting.systemImage }
+        download = mark(download, kept, says: downloadState == .downloaded ? DulcetStrings.downloaded : DulcetStrings.download)
+        color()
         needsLayout = true
+    }
+
+    private func mark(_ view: NSImageView?, _ symbol: String?, says: String) -> NSImageView? {
+        guard let symbol else {
+            view?.isHidden = true
+            return view
+        }
+        let key = symbol + says
+        let image = Self.symbols[key] ?? NSImage(systemSymbolName: symbol, accessibilityDescription: says)
+        Self.symbols[key] = image
+        let shown = view ?? NSImageView()
+        if view == nil { addSubview(shown) }
+        shown.image = image
+        shown.isHidden = false
+        return shown
     }
 
     override var backgroundStyle: NSView.BackgroundStyle {
@@ -703,23 +714,24 @@ private final class DulcetMacSongCell: NSTableCellView {
         let isLit = backgroundStyle == .emphasized
         let secondary = DulcetContrastColor.secondaryText
         label.textColor = isLit ? .windowBackgroundColor : isAvailable ? .labelColor : secondary
-        playing.contentTintColor = isLit ? .windowBackgroundColor : DulcetContrastColor.accent
-        download.contentTintColor = isLit ? .windowBackgroundColor : secondary
+        playing?.contentTintColor = isLit ? .windowBackgroundColor : DulcetContrastColor.accent
+        download?.contentTintColor = isLit ? .windowBackgroundColor : secondary
     }
 
     override func layout() {
         super.layout()
         var words = bounds
         let side = DulcetMetrics.songRowStatusGlyphSize + DulcetSpacing.xxs
-        if !playing.isHidden {
+        if let playing, !playing.isHidden {
             playing.frame = NSRect(x: words.minX, y: (bounds.height - side) / 2, width: side, height: side)
             words = NSRect(x: words.minX + side + DulcetSpacing.xxs, y: 0, width: words.width - side - DulcetSpacing.xxs, height: words.height)
         }
-        if !download.isHidden {
+        if let download, !download.isHidden {
             download.frame = NSRect(x: words.maxX - side, y: (bounds.height - side) / 2, width: side, height: side)
             words.size.width -= side + DulcetSpacing.xxs
         }
-        let height = label.fittingSize.height
+        let height = label.font.flatMap { Self.heights[$0] } ?? label.fittingSize.height
+        if let font = label.font { Self.heights[font] = height }
         label.frame = NSRect(x: words.minX, y: ((bounds.height - height) / 2).rounded(), width: max(0, words.width), height: height)
     }
 }

@@ -188,6 +188,16 @@ extension DulcetMetrics {
 
     /// A detail header's artwork beside its text at regular width (`DulcetDetailHeader`).
     static let detailHeaderArtworkSize: CGFloat = 220
+    /// The same on a Mac page at least `macWideDetailWidth` wide, as large as Music's.
+    static let macWideDetailArtworkSize: CGFloat = 270
+    static let macWideDetailWidth: CGFloat = 760
+    static let macSmallestWindow = CGSize(width: 900, height: 600)
+    /// An artist without a photo gets a band of colour across the Mac's page, and no less than that with one.
+    static let macArtistBandHeight: CGFloat = 240
+    /// How much of what a wide page cuts from an artist's photo comes off its top.
+    static let macArtistPhotoCutFromTop: CGFloat = 0.25
+    /// Play and Shuffle on a Mac detail page keep one width whatever they say.
+    static let macDetailActionMinWidth: CGFloat = 88
     /// The largest a stacked detail header's artwork grows, above its centred text.
     static let detailHeaderStackedArtworkMaxSize: CGFloat = 260
     /// The stacked artwork's cap at accessibility text sizes, so Play stays on a phone's first screen.

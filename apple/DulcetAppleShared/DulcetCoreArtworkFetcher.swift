@@ -295,6 +295,17 @@ final class DulcetCoreArtworkFetcher: DulcetArtworkFetching, DulcetArtworkRemote
     }
 }
 
+extension DulcetCoreArtworkFetcher: DulcetStoredArtworkReading {
+    func storedArtworkReader(serverID: String) -> @Sendable (DulcetArtworkCacheKey) async -> Data? {
+        let accountAccess = DulcetArtworkAccountAccess(databaseName: databaseName, serverID: serverID)
+        let cache = cache
+        return { key in
+            guard accountAccess.authorized, let saved = await cache.saved(for: key), !saved.isStale else { return nil }
+            return saved.data
+        }
+    }
+}
+
 extension DulcetCoreArtworkFetcher: DulcetArtworkKeeping {
     func keepMadeCover(_ data: Data, for reference: DulcetArtworkReference) {
         guard let artworkKey = reference.artworkKey else { return }
