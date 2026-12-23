@@ -336,6 +336,7 @@ enum DulcetStrings {
     static let album = text("search.kind.album", "Album")
     static let artist = text("search.kind.artist", "Artist")
     static let track = text("search.kind.track", "Song")
+    static let searchKindPlaylist = text("search.kind.playlist", "Playlist")
     static let tlsTitle = text("tls.title", "This Server’s Certificate Isn’t Trusted")
     static let tlsBody = text("tls.body", "Dulcet stopped before sending account credentials. There is no “continue anyway” option.")
     static let tlsWhy = text("tls.why", "Why Dulcet stopped the connection")

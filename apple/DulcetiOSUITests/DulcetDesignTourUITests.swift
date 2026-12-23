@@ -2238,8 +2238,12 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                 field.tap()
                 field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Threshold".count))
             }
-            self.dismissKeyboard(in: app)
+            // With nothing opened from Search yet, the words stand in while the field is in use.
             return app.buttons["dulcet.search.recent.Threshold"].firstMatch.waitForExistence(timeout: 15) && self.settle(app)
+        }
+        step("search-genres", app) {
+            self.dismissKeyboard(in: app)
+            return self.settle(app)
         }
         step("search-empty", app) {
             let field = dulcetSearchField(in: app)

@@ -282,6 +282,7 @@ public class AppleLibraryReaderClient internal constructor(
         it.cache.setLibraryPin(kind, rawId, pinned)
     }
     public fun recordSearch(text: String): Boolean = depthChange { it.cache.recordSearch(text) }
+    public fun recordSearched(kind: String, rawId: String): Boolean = depthChange { it.cache.recordSearched(kind, rawId) }
     public fun clearRecentSearches(): Boolean = depthChange { it.cache.clearRecentSearches() }
     private fun depthChange(work: (LibraryReader) -> Unit): Boolean = onSession { session ->
         session.reader.changeLibraryDepth(work)
@@ -889,6 +890,7 @@ internal fun AppleLibraryWindowRequest.toTarget(): AppleLibraryWindowTarget {
         "downloaded.artists" -> AppleLibraryWindowTarget.Screen(LibraryQuery.DownloadedArtists)
         "downloaded.playlists" -> AppleLibraryWindowTarget.Screen(LibraryQuery.DownloadedPlaylists)
         "pinned" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Pinned)
+        "searched" -> AppleLibraryWindowTarget.Screen(LibraryQuery.RecentlySearched)
         "artistTopSongs" -> AppleLibraryWindowTarget.Screen(LibraryQuery.ArtistTopSongs(id()))
         "genres" -> AppleLibraryWindowTarget.Screen(LibraryQuery.Genres)
         "songsByGenre" -> AppleLibraryWindowTarget.Screen(

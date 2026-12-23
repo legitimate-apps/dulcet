@@ -1208,9 +1208,10 @@ final class DulcetMacDesignTourTest: XCTestCase {
             return await self.find("dulcet.search.result.0", seconds: 20) != nil
         }
         await step("search-recents") {
-            session.rememberSearch("Threshold")
+            guard let albumID = store.snapshot.nowPlaying?.current.albumID else { return false }
+            session.rememberSearched(.album, rawID: albumID.rawID)
             store.searchQuery = ""
-            return await self.find("dulcet.search.recent.Threshold", seconds: 10) != nil
+            return await self.find("dulcet.search.searched.0", seconds: 10) != nil
         }
         await step("search-empty") {
             store.searchQuery = "BaselineAbsentQuery75319"
