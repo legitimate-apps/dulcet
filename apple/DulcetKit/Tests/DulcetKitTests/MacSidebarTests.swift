@@ -259,6 +259,9 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
     let rows = both.sections.flatMap(\.listedEntries).map(\.id)
     let library = both.sections[1]
     #expect(library.listedEntries.count == library.listedEntries(folded: []).count)
+    for row in rows {
+        #expect(both.sections.filter { $0.holds(row.section) }.count == 1, "a row whose section is not found is drawn empty")
+    }
     #expect(library.listedEntries(folded: [.playlists]).last?.title == "Playlists")
     #expect(library.listedEntries(folded: [.playlists], keeping: .page(.playlist(id("2")))).last?.title == "Road 9", "the lit one stays")
     #expect(Set(rows.map(\.row)).count == rows.count, "a row of one library never lights the other's")
