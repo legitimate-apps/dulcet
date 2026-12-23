@@ -2215,15 +2215,20 @@ asked to play counts from the moment its item's type is known, which needs the i
 goes on counting while it waits for more (OBSERVED in iPhone logs of 2026-12-09 and 2026-12-20: the app went to Playing
 four times while its rate was still 0, and rate 0 for half a second at song boundaries changed
 nothing). So a song whose server is slow to answer reads as paused although it was asked to play. On
-iOS the engine therefore plays a silent file on a second player from 0.15 s after a wanted
+iOS the app therefore plays a silent file from 0.15 s after a wanted
 start until that song is Ready, and ends it at once at a Pause, a stop, a call, a lost output, a
 failure or when a preloaded song takes over. It never runs while nothing was asked to play. The file is
-part of the app, 150 s long, 44.1 kHz and 59 KB, so it outlasts the 120 s a start may take, and the player is made
+part of the app, 150 s long, 44.1 kHz and 59 KB, so it outlasts the 120 s a start may take, and its player is made
 on a queue of its own, not on the one that is opening the song. OBSERVED on an iPhone 11 Pro Max with
-iOS 27.2.1 on 2026-12-23, first bytes held back 6 to 14 s: the Lock Screen and Control Center offered
-Pause from the start until the song played, with no elapsed time until then; Pause turned to Play and
-Play back to Pause; the phone's own output stayed at 48 kHz before, during and after the silence.
-ASSUMED: that CarPlay follows the same record.
+iOS 27.2.1 on 2026-12-23, first bytes held back 7 to 14 s: the Lock Screen and CarPlay's Now Playing
+offered Pause while the song opened, with no elapsed time until then, and Play without the silence.
+
+**The silence is an `AVAudioPlayer`, never a second `AVPlayer`.** Over CarPlay every `AVPlayer` of an
+app sends its sound through one shared buffered output. OBSERVED on the same phone and day, with the
+phone's logging fully on so that it was busy: with an `AVPlayer` for the silence, 5 of 28 starts stood
+at 0:00 while showing Pause; the system's log ends with the silent player taking and leaving that output
+and never confirms the song's own start. With `AVAudioPlayer`, 0 of 24 did. On a quieter phone the
+`AVPlayer` stood still 2 times in about 100 starts, so a few good starts do not show this fault is gone.
 
 ### 12.11 External system surfaces
 
@@ -8703,6 +8708,9 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-23 — The silence that keeps Pause on offer is no longer a second `AVPlayer` (§12.10).** Over
+CarPlay it took the shared output from the song that was opening, which then stood at 0:00 for good.
 
 **2026-12-22 — An optional way to support Dulcet, on iPhone, iPad and Mac (§18.13).** Settings gains one row
 that opens a page with a one-time tip and three monthly amounts, sold through StoreKit 2. Nothing in the

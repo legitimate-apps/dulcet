@@ -3759,17 +3759,17 @@ struct AVPlayerEngineTests {
         }
     }
 
+    /// The type is part of the contract: an `AVPlayer` here takes the car's output from the song.
     @Test
     func theOpeningSilenceIsAPlayerThatPlays() async throws {
         let silence = DulcetOpeningSilence()
         silence.begin()
-        let player = try #require(silence.playerForTesting())
-        #expect(player.rate == 1)
-        #expect(player.currentItem != nil)
-        for _ in 0..<200 where player.timeControlStatus != .playing { try await Task.sleep(for: .milliseconds(50)) }
-        #expect(player.timeControlStatus == .playing)
+        let player: AVAudioPlayer = try #require(silence.playerForTesting())
+        #expect(player.isPlaying)
+        for _ in 0..<200 where player.currentTime == 0 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(player.currentTime > 0)
         silence.end()
-        #expect(silence.playerForTesting() == nil && player.rate == 0 && player.currentItem == nil)
+        #expect(silence.playerForTesting() == nil && !player.isPlaying)
     }
 
     @Test
