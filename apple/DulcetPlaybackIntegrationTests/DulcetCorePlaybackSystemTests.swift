@@ -3100,7 +3100,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     func testASongPreparedDuringAPauseIsTimedOnceItPlays() async throws {
         let server = try ProductionPathLoopbackServer(audio: Self.shortMP3)
         addTeardownBlock { server.stop() }
-        for way in ["Next on the paused song, then Play", "Next once the music is back", "the paused song's end"] {
+        for way in ["Next while paused, then Play", "Next with the music on again", "the paused song's end"] {
             let fixture = makeFixture(tracks: ["a", "b", "c"], serverURL: server.baseURL.absoluteString)
             fixture.engine.keepsResources = true
             fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
@@ -3116,7 +3116,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             var attempt = try await fixture.waitForPreload(rawID: "c").attempt
             fixture.engine.opens(attempt)
             func timings() async throws -> Int {
-                let plan = fixture.engine.commands.last { $0.attempt == attempt.rawValue }
+                let plan = fixture.engine.commands.last { $0.attempt == attempt.rawValue && $0.resource != nil }
                 let resource = try XCTUnwrap(plan?.resource as? any DulcetPlaybackResourceLoading)
                 let timed = OSAllocatedUnfairLock(initialState: 0)
                 XCTAssertTrue(resource.observeTransfers { _ in timed.withLock { $0 += 1 } })
@@ -3131,7 +3131,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             let during = try await timings()
             XCTAssertEqual(during, 0, "\(way): still paused")
 
-            if way.hasPrefix("Next on") {
+            if way.hasPrefix("Next while paused") {
                 fixture.controller.send(.next)
                 attempt = try await fixture.waitForPrepare(rawID: "c", after: 1)
                 fixture.controller.send(.play)
@@ -3139,8 +3139,10 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 // The engine went on by itself: the time that moves is all the app hears of it.
                 fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 2))
                 await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == true }
-                if way.hasPrefix("Next once") { fixture.controller.send(.next) }
-                else { fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120)) }
+                if way.hasPrefix("Next") {
+                    fixture.controller.send(.next)
+                    XCTAssertEqual(fixture.engine.count("take-over"), 1, way)
+                } else { fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120)) }
                 fixture.emit(.advancedToPreloaded(oldAttemptID: first, newAttemptID: attempt))
                 XCTAssertEqual(fixture.engine.count("prepare"), 1, way)
             }
@@ -3158,7 +3160,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             }
             var reads = false
             if case .loaded = end { reads = true }
-            XCTAssertEqual(reads, way.hasPrefix("the paused song"), "\(way): \(end)")
+            XCTAssertEqual(reads, !way.hasPrefix("Next"), "\(way): \(end)")
         }
     }
 
