@@ -31,7 +31,10 @@ public sealed interface AndroidLibraryQuery {
     public data class Artists(val musicFolderId: String? = null) : AndroidLibraryQuery
     public data class Artist(val rawId: String) : AndroidLibraryQuery
     public data class Album(val rawId: String) : AndroidLibraryQuery
+    /** Every playlist; the filter typed on the Playlists page hides nothing here. */
     public data object Playlists : AndroidLibraryQuery
+    /** The Playlists page, with its filter. */
+    public data object PlaylistsPage : AndroidLibraryQuery
     public data class Playlist(val rawId: String) : AndroidLibraryQuery
     public data object Starred : AndroidLibraryQuery
     public data class Songs(val sort: String = "title", val filter: String = "") : AndroidLibraryQuery
@@ -400,6 +403,7 @@ internal fun AndroidLibraryQuery.toCore(): LibraryQuery = when (this) {
     is AndroidLibraryQuery.Artist -> LibraryQuery.Artist(rawId.nonBlankId())
     is AndroidLibraryQuery.Album -> LibraryQuery.Album(rawId.nonBlankId())
     AndroidLibraryQuery.Playlists -> LibraryQuery.Playlists
+    AndroidLibraryQuery.PlaylistsPage -> LibraryQuery.PlaylistsPage
     is AndroidLibraryQuery.Playlist -> LibraryQuery.Playlist(rawId.nonBlankId())
     AndroidLibraryQuery.Starred -> LibraryQuery.Starred
     is AndroidLibraryQuery.Songs -> LibraryQuery.Songs(sort, filter)

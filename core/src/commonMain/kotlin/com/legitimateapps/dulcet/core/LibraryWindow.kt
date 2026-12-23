@@ -445,7 +445,7 @@ internal data class ListRequestSpec(
                 val artists = parseReaderArtists(it)
                 ParsedList(artists.map { a -> CacheListMember(CacheItemKind.Artist, a.rawId) }, CacheEntities(artists = artists))
             }
-            LibraryQuery.Playlists -> whole("getPlaylists", emptyMap()) {
+            LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> whole("getPlaylists", emptyMap()) {
                 val playlists = parseReaderPlaylists(it)
                 ParsedList(playlists.map { p -> CacheListMember(CacheItemKind.Playlist, p.rawId) }, CacheEntities(playlists = playlists))
             }
@@ -1700,7 +1700,10 @@ internal class ListWindow(
         // Pending playlist creates, deletes and renames are overlaid like a pending star (§18.6).
         val items = when (val current = query) {
             // Sorted here from the start: `getPlaylists` promises no order, and the list is all here.
-            LibraryQuery.Playlists -> reader.applyCategory(reader.playlistOverlay.overlayList(read), "playlists", fallbackSort = "title")
+            LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> reader.applyCategory(
+                reader.playlistOverlay.overlayList(read), "playlists", fallbackSort = "title",
+                hidesNothing = query == LibraryQuery.Playlists,
+            )
             is LibraryQuery.Artists -> reader.applyCategory(read, "artists", preserveServerTitleOrder = true)
             is LibraryQuery.AlbumList -> reader.applyCategory(read, "albums", preserveServerTitleOrder = true)
             is LibraryQuery.Songs -> reader.applyCategory(
@@ -1820,7 +1823,7 @@ internal class ListWindow(
                     itemsOf(rows, true).first
                 }
                 // Never read, offline: only playlists created on this device can be shown.
-                LibraryQuery.Playlists -> reader.playlistOverlay.overlayList(emptyList())
+                LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> reader.playlistOverlay.overlayList(emptyList())
                 else -> emptyList()
             }
         } else {
@@ -1830,7 +1833,9 @@ internal class ListWindow(
             is LibraryQuery.Songs -> reader.applyCategory(rawLocal, "songs", current.sort, current.filter)
             is LibraryQuery.AlbumList -> reader.applyCategory(rawLocal, "albums")
             is LibraryQuery.Artists -> reader.applyCategory(rawLocal, "artists")
-            LibraryQuery.Playlists -> reader.applyCategory(rawLocal, "playlists", fallbackSort = "title")
+            LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> reader.applyCategory(
+                rawLocal, "playlists", fallbackSort = "title", hidesNothing = current == LibraryQuery.Playlists,
+            )
             else -> rawLocal
         }
         publishedPositions = local.indices.toList()

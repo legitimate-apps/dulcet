@@ -8704,6 +8704,11 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — What is typed on All Playlists hides playlists on that page only (§18.6).** The filter
+applied to every reader of the playlist list, so the Mac's sidebar, Add to Playlist, CarPlay, Siri and
+Android Auto lost the playlists it hid. The page now has a query of its own with the filter. Every other
+place reads the same server list whole, in the order chosen there.
+
 **2026-12-23 — The Mac's player bar, and Songs as a table (§12.10, §16.9, §18.6, §18.9).** The bar holds
 what Music's does, in its order: shuffle, previous, play, next, repeat, the song with its progress,
 lyrics, the queue, AirPlay and the volume. It stays with nothing playing. The volume is Dulcet's own: it

@@ -122,7 +122,7 @@ struct DulcetPlaylistsView: View {
     @State private var naming = false
 
     var body: some View {
-        DulcetReaderScreen(query: .playlists, showsDestinationStatus: true) { model in
+        DulcetReaderScreen(query: .playlistsPage, showsDestinationStatus: true) { model in
             DulcetReaderPage(title: DulcetStrings.readerPlaylists) { _ in
                 if !isEmptyAndUnfiltered(model.window) {
                     DulcetLibraryCategoryControls(category: "playlists", offersArtist: false)
