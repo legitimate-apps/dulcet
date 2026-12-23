@@ -56,9 +56,11 @@ bundle = pathlib.Path(argv[argv.index("--path") + 1])
 cases = json.loads((bundle / "cases.json").read_text())
 if "export" in argv:
     out = pathlib.Path(argv[argv.index("--output-path") + 1]); out.mkdir(parents=True)
-    (out / "A.png").write_text("later"); (out / "B.png").write_text("first")
+    for file, text in (("A.png", "later"), ("B.png", "first"), ("C", "noise")):
+        (out / file).write_text(text)
     name = "shot: one_0_2696F9D5-9404-4922-AEE0-4DDB36F30F5F.png"
     (out / "manifest.json").write_text(json.dumps([{"testIdentifier": "Suite/testA()", "attachments": [
+        {"exportedFileName": "C", "suggestedHumanReadableName": "UI Snapshot 2026-12-23 at 03.28.31 AM", "timestamp": 0},
         {"exportedFileName": "A.png", "suggestedHumanReadableName": "two.png", "timestamp": 2},
         {"exportedFileName": "B.png", "suggestedHumanReadableName": name, "timestamp": 1}]}]))
 elif "summary" in argv:
@@ -73,7 +75,9 @@ else:
         {"nodeType": "UI test bundle", "name": key.split("/")[0], "children": [
             {"nodeType": "Test Suite", "name": key.split("/")[1], "children": [
                 {"nodeType": "Test Case", "name": key.split("/")[2],
-                 "nodeIdentifier": key.split("/", 1)[1], "result": value}]}]}
+                 "nodeIdentifier": key.split("/", 1)[1], "result": value, "children": [
+                     {"nodeType": "Failure Message", "name": words}
+                     for words in ("it broke", "and so did this") if value == "Failed"]}]}]}
         for key, value in cases.items()]}))
 '''
 SWIFT = '''
@@ -276,7 +280,9 @@ class ByHand(unittest.TestCase):
         good = {"exit": 0, "cases": {f"{UI}/testA()": "Passed"}}
         code, output = self.go("test", [bad, good], REPEAT="2")
         self.assertEqual(code, 1, output)
-        self.assertIn("APPLE TEST FAILURE run 1: Suite/testA(): it broke", output)
+        self.assertIn("APPLE TEST FAILURE run 1: Suite/testA(): it broke\n"
+                      "APPLE TEST FAILURE run 1: Suite/testA(): and so did this\n"
+                      "APPLE TEST RESULT", output)
         self.assertIn("APPLE TEST RESULT passed=2 failed=1 repetitions=2/2", output)
 
     def test_running_nothing_is_never_a_pass(self) -> None:

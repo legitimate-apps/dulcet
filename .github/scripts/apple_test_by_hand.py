@@ -357,14 +357,27 @@ def run(line: list[str], cwd: str, log: Path, seconds: float, echo: bool,
     return None if expired else process.returncode
 
 
+def failure_words(nodes: list[dict], case: str = "") -> list[str]:
+    """Every assertion that failed, under its test; the summary keeps only each test's first."""
+    words = []
+    for node in nodes:
+        name = node.get("name", "").strip()
+        if node.get("nodeType") == "Failure Message":
+            words.append(f"{case}: {name}")
+        words += failure_words(node.get("children", []), node.get("nodeIdentifier", name)
+                               if node.get("nodeType") == "Test Case" else case)
+    return words
+
+
 def read_result(bundle: Path) -> tuple[list, list[str], str | None]:
     """Every executed case, each failure's words, and why the bundle could not be trusted if so."""
-    failures = []
+    failures: list[str] = []
     try:
-        summary = evidence._read_xcresult_json(bundle, "summary")
-        for item in summary.get("testFailures") or []:
-            failures.append(f"{item.get('testIdentifierString') or item.get('testName')}: "
-                            f"{item.get('failureText', '').strip()}")
+        failures += failure_words(evidence._read_xcresult_json(bundle, "tests").get("testNodes", []))
+        for item in evidence._read_xcresult_json(bundle, "summary").get("testFailures") or []:
+            words = item.get("failureText", "").strip()
+            if not any(words in known for known in failures):
+                failures.append(f"{item.get('testIdentifierString') or item.get('testName')}: {words}")
         return evidence.read_xcresult(bundle), failures, None
     except evidence.EvidenceError as error:
         return [], failures, str(error)
@@ -394,13 +407,18 @@ def export_pictures(bundle: Path, folder: Path) -> int:
     for test in json.loads(manifest.read_text()):
         name = re.sub(r"[^\w.-]+", "-", test.get("testIdentifier", "unknown").removesuffix("()"))
         attachments = sorted(test.get("attachments", []), key=lambda item: item.get("timestamp") or 0)
-        for index, item in enumerate(attachments, 1):
+        index = 0
+        for item in attachments:
             exported = raw / Path(item["exportedFileName"]).name
             if not exported.is_file():
                 continue
             shown = re.sub(r"_\d+_[0-9A-Fa-f-]{36}(?=\.|$)", "",
                            item.get("suggestedHumanReadableName") or exported.name)
+            # Xcode adds a hundred of these to a failed test. The bundle keeps them.
+            if shown.startswith(("UI Snapshot ", "Synthesized Event ", "Debug description ", "App UI hierarchy ")):
+                continue
             shown = re.sub(r"[^\w.-]+", "-", Path(shown).name)[-120:]
+            index += 1
             (folder / name).mkdir(parents=True, exist_ok=True)
             exported.rename(folder / name / f"{index:02d}-{shown}")
             count += 1
