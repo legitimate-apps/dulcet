@@ -19,21 +19,24 @@ struct MacSongRowTests {
         store.songSelection.playSelected()
         #expect(played == 1)
 
+        var pages = 0
+        store.pageWillShow = { pages += 1 }
         store.selectDestination(.radio)
+        #expect(pages == 1, "The window hears of another page before it shows")
         #expect(store.songSelection.selected == nil)
         store.songSelection.playSelected()
         #expect(played == 1, "A song on a page that was left must not start")
     }
 
     @Test
-    func spaceReachesThePlaybackMenuExceptFromATextFieldOrAControlReachedWithTab() throws {
+    func spaceGoesToTheMenuExceptFromATextFieldOrAControlThePersonReached() throws {
         // The application first: a window made before it is unknown to it.
         let application = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let (space, list, text, button) = (DulcetMacSpaceKeyView(), NSOutlineView(), NSTextView(), FocusedControl())
+        let (space, list, text, button) = (DulcetMacSpaceKeyView(), FocusedList(), NSTextView(), FocusedControl())
         [space, list, text, button].forEach { window.contentView?.addSubview($0) }
         let menu = PlaybackMenu()
         let before = application.mainMenu
@@ -50,6 +53,7 @@ struct MacSongRowTests {
         }
 
         #expect(window.makeFirstResponder(list))
+        #expect(window.firstResponder === list)
         #expect(try press(" "))
         #expect(menu.presses == 1)
         #expect(try press(" ", isRepeat: true))
@@ -66,9 +70,52 @@ struct MacSongRowTests {
         #expect(try !press("\t"))
         #expect(try !press(" "), "Space presses the control Tab reached")
         #expect(try !press("a"))
-        #expect(try press(" "))
+        #expect(try !press(" "), "It answers Space for as long as it has the keyboard")
+        let other = FocusedControl()
+        window.contentView?.addSubview(other)
+        #expect(window.makeFirstResponder(other))
+        #expect(try press(" "), "A control that got the keyboard when the one Tab reached went away must not take Space")
         #expect(menu.presses == 3)
+
     }
+
+    /// SwiftUI passes the keyboard to a control by itself when the view that had it goes with its page.
+    @Test
+    func aPageOpensWithoutTheKeyboardOnAControl() async throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let (space, list, text, song, control) = (DulcetMacSpaceKeyView(), FocusedList(), NSTextView(), FocusedControl(), FocusedControl())
+        [space, list, text, song, control].forEach { window.contentView?.addSubview($0) }
+
+        for holder in [list, text] {
+            #expect(window.makeFirstResponder(holder))
+            space.pageWillShow()
+            #expect(window.firstResponder === holder, "A list or a text field keeps the keyboard")
+        }
+
+        #expect(window.makeFirstResponder(song))
+        space.pageWillShow()
+        #expect(window.firstResponder === window)
+        #expect(window.makeFirstResponder(control))
+        for _ in 0..<200 where window.firstResponder === control { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(window.firstResponder === window, "The page's first control must not keep what it was given")
+        #expect(window.makeFirstResponder(control))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(window.firstResponder === control, "Only the one move of the opening page is undone")
+
+        space.songIsSelected = { true }
+        space.pageWillShow()
+        #expect(window.makeFirstResponder(song))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(window.firstResponder === song, "The song a page opened to show keeps the keyboard")
+    }
+}
+
+/// A list with no rows would leave the keyboard with the window.
+private final class FocusedList: NSOutlineView {
+    override var acceptsFirstResponder: Bool { true }
 }
 
 private final class FocusedControl: NSView {

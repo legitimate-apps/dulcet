@@ -241,7 +241,7 @@ public final class DulcetPresentationStore {
         didSet {
             navigationWrite(oldDestination: oldValue)
 #if os(macOS)
-            if selectedDestination != oldValue { songSelection.clear() }
+            if selectedDestination != oldValue { leavePage() }
 #endif
         }
     }
@@ -408,16 +408,27 @@ public final class DulcetPresentationStore {
         didSet {
             navigationWrite(oldPath: String(describing: oldValue))
 #if os(macOS)
-            if readerPath != oldValue { songSelection.clear() }
+            if readerPath != oldValue { leavePage() }
 #endif
         }
     }
 #if os(macOS)
     /// The song selected on the page that is showing.
     @ObservationIgnored let songSelection = DulcetMacSongSelection()
+    /// Called before the views of another page replace the ones showing.
+    @ObservationIgnored var pageWillShow: (() -> Void)?
+    private func leavePage() {
+        songSelection.clear()
+        pageWillShow?()
+    }
+    var findInPage: DulcetMacFindInPage?
     /// What the menu bar and the sidebar ask for a playlist, answered by the window's dialogs.
     @ObservationIgnored let playlistDialogs = DulcetMacPlaylistDialogState()
-    /// What the sidebar remembers between launches, installed by the app that keeps it.
+    /// Dulcet's own volume on the Mac.
+    @ObservationIgnored public let playerVolume = DulcetMacPlayerVolume()
+    /// What the player bar has open beside the page.
+    var sidePanel: DulcetMacSidePanel?
+    /// What the window remembers between launches, installed by the app that keeps it.
     @ObservationIgnored public var sidebarMemory: DulcetMacSidebarMemory?
     @ObservationIgnored var hasRestoredSidebar = false
 #endif
@@ -600,7 +611,7 @@ public final class DulcetPresentationStore {
 
     /// Bumped whenever the source says a download state may have changed; read by
     /// `downloadState(for:)` so every row showing one is drawn again.
-    private var downloadStateRevision = 0
+    private(set) var downloadStateRevision = 0
 
     /// Where this track's download stands now: the source's answer where it keeps downloads,
     /// otherwise what the track itself carries.
@@ -1024,9 +1035,14 @@ public final class DulcetPresentationStore {
 
 #if os(macOS)
     /// Music's Go to Current Song: the playlist the song is playing from, or else its album, with the
-    /// song selected and in view. Now Playing when neither can be opened.
+    /// song selected and in view. A song played from Songs stays there while Songs shows it. Now
+    /// Playing when none of them can be opened.
     func showPlayingSong() {
         guard let playing = snapshot.nowPlaying else { return }
+        if playing.source?.kind == .library, songSelection.tableHolds?(playing.current.id) == true {
+            songSelection.reveal(playing.current.id)
+            return
+        }
         let route: DulcetReaderRoute
         if let source = playing.source, source.kind == .playlist, let playlist = source.id {
             route = .playlist(playlist)
@@ -1220,9 +1236,16 @@ public final class DulcetPresentationStore {
         (source as? any DulcetLibraryNavigating)?.queueEditingEnabled == true
     }
 
-    /// ⌘F: go to Search, and ask its field for focus where the platform lets the shell move
+    /// ⌘F: on the Mac the page's own find field, where it has one. Otherwise go to Search, and ask
+    /// its field for focus where the platform lets the shell move
     /// focus into it (iOS; the Mac field deliberately carries no focus binding).
     public func focusSearch() {
+#if os(macOS)
+        if let findInPage, selectedDestination != .nowPlaying {
+            findInPage.focus()
+            return
+        }
+#endif
         if selectedDestination != .search {
             selectDestination(.search)
         }

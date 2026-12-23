@@ -9,7 +9,7 @@ import SwiftUI
 // read-only with its owner, with no edit affordance at all. tvOS lists and plays playlists, and adds
 // to one or creates one from a track's or album's menu; its playlist page edits nothing.
 
-private extension DulcetPresentationStore {
+extension DulcetPresentationStore {
     var playlistEditor: DulcetPlaylistEditor? { librarySession?.playlists }
 
     /// Whether this item belongs to the account the session reads as (ids are per server).
@@ -118,11 +118,22 @@ struct DulcetTrackCollectionActions: View {
 // MARK: - The Playlists section
 
 struct DulcetPlaylistsView: View {
+    var body: some View {
+#if os(macOS)
+        DulcetMacPlaylistsPage()
+#else
+        DulcetPlaylistsListPage()
+#endif
+    }
+}
+
+#if !os(macOS)
+private struct DulcetPlaylistsListPage: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var naming = false
 
     var body: some View {
-        DulcetReaderScreen(query: .playlists, showsDestinationStatus: true) { model in
+        DulcetReaderScreen(query: .playlistsPage, showsDestinationStatus: true) { model in
             DulcetReaderPage(title: DulcetStrings.readerPlaylists) { _ in
                 if !isEmptyAndUnfiltered(model.window) {
                     DulcetLibraryCategoryControls(category: "playlists", offersArtist: false)
@@ -153,7 +164,7 @@ struct DulcetPlaylistsView: View {
     /// With no playlists at all there is nothing to sort or filter. A filter that matched nothing
     /// keeps its controls, or there would be no way back.
     private func isEmptyAndUnfiltered(_ window: DulcetLibraryWindow?) -> Bool {
-#if os(tvOS) || os(macOS)
+#if os(tvOS)
         guard let window, window.items.isEmpty, window.freshness != .loading, window.itemsState != .loading else { return false }
         return (store.librarySession?.libraryDepth.filters["playlists"] ?? "all") == "all"
 #else
@@ -162,7 +173,7 @@ struct DulcetPlaylistsView: View {
     }
 
     private var playlistsEmptyState: DulcetReaderEmptyState? {
-#if os(tvOS) || os(macOS)
+#if os(tvOS)
         guard (store.librarySession?.libraryDepth.filters["playlists"] ?? "all") == "all" else { return nil }
         return DulcetReaderEmptyState(title: DulcetStrings.readerNoPlaylists, hint: DulcetStrings.readerAddPlaylistsHint,
                                       systemImage: "music.note.list")
@@ -171,6 +182,7 @@ struct DulcetPlaylistsView: View {
 #endif
     }
 }
+#endif
 
 // MARK: - A playlist's page
 
@@ -194,6 +206,11 @@ private struct DulcetPlaylistPageContent: View {
     @State private var renaming = false
     @State private var confirmingDelete = false
     @State private var addingSongs = false
+#if os(iOS)
+    @State private var editTitleUnderBar = false
+    @State private var editTitleRowShown = true
+    @State private var editListTop: CGFloat = 0
+#endif
 
     var body: some View {
         DulcetReaderScreen(query: .playlist(rawID: id.rawID), showsDestinationStatus: true) { model in
@@ -588,7 +605,29 @@ private struct DulcetPlaylistPageContent: View {
     }
 #else
     private func editList(_ window: DulcetLibraryWindow, context: DulcetPlaylistEditContext) -> some View {
-        List {
+        let title = window.header?.displayTitle ?? DulcetStrings.playlistUntitledName
+#if os(iOS)
+        let barTitle = editTitleUnderBar || !editTitleRowShown ? title : ""
+#endif
+        return List {
+#if os(iOS)
+            // The bar's own large title keeps to one line, which cut a long name short.
+            Section {
+                Text(title)
+                    .font(.largeTitle.bold())
+                    .dulcetForeground(.primaryTextOnWindow)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .onGeometryChange(for: Bool.self) { [editListTop] proxy in
+                        proxy.frame(in: .global).maxY <= editListTop
+                    } action: { editTitleUnderBar = $0 }
+                    // A quick flick takes the row away before it reports its last place.
+                    .onAppear { editTitleRowShown = true }
+                    .onDisappear { editTitleRowShown = false }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+#endif
             ForEach(Array(window.items.enumerated()), id: \.offset) { index, item in
                 HStack(spacing: DulcetSpacing.xs) {
 #if os(macOS)
@@ -625,8 +664,14 @@ private struct DulcetPlaylistPageContent: View {
         }
 #if os(iOS)
         .environment(\.editMode, .constant(.active))
+        .listSectionSpacing(DulcetSpacing.xs)
+        .contentMargins(.top, 0, for: .scrollContent)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { editListTop = $0 }
+        .navigationTitle(barTitle)
+        .toolbarTitleDisplayMode(.inline)
+#else
+        .navigationTitle(title)
 #endif
-        .navigationTitle(window.header?.displayTitle ?? DulcetStrings.playlistUntitledName)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button(DulcetStrings.playlistAddSongs, systemImage: "plus") { addingSongs = true }

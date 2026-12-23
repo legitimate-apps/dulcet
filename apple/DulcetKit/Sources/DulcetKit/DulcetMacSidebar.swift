@@ -15,7 +15,8 @@ struct DulcetMacSidebar: View {
     /// The column takes more room at the accessibility text sizes: at the default width the rows'
     /// labels wrapped inside words ("Li-brary").
     private var columnWidth: (min: CGFloat, ideal: CGFloat, max: CGFloat) {
-        dynamicTypeSize.isAccessibilitySize ? (360, 440, 560) : (DulcetMetrics.sidebarMinWidth, 232, 300)
+        // Never wider than the smallest window can give it beside a page and an open panel.
+        dynamicTypeSize.isAccessibilitySize ? (DulcetMetrics.sidebarMinWidth, 300, 560) : (DulcetMetrics.sidebarMinWidth, 232, 300)
     }
 
     private var content: DulcetMacSidebarContent {
@@ -38,7 +39,8 @@ struct DulcetMacSidebar: View {
                 rowHeight: rowHeight,
                 headingHeight: headingHeight,
                 onChoose: store.chooseSidebarRow,
-                onCollapse: collapse
+                onCollapse: collapse,
+                onDrop: { addition, playlist in store.playlistEditor?.perform(addition.edit(into: playlist.id.rawID)) }
             ) { section, entry, isLit in
                 Group {
                     if let entry {

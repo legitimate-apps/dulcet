@@ -10,8 +10,12 @@ protocol DulcetOpeningSilencing: AnyObject, Sendable {
 /// record of the app's players, not from anything the app publishes. A player counts once it was
 /// asked to play and its item's type is known, which needs the first bytes (OBSERVED in iPhone
 /// logs, spec §12.10). Until then a song that is opening read as paused, for as long as a slow
-/// connection took. A second player on a silent file counts at once. The engine runs it only
-/// between a wanted start and that song's Ready, never while nothing was asked to play.
+/// connection took. A silent file counts at once. The engine plays it only between a wanted start
+/// and that song's Ready, never while nothing was asked to play.
+///
+/// It must not be an `AVPlayer`. Over CarPlay every `AVPlayer` of the app sends its sound through
+/// one shared buffered output, and a second one takes it from the song that is opening: songs then
+/// stood at 0:00 for good (OBSERVED, spec §12.10). `AVAudioPlayer` does not use that output.
 final class DulcetOpeningSilence: DulcetOpeningSilencing, @unchecked Sendable {
     /// 150 seconds of silence at 44.1 kHz, as most music is, 59 KB: longer than the 120 a start may
     /// take (`startupRecoveryVerdictBudget`), so it never ends before the song opens or fails.
@@ -20,13 +24,12 @@ final class DulcetOpeningSilence: DulcetOpeningSilencing, @unchecked Sendable {
     /// Making a player takes time, and the engine's own queue is opening the song.
     private let queue = DispatchQueue(label: "dulcet.opening-silence", qos: .userInitiated)
     /// Used only on `queue`.
-    private var player: AVPlayer?
+    private var player: AVAudioPlayer?
 
     func begin() {
         queue.async { [self] in
-            guard player == nil, let url = Self.file else { return }
-            let silence = AVPlayer(url: url)
-            silence.automaticallyWaitsToMinimizeStalling = false
+            // Without the file or an output nothing plays, and only the Pause button is lost.
+            guard player == nil, let url = Self.file, let silence = try? AVAudioPlayer(contentsOf: url) else { return }
             silence.play()
             player = silence
         }
@@ -34,12 +37,11 @@ final class DulcetOpeningSilence: DulcetOpeningSilencing, @unchecked Sendable {
 
     func end() {
         queue.async { [self] in
-            player?.pause()
-            player?.replaceCurrentItem(with: nil)
+            player?.stop()
             player = nil
         }
     }
 
     /// The player as it stands once everything asked so far is done.
-    func playerForTesting() -> AVPlayer? { queue.sync { player } }
+    func playerForTesting() -> AVAudioPlayer? { queue.sync { player } }
 }

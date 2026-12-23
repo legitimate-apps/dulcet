@@ -28,6 +28,16 @@ enum DulcetSpacing {
 
 enum DulcetMetrics {
     static let sidebarMinWidth: CGFloat = 210
+    /// The Mac's list of artists beside an artist's page.
+    static let macArtistListWidth: CGFloat = 256
+    static let macArtistRowArtworkSize: CGFloat = 36
+    static let macArtistListLargeTextWidth: CGFloat = 340
+    static let macArtistListMinWidth: CGFloat = 180
+    /// The width a page's covers are kept near. Music's: four across in a window 1,180 points wide, five
+    /// at 1,518, and three in the smallest.
+    static let macCoverWidth: CGFloat = 220
+    static let macLargeTextCoverWidth: CGFloat = 260
+    static let macCoverSpacing: CGFloat = 20
     static let artworkCornerRadius: CGFloat = 12
     static let denseRowArtworkSize: CGFloat = 28
     static let denseRowSeparatorInset: CGFloat = 36
@@ -110,6 +120,30 @@ extension DulcetMetrics {
     /// The Mac sidebar's symbol column, and a playlist's cover in it.
     static let macSidebarIconColumnWidth: CGFloat = 24
     static let macSidebarArtworkSize: CGFloat = 20
+    /// The Mac's player bar, as wide and tall as Music's. Its song area keeps room for a few words.
+    static let macPlayerBarMaxWidth: CGFloat = 700
+    static let macPlayerBarButtonSize: CGFloat = 32
+    static let macPlayerBarArtworkSize: CGFloat = 36
+    /// The least room for the song's words before the bar leaves something out, and once nothing is left to leave out.
+    static let macPlayerBarWordsWidth: CGFloat = 110
+    static let macPlayerBarWordsMinWidth: CGFloat = 60
+    static let macPlayerBarHairlineHeight: CGFloat = 2
+    static let macPlayerBarScrubberHeight: CGFloat = 5
+    static let macPlayerBarTimesHeight: CGFloat = 14
+    /// A mode that is off, or a control with nothing to act on, in the Mac's player bar.
+    static let macPlayerBarOffOpacity: Double = 0.4
+    static let macVolumeSliderWidth: CGFloat = 200
+    /// The Mac's Songs table: rows and type as dense as Music's, before Dynamic Type scaling.
+    static let macSongTableRowHeight: CGFloat = 22
+    static let macSongTableFontSize: CGFloat = 12
+    /// Lyrics or Up Next beside a page on the Mac.
+    static let macSidePanelMinWidth: CGFloat = 220
+    static let macMiniPlayerWidth: CGFloat = 300
+    static let macMiniPlayerCoverSize: CGFloat = 48
+    static let macMiniPlayerPanelHeight: CGFloat = 320
+    static let macMiniPlayerWindowButtonSize: CGFloat = 26
+    static let macSidePanelMaxWidth: CGFloat = 360
+    static let macSidePanelShare: CGFloat = 0.21
     /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
 

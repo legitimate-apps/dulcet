@@ -248,6 +248,11 @@ A screen picks a text style; it never sets a point or sp size.
 ## Dark mode and the largest text sizes
 
 - Every screen is designed and checked in light and dark, and at the largest accessibility text size.
+- A name a person chose is never cut at a large size. The system's large title keeps to one line, so a page that
+  names something of the listener's own draws the name in its content and hands it to the bar once it has
+  scrolled away (`DulcetDetailHeader`, a playlist's edit page).
+- iPad's system sidebar is as wide at every size; its text stops one size below the largest so that a name keeps
+  to its line (`DulcetSidebarTextLimit`). The pages beside it take the full size.
 - Colours are semantic: registered contrast pairs on Apple, `ColorScheme` roles on Android. The Mac is
   also checked with an inactive window, so labels never depend on `controlActiveState`.
 - **Apple, at `dynamicTypeSize.isAccessibilitySize`:** rows stack (artwork at `stackedRowArtworkSize`

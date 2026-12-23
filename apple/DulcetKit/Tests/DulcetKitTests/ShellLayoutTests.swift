@@ -426,9 +426,8 @@ func artworkGridFollowsItsPageBothWaysWhenThePageChangesWidth() async throws {
         }
         #expect(bar(width) < 30, "page \(width): the scroll view takes \(bar(width))")
         let content = width - bar(width) - 2 * DulcetLibraryMetrics.horizontalInset(forWidth: width)
-        let expected = DulcetResponsiveGridLayout.albums(
-            availableWidth: content, compact: width < 600, accessibility: false,
-            regularMinimum: DulcetResponsiveGridLayout.platformRegularMinimum
+        let expected = DulcetResponsiveGridLayout.covers(
+            availableWidth: content, compact: width < 600, accessibility: false
         ).tileWidth
         #expect(abs(drawn.tile - expected) < 1, "page \(width): tiles \(drawn.tile), wanted \(expected)")
     }

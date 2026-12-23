@@ -28,9 +28,7 @@ extension DulcetPresentationStore {
 
     /// The lit playlist was deleted, here or somewhere else: All Playlists takes its place.
     func leaveDeletedPlaylist(before: [DulcetReaderRoute], now: [DulcetReaderRoute]) {
-        guard case let .page(row) = sidebarRow, before.contains(row), !now.contains(row),
-              // Hidden by the list's filter, which is still there.
-              librarySession?.libraryDepth.filters["playlists"] ?? "all" == "all" else { return }
+        guard case let .page(row) = sidebarRow, before.contains(row), !now.contains(row) else { return }
         openLibraryRow(.myLibrarySection(.playlists), atFirstPage: true)
     }
 
@@ -56,12 +54,29 @@ public final class DulcetMacSidebarMemory {
     private let defaults: UserDefaults
     private static let rowKey = "dulcet.mac.sidebar.row"
     private static let collapsedKey = "dulcet.mac.sidebar.collapsed"
+    private static let panelKey = "dulcet.mac.panel"
+    private static let artistKey = "dulcet.mac.artist"
 
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     var collapsed: Set<DulcetMacSidebarSection.ID> {
         get { Set((defaults.stringArray(forKey: Self.collapsedKey) ?? []).compactMap(DulcetMacSidebarSection.ID.init)) }
         set { defaults.set(newValue.map(\.rawValue).sorted(), forKey: Self.collapsedKey) }
+    }
+
+    /// The artist chosen on the Artists page. Its id means something only on its own account.
+    var artist: DulcetProviderItemID? {
+        get {
+            guard let saved = defaults.stringArray(forKey: Self.artistKey), saved.count == 2 else { return nil }
+            return DulcetProviderItemID(providerInstanceID: saved[1], rawID: saved[0])
+        }
+        set { defaults.set(newValue.map { [$0.rawID, $0.providerInstanceID] }, forKey: Self.artistKey) }
+    }
+
+    /// Lyrics or Up Next, if one was open beside the page.
+    var sidePanel: DulcetMacSidePanel? {
+        get { defaults.string(forKey: Self.panelKey).flatMap(DulcetMacSidePanel.init) }
+        set { defaults.set(newValue?.rawValue, forKey: Self.panelKey) }
     }
 
     /// The kind of row, what it names, and for a playlist or pinned item the account it belongs to.

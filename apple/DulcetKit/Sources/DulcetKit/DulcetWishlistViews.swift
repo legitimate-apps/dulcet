@@ -3,6 +3,7 @@ import SwiftUI
 
 public struct DulcetWishlistView: View {
     @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var model: DulcetDiscoverModel
     @State private var filter = DulcetWishFilter()
     private let openLibrary: (DulcetDiscoverLibraryRef) -> Void
@@ -137,7 +138,9 @@ public struct DulcetWishlistView: View {
                         .accessibilityIdentifier("wishlist.reject")
                 }
                 remove(row)
-            }.padding(.leading, 48 + DulcetSpacing.sm)
+            }
+            // Beside the cover, a narrow window has less room than "Remove" needs at the largest text sizes.
+            .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : 48 + DulcetSpacing.sm)
         }.padding(.vertical, DulcetSpacing.xs)
     }
     private var historyToggle: some View {

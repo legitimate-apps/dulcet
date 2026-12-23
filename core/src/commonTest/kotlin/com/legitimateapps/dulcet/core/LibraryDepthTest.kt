@@ -350,7 +350,7 @@ class LibraryDepthTest {
         reader.connect()
         assertEquals("title", reader.libraryDepthState().sort("playlists"))
         val pubs = Publications(env.server)
-        reader.open(LibraryQuery.Playlists, pubs)
+        reader.open(LibraryQuery.PlaylistsPage, pubs)
         advanceUntilIdle()
         val byTitle = listOf("Favorites", "Focus", "night drive", "Sunday Morning", "#1 Hits")
         assertEquals(byTitle, pubs.ids())
@@ -371,6 +371,35 @@ class LibraryDepthTest {
         assertEquals(sent, env.server.log.size, "the list is whole, so another order needs no request")
         reader.setOnline(false)
         assertEquals(byTitle, pubs.ids())
+    }
+
+    /** The sidebar, Add to Playlist, Siri and CarPlay read the list the page filters (§18.6). */
+    @Test fun whatIsTypedOnAllPlaylistsHidesNothingElsewhere() = readerTest { env ->
+        env.server.playlists = listOf("Sunday Morning", "night drive", "Focus").map { it to emptyList() }
+        val reader = env.reader()
+        reader.connect()
+        val page = Publications(env.server)
+        val elsewhere = Publications(env.server)
+        reader.open(LibraryQuery.PlaylistsPage, page)
+        reader.open(LibraryQuery.Playlists, elsewhere)
+        advanceUntilIdle()
+
+        reader.changeLibraryDepth { it.cache.setLibraryCategory("playlists", "titleDescending", "focus") }
+        assertEquals(listOf("Focus"), page.ids())
+        assertEquals(listOf("Sunday Morning", "night drive", "Focus"), elsewhere.ids(), "the order, not the filter")
+        val opened = Publications(env.server)
+        reader.open(LibraryQuery.Playlists, opened)
+        advanceUntilIdle()
+        assertEquals(elsewhere.ids(), opened.ids())
+
+        // One server list: a re-read asked for either reaches both.
+        env.server.playlists = listOf("Focus", "Focus Two", "Winter").map { it to emptyList() }
+        reader.rereadList(LibraryQuery.Playlists)
+        advanceUntilIdle()
+        assertEquals(listOf("Focus Two", "Focus"), page.ids())
+        assertEquals(listOf("Winter", "Focus Two", "Focus"), elsewhere.ids())
+        reader.setOnline(false)
+        assertEquals(listOf("Winter", "Focus Two", "Focus"), elsewhere.ids())
     }
 
     @Test fun explicitLoadMoreTraversesHiddenPagesWithoutAutomaticCatalogWalk() = readerTest { env ->

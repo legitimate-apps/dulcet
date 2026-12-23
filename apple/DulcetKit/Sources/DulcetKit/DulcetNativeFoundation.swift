@@ -560,9 +560,8 @@ struct DulcetArtworkGrid<Content: View>: View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: gutter, alignment: .topLeading), count: count)
         let rowSpacing = DulcetSpacing.xl + DulcetSpacing.xs
 #else
-        let grid = DulcetResponsiveGridLayout.albums(
-            availableWidth: available, compact: width < 600, accessibility: textSize.isAccessibilitySize,
-            regularMinimum: DulcetResponsiveGridLayout.platformRegularMinimum
+        let grid = DulcetResponsiveGridLayout.covers(
+            availableWidth: available, compact: width < 600, accessibility: textSize.isAccessibilitySize
         )
         let size = grid.tileWidth
         let columns = grid.gridItems
