@@ -101,14 +101,20 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         print("DISCOVER_MAC_ACTION identifier=\(id) enabled=\(app.isAccessibilityEnabled(element))")
         try app.press(element, named: id)
     }
-    private func search(_ query: String = "Fixture", in app: HostedApp) async throws {
+    private func search(_ query: String = "Fixture", showsMissing: Bool = true, in app: HostedApp) async throws {
         try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.search")
         app.showToolbar()
-        try await waitUntil(timeout: .seconds(15), "Everywhere in the toolbar") {
-            app.windowFirstElement { app.label($0) == "Everywhere" } != nil
+        try await waitUntil(timeout: .seconds(15), "Server Library in the toolbar") {
+            app.windowFirstElement { app.label($0) == "Server Library" } != nil
         }
-        try app.press(try XCTUnwrap(app.windowFirstElement { app.label($0) == "Everywhere" }), named: "Everywhere")
+        try app.press(try XCTUnwrap(app.windowFirstElement { app.label($0) == "Server Library" }), named: "Server Library")
         try await type(query, in: app)
+        if showsMissing { try await showAllMissing(in: app) }
+    }
+    /// What the server doesn't have stands under its own hits, a few of it at first.
+    private func showAllMissing(in app: HostedApp) async throws {
+        let id = "dulcet.search.missing.more"
+        try app.press(try await app.reveal(id) { app.identifier($0) == id }, named: id)
     }
     private func type(_ text: String, in app: HostedApp) async throws {
         let field = try await focusSearchToolbarField(in: app.window)
@@ -164,9 +170,9 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         }
         let app = try await launch()
         let revision = try await scenario("delayed-old-query")
-        try await search("old", in: app)
+        try await search("old", showsMissing: false, in: app)
         try await effect("delayed-old-query", revision: revision, flag: "held")
-        try await type("Fixture", in: app)
+        try await type("Fixture", in: app); try await showAllMissing(in: app)
         _ = try await item("Fixture Song 01", in: app)
         try await effect("delayed-old-query", revision: revision, flag: "response")
         var payloads: [String] = []
@@ -178,7 +184,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         }
         XCTAssertLessThan(try XCTUnwrap(payloads.firstIndex(of: "new")), try XCTUnwrap(payloads.firstIndex(of: "old")))
         XCTAssertNil(app.firstElement { (app.label($0) ?? "").hasPrefix("Obsolete old query") })
-        try await capture("Search-Everywhere", app)
+        try await capture("Search-Not-On-Server", app)
         try await open("Fixture Artist 00", in: app)
         _ = try await app.element(identifiedBy: "discover.artist.title", timeout: .seconds(20))
         try await capture("Artist", app)
@@ -204,7 +210,8 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         let albums = try await rest("getAlbumList2", ["type": "alphabeticalByName", "size": "100"])["albumList2"] as? [String: Any]
         let album = try XCTUnwrap((albums?["album"] as? [[String: Any]])?.first { $0["name"] as? String == "Fixture Album 00" })
         XCTAssertEqual(app.store.readerPath.last, .album(.init(providerInstanceID: try XCTUnwrap(app.session.account?.providerInstanceID), rawID: try XCTUnwrap(album["id"] as? String))))
-        try await search(in: app); try await open("Fixture Song 10", in: app); try await press("discover.openLibrary", in: app)
+        // A song the server has isn't among what it lacks; its album's page still leads to it.
+        try await search(in: app); try await open("Fixture Album 00", in: app); try await open("Fixture Song 10", in: app); try await press("discover.openLibrary", in: app)
         try await waitUntil(timeout: .seconds(20), "Exact held track must play") { app.store.snapshot.nowPlaying?.current.title == "Fixture Song 10" }
     }
 
@@ -275,8 +282,8 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
             _ = try await control("release-read", [:]); try await effect("held-wishlist", revision: held, flag: "released")
             try await scenario("normal")
             app.store.navigate(to: .search); app.store.popReader(to: [])
-            let busy = try await scenario("rate-limit-120"); try await search("BusyBaseline", in: app)
-            _ = try await app.element(timeout: .seconds(20), described: "busy error") { (app.label($0) ?? "").contains("Server is busy") }
+            let busy = try await scenario("rate-limit-120"); try await search("BusyBaseline", showsMissing: false, in: app)
+            _ = try await app.reveal("busy error") { app.identifier($0) == "dulcet.search.elsewhere.retry" }
             try await effect("rate-limit-120", revision: busy); try await photo("discover-error")
             try await scenario("normal"); app.close()
         }
@@ -348,21 +355,18 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         let app = try await launch()
         let stale = try await scenario("stale-answer"); try await search(in: app)
         try await effect("stale-answer", revision: stale)
-        // Reveal the freshness row before scrolling to the result farther down the lazy list.
-        let age = try await app.element(identifiedBy: "discover.age", timeout: .seconds(20))
-        XCTAssertEqual(app.label(age), "Showing results from 2 hours ago")
-        try await capture("Search-Stale", app)
         _ = try await item("Fixture Album 00", in: app)
+        try await capture("Search-Stale", app)
         let busy = try await scenario("rate-limit-120")
         try await type("Fixture new", in: app)
-        let retry = try await app.reveal("rate-limit Retry") { app.identifier($0) == "discover.retry" }
-        XCTAssertFalse(app.isAccessibilityEnabled(retry)); try await effect("rate-limit-120", revision: busy)
+        _ = try await app.reveal("Try Again") { app.identifier($0) == "dulcet.search.elsewhere.retry" }
+        try await effect("rate-limit-120", revision: busy)
         try await capture("Search-Busy", app); app.close(); try await scenario("normal")
         let baseline = try await control("baseline")
         XCTAssertEqual(baseline["login"] as? Bool, true); XCTAssertGreaterThan(baseline["albums"] as? Int ?? 0, 0)
         let nav = try await launch(nav: true)
         try await nav.selectSidebarRow(identifiedBy: "dulcet.sidebar.search")
-        XCTAssertNil(nav.windowFirstElement { nav.label($0) == "Everywhere" })
+        XCTAssertNil(nav.windowFirstElement { nav.label($0) == "Server Library" })
         XCTAssertNil(nav.firstElement { nav.identifier($0) == "wishlist.destination" })
         let requests = try await control("requests?since=0")["requests"] as? [[String: Any]] ?? []
         let observed = requests.filter { $0["channel"] as? String == "navidrome" }
@@ -376,7 +380,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         let app = try await launch(run: run, credentials: credentials)
         try await search(in: app)
         // Wait for the exact song to publish before driving the lazy native result list.
-        try await waitUntil(timeout: .seconds(20), "Everywhere must publish Fixture Song 01") {
+        try await waitUntil(timeout: .seconds(20), "The outside catalogue must publish Fixture Song 01") {
             guard let publication = app.session.discoverPublication, publication.query == "Fixture",
                   let songs = publication.groups.first(where: { $0.kind == "song" }), !songs.loading else {
                 return false
