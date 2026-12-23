@@ -8654,6 +8654,21 @@ that opens a page with a one-time tip and three monthly amounts, sold through St
 app depends on it. The row is absent where the App Store lists no products and turns into "Thank You" once
 someone supports. Tests buy from a local StoreKit file that `validate-app-bundle` refuses to ship.
 
+**2026-12-22 — A wish can be added or removed while the server does not answer**
+
+When re-reading the server's features failed, the apps switched off adding and removing wishes, although both
+are saved on the device first. The last known answer now keeps them on, and a tap is saved at once instead of
+after a new read of the features. Nothing is sent until the features have been read again; then waiting wishes go
+out by themselves. A withdrawn feature, or access refused in front of the server (401, 403), turns them off until
+the features are known again, also after a relaunch.
+
+Wishes are delivered as favourites are (§18.6 "Failures"). No answer, a cancelled request, a 429 or a gateway that
+cannot reach the server stops the flush and keeps every wish. After refused access (401, 403, 407, code 40) one
+ping decides: refused too, everything waits; answered, it counts against that wish. A refusal of the wish itself
+(codes 50 and 70, an invalid request, a conflict) ends it. Any other answer counts, and three in a row end the
+wish; meanwhile wishes for other items go ahead. An ended wish says "Not saved" on its row and can be removed
+there. An add taken back before it was sent ends on the device, and a refused removal never lets its add go out.
+
 **2026-12-22 — Library lists all the music on every server**
 
 Where a server keeps no personal Library (`myLibrary` not advertised), Library showed only Playlists,

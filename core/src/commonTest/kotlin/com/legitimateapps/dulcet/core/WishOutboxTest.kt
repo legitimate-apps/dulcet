@@ -168,6 +168,112 @@ class WishOutboxTest {
         assertTrue(failed.any {it.error?.code=="forbidden" && !it.pending})
         assertEquals(0L,store.pendingCount())
     }
+    private fun songItem(n:Int)=sampleDiscoverItem().copy(id="song-$n",target=DiscoverTarget(DiscoverKind.Song,"$n$n$n$n$n$n$n$n-2222-4222-8222-222222222222"))
+    @Test fun anAnswerThatDoesNotApplyIsTriedThreeTimesWhileOtherItemsPass() = discoverStoreTest { env ->
+        val stuck=songItem(1);val fine=songItem(2)
+        val wire=WishlistTestWire();val store=env.store();val out=outbox(store,wire)
+        wire.onApply={wire.failure=if((it as? WishMutation.Add)?.target==stuck.target) DiscoverFailure("invalid-response",null,true) else null}
+        out.enqueueAdd(stuck,WishSource("search",null));out.enqueueAdd(fine,WishSource("search",null))
+        out.flush()
+        assertEquals(listOf(stuck.target,fine.target),wire.sent.map {(it as WishMutation.Add).target})
+        assertEquals(1L,store.pendingCount(),"the wish behind the stuck one is sent")
+        // The count is kept across a relaunch.
+        outbox(env.store(),wire).flush();assertEquals(1L,store.pendingCount())
+        outbox(env.store(),wire).flush();assertEquals(0L,store.pendingCount())
+        assertEquals(3,wire.sent.count {(it as WishMutation.Add).target==stuck.target})
+        val row=out.overlay(WishListSnapshot(emptyList(),"clock")).single {it.pendingAdd?.target==stuck.target}
+        assertEquals("invalid-response",row.error?.code);assertFalse(row.pending)
+        out.enqueueRemove(row.key)
+        assertTrue(out.overlay(WishListSnapshot(emptyList(),"clock")).none {it.pendingAdd?.target==stuck.target},"Remove works on a wish that was not saved")
+    }
+    @Test fun aLaterChangeNeverPassesAStuckOneForTheSameItem() = discoverStoreTest { env ->
+        val wire=WishlistTestWire().apply {wish=sampleWish()};val store=env.store();val out=outbox(store,wire)
+        store.replaceSnapshot(WishFilter(),WishListSnapshot(listOf(wire.wish!!),"clock"),store.nextIssue())
+        wire.failure=DiscoverFailure("invalid-response",null,true)
+        out.enqueueRemove(store.rowKey(wire.wish!!.id));out.enqueueAdd(sampleDiscoverItem(),WishSource("search",null))
+        store.pending().let {assertEquals(it[0].targetKey,it[1].targetKey)}
+        out.flush();assertIs<WishMutation.Remove>(wire.sent.single())
+    }
+    @Test fun noAnswerKeepsEveryWishAndCountsNothing() = discoverStoreTest { env ->
+        for(code in listOf("offline","cancelled","rate-limited","upstream-unavailable")) {
+            val store=env.store(code);val wire=WishlistTestWire().apply {failure=DiscoverFailure(code,null,code!="cancelled")};val out=outbox(store,wire)
+            out.enqueueAdd(songItem(1),WishSource("search",null));out.enqueueAdd(songItem(2),WishSource("search",null))
+            repeat(5) {out.flush()}
+            assertEquals(2L,store.pendingCount(),code);assertEquals(5,wire.sent.size,"$code stops the flush at the first wish")
+            assertEquals(listOf(0,0),store.pending().map {it.failures},code)
+        }
+    }
+    @Test fun aRefusedWishEndsAtOnce() = discoverStoreTest { env ->
+        for(failure in listOf(DiscoverFailure("forbidden",null,false),DiscoverFailure("unsupported",null,false),DiscoverFailure("conflict",null,false),DiscoverFailure("invalid-response",null,false))) {
+            val store=env.store("${failure.code}-refused");val wire=WishlistTestWire().apply {this.failure=failure};val out=outbox(store,wire)
+            out.enqueueAdd(songItem(1),WishSource("search",null));out.enqueueAdd(songItem(2),WishSource("search",null));out.flush()
+            assertEquals(0L,store.pendingCount(),failure.code);assertEquals(2,wire.sent.size)
+        }
+    }
+    @Test fun aRefusedRemovalNeverLetsItsAddGoOut() = discoverStoreTest { env ->
+        val wire=WishlistTestWire().apply {failure=DiscoverFailure("offline",null,true)};val store=env.store();val out=outbox(store,wire)
+        val add=assertIs<DiscoverResult.Value<WishEnqueued>>(out.enqueueAdd(sampleDiscoverItem(),WishSource("search",null))).value
+        out.flush();out.enqueueRemove(add.rowKey);assertEquals(2L,store.pendingCount(),"the add may have reached the server")
+        wire.failure=DiscoverFailure("forbidden",null,false);wire.sent.clear();out.flush();out.flush()
+        assertIs<WishMutation.Remove>(wire.sent.single())
+        assertEquals(0L,store.pendingCount());assertTrue(out.overlay(WishListSnapshot(emptyList(),"clock")).isEmpty())
+    }
+    @Test fun aRemovalOfAnUnsentAddEndsBothOnTheDevice() = discoverStoreTest { env ->
+        val wire=WishlistTestWire();val store=env.store();val out=outbox(store,wire)
+        val add=assertIs<DiscoverResult.Value<WishEnqueued>>(out.enqueueAdd(sampleDiscoverItem(),WishSource("search",null))).value
+        assertIs<DiscoverResult.Value<WishEnqueued>>(outbox(env.store(),wire).enqueueRemove(add.rowKey))
+        assertIs<DiscoverResult.Value<WishEnqueued>>(out.enqueueRemove(add.rowKey),"a second tap is no failure")
+        assertEquals(0L,store.pendingCount());out.flush();assertTrue(wire.sent.isEmpty())
+        assertTrue(out.overlay(WishListSnapshot(emptyList(),"clock")).isEmpty())
+    }
+    @Test fun addTappedTwiceThenRemovedAddsNothing() = discoverStoreTest { env ->
+        val wire=WishlistTestWire();val store=env.store();val out=outbox(store,wire)
+        val first=assertIs<DiscoverResult.Value<WishEnqueued>>(out.enqueueAdd(sampleDiscoverItem(),WishSource("search",null))).value
+        val second=assertIs<DiscoverResult.Value<WishEnqueued>>(out.enqueueAdd(sampleDiscoverItem(),WishSource("shelf","trendingSongs"))).value
+        assertEquals(first,second,"a wish that waits already is the same wish")
+        out.enqueueRemove(out.overlay(WishListSnapshot(emptyList(),"clock")).single().key);out.flush()
+        assertTrue(wire.sent.isEmpty());assertNull(wire.wish);assertEquals(0L,store.pendingCount())
+    }
+    @Test fun addTappedTwiceWhileTheFirstIsOnItsWayThenRemovedAddsNothing() = discoverStoreTest { env ->
+        val wire=WishlistTestWire();val store=env.store();val out=outbox(store,wire)
+        val held=CompletableDeferred<Unit>();wire.onApply={if(it is WishMutation.Add) held.await()}
+        out.enqueueAdd(sampleDiscoverItem(),WishSource("search",null))
+        val flush=launch {out.flush()};runCurrent();assertEquals(1,wire.sent.size)
+        out.enqueueAdd(sampleDiscoverItem(),WishSource("search",null))
+        out.enqueueRemove(out.overlay(WishListSnapshot(emptyList(),"clock")).single().key)
+        held.complete(Unit);flush.join();out.flush()
+        assertNull(wire.wish);assertEquals(0L,store.pendingCount())
+        assertEquals(1,wire.sent.count {it is WishMutation.Add})
+        assertTrue(out.overlay(WishListSnapshot(emptyList(),"clock")).isEmpty())
+    }
+    @Test fun aRemovalCoversEveryStoredAddOfTheItem() = discoverStoreTest { env ->
+        // Two adds of one item, as an earlier version stored them: none, one or both may have been sent.
+        for(sent in 0..2) {
+            val wire=WishlistTestWire();val store=env.store("stored-$sent");val out=outbox(store,wire)
+            for(id in listOf("A","B")) store.enqueue(sampleAdd(id).copy(target=sampleDiscoverItem().target!!))
+            store.pending().take(sent).forEach {store.markSent(it)}
+            out.enqueueRemove(out.overlay(WishListSnapshot(emptyList(),"clock")).single().key)
+            assertTrue(out.overlay(WishListSnapshot(emptyList(),"clock")).isEmpty())
+            out.flush()
+            assertTrue(wire.sent.none {it is WishMutation.Add},"$sent sent");assertEquals(sent,wire.sent.size)
+            assertEquals(0L,store.pendingCount());assertNull(wire.wish)
+        }
+    }
+    @Test fun anAddAnsweredWithoutAWishDoesNotHoldTheQueue() = discoverStoreTest { env ->
+        val stuck=songItem(1);val fine=songItem(2);val wire=WishlistTestWire();val store=env.store()
+        val out=outbox(store,wire);out.enqueueAdd(stuck,WishSource("search",null));out.enqueueAdd(fine,WishSource("search",null))
+        wire.receipts[store.pending().first().mutation.operationId]=WishReceipt(false,null,false)
+        out.flush();assertEquals(1L,store.pendingCount(),"the wish behind it is sent")
+        out.flush();out.flush();assertEquals(0L,store.pendingCount())
+        assertEquals("invalid-response",out.overlay(WishListSnapshot(emptyList(),"clock")).single {it.pendingAdd?.target==stuck.target}.error?.code)
+    }
+    @Test fun aWishEndedByACancelledRequestIsQueuedAgain() = discoverStoreTest { env ->
+        val store=env.store();val out=outbox(store,WishlistTestWire())
+        out.enqueueAdd(sampleDiscoverItem(),WishSource("search",null))
+        store.refuse(store.pending().single().mutation.operationId,DiscoverFailure("cancelled",null,false))
+        assertEquals(0L,store.pendingCount());store.requeueCancelled();assertEquals(1L,store.pendingCount())
+        out.flush();assertEquals(0L,store.pendingCount())
+    }
     @Test fun retriesReusePayloadAndRollbackClockStillOrdersRemovalAfterAdd() = discoverStoreTest { env ->
         val wire=WishlistTestWire().apply {failure=DiscoverFailure("offline",null,true)}
         val store=env.store();val out=outbox(store,wire)

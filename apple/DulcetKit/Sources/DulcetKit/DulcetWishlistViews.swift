@@ -166,6 +166,7 @@ public struct DulcetWishlistView: View {
             DulcetUIProofMarkers.detail("wishlist.remove", context: "key=\(row.key)")
             model.remove(row.key)
         }
+            .dulcetDimsWhenDisabled()
             .disabled(model.publication?.access.canRemoveWish != true)
             .accessibilityIdentifier("wishlist.remove")
     }
