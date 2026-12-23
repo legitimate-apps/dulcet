@@ -12,7 +12,7 @@ extension DulcetReaderRoute {
     /// Whether a sidebar can list this page in its own right.
     var isSidebarPage: Bool {
         switch self {
-        case .myLibrarySection, .downloaded, .wishlist, .playlist, .section(.genres), .section(.favourites): true
+        case .myLibrarySection, .serverSection, .downloaded, .wishlist, .playlist, .section(.genres), .section(.favourites): true
         default: false
         }
     }
@@ -31,23 +31,34 @@ struct DulcetMacSidebarEntry: Hashable, Identifiable {
     let identifier: String
     /// A playlist or pinned item, drawn with its cover and offering its menu.
     var item: DulcetReaderItem?
+    /// What stands under this row by name, folding apart from its section.
+    var list: List?
+
+    struct List: Hashable {
+        let id: DulcetMacSidebarSection.ID
+        var entries: [DulcetMacSidebarEntry]
+    }
 }
 
 struct DulcetMacSidebarSection: Hashable, Identifiable {
-    enum ID: String, Hashable, CaseIterable { case places, library, pinned, playlists }
+    enum ID: String, Hashable, CaseIterable { case places, library, server, pinned, playlists }
 
     let id: ID
     /// Nil for the places at the top, which have no heading and do not collapse.
     var title: String?
     var entries: [DulcetMacSidebarEntry]
+
+    /// Its rows with those that stand under one of them.
+    var listedEntries: [DulcetMacSidebarEntry] { entries.flatMap { [$0] + ($0.list?.entries ?? []) } }
 }
 #endif
 
 #if os(macOS)
 import AppKit
 
-/// The Mac's sidebar as an AppKit outline, which is what Music's is: headings that collapse, arrow
-/// keys, and rows built only as they scroll into view.
+/// The Mac's sidebar as an AppKit outline, which is what Music's is: headings and a list of playlists
+/// that fold, arrow keys, and rows built only as they scroll into view. The labels draw the arrows,
+/// because the outline's own show only under the pointer.
 ///
 /// It is not a SwiftUI `List` because a `List` with a selection in a split view's sidebar makes the
 /// split view empty the detail column's navigation stack whenever the lit row changes, some
@@ -139,6 +150,8 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     /// The outline asks for its rows one at a time, so they are laid out once for each new list.
     private var topNodes: [DulcetMacSidebarNode] = []
     private var sectionNodes: [DulcetMacSidebarSection.ID: [DulcetMacSidebarNode]] = [:]
+    /// The rows under a row, by the list they are.
+    private var listNodes: [DulcetMacSidebarSection.ID: [DulcetMacSidebarNode]] = [:]
     private var rowHeight: CGFloat = 0
     private var headingHeight: CGFloat = 0
     /// The outline is being changed to match the store, so what it reports is not the person's.
@@ -155,23 +168,27 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
         let resized = self.rowHeight != rowHeight || self.headingHeight != headingHeight
         self.rowHeight = rowHeight
         self.headingHeight = headingHeight
-        let shape = { (sections: [DulcetMacSidebarSection]) in sections.map { ($0.id, $0.entries.map(\.id)) } }
+        let shape = { (sections: [DulcetMacSidebarSection]) in sections.map { ($0.id, $0.listedEntries.map(\.id)) } }
         let reshaped = !shape(sections).elementsEqual(shape(updated)) { $0.0 == $1.0 && $0.1 == $1.1 }
         sections = updated
-        entries = Dictionary(updated.flatMap(\.entries).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        entries = Dictionary(updated.flatMap(\.listedEntries).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         if reshaped {
             entryNodes = entryNodes.filter { entries[$0.key] != nil }
             sectionNodes = Dictionary(uniqueKeysWithValues: updated.map { ($0.id, $0.entries.map { entryNode($0.id) }) })
+            listNodes = Dictionary(updated.flatMap(\.entries).compactMap { entry in
+                entry.list.map { ($0.id, $0.entries.map { entryNode($0.id) }) }
+            }, uniquingKeysWith: { first, _ in first })
             topNodes = updated.flatMap { $0.title == nil ? sectionNodes[$0.id] ?? [] : [headingNode($0.id)] }
             outline.reloadData()
         } else if resized {
             outline.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<outline.numberOfRows))
         }
         for section in updated where section.title != nil {
-            let node = headingNode(section.id)
-            let isOpen = !collapsed.contains(section.id)
-            guard outline.isItemExpanded(node) != isOpen else { continue }
-            if isOpen { outline.expandItem(node) } else { outline.collapseItem(node) }
+            match(headingNode(section.id), isOpen: !collapsed.contains(section.id), at: reshaped, in: outline)
+            for entry in section.entries {
+                guard let list = entry.list else { continue }
+                match(entryNode(entry.id), isOpen: !collapsed.contains(list.id), at: reshaped, in: outline)
+            }
         }
         select(selection, in: outline)
         outline.enumerateAvailableRowViews { view, _ in
@@ -179,11 +196,17 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
         }
     }
 
+    private func match(_ node: DulcetMacSidebarNode, isOpen: Bool, at once: Bool, in outline: NSOutlineView) {
+        guard outline.isItemExpanded(node) != isOpen else { return }
+        let folding = once || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? outline : outline.animator()
+        if isOpen { folding.expandItem(node) } else { folding.collapseItem(node) }
+    }
+
     private func select(_ selection: DulcetMacSidebarRow?, in outline: NSOutlineView) {
         if let selected = node(atRow: outline.selectedRow)?.entryID, selected.row == selection { return }
-        let rows = sections.lazy.flatMap(\.entries).filter { $0.id.row == selection }
+        let rows = sections.lazy.flatMap(\.listedEntries).filter { $0.id.row == selection }
             .map { outline.row(forItem: self.entryNode($0.id)) }
-        // Nothing is lit while the row's section is closed, as in Music.
+        // Nothing is lit while the row is folded away, as in Music.
         guard let row = rows.first(where: { $0 >= 0 }) else {
             outline.deselectAll(nil)
             return
@@ -212,7 +235,14 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 
     private func children(of item: Any?) -> [DulcetMacSidebarNode] {
         guard let node = item as? DulcetMacSidebarNode else { return topNodes }
-        return node.entryID == nil ? sectionNodes[node.sectionID] ?? [] : []
+        return list(of: node).flatMap { $0 == node.sectionID ? sectionNodes[$0] : listNodes[$0] } ?? []
+    }
+
+    /// What `item` folds: a heading its section, a row the list under it.
+    private func list(of item: Any) -> DulcetMacSidebarSection.ID? {
+        guard let node = item as? DulcetMacSidebarNode else { return nil }
+        guard let entryID = node.entryID else { return node.sectionID }
+        return entries[entryID]?.list?.id
     }
 
     private func isHeading(_ item: Any) -> Bool { (item as? DulcetMacSidebarNode)?.entryID == nil }
@@ -221,7 +251,7 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { children(of: item).count }
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { children(of: item)[index] }
-    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { isHeading(item) }
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { list(of: item) != nil }
     func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool { isHeading(item) }
 
     func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
@@ -234,7 +264,7 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? DulcetMacSidebarNode else { return nil }
-        return DulcetMacSidebarCell(isHeading: node.entryID == nil) { [weak self] isLit in
+        return DulcetMacSidebarCell(isHeading: node.entryID == nil, hasControls: list(of: node) != nil) { [weak self] isLit in
             guard let self, let section = self.sections.first(where: { $0.id == node.sectionID }) else {
                 return AnyView(EmptyView())
             }
@@ -303,12 +333,15 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     func outlineViewItemDidCollapse(_ notification: Notification) { report(notification, isCollapsed: true) }
 
     private func report(_ notification: Notification, isCollapsed: Bool) {
-        guard !isMatching, let node = notification.userInfo?["NSObject"] as? DulcetMacSidebarNode else { return }
-        onCollapse(node.sectionID, isCollapsed)
+        guard !isMatching, let list = notification.userInfo?["NSObject"].flatMap({ list(of: $0) }) else { return }
+        onCollapse(list, isCollapsed)
     }
 }
 
 final class DulcetMacSidebarOutlineView: NSOutlineView {
+    /// The labels carry arrows of their own, which always show.
+    override func frameOfOutlineCell(atRow row: Int) -> NSRect { .zero }
+
     override func mouseDown(with event: NSEvent) {
         (delegate as? DulcetMacSidebarCoordinator)?.clickBegins(in: self)
         // Returns once the button is up, and the row's action was sent.
@@ -347,11 +380,13 @@ private final class DulcetMacSidebarRowView: NSTableRowView {
 
 private final class DulcetMacSidebarCell: NSTableCellView {
     private let isHeading: Bool
+    private let hasControls: Bool
     private let label: (Bool) -> AnyView
     private let host: NSHostingView<AnyView>
 
-    init(isHeading: Bool, label: @escaping (Bool) -> AnyView) {
+    init(isHeading: Bool, hasControls: Bool, label: @escaping (Bool) -> AnyView) {
         self.isHeading = isHeading
+        self.hasControls = hasControls
         self.label = label
         host = NSHostingView(rootView: label(false))
         super.init(frame: .zero)
@@ -365,8 +400,13 @@ private final class DulcetMacSidebarCell: NSTableCellView {
 
     func redraw(isLit: Bool) { host.rootView = label(isLit) }
 
-    /// Clicks on a row are the outline's. A heading has a button of its own.
-    override func hitTest(_ point: NSPoint) -> NSView? { isHeading ? super.hitTest(point) : nil }
+    /// Clicks on a row are the outline's, but for the buttons at the end of a row that folds. A heading
+    /// is a button of its own.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let buttons = bounds.maxX - 2 * DulcetMetrics.macSidebarControlWidth
+        let isOnButtons = hasControls && convert(point, from: superview).x >= buttons
+        return isHeading || isOnButtons ? super.hitTest(point) : nil
+    }
 
     func menu(like event: NSEvent) -> NSMenu? {
         let middle = host.convert(NSPoint(x: host.bounds.midX, y: host.bounds.midY), to: nil)

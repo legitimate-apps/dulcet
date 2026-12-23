@@ -878,13 +878,13 @@ private struct DulcetCompactShell: View {
             if listsLibrary {
                 ForEach(sidebar.sections.filter { $0.id != .places }) { section in
                     TabSection {
-                        ForEach(section.entries) { sidebarTab($0) }
+                        ForEach(section.listedEntries) { sidebarTab($0) }
                     } header: {
                         if let title = section.title { Text(title) }
                     }
                     .tabPlacement(.sidebarOnly)
                     .sectionActions {
-                        if section.id == .playlists, store.librarySession?.playlists != nil {
+                        if section.id == .library, store.librarySession?.playlists != nil {
                             Button(DulcetStrings.playlistNew, systemImage: "plus") { store.playlistDialogs.namesNew = true }
                                 .accessibilityIdentifier("dulcet.sidebar.newPlaylist")
                         }
