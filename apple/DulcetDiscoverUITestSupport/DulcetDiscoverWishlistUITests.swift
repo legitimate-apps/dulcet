@@ -1474,13 +1474,17 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         } else { try search() }
         XCTAssertTrue(showsResults("Fixture"), "Back must return to the same results")
 
-        // Library: an album, and the artist opened from it.
+        // Everywhere's album opened from the server: a library page on Search's own stack.
         activate(item("album", 200))
+        activate(app.buttons["discover.wish"].firstMatch); try waitForWish("Fixture Album 00", count: 1)
         let open = app.buttons["discover.openLibrary"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 30)); reveal(open, inViewport: true); activate(open)
-        try holds("Library-album", turning: true) { self.showsText("dulcet.album.title", "Fixture Album 00") }
-        activate(app.buttons["dulcet.album.artist"].firstMatch)
-        try holds("Library-album-artist") { self.showsText("dulcet.artist.title", "Fixture Artist") }
+        try holds("Search-server-album") { self.showsText("dulcet.album.title", "Fixture Album 00") }
+
+        // Library, two levels deep: Wishlist, and an album opened from it.
+        wishlist(); activate(wishRow("Fixture Album 00").buttons["wishlist.metadata"].firstMatch)
+        try holds("Library-wishlist-album", turning: true) { self.showsText("discover.album.title", "Fixture Album 00") }
+        goBack(); XCTAssertTrue(app.buttons["wishlist.refresh"].firstMatch.waitForExistence(timeout: 15), "Back must return to Wishlist")
 
         // A playlist from Library's own rows, and a name half typed into the new playlist prompt.
         select("library")
@@ -1505,6 +1509,9 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         XCTAssertTrue(title.waitForExistence(timeout: 30))
         let newTitle = title.label
         try holds("New-album", turning: true) { self.showsText("dulcet.album.title", newTitle) }
+        activate(app.buttons["Fixture Artist"].firstMatch)
+        try holds("New-album-artist") { self.showsText("dulcet.artist.title", "Fixture Artist") }
+        goBack(); XCTAssertTrue(title.waitForExistence(timeout: 15), "Back must return to the album")
         activate(app.buttons["dulcet.album.play"].firstMatch)
         let player = app.buttons["dulcet.mini-player.open"].firstMatch
         XCTAssertTrue(player.waitForExistence(timeout: 30))
@@ -1524,13 +1531,20 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         select("settings")
         try holds("Account") { self.app.buttons["dulcet.account.close"].firstMatch.isHittable }
 
-        // The largest text, where a narrow window keeps Search's field in the page.
-        app.terminate(); try launch(variant: "largest", navigationReceipts: true)
+        XCTAssertEqual(lost, [], "Every open page, scope and typed text must survive the window's sizes")
+    }
+    /// At the largest text a narrow window keeps Search's field in the page, so each change of width
+    /// builds Search anew.
+    func testIPadSearchAtTheLargestTextSurvivesNarrowWideAndTurning() throws {
+        XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
+        useFullWindow()
+        try launch(variant: "largest", navigationReceipts: true)
         narrowWindow(); try search()
         try holds("Search-results-largest") { self.showsResults("Fixture") }
+        if lost.contains(where: { $0.hasPrefix("Search-results") }) { try search() }
         activate(item("album", 200))
         try holds("Search-album-largest", turning: true) { self.showsText("discover.album.title", "Fixture Album 00") }
-        XCTAssertEqual(lost, [], "Every open page, scope and typed text must survive the window's sizes")
+        XCTAssertEqual(lost, [], "The scope, the typed text and the open page must survive the window's sizes")
     }
     func testEverywhereQueryPagesAndHeldRouting() throws { try everywherePagesAndHeldRouting() }
     func testOfflineWishRelaunchRemoveAndScanArrival() throws { try offlineWishRelaunchRemoveAndScanArrival() }
