@@ -96,19 +96,18 @@ extension PrimitiveButtonStyle where Self == DulcetProminentButtonStyle {
     static var dulcetProminent: DulcetProminentButtonStyle { DulcetProminentButtonStyle() }
 }
 
-#if os(iOS)
-/// A round accent button that holds one symbol: glass on the 26 systems, filled before them, and
-/// the symbol always in the registered pair. The system's own symbol colour followed the text
-/// around the button and drew black on blue.
-struct DulcetProminentCircleButtonStyle: PrimitiveButtonStyle {
+#if os(iOS) || os(macOS)
+/// The prominent style in glass on the 26 systems, and filled before them, for a button that stands on
+/// its own such as a round Play: set its `.buttonBorderShape(_:)` beside it. Left to the system, the
+/// symbol took the text colour around the button and drew black on blue.
+struct DulcetProminentGlassButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         DulcetProminentButtonBody(configuration: configuration, isGlass: true)
-            .buttonBorderShape(.circle)
     }
 }
 
-extension PrimitiveButtonStyle where Self == DulcetProminentCircleButtonStyle {
-    static var dulcetProminentCircle: DulcetProminentCircleButtonStyle { DulcetProminentCircleButtonStyle() }
+extension PrimitiveButtonStyle where Self == DulcetProminentGlassButtonStyle {
+    static var dulcetProminentGlass: DulcetProminentGlassButtonStyle { DulcetProminentGlassButtonStyle() }
 }
 #endif
 
@@ -124,8 +123,8 @@ private struct DulcetProminentButtonBody: View {
         let button = Button(role: configuration.role, action: configuration.trigger) {
             configuration.label.dulcetProminentLabelStyle(labelPair)
         }
-#if os(iOS)
-        if #available(iOS 26.0, *), isGlass {
+#if os(iOS) || os(macOS)
+        if #available(iOS 26.0, macOS 26.0, *), isGlass {
             button.buttonStyle(.glassProminent)
         } else {
             button.buttonStyle(.borderedProminent)
@@ -260,8 +259,12 @@ struct DulcetHeaderShuffleAction: View {
     var body: some View {
         Button(action: action) {
 #if os(iOS)
-            Image(systemName: "shuffle")
-                .font(.body.weight(.semibold))
+            // A line of text, as in Play: the symbol alone is lower, and so was its circle.
+            ZStack {
+                Text(verbatim: " ")
+                Image(systemName: "shuffle")
+            }
+            .font(.body.weight(.semibold))
 #else
             Label(DulcetStrings.shuffle, systemImage: "shuffle")
                 .lineLimit(1)

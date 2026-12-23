@@ -405,20 +405,12 @@ struct DulcetHeroButtonStyle: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, macOS 26.0, *) {
             if prominent {
-#if os(iOS)
-                content.buttonStyle(.dulcetProminentCircle)
-#else
-                content.buttonStyle(.dulcetProminent).buttonBorderShape(shape)
-#endif
+                content.buttonStyle(.dulcetProminentGlass).buttonBorderShape(shape)
             } else {
                 content.buttonStyle(.glass).buttonBorderShape(shape).environment(\.colorScheme, .dark)
             }
         } else if prominent {
-#if os(iOS)
-            content.buttonStyle(.dulcetProminentCircle)
-#else
-            content.buttonStyle(.dulcetProminent).buttonBorderShape(shape)
-#endif
+            content.buttonStyle(.dulcetProminentGlass).buttonBorderShape(shape)
         } else {
             content.buttonStyle(.bordered).buttonBorderShape(shape).tint(.white).environment(\.colorScheme, .dark)
         }

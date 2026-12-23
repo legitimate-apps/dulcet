@@ -62,7 +62,8 @@ struct DulcetSearchTopResultCard<MenuItems: View>: View {
                         .font(.body.weight(.semibold))
                         .frame(width: DulcetMetrics.minimumTouchTarget, height: DulcetMetrics.minimumTouchTarget)
                 }
-                .buttonStyle(.dulcetProminentCircle)
+                .buttonStyle(.dulcetProminentGlass)
+                .buttonBorderShape(.circle)
                 .accessibilityLabel(isPlaying ? DulcetStrings.pause : DulcetStrings.play)
                 .accessibilityIdentifier("dulcet.search.topResult.play")
             }
