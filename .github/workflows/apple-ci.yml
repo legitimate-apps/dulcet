@@ -277,8 +277,9 @@ jobs:
             --output "$DULCET_HOST_PRESSURE_LOG"
       - name: Build iOS shell and test DulcetKit plus stored Keychain attributes on iPhone
         # OBSERVED: 375-600 s on four passing runs; run 41948364438 needed 13 minutes for the build
-        # alone and ran out at 17 minutes, seconds after its last test passed.
-        timeout-minutes: 24
+        # alone and ran out at 17 minutes, seconds after its last test passed. PR #640 needed 1173 s of
+        # 24 minutes, so 30 = ceil(1.5 x 19.6 / 5) x 5 (§21.5 rule 5).
+        timeout-minutes: 30
         env:
           IPHONE_UDID: ${{ steps.platform_iphone_destination.outputs.udid }}
         run: |
@@ -840,7 +841,9 @@ jobs:
       - name: Require direct custom foreground modifiers to use the contrast registry
         run: python3 tools/verify_contrast_foreground_policy.py
       - name: Build the native macOS package tests
-        timeout-minutes: 4
+        # §21.5 rule 5: 10 = ceil(1.5 x 3.9 / 5) x 5. Runs took 200 to 235 s, and main run 51352811197
+        # was cut off at four minutes just after TEST BUILD SUCCEEDED.
+        timeout-minutes: 10
         run: |
           set -o pipefail
           cd apple/DulcetKit
