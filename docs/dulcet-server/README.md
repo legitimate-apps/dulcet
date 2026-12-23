@@ -37,6 +37,7 @@ Each setting can be given as `--name=value` or in the environment as `DULCET_NAM
 | `lrclib-url` | `https://lrclib.net` | LRCLIB endpoint. |
 | `rescan-interval` | `0` (off) | Seconds between quiet change checks. |
 | `scan-on-start` | `true` | Scan once at start. |
+| `covers-ahead` | `on` | Read covers before a page asks for them; `off` turns it off. |
 | `public-url` | request origin | Legacy single-route server origin for metadata behind a proxy; configured routes take precedence. |
 | `routes` | empty | JSON array of exact client-facing HTTPS bases and publication policy; see [connections](connections.md). |
 | `legacy-ownership-anchors` | empty | JSON array attesting exact historical ownership URLs for preserving HTTPS upgrades; never routable alternatives. |
@@ -278,6 +279,14 @@ scanning. Same-size, preserved-mtime edits can remain undetected on these provid
 ctime later adopts the stronger baseline without a library-wide probe. Standalone artwork files
 keep their content-digest fallback; on-demand embedded artwork extraction also keeps its existing
 cache identity behavior.
+
+#### Covers are read ahead
+
+After a start and after a scan the server reads the covers it does not know yet, those of the newest and
+the most played albums first, so that the first person to open an album does not wait for them. It reads
+one file at a time and stops while a scan runs or somebody is being answered, so a large library takes
+hours the first time. It goes on after a restart. The pictures are kept in the data folder, each different
+one once; below 2 GB of free space no more are read. `--covers-ahead=off` turns it off.
 
 #### What a scan holds up
 

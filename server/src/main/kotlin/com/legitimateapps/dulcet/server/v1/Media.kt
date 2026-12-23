@@ -29,7 +29,7 @@ import javax.crypto.spec.SecretKeySpec
 import javax.imageio.ImageIO
 
 class ApiMedia(private val ctx:ServerContext) {
-    private companion object { const val RETRY_NANOS=60_000_000_000L }
+    private companion object { const val RETRY_NANOS=60_000_000_000L; const val KEPT_SOURCES=100_000 }
     private val key=PasswordVault.keyFromDataFolder(ctx.config.dataFolder)
     private val artRoot=ctx.config.dataFolder.resolve("cache/api-artwork")
     init {
@@ -40,6 +40,8 @@ class ApiMedia(private val ctx:ServerContext) {
             execute("CREATE INDEX IF NOT EXISTS api_artwork_source_id ON api_artwork_source(artwork_id)")
             execute("CREATE TABLE IF NOT EXISTS api_artwork_item(artwork_id TEXT NOT NULL REFERENCES api_artwork(id) ON DELETE CASCADE,type TEXT NOT NULL,item_id TEXT NOT NULL,PRIMARY KEY(artwork_id,type,item_id))")
             execute("CREATE TABLE IF NOT EXISTS api_artwork_grant(parent TEXT NOT NULL,user_id TEXT NOT NULL,id TEXT NOT NULL,size INTEGER NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(parent,user_id,id,size))")
+            // Files that have no picture after all, so that reading ahead asks each of them once.
+            execute("CREATE TABLE IF NOT EXISTS api_artwork_none(key TEXT PRIMARY KEY) WITHOUT ROWID")
         }
     }
     private class Bounded<K,V>(private val limit:Int):LinkedHashMap<K,V>(16,0.75f,true) { override fun removeEldestEntry(eldest:Map.Entry<K,V>)=size>limit }
@@ -66,10 +68,16 @@ class ApiMedia(private val ctx:ServerContext) {
 
     private fun remember(key: String, art: Art) {
         known[key] = art
-        ctx.db.later("art-source" to key) {
+        ctx.db.later("art-source" to key) { saveSources(mapOf(key to art)) }
+    }
+
+    private fun Db.Session.saveSources(read: Map<String, Art>) {
+        for ((key, art) in read) {
             execute("INSERT OR IGNORE INTO api_artwork VALUES(?,?)", art.id, art.mime)
             execute("INSERT OR REPLACE INTO api_artwork_source VALUES(?,?,?)", key, art.id, art.mime)
-            val excess = long("SELECT COUNT(*) FROM api_artwork_source") - 100_000
+        }
+        if (read.isNotEmpty()) {
+            val excess = long("SELECT COUNT(*) FROM api_artwork_source") - KEPT_SOURCES
             if (excess > 0) execute("DELETE FROM api_artwork_source WHERE rowid IN (SELECT rowid FROM api_artwork_source ORDER BY rowid LIMIT ?)", excess)
         }
     }
@@ -81,13 +89,28 @@ class ApiMedia(private val ctx:ServerContext) {
     private fun kept(art:Art)=Files.exists(artRoot.resolve(art.id))
     private fun keep(original:Artwork.Original):Art {
         val (image,found)=original.load()
+        val art=store(image)
+        if(found && image.contentType.startsWith("image/")) remember(original.key,art) else unreadable[original.key]=art to System.nanoTime()+RETRY_NANOS
+        return art
+    }
+    /** Reads a picture nobody has asked for, for [saveAhead]; null when there is none to be had from it now. */
+    internal fun readAhead(original:Artwork.Original):Art? {
+        val (image,found)=original.load()
+        return if(found && image.contentType.startsWith("image/")) store(image) else null
+    }
+    /** Stores what was [read] ahead, and which keys have [none], in one write. */
+    internal fun saveAhead(read:Map<String,Art>,none:Collection<String>) = ctx.db.write {
+        saveSources(read)
+        none.forEach { execute("INSERT OR IGNORE INTO api_artwork_none VALUES(?)",it) }
+    }
+    internal fun freeSpace():Long = Files.getFileStore(artRoot).usableSpace
+    private fun store(image:com.legitimateapps.dulcet.server.media.Image):Art {
         val art=Art("img_${hash(image.bytes)}",image.contentType)
         val path=artRoot.resolve(art.id)
         if(image.contentType.startsWith("image/") && !Files.exists(path)) {
             val tmp=Files.createTempFile(artRoot,"art-",".tmp")
             try { Files.write(tmp,image.bytes);Files.move(tmp,path,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE) } finally { Files.deleteIfExists(tmp) }
         }
-        if(found && image.contentType.startsWith("image/")) remember(original.key,art) else unreadable[original.key]=art to System.nanoTime()+RETRY_NANOS
         return art
     }
 
@@ -113,12 +136,18 @@ class ApiMedia(private val ctx:ServerContext) {
         return j("id" to art.id)
     }
     private fun sign(bytes:ByteArray)=Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(key,"HmacSHA256"));doFinal(bytes) }
+    /** Until when the address of a picture given out lately is good, because the row that says so waits until nobody is writing. */
+    private val granted:MutableMap<List<Any>,Long> = java.util.Collections.synchronizedMap(Bounded(50_000))
+    internal fun forgetGrants() { granted.clear() }
     private fun grant(p:Principal,kind:String,id:String,size:Int=0):Pair<String,Long> {
         val now=System.currentTimeMillis()
         val maximum=ctx.db.read { single("WITH RECURSIVE parents(id,parent_id,expires) AS (SELECT id,parent_id,expires FROM api_grant WHERE id=? UNION ALL SELECT g.id,g.parent_id,g.expires FROM api_grant g JOIN parents p ON g.id=p.parent_id) SELECT MIN(expires) AS deadline FROM parents",p.tokenId) { it.longOrNull("deadline") } } ?: Long.MAX_VALUE
         fun Db.Session.saved()=long("SELECT expires FROM api_artwork_grant WHERE parent=? AND user_id=? AND id=? AND size=?",p.tokenId,p.user.id,id,size).takeIf { it>now }
-        val expires=if(kind=="artwork") ctx.db.read { saved() } ?: ctx.db.write {
-            saved() ?: minOf(now+ctx.testing.artworkTtlSeconds*1000,maximum).also { execute("INSERT OR REPLACE INTO api_artwork_grant VALUES(?,?,?,?,?)",p.tokenId,p.user.id,id,size,it) }
+        val expires=if(kind=="artwork") ctx.db.read { saved() } ?: listOf(p.tokenId,p.user.id,id,size).let { address ->
+            // The first to ask decides, so that one picture keeps one address while it is good.
+            granted.compute(address) { _,until -> until?.takeIf { it>now } ?: minOf(now+ctx.testing.artworkTtlSeconds*1000,maximum) }!!.also { until ->
+                ctx.db.later("grant" to address) { execute("INSERT OR REPLACE INTO api_artwork_grant VALUES(?,?,?,?,?)",p.tokenId,p.user.id,id,size,until) }
+            }
         } else minOf(now+ctx.testing.mediaTtlSeconds*1000,maximum)
         val payload=j("instance" to ctx.journal.instanceId,"parent" to p.tokenId,"user" to p.user.id,"kind" to kind,"id" to id,"size" to size,"expires" to expires)
         val encoded=Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toString().toByteArray())

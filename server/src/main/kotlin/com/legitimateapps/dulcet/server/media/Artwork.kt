@@ -64,6 +64,21 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         return Original(key, { onPictureRead?.invoke(); load(found.source) }, { placeholder(null) })
     }
 
+    /**
+     * The picture in the song file or folder picture [file], for reading it before anybody asks. No copy of
+     * the file's own is kept, since most songs of an album hold the same one. Null when the file is not there.
+     */
+    internal fun ahead(file: Path, embedded: Boolean): Original? {
+        val stamp = readStamp(file) ?: return null
+        return Original(if (embedded) "embedded|$stamp" else stamp, {
+            onPictureRead?.invoke()
+            com.legitimateapps.dulcet.server.musicFile(musicFolder, file)?.let { found ->
+                val bytes = if (!embedded) Files.readAllBytes(found) else cachedPicture(stamp).takeIf { Files.isRegularFile(it) }?.let(Files::readAllBytes) ?: extractEmbedded(found, ahead = true)
+                bytes?.let { Image(it, sniff(it)) }
+            }
+        }, { placeholder(null) })
+    }
+
     internal var onPictureRead: (() -> Unit)? = null
     internal var identity: (Path) -> String = ::artworkFileIdentity
     private fun stamp(file: Path): String? {
@@ -187,10 +202,12 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     // Fixed stripes avoid an unbounded path-to-lock map and duplicate concurrent extraction.
     private val embeddedLocks = Array(64) { Any() }
 
+    private fun cachedPicture(stamp: String): Path = cacheFolder.resolve("art/embedded").resolve(stamp.take(2)).resolve(stamp)
+
     /** Source resolution and account access run before this cache is consulted. */
     private fun embeddedImage(file: Path): Image? = synchronized(embeddedLocks[(file.hashCode() and Int.MAX_VALUE) % embeddedLocks.size]) {
         val key = artworkFileIdentity(file)
-        val cached = cacheFolder.resolve("art/embedded").resolve(key.take(2)).resolve(key)
+        val cached = cachedPicture(key)
         if (Files.isRegularFile(cached)) return@synchronized Files.readAllBytes(cached).let { Image(it, sniff(it)) }
         val bytes = extractEmbedded(file) ?: return@synchronized null
         // Do not persist an extraction that raced a retag or file replacement.
@@ -205,9 +222,11 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         Image(bytes, sniff(bytes))
     }
 
-    private fun extractEmbedded(file: Path): ByteArray? {
-        val process = ProcessBuilder(listOf(ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin") + AUDIO_INPUT_ARGS + listOf("-i", file.toString(), "-an", "-map", "0:v:0", "-c:v", "copy", "-frames:v", "1", "-f", "image2pipe", "-"))
+    private fun extractEmbedded(file: Path, ahead: Boolean = false): ByteArray? {
+        val process = ProcessBuilder((if (ahead) listOf("nice", "-n", "19") else emptyList()) + listOf(ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin") + AUDIO_INPUT_ARGS + listOf("-i", file.toString(), "-an", "-map", "0:v:0", "-c:v", "copy", "-frames:v", "1", "-f", "image2pipe", "-"))
             .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        // Reading what it prints has no end of its own while a drive hangs.
+        if (ahead) java.util.concurrent.CompletableFuture.delayedExecutor(30, TimeUnit.SECONDS).execute(process::destroyForcibly)
         val bytes = process.inputStream.readBytes()
         if (!process.waitFor(30, TimeUnit.SECONDS)) process.destroyForcibly()
         return bytes.takeIf { it.isNotEmpty() && process.exitValue() == 0 }

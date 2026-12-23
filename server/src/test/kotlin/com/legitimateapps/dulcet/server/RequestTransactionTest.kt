@@ -344,6 +344,31 @@ class RequestTransactionTest {
         whileWriting { paths.forEach { path -> assertEquals(200, promptly { ask("GET", "/dulcet/v1$path", token) }.status, path) } }
     }
 
+    /** A scan may write for a long time, and the songs it wrote last are the ones people open. */
+    @Test fun anAlbumPageAndItsPicturesDoNotWaitForAWriter() = serving {
+        Fixtures.jpeg(ctx.config.musicFolder.resolve("cover.jpg"), 64)
+        db.write { execute("UPDATE album SET folder_art='cover.jpg'") }
+        val old = token(listener)
+        val art = ask("GET", "/dulcet/v1/albums/album", old).json["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        val token = token(listener)
+        fun addresses() = ask("POST", "/dulcet/v1/media/urls", token, j("requests" to listOf(16, 32).map { j("kind" to "artwork", "id" to art, "size" to it) })).also { assertEquals(200, it.status, it.text) }
+            .json["urls"]!!.jsonArray.map { it.jsonObject["url"]!!.jsonPrimitive.content to it.jsonObject["expiresAt"] }
+        lateinit var first: List<Pair<String, JsonElement?>>
+        whileWriting {
+            assertEquals(200, promptly { ask("GET", "/dulcet/v1/albums/album", token) }.status)
+            first = promptly { addresses() }
+            assertEquals(first, promptly { addresses() }, "The same address before it is written down")
+            assertEquals(200, promptly { ask("GET", "/${first[0].first}") }.status)
+        }
+        assertEquals(first, addresses())
+        assertEquals(2L, db.read { long("SELECT COUNT(*) FROM api_artwork_grant") })
+        db.write { execute("UPDATE api_artwork_grant SET expires=1") }
+        ctx.apiMedia.javaClass.declaredFields.single { it.name == "granted" }.apply { isAccessible = true }.get(ctx.apiMedia).let { (it as MutableMap<*, *>).clear() }
+        assertNotEquals(first, addresses(), "One that ran out is replaced")
+        db.write { revokeAll(listener) }
+        assertEquals(403, ask("GET", "/${first[0].first}").status)
+    }
+
     @Test fun historyPastItsTimeIsRefusedBeforeItIsDeleted() = serving {
         val token = token(listener)
         val cursor = ask("GET", "/dulcet/v1/sync/changes?start=now", token).json["nextCursor"]!!.jsonPrimitive.content
