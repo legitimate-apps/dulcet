@@ -207,6 +207,7 @@ private struct DulcetPlaylistPageContent: View {
     @State private var confirmingDelete = false
     @State private var addingSongs = false
 #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var editTitleUnderBar = false
     @State private var editTitleRowShown = true
     @State private var editListTop: CGFloat = 0
@@ -685,10 +686,12 @@ private struct DulcetPlaylistPageContent: View {
         }
 #if os(iOS)
         .environment(\.editMode, .constant(.active))
-        // As the playlist's own page and Music's: rows across the page. The system draws a held row
-        // square, which stuck out past the rounded corners of a grouped list.
+        // Rows across the page, as on the playlist's own page. The system draws a held row square and
+        // as wide as the list, which stuck out past the rounded corners of a grouped list.
         .listStyle(.plain)
         .contentMargins(.top, 0, for: .scrollContent)
+        // A list that touches the sidebar runs on beneath it, and a held row covered the sidebar.
+        .padding(.leading, horizontalSizeClass == .regular ? DulcetMetrics.listSidebarGap : 0)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { editListTop = $0 }
         .navigationTitle(barTitle)
         .toolbarTitleDisplayMode(.inline)

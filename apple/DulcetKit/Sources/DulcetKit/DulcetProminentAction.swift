@@ -259,8 +259,12 @@ struct DulcetHeaderShuffleAction: View {
     var body: some View {
         Button(action: action) {
 #if os(iOS)
-            Image(systemName: "shuffle")
-                .font(.body.weight(.semibold))
+            // A line of text, as in Play: the symbol alone is lower, and so was its circle.
+            ZStack {
+                Text(verbatim: " ")
+                Image(systemName: "shuffle")
+            }
+            .font(.body.weight(.semibold))
 #else
             Label(DulcetStrings.shuffle, systemImage: "shuffle")
                 .lineLimit(1)
