@@ -233,6 +233,10 @@ private final class DulcetCorePlaybackResource: DulcetProgressivePlaybackResourc
 
     var receivedPlaybackBytes: UInt64 { sessionResource.receivedPlaybackBytes }
     func beginPlaybackSeek() { sessionResource.beginPlaybackSeek() }
+    func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
+        sessionResource.observeTransfers(observer)
+    }
+    func holdTransfers(_ held: Bool) { sessionResource.holdTransfers(held) }
 
     func wakeTransportRetries(topologyChanged: Bool) {
         sessionResource.wakeTransportRetries(topologyChanged: topologyChanged)

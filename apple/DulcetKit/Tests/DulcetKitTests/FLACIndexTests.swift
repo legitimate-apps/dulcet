@@ -72,3 +72,143 @@ struct FLACIndexTests {
         }
     }
 }
+
+/// What a FLAC costs before its first sound: every read is a trip of its own, one after the other.
+struct FLACOpeningTests {
+    struct Shape: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        /// The metadata blocks behind STREAMINFO: type and length.
+        let blocks: [(type: UInt8, length: Int)]
+        var frames = 30
+        /// Reads up to the first audio. A file without a cover takes two.
+        let reads: Int
+        /// Those of them that fetch only the next header.
+        var headers = 0
+    }
+    static let comments = (type: UInt8(4), length: 300), padding = (type: UInt8(1), length: 8192)
+    static let cover = (type: UInt8(6), length: 200_000)
+    static let shapes: [Shape] = [
+        .init(testDescription: "no cover", blocks: [comments, padding], reads: 2),
+        .init(testDescription: "nothing but audio", blocks: [], reads: 2),
+        .init(testDescription: "cover behind the comments", blocks: [comments, cover, padding], reads: 2),
+        .init(testDescription: "cover before the comments", blocks: [cover, comments, padding], reads: 2),
+        .init(testDescription: "cover last", blocks: [comments, cover], reads: 2),
+        .init(testDescription: "two covers", blocks: [comments, cover, cover, padding], reads: 3),
+        .init(testDescription: "long lyrics, then a cover", blocks: [(4, 12_000), cover, padding], reads: 3),
+        .init(testDescription: "cover above 8 MB", blocks: [(6, 9_000_000), comments, padding], reads: 2),
+        // More of them than are read ahead for: behind the fifth only the header, and then the audio.
+        .init(testDescription: "six covers", blocks: Array(repeating: cover, count: 6), reads: 7, headers: 1),
+        .init(testDescription: "little audio behind the cover", blocks: [cover, comments], frames: 3, reads: 2),
+    ]
+
+    @Test(arguments: shapes)
+    func aCoverCostsNoTripOfItsOwn(shape: Shape) async throws {
+        let file = Self.file(shape.blocks, frames: shape.frames), source = Source(file, .exact)
+        let view = PaddedFLAC(source)
+        guard case let .loaded(data, _) = await Self.read(view, 0, 42 + 8201) else { Issue.record("no audio"); return }
+        #expect(data.count == 42 + 8201)
+        #expect(source.ranges.count == shape.reads, "\(source.ranges)")
+        #expect(source.ranges.filter { $0.length < 8192 && $0.endInclusive < file.count - 1 }.map(\.length) == Array(repeating: 4, count: shape.headers))
+    }
+
+    /// Whatever stands before the audio and however the server cuts its answers: the same music.
+    @Test(arguments: shapes, [Source.Answers.exact, .short])
+    func theMusicIsTheSameWithAndWithoutACover(shape: Shape, answers: Source.Answers) async throws {
+        let plain = try await Self.everything(PaddedFLAC(Source(Self.file([], frames: shape.frames), .exact)))
+        let source = Source(Self.file(shape.blocks, frames: shape.frames), answers)
+        #expect(try await Self.everything(PaddedFLAC(source)) == plain)
+    }
+
+    /// A server that answers a range with the whole file: the file goes to the player as it is.
+    @Test
+    func aServerWithoutRangesHandsOutTheFileItself() async throws {
+        let file = Self.file([Self.comments, Self.cover, Self.padding]), view = PaddedFLAC(Source(file, .wholeAfterTheFirst))
+        guard case let .loaded(data, info) = await Self.read(view, 0, 262_144) else { Issue.record("no answer"); return }
+        #expect(data == file.prefix(8192))
+        #expect(info.contentLength == Int64(file.count))
+    }
+
+    /// A complete listen still leaves the whole original behind, and no cover is read twice.
+    @Test
+    func aCompleteListenKeepsTheCoverToo() async throws {
+        let file = Self.file([Self.comments, Self.cover, Self.cover, Self.padding], frames: 90)
+        let source = Source(file, .exact)
+        let view = PaddedFLAC(DulcetCachingPlaybackResource(source: source) { _, _, _ in })
+        _ = try await Self.everything(view)
+        let audio = file.count - 90 * 8201
+        func uncovered() -> Int {
+            source.ranges.sorted { $0.start < $1.start }.reduce(into: (at: Int64(0), missing: Int64(0))) { sum, range in
+                sum.missing += max(0, range.start - sum.at)
+                sum.at = max(sum.at, range.endInclusive + 1)
+            }.missing == 0 ? 0 : 1
+        }
+        for _ in 0..<500 where uncovered() != 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(uncovered() == 0, "\(source.ranges)")
+        let ahead = source.ranges.filter { $0.start < audio }.reduce(0) { $0 + min(Int($1.endInclusive) + 1, audio) - Int($1.start) }
+        #expect(ahead == audio, "\(source.ranges)")
+    }
+
+    private static func read(_ view: PaddedFLAC, _ start: Int, _ count: Int) async -> DulcetPlaybackResourceLoadOutcome {
+        await withCheckedContinuation { answer in
+            _ = view.load(.init(range: .init(start: Int64(start), endInclusive: Int64(start + count - 1)),
+                                requiresAudioSignature: start == 0)) { answer.resume(returning: $0) }
+        }
+    }
+
+    private static func everything(_ view: PaddedFLAC) async throws -> Data {
+        var result = Data()
+        while true {
+            guard case let .loaded(data, info) = await read(view, result.count, 262_144), !data.isEmpty else {
+                throw URLError(.cannotDecodeRawData)
+            }
+            result += data
+            if result.count >= info.contentLength { return result }
+        }
+    }
+
+    static func file(_ blocks: [(type: UInt8, length: Int)], frames: Int = 30) -> Data {
+        var file = Data([102, 76, 97, 67, blocks.isEmpty ? 128 : 0, 0, 0, 34, 16, 0, 16, 0]) + Data(count: 6)
+        let format = (UInt64(44100) << 44) | (UInt64(15) << 36) | UInt64(4096 * frames)
+        file += withUnsafeBytes(of: format.bigEndian) { Data($0) }
+        file += Data(count: 16)
+        for (number, block) in blocks.enumerated() {
+            file += Data([block.type | (number == blocks.count - 1 ? 128 : 0), UInt8(block.length >> 16),
+                          UInt8(block.length >> 8 & 255), UInt8(block.length & 255)])
+            file += Data(count: block.length)
+        }
+        for number in 0..<frames {
+            var frame: [UInt8] = [255, 248, 201, 8, UInt8(number)]
+            frame.append(UInt8(FLACIndex.crc(frame, width: 8, polynomial: 7)))
+            frame += [2] + Array(repeating: UInt8(number), count: 8192)
+            let crc = FLACIndex.crc(frame, width: 16, polynomial: 0x8005)
+            file += Data(frame + [UInt8(crc >> 8), UInt8(truncatingIfNeeded: crc)])
+        }
+        return file
+    }
+
+    final class Source: DulcetPlaybackResourceLoading, @unchecked Sendable {
+        enum Answers: Sendable { case exact, short, wholeAfterTheFirst }
+        private final class Nothing: DulcetPlaybackResourceLoadOperation { func cancel() {} }
+        let description = "FLAC file"
+        private let file: Data
+        private let answers: Answers
+        private let lock = NSLock()
+        private var asked: [DulcetPlaybackByteRange] = []
+        init(_ file: Data, _ answers: Answers) { self.file = file; self.answers = answers }
+        var ranges: [DulcetPlaybackByteRange] { lock.withLock { asked } }
+
+        func load(_ request: DulcetPlaybackResourceLoadRequest,
+                  completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void)
+            -> any DulcetPlaybackResourceLoadOperation {
+            let first = lock.withLock { asked.append(request.range); return asked.count == 1 }
+            var body = Data(file.dropFirst(Int(request.range.start)).prefix(Int(request.range.length)))
+            switch answers {
+            case .exact: break
+            case .short: body = body.prefix(50_000)
+            case .wholeAfterTheFirst: if !first { body = file }
+            }
+            completion(.loaded(data: body, contentInformation: .init(contentLength: Int64(file.count), supportsByteRanges: true)))
+            return Nothing()
+        }
+    }
+}

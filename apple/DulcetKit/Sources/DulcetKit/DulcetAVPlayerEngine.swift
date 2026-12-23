@@ -147,6 +147,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// Crossfade needs an incoming decoder before the native queue chooses to prepare its next
     /// item. This paused player becomes the main player at the boundary; it is never a throwaway.
     private var preparedCrossfadeIncoming: PreparedCrossfadeIncoming?
+    /// What one song learns about the link, the next one starts with.
+    private let linkPace: DulcetPlaybackLinkPace
 
     private final class PreparedCrossfadeIncoming: @unchecked Sendable {
         let player: AVQueuePlayer
@@ -328,6 +330,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         audioSessionGracePeriod: TimeInterval = DulcetAVPlayerEngine.emptyQueueAudioSessionGracePeriod,
         systemMediaControls: any DulcetSystemMediaControlling = DulcetPlatformSystemMediaControls(),
         openingSilence: (any DulcetOpeningSilencing)? = nil,
+        linkPace: DulcetPlaybackLinkPace = DulcetPlaybackLinkPace(),
         remoteCommandRouter: (any DulcetRemotePlaybackCommandRouting)? = nil,
         remoteCommandCapabilities: DulcetRemoteCommandCapabilities = .init(),
         queue: DispatchQueue = DispatchQueue(label: "com.legitimateapps.dulcet.playback-engine"),
@@ -348,6 +351,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         self.audioSessionGracePeriod = max(0, audioSessionGracePeriod)
         self.systemMediaControls = systemMediaControls
         self.openingSilence = openingSilence
+        self.linkPace = linkPace
         self.remoteCommandRouter = remoteCommandRouter
         self.remoteCommandCapabilities = remoteCommandCapabilities
         self.queue = queue
@@ -414,6 +418,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
 
     /// Wakes any active resource byte-range read that is waiting out a network loss.
     public func wakeTransportRetries(topologyChanged: Bool) {
+        if topologyChanged { linkPace.networkChanged() }
         enqueue { engine in
             (engine.current?.plan.resource as? any DulcetPlaybackResourceLoading)?
                 .wakeTransportRetries(topologyChanged: topologyChanged)
@@ -760,6 +765,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             if let overlap, overlap.player.rate > 0 { overlap.player.rate = desiredRate }
             if let current {
                 current.rate = rate
+                current.loader.noteRate(rate)
                 emit(.rateChanged(attemptID: current.plan.attemptID, rate: rate))
                 updateSystemTransport(for: current, isPlaying: current.playRequested)
             }
@@ -848,6 +854,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         context.systemDurationHint = pendingPausedSelection?.state.duration
         pendingPausedSelection = nil
         current = context
+        noteAudible(context)
         seedArtwork(from: plan)
         if usesAVFoundationMediaStack {
             player.removeAllItems()
@@ -914,6 +921,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         let context = makeContext(plan: plan, resource: resource, isPreloaded: true)
         if let previous, previous.readyEmitted { context.previousSeekability = previous.seekability }
         preloaded = context
+        settlePreparation()
         seedArtwork(from: plan)
         if usesAVFoundationMediaStack {
             attachWhenMixed(context)
@@ -1050,6 +1058,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         endOverlap()
         context.cancelPendingSeek()
         context.pendingSeek = PendingSeek(id: commandID, target: position, completion: completion)
+        settlePreparation()
         // Ready may have reached the controller just before a reset. The replacement
         // consumes the same pending command in restoreCheckpoint when it becomes ready.
         if context.readyEmitted { issueSeek(context) }
@@ -1064,6 +1073,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         context.seekBytes = context.resourceBytes
         context.seekStarted = clock.monotonicNow
         context.seekSample = nil
+        context.loader.noteJump()
         updateSystemTransport(for: context, isPlaying: context.playRequested)
         removeCrossfadeTimeObserver()
         if context.plan.expectedContainer == .flac {
@@ -1241,6 +1251,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             resource: input,
             attemptID: plan.attemptID,
             expectedContainer: plan.expectedContainer,
+            pace: linkPace,
             traceHandler: resourceLoaderTraceHandler
         ) { [weak self] attemptID, error, refreshReason in
             self?.enqueue {
@@ -1402,6 +1413,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         context.readyEmitted = true
         context.duration = duration
         context.seekability = seekability
+        if current === context { noteAudible(context) }
         if context.rebuilding { restoreCheckpoint(context) }
         if context.previousSeekability != nil {
             // Both attempts already reported Ready before the reset.
@@ -1427,6 +1439,21 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
     }
 
+    private func noteAudible(_ context: PlayerItemContext) {
+        context.loader.noteAudible(duration: context.duration, rate: Double(desiredRate))
+    }
+
+    /// Current playback comes before the preload (spec §12.8), on the link too. Everything that ends
+    /// the wait is an event, so ``emit(_:)`` settles this each time.
+    private func settlePreparation() {
+        guard let preloaded else { return }
+        let waits = current.map {
+            $0.playRequested && !$0.endEmitted && !$0.failureEmitted &&
+                ($0.isSeeking || !$0.readyEmitted || $0.buffering)
+        } ?? false
+        preloaded.loader.setHeld(waits)
+    }
+
     private func durationChanged(_ context: PlayerItemContext) {
         guard isActive(context), let duration = finiteSeconds(context.item.duration) else { return }
         updateDuration(context, duration: duration, seekability: seekability(context))
@@ -1450,6 +1477,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             emit(.observationResynced(attemptID: context.plan.attemptID, snapshot: context.snapshot()))
         }
         if current === context {
+            noteAudible(context)
             if durationChanged {
                 cancelScheduledStart()
                 installCrossfadeTimeObserver()
@@ -1584,6 +1612,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         fresh.rebuilding = true
         fresh.previousSeekability = old.readyEmitted ? old.seekability : nil
         current = fresh
+        noteAudible(fresh)
         observePlayer()
         if old.playRequested {
             guard reactivateAudioSessionIfTakenAway() else { itemFailed(fresh, reported: .engine); return }
@@ -1749,6 +1778,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         if incoming.playRequested { requestStartupPlayback(incoming) }
         current = incoming
         preloaded = nil
+        incoming.loader.setHeld(false)
+        noteAudible(incoming)
         artworkBySession = artworkBySession.filter { $0.key == incoming.plan.playbackSessionID }
         activeAudioSessionID = incoming.plan.playbackSessionID
         cancelAudioSessionGrace?()
@@ -2161,16 +2192,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             // Claim the entry again when the player actually starts, after any activation /
             // readiness timing window, rather than relying on its first metadata write.
             publishNowPlaying(current)
-            if current.buffering {
-                current.buffering = false
-                emit(
-                    .bufferingEnded(
-                        attemptID: current.plan.attemptID,
-                        position: currentPosition(for: current)
-                    )
-                )
-                updateSystemTransport(for: current, isPlaying: current.playRequested)
-            }
+            endBuffering(current)
             if current.pausedAfterProgress {
                 current.pausedAfterProgress = false
                 emit(
@@ -2285,10 +2307,25 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         updateSystemTransport(for: context, isPlaying: context.playRequested)
     }
 
+    /// The one end of a stall. The player's status says so, or time that moves: a stall notice that
+    /// arrives after the music is back is followed by no status of its own.
+    private func endBuffering(_ context: PlayerItemContext) {
+        guard current === context, context.buffering else { return }
+        context.buffering = false
+        emit(
+            .bufferingEnded(
+                attemptID: context.plan.attemptID,
+                position: currentPosition(for: context)
+            )
+        )
+        updateSystemTransport(for: context, isPlaying: context.playRequested)
+    }
+
     private func pause(context: PlayerItemContext) {
         interruptionWasPlaying = false
         endOverlap()
         context.playRequested = false
+        settlePreparation()
         crossfadeStartRequest = nil
         context.cancelStartupRecovery()
         pausePlayer()
@@ -2641,6 +2678,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         context.stallSince = nil
         context.stallReasserted = false
+        context.loader.notePlayed(position - context.lastSampledPosition)
         #if DEBUG
         if !context.progressBegan || lastProgressLog.map({
             sample.monotonicTime.uptimeNanoseconds >= $0.uptimeNanoseconds + 15_000_000_000
@@ -2670,6 +2708,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         context.lastSampledPosition = position
         context.lastSampleMonotonic = sample.monotonicTime
+        endBuffering(context)
         emit(
             .positionChanged(
                 attemptID: context.plan.attemptID,
@@ -2748,6 +2787,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     }
 
     private func emit(_ event: DulcetPlaybackEvent) {
+        settlePreparation()
         dispatchPrecondition(condition: .onQueue(queue))
         if Self.describesPlayback(event), context(for: event.attemptID)?.failureEmitted == true {
             // A failed attempt is over. The player's status goes on changing after the item
@@ -2830,7 +2870,7 @@ extension DulcetAVPlayerEngineClock {
     }
 }
 
-private struct DulcetAVPlayerEngineSystemClock: DulcetAVPlayerEngineClock {
+struct DulcetAVPlayerEngineSystemClock: DulcetAVPlayerEngineClock {
     func scheduleOnce(
         on queue: DispatchQueue,
         after interval: TimeInterval,
