@@ -3455,28 +3455,35 @@ struct AVPlayerEngineTests {
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
-    /// Before the first progress, a start that wants to play keeps its rate while it buffers: no
-    /// elapsed time can run ahead yet, and every write says the song is playing.
+    /// The system counts the elapsed time up by itself at the published rate. Before the first
+    /// progress nothing is heard, so every write says the song is playing and none lets it count.
     @Test
-    func bufferingBeforeTheFirstProgressKeepsAWantedStartPlayingAtItsRate() async throws {
+    func theElapsedTimeStandsUntilTheFirstProgress() async throws {
         let mediaControls = RecordingSystemMediaControls()
+        let clock = ManualAVPlayerEngineClock()
         let engine = DulcetAVPlayerEngine(
-            clock: ManualAVPlayerEngineClock(),
+            clock: clock,
             usesAVFoundationMediaStack: false,
             audioSession: RecordingAudioSession(),
             systemMediaControls: mediaControls
         )
         let current = plan(session: "opening-session", attempt: "opening-attempt")
-        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: current))
+        _ = await execute(engine, .handOver(commandID: .init("start"), plan: current, playing: true))
         engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
-        _ = await execute(engine, .play(commandID: .init("play")))
-        let before = mediaControls.transports.count
-
         engine.reportCurrentItemStalledForTesting()
 
-        let opening = try #require(mediaControls.transports.dropFirst(before).last)
-        #expect(opening.3, "the start is wanted")
-        #expect(opening.2 > 0, "a wanted start is published at its rate")
+        #expect(mediaControls.publications.count > 1 && !mediaControls.transports.isEmpty)
+        #expect(mediaControls.publications.allSatisfy { $0.isPlaying && $0.rate == 0 && $0.position == 0 })
+        #expect(mediaControls.transports.allSatisfy { $0.3 && $0.2 == 0 && $0.1 == 0 })
+
+        // The first sample that moved starts the count, from where the song is.
+        let next = plan(session: "next-session", attempt: "next-attempt")
+        _ = await execute(engine, .handOver(commandID: .init("next"), plan: next, playing: true))
+        engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
+        #expect(mediaControls.publications.last?.rate == 0)
+        clock.tick(isPlaying: true, mediaPosition: 0.4, monotonicUptimeNanoseconds: 1_000_000_000)
+        let begun = try #require(mediaControls.transports.last)
+        #expect(begun.0 == next.playbackSessionID && begun.1 == 0.4 && begun.2 == 1 && begun.3)
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
@@ -3515,7 +3522,7 @@ struct AVPlayerEngineTests {
         #expect(pausedTransports.isEmpty, "The outgoing entry must never be written paused")
         let opened = Array(mediaControls.publications.dropFirst(publicationsBefore))
         #expect(opened.map(\.metadata.title) == ["Incoming"])
-        #expect(opened.allSatisfy { $0.isPlaying && $0.rate > 0 }, "The new entry is published playing")
+        #expect(opened.allSatisfy { $0.isPlaying && $0.rate == 0 }, "The new entry is published playing, its time standing")
 
         _ = await execute(engine, .pause(commandID: .init("pause")))
         let paused = try #require(mediaControls.publications.last)
@@ -3702,17 +3709,67 @@ struct AVPlayerEngineTests {
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
+    /// The next song takes over while the one before it was still opening: the silence held for that
+    /// one ends there. Kept, it would go on for as long as the new song plays, or until it ended.
+    @Test
+    func aPreloadedAdvanceEndsTheSilenceOfTheSongThatWasOpening() async throws {
+        let silence = RecordingOpeningSilence()
+        let player = AVQueuePlayer()
+        let engine = DulcetAVPlayerEngine(
+            player: player,
+            clock: ManualAVPlayerEngineClock(),
+            usesAVFoundationMediaStack: true,
+            audioSession: RecordingAudioSession(),
+            systemMediaControls: RecordingSystemMediaControls(),
+            openingSilence: silence
+        )
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        // Neither song's bytes arrive, so neither is Ready before the silence is due.
+        let opening = plan(resource: SuspendedPlaybackResource(), session: "session-a", attempt: "attempt-a")
+        let next = plan(resource: SuspendedPlaybackResource(), session: "session-b", attempt: "attempt-b")
+        _ = await execute(engine, .handOver(commandID: .init("start"), plan: opening, playing: true))
+        _ = await execute(engine, .preloadNext(commandID: .init("preload"), plan: next))
+        try await waitUntil("the opening song was never held", engine: engine) { silence.begins == 1 }
+
+        player.advanceToNextItem()
+        try await waitUntil("the preloaded song never took over", engine: engine) {
+            events.containsAdvance(old: opening.attemptID, new: next.attemptID)
+        }
+
+        // This one is opening too, so it begins its own, which only follows an end of the first.
+        try await waitUntil("the first silence was never ended", engine: engine) { silence.begins == 2 }
+        engine.reportCurrentItemReadyForTesting(duration: 60, seekability: .seekable)
+        _ = await engine.probeQueueLivenessForTesting()
+        #expect(!silence.isPlaying)
+        _ = await execute(engine, .release(commandID: .init("release")))
+    }
+
+    /// A start may take as long as its verdict allows, so the file must be longer than that, and
+    /// it must be silent.
+    @Test
+    func theOpeningSilenceOutlastsTheLongestStart() throws {
+        let file = try AVAudioFile(forReading: #require(DulcetOpeningSilence.file))
+        #expect(Double(file.length) / file.fileFormat.sampleRate > DulcetAVPlayerEngine.startupRecoveryVerdictBudget + 5)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 1 << 16))
+        while file.framePosition < file.length {
+            try file.read(into: buffer)
+            let samples = UnsafeBufferPointer(start: buffer.floatChannelData?[0], count: Int(buffer.frameLength))
+            #expect(samples.allSatisfy { $0 == 0 })
+        }
+    }
+
     @Test
     func theOpeningSilenceIsAPlayerThatPlays() async throws {
         let silence = DulcetOpeningSilence()
         silence.begin()
-        let player = try #require(silence.player)
+        let player = try #require(silence.playerForTesting())
         #expect(player.rate == 1)
         #expect(player.currentItem != nil)
         for _ in 0..<200 where player.timeControlStatus != .playing { try await Task.sleep(for: .milliseconds(50)) }
         #expect(player.timeControlStatus == .playing)
         silence.end()
-        #expect(silence.player == nil && player.rate == 0 && player.currentItem == nil)
+        #expect(silence.playerForTesting() == nil && player.rate == 0 && player.currentItem == nil)
     }
 
     @Test

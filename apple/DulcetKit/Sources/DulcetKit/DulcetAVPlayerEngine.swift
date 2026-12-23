@@ -1743,6 +1743,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         // whose play was requested -- never sees the new item progress, so it never reports
         // PlaybackProgressBegan and the play is never scrobbled, while audio is plainly playing.
         incoming.playRequested = outgoing.playRequested
+        // Its silence goes with the song that was opening. This one may already be past its Ready,
+        // which would have ended it; if not, it begins its own.
+        openingSilence?.end()
         if incoming.playRequested { requestStartupPlayback(incoming) }
         current = incoming
         preloaded = nil
@@ -2278,12 +2281,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 position: currentPosition(for: context)
             )
         )
-        // Still "playing" to the listener (the pause button stays), but the system must stop
-        // extrapolating elapsed time, or the lock-screen scrubber runs ahead of the audio. Not
-        // before the first progress: there is no elapsed time yet to run ahead. The rate does not
-        // decide whether iOS shows Play or Pause (see `DulcetOpeningSilence`).
-        updateSystemTransport(for: context, isPlaying: context.playRequested,
-            rateOverride: context.progressBegan ? 0 : nil)
+        // Still "playing" to the listener (the pause button stays), but the elapsed time stands.
+        updateSystemTransport(for: context, isPlaying: context.playRequested)
     }
 
     private func pause(context: PlayerItemContext) {
@@ -2484,6 +2483,13 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
     }
 
+    /// The system counts the elapsed time up at this rate by itself, so it is zero whenever nothing
+    /// is heard: before the first progress, while the song waits for data, during a jump. It does
+    /// not decide whether iOS shows Play or Pause (see `DulcetOpeningSilence`).
+    private func systemRate(for context: PlayerItemContext) -> Double {
+        context.progressBegan && !context.buffering && !context.isSeeking ? Double(desiredRate) : 0
+    }
+
     private func publishNowPlaying(_ context: PlayerItemContext) {
         publishNowPlaying(
             plan: context.plan,
@@ -2506,8 +2512,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             metadata: plan.metadata,
             duration: duration,
             position: position,
-            rate: current?.plan.playbackSessionID == plan.playbackSessionID && (current?.isSeeking == true
-                || (current?.buffering == true && current?.progressBegan == true)) ? 0 : Double(desiredRate),
+            rate: current.flatMap { $0.plan.playbackSessionID == plan.playbackSessionID ? systemRate(for: $0) : nil } ?? 0,
             isPlaying: isPlaying,
             seekability: remoteCommandRouter == nil ? seekability :
                 (remoteCommandCapabilities.seekableAttempt == plan.attemptID ? .seekable : .notSeekable),
@@ -2538,11 +2543,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             )
             return
         }
-        let rate = rateOverride ?? (context.buffering && context.progressBegan ? 0 : Double(desiredRate))
         systemMediaControls.updateTransport(
             sessionID: context.plan.playbackSessionID,
             position: context.seekTarget ?? currentPosition(for: context),
-            rate: context.isSeeking ? 0 : rate,
+            rate: rateOverride ?? systemRate(for: context),
             isPlaying: isPlaying
         )
     }

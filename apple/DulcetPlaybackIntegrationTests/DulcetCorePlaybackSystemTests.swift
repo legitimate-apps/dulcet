@@ -1431,6 +1431,7 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
             let attempt = try await fixture.waitForPrepare(rawID: successor.id.rawID, after: 1)
             let session = try XCTUnwrap(fixture.queue.snapshot().snapshot?.currentSession)
+            let handOvers = fixture.engine.handOvers.count
 
             fixture.emit(.failedBeforeStart(attemptID: attempt, error: .transport))
             await fixture.waitFor { !delays.isEmpty }
@@ -1447,6 +1448,9 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
                 let retry = try await fixture.waitForPrepare(rawID: successor.id.rawID, after: 2)
                 XCTAssertNotEqual(retry, attempt)
                 XCTAssertEqual(delays.last, 0)
+                // Recovery may ask many times while the server is away: none of its restarts opens
+                // as playing, or the system would show a song playing at each.
+                XCTAssertEqual(Array(fixture.engine.handOvers.dropFirst(handOvers)), [])
                 XCTAssertEqual(fixture.session(ofPrepare: retry), session.playbackSessionId)
                 XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.queueEntryId, session.queueEntryId)
                 XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds, session.positionMilliseconds)
@@ -1690,8 +1694,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     /// A Next while music plays, on the path with no preloaded item (the successor resolved
     /// after the press), through the production engine and its system controls. The lock screen,
     /// Control Center, headphones and the car read this entry, and the lock screen showed Play for
-    /// 1.5 s while the skip opened (OBSERVED on the test iPhone, 2026-12-08). From the press to the new track's Ready, every write must say
-    /// playing, at a rate, and nothing may withdraw the entry.
+    /// 1.5 s while the skip opened (OBSERVED on the test iPhone, 2026-12-08). From the press to the
+    /// new track's Ready, every write must say playing, and nothing may withdraw the entry.
     func testNextWhilePlayingNeverPublishesPausedBeforeTheNewTrackSounds() async throws {
         let fixture = makeFixture(tracks: ["a", "b", "c"])
         let queue = ApplePlaybackQueueClient(databaseName: ":memory:")
@@ -1723,9 +1727,8 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
 
         let afterPress = Array(controls.writes.dropFirst(pressed))
         XCTAssertTrue(afterPress.contains { $0.title == "Track b" }, "The skip must publish the new track")
-        let paused = afterPress.filter { !$0.isPlaying || $0.rate <= 0 }
-        XCTAssertEqual(paused.map(\.description), [],
-            "A skip while playing wrote a paused or zero-rate entry the system shows as Play")
+        XCTAssertEqual(afterPress.filter { !$0.isPlaying }.map(\.description), [],
+            "A skip while playing wrote a paused entry")
         XCTAssertEqual(controls.clears, clearsBefore, "A skip must not withdraw the Now Playing entry")
         XCTAssertEqual(controller.currentPresentation.nowPlaying?.isPlaying, true,
             "The skip keeps playing: the intent stays wanted")
@@ -1781,6 +1784,43 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(fixture.engine.count("play"), plays, "Ready after a Pause must not play the start")
         XCTAssertNotEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
+    }
+
+    /// Pause and then Play while a song from the top still opens: the engine plays it as soon as it
+    /// can, as if it had never been paused. Told only at Ready, the system offered Play until then,
+    /// though Play had been pressed. The same for a song that was paused before the engine had it.
+    func testPlayAfterAPauseWhileASongOpensReachesTheEngineBeforeReady() async throws {
+        for pausedBeforeTheEngineHadIt in [false, true] {
+            let fixture = makeFixture(tracks: ["a", "b"])
+            var release: (() -> Void)?
+            fixture.controller.resolvePlayback = { client, request, completion in
+                client.startResolve(request: request) { outcome in
+                    Task { @MainActor in release = { completion(outcome) } }
+                }
+            }
+            fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+            await fixture.waitFor { release != nil }
+            if pausedBeforeTheEngineHadIt { fixture.controller.send(.pause) }
+            try XCTUnwrap(release)()
+            let first = try await fixture.waitForPrepare(rawID: "a")
+            XCTAssertEqual(fixture.engine.handOvers, pausedBeforeTheEngineHadIt ? [] : [true])
+            if !pausedBeforeTheEngineHadIt { fixture.controller.send(.pause) }
+            XCTAssertEqual(fixture.engine.count("play"), 0)
+
+            fixture.controller.send(.play)
+            await fixture.waitFor { fixture.engine.count("play") > 0 }
+            XCTAssertEqual(fixture.engine.count("play"), 1, "Play must not wait for Ready")
+            XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.isPlaying, true)
+
+            // A second Pause reaches the engine as the first did, and Ready keeps to it.
+            let pauses = fixture.engine.count("pause")
+            fixture.controller.send(.pause)
+            await fixture.waitFor { fixture.engine.count("pause") > pauses }
+            XCTAssertEqual(fixture.engine.count("pause"), pauses + 1)
+            fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(fixture.engine.count("play"), 1)
+        }
     }
 
     /// The other side of a handed-over skip: the engine is already starting the new track, so a
