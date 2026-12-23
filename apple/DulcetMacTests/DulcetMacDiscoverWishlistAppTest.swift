@@ -265,7 +265,7 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
             if requested == ["recently-added"] { app.close(); continue }
             try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.myLibrary.songs")
             try await waitUntil(timeout: .seconds(15), "Songs page opened") { app.store.readerPath.last == .myLibrarySection(.songs) }
-            _ = try await app.element(identifiedBy: "dulcet.reader.track", timeout: .seconds(30))
+            _ = try await app.element(identifiedBy: "dulcet.songs.table", timeout: .seconds(30))
             try await photo("songs")
             try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.section.favourites")
             _ = try await app.element(identifiedBy: "dulcet.library.album", timeout: .seconds(30))

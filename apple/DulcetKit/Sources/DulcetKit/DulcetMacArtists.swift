@@ -38,7 +38,7 @@ struct DulcetMacArtistColumns: View {
         ScrollViewReader { proxy in
             let found = DulcetMacTypedWords(text).find(in: artists)
             List(found, selection: $chosen) { artist in
-                DulcetMacArtistRow(artist: artist)
+                DulcetMacArtistRow(artist: artist) { chosen = artist.id }
                     .typeSelectEquivalent(Text(verbatim: artist.displayTitle))
                     .contextMenu { DulcetReaderItemMenuItems(item: artist) }
             }
@@ -75,6 +75,8 @@ struct DulcetMacArtistColumns: View {
 private struct DulcetMacArtistRow: View {
     @ScaledMetric(relativeTo: .body) private var scaledArtworkSize = DulcetMetrics.macArtistRowArtworkSize
     let artist: DulcetReaderItem
+    /// For VoiceOver's press; a click is the list's own.
+    let onPress: () -> Void
 
     private var artworkSize: CGFloat { min(scaledArtworkSize, DulcetMetrics.macArtistRowArtworkSize * 2) }
 
@@ -89,6 +91,8 @@ private struct DulcetMacArtistRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(artist.displayTitle)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, onPress)
         .accessibilityIdentifier("dulcet.library.artist")
     }
 }
