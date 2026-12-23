@@ -3417,29 +3417,30 @@ private struct DulcetReaderTVSectionBar: View {
 /// Search while the reader draws it: its own subscription, fed the field's text from the first
 /// character (§16.15).
 struct DulcetReaderSearchScreen: View {
-    @Environment(\.dulcetShellSearchField) private var shellSearchField
     @Bindable var store: DulcetPresentationStore
     @State private var model = DulcetReaderSearchModel()
 
-    @State private var scope = DulcetDiscoverSearchScope.server
+    private var discoverAvailable: Bool {
+        store.librarySession?.discoverPublication?.access.discoverAvailable == true
+    }
+    /// The chosen scope, or the server while Everywhere can't be asked.
+    private var scope: DulcetDiscoverSearchScope { discoverAvailable ? store.searchScope : .server }
     var body: some View {
 #if os(iOS) || os(macOS)
         VStack(spacing: 0) {
-            if store.librarySession?.discoverPublication?.access.discoverAvailable == true {
-                Picker(DulcetStrings.discoverScope, selection: $scope) {
+            if discoverAvailable {
+                Picker(DulcetStrings.discoverScope, selection: $store.searchScope) {
                     Text(DulcetStrings.discoverYourServer).tag(DulcetDiscoverSearchScope.server)
                     Text(DulcetStrings.discoverEverywhere).tag(DulcetDiscoverSearchScope.everywhere)
                 }.pickerStyle(.segmented).padding(DulcetSpacing.sm).accessibilityIdentifier("discover.scope")
             }
-            if scope == .everywhere, let session = store.librarySession, let reader = session.discover,
-               session.discoverPublication?.access.discoverAvailable == true {
+            if scope == .everywhere, let session = store.librarySession, let reader = session.discover {
                 DulcetDiscoverSearchView(reader: reader, openLibrary: store.openDiscoverLibrary,
-                    openMetadata: { store.pushReaderPage(.discover($0)) }, query: shellSearchField ? $store.searchQuery : nil).id(session.readerGeneration)
+                    openMetadata: { store.pushReaderPage(.discover($0)) }, query: $store.searchQuery).id(session.readerGeneration)
             } else { serverSearch }
         }
-        .onChange(of: store.librarySession?.readerGeneration) { _, _ in scope = .server }
-        .onChange(of: store.librarySession?.discoverPublication?.access.discoverAvailable) { _, available in
-            if available != true { scope = .server }
+        .onChange(of: scope) { _, scope in
+            if scope == .server { store.librarySession?.discover?.setQuery("") }
         }
 #else
         serverSearch
