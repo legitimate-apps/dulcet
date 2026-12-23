@@ -6,13 +6,14 @@ import Testing
 /// what is decided, and so what a wrong change would flip, is tested here.
 @MainActor
 struct SearchTopResultTests {
-    private func row(_ kind: String, _ rawID: String, title: String, rank: Int? = nil, line: String? = nil) throws -> DulcetReaderSearchRow {
+    private func row(_ kind: String, _ rawID: String, title: String, rank: Int? = nil, line: String? = nil,
+        source: String = "server", playability: String? = nil) throws -> DulcetReaderSearchRow {
         try #require(DulcetReaderSearchRow(
             kind: kind, providerInstanceID: "provider-top", rawID: rawID, title: title,
             credits: [(role: "artist", name: "Pavement", rawID: nil)], albumTitle: nil, year: nil,
             durationMilliseconds: 160_000, discNumber: nil, trackNumber: nil, sourceContainer: nil,
-            mediaSourceID: nil, artworkKey: "al-\(rawID)", source: "server", favourite: nil, rating: nil,
-            playability: nil, relevanceRank: rank, lyricLine: line
+            mediaSourceID: nil, artworkKey: "al-\(rawID)", source: source, favourite: nil, rating: nil,
+            playability: playability, relevanceRank: rank, lyricLine: line
         ))
     }
 
@@ -24,6 +25,19 @@ struct SearchTopResultTests {
         #expect(plain.result.lyricLine == nil)
         #expect(publication([match], top: 0).topResult?.result.lyricLine == "Blue clocks unwind along the quay")
         #expect(publication([match], top: nil).mixedResults.first?.lyricLine == match.result.lyricLine)
+    }
+
+    @Test func aRowSaysItIsOnThisDeviceOnlyWithoutTheServer() throws {
+        let found = try row("track", "t", title: "Creep", source: "device")
+        let gone = try row("track", "u", title: "Creep", source: "device", playability: "unavailableOffline")
+        func marked(_ row: DulcetReaderSearchRow, _ scope: DulcetReaderSearchScope) -> Bool {
+            DulcetReaderSearchPublication(query: "crep", sequence: 1, scope: scope, rows: [row]).marksOnDevice(row)
+        }
+        #expect(!marked(found, .serverAndDevice), "a guess the server did not make too")
+        #expect(!marked(found, .deviceWhileServerPending))
+        #expect(marked(found, .deviceOffline(nil)))
+        #expect(!marked(gone, .deviceOffline(nil)), "it says Not Available Offline instead")
+        #expect(!marked(try row("track", "s", title: "Creep"), .deviceOffline(nil)))
     }
 
     private func publication(_ rows: [DulcetReaderSearchRow], top: Int?) -> DulcetReaderSearchPublication {

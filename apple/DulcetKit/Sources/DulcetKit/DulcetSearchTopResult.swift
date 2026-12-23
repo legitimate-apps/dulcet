@@ -7,6 +7,7 @@ struct DulcetSearchTopResultCard<MenuItems: View>: View {
     let row: DulcetReaderSearchRow
     let lyric: DulcetSearchLyric?
     let accessibilityLabel: String
+    let marksOnDevice: Bool
     let onOpen: () -> Void
     let onPlay: () -> Void
     /// The card's own music is sounding: its button reads Pause and pauses.
@@ -82,7 +83,7 @@ struct DulcetSearchTopResultCard<MenuItems: View>: View {
         if unavailableOffline { return DulcetStrings.readerNotAvailableOffline }
         return [
             result.duration == nil ? nil : result.duration.dulcetDuration,
-            row.source == .device ? DulcetStrings.readerSearchRowDevice : nil,
+            marksOnDevice ? DulcetStrings.readerSearchRowDevice : nil,
         ].compactMap { $0 }.joined(separator: ", ")
     }
 }

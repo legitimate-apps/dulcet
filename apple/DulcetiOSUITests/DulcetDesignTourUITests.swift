@@ -766,7 +766,7 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         field.typeText("Harbor Signal")
         XCTAssertTrue(studio.waitForExistence(timeout: 20))
         XCTAssertTrue(cover.waitForExistence(timeout: 20))
-        XCTAssertTrue(waitFor(timeout: 15) { coverRelease.exists && coverRelease.label.hasSuffix(", Album") },
+        XCTAssertTrue(waitFor(timeout: 15) { !scope.exists && coverRelease.exists && coverRelease.label.hasSuffix(", Album") },
                       "the warm-up answer reached Search")
 
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Harbor Signal".count))
@@ -780,14 +780,14 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         field.typeText("Harbor Signal")
         XCTAssertTrue(top.waitForExistence(timeout: 6))
         XCTAssertTrue(scope.exists, "the server answer is held during the device paint")
-        XCTAssertTrue(coverRelease.label.hasSuffix(", Album, On this device"), coverRelease.label)
+        XCTAssertTrue(coverRelease.label.hasSuffix(", Album"), coverRelease.label)
         XCTAssertTrue(studio.exists && cover.exists, "both recordings are visible in the device results")
         print("DULCET SEARCH DEVICE TOP RESULT \(top.label)")
         XCTAssertTrue(top.label.contains("Original Artist"), top.label)
         shoot("search-original-device", app, includeMetadata: false)
 
         XCTAssertTrue(setTourRule(proxy, action: "hold", enabled: false))
-        XCTAssertTrue(waitFor(timeout: 15) { coverRelease.exists && coverRelease.label.hasSuffix(", Album") },
+        XCTAssertTrue(waitFor(timeout: 15) { !scope.exists && coverRelease.exists && coverRelease.label.hasSuffix(", Album") },
                       "the server answer reached Search")
         XCTAssertTrue(studio.exists && cover.exists)
         print("DULCET SEARCH SERVER TOP RESULT \(top.label)")

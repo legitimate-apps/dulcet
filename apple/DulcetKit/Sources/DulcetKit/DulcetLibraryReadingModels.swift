@@ -781,6 +781,12 @@ public struct DulcetReaderSearchPublication: Sendable, Hashable {
         return rows[topResultIndex]
     }
 
+    /// Whether `row` says it is on this device: only while the server cannot be reached, where it
+    /// tells what still plays. Otherwise where a row was found is nobody's concern (§16.15).
+    func marksOnDevice(_ row: DulcetReaderSearchRow) -> Bool {
+        scope.isConnectionFailure && row.source == .device && !row.isUnavailableOffline
+    }
+
     /// The lead is shown once in its own card. Remaining matches follow the core's ranking.
     var mixedResults: [DulcetSearchResult] {
         let leadID = topResult?.id

@@ -5253,9 +5253,9 @@ than a committed generation. What changes is that **the result carries an honest
 
 The counts in the offline label are the seen-cache's own, so the person can tell "no match" from "no
 match *among what this device has seen*". A local-only row — one the server's autocomplete matcher
-did not return (CONF-43 measures that divergence) — stays in the merged list and is marked as coming
-from this device, because it may be the match the person wanted; a local row that is `gone` is never
-shown. Search result *lists* are not cached; entities are (§16.13 item 4).
+did not return (CONF-43 measures that divergence) — stays in the merged list, because it may be the
+match the person wanted. Nothing on it says where it was found: with the server in reach it plays like
+any other (§28, 2026-12-23). A local row that is `gone` is never shown. Search result *lists* are not cached; entities are (§16.13 item 4).
 
 **One row per song (2026-12-08).** That "a local-only row stays" is what the row is, not a promise
 to show a second copy of a song the server did return. Once the server answers (`serverAndDevice`),
@@ -5264,7 +5264,7 @@ song's stale copy and is dropped. Two rows are the same recording when their nor
 primary artist and album title are equal, they are on the same disc (a missing disc is 1) with the
 same track number, and their durations are within 3 seconds when both are known. A row that cannot
 say — no track number, or an empty title, artist or album — is never a copy of anything. A device-only
-row that is *not* a copy of a returned song stays, marked as from this device, because a full page
+row that is *not* a copy of a returned song stays, because a full page
 proves nothing about what it left out and another server's matcher can miss what this device matched
 (CONF-43); a downloaded row always stays, because it is the copy that plays offline. Album and artist
 rows are unchanged, and no surviving row moves: a dropped row is the only change (§16.15's order
@@ -8722,6 +8722,12 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-23 — A search row says "On this device" only without the server (§16.15).** The line stood under
+every row the server's answer did not hold, so a mistyped search the device corrected wore it on all rows,
+and people read it as downloaded. With the server in reach no row carries it. Without a connection Apple's
+rows keep it where the song plays, beside "Not Available Offline" where it does not; Android's rows say
+only the latter. A download keeps its own mark.
 
 **2026-12-23 — Search forgives typing mistakes and puts an artist's best-known songs first (§18.1).**
 OBSERVED on the device's own search: "radiohaed" and "bilie eilish" found nothing, and an artist's
