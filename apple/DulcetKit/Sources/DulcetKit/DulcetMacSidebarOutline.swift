@@ -1,12 +1,21 @@
-#if os(macOS)
-import AppKit
+#if os(macOS) || os(iOS)
 import SwiftUI
 
-/// One row of the Mac's sidebar, named by the page it opens.
+/// One row of the Mac's or the iPad's sidebar, named by the page it opens.
 enum DulcetMacSidebarRow: Hashable, Sendable {
     case destination(DulcetSidebarDestination)
     /// A page of Library: one of its sections, a playlist or a pinned item.
     case page(DulcetReaderRoute)
+}
+
+extension DulcetReaderRoute {
+    /// Whether a sidebar can list this page in its own right.
+    var isSidebarPage: Bool {
+        switch self {
+        case .myLibrarySection, .downloaded, .wishlist, .playlist, .section(.genres), .section(.favourites): true
+        default: false
+        }
+    }
 }
 
 struct DulcetMacSidebarEntry: Hashable, Identifiable {
@@ -32,6 +41,10 @@ struct DulcetMacSidebarSection: Hashable, Identifiable {
     var title: String?
     var entries: [DulcetMacSidebarEntry]
 }
+#endif
+
+#if os(macOS)
+import AppKit
 
 /// The Mac's sidebar as an AppKit outline, which is what Music's is: headings that collapse, arrow
 /// keys, and rows built only as they scroll into view.
