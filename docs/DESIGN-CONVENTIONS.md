@@ -234,7 +234,8 @@ A screen picks a text style; it never sets a point or sp size.
   the first item inside the scrolling content; TV `TvNotice` in `TvPageNoticeSlot`. A page never draws a
   status per shelf.
 - **Primary action:** Apple uses `DulcetProminentAction` or `.buttonStyle(.dulcetProminent)`
-  (`DulcetProminentAction.swift`), never `.borderedProminent` directly.
+  (`DulcetProminentAction.swift`), never `.borderedProminent` or `.glassProminent` directly: the system's label
+  colour follows the text around the button. A round button with one symbol uses `.dulcetProminentCircle`.
 - **Recovery words:** "Try Again" when the server is unreachable and "Sign In Again" when credentials
   were refused (Apple Title Case; Android writes "Try again" and "Sign in again"). A retry appears only
   when retrying can help.

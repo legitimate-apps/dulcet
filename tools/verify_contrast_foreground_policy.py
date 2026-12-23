@@ -13,6 +13,10 @@ from pathlib import Path
 
 
 WAIVER = "dulcet-contrast-waiver:"
+# The system colours a prominent button's label from the text around it, which drew a black symbol on
+# the accent colour. Only the shared styles, which set the registered pair, may use these.
+PROMINENT_STYLES = (".borderedProminent", ".glassProminent")
+PROMINENT_STYLE_OWNER = "DulcetProminentAction.swift"
 ALLOWED_WAIVERS = {
     "catalog-applier",
     "decorative-artwork",
@@ -34,6 +38,14 @@ def verify_source_root(source_root: Path) -> None:
                     f"{path.name}:{line_number}: foregroundColor bypasses "
                     "DulcetRegisteredContrastPair"
                 )
+            code = line.partition("//")[0]
+            if path.name != PROMINENT_STYLE_OWNER and any(style in code for style in PROMINENT_STYLES):
+                if line.partition(WAIVER)[2].strip() != "deliberately-bad-control":
+                    failures.append(
+                        f"{path.name}:{line_number}: a system prominent button style leaves its label "
+                        "colour outside DulcetRegisteredContrastPair; use .dulcetProminent or "
+                        ".dulcetProminentCircle"
+                    )
             if ".foregroundStyle(" in line:
                 if WAIVER not in line:
                     failures.append(

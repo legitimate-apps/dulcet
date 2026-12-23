@@ -360,12 +360,12 @@ private struct DulcetHeroButtonStyle: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             if prominent {
-                content.buttonStyle(.glassProminent).buttonBorderShape(.circle)
+                content.buttonStyle(.dulcetProminentCircle)
             } else {
                 content.buttonStyle(.glass).buttonBorderShape(.circle).environment(\.colorScheme, .dark)
             }
         } else if prominent {
-            content.buttonStyle(.dulcetProminent).buttonBorderShape(.circle)
+            content.buttonStyle(.dulcetProminentCircle)
         } else {
             content.buttonStyle(.bordered).buttonBorderShape(.circle).tint(.white).environment(\.colorScheme, .dark)
         }
