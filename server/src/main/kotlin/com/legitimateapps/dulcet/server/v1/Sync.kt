@@ -52,6 +52,8 @@ class ApiSync(private val ctx:ServerContext) {
                 }
             }
         }
+        if (com.legitimateapps.dulcet.server.media.RequestFiles.current?.coverStalled == true)
+            throw com.legitimateapps.dulcet.server.discover.UpstreamUnavailable(5_000)
         call.send(page)
     } }
     private fun allIds(p:Principal,type:String):List<String> = ctx.db.read {

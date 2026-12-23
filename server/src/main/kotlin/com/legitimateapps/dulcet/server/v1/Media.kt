@@ -36,6 +36,8 @@ class ApiMedia(private val ctx:ServerContext) {
         Files.createDirectories(artRoot)
         ctx.db.write {
             execute("CREATE TABLE IF NOT EXISTS api_artwork(id TEXT PRIMARY KEY,mime TEXT NOT NULL)")
+            execute("CREATE TABLE IF NOT EXISTS api_artwork_source(key TEXT PRIMARY KEY,artwork_id TEXT NOT NULL REFERENCES api_artwork(id) ON DELETE CASCADE,mime TEXT NOT NULL)")
+            execute("CREATE INDEX IF NOT EXISTS api_artwork_source_id ON api_artwork_source(artwork_id)")
             execute("CREATE TABLE IF NOT EXISTS api_artwork_item(artwork_id TEXT NOT NULL REFERENCES api_artwork(id) ON DELETE CASCADE,type TEXT NOT NULL,item_id TEXT NOT NULL,PRIMARY KEY(artwork_id,type,item_id))")
             execute("CREATE TABLE IF NOT EXISTS api_artwork_grant(parent TEXT NOT NULL,user_id TEXT NOT NULL,id TEXT NOT NULL,size INTEGER NOT NULL,expires INTEGER NOT NULL,PRIMARY KEY(parent,user_id,id,size))")
         }
@@ -45,6 +47,33 @@ class ApiMedia(private val ctx:ServerContext) {
     /** The placeholder for a picture that could not be read just now, so that the next few answers do not each try. */
     private val unreadable:MutableMap<String,Pair<Art,Long>> = java.util.Collections.synchronizedMap(Bounded(10_000))
     private fun ready(key:String):Art? = (known[key] ?: unreadable[key]?.takeIf { System.nanoTime()<it.second }?.first)?.takeIf(::kept)
+    private fun remembered(key: String): Art? {
+        ready(key)?.let { return it }
+        val art = ctx.db.read {
+            single("SELECT artwork_id,mime FROM api_artwork_source WHERE key=?", key) {
+                Art(it.string("artwork_id"), it.string("mime"))
+            }
+        } ?: return null
+        if (kept(art)) {
+            known[key] = art
+            return art
+        }
+        ctx.db.later("missing-art" to art.id) {
+            if (!kept(art)) execute("DELETE FROM api_artwork_source WHERE artwork_id=?", art.id)
+        }
+        return null
+    }
+
+    private fun remember(key: String, art: Art) {
+        known[key] = art
+        ctx.db.later("art-source" to key) {
+            execute("INSERT OR IGNORE INTO api_artwork VALUES(?,?)", art.id, art.mime)
+            execute("INSERT OR REPLACE INTO api_artwork_source VALUES(?,?,?)", key, art.id, art.mime)
+            val excess = long("SELECT COUNT(*) FROM api_artwork_source") - 100_000
+            if (excess > 0) execute("DELETE FROM api_artwork_source WHERE rowid IN (SELECT rowid FROM api_artwork_source ORDER BY rowid LIMIT ?)", excess)
+        }
+    }
+
     /** What each picture was given out for that the database does not say yet: that waits until nobody is writing. */
     private val given:MutableMap<String,java.util.concurrent.ConcurrentHashMap<Pair<String,String>,String>> = java.util.Collections.synchronizedMap(Bounded(20_000))
     suspend fun <T> withCovers(answer:()->T):T = RequestFiles.answer(answer)
@@ -58,7 +87,7 @@ class ApiMedia(private val ctx:ServerContext) {
             val tmp=Files.createTempFile(artRoot,"art-",".tmp")
             try { Files.write(tmp,image.bytes);Files.move(tmp,path,java.nio.file.StandardCopyOption.REPLACE_EXISTING,java.nio.file.StandardCopyOption.ATOMIC_MOVE) } finally { Files.deleteIfExists(tmp) }
         }
-        if(found && image.contentType.startsWith("image/")) known[original.key]=art else unreadable[original.key]=art to System.nanoTime()+RETRY_NANOS
+        if(found && image.contentType.startsWith("image/")) remember(original.key,art) else unreadable[original.key]=art to System.nanoTime()+RETRY_NANOS
         return art
     }
 
@@ -67,7 +96,7 @@ class ApiMedia(private val ctx:ServerContext) {
         if(files==null && ctx.db.heldByCurrentThread()) return null
         val art=try {
             val original=ctx.artwork.original(id,p.user) ?: return null
-            ready(original.key) ?: files?.pictures?.get(original.key) { ready(original.key) ?: keep(original) } ?: keep(original)
+            remembered(original.key) ?: files?.pictures?.get(original.key) { ready(original.key) ?: keep(original) } ?: keep(original)
         } catch (_:RequestFiles.Missing) { return null }
         if(!art.mime.startsWith("image/")) return null
         val type=ctx.apiCatalog.kind(id) ?: return null

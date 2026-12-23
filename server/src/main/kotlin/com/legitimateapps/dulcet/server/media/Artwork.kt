@@ -54,16 +54,17 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
     /** [image] without the reading, which can take a program or a slow disk and so belongs outside the database. */
     internal fun original(id: String, user: com.legitimateapps.dulcet.server.auth.User): Original? {
         val found = find(id, user) ?: return null
-        val nothing = Original("placeholder", { placeholder(null) }, { placeholder(null) })
+        val nothing = Original("placeholder", { null }, { placeholder(null) })
         val key = when (val source = found.source) {
             null -> return nothing
             is Source.Remote -> "remote|${source.key}"
             is Source.FolderFile -> stamp(source.path) ?: return nothing
             is Source.Embedded -> "embedded|" + (stamp(source.path) ?: return nothing)
         }
-        return Original(key, { load(found.source) }, { placeholder(null) })
+        return Original(key, { onPictureRead?.invoke(); load(found.source) }, { placeholder(null) })
     }
 
+    internal var onPictureRead: (() -> Unit)? = null
     internal var identity: (Path) -> String = ::artworkFileIdentity
     private fun stamp(file: Path): String? {
         val files = RequestFiles.current ?: return readStamp(file)
