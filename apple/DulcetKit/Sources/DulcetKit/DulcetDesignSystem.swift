@@ -191,6 +191,7 @@ extension DulcetMetrics {
     /// The same on a Mac page at least `macWideDetailWidth` wide, as large as Music's.
     static let macWideDetailArtworkSize: CGFloat = 270
     static let macWideDetailWidth: CGFloat = 760
+    static let macSmallestWindow = CGSize(width: 900, height: 600)
     /// An artist without a photo gets a band of colour across the Mac's page, and no less than that with one.
     static let macArtistBandHeight: CGFloat = 240
     /// How much of what a wide page cuts from an artist's photo comes off its top.

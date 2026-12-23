@@ -58,7 +58,7 @@ public struct DulcetRootView: View {
 
     public var body: some View {
 #if os(macOS)
-        Group {
+        DulcetMacSetSize(smallest: DulcetMetrics.macSmallestWindow) {
             if variant == .deliberatelyBadControl {
                 DulcetDeliberatelyBadControlView(snapshot: store.snapshot)
             } else {
@@ -69,7 +69,7 @@ public struct DulcetRootView: View {
                     } detail: {
                         // The Mac's now-playing bar floats over the detail column as glass, and
                         // the sidebar keeps the window's full height beside it.
-                        DulcetDestinationStack(store: store, barPlacement: .detailColumn)
+                        DulcetMacSetSize { DulcetDestinationStack(store: store, barPlacement: .detailColumn) }
                     }
                     .navigationSplitViewStyle(.balanced)
                     .modifier(DulcetMacSidePanelColumn(store: store))
@@ -82,7 +82,6 @@ public struct DulcetRootView: View {
         .preferredColorScheme(proofColorScheme)
         .environment(\.dynamicTypeSize, proofTextSize)
         .environment(store)
-        .frame(minWidth: 900, minHeight: 600)
         .background(DulcetMacSpaceKey(store: store))
         .modifier(DulcetMacPlaylistDialogs(store: store))
         .dulcetPlainWindowToolbar()

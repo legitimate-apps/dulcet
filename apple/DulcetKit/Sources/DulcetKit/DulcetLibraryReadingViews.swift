@@ -24,13 +24,36 @@ extension EnvironmentValues {
 /// Opens a window for `query` while on screen and hands it to `content`.
 struct DulcetReaderScreen<Content: View>: View {
     @Environment(DulcetPresentationStore.self) private var store
+    private let query: DulcetLibraryQuery
+    private let content: (DulcetLibraryWindowModel) -> Content
+    private let showsDestinationStatus: Bool
+
+    init(query: DulcetLibraryQuery, showsDestinationStatus: Bool = false, @ViewBuilder content: @escaping (DulcetLibraryWindowModel) -> Content) {
+        self.query = query
+        self.content = content
+        self.showsDestinationStatus = showsDestinationStatus
+    }
+
+    var body: some View {
+        DulcetReaderScreenBody(query: query, session: store.librarySession, showsDestinationStatus: showsDestinationStatus, content: content)
+    }
+}
+
+/// Apart from the screen, so its reader can start with the rows the page last showed: given to it only as
+/// the page appears, they had the page laid out twice, first empty.
+private struct DulcetReaderScreenBody<Content: View>: View {
+    @Environment(DulcetPresentationStore.self) private var store
     @State private var model: DulcetLibraryWindowModel
     @Environment(\.dulcetAccountMessageShown) private var accountMessageShown
     private let content: (DulcetLibraryWindowModel) -> Content
     private let showsDestinationStatus: Bool
 
-    init(query: DulcetLibraryQuery, showsDestinationStatus: Bool = false, @ViewBuilder content: @escaping (DulcetLibraryWindowModel) -> Content) {
-        _model = State(initialValue: DulcetLibraryWindowModel(query: query))
+    init(query: DulcetLibraryQuery, session: DulcetLibrarySession?, showsDestinationStatus: Bool, content: @escaping (DulcetLibraryWindowModel) -> Content) {
+        let model = DulcetLibraryWindowModel(query: query)
+#if os(macOS)
+        if let session { model.startWhereLeft(in: session) }
+#endif
+        _model = State(initialValue: model)
         self.content = content
         self.showsDestinationStatus = showsDestinationStatus
     }
