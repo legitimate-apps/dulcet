@@ -141,7 +141,7 @@ struct DulcetStorefrontView: View {
 
     var body: some View {
         let page = store.librarySession?.newPage
-        DulcetReaderPage(title: DulcetSidebarDestination.browse.windowTitle, sectionSpacing: 0) { width in
+        DulcetReaderPage(title: DulcetSidebarDestination.browse.windowTitle, sectionSpacing: 0, titleHeadsPage: true) { width in
             if let page { content(page, width: width) }
         }
         .dulcetShelfPage(page)

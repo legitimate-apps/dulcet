@@ -2083,6 +2083,8 @@ struct DulcetReaderPage<Content: View>: View {
     var windowModel: DulcetLibraryWindowModel? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
     var songOrder: [DulcetProviderItemID] = []
+    /// On the Mac the title stands large in the page and leaves with it, as in Music's Home; the toolbar has none.
+    var titleHeadsPage = false
     @State private var titleAboveViewport = false
 #if os(tvOS)
     @State private var tvContentScrolled = false
@@ -2103,6 +2105,9 @@ struct DulcetReaderPage<Content: View>: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: sectionSpacing) {
+#if os(macOS)
+                        if titleHeadsPage { DulcetMacPageHeading(title: title) }
+#endif
                         content(max(0, geometry.size.width - indexReserve))
                     }
                     .padding(.leading, horizontalInset)
@@ -2147,6 +2152,8 @@ struct DulcetReaderPage<Content: View>: View {
 #else
         if titleInHeader {
             page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport)
+        } else if titleHeadsPage {
+            page.dulcetNavigationTitle(title).dulcetMacTitleHeadsPage()
         } else {
             page.dulcetNavigationTitle(title, keepsTVNavigationBar: keepsTVNavigationBar)
         }

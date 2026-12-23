@@ -223,7 +223,7 @@ struct DulcetRadioView: View {
     @State private var readGeneration = 0
 
     var body: some View {
-        DulcetReaderPage(title: DulcetSidebarDestination.radio.windowTitle, sectionSpacing: 0) { width in
+        DulcetReaderPage(title: DulcetSidebarDestination.radio.windowTitle, sectionSpacing: 0, titleHeadsPage: true) { width in
             content(width: width)
         }
         .refreshable { read() }

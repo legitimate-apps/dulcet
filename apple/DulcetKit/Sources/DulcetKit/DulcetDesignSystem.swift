@@ -138,6 +138,9 @@ extension DulcetMetrics {
     /// The Mac's Songs table: rows and type as dense as Music's, before Dynamic Type scaling.
     static let macSongTableRowHeight: CGFloat = 22
     static let macSongTableFontSize: CGFloat = 12
+    static let macPageHeadingSize: CGFloat = 34
+    /// How far a page's heading reaches up into the page's margin, to stand as close under the toolbar as Music's.
+    static let macPageHeadingRise: CGFloat = 24
     /// A playlist's songs on the Mac, in columns once the page is wide enough: what Artist and Album take of
     /// it. The system's list keeps `macListRowMargin` free on both sides of a row by itself.
     static let macListColumnsMinWidth: CGFloat = 620

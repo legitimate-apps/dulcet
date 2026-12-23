@@ -81,7 +81,7 @@ struct DulcetListenNowView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var body: some View {
         let page = store.librarySession?.homePage
-        DulcetReaderPage(title: DulcetSidebarDestination.listenNow.windowTitle, sectionSpacing: 0) { width in
+        DulcetReaderPage(title: DulcetSidebarDestination.listenNow.windowTitle, sectionSpacing: 0, titleHeadsPage: true) { width in
             if let page { content(page, width: width) }
         }
         .preference(key: DulcetListenNowShelfItems.self, value: page?.drawn.mapValues(\.items) ?? [:])
