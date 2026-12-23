@@ -3589,8 +3589,12 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
             ("paused", "b", { $0.controller.send(.pause) }),
         ]
         for way in ways {
-            let (fixture, _, next) = try await playingWithTheNextReady()
+            let (fixture, first, next) = try await playingWithTheNextReady()
             try way.before(fixture)
+            if way.name == "paused" {
+                fixture.emit(.paused(attemptID: first, position: 20))
+                await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == false }
+            }
             fixture.controller.send(.next)
             let fresh = try await fixture.waitForPrepare(rawID: way.song, after: 1)
             XCTAssertNotEqual(fresh, next.attempt, way.name)
