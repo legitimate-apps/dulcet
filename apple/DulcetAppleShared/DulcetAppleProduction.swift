@@ -1319,23 +1319,28 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
 extension DulcetCoreLibraryReader: DulcetStoredPageReading {
     func readStoredPages(_ first: [DulcetLibraryQuery], then second: [DulcetLibraryQuery]) -> (DulcetStoredPages, DulcetStoredPages) {
         let pages = (DulcetStoredPages(first), DulcetStoredPages(second))
-        let client = client
-        Self.read(first, into: pages.0, client: client) {
-            pages.0.finish()
-            Self.read(second, into: pages.1, client: client) {
-                let artists = pages.1.cardArtists
-                guard !artists.isEmpty else { return pages.1.finish() }
-                pages.1.expect(artists)
-                Self.read(artists, into: pages.1, client: client) { pages.1.finish() }
-            }
-        }
+        Self.read(first, into: pages.0, then: second, into: pages.1, client: client)
         return pages
     }
 
-    /// On the reader's thread from the first answer to the last. The reader is offline then: each
-    /// question is answered once, from the device.
+    // Not on the main actor, and no closure in here is: each runs on the reader's thread.
+    private nonisolated static func read(_ first: [DulcetLibraryQuery], into firstPage: DulcetStoredPages,
+                                         then second: [DulcetLibraryQuery], into secondPage: DulcetStoredPages,
+                                         client: AppleLibraryReaderClient) {
+        read(first, into: firstPage, client: client) {
+            firstPage.finish()
+            read(second, into: secondPage, client: client) {
+                let artists = secondPage.cardArtists
+                guard !artists.isEmpty else { return secondPage.finish() }
+                secondPage.expect(artists)
+                read(artists, into: secondPage, client: client) { secondPage.finish() }
+            }
+        }
+    }
+
+    /// The reader is offline then: each question is answered once, from the device.
     private nonisolated static func read(_ queries: [DulcetLibraryQuery], into pages: DulcetStoredPages,
-                                         client: AppleLibraryReaderClient, then next: @escaping @Sendable () -> Void) {
+                                         client: AppleLibraryReaderClient, then next: @escaping () -> Void) {
         for query in queries {
             client.readStoredWindow(request: request(query), listener: DulcetCoreStoredWindowListener { window in
                 if pages.take(window, for: query) { next() }
