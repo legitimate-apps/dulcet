@@ -194,6 +194,11 @@ private struct DulcetPlaylistPageContent: View {
     @State private var renaming = false
     @State private var confirmingDelete = false
     @State private var addingSongs = false
+#if os(iOS)
+    @State private var editTitleUnderBar = false
+    @State private var editTitleRowShown = true
+    @State private var editListTop: CGFloat = 0
+#endif
 
     var body: some View {
         DulcetReaderScreen(query: .playlist(rawID: id.rawID), showsDestinationStatus: true) { model in
@@ -588,7 +593,29 @@ private struct DulcetPlaylistPageContent: View {
     }
 #else
     private func editList(_ window: DulcetLibraryWindow, context: DulcetPlaylistEditContext) -> some View {
-        List {
+        let title = window.header?.displayTitle ?? DulcetStrings.playlistUntitledName
+#if os(iOS)
+        let barTitle = editTitleUnderBar || !editTitleRowShown ? title : ""
+#endif
+        return List {
+#if os(iOS)
+            // The bar's own large title keeps to one line, which cut a long name short.
+            Section {
+                Text(title)
+                    .font(.largeTitle.bold())
+                    .dulcetForeground(.primaryTextOnWindow)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .onGeometryChange(for: Bool.self) { [editListTop] proxy in
+                        proxy.frame(in: .global).maxY <= editListTop
+                    } action: { editTitleUnderBar = $0 }
+                    // A quick flick takes the row away before it reports its last place.
+                    .onAppear { editTitleRowShown = true }
+                    .onDisappear { editTitleRowShown = false }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            }
+#endif
             ForEach(Array(window.items.enumerated()), id: \.offset) { index, item in
                 HStack(spacing: DulcetSpacing.xs) {
 #if os(macOS)
@@ -625,8 +652,14 @@ private struct DulcetPlaylistPageContent: View {
         }
 #if os(iOS)
         .environment(\.editMode, .constant(.active))
+        .listSectionSpacing(DulcetSpacing.xs)
+        .contentMargins(.top, 0, for: .scrollContent)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { editListTop = $0 }
+        .navigationTitle(barTitle)
+        .toolbarTitleDisplayMode(.inline)
+#else
+        .navigationTitle(title)
 #endif
-        .navigationTitle(window.header?.displayTitle ?? DulcetStrings.playlistUntitledName)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button(DulcetStrings.playlistAddSongs, systemImage: "plus") { addingSongs = true }
