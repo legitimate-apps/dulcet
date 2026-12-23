@@ -138,6 +138,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val apiMcp = com.legitimateapps.dulcet.server.v1.ApiMcp(this)
     val dulcetApi = com.legitimateapps.dulcet.server.v1.DulcetApi(this)
     val catalog = Catalog(db, access)
+    internal val songOrders = com.legitimateapps.dulcet.server.api.SongOrders(db, access)
     val home = HomeRecommendations(this)
     val radio = RadioStations(this)
     val discoverHttp = com.legitimateapps.dulcet.server.discover.PoliteHttp()
@@ -187,6 +188,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         "dulcetMp3Ranges" to listOf(1),
         "dulcetHome" to listOf(1, 2),
         "dulcetLyricsSearch" to listOf(1),
+        "dulcetSongSort" to listOf(1),
         "dulcetRadio" to listOf(1),
     ) + (if(config.routes.isNotEmpty())mapOf("dulcetRoutes" to listOf(1)) else emptyMap()) + (if(config.discover.enabled)mapOf("dulcetDiscover" to listOf(1)) else emptyMap()) +
         (if(config.discover.wishlistEnabled)mapOf("dulcetWishlist" to listOf(1)) else emptyMap())

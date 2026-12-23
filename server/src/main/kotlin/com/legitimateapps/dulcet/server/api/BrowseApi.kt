@@ -359,6 +359,7 @@ private suspend fun withListens(ctx: ServerContext, songs: List<Node>) {
 }
 
 private suspend fun search(ctx: ServerContext, call: Call, container: String): Reply {
+    call.param("dulcetSort")?.let { return sortedSongs(ctx, call, container, it) }
     val raw = (call.param("query") ?: "").trim().removeSurrounding("\"").trim()
     val words = nameWords(raw)
     val userId = call.user.id

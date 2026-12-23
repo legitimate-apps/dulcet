@@ -8711,6 +8711,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — Dulcet Server lists every song in any order (§29.4).** Beyond 10,000 songs a client had only
+the server's title order. `dulcetSongSort` version 1 adds `dulcetSort` to the `search3` request that lists
+every song: title, time, artist, album, genre, plays and last played, each both ways. The server works an
+order out once, keeps the songs' row numbers in memory and cuts every page from them. An order is kept for
+one scan and for exactly the folders an account may see, and both are read again with every page. An
+unknown value is refused, not ignored, so a client never shows a list under the wrong heading. No index was
+added: each one would lengthen the write that ends a scan. The contract is in
+`docs/dulcet-server/dulcet-song-sort-extension.md`.
+
 **2026-12-23 — The Mac's album, artist and genre pages take Music's sizes (§16.9).** An artist opened from
 anywhere but the list of artists shows their photo across the page, up under the toolbar, whose buttons
 stand on glass while it is there; a blurred cover that stands in for a missing photo is only a band. A page
@@ -17200,7 +17209,7 @@ them.
 - Advertised extensions: `formPost` 1, `songLyrics` 1 and 2, `transcodeOffset` 1, `transcoding` 1
   and `dulcetLibrary` 1. Dulcet also advertises `dulcetAtmos` 1, `dulcetHome` 1 and 2,
   `dulcetMp3Ranges` 1,
-  `dulcetRadio` 1 and `dulcetLyricsSearch` 1. Routes, Discover and Wishlist depend on configuration.
+  `dulcetRadio` 1, `dulcetLyricsSearch` 1 and `dulcetSongSort` 1. Routes, Discover and Wishlist depend on configuration.
 - Authentication accepts token plus salt and plain or `enc:` passwords. Passwords are kept with
   AES-GCM under a key in the data folder, because token authentication needs the plaintext.
 - Client-address trust is opt-in: `trusted-proxies` / `DULCET_TRUSTED_PROXIES` is a comma-separated
