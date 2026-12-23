@@ -549,7 +549,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     }
     private fun encode(value:String)=URLEncoder.encode(value,Charsets.UTF_8)
     companion object {
-        val SCOPES=setOf("catalog:read","media:read","user:read","user:write","user:delete","plays:write","account","admin","offline_access")
+        val SCOPES=setOf("catalog:read","media:read","user:read","user:write","user:delete","plays:write","playlist:make","account","admin","offline_access")
         private const val DAY=86_400_000L
         private const val REFRESH_TTL=90L*DAY
     }

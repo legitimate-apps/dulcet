@@ -162,6 +162,7 @@ tokens buy nothing and make revocation harder.
 | `user:write` | Add and change: favourites, ratings, My Library additions, playlists (create, rename, insert, move), the queue and playback. |
 | `user:delete` | Remove what cannot be put back exactly: delete a playlist or its entries, remove from My Library, delete a play. |
 | `plays:write` | Record plays and report now playing. Nothing else. |
+| `playlist:make` | Fetch playlist jobs for this account and hand back what a model made of them. Nothing else: no reading, no other writing. |
 | `account` | Manage the user's own profile, tokens, app sessions and webhooks. Deleting the account also needs `user:delete` and a sign-in within the last 10 minutes. |
 | `admin` | Manage users, scans and settings. Granted only to admins. |
 | `offline_access` | Receive a refresh token. |
@@ -639,6 +640,8 @@ a token in the URL is not allowed.) Event types:
 | `command` | A remote-control command, sent only to the active device's stream. |
 | `nowPlaying` | A device the user can see started, paused, moved or stopped. |
 | `scan` | A library scan started, progressed or finished. |
+| `playlistRecipe` | A request for a playlist changed, or its maker got further. |
+| `playlistJob` | A playlist job is waiting. Only for tokens with `playlist:make`. |
 | `revoked` | The token was revoked; the stream then closes. |
 | `heartbeat` | Sent at least every 30 seconds so proxies keep the connection. |
 
@@ -1099,6 +1102,57 @@ their scope-only behavior. Search/list are read-only; add is a non-destructive i
 No admin Wishlist tool exists. Client `/rest` contracts are
 [dulcetDiscover](../dulcet-server/dulcet-discover-extension.md) and
 [dulcetWishlist](../dulcet-server/dulcet-wishlist-extension.md).
+
+## Optional playlist maker, version 1
+
+`dulcet.playlistMaker` lets a listener ask for a playlist in their own words and have a language
+model make it from the music on the server. Nothing is made unasked. The model runs outside the
+server, in a **worker** that anyone can write and point at a model of their choice; the server holds
+the requests, tells the worker what goes with each, answers what the model looks up, checks the list
+and puts it in place. *Why outside:* which model, on whose account and at what cost is the listener's
+decision, and a server without a worker is a complete server.
+
+| Resource | Scope |
+|---|---|
+| GET, PATCH `/me/playlist-maker` | user:read, user:write |
+| POST `/me/playlist-maker/listening`, DELETE `/me/playlist-maker/listening/{source}` | user:write, user:delete |
+| GET, POST `/me/playlist-recipes` | user:read, user:write |
+| GET, PATCH, DELETE `/me/playlist-recipes/{recipeId}` | user:read, user:write, user:delete |
+| GET `/me/playlist-recipes/{recipeId}/ingredients` | user:read |
+| POST `/me/playlist-recipes/{recipeId}/make`, `/questions`, `/cancel`, `/undo` | user:write |
+| POST `/playlist-jobs/claim`, `/playlist-jobs/{jobId}/alive`, `/finish` | playlist:make |
+| POST `/playlist-jobs/{jobId}/mcp` | the token of that job |
+
+**Requests.** A `PlaylistRecipe` is an *outline* while nobody has made it: a title and a sentence the
+listener can read, change and make. The parts they are likely to want different stand in square
+brackets with their alternatives, `[to cook to|for the drive]`, so that a client can offer them with a
+tap. Outlines come from three places. A maker suggests a few, at most once a day and only for someone
+who has listened since the last ones; that is one short call without tools. Every artist with at least
+ten songs has one of their own, `artist:{artistId}`, which needs no model. And the listener writes
+their own, if they like after the maker asked back (`/questions`). A made playlist is an ordinary
+playlist, also over `/rest`; its request stays with it, private to its owner, and goes when it goes.
+
+**What goes in.** `/ingredients` returns, in the words the model gets them, the instructions, what the
+listener says about themselves, what they play, the artists on the server and what the request points
+at. Play counts from another player can be brought in, matched by artist and title.
+
+**Updating.** Making a request again updates its playlist in place: the maker gets the list as it is
+now, what the listener put in or took out by hand, and what has come to the library since. What they
+put in stays and what they took out stays out, checked by the server. The old list plays on until the
+new one is saved, and `undo` brings it back once. `newSongs` says how much has come since, counted
+without a model. `POST /playlists/{playlistId}/copy` makes a copy that no update touches.
+
+**A worker** creates its token through the ordinary sign-in with `playlist:make` alone. It says which
+makers it offers, takes one job at a time and gives the model `system`, `prompt` and, for a playlist,
+the MCP server in `tools`. While the model runs it calls `alive`; then it calls `finish`. The list is
+the one the model saved with its tools, never text from the worker. A worker that goes silent for three
+minutes loses the job, which counts if a list was saved and otherwise goes back in line, three times
+at most.
+
+*What the tokens open.* The worker's token fetches jobs of its own account and nothing else. A job's
+token reaches that job's tools and nothing else, is held only in memory and ends with the job. The
+tools read what the listener may hear; their one write hands over a list, which the server checks for
+songs that exist, that the listener may hear and that aren't doubled.
 
 ## Verified connections
 

@@ -351,6 +351,16 @@ The existing runnable MCP profile does filter optional tool definitions by adver
 version as well as scope. This preserves scope-only checks for all existing tools and prevents
 optional Discover/Wishlist tools from becoming mandatory on other Dulcet API servers.
 
+## Planned optional playlist maker profile
+
+`DA-PLAYLISTS-1` is a planned profile name, not a runnable profile or an earned compatibility claim.
+This lane supplies server fixture tests and a complete contract. A future profile must run against a
+disposable local fixture with a scripted worker in place of a model, and test: that a `playlist:make`
+token opens the three job routes and nothing else, that a job token opens only its own job and ends
+with it, that a second finish changes nothing, that an update keeps what the listener put in and leaves
+out what they took out, that undo restores the list, and that a request is never visible to anyone but
+its owner.
+
 ## Verified connections phase 1
 
 The route contract is [connections.md](connections.md); OpenAPI carries the directory schema.

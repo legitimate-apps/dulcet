@@ -8711,6 +8711,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — Dulcet API v1 gains playlists made on request (§30.6).** An optional capability,
+`dulcet.playlistMaker` v1: a listener writes or picks a request, a language model outside the server makes
+the playlist from the music on it, and the result is an ordinary playlist that can be updated in place,
+undone once and copied. Nothing is made unasked. The model runs in a worker with a token of its own, for
+which the scope `playlist:make` is new; a job's tools open only to that job's token. Two event types,
+`playlistRecipe` and `playlistJob`, are new. `POST /playlists/{playlistId}/copy` works for every playlist and
+needs no worker. Additive: a client that knows none of it sees ordinary playlists, and the tables are separate,
+so the server version before this one runs on the same database.
+
 **2026-12-23 — The Mac's album, artist and genre pages take Music's sizes (§16.9).** An artist opened from
 anywhere but the list of artists shows their photo across the page, up under the toolbar, whose buttons
 stand on glass while it is there; a blurred cover that stands in for a missing photo is only a band. A page
@@ -17955,3 +17964,30 @@ MCP tools search_discover, list_wishes and add_wish require both scope and the a
 capability version. Existing tools retain scope-only gating. There is no admin Wishlist tool.
 The registry and existing MCP conformance check understand optional tools. Planned profiles
 DA-DISCOVER-1 and DA-WISHLIST-1 are documented, but are not runnable profile claims in this lane.
+
+### 30.6 Optional playlists made on request
+
+`dulcet.playlistMaker` v1. The [API guide](../../dulcet-api/README.md#optional-playlist-maker-version-1) has the
+routes, scopes and events; this section has the reasons.
+
+**The server knows the library, the worker knows the model.** The server writes the prompts, holds the tools and
+checks the list, so that a worker is a few lines: fetch a job, run a model with its prompt and its MCP server, say
+that it is done. Whoever hosts the server chooses the model and pays for it, and a server without a worker offers
+nothing and loses nothing. The prompts and the words of the tools are resources of the server
+(`server/src/main/resources/playlists`), written in the listener's voice and about nobody in particular.
+
+**A model writes one thing.** Its only write hands over a list for the job it was given. The server refuses a
+song that doesn't exist, that the listener may not hear or never wants, or that is there twice, and says so in
+words the model can act on. For an update it also refuses a list that drops what the listener put in or brings
+back what they took out.
+
+**Numbers instead of ids.** The model names songs by a short number that holds for one job, over a view of the
+library with one entry for each recording; live takes, remixes and demos are entries of their own and marked, so
+that nobody gets one unasked. The view is read when it is first needed and let go half an hour after its last use.
+
+**A request goes with its playlist.** It is private to its owner and never part of what is shared: the words
+someone used to ask for a playlist, and what a model was told about them, are not the playlist. The playlist is
+ordinary in every way, also over `/rest`, and hand edits are found by comparing it with what was last made.
+
+**Out of date is counted, not judged.** After a scan has settled the server counts, for each made playlist, the
+songs by its artists that arrived since. No model runs until the listener asks.

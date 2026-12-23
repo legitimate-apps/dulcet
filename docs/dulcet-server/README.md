@@ -234,6 +234,24 @@ Fixed during bring-up, each found by a suite:
 - Scrobbles of unknown ids were rejected.
 - A 2400-entry playlist replace was cut to 999 entries by Ktor's 1000-parameter limit.
 
+## Playlists made on request
+
+A listener can ask for a playlist in their own words and have a language model make it from the music on this
+server ([the contract](../dulcet-api/README.md#optional-playlist-maker-version-1)). The model runs outside the
+server, in a small program that needs nothing but Python: `server/playlist-maker/playlist_maker.py`. It can run on
+any machine that reaches the server, and starts whatever command line agent you give it, on your own account with
+that agent's maker. The agent has to read an MCP server over HTTP and take its request from standard input.
+
+1. Mint a token that can fetch playlist jobs and nothing else:
+   `dulcet-server user token USER --data=DIR --scopes=playlist:make`
+2. Write `CONFIG.json` as the program's own help describes: the server's address, the token and one command for
+   each maker. Listeners choose between the makers by name.
+3. Start `python3 playlist_maker.py CONFIG.json` and keep it running the way you keep other services running.
+
+The apps offer playlists once a maker has been seen, and say so when it is away. Everything a model is told can be
+read in the app first. It includes the artists on the server, what the listener plays and what they wrote about
+themselves, so choose an agent you would tell those things.
+
 ## Discover and Wishlist
 
 Optional independent version 1 extensions: [dulcetDiscover](dulcet-discover-extension.md) and

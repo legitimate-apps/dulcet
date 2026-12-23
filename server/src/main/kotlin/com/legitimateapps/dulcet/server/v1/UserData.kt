@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.v1
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.auth.User
 import com.legitimateapps.dulcet.server.auth.PasswordVault
 import com.legitimateapps.dulcet.server.api.markLibraryChanged
 import com.legitimateapps.dulcet.server.db.Db
@@ -478,6 +479,23 @@ class ApiUserData(private val ctx: ServerContext) {
             execute("INSERT INTO api_playlist_entry VALUES (?,?,?,?,?)",id,i,e.track,e.id,e.added)
         }
         execute("UPDATE playlist SET changed=? WHERE id=?",System.currentTimeMillis(),id)
+    }
+    /** The entries of a playlist in order, each with its track. */
+    internal fun lines(id:String):List<Pair<String,String>> = db.read { entries(id).map { it.id to it.track } }
+    /** Puts [tracks] in place as the whole list of [id], made for [owner] when it is new; a song given its former entry keeps it. */
+    internal fun put(id:String,owner:User,name:String,description:String,tracks:List<String>,former:List<String?> = tracks.map { null }):List<String> = db.write {
+        val now=System.currentTimeMillis();val free=entries(id).associateBy { it.id }.toMutableMap()
+        validateTracks(tracks.filter { track -> free.values.none { it.track==track } },Principal(owner,"",null,emptySet()))
+        if(long("SELECT COUNT(*) FROM playlist WHERE id=?",id)==0L) execute("INSERT INTO playlist(id,owner_id,name,comment,public,created,changed) VALUES (?,?,?,?,0,?,?)",id,owner.id,name,description,now,now)
+        else execute("UPDATE playlist SET name=?,comment=? WHERE id=?",name,description,id)
+        val next=tracks.mapIndexed { i,track -> former.getOrNull(i)?.let(free::remove)?.takeIf { it.track==track } ?: Entry(UUID.randomUUID().toString(),track,now) }
+        saveEntries(id,next);next.map { it.id }
+    }
+    /** A playlist of the caller's own with the same songs, those the caller may hear; it goes its own way from here. */
+    internal fun copy(p:Principal,id:String,name:String?):JsonObject = db.write {
+        val source=resource("playlist",id,p) ?: throw ApiProblem(404,"not-found");val copy=UUID.randomUUID().toString()
+        put(copy,p.user,name ?: source.getValue("name").jsonPrimitive.content,source["description"]?.jsonPrimitive?.contentOrNull ?: "",lines(id).map { it.second }.filter { ctx.access.canReadCatalog(p.user.id,"track",it) })
+        resource("playlist",copy,p)!!
     }
     private suspend fun mutateEntries(call:ApplicationCall,op:String) {
         val p=call.principal(ctx,if(op=="remove") "user:delete" else "user:write"); val id=call.parameters["playlistId"]!!
