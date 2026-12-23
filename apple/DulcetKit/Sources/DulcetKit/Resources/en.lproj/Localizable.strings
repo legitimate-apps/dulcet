@@ -750,7 +750,7 @@
 "reader.page.refreshFailed" = "Couldn’t refresh · %@";
 
 "discover.sectionUnavailable" = "Couldn’t load this section.";
-"discover.wishlistEmptyBody" = "Add a wish from Discover to follow music you’d like in your library.";
+"discover.wishlistEmptyBody" = "Music you ask for shows up here.";
 "discover.wishlistFilters" = "Filter Wishlist";
 "discover.wishlistRefresh" = "Refresh Wishlist";
 "discover.wishlistNoMatches" = "No Matching Wishes";

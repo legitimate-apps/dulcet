@@ -2727,7 +2727,12 @@ struct DulcetReaderRouteView: View {
         case let .discoverPage(route): DulcetDiscoverHomeDestination(route: route)
 #endif
         case .songs: DulcetLibrarySongsPage(downloaded: false)
-        case .downloaded: DulcetDownloadedPage()
+        case .downloaded:
+#if os(macOS)
+            DulcetMacDownloadedPage()
+#else
+            DulcetDownloadedPage()
+#endif
         case let .listenNowShelf(shelf): DulcetListenNowShelfPage(shelf: shelf)
         case let .section(section): DulcetReaderSectionView(section: section)
         case let .album(id): DulcetReaderTrackListPage(query: .album(rawID: id.rawID), kind: .album, id: id)
