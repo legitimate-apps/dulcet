@@ -3292,6 +3292,36 @@ func whateverTheListsWereSetToShowThereAreTwoLibraries() throws {
 }
 
 @Test @MainActor
+func eachListSaysWhichLibraryItIsAndHowMuchItHas() throws {
+    let factory = RecordingReaderFactory()
+    let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener", password: "fixture-password", allowLocalHTTP: false)
+    let (store, session, _) = readerModeStore(persisted: saved, providerInstanceID: "provider-reader", factory: factory)
+    let reader = try #require(factory.made.first)
+    let before = reader.windows.count
+    store.serverCounts.read(from: session)
+    let asked = reader.windows.dropFirst(before)
+    #expect(asked.map(\.query) == [.artists, .albums(.alphabeticalByName), .songs, .genres])
+    let albums = try #require(asked.first { $0.query == .albums(.alphabeticalByName) })
+    albums.publish(window([], freshness: .cached, coverage: "open", total: 4_000))
+    #expect(store.libraryCount(of: .myLibrarySection(.albums)) == 4_000, "a server with one library: its Albums are the server's")
+    #expect(!albums.events.contains("close"), "what the device remembers may be old")
+    albums.publish(window([], coverage: "open", total: 4_458))
+    #expect(albums.events.contains("close"), "read once, not followed")
+    #expect(store.libraryCount(of: .serverSection(.songs)) == nil, "not known yet")
+    #expect(store.libraryLine(for: .serverSection(.albums)) == nil, "one library needs no name")
+
+    reader.libraryHandler?(DulcetMyLibrarySnapshot(availability: .available))
+    #expect(store.libraryLine(for: .serverSection(.albums)) == "Server Library \u{00B7} \(DulcetStrings.readerCount(.albums, 4_458))")
+    #expect(store.libraryLine(for: .myLibrarySection(.albums)) == "My Library", "nothing in it yet")
+    #expect(store.libraryLine(for: .section(.favourites)) == "My Library")
+    #expect(store.libraryLine(for: .album(.init(providerInstanceID: "provider-reader", rawID: "a"))) == nil)
+
+    let windows = reader.windows.count
+    store.serverCounts.read(from: session)
+    #expect(reader.windows.count == windows, "not again within ten minutes")
+}
+
+@Test @MainActor
 func myLibraryCapabilityAddsBrowseAndKeepsEachNavigationStack() throws {
     let factory = RecordingReaderFactory()
     let saved = DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener", password: "fixture-password", allowLocalHTTP: false)
