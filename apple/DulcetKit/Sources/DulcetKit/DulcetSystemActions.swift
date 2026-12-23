@@ -186,7 +186,7 @@ public final class DulcetSystemActions {
             guard session.readerGeneration == generation else { throw Failure.changedAccount }
             try await Task.sleep(for: .milliseconds(50))
         }
-        if session.myLibrary.availability == .available, !session.myLibrary.showsEverything {
+        if session.myLibrary.availability == .available {
             try enqueue(session.myLibrary.songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack), kind: .library, name: "My Library", id: nil, shuffle: true)
             return
         }

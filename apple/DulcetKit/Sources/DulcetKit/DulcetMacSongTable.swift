@@ -142,7 +142,10 @@ struct DulcetMacSongTable: View {
                 sourceName: sourceName,
                 marks: .init(playing: store.snapshot.nowPlaying?.current.id,
                              isPlaying: store.snapshot.nowPlaying?.isPlaying == true,
-                             downloads: store.downloadStateRevision),
+                             downloads: store.downloadStateRevision,
+                             library: model == nil || !store.libraryIsPicked ? nil : store.librarySession.map {
+                                 .init(readAt: $0.myLibrary.lastReadAt, albums: $0.myLibrary.albums.count, songs: $0.myLibrary.songs.count)
+                             }),
                 songToReveal: store.songSelection.songToReveal,
                 rowHeight: rowHeight.rounded(),
                 fontSize: fontSize,
@@ -160,6 +163,15 @@ private struct DulcetMacSongMarks: Equatable {
     var playing: DulcetProviderItemID?
     var isPlaying = false
     var downloads = 0
+    /// Set on a list of the server's: its rows say what is in My Library and add to it.
+    var library: Library?
+
+    /// Another reading of My Library can change any row's mark.
+    struct Library: Equatable {
+        var readAt: Date?
+        var albums = 0
+        var songs = 0
+    }
 }
 
 private struct DulcetMacSongTableView: NSViewRepresentable {
@@ -264,6 +276,8 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
     private var fittedWidth: CGFloat = 0
     /// A letter was typed for a name that is not read yet: the row the reader finds takes the selection.
     private var awaitsLetter = false
+    /// What a press on + or the check asked for, drawn until My Library says the same.
+    private var asked: [DulcetProviderItemID: Bool] = [:]
 
     init(model: DulcetLibraryWindowModel?, store: DulcetPresentationStore) {
         self.model = model
@@ -488,8 +502,30 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         if column == .title {
             cell.showMarks(playing: marks.playing == item.id ? (marks.isPlaying ? .playing : .paused) : nil,
                            download: track.map(store.downloadState(for:)) ?? .notDownloaded)
+            cell.showLibrary(isAdded: isAdded(item), of: item.displayTitle) { [weak self] in self?.toggleLibrary(item) }
         }
         return cell
+    }
+
+    /// Whether a song of the server's is in My Library; nil in a list that does not say it.
+    private func isAdded(_ item: DulcetReaderItem) -> Bool? {
+        guard marks.library != nil, let session = store.librarySession, let target = item.favouriteTarget else { return nil }
+        let isAdded = session.myLibraryMembership(target, albumRawID: item.albumID?.rawID) == .added
+        if asked[item.id] == isAdded { asked[item.id] = nil }
+        return asked[item.id] ?? isAdded
+    }
+
+    private func toggleLibrary(_ item: DulcetReaderItem) {
+        guard let isAdded = isAdded(item), let session = store.librarySession, let target = item.favouriteTarget,
+              session.setMyLibraryMembership(target, added: !isAdded, albumRawID: item.albumID?.rawID) else { return }
+        asked[item.id] = !isAdded
+        redrawVisibleRows()
+        Task { [weak self] in
+            // A change the Library never takes, such as one the server refused, shows as it is.
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, self.asked.removeValue(forKey: item.id) != nil else { return }
+            self.redrawVisibleRows()
+        }
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { DulcetMacSongRowView() }
@@ -718,6 +754,9 @@ private final class DulcetMacSongCell: NSTableCellView {
     /// Made when a row first needs one: most cells never do, and a page of rows has more than a hundred.
     private var playing: NSImageView?
     private var download: NSImageView?
+    private var library: NSButton?
+    private var onLibrary: () -> Void = {}
+    private var isAdded = false
     private var isAvailable = true
     /// Every cell's text has the one height its font has.
     private static var heights: [NSFont: CGFloat] = [:]
@@ -756,6 +795,37 @@ private final class DulcetMacSongCell: NSTableCellView {
         needsLayout = true
     }
 
+    /// + or a check at the title's end, always there in a list of the server's.
+    func showLibrary(isAdded: Bool?, of title: String, press: @escaping () -> Void) {
+        guard let isAdded else {
+            library?.isHidden = true
+            return
+        }
+        let button = library ?? {
+            let button = NSButton(title: String(), target: self, action: #selector(pressedLibrary))
+            button.isBordered = false
+            button.imagePosition = .imageOnly
+            button.setAccessibilityIdentifier("dulcet.membership.quick")
+            addSubview(button)
+            library = button
+            return button
+        }()
+        self.isAdded = isAdded
+        onLibrary = press
+        let says = isAdded ? DulcetStrings.removeFromLibrary : DulcetStrings.addToLibrary
+        let symbol = isAdded ? "checkmark" : "plus"
+        let image = Self.symbols[symbol] ?? NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        Self.symbols[symbol] = image
+        button.image = image
+        button.toolTip = says
+        button.setAccessibilityLabel(DulcetStrings.readerRowAccessibility(says, title))
+        button.isHidden = false
+        color()
+        needsLayout = true
+    }
+
+    @objc private func pressedLibrary() { onLibrary() }
+
     private func mark(_ view: NSImageView?, _ symbol: String?, says: String) -> NSImageView? {
         guard let symbol else {
             view?.isHidden = true
@@ -782,6 +852,7 @@ private final class DulcetMacSongCell: NSTableCellView {
         label.textColor = isLit ? .windowBackgroundColor : isAvailable ? .labelColor : secondary
         playing?.contentTintColor = isLit ? .windowBackgroundColor : DulcetContrastColor.accent
         download?.contentTintColor = isLit ? .windowBackgroundColor : secondary
+        library?.contentTintColor = isLit ? .windowBackgroundColor : isAdded ? DulcetContrastColor.accent : secondary
     }
 
     override func layout() {
@@ -791,6 +862,11 @@ private final class DulcetMacSongCell: NSTableCellView {
         if let playing, !playing.isHidden {
             playing.frame = NSRect(x: words.minX, y: (bounds.height - side) / 2, width: side, height: side)
             words = NSRect(x: words.minX + side + DulcetSpacing.xxs, y: 0, width: words.width - side - DulcetSpacing.xxs, height: words.height)
+        }
+        if let library, !library.isHidden {
+            let width = DulcetMetrics.macRowMoreButtonSize
+            library.frame = NSRect(x: words.maxX - width, y: 0, width: width, height: bounds.height)
+            words.size.width -= width + DulcetSpacing.xxs
         }
         if let download, !download.isHidden {
             download.frame = NSRect(x: words.maxX - side, y: (bounds.height - side) / 2, width: side, height: side)

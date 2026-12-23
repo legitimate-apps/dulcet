@@ -144,7 +144,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
 
         // A full-size empty window is not evidence that the account interface rendered.
         // Scope the account section's text and server field to this window, then require visible,
-        // contained frames. The legacy title identifier now marks the native form's footer.
+        // contained frames. The legacy title identifier marks the native form's heading.
         let content: [(String, XCUIElement)] = [
             ("dulcet.account-connect.title",
              window.staticTexts["dulcet.account-connect.title"].firstMatch),

@@ -41,12 +41,12 @@ private struct DulcetLibraryMenuItems: View {
             item(place.windowTitle, .destination(place))
         }
         Divider()
-        ForEach(content.libraryRoutes, id: \.self, content: page)
-        Divider()
-        ForEach(DulcetMacSidebarContent.playlistRoutes, id: \.self, content: page)
-        if store.offersLibraryShows {
-            Divider()
-            DulcetLibraryShowsPicker().environment(store)
+        let library = content.libraryRoutes + [DulcetMacSidebarContent.playlistsRoute]
+        if content.hasMyLibrary {
+            Section(DulcetLibraryPlace.myLibrary.title) { ForEach(library, id: \.self, content: page) }
+            Section(DulcetLibraryPlace.server.title) { ForEach(content.serverRoutes, id: \.self, content: page) }
+        } else {
+            ForEach(library, id: \.self, content: page)
         }
 
         Divider()
