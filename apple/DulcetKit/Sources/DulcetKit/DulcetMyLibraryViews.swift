@@ -372,6 +372,17 @@ struct DulcetMyLibrarySectionPage: View {
 #endif
     }
 
+    /// Nothing to put in order yet.
+    private var isEmpty: Bool {
+        guard let library = store.librarySession?.myLibrary else { return true }
+        return switch section {
+        case .albums: library.albums.isEmpty
+        case .artists: library.artists.isEmpty
+        case .songs: library.songs.isEmpty
+        default: false
+        }
+    }
+
     private var picked: some View {
         Group {
             if section == .playlists {
@@ -442,7 +453,7 @@ struct DulcetMyLibrarySectionPage: View {
         .dulcetNavigationTitle(title, keepsTVNavigationBar: section == .songs)
         .modifier(DulcetLargePageTitle())
         .accessibilityIdentifier("dulcet.myLibrary.sectionPage.\(section.rawValue)")
-        .dulcetPageBarItem(.sort, isShown: section != .recent && section != .playlists) {
+        .dulcetPageBarItem(.sort, isShown: section != .recent && section != .playlists && !isEmpty) {
             Menu {
                 DulcetLibraryCategoryControls(category: "myLibrary.\(section.rawValue)", offersArtist: section != .artists, menuPresentation: true)
             } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
