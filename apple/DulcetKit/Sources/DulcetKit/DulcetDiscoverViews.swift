@@ -32,7 +32,8 @@ public struct DulcetDiscoverSearchView: View {
 #if os(iOS)
         // The results are Search's root. The pages they open belong to the store's Search path, as
         // every other page does, so they stay open when the window changes width.
-        results.dulcetNavigationTitle(DulcetStrings.search)
+        // No large title: its space would stay empty above the scopes while the field is in use.
+        results
 #else
         NavigationStack {
             results
