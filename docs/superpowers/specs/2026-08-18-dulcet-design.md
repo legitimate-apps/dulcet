@@ -1809,7 +1809,8 @@ the session's strict transport is what reports a body whose zero chunk never arr
 reads as its end. A cold Navidrome transcode
 answers the loader's first ranged read with 200 and the whole representation, which the loader
 accepts as the resource only from byte 0 and only at the length the validator measured (§28,
-2026-10-02). `TranscodeDecision.LegacyHint` records that we are on this path so the UI never claims a
+2026-10-02). An original file's opening range is loaded once for a song (§28, 2026-12-23).
+`TranscodeDecision.LegacyHint` records that we are on this path so the UI never claims a
 negotiated result.
 
 **`transcodeOffset` applies to Path B. OBSERVED 2026-08-28 by CONF-14a against Navidrome 0.63.2 with
@@ -8703,6 +8704,16 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-23 — On Apple an original file's first bytes are fetched once (§12.5).** AVFoundation asks for two
+bytes and then again from zero, and for an original file both questions fetched the same 256 KiB: 1.0 of the
+2.8 s to sound on "LTE" and 4 of 9 s on "3G" (OBSERVED on an iPhone with iOS 27.2.1 and its Network Link
+Conditioner, in the app's log and a packet trace). The first answer is now kept for its song, as Automatic's
+light version already did, and a question that comes while it is still arriving joins it. It is handed out only
+after the response validator accepted it, and before every hand-out the route of the attempt it came from must
+still be admitted: whoever is waiting then gets a transport failure, and the next question asks the server with
+an authorization of its own. An answer longer than the range (a server that ignores it sends the whole file) is
+not kept.
 
 **2026-12-22 — An optional way to support Dulcet, on iPhone, iPad and Mac (§18.13).** Settings gains one row
 that opens a page with a one-time tip and three monthly amounts, sold through StoreKit 2. Nothing in the
