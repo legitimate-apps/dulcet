@@ -1923,6 +1923,8 @@ struct DulcetReaderListPage<Content: View>: View {
     var windowModel: DulcetLibraryWindowModel? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
     var albumArtwork: DulcetArtwork? = nil
+    /// The songs in order, on a page whose rows are identified by position.
+    var songOrder: [DulcetProviderItemID] = []
     @State private var titleAboveViewport = false
     @ViewBuilder let content: (CGFloat) -> Content
 
@@ -1980,6 +1982,7 @@ struct DulcetReaderListPage<Content: View>: View {
             sectionSpacing: sectionSpacing,
             windowModel: windowModel,
             catalogIndexModel: catalogIndexModel,
+            songOrder: songOrder,
             content: content
         )
 #endif
@@ -2002,6 +2005,7 @@ struct DulcetReaderPage<Content: View>: View {
     /// The window this page scrolls, when it can be asked to move.
     var windowModel: DulcetLibraryWindowModel? = nil
     var catalogIndexModel: DulcetLibraryWindowModel? = nil
+    var songOrder: [DulcetProviderItemID] = []
     @State private var titleAboveViewport = false
 #if os(tvOS)
     @State private var tvContentScrolled = false
@@ -2044,6 +2048,9 @@ struct DulcetReaderPage<Content: View>: View {
                     titleAboveViewport = bottom < 0
                 }
                 .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
+#if os(macOS)
+                .modifier(DulcetMacSongReveal(proxy: proxy, songOrder: songOrder))
+#endif
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
         }

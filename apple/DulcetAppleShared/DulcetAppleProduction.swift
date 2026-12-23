@@ -351,11 +351,25 @@ enum DulcetAppleProduction {
         store.streamingQualitySetting = streamingQuality
         #if os(macOS) || os(iOS)
         store.downloadQualitySetting = downloadQuality
+        store.support = makeSupport()
         #endif
         store.listeningSetting = listening
         store.dolbyAtmosSetting = dolbyAtmos
         return store
     }
+
+    #if os(macOS) || os(iOS)
+    /// The optional ways to support Dulcet (spec §18.13), already listening for purchases when the
+    /// first window opens.
+    static func makeSupport() -> DulcetSupportModel {
+        let productIDs = DulcetSupportProductIDs(bundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+        let support = DulcetSupportModel(
+            storefront: DulcetStoreKitStorefront(productIDs: productIDs), productIDs: productIDs
+        )
+        support.start()
+        return support
+    }
+    #endif
 }
 
 #if os(macOS)

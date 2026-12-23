@@ -144,6 +144,7 @@ PROD_TARGETS = {
         "keys": BUNDLE_KEYS | {
             "CFBundleIconFile", "CFBundleIconName", "LSApplicationCategoryType",
             "LSMinimumSystemVersion", "NSHumanReadableCopyright",
+            "SKIncludeConsumableInAppPurchaseHistory",
         },
         "settings": SIGNING_SETTINGS | {
             "PRODUCT_MODULE_NAME", "CODE_SIGN_ENTITLEMENTS", "ENABLE_HARDENED_RUNTIME",
@@ -157,6 +158,7 @@ PROD_TARGETS = {
             "LSRequiresIPhoneOS", "UIBackgroundModes", "UILaunchScreen",
             "UISupportedInterfaceOrientations~iphone", "UISupportedInterfaceOrientations~ipad",
             "UTExportedTypeDeclarations", "UIApplicationSceneManifest",
+            "SKIncludeConsumableInAppPurchaseHistory",
         },
         "settings": SIGNING_SETTINGS | {"TARGETED_DEVICE_FAMILY", "DULCET_SYSTEM_ENTITLEMENTS_FILE", "CODE_SIGN_ENTITLEMENTS", "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]"},
     },
@@ -687,6 +689,10 @@ def check_prod_target(errors: list[str], project: Path, lines: list[str], target
     if keys != rules["keys"]:
         errors.append(f"{plist_path}: keys must be exactly the allowlist; extra {sorted(keys - rules['keys'])}, "
                       f"missing {sorted(rules['keys'] - keys)}" + extend(f"PROD_TARGETS[{name!r}]['keys']"))
+    refused = sorted(keys - validator().PROD_KEYS["macos" if rules["dev"] == "DulcetMac" else "ios"])
+    if refused:
+        errors.append(f"{plist_path}: tools/release/validate-app-bundle would refuse the archive for {refused}; "
+                      "add them to its PROD_KEYS, in review")
     for key, value in document.items():
         if holds_url(value):
             errors.append(f"{plist_path}: {key} holds a URL")

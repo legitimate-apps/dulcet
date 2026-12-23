@@ -499,8 +499,9 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
         _ = try await app.element(identifiedBy: "discover.home.refresh", timeout: .seconds(20))
     }
     func testDiscoverShelvesMixedPagingAndShelfWish() async throws {
-        let app = try await launch()
+        // New reads Discover's shelves as soon as the app connects, so the fixture is chosen first.
         let revision = try await scenario("shelves-mixed")
+        let app = try await launch()
         try await discoverHome(app)
         _ = try await app.element(identifiedBy: "discover.shelf.trendingArtists.all", timeout: .seconds(30))
         try await effect("shelves-mixed", revision: revision)
@@ -593,8 +594,9 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
     func testDiscoverShelvesEmptyFailureCachedVariantsAndNavidrome() async throws {
         for variant in ["light", "dark", "largest"] {
             _ = try await control("reset", [:])
-            let app = try await launch(variant: variant)
+            // New reads Discover's shelves as soon as the app connects, so the fixture is chosen first.
             let revision = try await scenario("shelves-empty")
+            let app = try await launch(variant: variant)
             try await discoverHome(app)
             _ = try await app.element(identifiedBy: "discover.shelf.trendingArtists.empty", timeout: .seconds(30))
             try await effect("shelves-empty", revision: revision)
@@ -636,8 +638,8 @@ final class DulcetMacDiscoverWishlistAppTest: XCTestCase {
             app.close()
         }
         _ = try await control("reset", [:])
-        let failedApp = try await launch()
         let failure = try await scenario("shelves-unavailable")
+        let failedApp = try await launch()
         try await discoverHome(failedApp)
         _ = try await failedApp.element(identifiedBy: "discover.home.error", timeout: .seconds(30))
         try await effect("shelves-unavailable", revision: failure)

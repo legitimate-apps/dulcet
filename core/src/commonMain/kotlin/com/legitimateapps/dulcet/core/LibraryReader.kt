@@ -261,6 +261,7 @@ internal class LibraryReader(
             serverProbe?.cancel()
             serverProbe = null
             serverProbeDelayMillis = config.reconnectRetryInitialMillis
+            serverAnswersAgain?.invoke()
         }
         if (changed && value && foreground && serverProbe == null) {
             serverProbe = scope.launch { probeServer(rescheduled = true) }
@@ -901,6 +902,9 @@ internal class LibraryReader(
 
     internal var localCollectionsChanged: (() -> Unit)? = null
     internal var localPlayabilityChanged: (() -> Unit)? = null
+
+    /** The server answered after [serverUnreachable], while the reader stayed online: no reconnect follows. */
+    internal var serverAnswersAgain: (() -> Unit)? = null
     internal var tracksMarkedGone: ((Set<String>) -> Unit)? = null
 
     /** Recomputes local download playability without reading the server. */

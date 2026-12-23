@@ -233,6 +233,9 @@ struct DulcetAccountConnectionView: View {
 #endif
         .modifier(DulcetAccountSheetClose())
         .background(Color.dulcetWindow)
+#if os(iOS)
+        .modifier(DulcetSupportRefresh(support: store.support))
+#endif
 #if os(tvOS)
         .dulcetForeground(.primaryTextOnWindow)
         .toolbar(.visible, for: .tabBar)
@@ -926,9 +929,6 @@ struct DulcetAccountConnectionView: View {
                 }
 #endif
                 savedServerSection
-                Section {
-                    signOutButton
-                }
             } else {
                 if savedServerName != nil && !isConnecting {
                     Section {
@@ -976,6 +976,15 @@ struct DulcetAccountConnectionView: View {
                 }
                 if isConnecting { ProgressView(DulcetStrings.connecting).id(Self.progressRowID) }
             }
+#if os(iOS)
+            // Outside the branches above: as one row in both, going on or offline leaves its page open.
+            if store.snapshot.accountRemoval == .idle { supportRow }
+#endif
+            if store.snapshot.accountRemoval == .idle, case .connected = store.snapshot.accountConnection {
+                Section {
+                    signOutButton
+                }
+            }
         }
         .formStyle(.grouped)
 #if os(iOS)
@@ -1015,6 +1024,13 @@ struct DulcetAccountConnectionView: View {
         }
 #endif
     }
+
+#if os(iOS)
+    @ViewBuilder
+    private var supportRow: some View {
+        if let support = store.settingsSupport { DulcetSupportRow(support: support) }
+    }
+#endif
 
     /// The final section's action. A phone or tablet shows the system's red, centred row; a Mac
     /// shows an ordinary push button, as its account panes do. Both confirm first.

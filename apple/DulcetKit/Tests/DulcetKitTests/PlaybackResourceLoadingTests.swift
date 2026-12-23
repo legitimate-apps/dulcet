@@ -1172,15 +1172,18 @@ struct ChunkedMediaTransferTests {
 
     @Test
     func activeTransfersCanLastLongerThanTheirIdleTimeout() async throws {
+        // The body takes about 1.3 s, longer than the idle timeout, and each pause is an eighth of it. At
+        // 0.3 s one late piece on a loaded test Mac was enough to fail.
+        let timeout = 1.0
         let server = try ChunkedMediaServer(ending: .complete, trickleInterval: 0.12)
         defer { server.stop() }
         let resource = DulcetURLSessionPlaybackResource(expectedContainer: .mp3,
-            authorizer: ChunkedMediaAuthorizer(url: server.url("/rest/stream.view"), timeout: 0.3),
+            authorizer: ChunkedMediaAuthorizer(url: server.url("/rest/stream.view"), timeout: timeout),
             validator: ChunkedMediaValidator(), redirectEvaluator: ChunkedMediaRedirectEvaluator())
         let start = ContinuousClock.now
         guard case let .loaded(data, _) = await load(resource) else { Issue.record("an active transfer hit a total-duration deadline"); return }
         #expect(data == ChunkedMediaServer.body)
-        #expect(start.duration(to: .now) > .seconds(1))
+        #expect(start.duration(to: .now) > .seconds(timeout))
     }
 
     @Test

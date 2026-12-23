@@ -647,6 +647,19 @@ func renderedFixtureStatesExerciseEveryRegisteredContrastPair() {
     readerLink.displayIfNeeded()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
 
+    // No fixture state selects a song: a selected row, without the keyboard, draws its own pairs.
+    let selecting = DulcetPresentationStore(source: DulcetDeterministicDataSource())
+    if let track = selecting.snapshot.albums.first?.tracks.first {
+        selecting.songSelection.select(.init(song: track.id, index: 1)) {}
+        let selectedRow = NSHostingView(rootView: DulcetTrackRow(track: track, showAlbum: true, index: 1, onActivate: {})
+            .environment(selecting)
+            .onDulcetRegisteredContrastPairs { observed.formUnion($0) })
+        selectedRow.frame = NSRect(x: 0, y: 0, width: 480, height: 60)
+        selectedRow.layoutSubtreeIfNeeded()
+        selectedRow.displayIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+
     // A Listen Now card needs a library session too; render its caption, the artwork-tint pairs' site.
     let pickCaption = NSHostingView(rootView: DulcetListenNowPickCaption(title: "Album", subtitle: "Artist")
         .onDulcetRegisteredContrastPairs { observed.formUnion($0) })
