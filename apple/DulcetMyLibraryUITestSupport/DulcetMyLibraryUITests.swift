@@ -980,6 +980,7 @@ final class DulcetMyLibraryUITests: XCTestCase {
         try awaitLibraryAction("Remove Album from Library", for: trackTitles[0], from: firstTrack) {
             firstTrack.press(forDuration: 1)
         }
+        XCTAssertFalse(app.buttons["dulcet.mini-player.open"].exists, "Opening the result's menu must not play it")
         activate(firstTrack)
         let miniPlayerOpen = app.buttons["dulcet.mini-player.open"].firstMatch
         XCTAssertTrue(miniPlayerOpen.waitForExistence(timeout: 30))
