@@ -241,7 +241,7 @@ public final class DulcetPresentationStore {
         didSet {
             navigationWrite(oldDestination: oldValue)
 #if os(macOS)
-            if selectedDestination != oldValue { songSelection.clear() }
+            if selectedDestination != oldValue { leavePage() }
 #endif
         }
     }
@@ -408,13 +408,19 @@ public final class DulcetPresentationStore {
         didSet {
             navigationWrite(oldPath: String(describing: oldValue))
 #if os(macOS)
-            if readerPath != oldValue { songSelection.clear() }
+            if readerPath != oldValue { leavePage() }
 #endif
         }
     }
 #if os(macOS)
     /// The song selected on the page that is showing.
     @ObservationIgnored let songSelection = DulcetMacSongSelection()
+    /// Called before the views of another page replace the ones showing.
+    @ObservationIgnored var pageWillShow: (() -> Void)?
+    private func leavePage() {
+        songSelection.clear()
+        pageWillShow?()
+    }
     var findInPage: DulcetMacFindInPage?
     /// What the menu bar and the sidebar ask for a playlist, answered by the window's dialogs.
     @ObservationIgnored let playlistDialogs = DulcetMacPlaylistDialogState()
