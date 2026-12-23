@@ -1066,7 +1066,7 @@ internal class PlaylistEditor(
         data class Refused(val record: PlaylistEditRecord) : Target
     }
 
-    /** What a person can do to a playlist. Where the server has one list, whoever may change its songs may do the first three. */
+    /** What a person can do to a playlist. Where the server has one list, whoever may change its songs may do all of it. */
     private enum class PlaylistAct { Songs, Rename, Delete, Publish }
 
     /**
@@ -1075,8 +1075,7 @@ internal class PlaylistEditor(
      * publish can still take theirs out of the Server Library.
      */
     private fun may(act: PlaylistAct, record: CachePlaylistRecord): Boolean {
-        if (act == PlaylistAct.Songs) return editable(record)
-        if (reader.playlistLibraries() == null) return act != PlaylistAct.Publish && editable(record)
+        if (act == PlaylistAct.Songs || reader.playlistLibraries() == null) return editable(record)
         val own = isThisAccount(record.owner)
         return when (act) {
             PlaylistAct.Rename -> record.mayRename ?: (own && editable(record))
@@ -1191,7 +1190,7 @@ internal class PlaylistEditor(
                 inMyLibrary = !twoLibraries || (pending?.inLibrary ?: record.inLibrary ?: own),
                 keepable = twoLibraries && !own && record.shared != true,
                 mayRename = may(PlaylistAct.Rename, record),
-                mayPublish = may(PlaylistAct.Publish, record),
+                mayPublish = twoLibraries && may(PlaylistAct.Publish, record),
                 mayDelete = may(PlaylistAct.Delete, record),
             )
         }

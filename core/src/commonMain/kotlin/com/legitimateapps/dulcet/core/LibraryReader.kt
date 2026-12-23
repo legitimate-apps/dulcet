@@ -2081,7 +2081,7 @@ internal fun interface LibraryMutationOverlay {
  */
 internal interface LibraryPlaylistOverlay {
     /** A cached playlist as this account sees it: whose library it is in and what may be done with it. [pending] is an unsent + or its removal. */
-    fun item(cached: CachedPlaylist, pending: PendingUserState? = null): LibraryItem.Playlist = cached.toItem()
+    fun item(cached: CachedPlaylist, pending: PendingUserState?): LibraryItem.Playlist
 
     /** The id a playlist screen reads: a playlist created here resolves to its server id once known. */
     fun resolve(rawId: String): String = rawId
@@ -2100,7 +2100,9 @@ internal interface LibraryPlaylistOverlay {
         PlaylistOverlayView(header, entries, deletedLocally = false)
 
     companion object {
-        val None: LibraryPlaylistOverlay = object : LibraryPlaylistOverlay {}
+        val None: LibraryPlaylistOverlay = object : LibraryPlaylistOverlay {
+            override fun item(cached: CachedPlaylist, pending: PendingUserState?) = cached.toItem()
+        }
     }
 }
 
