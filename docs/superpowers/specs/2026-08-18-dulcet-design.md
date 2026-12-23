@@ -8724,7 +8724,10 @@ closing it takes that back, unless the window was resized in between.
 change of page passed through an empty one (OBSERVED, macOS 26.7: Songs drawn after 554 to 676 ms, in two
 steps or more). The first window of the last 24 pages is held in memory for the account in use, and the
 reader's answer replaces it. Home, New, a shuffle and what was found by typing are not held, and neither is
-a page left away from its start.
+a page left away from its start. The rows are there in the page's first frame, Songs is its table from the start,
+and the window's smallest size, 900 by 600, is stated and no longer measured from the page. OBSERVED, macOS
+26.7, optimized build, median of ten: Songs 615 to 210 ms, Artists 449 to 174, in one step. Most of what
+remains is the toolbar, which each page brings anew.
 
 **2026-12-23 — Up Next and playlists on the Mac are lists to work in (§12.10, §18.6).** One click on a song
 in Up Next played it and jumped over those before it. A click now selects, Shift and Command select several,

@@ -499,9 +499,17 @@ struct DulcetDiscoverArtworkView: View {
         operation?.cancel()
         operation = nil
     }
+    /// The Mac's control background is as white as its page, so the circle takes a grey over it.
+    private var placeholderFill: some View {
+#if os(macOS)
+        Color.dulcetControl.overlay(Color.dulcetSeparator)
+#else
+        Color.dulcetControl
+#endif
+    }
     @ViewBuilder private var placeholder: some View {
         if shape == .circle, let initial = title.first(where: { $0.isLetter || $0.isNumber }) {
-            Color.dulcetControl.overlay {
+            placeholderFill.overlay {
                 Text(String(initial).uppercased()).font(.system(size: size * 0.42, weight: .semibold, design: .rounded))
                     .dulcetForeground(.secondaryTextOnControl)
             }
