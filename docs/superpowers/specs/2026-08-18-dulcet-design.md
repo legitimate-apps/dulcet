@@ -2031,7 +2031,8 @@ boundary forward. Low task priority alone let two active decoders split the link
 stall a 900 kb/s original at 1,500 kb/s. Discard a competing automatic preload on buffering.
 For a remote successor with unknown bitrate, ask getSong in the background before opening
 it. Apply §12.5 once. Change that choice at most once before handover, only if three fresh
-foreground windows since preparation all select the other quality.
+foreground windows since preparation all select the other quality. A wait at a place the listener has just jumped
+to is no such buffering: the preload stays until the song has been heard there.
 
 On Apple the audible song also comes first on the link: while it waits for bytes, at its opening, after a
 jump or when its buffer ran dry, the prepared song finishes the range it is reading and starts no
@@ -2086,8 +2087,18 @@ will. A preload's failure must never touch the current item: the engine does not
 player for a refresh the preloaded item needs. Nor does it move the queue: only the current
 session's current attempt speaks for an entry the person has reached, so a preload that fails skips
 nothing. When the queue reaches that entry it is started afresh, and a failure then is decided by
-§12.12 like any other. A manual Next, a jump, or a
+§12.12 like any other. A jump in the queue or a
 queue replacement is a fresh start and discards every preload.
+
+**Next goes on with the preloaded item** when its shell says the engine can (`takeOverPreloaded` on Apple;
+Android's says it can't, and there Next is a fresh start), the item is the entry Next goes to and has
+reported `Ready`, and the next entry is to play. The core moves the selection at once and ends the outgoing
+session as any other skip does, at its last position, with no natural end; it starts nothing. The engine then
+plays what it holds and reports `Skipped` for the old attempt and `AdvancedToPreloaded`, which the core has
+seen happen by then and drops. Any other Next is a fresh start and discards the preload: while paused, after an
+edit or a quality change that replaced the preload, when it isn't `Ready`, failed or waits for a new source, and
+when the sleep timer stops there. So is one the engine refuses after all. Pressed in the moment of the natural
+end, Next is the same single step. (§28, 2026-12-23.)
 
 **On the Apple legacy path every plan is direct play**, so the budget never blocks a preload there.
 A preload that meets `Server.Busy` is discarded, the budget records it (which matters only once a
@@ -8740,6 +8751,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — On Apple, Next plays the song that is prepared already (§12.8).** Every Next used to throw the
+preloaded item away and open the same song again, so on a slow link the listener waited for bytes that had just
+been there. Next now takes the item over when it is ready and is the entry Next goes to. The outgoing session ends as
+with any skip, so what counts as a play and which position is kept have not changed. Under Automatic quality a wait
+after a jump no longer discards the preload. OBSERVED: `nextGoesOnWithTheReadyPreloadAndStartsNothing` and
+`aSkipOntoThePreloadRecordsWhatAFreshStartRecords` (core), `theReadySongTakesOverAsASkip` (engine),
+`testNextGoesOnWithThePreparedSong`, `testNextInTheMomentOfTheNaturalEndGoesOnByOneSong` and
+`testEveryOtherNextOpensTheEntryAfresh` (controller).
+
 **2026-12-23 — On Apple a FLAC with a cover starts without a trip for each of its headers (§12.7).** The frame
 reader read four bytes behind every metadata block that ended beyond the first 8 KiB, each a connection of its
 own, and only then the audio: three trips one after the other cost 0.8 s on "LTE" and 1.4 s on "3G" (OBSERVED on
@@ -9408,9 +9428,8 @@ is no transport to write, so a hand-over that stops before Ready (a Pause, a fai
 source, a call, a lost output) publishes its entry again at once as not playing; a failure never
 brings the Ready that would otherwise correct it. A hand-over interrupted before Ready resumes by
 itself when the interruption ends with the system's resume hint, as a playing track does. A start
-not asked to play and a resume at a saved position keep stop-then-prepare. No skip uses the preloaded item: every
-start, including Next, discards the preload and opens the next track afresh, so the wait to sound is
-still the new item's open and Ready; promoting the preload on Next is open work. OBSERVED:
+not asked to play and a resume at a saved position keep stop-then-prepare. No skip used the preloaded item then;
+Next does since 2026-12-23. OBSERVED:
 `testNextWhilePlayingNeverPublishesPausedBeforeTheNewTrackSounds` (production engine and controller;
 with the old sequence it recorded a paused transport and two paused publications of the new track);
 `testPauseWhileAPlayingSkipResolvesOpensTheNextTrackPaused`,

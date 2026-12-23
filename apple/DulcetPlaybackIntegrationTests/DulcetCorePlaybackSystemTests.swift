@@ -3469,6 +3469,127 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     }
 
     /// The control for the test above: the same skips while playing keep playing.
+    /// `a` plays and `b` stands ready behind it.
+    private func playingWithTheNextReady(_ tracks: [String] = ["a", "b", "c"]) async throws
+        -> (fixture: Fixture, first: DulcetPlaybackAttemptID, next: (attempt: DulcetPlaybackAttemptID, session: String)) {
+        let fixture = makeFixture(tracks: tracks, recordStatuses: true)
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        let next = try await fixture.waitForPreload(rawID: "b")
+        fixture.emit(.ready(attemptID: next.attempt, duration: 120, seekability: .seekable))
+        play(fixture, first, 2...20)
+        await fixture.waitFor { fixture.queue.snapshot().snapshot?.currentSession?.positionMilliseconds == 20_000 }
+        fixture.statuses.removeAll()
+        return (fixture, first, next)
+    }
+
+    /// What the engine reports once it has taken the prepared song over.
+    private func reportTakeOver(_ fixture: Fixture, _ first: DulcetPlaybackAttemptID, _ next: DulcetPlaybackAttemptID) {
+        fixture.emit(.skipped(attemptID: first, position: 20, reason: .user))
+        fixture.emit(.advancedToPreloaded(oldAttemptID: first, newAttemptID: next))
+        fixture.emit(.playbackProgressBegan(attemptID: next, wallClock: Date(), mediaPosition: 0.2))
+    }
+
+    /// The song was read before Next was pressed, so nothing is asked for a second time.
+    func testNextGoesOnWithThePreparedSong() async throws {
+        for path in ["app", "remote"] {
+            let (fixture, first, next) = try await playingWithTheNextReady()
+            try skip(.next, via: path, fixture)
+            XCTAssertEqual(fixture.engine.commands.last { $0.kind == "take-over" }?.attempt, next.attempt.rawValue, path)
+            let shown = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying)
+            XCTAssertEqual(shown.current.id.rawID, "b", path)
+            XCTAssertEqual(shown.sessionID?.rawValue, next.session, path)
+            XCTAssertEqual(shown.isPlaying, true, path)
+
+            reportTakeOver(fixture, first, next.attempt)
+            let after = try await fixture.waitForPreload(rawID: "c")
+            XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentIndex, 1, "\(path): the late reports move nothing")
+            XCTAssertEqual(fixture.engine.count("prepare"), 1, path)
+            XCTAssertEqual(fixture.engine.count("stop"), 0, path)
+            XCTAssertEqual(fixture.engine.count("take-over"), 1, path)
+            XCTAssertFalse(fixture.statuses.contains(.unavailable) || fixture.statuses.contains(.preparing), path)
+
+            // Twice quickly: the song after it isn't ready yet, so it is opened as ever.
+            try skip(.next, via: path, fixture)
+            let third = try await fixture.waitForPrepare(rawID: "c", after: 1)
+            XCTAssertNotEqual(third, after.attempt, path)
+            XCTAssertEqual(fixture.engine.count("take-over"), 1, path)
+        }
+    }
+
+    func testPreviousAfterATakeOverOpensTheSongBefore() async throws {
+        let (fixture, first, next) = try await playingWithTheNextReady()
+        fixture.controller.send(.next)
+        reportTakeOver(fixture, first, next.attempt)
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.progressBegan == true }
+        fixture.controller.send(.previous)
+        let again = try await fixture.waitForPrepare(rawID: "a", after: 1)
+        XCTAssertNotEqual(again, first)
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentIndex, 0)
+    }
+
+    /// The song's own end and Next at the same moment are one step, not two.
+    func testNextInTheMomentOfTheNaturalEndGoesOnByOneSong() async throws {
+        let (fixture, first, next) = try await playingWithTheNextReady()
+        fixture.emit(.endedNaturally(attemptID: first, finalPosition: 120))
+        await fixture.waitFor { fixture.controller.preloadLog.contains("end-held") }
+        fixture.controller.send(.next)
+        fixture.emit(.advancedToPreloaded(oldAttemptID: first, newAttemptID: next.attempt))
+        fixture.emit(.playbackProgressBegan(attemptID: next.attempt, wallClock: Date(), mediaPosition: 0.2))
+        _ = try await fixture.waitForPreload(rawID: "c")
+        XCTAssertEqual(fixture.controller.currentPresentation.nowPlaying?.current.id.rawID, "b")
+        XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentIndex, 1)
+        XCTAssertEqual(fixture.engine.count("prepare"), 1)
+    }
+
+    /// The prepared song is only taken over when it is the one Next goes to, stands ready, and the
+    /// music is on.
+    func testEveryOtherNextOpensTheEntryAfresh() async throws {
+        let ways: [(name: String, song: String, before: (Fixture) throws -> Void)] = [
+            ("an edit put another song next", "c", { fixture in
+                let entries = try XCTUnwrap(fixture.controller.currentPresentation.nowPlaying?.queueEntries)
+                fixture.controller.edit(.move(entries[2].id, toIndex: 1))
+            }),
+            ("an engine that can't", "b", { $0.engine.takesOverPreloaded = false }),
+            ("the engine refuses", "b", { $0.engine.refusesTakeOver = true }),
+            ("paused", "b", { $0.controller.send(.pause) }),
+        ]
+        for way in ways {
+            let (fixture, _, next) = try await playingWithTheNextReady()
+            try way.before(fixture)
+            fixture.controller.send(.next)
+            let fresh = try await fixture.waitForPrepare(rawID: way.song, after: 1)
+            XCTAssertNotEqual(fresh, next.attempt, way.name)
+            XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentSession?.attemptId, fresh.rawValue, way.name)
+            XCTAssertEqual(fixture.queue.snapshot().snapshot?.currentIndex, 1, way.name)
+            XCTAssertEqual(fixture.engine.count("prepare"), 2, way.name)
+        }
+    }
+
+    /// The wait at the place a listener jumped to says nothing about the link, and the engine keeps the
+    /// prepared song's reads back meanwhile. Later the same wait does say something.
+    func testAutomaticKeepsThePreparedSongWhileAJumpWaits() async throws {
+        let fixture = try await automaticFixture(tracks: ["a", "b"])
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.controller.mediaSample(first.rawValue, kbps: 10_000, total: 30_000_000)
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        let next = try await fixture.waitForPreload(rawID: "b")
+        fixture.controller.send(.seek(.seconds(80)))
+        fixture.emit(.seekCompleted(attemptID: first, from: 1, to: 80))
+        fixture.emit(.buffering(attemptID: first, position: 80))
+        fixture.emit(.bufferingEnded(attemptID: first, position: 80))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(fixture.engine.count("discard"), 0)
+        play(fixture, first, 81...83)
+        fixture.emit(.buffering(attemptID: first, position: 83))
+        await fixture.waitFor { fixture.engine.count("discard") == 1 }
+        XCTAssertEqual(fixture.engine.commands.last { $0.kind == "discard" }?.attempt, next.attempt.rawValue)
+    }
+
     func testASkipWhilePlayingKeepsPlayingFromTheAppAndTheLockScreen() async throws {
         for path in ["app", "remote"] {
             let fixture = makeFixture(tracks: ["a", "b", "c"])
@@ -6122,6 +6243,9 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
     private var heldSeeks: [(DulcetPlaybackCommandID, DulcetPlaybackCommandCompletion)] = []
     var holdPreloadCompletions = false
     var holdStopCompletions = false
+    /// As the engine does when it no longer holds the prepared song, or not in a state to play it.
+    var refusesTakeOver = false
+    var takesOverPreloaded = true
     /// When set, a play is recorded but not answered until `refuseHeldPlays()`.
     var holdPlayCompletions = false
     private var heldPlays: [(DulcetPlaybackCommandID, DulcetPlaybackCommandCompletion)] = []
@@ -6224,6 +6348,10 @@ private final class RecordingCommandEngine: DulcetCorePlaybackEngine, @unchecked
         case let .discardPreloaded(commandID, attemptID):
             entry = .init(kind: "discard", attempt: attemptID.rawValue, session: nil, title: nil)
             outcome = .completed(commandID: commandID, result: .withoutData)
+        case let .takeOverPreloaded(commandID, attemptID):
+            entry = .init(kind: "take-over", attempt: attemptID.rawValue, session: nil, title: nil)
+            outcome = refusesTakeOver ? .rejected(commandID: commandID, reason: .invalidState)
+                : .completed(commandID: commandID, result: .withoutData)
         case let .play(commandID):
             entry = .init(kind: "play", attempt: nil, session: nil, title: nil)
             outcome = .completed(commandID: commandID, result: .withoutData)

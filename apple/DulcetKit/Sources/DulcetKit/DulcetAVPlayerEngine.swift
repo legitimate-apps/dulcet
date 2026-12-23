@@ -804,6 +804,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             }
             discardPreloadedItem(preloaded)
             completion(.completed(commandID: commandID, result: .withoutData))
+        case let .takeOverPreloaded(commandID, attemptID):
+            completion(takeOverPreloaded(attemptID) ? .completed(commandID: commandID, result: .withoutData)
+                : .rejected(commandID: commandID, reason: .invalidState))
         case let .release(commandID):
             releaseEngine()
             completion(.completed(commandID: commandID, result: .withoutData))
@@ -1743,6 +1746,34 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         }
         guard player.currentItem === incoming.item else { return }
         promotePreloaded(outgoing: outgoing, incoming: incoming, retainingTail: false)
+    }
+
+    /// What the end of the current item would do, now, and with a skip in place of the end.
+    private func takeOverPreloaded(_ attemptID: DulcetPlaybackAttemptID) -> Bool {
+        // The end came first. The command only repeats what has happened.
+        if current?.plan.attemptID == attemptID { return true }
+        guard let outgoing = current, outgoing.playRequested, !outgoing.failureEmitted, !outgoing.rebuilding,
+              !audioSessionNeedsActivation, let incoming = preloaded, incoming.plan.attemptID == attemptID,
+              incoming.readyEmitted, !incoming.failureEmitted, !incoming.waitingForRefresh,
+              incoming.loadingMix == nil else { return false }
+        let hasOwnPlayer = preparedCrossfadeIncoming?.context === incoming
+        guard hasOwnPlayer || !usesAVFoundationMediaStack ||
+                player.items().contains(where: { $0 === incoming.item }) else { return false }
+        endOverlap()
+        outgoing.cancelPendingSeek()
+        outgoing.cancelStartupRecovery()
+        if !outgoing.endEmitted {
+            outgoing.endEmitted = true
+            emit(.skipped(attemptID: outgoing.plan.attemptID, position: currentPosition(for: outgoing), reason: .user))
+        }
+        if hasOwnPlayer {
+            promotePreparedIncoming(outgoing: outgoing, incoming: incoming, retainingTail: false)
+        } else {
+            if usesAVFoundationMediaStack, player.currentItem !== incoming.item { player.advanceToNextItem() }
+            promotePreloaded(outgoing: outgoing, incoming: incoming, retainingTail: false)
+            playWhenRestored()
+        }
+        return true
     }
 
     private func promotePreloaded(

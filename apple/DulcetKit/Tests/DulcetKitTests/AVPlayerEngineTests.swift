@@ -3272,6 +3272,68 @@ struct AVPlayerEngineTests {
     }
 
     #if os(macOS)
+    /// Next onto the song that stands ready, from the queue's own player and from a player of its own:
+    /// it plays with what it has read, and the one before it was skipped, not heard to its end.
+    @Test(arguments: [false, true])
+    func theReadySongTakesOverAsASkip(hasOwnPlayer: Bool) async throws {
+        let boundary = try await PreloadBoundary.start()
+        let (engine, clock, events, first, next) =
+            (boundary.engine, boundary.clock, boundary.events, boundary.first, boundary.next)
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        if hasOwnPlayer {
+            _ = await execute(engine, .setCrossfade(commandID: .init("fade"), attemptID: first.attemptID, duration: 2))
+        }
+        try await waitUntil("the prepared song never got ready", engine: engine) {
+            events.snapshot.contains { if case .ready(next.attemptID, _, _) = $0 { true } else { false } }
+        }
+        #expect((engine.preparedCrossfadeStateForTesting() != nil) == hasOwnPlayer)
+        clock.tick(isPlaying: true, mediaPosition: 30, monotonicUptimeNanoseconds: 1_250_000_000)
+        let before = events.snapshot.count, id = DulcetPlaybackCommandID("next")
+        #expect(await execute(engine, .takeOverPreloaded(commandID: id, attemptID: next.attemptID))
+            == .completed(commandID: id, result: .withoutData))
+        clock.tick(isPlaying: true, mediaPosition: 0.25, monotonicUptimeNanoseconds: 1_500_000_000)
+        // The player's own notice of the change comes later, and a second Next may have been on its way.
+        #expect(await execute(engine, .takeOverPreloaded(commandID: id, attemptID: next.attemptID))
+            == .completed(commandID: id, result: .withoutData))
+        try await Task.sleep(for: .milliseconds(300))
+        let after = Array(events.snapshot.dropFirst(before))
+        let skipped = try #require(after.firstIndex(of: .skipped(attemptID: first.attemptID, position: 30, reason: .user)))
+        #expect(after[skipped + 1] == .advancedToPreloaded(oldAttemptID: first.attemptID, newAttemptID: next.attemptID))
+        #expect(after.count { if case .advancedToPreloaded = $0 { true } else { false } } == 1)
+        #expect(after.count { if case .skipped = $0 { true } else { false } } == 1)
+        #expect(!after.contains { if case .endedNaturally = $0 { true } else { false } })
+        #expect(events.progressBeganAttemptIDs == [first.attemptID, next.attemptID])
+    }
+
+    /// A refusal changes nothing: the owner opens the entry afresh.
+    @Test(arguments: ["not ready", "another song", "paused"])
+    func aSongThatCannotTakeOverIsRefused(why: String) async throws {
+        let engine = DulcetAVPlayerEngine(player: AVQueuePlayer(), systemMediaControls: RecordingSystemMediaControls())
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let media = makePCMWave(duration: 60)
+        let first = plan(resource: InMemoryPlaybackResource(data: media), session: "a", attempt: "a")
+        let next = why == "not ready" ? plan(session: "b", attempt: "b")
+            : plan(resource: InMemoryPlaybackResource(data: media), session: "b", attempt: "b")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        _ = await execute(engine, .preloadNext(commandID: .init("preload"), plan: next))
+        try await waitUntil("the songs never got ready", engine: engine) {
+            events.snapshot.count { if case .ready = $0 { true } else { false } } == (why == "not ready" ? 1 : 2)
+        }
+        if why == "paused" { _ = await execute(engine, .pause(commandID: .init("pause"))) }
+        let id = DulcetPlaybackCommandID("next")
+        #expect(await execute(engine, .takeOverPreloaded(commandID: id,
+            attemptID: why == "another song" ? .init("c") : next.attemptID)) == .rejected(commandID: id, reason: .invalidState))
+        #expect(!events.snapshot.contains {
+            switch $0 { case .skipped, .advancedToPreloaded: true; default: false }
+        })
+        // Still held, so it can be let go of as ever.
+        #expect(await execute(engine, .discardPreloaded(commandID: id, attemptID: next.attemptID))
+            == .completed(commandID: id, result: .withoutData))
+    }
+
     /// The same boundary end to end on real media time: a natural end, the player's own advance,
     /// and the system clock's sampler reading the incoming item. It runs on the macOS host only.
     /// On hosted iPhone simulators these same waits ran out at 60 s with the engine queue
