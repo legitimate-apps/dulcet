@@ -1441,23 +1441,26 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         let text = app.staticTexts[identifier].firstMatch
         return text.exists && text.label == label && text.isHittable
     }
-    private func showsResults(_ query: String) -> Bool {
-        let everywhere = app.buttons["Everywhere"].firstMatch
+    private func showsResults(_ query: String, scope: String = "Everywhere") -> Bool {
+        let chosen = app.buttons[scope].firstMatch
         let field = dulcetSearchField(in: app, identifier: "discover.query")
-        return everywhere.exists && everywhere.isSelected && field.exists && field.value as? String == query
+        return chosen.exists && chosen.isSelected && field.exists && field.value as? String == query
+    }
+    private func firstSongId() throws -> String {
+        let list = try XCTUnwrap(rest("getAlbumList2", params: ["type": "alphabeticalByName", "size": "100"])["albumList2"] as? [String: Any])
+        let album = try XCTUnwrap((list["album"] as? [[String: Any]])?.first { $0["name"] as? String == "Fixture Album 00" }?["id"] as? String)
+        let songs = try XCTUnwrap((rest("getAlbum", params: ["id": album])["album"] as? [String: Any])?["song"] as? [[String: Any]])
+        return try XCTUnwrap(songs.first?["id"] as? String)
     }
     private func goBack() {
         let back = app.navigationBars.buttons["BackButton"].firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 10) && back.isHittable); activate(back)
     }
-    func testIPadOpenPagesAndTypedTextSurviveNarrowWideAndTurning() throws {
+    func testIPadSearchAndLibraryPagesSurviveNarrowWideAndTurning() throws {
         XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
         useFullWindow()
         try prepareOnce()
-        let found = try XCTUnwrap(rest("getAlbumList2", params: ["type": "alphabeticalByName", "size": "100"])["albumList2"] as? [String: Any])
-        let albumId = try XCTUnwrap((found["album"] as? [[String: Any]])?.first { $0["name"] as? String == "Fixture Album 00" }?["id"] as? String)
-        let songs = try XCTUnwrap((rest("getAlbum", params: ["id": albumId])["album"] as? [String: Any])?["song"] as? [[String: Any]])
-        _ = try rest("createPlaylist", params: ["name": "Window Playlist", "songId": try XCTUnwrap(songs.first?["id"] as? String)])
+        _ = try rest("createPlaylist", params: ["name": "Window Playlist", "songId": firstSongId()])
         try launch(navigationReceipts: true)
 
         // Search: the scope, the text and a page two levels deep.
@@ -1481,30 +1484,41 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         XCTAssertTrue(open.waitForExistence(timeout: 30)); reveal(open, inViewport: true); activate(open)
         try holds("Search-server-album") { self.showsText("dulcet.album.title", "Fixture Album 00") }
 
+        // The other scope, with text typed and not submitted.
+        goBack(); goBack()
+        activate(app.buttons["Your server"].firstMatch)
+        let field = dulcetSearchField(in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 10)); activate(field)
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7) + "Fixt")
+        // The keyboard covers the corner that resizes the window.
+        let hide = app.keyboards.buttons["Hide keyboard"].firstMatch
+        if hide.waitForExistence(timeout: 5) { activate(hide); _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 10) }
+        try holds("Search-typed") { self.showsResults("Fixt", scope: "Your server") }
+
         // Library, two levels deep: Wishlist, and an album opened from it.
         wishlist(); activate(wishRow("Fixture Album 00").buttons["wishlist.metadata"].firstMatch)
         try holds("Library-wishlist-album", turning: true) { self.showsText("discover.album.title", "Fixture Album 00") }
         goBack(); XCTAssertTrue(app.buttons["wishlist.refresh"].firstMatch.waitForExistence(timeout: 15), "Back must return to Wishlist")
 
-        // A playlist from Library's own rows, and a name half typed into the new playlist prompt.
+        // A playlist from Library's own rows.
         select("library")
         let playlists = app.descendants(matching: .any)["dulcet.myLibrary.section.playlists"].firstMatch
         if !playlists.waitForExistence(timeout: 5) { select("library") }
         XCTAssertTrue(playlists.waitForExistence(timeout: 15)); reveal(playlists, inViewport: true); activate(playlists)
-        let new = app.buttons["dulcet.playlists.new"].firstMatch
-        XCTAssertTrue(new.waitForExistence(timeout: 15)); activate(new)
-        let name = app.alerts.textFields.firstMatch
-        XCTAssertTrue(name.waitForExistence(timeout: 10)); activate(name); name.typeText("Half a na")
-        // The keyboard covers the corner that resizes the window.
-        let hide = app.keyboards.buttons.matching(NSPredicate(format: "label ==[c] %@ OR identifier ==[c] %@", "Hide keyboard", "dismiss")).firstMatch
-        if hide.waitForExistence(timeout: 5) { activate(hide); _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 10) }
-        try holds("Playlist-name") { name.exists && name.value as? String == "Half a na" }
-        if app.alerts.buttons["Cancel"].firstMatch.exists { activate(app.alerts.buttons["Cancel"].firstMatch) }
         let playlist = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Window Playlist")).firstMatch
         XCTAssertTrue(playlist.waitForExistence(timeout: 15)); activate(playlist)
-        try holds("Library-playlist") { self.app.buttons["dulcet.playlist.play"].firstMatch.exists && self.app.navigationBars["Window Playlist"].exists }
+        try holds("Library-playlist") { self.app.buttons["dulcet.playlist.play"].firstMatch.isHittable && self.app.staticTexts["Window Playlist"].firstMatch.exists }
 
-        // New and Home: the first page each one opens.
+        XCTAssertEqual(lost, [], "Every open page, scope and typed text must survive the window's sizes")
+    }
+    func testIPadNewHomeAndSheetsSurviveNarrowWideAndTurning() throws {
+        XCTAssertEqual(UIDevice.current.userInterfaceIdiom, .pad)
+        useFullWindow()
+        try prepareOnce()
+        // Home draws only what the account has played.
+        _ = try rest("scrobble", params: ["id": firstSongId(), "submission": "true"])
+        try launch(navigationReceipts: true)
+
         select("browse")
         let card = app.buttons["dulcet.new.card.0"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 30)); activate(card)
@@ -1520,13 +1534,12 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         XCTAssertTrue(player.waitForExistence(timeout: 30))
         select("listenNow")
         let played = app.buttons["dulcet.library.album"].firstMatch
-        if played.waitForExistence(timeout: 45) {
-            activate(played); XCTAssertTrue(title.waitForExistence(timeout: 30))
-            let homeTitle = title.label
-            try holds("Home-album") { self.showsText("dulcet.album.title", homeTitle) }
-        } else { print("DISCOVER_HOLD page=Home-album size=opened kept=unavailable: " + app.debugDescription) }
+        XCTAssertTrue(played.waitForExistence(timeout: 45)); activate(played)
+        XCTAssertTrue(title.waitForExistence(timeout: 30))
+        let homeTitle = title.label
+        try holds("Home-album") { self.showsText("dulcet.album.title", homeTitle) }
 
-        // The two sheets, then every tab once more: nothing above may have reset another tab.
+        // The two sheets.
         activate(player)
         try holds("Now-Playing") { self.app.buttons["dulcet.now-playing.play-pause"].firstMatch.isHittable }
         app.swipeDown(velocity: .fast)
@@ -1534,7 +1547,7 @@ private final class ResponseBox: @unchecked Sendable { var data: Data?; var ok =
         select("settings")
         try holds("Account") { self.app.buttons["dulcet.account.close"].firstMatch.isHittable }
 
-        XCTAssertEqual(lost, [], "Every open page, scope and typed text must survive the window's sizes")
+        XCTAssertEqual(lost, [], "Every open page and sheet must survive the window's sizes")
     }
     /// At the largest text a narrow window keeps Search's field in the page, so each change of width
     /// builds Search anew.
