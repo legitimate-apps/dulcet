@@ -279,6 +279,15 @@ ctime later adopts the stronger baseline without a library-wide probe. Standalon
 keep their content-digest fallback; on-demand embedded artwork extraction also keeps its existing
 cache identity behavior.
 
+#### When the music folder goes away
+
+Songs leave the catalog when their files are deleted, not when a network drive drops out during a
+scan. A song the scan did not find is looked for once more, and if it is there the folder is walked
+again. After three walks, or when the folder is on another drive than before or cannot be read, the
+scan stops, says so in the log and changes nothing. If only part of your music is on a network drive
+mounted below the music folder, and it is away for the whole scan, that part looks deleted. A
+drive that is the music folder itself has no such gap: an empty music folder changes nothing.
+
 #### What a scan holds up
 
 Requests that only read have connections of their own, up to eight at a time, and see the last

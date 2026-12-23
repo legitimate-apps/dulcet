@@ -8711,6 +8711,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — A music folder that goes away during a scan is not taken for deleted songs (§29.2).** A
+drive that dropped out while Dulcet Server walked it, or a folder it could not look into, used to take
+its songs out of the catalog. What a walk did not find is now looked for again before it counts as
+deleted. A drive mounted below the music folder that is away for the whole scan still looks like an
+empty folder. A separate Atmos folder is not checked this way.
+
 **2026-12-23 — Dulcet Server answers while a scan writes.** Every read and write used to share one
 SQLite connection and one lock, and a scan ended with one write that read the whole catalog several
 times, so on a library of 40,000 songs nobody got an answer until it was done. Reads now have
@@ -17287,6 +17293,10 @@ Work already admitted can overlap a new scan or transcode.
 - Rescans are incremental: only files whose size, mtime or sidecar changed are probed again.
 - An unreadable or missing root/subfolder, or a scan that would leave no usable tracks, refuses
   the scan, keeps the catalog and scan clock, and reports the refusal. `force` does not bypass this.
+  *Since 2026-12-23* a catalog song the walk did not find is looked for again: if it is there, the
+  folder is walked again, up to three times in all, and then the scan is refused. It is refused too
+  when that look fails for any reason but the song being gone, or when a folder above the song is no
+  longer on the drive the walk began on.
 - `lastScan` is the clients' equality-only scan clock (TRAPS 19). The periodic check
   (`--rescan-interval`) writes nothing, and leaves `lastScan` alone, when no file, sidecar or folder
   image changed. A forced scan (at start or `startScan`) always advances it.
