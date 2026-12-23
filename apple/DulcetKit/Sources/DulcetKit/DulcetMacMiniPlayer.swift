@@ -32,6 +32,7 @@ public struct DulcetMacMiniPlayer: View {
                 cover(size: DulcetMetrics.macMiniPlayerWidth)
             }
             VStack(spacing: DulcetSpacing.sm) {
+                DulcetMacSilentOutput(store: store)
                 song
                 DulcetMacPlayerTransport(store: store, spacing: DulcetSpacing.sm, identifier: Self.identifier)
                 DulcetMacPlayerExtras(store: store, openPanel: panel, onPanel: { panel = panel == $0 ? nil : $0 },

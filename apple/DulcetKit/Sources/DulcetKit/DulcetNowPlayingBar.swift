@@ -593,6 +593,11 @@ struct DulcetNowPlayingBarPlacement: ViewModifier {
         if !isSuppressed, showsBar {
             // With Reduce Motion the bar fades in place rather than sliding up the screen.
             bar.transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+        } else if isSuppressed, placement == .detailColumn {
+#if os(macOS)
+            // The full player has no bar to say it in.
+            DulcetMacSilentOutput(store: store).padding(.bottom, DulcetSpacing.sm)
+#endif
         }
     }
 
@@ -639,12 +644,15 @@ struct DulcetNowPlayingBarPlacement: ViewModifier {
                 .frame(maxWidth: .infinity)
         case .detailColumn:
 #if os(macOS)
-            DulcetMacPlayerBar(store: store, onOpen: onOpen)
-                .modifier(DulcetGlassCapsule())
-                .frame(maxWidth: DulcetMetrics.macPlayerBarMaxWidth)
-                .padding(.horizontal, DulcetSpacing.md)
-                .padding(.bottom, DulcetSpacing.sm)
-                .frame(maxWidth: .infinity)
+            VStack(spacing: 0) {
+                DulcetMacSilentOutput(store: store)
+                DulcetMacPlayerBar(store: store, onOpen: onOpen)
+                    .modifier(DulcetGlassCapsule())
+            }
+            .frame(maxWidth: DulcetMetrics.macPlayerBarMaxWidth)
+            .padding(.horizontal, DulcetSpacing.md)
+            .padding(.bottom, DulcetSpacing.sm)
+            .frame(maxWidth: .infinity)
 #else
             EmptyView()
 #endif

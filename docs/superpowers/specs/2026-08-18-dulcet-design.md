@@ -1510,7 +1510,8 @@ an event is a spec change, and no implementation may fake one to fit the list.
 | `FailedBeforeStart` | attemptId, DomainError | **never scrobble**; drives retry / next-source policy, and whose failure it is (§12.12) |
 | `FailedAfterPartial` | attemptId, position, DomainError | may scrobble if the threshold was met; whose failure it is (§12.12) |
 | `RouteChanged` | old, new, `didPause` | Bluetooth / HDMI / speaker changes |
-| `InterruptionBegan` / `InterruptionEnded` | shouldResume | call, alarm, another app taking focus |
+| `InterruptionBegan` / `InterruptionEnded` | shouldResume | call, alarm, another app taking focus, an output that takes no sound (§12.9) |
+| `OutputSilent` | attemptId, device | Mac: names the output that takes no sound, nil once over; shown, never recorded |
 | `AttemptReplaced` | oldAttemptId, newAttemptId | **same session** — refresh, retry, server-offset seek |
 | `AdvancedToPreloaded` | oldAttemptId, newAttemptId | **session boundary** — gapless advance to the next entry |
 | `RateChanged` | rate | a non-1.0 rate changes what "listened for N seconds" means |
@@ -2121,6 +2122,19 @@ Listing route and interruption events is not a policy. The normative policy:
   reports it first, and an end with no interruption under way is dropped (OBSERVED: Apple's "Handling audio interruptions"
   and the iOS 27 SDK headers; the order of the two families on a device is ASSUMED, so neither is
   relied on).
+- **An output that takes no sound (Mac).** `AVPlayer` reports playing, and its clock runs on, while the output
+  takes nothing (OBSERVED, macOS 26.7: another app with exclusive use of the output; no error of any kind). The
+  app therefore watches whether the output device runs for it (`kAudioDevicePropertyDeviceIsRunning`). When an
+  output that was taking this app's sound takes none for 2 seconds without a break, the song is held as in an
+  interruption at the place last heard, nothing of that time counts as played, and the player says which output
+  it is and offers the others. The song goes on by itself when the output takes sound again or another one is
+  chosen, unless a Pause came in between. When headphones give way to the built-in speaker it goes on only if
+  the person opened the output menu from that message: a headset put away must not start the speaker. An output not yet
+  seen taking sound is never held against the song, since a headset that is still connecting looks the same: after
+  5 seconds the player only says so. A change of output or of the sample rate stops a device for 0.15 seconds at
+  most (OBSERVED). AirPlay outputs are left out. An output that takes the sound and plays nothing cannot be
+  seen from the app. A question to Core Audio can hang for 10 seconds and more with a broken driver (OBSERVED), so
+  none is asked from the main thread or the player's queue.
 - **A network loss mid-song (Apple)** is ridden out from the buffer: a byte-range read of a
   raw stream that has already answered a read, failing with a real connectivity loss (not
   connected, connection lost, cannot connect to host, cannot find host, timed out, DNS failure),
@@ -8710,6 +8724,11 @@ argue against the recorded rationale — not as filling in a blank.
 ---
 
 ## 28. Revision record
+
+**2026-12-23 — A Mac output that takes no sound holds the song and is named (§12.9).** `AVPlayer` reported
+playing and ran on while the output took nothing, so songs passed in silence and counted as played. An output
+that ran and then takes nothing for 2 seconds now holds the song where it was last heard, and the player names
+it beside the output menu.
 
 **2026-12-23 — The Mac's album, artist and genre pages take Music's sizes (§16.9).** An artist opened from
 anywhere but the list of artists shows their photo across the page, up under the toolbar, whose buttons

@@ -57,6 +57,45 @@ struct DulcetMacPlayerBar: View {
     }
 }
 
+/// The song waits for an output that takes no sound (spec §12.9): which one, and the menu of the others.
+struct DulcetMacSilentOutput: View {
+    let store: DulcetPresentationStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The person opened the menu while the song waited.
+    @State private var isChoosing = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let output = store.snapshot.silentOutput {
+                HStack(spacing: DulcetSpacing.sm) {
+                    Label(DulcetStrings.outputSilent(output), systemImage: "speaker.slash")
+                        .font(.callout.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    DulcetPlayerRoutePicker(color: .labelColor) { isChoosing = true }
+                        .frame(width: DulcetMetrics.macPlayerBarButtonSize, height: DulcetMetrics.macPlayerBarButtonSize)
+                        .help(DulcetQueueStrings.airPlay)
+                }
+                .padding(.leading, DulcetPlaybackNotice.horizontalPadding)
+                .padding(.trailing, DulcetSpacing.xs)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DulcetPlaybackNotice.cornerRadius, style: .continuous))
+                .dulcetForeground(.primaryTextOnRegularMaterial)
+                .padding(.bottom, DulcetSpacing.xs)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("dulcet.playback.silent-output")
+                .transition(.opacity)
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.snapshot.silentOutput)
+        .onChange(of: store.snapshot.silentOutput) { previous, current in
+            guard previous != nil else { return }
+            // From headphones to the speakers the engine leaves it to the person, who has just chosen them.
+            if current == nil, isChoosing, store.snapshot.nowPlaying?.isPlaying == false { store.sendPlaybackControl(.play) }
+            isChoosing = false
+        }
+    }
+}
+
 /// How the queue runs and the transport, or what can be done about a song that failed.
 struct DulcetMacPlayerTransport: View {
     let store: DulcetPresentationStore
