@@ -8704,6 +8704,9 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — All Playlists on the Mac is a grid of covers (§18.6).** The order is chosen in the toolbar,
+where New Playlist is too. The page reads every playlist: a filter saved by an earlier version hides nothing.
+
 **2026-12-23 — The Mac shows the artists beside the page of the one chosen (§16.9).** Artists is a list with
 the artist's own page next to it, as in Music. The arrow keys and typed letters move through the names, and
 the page follows once they rest, so the pages passed on the way are not read. The artist chosen is there

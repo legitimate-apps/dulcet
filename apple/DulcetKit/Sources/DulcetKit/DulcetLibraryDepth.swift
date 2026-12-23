@@ -195,6 +195,8 @@ struct DulcetLibraryCategoryControls: View {
     var albumSort = false
     var offersArtist = true
     var menuPresentation = false
+    /// Without the filter, a menu holds the orders themselves.
+    var offersFilter = true
     /// Songs: the order its rows are in. Where no other can be had, it is the only choice.
     var songsOrder: DulcetSongsOrder? = nil
 
@@ -209,7 +211,9 @@ struct DulcetLibraryCategoryControls: View {
 #if os(tvOS)
             tvControls(sort: sort, filter: filter)
 #else
-            if menuPresentation {
+            if menuPresentation, !offersFilter {
+                sortChoices(sort).pickerStyle(.inline).labelsHidden()
+            } else if menuPresentation {
                 // The menu already says what it holds; an inline picker's own label would repeat
                 // it as a header inside (Music's Sort menu has none).
                 Menu {
