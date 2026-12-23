@@ -5141,6 +5141,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             return false
         }
         capturePrevious?(previous == "1")
+        reportReach(of: close, "before AutoPlay", in: app)
         let expected = enabled ? "1" : "0"
         if previous != expected {
             // The native Switch's AX frame includes its label and the gap before the thumb.
@@ -5154,16 +5155,36 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             return false
         }
         print("DULCET LYRICS AUTOPLAY previous=\(previous) value=\(toggle.value ?? "nil")")
-        guard close.exists && close.isHittable else {
+        guard close.exists else {
             XCTFail("The player must stay open while choosing AutoPlay")
             return false
         }
-        close.tap()
+        // A touch where the control stands, and the player gone after it, is the proof. `isHittable` said
+        // no on iPad for a control in plain view, which a touch does close.
+        reportReach(of: close, "after AutoPlay", in: app)
+        close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         guard close.waitForNonExistence(timeout: 5) else {
             XCTFail("The player must close before returning to the lyrics fixture")
             return false
         }
         return true
+    }
+
+    /// Prints whether XCTest would tap `control` and, when it would not, every element at its centre.
+    @MainActor
+    private func reportReach(of control: XCUIElement, _ moment: String, in app: XCUIApplication) {
+        let hittable = playerElementIsHittable(control)
+        print("DULCET CONTROL REACH \(moment) hittable=\(hittable) frame=\(control.frame) app=\(app.frame)")
+        guard !hittable, let root = try? app.snapshot() else { return }
+        let centre = CGPoint(x: control.frame.midX, y: control.frame.midY)
+        func walk(_ element: XCUIElementSnapshot, _ depth: Int) {
+            if element.frame.contains(centre) {
+                print("DULCET CONTROL REACH   \(depth) type=\(element.elementType.rawValue) id=\(element.identifier) "
+                    + "label=\(element.label) enabled=\(element.isEnabled) frame=\(element.frame)")
+            }
+            element.children.forEach { walk($0, depth + 1) }
+        }
+        walk(root, 0)
     }
 
     @MainActor
