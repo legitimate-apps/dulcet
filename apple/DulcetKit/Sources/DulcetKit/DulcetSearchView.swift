@@ -1038,12 +1038,12 @@ private struct DulcetSearchResultRowLabel: View {
                     Text(result.displayTitle)
                         .font(DulcetSongRowMetrics.coverRowTitleFont)
                         .dulcetForeground(.primaryTextOnWindow)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
                     if !detail.isEmpty {
                         Text(detail)
                             .font(DulcetSongRowMetrics.coverRowDetailFont)
                             .dulcetForeground(.secondaryTextOnWindow)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                            .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
                     }
                     if let readerRow, readerRow.source == .device || unavailableOffline {
                         Text(unavailableOffline
@@ -1060,8 +1060,7 @@ private struct DulcetSearchResultRowLabel: View {
                 DulcetFavouriteIndicator(id: readerRow.id, published: readerRow.isFavourite)
             }
         }
-        .padding(.vertical, DulcetSpacing.xs)
-        .contentShape(Rectangle())
+        .modifier(DulcetSongRowHeight(artwork: true))
     }
 }
 #endif

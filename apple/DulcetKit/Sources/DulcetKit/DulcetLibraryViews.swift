@@ -717,6 +717,19 @@ struct DulcetSongRowMetrics: DynamicProperty {
     }
 }
 
+/// The height and touch area of a song row, shared by the albums and artists listed among songs.
+struct DulcetSongRowHeight: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let artwork: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? DulcetSpacing.xs : DulcetMetrics.denseRowVerticalPadding)
+            .frame(minHeight: DulcetMetrics.rowMinHeight(artwork: artwork))
+            .contentShape(Rectangle())
+    }
+}
+
 enum DulcetTrackRowSurface {
     case window
     case control
@@ -1297,9 +1310,7 @@ struct DulcetTrackRow<Trailing: View>: View {
         }
         // No horizontal padding: the row's first column starts on the page's content margin,
         // with the headers and section titles above it.
-        .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? DulcetSpacing.xs : DulcetMetrics.denseRowVerticalPadding)
-        .frame(minHeight: DulcetMetrics.rowMinHeight(artwork: showsArtwork))
-        .contentShape(Rectangle())
+        .modifier(DulcetSongRowHeight(artwork: showsArtwork))
     }
 
     private var inlineRowContent: some View {

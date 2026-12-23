@@ -113,6 +113,7 @@ inside one component.
 
 - **Apple:** song rows are `DulcetTrackRow`, measured by `DulcetSongRowMetrics`. Minimum height is
   `DulcetMetrics.rowMinHeight(artwork:)` (56 / 44 on iPhone and iPad, 44 / 28 on Mac, 88 / 66 on tvOS).
+  Albums and artists listed among songs in Search take the same height and padding (`DulcetSongRowHeight`).
   The trailing status slot (`trailingStatusSlotWidth`) is always reserved, so durations share one edge.
   Separators are `DulcetTrackListSeparator` (or `.dulcetSongRowSeparator(...)` in lazy lists), inset to
   the title's leading edge.
