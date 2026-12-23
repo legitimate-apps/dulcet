@@ -2752,6 +2752,20 @@ private final class HomeWhilePlaying {
             audioFormat: DulcetAudioFormat(codec: "MP3", sampleRateKilohertz: 44.1))))
     }
 
+    /// A station's reading: one song by each of `artists`, in this order.
+    func answerStation(_ artists: [String], sequence: Int) {
+        let songs = artists.map { artist in
+            DulcetReaderItem(kind: "track", providerInstanceID: "provider-reader", rawID: "song-" + artist, title: artist,
+                artistName: artist, artistRawID: artist, albumTitle: artist, albumRawID: "album-" + artist, year: nil,
+                genre: nil, durationMilliseconds: 1_000, songCount: nil, albumCount: nil, discNumber: nil, trackNumber: nil,
+                sourceContainer: "mp3", artworkKey: "cover-" + artist, owner: nil, favourite: nil, rating: nil,
+                playCount: nil, playability: "streamable", detailComplete: false, metadataMissing: false)!
+        }
+        reader.windows.last { $0.query == .listenNow(.artistStation) }?.publish(window(songs, sequence: sequence))
+    }
+
+    var station: DulcetListenNowPick? { page.picks.first { $0.id == "mix.artistStation" } }
+
     var recent: [String] { page.drawn[.recent]?.items.map(\.id.rawID) ?? [] }
     var jumpBackIn: String? { page.picks.first { $0.reason == .jumpBackIn }?.title }
 }
@@ -2769,6 +2783,25 @@ func whatWasJustPlayedLeadsHomeWhenTheListenerComesBack() throws {
     home.page.appear()
     #expect(home.recent == ["new", "old", "older"])
     #expect(home.jumpBackIn == "new" && before != "new")
+}
+
+/// The server draws a station at random for every reading. Another order is no other card, and nor is
+/// one artist fewer; other artists are.
+@Test @MainActor
+func aStationReadAgainKeepsItsCard() throws {
+    let home = try HomeWhilePlaying()
+    home.answerStation(["a", "b", "c", "d"], sequence: 2)
+    let first = try #require(home.station)
+    home.answerStation(["c", "a", "d", "b"], sequence: 3)
+    #expect(home.station == first)
+    home.answerStation(["d", "b", "a"], sequence: 4)
+    #expect(home.station == first)
+    // Coming back to the page is no reason either.
+    home.page.disappear()
+    home.page.appear()
+    #expect(home.station == first)
+    home.answerStation(["x", "y", "z", "a"], sequence: 5)
+    #expect(home.station?.artworks != first.artworks)
 }
 
 /// The player lies over Home, which stays on the screen all the while.

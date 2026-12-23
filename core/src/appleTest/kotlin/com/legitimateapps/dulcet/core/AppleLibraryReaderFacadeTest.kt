@@ -326,6 +326,18 @@ class AppleLibraryReaderFacadeTest {
         assertEquals(listOf("unavailableOffline", "unavailableOffline"), album.last.items.map { it.playability })
         assertEquals(listOf<Any?>("unavailable", "notCachedOffline", "unavailable"), listOf(never.last.freshness.kind, never.last.freshness.reason, never.last.itemsState))
         assertEquals(listOf<Any?>("cached", "offline", null, "localView"), listOf(local.last.freshness.kind, local.last.freshness.reason, local.last.freshness.asOfEpochMillis, local.last.order))
+
+        // A stored window answers once, on the reader's thread, and leaves nothing open to be read again.
+        val answers = mutableListOf<Int>()
+        var delivered = 0
+        second.client.readStoredWindow(GRID, object : AppleLibraryWindowListener {
+            override fun prepareWindowPublication(publication: AppleLibraryWindowPublication) { answers += publication.items.size }
+            override fun onWindowPublication(publication: AppleLibraryWindowPublication) { delivered += 1 }
+        })
+        second.client.expectServer(true)
+        pumpFor(100.milliseconds)
+        assertEquals(listOf(100), second.onReader { answers.toList() })
+        assertEquals(0, delivered)
         assertTrue(local.last.items.isNotEmpty())
 
         val marks = listOf(album.all.size, never.all.size)
