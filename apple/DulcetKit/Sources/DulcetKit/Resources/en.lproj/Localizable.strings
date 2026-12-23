@@ -133,6 +133,7 @@
 "search.kind.album" = "Album";
 "search.kind.artist" = "Artist";
 "search.kind.track" = "Song";
+"search.kind.playlist" = "Playlist";
 "search.result.accessibility" = "%1$@, %2$@, %3$@";
 "search.result.subtitle" = "%1$@ · %2$@";
 "tls.title" = "This Server’s Certificate Isn’t Trusted";
@@ -598,6 +599,7 @@
 "libraryDepth.libraryPersonalEmpty" = "My Library is your personal collection. Browse the server catalog, open an album, artist or song, then choose Add to Library. Adding an album also adds its songs. Downloads and pins are separate and stay on this device.";
 "libraryDepth.libraryShufflePersonal" = "Shuffle My Library";
 "libraryDepth.searchRecentTitle" = "Recent Searches";
+"libraryDepth.searchedTitle" = "Recently Searched";
 "libraryDepth.searchRecentClear" = "Clear";
 "libraryDepth.searchAllResults" = "All Results";
 "libraryDepth.libraryEpsSingles" = "Singles & EPs";

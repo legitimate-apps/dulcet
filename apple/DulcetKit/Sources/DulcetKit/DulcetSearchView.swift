@@ -51,10 +51,17 @@ struct DulcetSearchView: View {
 #endif
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+#if os(iOS)
+    @Environment(\.isSearching) private var isSearching
+#endif
     @State private var selectedGroup: DulcetSearchResultKind?
     var recentSearches: [String] = []
     var onRememberSearch: (String) -> Void = { _ in }
     var onClearRecentSearches: () -> Void = {}
+    /// Something found was opened or played.
+    var onOpened: (DulcetReaderItemKind, String) -> Void = { _, _ in }
+    /// Opens again what was opened from Search before.
+    var onOpenAgain: (DulcetReaderItem) -> Void = { _ in }
     let snapshot: DulcetSnapshot
     @Binding var searchQuery: String
     let onLoadMore: (DulcetSearchResultKind) -> Void
@@ -159,6 +166,7 @@ struct DulcetSearchView: View {
     private func activate(_ id: DulcetSearchResult.ID) {
         onRememberSearch(searchQuery)
         if let reader, let row = readerRow(id) {
+            remember(row)
             reader.onActivate(row)
         } else {
             onActivateResult(id)
@@ -166,6 +174,15 @@ struct DulcetSearchView: View {
             store.dismissSearchKeyboard()
 #endif
         }
+    }
+
+    private func remember(_ row: DulcetReaderSearchRow) {
+        let kind: DulcetReaderItemKind = switch row.result.kind {
+        case .track: .track
+        case .album: .album
+        case .artist: .artist
+        }
+        onOpened(kind, row.id.rawID)
     }
 
     var body: some View {
@@ -225,7 +242,14 @@ struct DulcetSearchView: View {
 #if os(macOS)
         // A page opened from a result was worth remembering, however it was opened.
         .onChange(of: store.readerPath.count) { before, now in
-            if before == 0, now > 0, !allResults.isEmpty || !foundPlaylists.isEmpty { onRememberSearch(searchQuery) }
+            guard before == 0, now > 0, !allResults.isEmpty || !foundPlaylists.isEmpty else { return }
+            onRememberSearch(searchQuery)
+            switch store.readerPath.last {
+            case let .album(id): onOpened(.album, id.rawID)
+            case let .artist(id): onOpened(.artist, id.rawID)
+            case let .playlist(id): onOpened(.playlist, id.rawID)
+            default: break
+            }
         }
         .background {
             if reader != nil {
@@ -326,51 +350,61 @@ struct DulcetSearchView: View {
         case .readerOffline, .readerFailed:
             DulcetStateMessage(symbol: "magnifyingglass", title: DulcetStrings.readerSearchOfflineEmptyTitle)
         case .idle:
-#if os(macOS)
+#if os(tvOS)
+            if recentSearches.isEmpty { idleMessage } else { recentWords }
+#else
             if reader == nil {
                 idleMessage
             } else {
-                DulcetMacSearchStart(recentSearches: recentSearches, onChoose: { searchQuery = $0 },
-                                     onClear: onClearRecentSearches) { idleMessage }
-            }
-#else
-            if recentSearches.isEmpty {
-                idleMessage
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-                        recentSearchesHeader
-#if os(tvOS)
-                            // Leave the resting gap clear when the first recent lifts under focus.
-                            .padding(.bottom, DulcetSpacing.xs)
-#elseif os(iOS)
-                            .padding(.bottom, dynamicTypeSize.isAccessibilitySize ? DulcetSpacing.xs : 0)
-#endif
-                        ForEach(recentSearches, id: \.self) { query in
-                            Button { searchQuery = query } label: {
-                                Label(query, systemImage: "clock.arrow.circlepath")
-#if os(tvOS)
-                                    .font(.callout)
-                                    .frame(maxWidth: .infinity, minHeight: DulcetMetrics.rowMinHeight(artwork: true), alignment: .leading)
-#else
-                                    .frame(maxWidth: .infinity, minHeight: DulcetMetrics.minimumTouchTarget, alignment: .leading)
-                                    .contentShape(Rectangle())
-#endif
-                            }
-                            .dulcetRowButtonStyle()
-                            .accessibilityIdentifier("dulcet.search.recent.\(query)")
-                        }
-                    }
-#if os(tvOS)
-                    // On the field's edge, and clear of the screen's when a row lifts.
-                    .padding(.horizontal, DulcetSpacing.lg)
-                    .padding(.top, DulcetSpacing.md)
-#endif
-                }
+                DulcetSearchStart(isTyping: isTyping, hasWords: !recentSearches.isEmpty, onOpen: onOpenAgain,
+                                  onClear: onClearRecentSearches, words: { recentWords }, empty: { idleMessage })
             }
 #endif
         }
     }
+
+#if os(iOS)
+    private var isTyping: Bool { isSearching || searchFieldFocused }
+#elseif os(macOS)
+    private var isTyping: Bool { false }
+#endif
+
+#if os(macOS)
+    private var recentWords: some View { EmptyView() }
+#else
+    private var recentWords: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
+                recentSearchesHeader
+#if os(tvOS)
+                    // Leave the resting gap clear when the first recent lifts under focus.
+                    .padding(.bottom, DulcetSpacing.xs)
+#elseif os(iOS)
+                    .padding(.bottom, dynamicTypeSize.isAccessibilitySize ? DulcetSpacing.xs : 0)
+#endif
+                ForEach(recentSearches, id: \.self) { query in
+                    Button { searchQuery = query } label: {
+                        Label(query, systemImage: "clock.arrow.circlepath")
+#if os(tvOS)
+                            .font(.callout)
+                            .frame(maxWidth: .infinity, minHeight: DulcetMetrics.rowMinHeight(artwork: true), alignment: .leading)
+#else
+                            .frame(maxWidth: .infinity, minHeight: DulcetMetrics.minimumTouchTarget, alignment: .leading)
+                            .contentShape(Rectangle())
+#endif
+                    }
+                    .dulcetRowButtonStyle()
+                    .accessibilityIdentifier("dulcet.search.recent.\(query)")
+                }
+            }
+#if os(tvOS)
+            // On the field's edge, and clear of the screen's when a row lifts.
+            .padding(.horizontal, DulcetSpacing.lg)
+            .padding(.top, DulcetSpacing.md)
+#endif
+        }
+    }
+#endif
 
     private var idleMessage: some View {
         searchMessage(
@@ -793,7 +827,10 @@ struct DulcetSearchView: View {
                 marksOnDevice: publication.marksOnDevice(row),
                 onOpen: { activate(row.id) },
                 onPlay: {
-                    if !store.playsTopResult(row) { onRememberSearch(searchQuery) }
+                    if !store.playsTopResult(row) {
+                        onRememberSearch(searchQuery)
+                        remember(row)
+                    }
                     store.playSearchTopResult(row, in: publication)
                 },
                 isPlaying: store.playsTopResult(row)
@@ -1011,7 +1048,7 @@ struct DulcetSearchRowQueueDrag: ViewModifier {
 /// then Go to Album and Go to Artist where the library has those pages.
 /// On iPhone the system's search field floats above the keyboard, over the results. Its glass alone let a
 /// row's words show through what is typed; the hard edge effect takes the rows away beneath it.
-private struct DulcetSearchFieldEdge: ViewModifier {
+struct DulcetSearchFieldEdge: ViewModifier {
 #if os(iOS)
     @Environment(\.isSearching) private var isSearching
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass

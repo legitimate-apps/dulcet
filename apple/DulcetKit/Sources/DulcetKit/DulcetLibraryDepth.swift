@@ -21,6 +21,7 @@ public protocol DulcetLibraryDepthReading: AnyObject {
     func setLibraryCategory(_ category: String, sort: String, filter: String) -> Bool
     func setLibraryPin(_ item: DulcetReaderItem, pinned: Bool) -> Bool
     func rememberSearch(_ text: String) -> Bool
+    func rememberSearched(_ kind: DulcetReaderItemKind, rawID: String) -> Bool
     func clearRecentSearches() -> Bool
 }
 
@@ -73,6 +74,11 @@ public extension DulcetLibrarySession {
     func rememberSearch(_ text: String) {
         guard let depth = reader as? any DulcetLibraryDepthReading, depth.rememberSearch(text) else { return }
         refreshLibraryDepth()
+    }
+
+    /// Something opened from Search. The list of these publishes itself.
+    func rememberSearched(_ kind: DulcetReaderItemKind, rawID: String) {
+        _ = (reader as? any DulcetLibraryDepthReading)?.rememberSearched(kind, rawID: rawID)
     }
 
     /// Online, a fresh sample of the whole server. Offline, every song downloaded here, wherever it
