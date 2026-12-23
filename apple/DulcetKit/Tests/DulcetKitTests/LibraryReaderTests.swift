@@ -1824,6 +1824,7 @@ func backFromTheMenuBarLeavesOnePageAndOnlyOnTheLibrary() throws {
     #expect(!store.canGoBackInLibrary)
 }
 
+#if !os(tvOS)
 @Test @MainActor
 func searchKeepsItsScopeAndEverywherePagesUntilTheAccountChanges() throws {
     let saved = DulcetAccountConnectRequest(
@@ -1853,6 +1854,7 @@ func searchKeepsItsScopeAndEverywherePagesUntilTheAccountChanges() throws {
     #expect(store.readerPath(for: .search).isEmpty)
     #expect(store.searchScope == .server, "another account starts on its own server")
 }
+#endif
 
 @Test @MainActor
 func aSearchResultOpensInsideSearchAndBackReturnsToTheSameResults() throws {

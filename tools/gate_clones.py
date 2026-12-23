@@ -1,7 +1,6 @@
 """One untouched base copy per self-test run, and a cheap clone of it for every case.
 
-The gate self-tests (tools/test-parity-gate, tools/test-release-channel) used to copy the same
-folders again for every case. A run now builds one base copy inside one temporary root, gives each
+Two self-tests of the gates used to copy the same folders again for every case. A run now builds one base copy inside one temporary root, gives each
 case its own clone of that base next to it on the same volume (APFS clone on macOS, reflink on
 Linux, an ordinary copy when cloning fails), and proves at the end that no case wrote into the base.
 """
