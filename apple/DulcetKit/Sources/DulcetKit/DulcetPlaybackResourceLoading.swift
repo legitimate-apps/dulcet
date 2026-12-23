@@ -406,7 +406,24 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         _ request: DulcetPlaybackResourceLoadRequest,
         completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void
     ) -> any DulcetPlaybackResourceLoadOperation {
-        load(request, progressive: nil) { outcome, _ in completion(outcome) }
+        load(request, progressive: nil) { [weak self] outcome, _ in
+            self?.noteDelivery(outcome)
+            completion(outcome)
+        }
+    }
+
+    private func noteDelivery(_ outcome: DulcetPlaybackResourceLoadOutcome) {
+        if case .loaded = outcome { lock.withLock { hasDelivered = true } }
+    }
+
+    /// Asked last before kept or shared bytes go out: how this resource already ended, or nil, and
+    /// then it has delivered.
+    private func claimDelivery() -> DulcetPlaybackResourceLoadOutcome? {
+        lock.withLock {
+            if let terminalFailure { return terminalFailure }
+            hasDelivered = true
+            return nil
+        }
     }
 
     /// A transfer spanning a pause or route change is not a speed observation.
@@ -506,7 +523,10 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     endInclusive: automaticMP3 ? 32 * 1024 - 1 :
                         max(request.range.endInclusive, DulcetAVAssetResourceLoaderDelegate.initialChunkLength - 1)),
                     requiresAudioSignature: true) : request
-            let primary = load(probe, progressive: buffer) { outcome, _ in buffer.finish(outcome) }
+            let primary = load(probe, progressive: buffer) { [weak self] outcome, _ in
+                self?.noteDelivery(outcome)
+                buffer.finish(outcome)
+            }
             buffer.install(primary)
         }
         return subscription
@@ -514,20 +534,18 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
 
     /// One read of an original file's opening range for everyone who asks for it. Whoever asks while
     /// it is still running joins it. Nothing is handed out before the validator accepted the bytes, or
-    /// once the route they came from is no longer admitted.
+    /// once the route they came from is no longer admitted or this resource has ended.
     private func loadOpening(
         _ request: DulcetPlaybackResourceLoadRequest,
         completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void
     ) -> any DulcetPlaybackResourceLoadOperation {
         while true {
-            // A song that was given up or failed for good hands out nothing more.
-            if let refused = lock.withLock({ terminalFailure }) {
-                completion(refused)
-                return CompositePlaybackLoadOperation()
-            }
             let (opening, starts) = lock.withLock { () -> (SharedOpeningRead, Bool) in
                 if let openingRead, openingRead.range == request.range { return (openingRead, false) }
-                let opening = SharedOpeningRead(range: request.range)
+                let opening = SharedOpeningRead(range: request.range) { [weak self] in
+                    guard let self else { return .cancelled }
+                    return self.claimDelivery()
+                }
                 openingRead = opening
                 return (opening, true)
             }
@@ -654,6 +672,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                 retrying?.waitForCapacity(after: delay, budget: transportRetry.budget, generation: generation)
             },
             isRetryAttempt: isRetryAttempt,
+            isCurrent: { [weak retrying] in retrying?.isCurrent(generation: generation) == true },
             onProgress: { [weak retrying] in
                 retrying?.noteProgress(generation: generation)
             },
@@ -695,26 +714,30 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
         progressive: ProgressivePlaybackBuffer?,
         busy: (@Sendable (TimeInterval) -> Void)? = nil,
         isRetryAttempt: Bool = false,
+        isCurrent: @escaping @Sendable () -> Bool = { true },
         onProgress: (@Sendable () -> Void)? = nil,
         networkLoss: (@Sendable () -> Bool)?,
         completion resultHandler: @escaping PlaybackLoadCompletion
     ) -> any DulcetPlaybackResourceLoadOperation {
-        let settle: PlaybackLoadCompletion = { [weak self] outcome, admitted in
-            if let self {
-                switch outcome {
-                case .failed: self.lock.lock(); self.terminalFailure = outcome; self.lock.unlock()
-                case .loaded: self.lock.lock(); self.hasDelivered = true; self.lock.unlock()
-                case .cancelled: break
-                }
+        let operation = CompositePlaybackLoadOperation()
+        // Only the attempt that is still wanted ends the resource, and the first end stands: one that was
+        // given up or replaced meanwhile must not fail what came after it. This lock comes before an
+        // operation's own.
+        let retire: @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void = { [weak self, weak operation] failure in
+            guard let self else { return }
+            lock.withLock {
+                if terminalFailure == nil, operation?.isCancelled == false, isCurrent() { terminalFailure = failure }
             }
+        }
+        let settle: PlaybackLoadCompletion = { outcome, admitted in
+            if case .failed = outcome { retire(outcome) }
             resultHandler(outcome, admitted)
         }
         let completion: @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void = { settle($0, nil) }
         lock.lock()
         let refused = terminalFailure
         lock.unlock()
-        if let refused { completion(refused); return CompositePlaybackLoadOperation() }
-        let operation = CompositePlaybackLoadOperation()
+        if let refused { completion(refused); return operation }
         let authorization = authorizer.authorize(range: request.range) { [weak self, weak operation] result in
             guard let self, let operation, !operation.isCancelled else {
                 completion(.cancelled)
@@ -736,11 +759,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
                     // Otherwise retire authorization before route failure feedback can select
                     // another base. The engine owns the next attempt, including its Range or time
                     // offset.
-                    if let self, !ridesOut {
-                        self.lock.lock()
-                        self.terminalFailure = .failed(error: failure, refreshReason: nil)
-                        self.lock.unlock()
-                    }
+                    if !ridesOut { retire(.failed(error: failure, refreshReason: nil)) }
                     let finish: @Sendable () -> Void = { [weak operation] in
                         guard operation?.isCancelled == false else { completion(.cancelled); return }
                         if ridesOut, networkLoss?() == true { return }
@@ -1475,14 +1494,12 @@ private final class RetryingPlaybackLoadOperation: DulcetPlaybackResourceLoadOpe
     }
 
     func completeAttempt(_ outcome: DulcetPlaybackResourceLoadOutcome, admitted: PlaybackAuthority? = nil, generation: UInt64) {
-        lock.lock()
-        guard attemptGeneration == generation else { lock.unlock(); return }
-        lock.unlock()
-        finish(outcome, admitted: admitted)
+        finish(outcome, admitted: admitted, of: generation)
     }
 
-    func finish(_ outcome: DulcetPlaybackResourceLoadOutcome, admitted: PlaybackAuthority? = nil) {
+    func finish(_ outcome: DulcetPlaybackResourceLoadOutcome, admitted: PlaybackAuthority? = nil, of generation: UInt64? = nil) {
         lock.lock()
+        if let generation, generation != attemptGeneration { lock.unlock(); return }
         let completion = completion
         let onFinish = onFinish
         self.completion = nil
@@ -1526,24 +1543,33 @@ private typealias PlaybackLoadCompletion = @Sendable (DulcetPlaybackResourceLoad
 private final class SharedOpeningRead: @unchecked Sendable {
     typealias Completion = @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void
     let range: DulcetPlaybackByteRange
+    /// How the resource already ended, or nil if it may deliver.
+    private let claimDelivery: @Sendable () -> DulcetPlaybackResourceLoadOutcome?
     private let lock = NSLock()
     private var waiting: [(id: UUID, completion: Completion)] = []
     private var operation: (any DulcetPlaybackResourceLoadOperation)?
     private var ended = false
     private var kept: (answer: DulcetPlaybackResourceLoadOutcome, admitted: PlaybackAuthority?)?
 
-    init(range: DulcetPlaybackByteRange) { self.range = range }
+    init(range: DulcetPlaybackByteRange, claimDelivery: @escaping @Sendable () -> DulcetPlaybackResourceLoadOutcome?) {
+        self.range = range
+        self.claimDelivery = claimDelivery
+    }
 
     /// Nil when this read already ended and has no bytes to hand out.
     func subscribe(_ completion: @escaping Completion) -> (any DulcetPlaybackResourceLoadOperation)? {
         let id = UUID()
-        let (ended, kept) = lock.withLock {
+        let (ended, kept, operation) = lock.withLock {
             if !self.ended { waiting.append((id, completion)) }
-            return (self.ended, self.kept)
+            return (self.ended, self.kept, self.operation)
         }
         guard ended else { return ProgressivePlaybackSubscription { [weak self] in self?.cancel(id) } }
-        guard let kept, kept.admitted?() ?? true else { return nil }
-        completion(kept.answer)
+        guard let kept, kept.admitted?() ?? true else {
+            // A read that was given up is stopped for sure before the next one starts.
+            operation?.cancel()
+            return nil
+        }
+        completion(claimDelivery() ?? kept.answer)
         return ProgressivePlaybackSubscription {}
     }
 
@@ -1562,11 +1588,14 @@ private final class SharedOpeningRead: @unchecked Sendable {
             return !ended
         }
         guard first else { return }
-        // One at a time: whoever gets the bytes first may cancel the other or see the route go.
+        // One at a time: whoever gets the bytes first may give up the other or the whole song, or see
+        // the route go.
         while let id = lock.withLock({ waiting.first?.id }) {
             var outcome = answer
             if case .loaded = answer, admitted?() == false { outcome = .failed(error: .transport, refreshReason: nil) }
-            take(id)?(outcome)
+            guard let completion = take(id) else { continue }
+            if case .loaded = outcome, let ended = claimDelivery() { outcome = ended }
+            completion(outcome)
         }
     }
 
@@ -1580,7 +1609,7 @@ private final class SharedOpeningRead: @unchecked Sendable {
         guard let completion = take(id) else { return }
         let running = lock.withLock { () -> (any DulcetPlaybackResourceLoadOperation)? in
             guard waiting.isEmpty, !ended else { return nil }
-            defer { ended = true; operation = nil }
+            ended = true
             return operation
         }
         running?.cancel()
