@@ -257,7 +257,7 @@ final class DulcetMacAccountConnectAppTest: XCTestCase {
         XCTAssertEqual(accessibilityLabel(nowPlayingTitle), canaryTitle, "dulcet.now-playing.title rendered text")
         print(
             "MACOS SEARCH UI OBSERVED source=reader query=typed ranks=\(observedLabels)"
-                + " result-count=\(resultTable.numberOfRows) activated-rank=\(canaryRank) activation=return"
+                + " result-count=\(observedLabels.count) activated-rank=\(canaryRank) activation=press"
                 + " queue=\(intent.tracks.map(\.title)) start-index=\(startIndex)"
                 + " queue-replacements=\(playback.queueReplacementCount) source=search now-playing=\(canaryTitle)"
         )
