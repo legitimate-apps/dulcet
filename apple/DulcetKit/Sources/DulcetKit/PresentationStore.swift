@@ -417,7 +417,11 @@ public final class DulcetPresentationStore {
     @ObservationIgnored let songSelection = DulcetMacSongSelection()
     /// What the menu bar and the sidebar ask for a playlist, answered by the window's dialogs.
     @ObservationIgnored let playlistDialogs = DulcetMacPlaylistDialogState()
-    /// What the sidebar remembers between launches, installed by the app that keeps it.
+    /// Dulcet's own volume on the Mac.
+    @ObservationIgnored public let playerVolume = DulcetMacPlayerVolume()
+    /// What the player bar has open beside the page.
+    var sidePanel: DulcetMacSidePanel?
+    /// What the window remembers between launches, installed by the app that keeps it.
     @ObservationIgnored public var sidebarMemory: DulcetMacSidebarMemory?
     @ObservationIgnored var hasRestoredSidebar = false
 #endif

@@ -4374,10 +4374,12 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
     }
 
     /// A timed choice fades the level through `setVolume`, pauses at the deadline and puts the
-    /// level back for the next play. Cancelling another one leaves playback alone.
+    /// level back, to the volume set in Dulcet, for the next play. Cancelling another one leaves
+    /// playback alone.
     func testATimedSleepTimerFadesPausesAndRestoresTheLevel() async throws {
         let fixture = makeFixture(tracks: ["a", "b"])
         fixture.controller.sleepTimerTiming = (minute: 40, fade: 500) // 15 "minutes" = 600 ms
+        fixture.controller.setOutputGain(0.25)
         fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
         let first = try await fixture.waitForPrepare(rawID: "a")
         fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
@@ -4396,9 +4398,9 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         let fade = commands[..<pauseIndex].filter { $0.kind == "volume" }.compactMap(\.position)
         XCTAssertFalse(fade.isEmpty, "the level falls before the pause")
         XCTAssertEqual(fade, fade.sorted(by: >), "and only falls")
-        XCTAssertLessThan(try XCTUnwrap(fade.last), 1)
+        XCTAssertLessThan(try XCTUnwrap(fade.last), 0.25)
         let after = commands[(pauseIndex + 1)...].filter { $0.kind == "volume" }.compactMap(\.position)
-        XCTAssertEqual(after, [1], "the level is restored once the music is paused")
+        XCTAssertEqual(after, [0.25], "the level is restored once the music is paused")
         await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.sleepTimer == nil }
         XCTAssertNil(fixture.controller.currentPresentation.nowPlaying?.sleepTimer)
 

@@ -317,6 +317,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private var sleepTicker: Task<Void, Never>?
     /// The gain the sleep fade last set; 1 is the engine's own level.
     private var sleepGain = 1.0
+    /// Dulcet's own volume, which a Mac sets; the sleep fade works under it.
+    private var outputGain = 1.0
 
     convenience init(
         databaseName: String = "dulcet.db",
@@ -2722,7 +2724,16 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func restoreSleepGain() {
         guard sleepGain != 1 else { return }
         sleepGain = 1
-        execute(.setVolume(commandID: commandID("sleep-restore"), volume: 1))
+        applyGain("sleep-restore")
+    }
+
+    func setOutputGain(_ gain: Double) {
+        outputGain = min(1, max(0, gain))
+        applyGain("output-gain")
+    }
+
+    private func applyGain(_ reason: String) {
+        execute(.setVolume(commandID: commandID(reason), volume: outputGain * sleepGain))
     }
 
     private func monotonicMilliseconds() -> Int64 {
@@ -2755,8 +2766,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard sleepCountdown.isRunning else { return nil }
         let gain = sleepCountdown.gain(nowMilliseconds: now)
         if abs(gain - sleepGain) >= 0.01 {
-            sleepGain = gain
-            execute(.setVolume(commandID: commandID("sleep-fade"), volume: min(max(gain, 0), 1)))
+            sleepGain = min(max(gain, 0), 1)
+            applyGain("sleep-fade")
         }
         let remaining = sleepCountdown.remainingMilliseconds(nowMilliseconds: now)?.int64Value ?? 0
         let untilFade = remaining - sleepTimerTiming.fade

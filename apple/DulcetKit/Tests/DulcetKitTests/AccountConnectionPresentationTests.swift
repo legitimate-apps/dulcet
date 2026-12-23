@@ -4312,7 +4312,7 @@ func aFailedTracksBarKeepsOneLineEachAtAnyWidth() {
     playback.publish(failure(entry: "entry:1", attempt: "attempt:1", canSkip: true))
     #expect(store.snapshot.playbackFailed)
     func height(width: CGFloat) -> CGFloat {
-        let host = NSHostingView(rootView: DulcetNowPlayingBar(store: store, style: .compact, onOpen: {})
+        let host = NSHostingView(rootView: DulcetNowPlayingBar(store: store, onOpen: {})
             .environment(store)
             .frame(width: width))
         host.frame = NSRect(x: 0, y: 0, width: width, height: 400)

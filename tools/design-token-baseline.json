@@ -178,10 +178,9 @@
     "apple/DulcetKit/Sources/DulcetKit/DulcetNowPlayingBar.swift": {
       "corner-radius": 3,
       "font-size": 2,
-      "frame": 3,
-      "local-metric": 5,
-      "padding": 2,
-      "stack-spacing": 1
+      "frame": 2,
+      "local-metric": 3,
+      "padding": 2
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetNowPlayingView.swift": {
       "corner-radius": 7,
@@ -210,9 +209,6 @@
       "frame": 5,
       "padding": 10,
       "stack-spacing": 7
-    },
-    "apple/DulcetKit/Sources/DulcetKit/DulcetPlayerVolumeControl.swift": {
-      "stack-spacing": 1
     },
     "apple/DulcetKit/Sources/DulcetKit/DulcetPlaylistViews.swift": {
       "artwork-size": 1,

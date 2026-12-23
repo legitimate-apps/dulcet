@@ -67,6 +67,7 @@ public struct DulcetRootView: View {
                         // The Mac's now-playing bar floats over the detail column as glass, and
                         // the sidebar keeps the window's full height beside it.
                         DulcetDestinationStack(store: store, barPlacement: .detailColumn)
+                            .modifier(DulcetMacSidePanelColumn(store: store))
                     }
                     .navigationSplitViewStyle(.balanced)
                     .dulcetForeground(.primaryTextOnWindow)

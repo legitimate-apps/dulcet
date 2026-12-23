@@ -56,12 +56,19 @@ public final class DulcetMacSidebarMemory {
     private let defaults: UserDefaults
     private static let rowKey = "dulcet.mac.sidebar.row"
     private static let collapsedKey = "dulcet.mac.sidebar.collapsed"
+    private static let panelKey = "dulcet.mac.panel"
 
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     var collapsed: Set<DulcetMacSidebarSection.ID> {
         get { Set((defaults.stringArray(forKey: Self.collapsedKey) ?? []).compactMap(DulcetMacSidebarSection.ID.init)) }
         set { defaults.set(newValue.map(\.rawValue).sorted(), forKey: Self.collapsedKey) }
+    }
+
+    /// Lyrics or Up Next, if one was open beside the page.
+    var sidePanel: DulcetMacSidePanel? {
+        get { defaults.string(forKey: Self.panelKey).flatMap(DulcetMacSidePanel.init) }
+        set { defaults.set(newValue?.rawValue, forKey: Self.panelKey) }
     }
 
     /// The kind of row, what it names, and for a playlist or pinned item the account it belongs to.

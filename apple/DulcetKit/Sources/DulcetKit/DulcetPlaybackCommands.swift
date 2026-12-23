@@ -129,6 +129,18 @@ private struct DulcetPlaybackMenuItems: View {
         }
         .disabled(!state.isEnabled(.cycleRepeat))
 
+#if os(macOS)
+        Divider()
+
+        Button(DulcetStrings.menuVolumeUp) { store.playerVolume.raise() }
+            .keyboardShortcut(.upArrow, modifiers: [.command])
+            .disabled(store.playerVolume.level >= 1)
+
+        Button(DulcetStrings.menuVolumeDown) { store.playerVolume.lower() }
+            .keyboardShortcut(.downArrow, modifiers: [.command])
+            .disabled(store.playerVolume.level <= 0)
+#endif
+
         Divider()
 
         Button(DulcetStrings.seekForward15Seconds) {
