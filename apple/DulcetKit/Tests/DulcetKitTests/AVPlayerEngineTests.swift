@@ -7385,6 +7385,13 @@ struct PlaybackPieceTests {
         #expect(next(1024, slow, 24_000, lead: 9) == 512)
         // At a new place: 128 kbit/s, 256, 320, and what no MP3 has.
         #expect([16_000, 32_000, 40_000, 100_000].map { DulcetPlaybackPieces.first(bytesPerSecond: $0) / 1024 } == [128, 128, 192, 256])
+        // Before the first sound twice the last piece, or more where the link carries it.
+        func unheard(_ kilobytes: Int64, _ link: DulcetPlaybackLink?) -> Int64 {
+            DulcetPlaybackPieces.next(after: kilobytes * 1024, link: link, bytesPerSecond: nil, lead: 0, fromTheTop: true,
+                                      unheard: true) / 1024
+        }
+        #expect([slow, nil].map { unheard(128, $0) } == [256, 256])
+        #expect(unheard(128, quick) == 1024)
         // Nobody listens to it yet, or nothing is known of the link.
         #expect(next(256, slow, nil, fromTheTop: true) == 128)
         #expect(next(256, nil, 24_000, fromTheTop: true) == 128)
@@ -7530,6 +7537,53 @@ struct PlaybackPieceTests {
         let seconds = way.reduce(0) { $0 + DulcetPlaybackLink(wait: 1.4, secondsPerByte: 1 / 97_000).seconds(for: $1.length) }
         #expect(seconds < 90, "\(way.map { $0.length / Self.kilobyte })")
         #expect(questions.withLock { $0 }.allSatisfy { $0 == 0 || $0 >= cover }, "the player reads through the cover in one go")
+    }
+
+    /// The same song while another one plays: its pieces stay small, or one of them could be what a jump in the
+    /// audible song has to wait for. Once it is the one to be heard, they grow.
+    @Test
+    func aPreparedSongReadsItsCoverInSmallPiecesUntilItIsHeard() async throws {
+        let link = PieceLink(wait: 1.4, bytesPerSecond: 97_000), cover: Int64 = 6 * 1024 * Self.kilobyte
+        let first = PieceSong(link, waitsFrom: .max)
+        let second = PieceSong(link, waitsFrom: 1024 * Self.kilobyte, file: PieceSong.silence(behindACoverOf: Int(cover)))
+        let events = PlaybackEventRecorder(), player = AVQueuePlayer(), engine = engine(link, player)
+        defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+        try await play(first, on: engine, events)
+        let next = plan(resource: second.resource, expectedContainer: .mp3, session: "next", attempt: "next")
+        _ = await execute(engine, .preloadNext(commandID: .init("preload"), plan: next))
+        try await waitUntil("the next song did not get that far", engine: engine) { second.waits }
+        let small = second.ranges.filter { $0.start > 0 }
+        #expect(small.count >= 6 && small.allSatisfy { $0.length == 128 * Self.kilobyte }, "\(second.ranges)")
+
+        player.advanceToNextItem()
+        try await waitUntil("the next song did not take over", engine: engine) {
+            events.containsAdvance(old: .init("attempt"), new: next.attemptID)
+        }
+        second.answersEverything()
+        try await waitUntil("the next song did not play", engine: engine) { events.progressBeganAttemptIDs.contains(next.attemptID) }
+        let last = try #require(small.last).start
+        let grown = second.ranges.filter { $0.start > last && $0.start < cover }.map { $0.length / Self.kilobyte }
+        #expect(grown.prefix(4) == [256, 512, 1024, 1024], "\(second.ranges)")
+    }
+
+    /// An M4A can have its index behind the music, with the cover in it. The player asks for it at a place
+    /// of its own, and the song is no nearer to being heard there than at the top.
+    @Test
+    func aLargeCoverInAnIndexAtTheEndComesInGrowingPieces() async throws {
+        let link = PieceLink(wait: 1.4, bytesPerSecond: 97_000), cover = 6 * 1024 * 1024
+        let (file, index) = try await PieceSong.m4a(withACoverOf: cover)
+        let song = PieceSong(link, waitsFrom: .max, file: file, .mp4), events = PlaybackEventRecorder(), engine = engine(link)
+        defer { engine.execute(.release(commandID: .init("release"))) { _ in } }
+        engine.setEventListener { events.append($0) }
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: plan(resource: song.resource, expectedContainer: .mp4)))
+        try await waitUntil("the song did not open", engine: engine, mediaState: { "\(song.ranges)" }) {
+            events.snapshot.contains { if case .ready = $0 { true } else { false } }
+        }
+        // It asks for the index a little before it begins, and once more a little on.
+        let way = song.ranges.filter { $0.start > index - 128 * Self.kilobyte }.map { $0.length / Self.kilobyte }
+        #expect(way.first == 128 && way.count { $0 == 1024 } >= 4, "\(song.ranges)")
+        let seconds = song.ranges.reduce(0) { $0 + DulcetPlaybackLink(wait: 1.4, secondsPerByte: 1 / 97_000).seconds(for: $1.length) }
+        #expect(seconds < 100, "\(song.ranges)")
     }
 
     enum Jump: CaseIterable {
@@ -7681,6 +7735,45 @@ private final class PieceSong: @unchecked Sendable {
         let picture = Data([0]) + Data("image/jpeg".utf8) + Data([0, 3, 0, 0xff, 0xd8, 0xff, 0xe0]) + Data(count: count)
         let frame = Data("APIC".utf8) + Data(bytes(picture.count, bits: 8)) + Data([0, 0]) + picture
         return Data("ID3".utf8) + Data([3, 0, 0]) + Data(bytes(frame.count, bits: 7)) + frame + silence
+    }
+    /// Two minutes of silence as AAC, then room for as much as 320 kbit/s would take, then the index with a
+    /// cover in it, as an app writes a file it does not prepare for the network. With where the index begins.
+    static func m4a(withACoverOf count: Int) async throws -> (file: Data, index: Int64) {
+        func number(_ value: Int) -> Data { withUnsafeBytes(of: UInt32(value).bigEndian) { Data($0) } }
+        func atom(_ name: String, _ body: Data) -> Data { number(body.count + 8) + Data(name.utf8) + body }
+        func atoms(_ data: Data) -> [(name: String, body: Data)] {
+            var found: [(String, Data)] = [], at = data.startIndex
+            while at + 8 <= data.endIndex {
+                var size = data[at..<at + 4].reduce(0) { $0 << 8 | Int($1) }, head = 8
+                if size == 1 { size = data[at + 8..<at + 16].reduce(0) { $0 << 8 | Int($1) }; head = 16 }
+                if size == 0 { size = data.endIndex - at }
+                found.append((String(decoding: data[at + 4..<at + 8], as: UTF8.self), Data(data[at + head..<at + size])))
+                at += size
+            }
+            return found
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try {
+            let audio = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100,
+                AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 128_000])
+            let second = try #require(AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 44_100))
+            second.frameLength = 44_100
+            for _ in 0..<120 { try audio.write(from: second) }
+        }()
+        let written = try Data(contentsOf: url), parts = atoms(written)
+        let index = try #require(parts.first { $0.name == "moov" }).body
+        let cover = atom("data", number(13) + number(0) + Data([0xff, 0xd8, 0xff, 0xe0]) + Data(count: count))
+        let handler = atom("hdlr", number(0) + number(0) + Data("mdirappl".utf8) + Data(count: 9))
+        let tags = atom("udta", atom("meta", number(0) + handler + atom("ilst", atom("covr", cover))))
+        let moov = atoms(index).filter { $0.name != "udta" }.reduce(into: Data()) { $0 += atom($1.name, $1.body) } + tags
+        // What was the index is free space now. Nothing before it moves, so the places it names stay right.
+        var file = written
+        let old = try #require(file.range(of: Data("moov".utf8), options: parts.last?.name == "moov" ? .backwards : []))
+        file.replaceSubrange(old, with: Data("free".utf8))
+        file += atom("free", Data(count: 4_800_000))
+        let place = Int64(file.count)
+        return (file + atom("moov", moov), place)
     }
     /// 320 kbit/s for 130 s.
     static let loudSilence: Data = {
@@ -7850,6 +7943,7 @@ private final class RangeCheck: DulcetPlaybackResponseValidating {
         }
         let signature = switch expectedContainer {
         case .flac: response.body.starts(with: Data("fLaC".utf8))
+        case .mp4: response.body.dropFirst(4).starts(with: Data("ftyp".utf8))
         default: response.body.starts(with: Data("ID3".utf8)) || response.body.starts(with: [0xff, 0xfb])
         }
         guard !requiresAudioSignature || signature else { return .rejected(error: .undecodable, refreshReason: nil) }

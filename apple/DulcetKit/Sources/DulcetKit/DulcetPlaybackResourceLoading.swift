@@ -1112,6 +1112,7 @@ public final class DulcetURLSessionPlaybackResource: NSObject, DulcetProgressive
             receive: receive, bodySnapshot: bodySnapshot, progress: progress, startedAt: now)
         // A promoted item may still have a low-priority task in flight.
         transfersByTask[taskIdentifier]?.measuresSpeed = !prefetch
+        transfersByTask[taskIdentifier]?.isTimed = !playbackPaused
         lock.unlock()
     }
 
@@ -1209,7 +1210,8 @@ struct PlaybackTransfer {
     let progress: (@Sendable () -> Void)?
     private let startedAt: ContinuousClock.Instant
     var answeredAt: ContinuousClock.Instant?
-    /// False once a pause or another network fell into it.
+    /// False once a pause or another network fell into it, and when it began during a pause: the app can
+    /// be asleep then.
     var isTimed = true
 
     /// How long the whole range took, however small or quick it was.
@@ -2008,17 +2010,18 @@ struct DulcetPlaybackPieces: Equatable, Sendable {
     ///   - bytesPerSecond: how fast the song is played; nil for one that is only being prepared, or
     ///     whose duration isn't known yet.
     ///   - lead: seconds until the listener has heard everything handed over; 0 before the music is on.
-    ///   - unheard: the listener waits for the song's first sound, and one piece behind the opening
-    ///     did not bring it. A large cover comes first, and small pieces would only make it take longer.
+    ///   - unheard: the listener waits for the song's first sound, and the first piece behind the opening
+    ///     or at another place did not bring it. A large cover comes first, and small pieces would only
+    ///     make it take longer.
     static func next(after length: Int64, link: DulcetPlaybackLink?, bytesPerSecond: Double?, lead: TimeInterval,
                      fromTheTop: Bool, unheard: Bool = false) -> Int64 {
-        if unheard { return min(largest, length * 2) }
-        guard let link else { return first }
+        let doubled = unheard ? min(largest, length * 2) : first
+        guard let link else { return doubled }
         // The song's own data can start behind a large cover: a quick link fetches that in one go.
         let most = fromTheTop ? largest : min(largest, length * 2)
         let bearable = max(quick, lead - reserve)
         let grown = sizes.last { $0 <= most && link.seconds(for: $0) <= bearable } ?? first
-        return max(grown, bytesPerSecond.map { least(bytesPerSecond: $0, link: link, lead: lead) } ?? first)
+        return max(doubled, grown, bytesPerSecond.map { least(bytesPerSecond: $0, link: link, lead: lead) } ?? first)
     }
 }
 
@@ -2509,9 +2512,11 @@ public final class DulcetAVAssetResourceLoaderDelegate: NSObject, AVAssetResourc
             return
         }
         let lead = context.lead.seconds(at: context.nextOffset, bytesPerSecond: bytesPerSecond, listening)
+        // An M4A's index, with its cover, can be at the end, and the player asks for it there.
+        let isOpening = listening.jumps == 0 && listening.played == 0 && context.nextOffset > opening
         context.pieceLength = DulcetPlaybackPieces.next(after: context.pieceLength, link: pace.link,
             bytesPerSecond: bytesPerSecond, lead: lead, fromTheTop: context.startOffset == 0,
-            unheard: listening.isAudible && listening.played == 0 && context.startOffset == 0 && context.nextOffset > opening)
+            unheard: listening.isAudible && isOpening)
     }
 
     private func fillContentInformation(

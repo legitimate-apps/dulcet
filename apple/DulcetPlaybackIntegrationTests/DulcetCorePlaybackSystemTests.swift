@@ -3052,6 +3052,50 @@ final class DulcetCorePlaybackSystemTests: XCTestCase {
         XCTAssertEqual(fixture.controller.preloadLog.filter { $0 == "advanced" }.count, 1)
     }
 
+    /// The app can be asleep for most of a pause. What was on its way when the pause began, and what is
+    /// asked for during it, says nothing about the link, whether for the paused song or the one behind it.
+    func testNoTransferThatMeetsAPauseIsTimed() async throws {
+        let audio = (0..<100).reduce(into: Data()) { data, _ in data += Data([0xff, 0xfb, 0x90, 0]) + Data(count: 413) }
+        let server = try ProductionPathLoopbackServer(audio: audio, holdStreams: true)
+        addTeardownBlock { server.stop() }
+        let fixture = makeFixture(tracks: ["a", "b"], serverURL: server.baseURL.absoluteString)
+        fixture.engine.keepsResources = true
+        fixture.controller.replaceQueueAndPlay(fixture.intent(startIndex: 0))
+        let first = try await fixture.waitForPrepare(rawID: "a")
+        fixture.emit(.ready(attemptID: first, duration: 120, seekability: .seekable))
+        fixture.emit(.playbackProgressBegan(attemptID: first, wallClock: Date(), mediaPosition: 1))
+        let next = try await fixture.waitForPreload(rawID: "b")
+        let timed = OSAllocatedUnfairLock(initialState: [0, 0]), ended = OSAllocatedUnfairLock(initialState: 0)
+        let songs = try [first, next.attempt].enumerated().map { song, attempt in
+            let plan = fixture.engine.commands.last { $0.attempt == attempt.rawValue }
+            let resource = try XCTUnwrap(plan?.resource as? any DulcetPlaybackResourceLoading)
+            XCTAssertTrue(resource.observeTransfers { _ in timed.withLock { $0[song] += 1 } })
+            return resource
+        }
+        func read() {
+            for song in songs {
+                _ = song.load(.init(range: .init(start: 0, endInclusive: 4_095), requiresAudioSignature: true)) { outcome in
+                    if case .loaded = outcome { ended.withLock { $0 += 1 } } else { XCTFail("\(outcome)") }
+                }
+            }
+        }
+        read()
+        await fixture.waitFor { server.rangeHeaders.count == 2 }
+        fixture.controller.send(.pause)
+        fixture.emit(.paused(attemptID: first, position: 1))
+        await fixture.waitFor { fixture.controller.currentPresentation.nowPlaying?.isPlaying == false }
+        server.releaseStreams()
+        await fixture.waitFor { ended.withLock { $0 } == 2 }
+        XCTAssertEqual(timed.withLock { $0 }, [0, 0], "on their way when the pause began")
+        read()
+        await fixture.waitFor { ended.withLock { $0 } == 4 }
+        XCTAssertEqual(timed.withLock { $0 }, [0, 0], "asked for during the pause")
+        fixture.controller.send(.play)
+        read()
+        await fixture.waitFor { ended.withLock { $0 } == 6 }
+        XCTAssertEqual(timed.withLock { $0 }, [1, 1], "asked for with the music on again")
+    }
+
     /// A prepared song waits for its reads while the audible one needs the link. Once it is thrown away
     /// nobody listens for them, and nothing else would end them: they end at once, however it went, and so
     /// do those of the reader a FLAC has in front.
