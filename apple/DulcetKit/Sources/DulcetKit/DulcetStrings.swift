@@ -739,6 +739,7 @@ enum DulcetStrings {
     static let readerHome = text("reader.section.home", "Home")
     static let readerAlbums = text("reader.section.albums", "Albums")
     static let readerArtists = text("reader.section.artists", "Artists")
+    static let artistsChooseOne = text("artists.chooseOne", "Select an Artist")
     static let readerGenres = text("reader.section.genres", "Genres")
     static let readerPlaylists = text("reader.section.playlists", "Playlists")
     static let playlistsAll = text("reader.playlists.all", "All Playlists")

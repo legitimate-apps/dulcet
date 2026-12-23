@@ -55,12 +55,22 @@ public final class DulcetMacSidebarMemory {
     private static let rowKey = "dulcet.mac.sidebar.row"
     private static let collapsedKey = "dulcet.mac.sidebar.collapsed"
     private static let panelKey = "dulcet.mac.panel"
+    private static let artistKey = "dulcet.mac.artist"
 
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     var collapsed: Set<DulcetMacSidebarSection.ID> {
         get { Set((defaults.stringArray(forKey: Self.collapsedKey) ?? []).compactMap(DulcetMacSidebarSection.ID.init)) }
         set { defaults.set(newValue.map(\.rawValue).sorted(), forKey: Self.collapsedKey) }
+    }
+
+    /// The artist chosen on the Artists page. Its id means something only on its own account.
+    var artist: DulcetProviderItemID? {
+        get {
+            guard let saved = defaults.stringArray(forKey: Self.artistKey), saved.count == 2 else { return nil }
+            return DulcetProviderItemID(providerInstanceID: saved[1], rawID: saved[0])
+        }
+        set { defaults.set(newValue.map { [$0.rawID, $0.providerInstanceID] }, forKey: Self.artistKey) }
     }
 
     /// Lyrics or Up Next, if one was open beside the page.

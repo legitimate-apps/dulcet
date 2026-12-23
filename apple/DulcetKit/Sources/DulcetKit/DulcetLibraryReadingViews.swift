@@ -2469,26 +2469,7 @@ struct DulcetReaderSimpleListView: View {
 
     var body: some View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
-            let showsIndex = DulcetCatalogIndex.isAvailable(for: query, artistsSort: artistsSort)
-            DulcetReaderPage(
-                title: title,
-                windowModel: model,
-                catalogIndexModel: showsIndex ? model : nil
-            ) { _ in
-#if os(tvOS)
-                if query == .artists { DulcetLibraryCategoryControls(category: "artists", offersArtist: false) }
-#endif
-                DulcetReaderListBody(model: model) { window in
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                            DulcetReaderListRow(item: item, takesFocusOnArrival: index == 0)
-                                .id(item.id)
-                                .dulcetReaderRow(index, in: model)
-                            DulcetTrackListSeparator()
-                        }
-                    }
-                }
-            }
+            page(model)
 #if !os(tvOS)
             .toolbar {
                 if query == .artists {
@@ -2501,6 +2482,41 @@ struct DulcetReaderSimpleListView: View {
                 }
             }
 #endif
+        }
+    }
+
+    @ViewBuilder private func page(_ model: DulcetLibraryWindowModel) -> some View {
+#if os(macOS)
+        if query == .artists, let artists = model.window?.items, !artists.isEmpty {
+            DulcetMacArtistColumns(artists: artists, title: title)
+        } else {
+            list(model)
+        }
+#else
+        list(model)
+#endif
+    }
+
+    private func list(_ model: DulcetLibraryWindowModel) -> some View {
+        let showsIndex = DulcetCatalogIndex.isAvailable(for: query, artistsSort: artistsSort)
+        return DulcetReaderPage(
+            title: title,
+            windowModel: model,
+            catalogIndexModel: showsIndex ? model : nil
+        ) { _ in
+#if os(tvOS)
+            if query == .artists { DulcetLibraryCategoryControls(category: "artists", offersArtist: false) }
+#endif
+            DulcetReaderListBody(model: model) { window in
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
+                        DulcetReaderListRow(item: item, takesFocusOnArrival: index == 0)
+                            .id(item.id)
+                            .dulcetReaderRow(index, in: model)
+                        DulcetTrackListSeparator()
+                    }
+                }
+            }
         }
     }
 }
@@ -3034,6 +3050,8 @@ struct DulcetReaderArtistPage: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 #endif
     let id: DulcetProviderItemID
+    /// The title of the list this page stands beside, which names the window and says what is offline.
+    var listTitle: String? = nil
 
     /// The artist's Play shows Pause while music played from this artist is sounding.
     private var artistTarget: DulcetPlayTarget { .collection(.artist, id) }
@@ -3051,7 +3069,7 @@ struct DulcetReaderArtistPage: View {
     }
 
     private var stackedPage: some View {
-        DulcetReaderScreen(query: .artist(rawID: id.rawID), showsDestinationStatus: true) { model in
+        DulcetReaderScreen(query: .artist(rawID: id.rawID), showsDestinationStatus: listTitle == nil) { model in
           DulcetReaderScreen(query: .artistTopSongs(rawID: id.rawID)) { topSongs in
 #if os(iOS)
             // A phone's artist page opens on the artist's picture, edge to edge, as Music's does.
@@ -3117,7 +3135,8 @@ struct DulcetReaderArtistPage: View {
 #endif
 
     private func readerPage(model: DulcetLibraryWindowModel, topSongs: DulcetLibraryWindowModel) -> some View {
-            DulcetReaderPage(title: model.window?.header?.displayTitle ?? "", keepsTVNavigationBar: false, titleInHeader: true) { width in
+            DulcetReaderPage(title: listTitle ?? model.window?.header?.displayTitle ?? "", keepsTVNavigationBar: false,
+                             titleInHeader: listTitle == nil) { width in
                 if let window = model.window {
                     if let header = window.header {
                         artistHeader(

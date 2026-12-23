@@ -199,6 +199,9 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
     #expect(memory.row(account: "another") == nil, "another account has no such playlist")
     memory.collapsed = [.playlists]
     #expect(DulcetMacSidebarMemory(defaults: defaults).collapsed == [.playlists])
+    let artist = DulcetProviderItemID(providerInstanceID: "server", rawID: "ar-1")
+    memory.artist = artist
+    #expect(DulcetMacSidebarMemory(defaults: defaults).artist == artist, "the artist whose page was open")
 }
 
 @MainActor

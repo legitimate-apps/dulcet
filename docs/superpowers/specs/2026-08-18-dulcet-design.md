@@ -8704,6 +8704,11 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-23 — The Mac shows the artists beside the page of the one chosen (§16.9).** Artists is a list with
+the artist's own page next to it, as in Music. The arrow keys and typed letters move through the names, and
+the page follows once they rest, so the pages passed on the way are not read. The artist chosen is there
+again after another page and after a relaunch. An album opens over both, and Back returns to them.
+
 **2026-12-23 — What is typed on All Playlists hides playlists on that page only (§18.6).** The filter
 applied to every reader of the playlist list, so the Mac's sidebar, Add to Playlist, CarPlay, Siri and
 Android Auto lost the playlists it hid. The page now has a query of its own with the filter. Every other

@@ -335,6 +335,7 @@
 "reader.section.home" = "Home";
 "reader.section.albums" = "Albums";
 "reader.section.artists" = "Artists";
+"artists.chooseOne" = "Select an Artist";
 "reader.section.genres" = "Genres";
 "reader.section.playlists" = "Playlists";
 "reader.playlists.all" = "All Playlists";

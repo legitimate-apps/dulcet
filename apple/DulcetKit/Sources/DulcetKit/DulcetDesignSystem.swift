@@ -28,6 +28,11 @@ enum DulcetSpacing {
 
 enum DulcetMetrics {
     static let sidebarMinWidth: CGFloat = 210
+    /// The Mac's list of artists beside an artist's page.
+    static let macArtistListWidth: CGFloat = 256
+    static let macArtistRowArtworkSize: CGFloat = 36
+    static let macArtistListLargeTextWidth: CGFloat = 340
+    static let macArtistListMinWidth: CGFloat = 180
     static let artworkCornerRadius: CGFloat = 12
     static let denseRowArtworkSize: CGFloat = 28
     static let denseRowSeparatorInset: CGFloat = 36
