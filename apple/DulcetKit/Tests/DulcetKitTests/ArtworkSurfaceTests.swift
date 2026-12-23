@@ -1,10 +1,12 @@
 #if os(macOS)
 import AppKit
+#endif
 import CoreGraphics
 import SwiftUI
 import Testing
 @testable import DulcetKit
 
+#if os(macOS)
 /// A server cover with transparent parts -- Navidrome's own record-without-a-sleeve placeholder
 /// has clear corners -- was drawn over Dulcet's coloured placeholder, which showed through and
 /// read as a broken load. A loaded cover's transparent parts now show the destination surface,
@@ -78,4 +80,119 @@ private func transparentImage(side: Int) throws -> Image {
     let cgImage = try #require(context.makeImage())
     return Image(decorative: cgImage, scale: 1)
 }
+#endif
+
+#if os(macOS) || os(iOS)
+/// A cover gives its picture back when its row leaves the screen and draws it again when the row
+/// returns. While that change was part of the row's layout, a lazy stack with a row at the edge of the
+/// screen dropped the row, laid itself out for the change, took the row back in, and never stopped.
+@Test @MainActor
+func aPictureThatComesOrGoesLaysOutNothingAroundIt() async throws {
+    let picture = PictureUnderTest()
+    let cover = LayoutCount(), control = LayoutCount()
+    // One window each: a stack holding both would ask the cover again whenever the control changed.
+    let windows = [show(CountedLayout(count: cover) { CoverUnderTest(picture: picture) }),
+                   show(CountedLayout(count: control) { PictureInTheLayout(picture: picture) })]
+    defer { windows.forEach { $0.close() } }
+    try await settle(windows, cover, control)
+    #expect(cover.passes > 0)
+    // The first update of a new window lays it out once more, whatever the update was.
+    picture.turns += 1
+    try await settle(windows, cover, control)
+
+    for image in [Image(systemName: "circle"), nil, Image(systemName: "square"), nil] {
+        let (coverBefore, controlBefore, drawnBefore) = (cover.passes, control.passes, picture.coverDrawn)
+        picture.image = image
+        try await settle(windows, cover, control)
+        #expect(picture.coverDrawn > drawnBefore, "the cover did not take up the change")
+        #expect(control.passes > controlBefore, "control: a picture in the layout is laid out again")
+        #expect(cover.passes == coverBefore, "a picture that \(image == nil ? "went" : "came") laid out what holds the cover")
+    }
+}
+
+@MainActor @Observable
+private final class PictureUnderTest {
+    var image: Image?
+    var turns = 0
+    @ObservationIgnored var coverDrawn = 0
+}
+
+private struct CoverUnderTest: View {
+    let picture: PictureUnderTest
+    var body: some View {
+        let _ = (picture.turns, picture.coverDrawn += 1)
+        DulcetArtworkSurface(artwork: DulcetArtwork(seed: "edge", palette: .indigoCoral), size: 48, image: picture.image)
+    }
+}
+
+private struct PictureInTheLayout: View {
+    let picture: PictureUnderTest
+    var body: some View {
+        ZStack {
+            if let image = picture.image { image.resizable() } else { Circle(); Text("none") }
+        }
+        .frame(width: 48, height: 48)
+    }
+}
+
+private final class LayoutCount: @unchecked Sendable { var passes = 0 }
+
+private struct CountedLayout: Layout {
+    let count: LayoutCount
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        count.passes += 1
+        return subviews.first?.sizeThatFits(proposal) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: proposal)
+    }
+}
+
+/// Lays the windows out until neither count has moved for ten turns.
+@MainActor
+private func settle(_ windows: [some HostWindow], _ counts: LayoutCount...) async throws {
+    var (still, last) = (0, [Int]())
+    for _ in 0..<500 where still < 10 {
+        windows.forEach { $0.layOut() }
+        try await Task.sleep(for: .milliseconds(10))
+        let now = counts.map(\.passes)
+        still = now == last ? still + 1 : 0
+        last = now
+    }
+}
+
+@MainActor
+private protocol HostWindow {
+    func layOut()
+}
+
+#if os(macOS)
+extension NSWindow: HostWindow {
+    fileprivate func layOut() { contentView?.layoutSubtreeIfNeeded() }
+}
+
+@MainActor
+private func show(_ view: some View) -> NSWindow {
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.borderless],
+                          backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = NSHostingView(rootView: view)
+    return window
+}
+#else
+extension UIWindow: HostWindow {
+    fileprivate func layOut() { rootViewController?.view.layoutIfNeeded() }
+    fileprivate func close() { isHidden = true }
+}
+
+@MainActor
+private func show(_ view: some View) -> UIWindow {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+    window.rootViewController = UIHostingController(rootView: view)
+    window.isHidden = false
+    return window
+}
+#endif
 #endif
