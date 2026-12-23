@@ -73,10 +73,12 @@ struct DulcetLyricsPanel: View {
         case let .synced(document):
             TimelineView(.periodic(from: .now, by: 0.2)) { context in
                 let position = anchor.position(at: context.date, playing: isPlaying)
+                let gap = DulcetLyricsPresentation.instrumentalGap(in: document, at: position)
                 DulcetSyncedLyrics(
                     document: document,
-                    position: position,
-                    cursor: document.cursor(at: position),
+                    gapIndex: gap,
+                    // Only one thing looks current: while the dots stand, no line is lit.
+                    cursor: gap == nil ? document.cursor(at: position) : document.cursor(at: position).resting,
                     status: DulcetLyricsPresentation.status(model.publication),
                     now: context.date,
                     canSeek: canSeek,
@@ -171,14 +173,16 @@ struct DulcetLyricsClockAnchor: Equatable {
 }
 
 extension DulcetLyricsPresentation {
-    /// A silence long enough to mark with the instrumental indicator: the gap before the next
-    /// sung line runs at least this long (the system player's mark appears on the same order of
-    /// gap; its exact threshold is ASSUMED, not measured).
+    /// A silence long enough to mark with the instrumental indicator: from the end of one line's
+    /// singing to the next line runs at least this long (the system player's mark appears on the
+    /// same order of gap; its exact threshold is ASSUMED, not measured).
     static let instrumentalGapThreshold: Duration = .seconds(4)
 
     /// The index of the line the instrumental indicator sits above at `position`, or nil: the
     /// system player parks its animated dots where the next line will appear during a long
-    /// instrumental. A blank line is itself the mark of a gap (it is drawn as an ellipsis), so a
+    /// instrumental. They wait until the line before has had its time (``sungTime(of:pace:)``): a
+    /// line's start says nothing about its end, and counted from the start nearly every line of a
+    /// slow song drew them while it was still being sung. A blank line is itself the mark of a gap (it is drawn as an ellipsis), so a
     /// gap already holding one asks for no dots, and neither does a gap about to close on a blank
     /// line. Unsynced lyrics never have one. A song ending in silence gets none either: with no
     /// next line there is nothing for the dots to stand in for.
@@ -192,10 +196,27 @@ extension DulcetLyricsPresentation {
               !document.lines[next.index].text.isEmpty else { return nil }
         let previous = timed.last { $0.start <= milliseconds }
         if let previous, document.lines[previous.index].text.isEmpty { return nil }
-        let gapStart = previous?.start ?? 0
-        return next.start - gapStart >= Self.instrumentalGapThreshold.wholeMilliseconds
+        let gapStart = previous.map { $0.start + sungTime(of: document.lines[$0.index].text, pace: document.pace) } ?? 0
+        return milliseconds >= gapStart && next.start - gapStart >= Self.instrumentalGapThreshold.wholeMilliseconds
             ? next.index
             : nil
+    }
+
+    /// How long a line is taken to be sung, in milliseconds: its length at the song's own pace.
+    static func sungTime(of text: String, pace: Int64) -> Int64 {
+        max(2_000, Int64(text.count) * pace)
+    }
+
+    /// Milliseconds a character of this song's lyrics takes, from each line's start to the next: the
+    /// slower lines' pace (three in four are quicker), so that a line stays lit while it is sung.
+    /// Bounded, because a song of few lines and long pauses has no pace to read.
+    static func pace(of lines: [DulcetLyricsLine]) -> Int64 {
+        let paces = zip(lines, lines.dropFirst()).compactMap { line, next -> Int64? in
+            guard !line.text.isEmpty, let start = line.start, let end = next.start, end > start else { return nil }
+            return (end - start).wholeMilliseconds / Int64(line.text.count)
+        }.sorted()
+        guard !paces.isEmpty else { return 250 }
+        return min(400, max(60, paces[(paces.count - 1) * 3 / 4]))
     }
 }
 
@@ -289,8 +310,8 @@ enum DulcetLyricsDimming {
 private struct DulcetSyncedLyrics: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let document: DulcetLyricsDocument
-    /// Media time at this tick; the gap indicator is computed from it.
-    let position: Duration
+    /// The row the instrumental dots stand at, while they stand.
+    let gapIndex: Int?
     let cursor: DulcetLyricsCursor
     let status: String?
     /// The tick's moment; the follow's resume is measured against it, so no timer is needed.
@@ -322,10 +343,6 @@ private struct DulcetSyncedLyrics: View {
 
     private var following: Bool { follow.following(at: now) }
 
-    private var gapIndex: Int? {
-        DulcetLyricsPresentation.instrumentalGap(in: document, at: position)
-    }
-
     var body: some View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
@@ -341,6 +358,7 @@ private struct DulcetSyncedLyrics: View {
                             if gapIndex == index {
                                 DulcetLyricsGapDots(reduceMotion: reduceMotion)
                                     .id(Self.gapDotsID)
+                                    .transition(.opacity)
                             }
                             lineRow(index: index, line: line)
                                 .dynamicTypeSize(...(needsTypeLimit ? DynamicTypeSize.accessibility2 : .accessibility5))
@@ -385,6 +403,11 @@ private struct DulcetSyncedLyrics: View {
                     guard following, index >= 0 else { return }
                     scrollToCurrentLine(proxy: proxy)
                 }
+                // The dots take the lit line's place on the sheet, as it dims above them.
+                .onChange(of: gapIndex) { _, gap in
+                    guard following, gap != nil else { return }
+                    scrollToCurrentLine(proxy: proxy)
+                }
                 // Back to the lit line when the pause runs out.
                 .onChange(of: following) { _, nowFollowing in
                     guard nowFollowing, cursor.index >= 0 else { return }
@@ -413,7 +436,11 @@ private struct DulcetSyncedLyrics: View {
 
     private func scrollToCurrentLine(proxy: ScrollViewProxy) {
         withAnimation(reduceMotion ? nil : Self.followAnimation) {
-            proxy.scrollTo(cursor.index, anchor: followAnchor)
+            if gapIndex != nil {
+                proxy.scrollTo(Self.gapDotsID, anchor: followAnchor)
+            } else {
+                proxy.scrollTo(cursor.index, anchor: followAnchor)
+            }
         }
     }
 
@@ -554,7 +581,7 @@ private struct DulcetLyricsGapDots: View {
                     .scaleEffect(active == index ? 1.3 : 1)
             }
         }
-        .dulcetForeground(.secondaryTextOnWindow)
+        .dulcetForeground(.primaryTextOnArtworkTint)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(DulcetStrings.lyricsInstrumental)

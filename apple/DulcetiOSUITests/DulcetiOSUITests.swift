@@ -4448,14 +4448,14 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         let dots = app.descendants(matching: .any)["dulcet.lyrics.instrumental"].firstMatch
         frame("01-open-paused", app)
 
-        // Seek onto line one (0.75 s) with a tap: the line lights and, the next line being 4.5 s
-        // away, the instrumental dots stand where it will appear.
+        // Seek onto line one (0.75 s) with a tap: the line lights and, being sung until the next one
+        // 4.5 s later, stands alone, with no instrumental dots beside it.
         let lineOne = app.staticTexts.matching(NSPredicate(format: "label == %@", "Dulcet synced line one")).firstMatch
         XCTAssertTrue(lineOne.waitForExistence(timeout: 10) && lineOne.isHittable, "Line one must be on screen: " + app.debugDescription)
         lineOne.tap()
         XCTAssertTrue(poll(5, { current.exists && current.label == "Dulcet synced line one" }), "The tap must seek to line one")
-        XCTAssertTrue(dots.waitForExistence(timeout: 5), "The instrumental dots must show in the 4.5 s gap: " + app.debugDescription)
-        frame("02-gap-dots", app)
+        XCTAssertFalse(dots.exists, "No dots while a line is sung: " + app.debugDescription)
+        frame("02-line-one", app)
 
         // Resume and catch the follow spring as line two lights at 5.25 s.
         playerButton("Play")?.tap()

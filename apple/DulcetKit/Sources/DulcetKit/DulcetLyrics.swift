@@ -51,6 +51,9 @@ public struct DulcetLyricsCursor: Sendable, Hashable {
 
     public static let none = DulcetLyricsCursor(index: -1, lastIndex: -1, isInterlude: false)
 
+    /// The same place with no line lit: the instrumental dots are what is current.
+    var resting: DulcetLyricsCursor { DulcetLyricsCursor(index: index, lastIndex: lastIndex, isInterlude: true) }
+
     /// Whether `line` is lit.
     public func contains(_ line: Int) -> Bool {
         !isInterlude && index >= 0 && line >= index && line <= lastIndex
@@ -74,6 +77,8 @@ public struct DulcetLyricsDocument: Sendable, Hashable {
     public let language: String?
     /// Some of the server's layers were too large to keep: say so.
     public let trimmed: Bool
+    /// Milliseconds a character is sung in, for the length of a line whose end no server gives.
+    let pace: Int64
     private let cursorAt: @Sendable (Int64) -> DulcetLyricsCursor
 
     public init(
@@ -87,6 +92,7 @@ public struct DulcetLyricsDocument: Sendable, Hashable {
         self.lines = lines
         self.language = language
         self.trimmed = trimmed
+        pace = synced ? DulcetLyricsPresentation.pace(of: lines) : 0
         cursorAt = cursor
     }
 
