@@ -160,17 +160,14 @@ struct DulcetMyLibraryStatusLines: View {
             DulcetConnectionStatus(indicator: indicator,
                 identifier: deviceOnly ? "dulcet.reader.deviceOnly" : "dulcet.myLibrary.offline",
                 retryIdentifier: deviceOnly ? "dulcet.reader.reconnect" : "dulcet.reader.retry",
-                retry: { dulcetReaderRetry(store) }, accountBannerStyle: .opaque)
+                retry: { dulcetReaderRetry(store) }, accountBannerStyle: .page)
         } else if let error = library.error, library.syncState != "offline", !error.isTransportFailure {
             DulcetDestinationStatus(title: DulcetStrings.myLibraryRefreshFailedTitle,
-                symbol: "exclamationmark.circle", retry: onRetry)
+                symbol: "exclamationmark.circle", floats: DulcetAccountBannerStyle.page == .floating, retry: onRetry)
                 .accessibilityLabel(DulcetStrings.myLibraryRefreshFailed(DulcetStrings.readerErrorPhrase(error)))
-                .dulcetContentMarginPadding()
-                .background(.background, ignoresSafeAreaEdges: [])
+                .modifier(DulcetAccountBannerFrame(style: .page))
         } else if library.syncState == "syncing" {
-            ProgressView()
-                .dulcetContentMarginPadding()
-                .background(.background, ignoresSafeAreaEdges: [])
+            ProgressView().modifier(DulcetAccountBannerFrame(style: .page))
         }
     }
 }
@@ -403,7 +400,7 @@ struct DulcetMyLibrarySectionPage: View {
                 }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
+        .dulcetPageStatus(keepsRoom: section != .playlists) {
             // Playlists is a reader screen with its own status: two statements of one state
             // stacked over it were the offline page's second "You're offline".
             if section != .playlists, let library = store.librarySession?.myLibrary {
@@ -623,7 +620,7 @@ struct DulcetMyLibraryView: View {
             .dulcetForeground(.primaryTextOnWindow)
             .dulcetNavigationTitle(title, keepsTVNavigationBar: true)
             .accessibilityIdentifier("dulcet.myLibrary")
-            .safeAreaInset(edge: .top, spacing: 0) {
+            .dulcetPageStatus {
                 if let library = store.librarySession?.myLibrary {
                     DulcetMyLibraryStatusLines(library: library, onRetry: refresh)
                 }

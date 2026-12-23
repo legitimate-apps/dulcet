@@ -186,6 +186,22 @@ enum DulcetListenNowPicks {
         return row()
     }
 
+    /// A server that has no stations of its own draws the songs of one at random for every reading: the
+    /// same artists in another order, now and then one more or fewer. That is the same card. It keeps
+    /// the songs it was put up with until a reading is mostly about other artists.
+    static func keepingStations(_ shown: [DulcetListenNowPick], in next: [DulcetListenNowPick]) -> [DulcetListenNowPick] {
+        next.map { pick in
+            guard case let .mix(shelf, tracks) = pick.content, [.artistStation, .genreStation].contains(shelf),
+                  let held = shown.first(where: { $0.id == pick.id }), case let .mix(_, heldTracks) = held.content
+            else { return pick }
+            let before = Set(heldTracks.compactMap(\.artistName)), now = Set(tracks.compactMap(\.artistName))
+            guard before.intersection(now).count * 2 > before.union(now).count else { return pick }
+            let fresh = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            return DulcetListenNowPick(reason: held.reason, title: held.title, subtitle: held.subtitle,
+                                       content: .mix(shelf, heldTracks.map { fresh[$0.id] ?? $0 }))
+        }
+    }
+
     /// The albums Home has already shown by the time Hear the Rest or Heavy Rotation comes: every Top
     /// Pick, and the two that each of those shelves above it opens on. Other shelves keep their own order.
     static func shownAbove(_ shelf: DulcetListenNowShelf, picks: [DulcetListenNowPick],
