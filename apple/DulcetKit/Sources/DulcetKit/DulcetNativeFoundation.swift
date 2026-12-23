@@ -104,6 +104,8 @@ struct DulcetReaderNavigationLink: View {
     let symbol: String
     let route: DulcetReaderRoute
     let identifier: String
+    /// How much the page has, at the row's end on iPhone and iPad.
+    var count: Int? = nil
     var body: some View {
 #if os(macOS)
         // The Mac's list keeps a navigation link's row selected after Back, and a click on the row it has
@@ -133,16 +135,33 @@ struct DulcetReaderNavigationLink: View {
                 // At accessibility sizes, give the destination name the whole row.
                 // Inline glyphs can split a single word and leave its continuation
                 // under the icon instead of aligned with the name.
-                Label(title, systemImage: symbol)
-                    .labelStyle(.titleOnly)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Label(title, systemImage: symbol)
+                        .labelStyle(.titleOnly)
+                        .fixedSize(horizontal: false, vertical: true)
+                    countLabel
+                }
             } else {
-                destinationLabel
+                HStack(spacing: DulcetSpacing.xs) {
+                    destinationLabel
+                    Spacer(minLength: 0)
+                    countLabel
+                }
             }
         }
         .accessibilityIdentifier(identifier)
 #endif
     }
+
+#if os(iOS)
+    @ViewBuilder private var countLabel: some View {
+        if let count {
+            Text(count, format: .number)
+                .monospacedDigit()
+                .dulcetForeground(.secondaryTextOnWindow)
+        }
+    }
+#endif
 
     private var destinationLabel: some View {
         Label { Text(title) } icon: {

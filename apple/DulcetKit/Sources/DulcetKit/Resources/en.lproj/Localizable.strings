@@ -455,6 +455,12 @@
 "myLibrary.songs" = "Songs";
 "myLibrary.title" = "My Library";
 "serverLibrary.title" = "Server Library";
+"serverLibrary.new" = "New on the Server";
+"serverLibrary.open" = "Open Server Library";
+"myLibrary.new" = "New in My Library";
+"myLibrary.none.albums" = "No Albums";
+"myLibrary.none.artists" = "No Artists";
+"myLibrary.none.songs" = "No Songs";
 "library.line" = "%1$@ · %2$@";
 "library.showInServer" = "Show in Server Library";
 "library.albumsAndSongs" = "%1$@, %2$@";

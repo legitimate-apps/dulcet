@@ -29,6 +29,12 @@ enum DulcetStrings {
     static func albumsAndSongs(_ albums: String, _ songs: String) -> String { formatted("library.albumsAndSongs", "%1$@, %2$@", albums, songs) }
     static func fold(_ list: String) -> String { formatted("library.fold", "Hide %@", list) }
     static func unfold(_ list: String) -> String { formatted("library.unfold", "Show %@", list) }
+    static let newInMyLibrary = text("myLibrary.new", "New in My Library")
+    static let newOnServer = text("serverLibrary.new", "New on the Server")
+    static let openServerLibrary = text("serverLibrary.open", "Open Server Library")
+    static let noAlbums = text("myLibrary.none.albums", "No Albums")
+    static let noArtists = text("myLibrary.none.artists", "No Artists")
+    static let noSongs = text("myLibrary.none.songs", "No Songs")
     static let loadingAllAlbums = text("reader.loadingAllAlbums", "Loading all albums…")
     static let browseServerAlbums = text("myLibrary.browseServerAlbums", "Browse Server Albums")
     static let browseServerArtists = text("myLibrary.browseServerArtists", "Browse Server Artists")

@@ -1091,7 +1091,7 @@ struct DulcetReaderTile: View {
             .dulcetReaderItemContextMenu(item) { menuOpen = $0 }
             .dulcetReaderQueueDragSource(item)
             .overlay(alignment: .topLeading) {
-                if offersLibraryButtonOnCover, item.kind == .album, let target = item.favouriteTarget {
+                if drawsLibraryButtonOnCover, let target = item.favouriteTarget {
                     DulcetMyLibraryButton(target: target, style: .cover, itemTitle: item.displayTitle)
                         .frame(width: width, height: width, alignment: .bottomTrailing)
                 }
@@ -1106,18 +1106,14 @@ struct DulcetReaderTile: View {
 #endif
     }
 
-    /// A Mac's covers all have it in their corner; a phone's grids have it beside the words.
-    private var offersLibraryButtonOnCover: Bool {
-#if os(macOS)
-        showsLibraryButtonOnCover || showsLibraryQuickAction
-#else
-        showsLibraryButtonOnCover
-#endif
+    /// An album's + stands in the corner of its cover.
+    private var drawsLibraryButtonOnCover: Bool {
+        (showsLibraryButtonOnCover || showsLibraryQuickAction) && item.kind == .album
     }
 
     private var offersLibraryQuickAction: Bool {
 #if os(iOS)
-        showsLibraryQuickAction && store.libraryIsPicked
+        showsLibraryQuickAction && item.kind != .album && store.libraryIsPicked
 #else
         false
 #endif
