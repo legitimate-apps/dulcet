@@ -23,6 +23,7 @@ REPO = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 
 import app_store_connect as asc  # noqa: E402
+from gate_clones import CloneRoot  # noqa: E402
 import release_plan as plan  # noqa: E402
 import verify_release_policy as policy  # noqa: E402
 
@@ -502,16 +503,25 @@ POLICY_INPUTS = [
 COPY_IGNORES = shutil.ignore_patterns("*.png", "*.mp3", "build", ".build", "DerivedData", ".swiftpm", "xcuserdata")
 
 
+def populate_policy_base(root: Path) -> None:
+    """The one base copy of the policy inputs, built once per run and never written to."""
+    for relative in POLICY_INPUTS:
+        source, target = REPO / relative, root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, target, ignore=COPY_IGNORES)
+        else:
+            shutil.copy(source, target)
+
+
+POLICY_CLONES = CloneRoot("dulcet-release-channel-run-")
+POLICY_CLONES.build_base(populate_policy_base)
+
+
 def run_policy(mutate) -> subprocess.CompletedProcess:
-    with tempfile.TemporaryDirectory() as root:
-        for relative in POLICY_INPUTS:
-            source, target = REPO / relative, Path(root, relative)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if source.is_dir():
-                shutil.copytree(source, target, ignore=COPY_IGNORES)
-            else:
-                shutil.copy(source, target)
-        mutate(Path(root))
+    with POLICY_CLONES.case("dulcet-release-policy-") as root:
+        POLICY_CLONES.clone_base(root)
+        mutate(root)
         return subprocess.run([sys.executable, str(POLICY)], cwd=root, capture_output=True, text=True)
 
 
@@ -1092,6 +1102,7 @@ for label, mutate in [
     result = run_policy(mutate)
     expect(result.returncode == 0, f"release policy must accept {label}; stderr={result.stderr!r}")
 
+POLICY_CLONES.assert_base_untouched()
 if failures:
     print("\n".join(f"FAIL {failure}" for failure in failures), file=sys.stderr)
     raise SystemExit(1)
