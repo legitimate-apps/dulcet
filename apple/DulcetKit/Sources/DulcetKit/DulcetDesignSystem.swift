@@ -140,6 +140,7 @@ extension DulcetMetrics {
     static let macSongTableFontSize: CGFloat = 12
     static let macFavoriteTileWidth: CGFloat = 150
     static let macPageHeadingSize: CGFloat = 34
+    static let macPageHeadingLineHeight: CGFloat = 41
     /// How far a page's heading reaches up into the page's margin, to stand as close under the toolbar as Music's.
     static let macPageHeadingRise: CGFloat = 24
     /// A playlist's songs on the Mac, in columns once the page is wide enough: what Artist and Album take of

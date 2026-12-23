@@ -21,13 +21,19 @@ extension View {
 /// "Home", large at the top of its page, as in Music.
 struct DulcetMacPageHeading: View {
     let title: String
-    @ScaledMetric(relativeTo: .largeTitle) private var size = DulcetMetrics.macPageHeadingSize
+    /// What it takes of the page, from the margin to what follows.
+    static var height: CGFloat {
+        if #available(macOS 15, *) {
+            DulcetMetrics.macPageHeadingLineHeight - DulcetMetrics.macPageHeadingRise + DulcetSpacing.md
+        } else { 0 }
+    }
 
     var body: some View {
         // Before macOS 15 a title can't leave the toolbar, and one is enough.
         if #available(macOS 15, *) {
             Text(title)
-                .font(.system(size: size, weight: .bold))
+                .font(.system(size: DulcetMetrics.macPageHeadingSize, weight: .bold))
+                .frame(height: DulcetMetrics.macPageHeadingLineHeight)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.top, -DulcetMetrics.macPageHeadingRise)
                 .padding(.bottom, DulcetSpacing.md)
