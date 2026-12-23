@@ -361,7 +361,7 @@ struct DulcetMyLibrarySectionPage: View {
         switch section {
         case .songs where !library.songs.isEmpty: return AnyView(DulcetMacMyLibrarySongsPage(songs: library.songs, title: title))
         case .albums where !library.albums.isEmpty: return AnyView(DulcetMacMyLibraryAlbumsPage(albums: library.albums))
-        case .recent where !library.albums.isEmpty: return AnyView(DulcetMacMyLibraryAlbumsPage(albums: library.albums, offersFind: false))
+        case .recent where !library.albums.isEmpty: return AnyView(DulcetMacMyLibraryAlbumsPage(albums: library.albums, find: DulcetStrings.findInRecentlyAdded))
         default: return nil
         }
 #else
@@ -443,11 +443,7 @@ struct DulcetMyLibrarySectionPage: View {
         .dulcetPageBarItem(.action, isShown: section == .songs) {
             DulcetMyLibraryShuffle(songs: store.librarySession?.myLibrary.songs ?? [], inToolbar: true)
         }
-        .dulcetPageBarItem(.refresh) {
-            Button(DulcetStrings.myLibraryRefresh, systemImage: "arrow.clockwise", action: refresh)
-                .keyboardShortcut("r", modifiers: .command)
-                .accessibilityIdentifier("dulcet.myLibrary.refresh")
-        }
+        .dulcetMacRefresh(refresh)
 #endif
         .onAppear {
             applySort()

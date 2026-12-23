@@ -255,18 +255,10 @@ struct DulcetMacAlbumsPage: View {
 /// The albums of the person's own library, all of them here: the grid, with the same find field.
 struct DulcetMacMyLibraryAlbumsPage: View {
     let albums: [DulcetReaderItem]
-    var offersFind = true
+    var find = DulcetStrings.findInAlbums
     @State private var text = ""
 
     var body: some View {
-        if offersFind {
-            grid.dulcetMacFind($text, title: DulcetStrings.findInAlbums)
-        } else {
-            grid
-        }
-    }
-
-    private var grid: some View {
         let found = DulcetMacTypedWords(text).find(in: albums)
         return GeometryReader { geometry in
             if found.isEmpty {
@@ -284,6 +276,7 @@ struct DulcetMacMyLibraryAlbumsPage: View {
                 .modifier(DulcetSystemScrollChrome())
             }
         }
+        .dulcetMacFind($text, title: find)
     }
 }
 #endif

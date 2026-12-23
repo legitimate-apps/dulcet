@@ -346,6 +346,7 @@
 "find.songs" = "Find in Songs";
 "find.album" = "Find in Album";
 "find.albums" = "Find in Albums";
+"find.recentlyAdded" = "Find in Recently Added";
 "find.artists" = "Find in Artists";
 "find.playlist" = "Find in Playlist";
 "find.playlists" = "Find in All Playlists";

@@ -179,12 +179,7 @@ final class DulcetMacRatingsAndPlaylistsAppTest: XCTestCase {
             } while !submitted && ContinuousClock.now < deliveryDeadline
             XCTAssertTrue(submitted, "The playlist play must reach server history")
             try await app.selectSidebarRow(identifiedBy: "dulcet.sidebar.listenNow")
-            var refresh: Any?
-            try await waitUntil(timeout: .seconds(15), "Home Refresh must appear") {
-                refresh = app.windowFirstElement { app.identifier($0) == "dulcet.listenNow.refresh" }
-                return refresh != nil
-            }
-            try app.press(try XCTUnwrap(refresh), named: "Home Refresh")
+            try await app.refreshPage()
             try await waitUntil(timeout: .seconds(20), "Home must render the playlist this client just played") {
                 app.windowFirstElement { app.identifier($0) == "dulcet.library.playlist" && (app.label($0) ?? "").hasPrefix(name) } != nil
             }

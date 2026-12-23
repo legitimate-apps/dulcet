@@ -230,7 +230,7 @@ A screen picks a text style; it never sets a point or sp size.
   at most one action.
 - **Content shown, but offline, stale or failed to refresh:** one status per page. Apple:
   `DulcetDestinationStatus` (`DulcetNativeFoundation.swift`), a `Label` with "Try Again" inline as a small
-  bordered button; on Mac, refresh is also a toolbar item with Command-R. Android: one `DulcetNotice` as
+  bordered button; on Mac, refresh is View > Refresh (Command-R), never a button on the page. Android: one `DulcetNotice` as
   the first item inside the scrolling content; TV `TvNotice` in `TvPageNoticeSlot`. A page never draws a
   status per shelf.
 - **Primary action:** Apple uses `DulcetProminentAction` or `.buttonStyle(.dulcetProminent)`

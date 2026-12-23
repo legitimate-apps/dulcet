@@ -54,9 +54,12 @@ public struct DulcetWishlistView: View {
                           ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
                 }
                 .accessibilityIdentifier("wishlist.filters")
+#if !os(macOS)
                 refreshButton
+#endif
             }
         }
+        .dulcetMacRefresh(refresh)
         .onAppear { model.open(); refresh() }
         .onDisappear { model.close() }
         .onChange(of: filter) { _, _ in refresh() }
@@ -146,11 +149,13 @@ public struct DulcetWishlistView: View {
         Toggle(DulcetStrings.wishlistHistory, isOn: $filter.includeFulfilledHistory)
             .fixedSize(horizontal: false, vertical: true)
     }
+#if !os(macOS)
     private var refreshButton: some View {
         Button(DulcetStrings.wishlistRefresh, systemImage: "arrow.clockwise", action: refresh)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("wishlist.refresh")
     }
+#endif
     private func timestamp(_ label: String, _ date: Date) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: DulcetSpacing.xs) {

@@ -232,15 +232,7 @@ struct DulcetRadioView: View {
             if online == true, failure != nil || waitingForNetwork { read() }
         }
         .onDisappear { reads.forEach { $0.cancel() }; reads = [] }
-#if os(macOS)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(DulcetStrings.homeRefresh, systemImage: "arrow.clockwise") { read() }
-                    .keyboardShortcut("r", modifiers: .command)
-                    .accessibilityIdentifier("dulcet.radio.refresh")
-            }
-        }
-#endif
+        .dulcetMacRefresh { read() }
         .accessibilityIdentifier("dulcet.radio")
         .dulcetAccountStatusBar(serverReadFailed: failure != nil && store.librarySession?.isOnline == true)
         .environment(\.dulcetAccountMessageShown, store.readerConnectionIndicator(serverReadFailed: false) != nil)

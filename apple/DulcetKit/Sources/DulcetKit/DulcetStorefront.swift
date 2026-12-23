@@ -146,15 +146,7 @@ struct DulcetStorefrontView: View {
         }
         .dulcetShelfPage(page)
         .refreshable { await page?.refresh() }
-#if os(macOS)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(DulcetStrings.homeRefresh, systemImage: "arrow.clockwise") { Task { await page?.refresh() } }
-                    .keyboardShortcut("r", modifiers: .command)
-                    .accessibilityIdentifier("dulcet.new.refresh")
-            }
-        }
-#endif
+        .dulcetMacRefresh { Task { await page?.refresh() } }
         .accessibilityIdentifier("dulcet.new")
         .dulcetAccountStatusBar(serverReadFailed: page?.serverReadFailed == true, floats: true)
         .environment(\.dulcetAccountMessageShown,
