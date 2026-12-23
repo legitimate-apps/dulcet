@@ -70,7 +70,7 @@ private struct DulcetMacFindField: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .searchable(text: $text, placement: .toolbar, prompt: Text(title))
+            .transformPreference(DulcetMacPageBar.self) { $0.find = .init(text: $text, title: title) }
             .background { DulcetMacToolbarFieldFocus(prompt: title, requests: requests) }
             .onAppear { store.findInPage = DulcetMacFindInPage(id: id, title: title) { requests += 1 } }
             .onDisappear { if store.findInPage?.id == id { store.findInPage = nil } }

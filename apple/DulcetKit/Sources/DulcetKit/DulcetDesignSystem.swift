@@ -243,6 +243,8 @@ extension Color {
     static let dulcetControl = Color(nsColor: .controlBackgroundColor)
     /// The system's grey for a selection while the keyboard is elsewhere.
     static let dulcetUnfocusedSelection = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+    /// What a best match or a recent search stands on: a quiet fill, as a selection's grey was too heavy there.
+    static let dulcetPlate = Color(nsColor: .tertiarySystemFill)
     /// The sidebar's lit row as AppKit draws it, sampled on macOS 27.3. Only its text's contrast is
     /// measured against this; nothing is filled with it.
     static let dulcetSidebarSelection = Color(nsColor: DulcetContrastColor.sidebarSelection)
@@ -372,6 +374,9 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     /// The selected song's row while the keyboard is elsewhere.
     case primaryTextOnUnfocusedSelection = "primary-text/unfocused-selection"
     case secondaryTextOnUnfocusedSelection = "secondary-text/unfocused-selection"
+    /// Search's best matches and recent searches.
+    case primaryTextOnPlate = "primary-text/plate"
+    case secondaryTextOnPlate = "secondary-text/plate"
     /// The lit row of the sidebar.
     case accentTextOnSidebarSelection = "accent-text/sidebar-selection"
 #endif
@@ -404,9 +409,9 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
         case .labelOnAccentFill:
             .dulcetWindow
 #if os(macOS)
-        case .primaryTextOnUnfocusedSelection:
+        case .primaryTextOnUnfocusedSelection, .primaryTextOnPlate:
             .primary
-        case .secondaryTextOnUnfocusedSelection:
+        case .secondaryTextOnUnfocusedSelection, .secondaryTextOnPlate:
             .dulcetSecondaryText
         case .accentTextOnSidebarSelection:
             .dulcetAccent
@@ -450,6 +455,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
 #if os(macOS)
         case .primaryTextOnUnfocusedSelection, .secondaryTextOnUnfocusedSelection:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetUnfocusedSelection)]
+        case .primaryTextOnPlate, .secondaryTextOnPlate:
+            [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetPlate)]
         case .accentTextOnSidebarSelection:
             [AnyShapeStyle(Color.dulcetSidebarSelection)]
 #endif

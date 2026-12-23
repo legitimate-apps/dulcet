@@ -317,7 +317,10 @@ private struct DulcetPlaylistPageContent: View {
 
     private func stackedPage(_ model: DulcetLibraryWindowModel) -> some View {
         listing(model)
-#if !os(tvOS)
+#if os(macOS)
+            .dulcetPageBarItem(.action, isShown: showsEdit(model.window)) { if let window = model.window { editButton(window) } }
+            .dulcetPageBarItem(.more, isShown: model.window?.header != nil) { if let item = model.window?.header { moreMenu(item) } }
+#elseif os(iOS)
             .toolbar {
                 if let window = model.window { pageToolbar(window) }
             }
@@ -447,30 +450,35 @@ private struct DulcetPlaylistPageContent: View {
     /// toolbar items with it, so the page carries them instead of the header.
     @ToolbarContentBuilder
     private func pageToolbar(_ window: DulcetLibraryWindow) -> some ToolbarContent {
-        let item = window.header
-        if let item {
-            if item.isEditable, store.playlistEditor != nil {
-                ToolbarItem(placement: .primaryAction) {
-                    Button(DulcetStrings.playlistEdit) { editing = true }
-                        .disabled(DulcetPlaylistEditContext(window: window, id: id) == nil)
-                        .accessibilityIdentifier("dulcet.playlist.edit")
-#if os(iOS)
-                        // In the label colour the header's content gave it when it carried the toolbar.
-                        .dulcetForeground(.primaryTextOnWindow)
-#endif
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                // Built from a title: a Mac menu with a custom label reached accessibility as
-                // no element at all. This one is a menu button named More.
-                Menu(DulcetStrings.more, systemImage: "ellipsis") {
-                    playlistMenuItems(item)
-                }
-                .dulcetToolbarMenuTint()
-                .accessibilityLabel(DulcetStrings.more)
-                .accessibilityIdentifier("dulcet.playlist.more")
-            }
+        if let item = window.header {
+            if showsEdit(window) { ToolbarItem(placement: .primaryAction) { editButton(window) } }
+            ToolbarItem(placement: .primaryAction) { moreMenu(item) }
         }
+    }
+
+    private func showsEdit(_ window: DulcetLibraryWindow?) -> Bool {
+        window?.header?.isEditable == true && store.playlistEditor != nil
+    }
+
+    private func editButton(_ window: DulcetLibraryWindow) -> some View {
+        Button(DulcetStrings.playlistEdit) { editing = true }
+            .disabled(DulcetPlaylistEditContext(window: window, id: id) == nil)
+            .accessibilityIdentifier("dulcet.playlist.edit")
+#if os(iOS)
+            // In the label colour the header's content gave it when it carried the toolbar.
+            .dulcetForeground(.primaryTextOnWindow)
+#endif
+    }
+
+    private func moreMenu(_ item: DulcetReaderItem) -> some View {
+        // Built from a title: a Mac menu with a custom label reached accessibility as
+        // no element at all. This one is a menu button named More.
+        Menu(DulcetStrings.more, systemImage: "ellipsis") {
+            playlistMenuItems(item)
+        }
+        .dulcetToolbarMenuTint()
+        .accessibilityLabel(DulcetStrings.more)
+        .accessibilityIdentifier("dulcet.playlist.more")
     }
 #endif
 
