@@ -131,24 +131,30 @@ struct DulcetPlaylistsView: View {
 private struct DulcetPlaylistsListPage: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var naming = false
+#if os(iOS)
+    @State private var typed = ""
+#endif
+
+    private var showsCounts: Bool {
+#if os(tvOS)
+        true
+#else
+        false
+#endif
+    }
 
     var body: some View {
         DulcetReaderScreen(query: .playlistsPage, showsDestinationStatus: true) { model in
             DulcetReaderPage(title: DulcetStrings.readerPlaylists) { _ in
+#if os(tvOS)
                 if !isEmptyAndUnfiltered(model.window) {
                     DulcetLibraryCategoryControls(category: "playlists", offersArtist: false)
-                }
-#if !os(tvOS)
-                if store.playlistEditor != nil {
-                    Button(DulcetStrings.playlistNewEllipsis, systemImage: "plus") { naming = true }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("dulcet.playlists.new")
                 }
 #endif
                 DulcetReaderListBody(model: model, emptyState: playlistsEmptyState) { window in
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                            DulcetReaderListRow(item: item, takesFocusOnArrival: index == 0)
+                            DulcetReaderListRow(item: item, showsCounts: showsCounts, takesFocusOnArrival: index == 0)
                                 .dulcetReaderRow(index, in: model)
                             DulcetTrackListSeparator()
                         }
@@ -156,6 +162,23 @@ private struct DulcetPlaylistsListPage: View {
                 }
             }
         }
+#if os(iOS)
+        .dulcetPageBarItem(.action, isShown: store.playlistEditor != nil) {
+            Button(DulcetStrings.playlistNew, systemImage: "plus") { naming = true }
+                .accessibilityIdentifier("dulcet.playlists.new")
+        }
+        .dulcetPageBarItem(.sort) {
+            Menu {
+                DulcetLibraryCategoryControls(category: "playlists", offersArtist: false, menuPresentation: true, offersFilter: false)
+            } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
+            .accessibilityIdentifier("dulcet.library.playlists.sort")
+        }
+        .searchable(text: $typed, placement: .navigationBarDrawer(displayMode: .automatic), prompt: Text(DulcetStrings.findInPlaylists))
+        .onChange(of: typed, initial: true) { _, typed in
+            // Marked as text, so that a name typed here -- "all", "favorites" -- is never a choice.
+            store.librarySession?.setLibraryCategory("playlists", filter: typed.isEmpty ? "all" : "text:" + typed)
+        }
+#endif
         .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate) { name in
             store.playlistEditor?.createPlaylist(named: name, with: nil)
         }
@@ -178,7 +201,9 @@ private struct DulcetPlaylistsListPage: View {
         return DulcetReaderEmptyState(title: DulcetStrings.readerNoPlaylists, hint: DulcetStrings.readerAddPlaylistsHint,
                                       systemImage: "music.note.list")
 #else
-        nil
+        guard typed.isEmpty else { return nil }
+        return DulcetReaderEmptyState(title: DulcetStrings.readerNoPlaylists, hint: nil, systemImage: "music.note.list",
+            action: store.playlistEditor == nil ? nil : DulcetStateAction(DulcetStrings.playlistNew) { naming = true })
 #endif
     }
 }

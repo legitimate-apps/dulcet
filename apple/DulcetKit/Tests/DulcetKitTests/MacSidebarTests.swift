@@ -118,6 +118,35 @@ private let allPlaylists = DulcetReaderRoute.myLibrarySection(.playlists)
 }
 
 @MainActor
+@Test func openingAndFoldingTheSidebarKeepsThePageShowing() {
+    let store = windowStore()
+    store.sidebarBeganListingLibrary(false)
+    let recent = DulcetReaderRoute.myLibrarySection(.recent)
+    let album = DulcetReaderRoute.album(id("a"))
+    store.navigate(to: .library)
+    #expect(store.readerPath.isEmpty, "the tab bar's Library is a page of its own")
+
+    store.sidebarBeganListingLibrary(true)
+    #expect(store.readerPath == [recent])
+    store.sidebarBeganListingLibrary(false)
+    #expect(store.readerPath.isEmpty)
+
+    store.pushReaderPage(songs)
+    store.sidebarBeganListingLibrary(true)
+    #expect(store.readerPath == [songs], "a page the sidebar lists becomes its row")
+    store.sidebarBeganListingLibrary(false)
+    #expect(store.readerPath == [songs])
+
+    store.resetReaderNavigation()
+    store.pushReaderPage(album)
+    store.sidebarBeganListingLibrary(true)
+    #expect(store.readerPath == [recent, album], "any other page stands on Recently Added")
+    #expect(store.canGoBackInLibrary)
+    store.sidebarBeganListingLibrary(false)
+    #expect(store.readerPath == [album])
+}
+
+@MainActor
 @Test func theStackNeverEmptiesARow() {
     let store = windowStore()
     store.chooseSidebarRow(.page(albums))

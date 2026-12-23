@@ -146,6 +146,8 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     case listenNowShelf(DulcetListenNowShelf)
     case songs
     case downloaded
+    /// One of the lists Downloaded opens on iPhone and iPad.
+    case downloadedSection(DulcetDownloadedSection)
     /// A My Library section, pushed by the compact Library root's rows.
     case myLibrarySection(DulcetMyLibrarySection)
 #if !os(tvOS)
@@ -289,7 +291,7 @@ public final class DulcetPresentationStore {
             }
         }
     }
-#if os(iOS)
+#if os(macOS) || os(iOS)
     /// The iPad's sidebar opened, or folded into the tab bar, whose Library is a page of its own. The
     /// page showing stays: a row's page is one step into Library there, and Library's own first page
     /// already shows what Recently Added does.

@@ -1219,9 +1219,13 @@ final class DulcetMyLibraryUITests: XCTestCase {
 #else
         activate(downloaded)
 #endif
+#if os(iOS)
+        XCTAssertTrue(app.navigationBars["Downloaded"].firstMatch.waitForExistence(timeout: 20), app.debugDescription)
+#else
         let sectionPicker = app.descendants(matching: .any)["dulcet.downloaded.section"].firstMatch
         XCTAssertTrue(sectionPicker.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Music stored on this device, ready to play offline."].firstMatch.waitForExistence(timeout: 20))
+#endif
         try capture("Library-Depth-Downloaded")
         try select("library")
 #endif

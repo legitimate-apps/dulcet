@@ -638,6 +638,48 @@ extension DulcetPresentationStore {
         read(albums.compactMap(\.trackListQuery)[...], into: [])
     }
 
+    /// The most albums Play on Albums queues. They are read together, so that it starts in one read's time.
+    static let playedAlbumsLimit = 10
+
+    /// The albums of a list one after another, from its first, wherever the list has been moved to.
+    func playAlbums(from model: DulcetLibraryWindowModel, sourceName: String) {
+        guard let window = model.window else { return }
+        if window.leadingOffset == 0 {
+            playAlbums(window.items, sourceName: sourceName)
+        } else {
+            librarySession?.resolveTracks(of: model.query) { [weak self] _, first in
+                self?.playAlbums(first.items, sourceName: sourceName)
+            }
+        }
+    }
+
+    private func playAlbums(_ albums: [DulcetReaderItem], sourceName: String) {
+        let queries = albums.prefix(Self.playedAlbumsLimit).compactMap(\.trackListQuery)
+        var read: [Int: [DulcetTrack]] = [:]
+        for (position, query) in queries.enumerated() {
+            librarySession?.resolveTracks(of: query) { [weak self] tracks, _ in
+                read[position] = tracks
+                guard read.count == queries.count else { return }
+                self?.playReaderTracks(queries.indices.flatMap { read[$0] ?? [] },
+                    sourceKind: .library, sourceID: nil, sourceName: sourceName)
+            }
+        }
+    }
+
+    /// Songs from its first, wherever the list has been moved to.
+    func playSongs(from model: DulcetLibraryWindowModel, sourceName: String) {
+        guard let window = model.window else { return }
+        let play: @MainActor ([DulcetTrack]) -> Void = { [weak self] tracks in
+            guard let first = tracks.first else { return }
+            self?.playSong(first, inSongs: tracks, sourceName: sourceName)
+        }
+        if window.leadingOffset == 0 {
+            play(window.playableTracks)
+        } else {
+            librarySession?.resolveTracks(of: model.query) { tracks, _ in play(tracks) }
+        }
+    }
+
     /// The same per-track download eligibility in every song menu. Known songs can queue
     /// a request offline, and downloaded songs can still be removed.
     func downloadAction(for track: DulcetTrack) -> (() -> Void)? {
@@ -1213,6 +1255,8 @@ struct DulcetReaderListRow: View {
     @Environment(DulcetPresentationStore.self) private var store
     let item: DulcetReaderItem
     var rank: Int? = nil
+    /// How much an artist or a playlist holds, under its name.
+    var showsCounts = true
 #if os(iOS)
     @State private var menuOpen = false
 #endif
@@ -1220,13 +1264,21 @@ struct DulcetReaderListRow: View {
     var takesFocusOnArrival = false
     /// The thumbnail grows with the text, as Music's rows do, so an accessibility-size row is
     /// not a wall of text beside a dot; the cap keeps a row's art from filling a phone.
-    @ScaledMetric(relativeTo: .body) private var scaledArtworkSize = DulcetMetrics.denseRowArtworkSize + 8
+    @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1
 #if os(tvOS)
     private var artworkSize: CGFloat { 72 }
     private let minimumRowHeight: CGFloat = 88
 #else
-    private var artworkSize: CGFloat { min(scaledArtworkSize, 88) }
-    private let minimumRowHeight: CGFloat = 44
+    private var artworkSize: CGFloat { min(unscaledArtworkSize * textScale, DulcetMetrics.rowArtworkMaxSize) }
+    private let minimumRowHeight = DulcetMetrics.rowMinHeight(artwork: false)
+#endif
+
+#if os(iOS)
+    private var unscaledArtworkSize: CGFloat {
+        item.kind == .playlist ? DulcetMetrics.playlistRowArtworkSize : DulcetMetrics.rowArtworkSize
+    }
+#elseif os(macOS)
+    private let unscaledArtworkSize = DulcetMetrics.macArtistRowArtworkSize
 #endif
 
     /// Art to words: from across a room Apple TV needs more air between them than a phone does.
@@ -1325,10 +1377,10 @@ struct DulcetReaderListRow: View {
 
     private var subtitle: String {
         switch item.kind {
-        case .artist: item.albumCount.map(DulcetStrings.artistReleaseCount) ?? ""
+        case .artist: showsCounts ? item.albumCount.map(DulcetStrings.artistReleaseCount) ?? "" : ""
         case .playlist:
             // Whose it is when not the person's, and what has yet to reach the server (§18.6).
-            [item.songCount.map { DulcetStrings.readerCount(.tracks, $0) }, DulcetPlaylistPresentation.status(of: item)]
+            [showsCounts ? item.songCount.map { DulcetStrings.readerCount(.tracks, $0) } : nil, DulcetPlaylistPresentation.status(of: item)]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
         case .genre: DulcetStrings.readerGenreSummary(albums: item.albumCount, songs: item.songCount)
         case .album: item.albumSubtitle
@@ -1994,6 +2046,20 @@ struct DulcetReaderListHeader<Content: View>: View {
     }
 }
 
+/// A page of the library starts with its name large at the left, as Music's do. Left to itself it takes
+/// the small centred name of the root it was opened from.
+struct DulcetLargePageTitle: ViewModifier {
+    @Environment(\.dulcetReaderPage) private var page
+
+    @ViewBuilder func body(content: Content) -> some View {
+#if os(iOS)
+        if page != nil { content.toolbarTitleDisplayMode(.large) } else { content }
+#else
+        content
+#endif
+    }
+}
+
 /// A song-row page hosted in a plain `List` on iOS so row `swipeActions` reach each song, and
 /// forwarding to `DulcetReaderPage` on macOS and tvOS.
 struct DulcetReaderListPage<Content: View>: View {
@@ -2056,6 +2122,7 @@ struct DulcetReaderListPage<Content: View>: View {
             page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport, showsArtworkUnderBar: albumArtwork != nil)
         } else {
             page.dulcetNavigationTitle(title, keepsTVNavigationBar: keepsTVNavigationBar)
+                .modifier(DulcetLargePageTitle())
         }
 #else
         DulcetReaderPage(
@@ -2155,6 +2222,7 @@ struct DulcetReaderPage<Content: View>: View {
             page.dulcetDetailNavigationTitle(title, visible: titleAboveViewport)
         } else {
             page.dulcetNavigationTitle(title, keepsTVNavigationBar: keepsTVNavigationBar)
+                .modifier(DulcetLargePageTitle())
         }
 #endif
     }
@@ -2504,6 +2572,15 @@ struct DulcetReaderAlbumGridView: View {
                         .dulcetForeground(.secondaryTextOnWindow)
                         .accessibilityIdentifier("dulcet.reader.albums.preview")
                 }
+#if os(iOS)
+                if category != nil, model.window?.hasContent == true {
+                    DulcetListPlayActions(identifier: "dulcet.albums") {
+                        store.playAlbums(from: model, sourceName: title)
+                    } shuffle: {
+                        store.librarySession?.shuffleLibrarySongs(using: store)
+                    }
+                }
+#endif
                 DulcetReaderListBody(model: model) { _ in
                     DulcetReaderGrid(model: model, width: width, showsLibraryQuickActions: true)
                 }
@@ -2553,6 +2630,15 @@ struct DulcetReaderSimpleListView: View {
         store.librarySession?.libraryDepth.sorts["artists"] ?? "title"
     }
 
+    /// Music's Artists has the names alone.
+    private var showsCounts: Bool {
+#if os(tvOS)
+        true
+#else
+        query != .artists
+#endif
+    }
+
     var body: some View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
             page(model)
@@ -2592,7 +2678,7 @@ struct DulcetReaderSimpleListView: View {
             DulcetReaderListBody(model: model) { window in
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(window.items.enumerated()), id: \.element.id) { index, item in
-                        DulcetReaderListRow(item: item, takesFocusOnArrival: index == 0)
+                        DulcetReaderListRow(item: item, showsCounts: showsCounts, takesFocusOnArrival: index == 0)
                             .id(item.id)
                             .dulcetReaderRow(index, in: model)
                         DulcetTrackListSeparator()
@@ -2733,7 +2819,12 @@ struct DulcetReaderRouteView: View {
         case let .discoverPage(route): DulcetDiscoverHomeDestination(route: route)
 #endif
         case .songs: DulcetLibrarySongsPage(downloaded: false)
-        case .downloaded: DulcetDownloadedPage()
+#if os(iOS)
+        case .downloaded: DulcetDownloadedRoot()
+        case let .downloadedSection(section): DulcetDownloadedSectionPage(section: section)
+#else
+        case .downloaded, .downloadedSection: DulcetDownloadedPage()
+#endif
         case let .listenNowShelf(shelf): DulcetListenNowShelfPage(shelf: shelf)
         case let .section(section): DulcetReaderSectionView(section: section)
         case let .album(id): DulcetReaderTrackListPage(query: .album(rawID: id.rawID), kind: .album, id: id)
