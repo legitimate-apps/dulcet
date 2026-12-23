@@ -4937,9 +4937,9 @@ private final class FeederRig {
     private(set) var added: [[String]] = []
     private(set) var dropped: [String] = []
 
-    init(feeder: DulcetQueueFeeder = DulcetQueueFeeder()) throws {
+    init(feeder: DulcetQueueFeeder = DulcetQueueFeeder(), mode: DulcetLibraryReaderMode = .connected) throws {
         session = DulcetLibrarySession(factory: factory)
-        session.open(account: readerAccount, mode: .connected)
+        session.open(account: readerAccount, mode: mode)
         reader = try #require(factory.made.first)
         self.feeder = feeder
     }
@@ -5100,12 +5100,12 @@ func anAnswerForAQueueThatIsGoneAddsNothing() async throws {
 
 @Test @MainActor
 func offlineOnlyWhatIsOnTheDeviceGoesInAndTheRestWaits() async throws {
-    let rig = try FeederRig()
-    rig.session.open(account: readerAccount, mode: .deviceOnly)
-    let reader = try #require(rig.factory.made.last)
+    // A session that is already connected does not go offline by being opened again.
+    let rig = try FeederRig(mode: .deviceOnly)
+    #expect(!rig.session.isOnline)
     rig.begin(.songs(.songs), ["a"])
     await rig.queue(["a"], playing: 0)
-    let list = try #require(reader.windows.last)
+    let list = try #require(rig.reader.windows.last)
     let away = item("track", "away", playability: "unavailableOffline")
     list.publish(window([item("track", "a"), away], coverage: "open"))
     await rig.settle()
@@ -5116,7 +5116,7 @@ func offlineOnlyWhatIsOnTheDeviceGoesInAndTheRestWaits() async throws {
 
     rig.begin(.shuffle, ["a"])
     await rig.queue(["a"], playing: 0)
-    #expect(reader.windows.last?.query == .downloaded)
+    #expect(rig.reader.windows.last?.query == .downloaded)
 }
 
 @Test @MainActor
