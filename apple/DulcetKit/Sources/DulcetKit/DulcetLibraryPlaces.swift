@@ -101,8 +101,17 @@ extension EnvironmentValues {
 /// The library a list belongs to, as the first thing in it, so it leaves with the large title.
 struct DulcetLibraryLineRow: View {
     @Environment(\.dulcetLibraryLine) private var line
+    @Environment(\.dulcetReaderPage) private var page
+    let title: String
 
     var body: some View {
+        if page != nil, DulcetLargePageTitle.standsInPage {
+            Text(title)
+                .font(.largeTitle.bold())
+                .accessibilityAddTraits(.isHeader)
+                .dulcetDetailTitleMarker()
+                .padding(.bottom, line == nil ? DulcetSpacing.md : 0)
+        }
         if let line {
             Text(line)
                 .font(.subheadline)

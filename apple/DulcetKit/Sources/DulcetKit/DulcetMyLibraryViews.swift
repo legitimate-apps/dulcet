@@ -374,6 +374,8 @@ struct DulcetMyLibraryCollection: View {
 /// A My Library section pushed on the reader's stack: a compact Library root's rows open these.
 struct DulcetMyLibrarySectionPage: View {
     @Environment(DulcetPresentationStore.self) private var store
+    /// The page's own large title has left the screen.
+    @State private var titleAboveViewport = false
     let section: DulcetMyLibrarySection
 
     private var title: String { section.title }
@@ -403,7 +405,7 @@ struct DulcetMyLibrarySectionPage: View {
         switch section {
         case .songs where !library.songs.isEmpty: return AnyView(DulcetMacMyLibrarySongsPage(songs: library.songs, title: title))
         case .albums where !library.albums.isEmpty: return AnyView(DulcetMacMyLibraryAlbumsPage(albums: library.albums))
-        case .recent where !library.albums.isEmpty: return AnyView(DulcetMacMyLibraryAlbumsPage(albums: library.albums, find: DulcetStrings.findInRecentlyAdded))
+        case .recent where !library.albums.isEmpty: return AnyView(DulcetMacMyLibraryAlbumsPage(albums: library.albums, added: library.albumsAddedAt, find: DulcetStrings.findInRecentlyAdded))
         default: return nil
         }
 #else
@@ -438,7 +440,7 @@ struct DulcetMyLibrarySectionPage: View {
                     let inset = DulcetSpacing.md
                     List {
                         Group {
-                            DulcetLibraryLineRow()
+                            DulcetLibraryLineRow(title: title)
                             if let library = store.librarySession?.myLibrary {
                                 if section == .songs && !library.songs.isEmpty {
                                     let songs = library.songs.compactMap(\.playableTrack).filter { $0.availability == .playable }
@@ -462,6 +464,10 @@ struct DulcetMyLibrarySectionPage: View {
                     .environment(\.defaultMinListRowHeight, 0)
                     .modifier(DulcetListMargins())
                     .modifier(DulcetSystemScrollChrome())
+                    .coordinateSpace(name: "dulcet.detail.scroll")
+                    .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
+                        if bottom.isFinite { titleAboveViewport = bottom < 0 }
+                    }
                     .dulcetRefreshable(store) { refresh() }
 #else
                     ScrollView {
@@ -490,8 +496,8 @@ struct DulcetMyLibrarySectionPage: View {
             }
         }
         .dulcetForeground(.primaryTextOnWindow)
-        .dulcetNavigationTitle(title, keepsTVNavigationBar: section == .songs)
-        .modifier(DulcetLargePageTitle())
+        .modifier(DulcetLargePageTitle(title: title, keepsTVNavigationBar: section == .songs,
+                                       scrolledAway: titleAboveViewport, isNamedInside: section == .playlists))
         .accessibilityIdentifier("dulcet.myLibrary.sectionPage.\(section.rawValue)")
         .dulcetPageBarItem(.sort, isShown: section != .recent && section != .playlists && !isEmpty) {
             Menu {

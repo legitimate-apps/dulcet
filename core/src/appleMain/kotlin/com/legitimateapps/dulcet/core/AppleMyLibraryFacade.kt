@@ -295,6 +295,11 @@ public class AppleMyLibrarySong internal constructor(
     public val trackPeak: Double? = null,
     /** When it was added, or its album where it is in through that alone. Null as for an album. */
     public val addedAtEpochMillis: Long? = null,
+    public val genre: String? = null,
+    /** -1 when unknown. */
+    public val playCount: Long = -1L,
+    /** When this account last played it. */
+    public val playedAtEpochMillis: Long? = null,
 )
 
 /**
@@ -362,6 +367,8 @@ internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = n
             credit?.name, credit?.artistRawId ?: reader?.cache?.artistLinkFor(credit), song.record.durationMilliseconds ?: -1L, song.record.artworkKey, song.pending, song.record.sourceContainer?.appleKind(),
             reader?.trackPlayability(song.record.rawId, downloaded)?.appleKind(), atmos = song.record.atmos,
             trackGainDb = song.record.trackGainDb, trackPeak = song.record.trackPeak, addedAtEpochMillis = song.addedAt,
+            genre = song.record.genre, playCount = song.record.userState.playCount ?: -1L,
+            playedAtEpochMillis = song.record.userState.played?.let(::parseIsoInstantMillis),
         )
     },
     showsEverything = if (availability == MyLibraryAvailability.Unavailable) false else showsEverything,
