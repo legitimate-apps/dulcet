@@ -3910,7 +3910,7 @@ struct DulcetReaderSearchScreen: View {
         results
             // One field in the toolbar for both tabs, with the tabs beside it.
             .environment(\.dulcetShellSearchField, true)
-            .modifier(DulcetMacSearchField(text: $store.searchQuery) { store.librarySession?.rememberSearch(store.searchQuery) })
+            .modifier(DulcetMacSearchField(text: $store.searchQuery) { store.finishTypingSearch() })
             .toolbar {
                 if offersScopes { ToolbarItem(placement: .primaryAction) { scopePicker.fixedSize() } }
             }

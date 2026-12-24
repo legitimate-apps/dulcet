@@ -922,7 +922,7 @@ private struct DulcetCompactShell: View {
 #if DEBUG
             DulcetSearchAnimationCensus.recordIfRequested(submitted: true)
 #endif
-            store.librarySession?.rememberSearch(store.searchQuery)
+            store.finishTypingSearch()
             // Submission ends text input, while the search interface keeps its results.
             // Match the fallback field's explicit resignation with the native search API.
             searchFieldFocused = false

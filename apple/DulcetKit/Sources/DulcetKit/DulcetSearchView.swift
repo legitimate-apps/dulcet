@@ -296,7 +296,7 @@ struct DulcetSearchView: View {
                 .focused($searchFieldFocused)
                 .submitLabel(.search)
                 .onSubmit {
-                    onRememberSearch(searchQuery)
+                    store.finishTypingSearch()
                     searchFieldFocused = false
                 }
                 .onAppear(perform: takeRequestedFocus)
@@ -775,10 +775,18 @@ struct DulcetSearchView: View {
         }
     }
 #else
-    /// On touch the type filters stay above the results, including while the keyboard is up.
+    /// While typing, the words it could become stand over the results; once Search is pressed, the filters do.
+    private var offersWords: Bool { reader != nil && store.isTypingSearch }
+
+    private func search(for words: String) {
+        searchQuery = words
+        store.finishTypingSearch()
+        store.dismissSearchKeyboard()
+    }
+
     private var resultsTable: some View {
         VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
-            searchTypeChips
+            if !offersWords { searchTypeChips }
             if selectedGroup != nil {
                 Text(DulcetStrings.searchResultCount(results.count))
                     .font(.footnote)
@@ -797,6 +805,12 @@ struct DulcetSearchView: View {
             // an album or artist) through onActivateResult. A plain List hosts the rows on iOS so
             // song rows carry their leading Favorite and trailing queue swipe actions.
             List {
+                if offersWords {
+                    DulcetSearchWordRows(words: DulcetSearchWords.offered(for: searchQuery, in: allResults), choose: search)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
                 if heading != nil {
                     pageHeading
                         .listRowInsets(EdgeInsets())
