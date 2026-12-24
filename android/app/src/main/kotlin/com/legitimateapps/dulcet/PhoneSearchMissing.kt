@@ -83,7 +83,8 @@ internal class PhoneSearchMissing(private val elsewhere: PhoneSearchElsewhere, p
         return when (item.kind) {
             "artist" -> ({ elsewhere.openArtist(mbid) })
             "album" -> ({ elsewhere.openAlbum(mbid) })
-            else -> null
+            // A song opens the album it was found on.
+            else -> item.albumTarget?.let { album -> { elsewhere.openAlbum(album.mbid) } }
         }
     }
 }
@@ -188,7 +189,7 @@ internal fun List<DiscoverItem>.restOf(shown: Set<String>): Map<String, Discover
 
 /** The arrow, or what became of it, in a row of Search. */
 @Composable
-internal fun SearchRequest(session: DiscoverWishlistSession, item: DiscoverItem, tag: String, refused: (Boolean) -> Unit) {
+internal fun SearchRequest(session: DiscoverWishlistSession, item: DiscoverItem, tag: String, source: WishSource = WishSource("search", item.id), refused: (Boolean) -> Unit) {
     val publication by session.publication.collectAsState()
     val access = publication?.access
     val wish = publication?.wishes?.firstOrNull { it.isFor(item.target) && !it.isRefused }
@@ -196,7 +197,7 @@ internal fun SearchRequest(session: DiscoverWishlistSession, item: DiscoverItem,
         remove = if (access?.canRemoveWish == true) ({ session.remove(wish.key) { refused(it is DiscoverResult.Failed) } }) else null,
         modifier = Modifier.testTag("search.requested.$tag"))
     else if (access?.canAddWish == true && item.wishable && item.target != null) PhoneRequestButton(item.title, Modifier.testTag("search.request.$tag")) {
-        refused(false); session.add(item, WishSource("search", item.id)) { refused(it is DiscoverResult.Failed) }
+        refused(false); session.add(item, source) { refused(it is DiscoverResult.Failed) }
     }
 }
 

@@ -18,9 +18,6 @@
     "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneDiscover.kt": {
       "dp": 2
     },
-    "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneDiscoverShelves.kt": {
-      "dp": 2
-    },
     "android/app/src/main/kotlin/com/legitimateapps/dulcet/PhoneLibrary.kt": {
       "dp": 33
     },

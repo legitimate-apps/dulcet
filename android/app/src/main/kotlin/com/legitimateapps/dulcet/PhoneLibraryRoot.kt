@@ -144,7 +144,6 @@ internal fun LazyListScope.phoneLibraryDestinations(
     actions: PhoneActions,
     browse: Boolean = false,
     personalLibrary: Boolean = false,
-    discoverAvailable: Boolean = false,
     wishlist: (@Composable () -> Unit)? = null,
 ) {
     val prefix = if (personalLibrary) "mylibrary" else "library"
@@ -153,7 +152,6 @@ internal fun LazyListScope.phoneLibraryDestinations(
             if (wishlist != null) item(key = id) { wishlist() }
             continue
         }
-        if (id == "discover" && !discoverAvailable) continue
         item(key = id) {
             val (label, icon) = when (id) {
                 "playlists" -> R.string.library_view_playlists to DulcetIcons.QueueMusic
@@ -165,10 +163,9 @@ internal fun LazyListScope.phoneLibraryDestinations(
                 "favourites" -> R.string.library_favorites_title to DulcetIcons.Favourite
                 "pinned" -> SharedR.string.library_pinned to LibraryRowIcons.PushPin
                 "recentlyPlayed" -> SharedR.string.library_home_recent to LibraryRowIcons.History
-                "mostPlayed" -> SharedR.string.library_home_frequent to LibraryRowIcons.TrendingUp
-                else -> R.string.library_discover_entry to LibraryRowIcons.Explore
+                else -> SharedR.string.library_home_frequent to LibraryRowIcons.TrendingUp
             }
-            val tag = if (id == "discover") "discover.destination" else "$prefix.view.$id"
+            val tag = "$prefix.view.$id"
             val route = when {
                 personalLibrary && id == "artists" -> "myLibraryArtists"
                 personalLibrary && id == "albums" -> "myLibraryAlbums"

@@ -85,6 +85,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -563,6 +564,8 @@ internal fun AlbumCardVisual(
     moreLabel: String = stringResource(R.string.playlist_track_menu),
     moreInset: Dp = 0.dp,
     captionStatus: (@Composable () -> Unit)? = null,
+    /** What stands on the artwork's lower corner where there is no More. */
+    corner: (@Composable () -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Box {
@@ -578,6 +581,9 @@ internal fun AlbumCardVisual(
                 artwork()
                 if (moreTag != null) CardMoreButton({ menuOpen = true }, moreTag, moreLabel,
                     Modifier.align(Alignment.BottomEnd).padding(end = moreInset, bottom = moreInset))
+                else if (corner != null) Box(Modifier.align(Alignment.BottomEnd).padding(horizontal = DulcetSpacing.xs)) {
+                    CompositionLocalProvider(LocalMarkOnCover provides true) { corner() }
+                }
             }
             Spacer(Modifier.height(DulcetSpacing.s))
             val titleStyle = MaterialTheme.typography.titleSmall

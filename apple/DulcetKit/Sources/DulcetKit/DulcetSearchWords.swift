@@ -15,20 +15,21 @@ struct DulcetSearchWords: Hashable, Identifiable {
         let query = query.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
         guard !query.isEmpty, let first = results.first else { return [] }
         var words: [DulcetSearchWords] = []
-        var seen: Set = [folded(query)]
+        var seen: Set<String> = []
         func offer(_ name: String, evenWithout: Bool = false) {
             let text = plain(name), typed = place(of: query, in: text)
             guard words.count < shown, !text.isEmpty, typed != nil || evenWithout, seen.insert(folded(text)).inserted else { return }
             words.append(DulcetSearchWords(text: text, typed: typed))
         }
         let names = results.prefix(considered).flatMap { result in [result.title] + result.credits.map(\.name) }
-        // What begins with the typed words says more than what has them further on.
+        // A name typed to its end comes first, then what begins with the typed words, then what has them further on.
+        for name in names where folded(plain(name)) == folded(query) { offer(name) }
         for name in names where folded(plain(name)).hasPrefix(folded(query)) { offer(name) }
-        for name in names { offer(name) }
         // An artist's name leads on to their music.
         for result in results.prefix(considered) where result.kind != .artist {
             for name in result.credits.map({ plain($0.name) + " " + plain(result.title) }) where folded(name).hasPrefix(folded(query)) { offer(name) }
         }
+        for name in names { offer(name) }
         // Nothing found has the words in it: they were a slip of the finger, unless a line of the lyrics has them.
         if words.isEmpty, first.lyricLine == nil, !has(first, allOf: query) { offer(first.title, evenWithout: true) }
         return words
