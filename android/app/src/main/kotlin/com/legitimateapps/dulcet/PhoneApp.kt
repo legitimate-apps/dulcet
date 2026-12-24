@@ -189,6 +189,7 @@ internal fun PhoneApp(
             if (playTracks(plays, provider, items, rawId, source)) playerOpen = true
         },
         openPlaylist = { routes += "playlist:$it" },
+        openPlaylistFolder = { routes += "playlistFolder:$it" },
         followPlaylist = { local, server ->
             val index = routes.lastIndexOf("playlist:$local")
             if (index >= 0) routes[index] = "playlist:$server"
@@ -353,6 +354,9 @@ internal fun PhoneApp(
             route?.startsWith("genre:") == true ->
                 GenreScreen(account, library, route.removePrefix("genre:"), playingRawId, actions,
                     myLibrary = myLibrarySession.takeIf { split })
+            route?.startsWith("playlistFolder:") == true -> saved.SaveableStateProvider(route) {
+                PlaylistFolderPage(account, library, route.removePrefix("playlistFolder:"), actions)
+            }
             route?.startsWith("playlist:") == true ->
                 PlaylistScreen(account, library, route.removePrefix("playlist:"), playingRawId, actions)
             route == "discover" -> saved.SaveableStateProvider("discover") {
@@ -477,6 +481,7 @@ internal data class PhoneActions(
     /** A list's playable tracks queued from the one with the id, as a library queue with the name. */
     val playTracks: (List<AndroidLibraryItem>, String, String) -> Unit = { _, _, _ -> },
     val openPlaylist: (String) -> Unit = {},
+    val openPlaylistFolder: (String) -> Unit = {},
     /** A playlist page open on a local id follows the playlist to the server's id once it is made. */
     val followPlaylist: (String, String) -> Unit = { _, _ -> },
     /** A playlist publication, the index of an entry in its items, and shuffle. */
