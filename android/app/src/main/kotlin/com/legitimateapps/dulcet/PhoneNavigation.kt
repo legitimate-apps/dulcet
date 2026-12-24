@@ -24,11 +24,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.legitimateapps.dulcet.shared.R as SharedR
 
-internal const val LISTEN_NOW_LABEL = "Listen Now"
-
 /** The gap Material's navigation bar leaves between its items. The whole-word tests catch a change. */
 private val NAVIGATION_ITEM_GAP = 8.dp
-private const val NAVIGATION_TAB_COUNT = 4
+private const val NAVIGATION_TAB_COUNT = 5
 /** Items round to whole pixels, so each can be up to this much narrower than an exact share. */
 private val NAVIGATION_ROUNDING_SLACK = 1.dp
 // Keeps the longest label 4 dp from the bar's edge and from the next label.
@@ -37,7 +35,7 @@ private const val NAVIGATION_LINE_HEIGHT = 1.25f
 private const val NAVIGATION_SIZE_STEP_SP = 0.5f
 
 /**
- * One type size across all four labels: the font scale honoured as far as the widest word allows on
+ * One type size across all five labels: the font scale honoured as far as the widest word allows on
  * one line, and never smaller than the unscaled size. Derived from the bar's width rather than each
  * item's measured width, since items differ by a pixel and would otherwise land on different sizes.
  */
@@ -62,8 +60,8 @@ private fun phoneNavigationLabelSize(): TextUnit {
     val style = LocalTextStyle.current
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
-    val labels = listOf(LISTEN_NOW_LABEL, stringResource(R.string.tab_library),
-        stringResource(SharedR.string.library_browse), stringResource(R.string.tab_search))
+    val labels = listOf(stringResource(R.string.tab_home), stringResource(R.string.tab_library),
+        stringResource(SharedR.string.library_browse), stringResource(R.string.tab_radio), stringResource(R.string.tab_search))
     val insets = NavigationBarDefaults.windowInsets.asPaddingValues()
     val direction = LocalLayoutDirection.current
     val barWidth = LocalConfiguration.current.screenWidthDp.dp -

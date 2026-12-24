@@ -23,8 +23,11 @@ public object DulcetIcons {
         "M17.63 5.84C17.27 5.33 16.67 5 16 5L5 5.01C3.9 5.01 3 5.9 3 7v10c0 1.1.9 1.99 2 1.99L16 19c.67 0 1.27-.33 1.63-.84L22 12l-4.37-6.16z")
     public val PushPin: ImageVector = icon("PushPin",
         "M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z")
+    public val Folder: ImageVector = icon("Folder",
+        "M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z")
     public val QueueMusic: ImageVector = icon("QueueMusic",
         "M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z")
+    public val Home: ImageVector = icon("Home", "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z")
     public val LibraryMusic: ImageVector = icon("LibraryMusic",
         "M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 5h-3v5.5c0 1.38-1.12 2.5-2.5 2.5S10 13.88 10 12.5s1.12-2.5 2.5-2.5c.57 0 1.08.19 1.5.51V5h4v2zM4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6z")
     public val Album: ImageVector = icon("Album",
@@ -95,6 +98,16 @@ public object DulcetIcons {
         "M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5-5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z")
     public val Tune: ImageVector = icon("Tune",
         "M3 17v2h6v-2H3zm0-12v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-8v2h6V5h-6zm-2 6h2V3h-2v8z")
+
+    /** Radio: a mast sending out waves. */
+    public val Radio: ImageVector = icon("Radio",
+        "M12 10c-1.1 0-2 .9-2 2 0 .74.4 1.38 1 1.73V21h2v-7.27c.6-.35 1-.99 1-1.73 0-1.1-.9-2-2-2zM7.76 7.76L6.34 6.34C4.9 7.79 4 9.79 4 12s.9 4.21 2.34 5.66l1.42-1.42C6.67 15.16 6 13.66 6 12s.67-3.16 1.76-4.24zM17.66 6.34l-1.42 1.42C17.33 8.84 18 10.34 18 12s-.67 3.16-1.76 4.24l1.42 1.42C19.1 16.21 20 14.21 20 12s-.9-4.21-2.34-5.66zM4.93 4.93L3.51 3.51C1.34 5.69 0 8.69 0 12s1.34 6.31 3.51 8.49l1.42-1.42C3.12 17.26 2 14.76 2 12s1.12-5.26 2.93-7.07zM20.49 3.51l-1.42 1.42C20.88 6.74 22 9.24 22 12s-1.12 5.26-2.93 7.07l1.42 1.42C22.66 18.31 24 15.31 24 12s-1.34-6.31-3.51-8.49z")
+    /** New to you: a large star with two small ones. */
+    public val Sparkles: ImageVector = icon("Sparkles",
+        "M10 4l2.1 5.9L18 12l-5.9 2.1L10 20l-2.1-5.9L2 12l5.9-2.1zM19 2l.9 2.6 2.6.9-2.6.9L19 9l-.9-2.6-2.6-.9 2.6-.9zM19 15l.9 2.6 2.6.9-2.6.9L19 22l-.9-2.6-2.6-.9 2.6-.9z")
+    /** What comes after everything played: an arrow in a circle. */
+    public val ArrowCircle: ImageVector = icon("ArrowCircle",
+        "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm0-9H8v2h4v3l4-4-4-4z")
 
     private fun icon(name: String, path: String): ImageVector =
         ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)

@@ -16,6 +16,10 @@ extension DulcetPresentationStore {
 
     /// A row was clicked, reached with the arrow keys or chosen in the menu bar.
     func chooseSidebarRow(_ row: DulcetMacSidebarRow) {
+#if os(macOS)
+        // Chosen before the library is there, it is what opens then, not the row of the last launch.
+        if readerOwnsLibrary { hasRestoredSidebar = true } else if !hasRestoredSidebar { sidebarMemory?.remember(row) }
+#endif
         if selectedDestination == .nowPlaying, row == sidebarRow {
             leavePlayer()
             return
@@ -26,10 +30,10 @@ extension DulcetPresentationStore {
         }
     }
 
-    /// The lit playlist was deleted, here or somewhere else: All Playlists takes its place.
-    func leaveDeletedPlaylist(before: [DulcetReaderRoute], now: [DulcetReaderRoute]) {
-        guard case let .page(row) = sidebarRow, before.contains(row), !now.contains(row) else { return }
-        openLibraryRow(.myLibrarySection(.playlists), atFirstPage: true)
+    /// The lit playlist was deleted, here or somewhere else: the page that listed it takes its place.
+    func leaveDeletedPlaylist(before: [DulcetReaderRoute: DulcetReaderRoute], now: [DulcetReaderRoute: DulcetReaderRoute]) {
+        guard case let .page(row) = sidebarRow, let page = before[row], now[row] == nil else { return }
+        openLibraryRow(page, atFirstPage: true)
     }
 }
 #endif
@@ -90,6 +94,7 @@ public final class DulcetMacSidebarMemory {
             case .downloaded: ["downloaded"]
             case .wishlist: ["wishlist"]
             case let .playlist(id): ["playlist", id.rawID, id.providerInstanceID]
+            case let .playlistFolder(id): ["playlistFolder", id.rawID, id.providerInstanceID]
             case let .album(id): ["album", id.rawID, id.providerInstanceID]
             case let .artist(id): ["artist", id.rawID, id.providerInstanceID]
             default: nil
@@ -112,6 +117,7 @@ public final class DulcetMacSidebarMemory {
         case "downloaded": return .page(.downloaded)
         case "wishlist": return .page(.wishlist)
         case "playlist": return id.map { .page(.playlist($0)) }
+        case "playlistFolder": return id.map { .page(.playlistFolder($0)) }
         case "album": return id.map { .page(.album($0)) }
         case "artist": return id.map { .page(.artist($0)) }
         default: return nil

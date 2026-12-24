@@ -6,9 +6,17 @@ import SwiftUI
 @MainActor
 @Observable
 final class DulcetMacPlaylistDialogState {
-    var namesNew = false
+    /// The library the new playlist is made for, while its name is asked for.
+    var namesNewIn: DulcetLibraryPlace?
+    /// The folder it goes into.
+    var newPlaylistFolder: String?
     var renames: DulcetReaderItem?
     var addsSongsTo: DulcetProviderItemID?
+    /// The folder a new one is made in, and the playlists that go into it.
+    struct NewFolder { var parent: String?; var playlists: [String] = [] }
+    var namesNewFolder: NewFolder?
+    var renamesFolder: DulcetReaderItem?
+    var deletesFolder: DulcetReaderItem?
 }
 
 /// The window's New Playlist, Rename and Add Songs, for the menu bar and the sidebar. A playlist's own
@@ -17,10 +25,12 @@ struct DulcetMacPlaylistDialogs: ViewModifier {
     let store: DulcetPresentationStore
 
     func body(content: Content) -> some View {
-        @Bindable var dialogs = store.playlistDialogs
+        let dialogs = store.playlistDialogs
         content
-            .dulcetPlaylistNamePrompt(isPresented: $dialogs.namesNew, title: DulcetStrings.playlistNew, initial: "",
-                                      confirm: DulcetStrings.playlistCreate, onSubmit: create)
+            .dulcetPlaylistNamePrompt(
+                isPresented: Binding(get: { dialogs.namesNewIn != nil }, set: { if !$0 { dialogs.namesNewIn = nil; dialogs.newPlaylistFolder = nil } }),
+                title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate
+            ) { [library = dialogs.namesNewIn, folder = dialogs.newPlaylistFolder] name in create(named: name, in: library ?? .myLibrary, folder: folder) }
             .dulcetPlaylistNamePrompt(
                 isPresented: Binding(get: { dialogs.renames != nil }, set: { if !$0 { dialogs.renames = nil } }),
                 title: DulcetStrings.playlistRename, initial: dialogs.renames?.displayTitle ?? "",
@@ -34,13 +44,36 @@ struct DulcetMacPlaylistDialogs: ViewModifier {
                     DulcetPlaylistSongPicker(playlistID: playlist).environment(store)
                 }
             }
+            .dulcetPlaylistNamePrompt(
+                isPresented: Binding(get: { dialogs.namesNewFolder != nil }, set: { if !$0 { dialogs.namesNewFolder = nil } }),
+                title: DulcetStrings.folderNew, field: DulcetStrings.folderName, initial: "", confirm: DulcetStrings.playlistCreate
+            ) { [new = dialogs.namesNewFolder] name in
+                store.librarySession?.playlistFolders?.create(name, in: new?.parent, holding: new?.playlists ?? [])
+            }
+            .dulcetPlaylistNamePrompt(
+                isPresented: Binding(get: { dialogs.renamesFolder != nil }, set: { if !$0 { dialogs.renamesFolder = nil } }),
+                title: DulcetStrings.playlistRename, field: DulcetStrings.folderName, initial: dialogs.renamesFolder?.displayTitle ?? "",
+                confirm: DulcetStrings.playlistRename
+            ) { [renamed = dialogs.renamesFolder] name in
+                if let renamed { store.librarySession?.playlistFolders?.rename(renamed.id.rawID, to: name) }
+            }
+            .alert(DulcetStrings.folderDeleteQuestion(dialogs.deletesFolder?.displayTitle ?? String()),
+                   isPresented: Binding(get: { dialogs.deletesFolder != nil }, set: { if !$0 { dialogs.deletesFolder = nil } }),
+                   presenting: dialogs.deletesFolder) { folder in
+                Button(DulcetStrings.folderDelete, role: .destructive) { store.librarySession?.playlistFolders?.delete(folder.id.rawID) }
+                    .accessibilityIdentifier("dulcet.folder.delete.confirm")
+                Button(DulcetStrings.playlistCancel, role: .cancel) {}
+            } message: { _ in
+                Text(DulcetStrings.folderDeleteKeeps)
+            }
     }
 
     /// Makes the playlist and opens it, as Music does, ready for its first songs.
-    private func create(named name: String) {
+    private func create(named name: String, in library: DulcetLibraryPlace, folder: String?) {
         guard let session = store.librarySession, let account = session.account?.providerInstanceID else { return }
-        session.playlists?.perform(.create(name: name, songs: []), showsResult: true) { result in
+        session.playlists?.perform(.create(name: name, songs: [], inServerLibrary: library == .server), showsResult: true) { result in
             guard result.record == .pending, let playlist = result.localID else { return }
+            if let folder { session.playlistFolders?.put(newPlaylist: playlist, into: folder) }
             store.openLibraryRow(.playlist(DulcetProviderItemID(providerInstanceID: account, rawID: playlist)))
         }
     }

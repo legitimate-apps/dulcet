@@ -17,7 +17,7 @@ import subprocess
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('surface', choices=['phone', 'phone-light', 'phone-dark', 'phone-large', 'phone-font2', 'tv'])
 p.add_argument('output', type=Path)
-p.add_argument('--section', choices=['all', 'navigation', 'main', 'supplement', 'saved', 'details', 'system', 'dulcet', 'states', 'states-mixed', 'states-routes', 'empty', 'connection', 'dialogs'], default='all')
+p.add_argument('--section', choices=['all', 'navigation', 'main', 'supplement', 'saved', 'details', 'system', 'dulcet', 'states', 'states-mixed', 'states-routes', 'states-details', 'states-busy', 'empty', 'connection', 'dialogs'], default='all')
 a = p.parse_args()
 surface = a.surface.split('-')[0]
 modes = a.surface.removeprefix('phone-').replace('font2', 'large') if a.surface.startswith('phone-') else 'light dark large'
@@ -41,7 +41,7 @@ def run(name, command):
             code = 124
     # Later methods reuse the fixture's log directory; preserve this method's diagnostics first.
     logs = Path(command_env['DULCET_DESIGN_TOUR_WORK'])/'logs'
-    if logs.exists() and name != 'dulcet' and not name.startswith('states-'):
+    if logs.exists() and name != 'dulcet':
         shutil.copytree(logs, a.output/name/'diagnostics', dirs_exist_ok=True)
     results.append(dict(tour=name, exitCode=code))
     print(f'DESIGN TOUR {name}: exit={code}', flush=True)
@@ -62,20 +62,11 @@ if surface == 'phone':
     run('system', ['tools/design-tour-android', str(a.output/'system'), '--device', 'phone', '--skip-build', '--modes', modes,
                    '--class', 'com.legitimateapps.dulcet.AndroidEmulatorSystemSurfacesProofTest',
                    '--method', 'mediaBrowserSearchSelectionStartsTheExistingPlayer'])
-    run('dulcet', ['tools/ci/with-discover-wishlist-fixture', '--evidence', str(a.output/'fixture'),
-                   '--', 'tools/design-tour-android-discover', str(a.output/'dulcet'), '--modes', modes])
-    for suffix, method in [
-        ('mixed','shelvesMixedAndCachedOffline'),
-        ('routes','shelvesRoutesAndSourceWishes'),
-    ]:
-        run('states-'+suffix, ['tools/ci/with-discover-wishlist-fixture', '--evidence', str(a.output/('fixture-'+suffix)),
-            '--', 'tools/design-tour-android-discover', str(a.output/('states-'+suffix)), '--modes', modes,
-            '--method', method, '--label-suffix', suffix])
 else:
     run('system', ['tools/design-tour-android', str(a.output/'system'), '--device', 'tv', '--skip-build',
                    '--class', 'com.legitimateapps.dulcet.tv.AndroidTvEmulatorPlaybackConformanceTest',
                    '--method', 'remoteControlledPlaybackSurvivesHomeAndTheServerRecordsExactlyOnePlay'])
     run('dulcet', ['tools/ci/with-discover-wishlist-fixture', '--evidence', str(a.output/'fixture'),
-                   '--', 'tools/design-tour-android-discover', str(a.output/'dulcet'), '--device', 'tv'])
+                   '--', 'tools/design-tour-android-discover', str(a.output/'dulcet')])
 if not results: p.error('section has no tour on this surface')
 raise SystemExit(int(any(r['exitCode'] for r in results)))

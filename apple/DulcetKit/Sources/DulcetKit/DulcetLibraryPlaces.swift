@@ -14,6 +14,7 @@ extension DulcetPresentationStore {
         case .serverSection(.albums): library.server?.albums
         case .serverSection(.songs): library.server?.songs
         case .section(.genres): library.server?.genres
+        case .serverSection(.playlists): library.server?.playlists
         case .myLibrarySection(.artists): library.artists.count
         case .myLibrarySection(.albums): library.albums.count
         case .myLibrarySection(.songs): library.songs.count
@@ -50,6 +51,12 @@ extension DulcetPresentationStore {
         }
         guard let kind, let count = libraryCount(of: route) else { return place.title }
         return DulcetStrings.libraryLine(place.title, DulcetStrings.readerCount(kind, count))
+    }
+
+    /// What Up Next says music from one of the server's lists plays from: the library, or the list itself
+    /// where the server keeps no library of the person's own.
+    func serverSourceName(orList title: String) -> String {
+        myLibraryAvailable ? DulcetLibraryPlace.server.title : title
     }
 
 #if !os(tvOS)
@@ -89,6 +96,11 @@ struct DulcetLibraryLine: ViewModifier {
         content
 #endif
     }
+}
+
+extension EnvironmentValues {
+    /// The song's number on the album being looked at, where the copy here stands on another.
+    @Entry var dulcetNumberOnPage: Int?
 }
 
 #if os(iOS)
@@ -148,7 +160,8 @@ enum DulcetFoldedLists {
     private static let key = "dulcet.mac.sidebar.collapsed"
 
     static var saved: Set<DulcetMacSidebarSection.ID> {
-        get { read(from: .standard) }
+        // The playlists by name start folded: open, they push the server's library out of an iPad's sidebar.
+        get { isChosen ? read(from: .standard) : [.playlists, .serverPlaylists] }
         set { write(newValue, to: .standard) }
     }
 
@@ -156,11 +169,17 @@ enum DulcetFoldedLists {
     static var isChosen: Bool { UserDefaults.standard.object(forKey: key) != nil }
 
     static func read(from defaults: UserDefaults) -> Set<DulcetMacSidebarSection.ID> {
-        Set((defaults.stringArray(forKey: key) ?? []).compactMap(DulcetMacSidebarSection.ID.init))
+        Set((defaults.stringArray(forKey: key) ?? []).compactMap(DulcetMacSidebarSection.ID.init(name:)))
     }
 
     static func write(_ folded: Set<DulcetMacSidebarSection.ID>, to defaults: UserDefaults) {
-        defaults.set(folded.map(\.rawValue).sorted(), forKey: key)
+        defaults.set(folded.map(\.name).sorted(), forKey: key)
+    }
+
+    /// The folders of playlists that were opened in the sidebar, by id. Until then one is closed.
+    static var openFolders: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "dulcet.sidebar.openFolders") ?? []) }
+        set { UserDefaults.standard.set(newValue.sorted(), forKey: "dulcet.sidebar.openFolders") }
     }
 }
 
@@ -169,8 +188,17 @@ extension DulcetPresentationStore {
         if case let .page(route) = row { libraryCount(of: route) } else { nil }
     }
 
+    func isFolded(_ list: DulcetMacSidebarSection.ID) -> Bool {
+        if case let .folder(id) = list { !openFolders.contains(id) } else { foldedLists.contains(list) }
+    }
+
     func fold(_ list: DulcetMacSidebarSection.ID, _ isFolded: Bool) {
-        guard foldedLists.contains(list) != isFolded else { return }
+        guard self.isFolded(list) != isFolded else { return }
+        if case let .folder(id) = list {
+            if isFolded { openFolders.remove(id) } else { openFolders.insert(id) }
+            DulcetFoldedLists.openFolders = openFolders
+            return
+        }
         if isFolded { foldedLists.insert(list) } else { foldedLists.remove(list) }
         DulcetFoldedLists.saved = foldedLists
     }

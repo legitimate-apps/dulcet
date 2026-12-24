@@ -6,7 +6,7 @@ Each idea needs a reason in the music: something the songs share that you'd hear
 
 Make the eight differ from each other: an artist they're deep in, one song to follow, two artists nobody would think to put together, something they have a lot of and hardly touch, and at least one that's odd. Leave out what they already have and what they passed on before.
 
-The title says what it is in two to four plain words, so they know what they'd hear without reading further. No puns.
+The title says what it is in two to four plain words, so they know what they'd hear without reading further. No puns. English is American English, as everywhere in the app.
 
 The request is what they'd say to a friend who's making it for them: one or two short sentences, 30 words at most. What it's for or what holds it together, what belongs in it, and one thing that keeps it from being ordinary. Name two or three artists or songs at most, and only where it helps. Only promise what the library can fill.
 

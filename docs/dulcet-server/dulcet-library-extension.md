@@ -26,6 +26,11 @@ playlists, starred lists and the rest. It always means the item's own row: a son
 through its album does not carry it, in any version. Clients that do not know the extension ignore the attribute,
 as the OpenSubsonic spec requires of unknown fields.
 
+An album whose files another release has replaced gets a new id, and its songs keep theirs. `getAlbum`
+with the old id still answers error 70, with the album that took its place in the error's
+`dulcetReplacedBy`, when there is exactly one and the caller may see it. People's favourites and My
+Library entries have moved to it already.
+
 ## `addToDulcetLibrary`
 
 | Parameter | Repeatable | Meaning |
@@ -169,6 +174,7 @@ What the calling user may do with a playlist is part of every `playlist` element
 | `readonly` | `true` when the caller may not change the songs, otherwise `false`. |
 | `dulcetOwnerName` | The display name of the playlist's maker. Absent when there is none. |
 | `dulcetInLibrary` | `true` when it belongs in the caller's My Library: their own, shared with them by name, or kept with `addToDulcetLibrary`. |
+| `dulcetFolder` | The caller's own folder it is in: see [playlist folders](dulcet-playlist-folders-extension.md). |
 | `dulcetShared` | `true` when somebody else made it and shared it with the caller by name. |
 | `dulcetPeople` | How many people are in it, the maker included. Only from 2 up, and only for the maker and those people. |
 | `dulcetPeopleNames` | The first five of them as `{id, name, me}`, the maker first, then in the order they were added. Present when `dulcetPeople` is; `me` is `true` for the caller and otherwise absent. |
@@ -216,6 +222,16 @@ other ids:
 know; a client reads them from `getPlaylists` by `dulcetInLibrary`. The library clock (`changed`) moves for
 everyone whose playlists in My Library change: kept or let go, made or deleted, shared with them or no longer,
 or taken back from everyone.
+
+`getDulcetLibrary` carries `playlistSet`, a figure over the playlists the caller can see as they are now. It is
+another one after a playlist came, went, was changed or changed library, after the people in one or their names
+changed, and after the caller's own rights did. A client reads `getPlaylists` again then, and not for every album
+added. The figure says nothing else; compare it only with the last one.
+
+Its `server` object carries `albumSet`, made the same way over every album the caller can see: which albums there
+are, and for each its name, artist, year, genre, dates, number of songs and length. It is counted once for each
+finished scan and says nothing of the caller's own plays, stars or library, so a client that holds the whole list
+reads it again only when the figure is another one.
 
 `getDulcetLibrary` carries `publishesPlaylists: true` when the calling account has the right to publish.
 Administrators always have it. For everyone else it is off until an administrator turns it on, over Dulcet

@@ -8,6 +8,12 @@ enum DulcetStrings {
     static let signIn = text("account.signIn", "Sign In")
     static let playbackSettings = text("settings.playback", "Playback")
     static let downloadsStorage = text("settings.downloadsStorage", "Downloads & Storage")
+    static let streamingServices = text("settings.streaming", "Streaming Services")
+    static let streamingNotConnected = text("streaming.notConnected", "Not Connected")
+    static let streamingDisconnect = text("streaming.disconnect", "Disconnect")
+    static let streamingSignInAgain = text("streaming.signInAgain", "Sign In Again")
+    static let streamingHelp = text("streaming.help", "Help")
+    static func streamingConnect(_ service: String) -> String { formatted("streaming.connect", "Connect %@", service) }
     static let serverSettings = text("settings.server", "Server")
     static let serverRequests = text("server.requests", "Requests")
     static let serverSendTo = text("server.requests.sendTo", "Send to")
@@ -25,6 +31,7 @@ enum DulcetStrings {
     static let lidarrWrongKey = text("server.lidarr.wrongKey", "Wrong API key")
     static let lidarrNotLidarr = text("server.lidarr.notLidarr", "That isn't Lidarr")
     static let lidarrTooOld = text("server.lidarr.tooOld", "Lidarr is too old")
+    static let lidarrNoRecycleBin = text("server.lidarr.noRecycleBin", "Set a Recycling Bin in Lidarr first")
     static let lidarrNoAnswer = text("server.lidarr.noAnswer", "No answer")
     static let serverUnmatched = text("server.unmatched", "Needs an Album")
     static let serverAlbumLink = text("server.unmatched.link", "MusicBrainz Album Link")
@@ -156,6 +163,10 @@ enum DulcetStrings {
     static let newTopSongs = text("new.topSongs", "Top Songs")
     static let newChristmas = text("new.christmas", "Christmas")
     static let newHiRes = text("new.hiRes", "In Hi-Res")
+    static let newTopSongsToday = text("new.topSongsToday", "Top Songs Today")
+    static let newTopAlbumsToday = text("new.topAlbumsToday", "Top Albums Today")
+    static let newPopularPlaylists = text("new.popularPlaylists", "Popular Playlists")
+    static let homeSimilarArtists = text("home.similarArtists", "Artists You Might Like")
     static let newNotOnServer = text("new.notOnServer", "Not on Your Server Yet")
     static let newMoreToExplore = text("new.moreToExplore", "More to Explore")
     static let newLabelAlbum = text("new.label.album", "New Album")
@@ -241,6 +252,11 @@ enum DulcetStrings {
     static func playlistDownloading(_ completed: Int, of total: Int) -> String {
         formatted("download.playlist.progress", "Downloading %1$@ of %2$@", groupedNumber(completed), groupedNumber(total))
     }
+    /// The person looking at a playlist several people share, and the first letter on their disc.
+    static let you = text("person.you", "You")
+    /// Said after a song's own words, for the disc at the end of its row.
+    static let playlistAddedByYou = text("playlist.addedBy.you", "added by you")
+    static func playlistAddedBy(_ name: String) -> String { formatted("playlist.addedBy", "added by %@", name) }
     static let playlistDownloadWaiting = text("download.playlist.waiting", "Waiting to Download")
     static let downloadWaitingForWiFi = text("download.state.waitingForWiFi", "Downloads on Wi-Fi")
     static let downloadNow = text("action.download.now", "Download Now")
@@ -588,6 +604,7 @@ enum DulcetStrings {
     static let dolbyAtmos = text("settings.dolbyAtmos.title", "Dolby Atmos")
     static let dolbyAtmosSwitchTitle = text("player.dolbyAtmosSwitch", "Songs with a Dolby Atmos mix")
     static let stereo = text("player.stereo", "Stereo")
+    static let lossless = text("player.lossless", "Lossless")
     static let dolbyAtmosAutomatic = text("settings.dolbyAtmos.automatic", "Automatic")
     static let dolbyAtmosAlwaysOn = text("settings.dolbyAtmos.alwaysOn", "Always On")
     static let dolbyAtmosOff = text("settings.dolbyAtmos.off", "Off")
@@ -723,13 +740,6 @@ enum DulcetStrings {
         volume.formatted(.percent.precision(.fractionLength(0)))
     }
 
-    static func audioFormat(codec: String, sampleRateKilohertz: Double) -> String {
-        let rate = sampleRateKilohertz.formatted(
-            .number.precision(.fractionLength(0...1))
-        )
-        return formatted("player.audioFormat", "%1$@ · %2$@ kHz", codec, rate)
-    }
-
     static func playingOn(_ outputName: String) -> String {
         formatted("player.playingOnOutput", "Playing on %@", outputName)
     }
@@ -798,7 +808,7 @@ enum DulcetStrings {
     static let findInArtists = text("find.artists", "Find in Artists")
     static let findInFavorites = text("find.favorites", "Find in Favorites")
     static let findInPlaylist = text("find.playlist", "Find in Playlist")
-    static let findInPlaylists = text("find.playlists", "Find in All Playlists")
+    static let findInPlaylists = text("find.playlists", "Find in Playlists")
     static let readerGenres = text("reader.section.genres", "Genres")
     static let readerPlaylists = text("reader.section.playlists", "Playlists")
     static let readerFavorites = text("reader.section.favorites", "Favorites")

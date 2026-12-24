@@ -82,6 +82,8 @@ public data class AndroidPlaybackState(
     val sleepTimer: SleepTimerChoice? = null,
     val sleepRemainingMilliseconds: Long? = null,
     val queueConfirmation: AndroidQueueConfirmation? = null,
+    /** The station the queue plays (spec §29.4), or null for every other queue. */
+    val station: AndroidPlayingStation? = null,
 ) {
     val hasSession: Boolean get() = playbackSessionId != null
 }
@@ -171,6 +173,9 @@ public data class AndroidTrack(
     val durationMilliseconds: Long? = null,
     val artworkKey: String? = null,
     val albumRawId: String? = null,
+    /** The streaming service a station plays this song from (spec §29.11), null for the library's own. */
+    val service: String? = null,
+    val isrc: String? = null,
 ) {
     init {
         require(providerInstanceId.isNotBlank())
@@ -244,15 +249,19 @@ public class AndroidPlaybackController internal constructor(
     private var networkAvailable = true
     private val queue = PlaybackQueueController(PersistentQueueStore(store.database), resumes,
         PlaybackIdentitySource { "$it:${UUID.randomUUID()}" }, canPlayItem = { item ->
-            // An explicit selection may be retained while this chosen connection revalidates.
-            // This admits queue identity only; start() still gates every remote request.
-            val reconnecting = serverContact?.isChosen() == true &&
-                heldQueueAuthorization != null &&
-                heldQueueAuthorization == AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
-            val remote = networkAvailable && (serverAvailable || localPlans == null || reconnecting)
-            val local = !remote && localPlans?.isLocallyPlayable(item.rawId) == true
-            remote || local
-        })
+            playsFromServer() || localPlans?.isLocallyPlayable(item.rawId) == true
+        }, deviceSongs = CachedDeviceAutoplaySource(store.database))
+
+    /** Whether the queue may count on the server; without it, only what is on this device plays. */
+    private fun playsFromServer(): Boolean {
+        // An explicit selection may be retained while this chosen connection revalidates.
+        // This admits queue identity only; start() still gates every remote request.
+        val reconnecting = serverContact?.isChosen() == true &&
+            heldQueueAuthorization != null &&
+            heldQueueAuthorization == AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
+        return networkAvailable && (serverAvailable || localPlans == null || reconnecting)
+    }
+
     private var wire = boundaries?.wireTransport?.invoke(account)?.let { PlaybackWireClient(account, it) }
         ?: PlaybackWireClient(account)
     /** The person's streaming quality and the network the service last reported (spec §12.5). */
@@ -382,6 +391,9 @@ public class AndroidPlaybackController internal constructor(
     private val preparedRawIds = mutableMapOf<AttemptId, String>()
     private val localLeases = mutableMapOf<AttemptId, AndroidLocalPlaybackLease>()
 
+    /** Where [item] may be kept while it streams: nowhere for a streaming service's song (spec §29.11). */
+    internal fun streamCache(item: ProviderItemId): AndroidLocalPlaybackSource? = localPlans.takeIf { metadata[item]?.service == null }
+
     private fun preparePlaybackSource(plan: PlaybackPlan, player: Player) {
         (player as? ExoPlayer)?.setWakeMode(androidPlaybackWakeMode(plan, Build.VERSION.SDK_INT))
         preparedRawIds[checkNotNull(plan.androidAttemptId)] = checkNotNull(plan.androidItemId).rawId
@@ -401,7 +413,8 @@ public class AndroidPlaybackController internal constructor(
                 else {
                     val source = ProgressiveMediaSource.Factory(
                         AndroidPlaybackDataSourceFactory(plan, AndroidCachingPlaybackResource(
-                            httpPlaybackResource(plan), plan, localPlans,
+                            httpPlaybackResource(plan), plan,
+                            streamCache(plan.itemId),
                         ).also { streamResources.put(plan.attemptId, it)?.close() }, count,
                             boundedOriginalRecovery = pendingResume?.let { it > 0 && !plan.isTranscoded() } == true,
                         ),
@@ -658,7 +671,8 @@ public class AndroidPlaybackController internal constructor(
             if (closed) return@launch
             if (available) sender.invalidateCapabilities()
             networkAvailable = available
-            if (available) answerAutoplay()
+            queue.deviceSongsChanged()
+            answerAutoplay()
         }
     }
 
@@ -695,9 +709,15 @@ public class AndroidPlaybackController internal constructor(
         selectQueue(tracks, startIndex, source, sourceName, sourceRawId, shuffle)
     }
 
+    /** Replaces the queue with a station's first songs; it asks for more as they run out (spec §29.4). */
+    public fun playStation(start: AndroidStationStart) {
+        selectQueue(start.tracks, 0, AndroidQueueSource.Library, start.title, station = start.station)
+    }
+
     private fun selectQueue(
         tracks: List<AndroidTrack>, startIndex: Int, source: AndroidQueueSource, sourceName: String,
         sourceRawId: String? = null, shuffle: Boolean = false, resolveMetadata: Boolean = false,
+        station: QueueStation? = null,
     ) {
         if (!live()) { android.util.Log.d("DulcetPlayQueue", "refused closed"); return }
         android.util.Log.d("DulcetPlayQueue", "received source=$source tracks=${tracks.size} start=$startIndex contact=${contactOpen()}")
@@ -745,7 +765,7 @@ public class AndroidPlaybackController internal constructor(
                 },
                 QueueSourceContext(kind, sourceRawId?.let { ProviderItemId(account.providerInstanceId, it) },
                     sourceName.ifBlank { source.name }),
-                if (shuffle) null else admittedStartIndex, shuffle))
+                if (shuffle) null else admittedStartIndex, shuffle, station = station))
             android.util.Log.d("DulcetPlayQueue", "accepted entries=${queue.snapshot().entries.size} directive=${transition.startDirective != null} generation=$generation")
             capture(transition.effects)
             captureEdit(queue.setAutoplay(preferences.getBoolean("autoplay", true)))
@@ -1276,7 +1296,25 @@ public class AndroidPlaybackController internal constructor(
         return true
     }
 
+    /** Songs on this device carry on where the server can't be asked (§14.8). */
+    private fun answerAutoplayFromDevice(): Boolean {
+        if (closed || !ownsActiveQueue() || playsFromServer() || autoplayJob != null || !wantsPlay) return false
+        return addAutoplayFromDevice()
+    }
+
+    private fun addAutoplayFromDevice(): Boolean {
+        val answer = queue.answerAutoplayFromDevice { localPlans?.isLocallyPlayable(it.rawId) == true } ?: return false
+        answer.songs.forEach {
+            remember(AndroidTrack(account.providerInstanceId, it.rawId, it.title, it.artistName, it.albumTitle,
+                it.durationMilliseconds, it.artworkKey, it.albumRawId))
+        }
+        captureEdit(answer.transition)
+        publish()
+        return true
+    }
+
     private fun answerAutoplay() {
+        if (answerAutoplayFromDevice()) return
         if (closed || !ownsActiveQueue() || !contactOpen() || !networkAvailable || autoplayAuthenticationRefused || autoplayJob != null) return
         val remaining = autoplayRetryAt - android.os.SystemClock.elapsedRealtime()
         if (remaining > 0) {
@@ -1288,23 +1326,32 @@ public class AndroidPlaybackController internal constructor(
         val request = queue.takeAutoplayRequest() ?: return
         // Start dispatched: publication must finish before an immediate fake transport answers.
         val job = scope.launch(start = CoroutineStart.LAZY) {
+            var stationPage: StationPage? = null
             val tracks = try {
-                boundaries?.autoplayCandidates?.invoke(request.seed.rawId, request.excludedRawIds, request.count)
+                boundaries?.autoplayCandidates?.takeIf { request.station == null }
+                    ?.invoke(request.seed.rawId, request.excludedRawIds, request.count)
                     ?: run {
                         val transport = autoplayTransport ?: KtorLibraryEndpointTransport(
                             LibraryBrowseRequest(account.providerInstanceId, account.normalizedBaseUrl,
                                 account.username, account.password, account.allowLocalHttp),
                             saltSource = null, logSink = null, hostResolver = systemHostResolver(),
                         ).also { autoplayTransport = it }
-                        AutoplayCandidateSource(account.providerInstanceId, transport) {
+                        val authorize = {
                             if (closed || !contactOpen() ||
                                 authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId))
                                 throw CancellationException("autoplay authorization retired")
-                        }.candidates(request.seed.rawId, request.excludedRawIds, request.count).map { track ->
-                                AndroidTrack(track.id.providerInstanceId, track.id.rawId, track.title,
-                                    track.credits.joinToString { it.name }, track.albumTitle,
-                                    track.duration.inWholeMilliseconds, track.artworkKey, track.albumRawId)
-                            }
+                        }
+                        val station = request.station
+                        if (station == null) {
+                            AutoplayCandidateSource(account.providerInstanceId, transport, authorizeRequest = authorize)
+                                .candidates(request.seed.rawId, request.excludedRawIds, request.count)
+                        } else {
+                            // The last artist queued, so the page does not open on them again.
+                            val last = queue.snapshot().entries.lastOrNull()?.let { metadata[it.itemId]?.artist }
+                            RadioSource(account.providerInstanceId, transport, authorizeRequest = authorize)
+                                .songs(station, request.excludedRawIds, request.count, last)
+                                .also { stationPage = it }.songs
+                        }.map(LibraryTrack::toAndroidTrack)
                     }
             } catch (failure: Exception) {
                 // Retired operations cannot change a replacement's quiet period or credentials state.
@@ -1318,6 +1365,9 @@ public class AndroidPlaybackController internal constructor(
                 if (error is DomainError.Auth) autoplayAuthenticationRefused = true
                 if (!closed) queue.releaseAutoplayRequest(request.key)
                 if (failure is CancellationException) throw failure
+                // The player learns that a server is away only from what fails, and this did.
+                if (ownsActiveQueue() && error !is DomainError.Server.Busy && error.automaticRetryFloorMillis() != null)
+                    addAutoplayFromDevice()
                 return@launch
             }
             if (closed || autoplayJob !== coroutineContext[Job] || !networkAvailable || !contactOpen() ||
@@ -1326,9 +1376,12 @@ public class AndroidPlaybackController internal constructor(
                 return@launch
             }
             tracks.forEach(::remember)
-            captureEdit(queue.appendAutoplay(request.key, tracks.map {
+            val items = tracks.map {
                 PlaybackQueueItem(ProviderItemId(it.providerInstanceId, it.rawId), it.durationMilliseconds?.milliseconds, it.albumRawId)
-            }))
+            }
+            val page = stationPage
+            captureEdit(if (page == null) queue.appendAutoplay(request.key, items)
+                else queue.appendStationPage(request.key, items, page.returned, page.session))
             publish()
         }
         autoplayJob = job
@@ -1418,7 +1471,8 @@ public class AndroidPlaybackController internal constructor(
             field("album")?.takeIf { it.isNotBlank() } ?: known?.album,
             duration?.inWholeMilliseconds ?: known?.durationMilliseconds,
             field("coverArt")?.takeIf { it.isNotBlank() } ?: known?.artworkKey,
-            field("albumId") ?: known?.albumRawId)
+            field("albumId") ?: known?.albumRawId,
+            field("dulcetService"), song.streamedIsrc())
         if (authorizesRemoteReply(authorization)) remember(track)
         return Song(container, duration, track)
     }
@@ -1437,7 +1491,7 @@ public class AndroidPlaybackController internal constructor(
         metadata[id] = if (known == null) titled else AndroidTrack(track.providerInstanceId, track.rawId,
             titled.title, track.artist ?: known.artist, track.album ?: known.album,
             track.durationMilliseconds ?: known.durationMilliseconds, track.artworkKey ?: known.artworkKey,
-            track.albumRawId ?: known.albumRawId)
+            track.albumRawId ?: known.albumRawId, track.service ?: known.service, track.isrc ?: known.isrc)
     }
 
     private fun withKnownDuration(track: AndroidTrack): AndroidTrack =
@@ -1844,7 +1898,8 @@ public class AndroidPlaybackController internal constructor(
             autoplayEnabled = snapshot.autoplayEnabled, autoplayActive = snapshot.autoplayActive,
             crossfadeSeconds = crossfadeSeconds, sleepTimer = sleepTimer,
             sleepRemainingMilliseconds = sleepCountdown.remainingMilliseconds(SystemClock.elapsedRealtime()),
-            queueConfirmation = queueConfirmation)
+            queueConfirmation = queueConfirmation,
+            station = snapshot.station?.let { AndroidPlayingStation(AndroidStationKey(it.source.storageValue, it.id), it.title) })
         engine.setCrossfade(snapshot.crossfadeIntoNext.inWholeMilliseconds)
         if (snapshot.crossfadeIntoNext.inWholeMilliseconds == 0L) {
             // An intentional zero boundary (Off or a sleep stop point) cancels this choice.
@@ -2025,6 +2080,8 @@ public class AndroidPlaybackController internal constructor(
                     if (controller.closed) return@launch
                     if (available) controller.sender.invalidateCapabilities()
                     controller.serverAvailable = available
+                    controller.queue.deviceSongsChanged()
+                    if (!available) controller.answerAutoplay()
                 }
             }
         }

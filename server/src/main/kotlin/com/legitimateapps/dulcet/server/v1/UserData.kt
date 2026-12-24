@@ -7,6 +7,7 @@ import com.legitimateapps.dulcet.server.auth.PlaylistAction
 import com.legitimateapps.dulcet.server.auth.PlaylistAnswer
 import com.legitimateapps.dulcet.server.api.markLibraryChanged
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.media.RequestFiles
 import io.ktor.http.ContentType
 import io.ktor.server.application.*
 import io.ktor.server.response.respondOutputStream
@@ -212,6 +213,7 @@ class ApiUserData(private val ctx: ServerContext) {
                 val pl=resource("playlist",id,p)!!; val items=db.read { playlistEntries(id).map { j("entryId" to it.id,"itemId" to it.track,"addedAt" to stamp(it.added)) } }
                 records+=JsonObject(pl+mapOf("kind" to JsonPrimitive("playlist"),"items" to JsonArray(items)))
             }
+            ctx.apiPlaylistFolders.all(p.user.id).forEach { records+=JsonObject(it+j("kind" to "playlistFolder")) }
             ctx.apiUsers.resource(p.user.id)?.let { records+=JsonObject(it+j("kind" to "account")) }
             connection.prepareStatement("SELECT payload FROM api_play WHERE user_id=? AND payload IS NOT NULL ORDER BY started_at,id").use { statement ->
                 statement.setString(1,p.user.id)
@@ -252,7 +254,7 @@ class ApiUserData(private val ctx: ServerContext) {
             (SELECT COALESCE(SUM(t.duration),0) FROM playlist_track pt JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id) AS duration FROM playlist p JOIN user u ON u.id=p.owner_id WHERE p.id=?""",id) { r ->
             val may=ctx.access.playlists.allowed(p.user.id,id); val public=r.bool("public")
             j("id" to id,"type" to "playlist","name" to r.string("name"),"description" to r.stringOrNull("comment"),"owner" to JsonObject(j("id" to r.string("owner_id"),"name" to r.string("owner_name"))+(r.stringOrNull("owner_display")?.let { j("displayName" to it) } ?: j())),"visibility" to if(public) "public" else "private","readOnly" to (PlaylistAction.ChangeSongs !in may),
-                "sharedWithMe" to (PlaylistAction.Leave in may),"permissions" to j("editDetails" to (PlaylistAction.ChangeDetails in may),"changeVisibility" to ((if(public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may),"delete" to (PlaylistAction.Delete in may)),"itemCount" to r.long("item_count"),"durationMs" to (r.double("duration")*1000).toLong(),"createdAt" to stamp(r.long("created")),"updatedAt" to stamp(r.long("changed")),"revision" to ctx.journal.revision("playlist",id)).let { row -> ctx.access.playlists.people(p.user.id,id).takeIf { it.isNotEmpty() }?.let { people -> JsonObject(row+j("peopleCount" to people.size,"people" to people.take(5).map { one -> JsonObject(j("id" to one.id,"name" to one.account)+(one.display?.let { j("displayName" to it) } ?: j())) })) } ?: row }
+                "sharedWithMe" to (PlaylistAction.Leave in may),"permissions" to j("editDetails" to (PlaylistAction.ChangeDetails in may),"changeVisibility" to ((if(public) PlaylistAction.Withdraw else PlaylistAction.Publish) in may),"delete" to (PlaylistAction.Delete in may)),"itemCount" to r.long("item_count"),"durationMs" to (r.double("duration")*1000).toLong(),"createdAt" to stamp(r.long("created")),"updatedAt" to stamp(r.long("changed")),"revision" to ctx.journal.revision("playlist",id)).let { row -> ctx.apiMedia.artworkRef(id,p)?.let { JsonObject(row+j("artwork" to it)) } ?: row }.let { row -> ctx.access.playlists.people(p.user.id,id).takeIf { it.isNotEmpty() }?.let { people -> JsonObject(row+j("peopleCount" to people.size,"people" to people.take(5).map { one -> JsonObject(j("id" to one.id,"name" to one.account)+(one.display?.let { j("displayName" to it) } ?: j())) })) } ?: row }
         } }
 
     internal fun change(p:Principal,id:String,op:String,rating:Int?,at:String?):JsonObject {
@@ -378,7 +380,7 @@ class ApiUserData(private val ctx: ServerContext) {
         }
         fun checkRevision(id:String) {
             val row=resource("playlist",id,p) ?: throw ApiProblem(404,"not-found")
-            if(args["revision"]!=row["revision"]) throw ApiProblem(412,"revision-mismatch",extra=j("current" to row))
+            if(args["revision"]!=row["revision"]) refuse(row)
         }
         return when(name) {
             "list_my_library","list_favorites" -> {
@@ -553,8 +555,9 @@ class ApiUserData(private val ctx: ServerContext) {
     private fun checkMatch(call:ApplicationCall,id:String,p:Principal,required:Boolean=false) {
         val given=call.request.headers["If-Match"] ?: if(required) throw ApiProblem(428,"precondition-required") else return
         val current=resource("playlist",id,p) ?: throw ApiProblem(404,"not-found")
-        if(given!=tag(current)) throw ApiProblem(412,"revision-mismatch",extra=j("current" to current))
+        if(given!=tag(current)) refuse(current)
     }
+    private fun refuse(current:JsonObject):Nothing { RequestFiles.requireReady(); throw ApiProblem(412,"revision-mismatch",extra=j("current" to current)) }
     private fun Db.Session.validateTracks(ids:List<String>,p:Principal) {
         if(ids.any { !ctx.access.canReadCatalog(p.user.id,"track",it) }) throw ApiProblem(404,"not-found")
     }

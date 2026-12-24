@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.legitimateapps.dulcet.ui.androidTitle
@@ -18,7 +19,7 @@ import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 
 /**
- * Listen Now: a collapsing top app bar with the Account avatar, one resume card, and the shelves.
+ * Home: a collapsing top app bar with the Account avatar, one resume card, and the shelves.
  * A shelf shows skeletons only while loading, hides itself once loaded empty, and hides when most
  * of its items already appeared on a shelf above it. Freshness is a page concern, never per shelf:
  * [ListenNowFailureLine] says once when a shelf could not be read and the account notice has not.
@@ -60,7 +61,7 @@ internal fun PhoneListenNow(account: SearchAccount, session: LibrarySession, act
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         topBar = {
-            PhoneRootTopBar("Listen Now", scrollBehavior)
+            PhoneRootTopBar(stringResource(R.string.tab_home), scrollBehavior)
         },
     ) { padding ->
         PullToRefreshBox(isRefreshing = userRefreshing && loading, onRefresh = { userRefreshing = true; session.refresh() },

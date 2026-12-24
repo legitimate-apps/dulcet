@@ -117,7 +117,7 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
         this["track"] = r["track_no"]
         this["year"] = r["year"]
         this["genre"] = r["genre"]
-        this["coverArt"] = songCoverArt(r)
+        this["coverArt"] = com.legitimateapps.dulcet.server.media.songCoverArt(r.id, r["album_id"] as String, r["has_embedded_art"] == true, ownPictures())
         this["size"] = r["size"]
         this["contentType"] = r["content_type"]
         this["suffix"] = r["suffix"]
@@ -161,8 +161,8 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
         if (r["u_added"] != null) this["dulcetInLibrary"] = true
     }
 
-    private fun songCoverArt(r: SongRow): String =
-        if (r["has_embedded_art"] == true) "mf-${r.id}" else "al-${r["album_id"]}"
+    /** The albums whose songs are known to hold different pictures ([com.legitimateapps.dulcet.server.media.SongPictures]). */
+    @Volatile internal var ownPictures: () -> Set<String> = { emptySet() }
 
     // ---- albums ------------------------------------------------------------------------------
 

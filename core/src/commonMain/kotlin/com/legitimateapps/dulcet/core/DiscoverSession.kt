@@ -66,6 +66,7 @@ internal class DiscoverAccount(
         override suspend fun artistAlbums(mbid:String,cursor:String?,limit:Int)=gated({it.canSearch}) {restDiscover.artistAlbums(mbid,cursor,limit)}
         override suspend fun album(mbid:String,releaseId:String?)=gated({it.canSearch}) {restDiscover.album(mbid,releaseId)}
         override suspend fun albumTracks(mbid:String,releaseId:String,cursor:String?,limit:Int)=gated({it.canSearch}) {restDiscover.albumTracks(mbid,releaseId,cursor,limit)}
+        override suspend fun completeAlbum(id:String)=gated({it.canSearch && it.requestsAvailable}) {restDiscover.completeAlbum(id)}
         override suspend fun shelf(id:String,cursor:String?,limit:Int)=gated({it.canSearch}) {shelfLane.withPermit {restDiscover.shelf(id,cursor,limit)}}
         override suspend fun playlists(query:String,cursor:String?,limit:Int)=gated({it.canSearch}) {restDiscover.playlists(query,cursor,limit)}
         override suspend fun playlist(mbid:String,cursor:String?,limit:Int)=gated({it.canSearch}) {restDiscover.playlist(mbid,cursor,limit)}
@@ -257,6 +258,7 @@ internal class DiscoverAccount(
         override fun artistAlbums(mbid:String,cursor:String?,completion:(DiscoverResult<DiscoverPage>)->Unit)=page(completion){pages.artistAlbums(mbid,cursor,it)}
         override fun album(mbid:String,releaseId:String?,completion:(DiscoverResult<DiscoverAlbum>)->Unit)=page(completion){pages.album(mbid,releaseId,it)}
         override fun albumTracks(mbid:String,releaseId:String,cursor:String?,completion:(DiscoverResult<DiscoverPage>)->Unit)=page(completion){pages.albumTracks(mbid,releaseId,cursor,it)}
+        override fun completeAlbum(id:String,completion:(DiscoverResult<DiscoverPage>)->Unit)=page(completion){pages.completeAlbum(id,it)}
         override fun shelf(id:String,cursor:String?,completion:(DiscoverResult<DiscoverShelfPage>)->Unit)=page(completion){pages.shelf(id,cursor,it)}
         override fun playlists(query:String,cursor:String?,completion:(DiscoverResult<DiscoverPlaylistList>)->Unit)=page(completion){pages.playlists(query,cursor,it)}
         override fun playlist(mbid:String,cursor:String?,completion:(DiscoverResult<DiscoverPlaylist>)->Unit)=page(completion){pages.playlist(mbid,cursor,it)}
@@ -312,7 +314,7 @@ internal class DiscoverAccount(
                     homeOperations+=pages.shelf(id,null,{result ->
                         if(current()) {
                             shelves=shelves.map {state -> if(state.id!=id) state else when(result) {
-                                is DiscoverResult.Value -> {pages.prefetchArtwork(pages.homeArtwork(result.value.items));DiscoverShelfState(id,result.value,false,result.value.refreshError)}
+                                is DiscoverResult.Value -> {pages.prefetchArtwork(pages.homeArtwork(result.value));DiscoverShelfState(id,result.value,false,result.value.refreshError)}
                                 is DiscoverResult.Failed -> state.copy(page=state.page?.let {it.copy(age=it.age.copy(fromDeviceCache=true))},loading=false,error=result.error)
                             }}
                             publish()

@@ -210,17 +210,23 @@ struct DulcetRootTitle: ViewModifier {
     }
 }
 
+#if os(iOS)
+struct DulcetAccountButton: View {
+    @Environment(\.dulcetOpenAccount) private var open
+    var body: some View {
+        Button(action: open) { Image(systemName: "person.crop.circle") }
+            .accessibilityLabel(DulcetStrings.accountSection)
+            .accessibilityIdentifier("dulcet.account.open")
+    }
+}
+#endif
+
 struct DulcetAccountToolbar: ViewModifier {
     var isEnabled = true
-    @Environment(\.dulcetOpenAccount) private var open
     func body(content: Content) -> some View {
 #if os(iOS)
         content.toolbar {
-            if isEnabled { ToolbarItem(placement: .topBarTrailing) {
-                Button(action: open) { Image(systemName: "person.crop.circle") }
-                    .accessibilityLabel(DulcetStrings.accountSection)
-                    .accessibilityIdentifier("dulcet.account.open")
-            } }
+            if isEnabled { ToolbarItem(placement: .topBarTrailing) { DulcetAccountButton() } }
         }
 #else
         content
@@ -698,12 +704,12 @@ struct DulcetDownloadsStoragePage: View {
     }
 }
 /// Shared collection geometry for reader and My Library grids.
-struct DulcetArtworkGrid<Content: View>: View {
+struct DulcetArtworkGrid<Item: Identifiable, Content: View>: View {
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var contentWidth: CGFloat?
-    let items: [DulcetReaderItem]
+    let items: [Item]
     let width: CGFloat
-    @ViewBuilder let tile: (DulcetReaderItem, Int, CGFloat) -> Content
+    @ViewBuilder let tile: (Item, Int, CGFloat) -> Content
     var body: some View {
         // List rows and scrolling pages have different insets. Start with the page proposal,
         // then use this full-width frame's actual proposal, independent of cover sizes.

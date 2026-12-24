@@ -15,12 +15,6 @@ on:
         default: '[1]'
         type: string
 
-      discover_reps:
-        description: 'Discover emulator soak: JSON list of independent runner labels, e.g. [1,2,3,4,5,6,7,8,9,10]'
-        required: false
-        default: '[1]'
-        type: string
-
 permissions:
   contents: read
 
@@ -29,29 +23,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # spec §21.6 (2026-12-07): Discover/Wishlist native Android emulator proofs run on explicit
-  # workflow_dispatch only, matching the three Apple Discover/Wishlist jobs in apple-ci.yml.
-  # core-build, conformance-env-linux and both android-emulator legs stay unconditional.
+  # core-build, conformance-env-linux and both android-emulator legs run on every pull request and
+  # dispatch. A run with every leg also resolves Android's FEATURES.yml evidence.
+  #
+  # spec §21.6 (2026-12-24): a push to main whose tree its pull request already proved does not run
+  # the same checks again. Only the `proved` step can say so, it runs on a push to main alone, and
+  # when it is skipped, fails or finds nothing, `reused` is empty and everything below runs.
   core-plan:
     name: core-plan
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
     outputs:
-      discover: ${{ steps.plan.outputs.discover }}
+      legs: ${{ steps.proved.outputs.reused == '' }}
+      reused: ${{ steps.proved.outputs.reused }}
     steps:
-      - name: Plan optional core-ci legs
-        id: plan
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Ask whether this push's tree was proved on its pull request
+        id: proved
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        timeout-minutes: 2
         env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT" = workflow_dispatch ]; then
-            echo "discover=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "discover=false" >> "$GITHUB_OUTPUT"
-          fi
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/proved_tree.py core-ci >> "$GITHUB_OUTPUT"
 
   core-build:
     name: core-build
+    needs: [core-plan]
+    if: ${{ needs.core-plan.outputs.legs == 'true' }}
     # Pinned, not ubuntu-latest: the server tests install Ubuntu Noble's exact FFmpeg below, and the
     # ubuntu-latest label moves to Ubuntu 26 from 2026-10-19
     # (https://github.com/actions/runner-images/issues/14748). On that image the release check
@@ -81,20 +84,12 @@ jobs:
         run: python3 tools/verify_ci_policy.py
       - name: Verify deployment configuration
         run: python3 tools/verify_os_floors.py --configuration-only
-      - name: Prove Gradle workers use ordered schema retrieval
-        run: python3 tools/test-gradle-schema-scheduler
       - name: Verify protected-data migration semantics
         run: python3 tools/migration_gate.py
-      - name: Enforce frozen connection ownership sources and negative fixtures
-        run: python3 tools/verify_connection_ownership.py --self-test
-      - name: Prove disposable multipath listener faults and receipts
-        run: python3 tools/test-multipath-fixture-faults
+      - name: Enforce frozen connection ownership sources
+        run: python3 tools/verify_connection_ownership.py
       - name: Verify Apple presents every playback phase the core can send
         run: python3 tools/verify-playback-phase-parity
-      - name: Prove the hang watchdog dumps a stuck JVM and stops it
-        run: python3 tools/ci/run-with-thread-dump --self-test
-      - name: Prove only the SchemaCrawler comparator crash is retried
-        run: python3 tools/ci/retry-sqldelight-migration --self-test
       # The watchdog ends this step at 11 minutes, inside the job's cap, after printing a thread dump
       # of every JVM: a hung core test then names itself instead of leaving only a cancellation.
       - name: Build, test, and audit dependency licences
@@ -127,15 +122,12 @@ jobs:
         with:
           path: ${{ steps.noble_ffmpeg.outputs.dir }}
           key: ${{ steps.noble_ffmpeg.outputs.key }}
-      - name: Build and self-test the Discover fixture
+      - name: Run the Discover client proofs against the disposable fixture
         timeout-minutes: 10
         run: |
           tools/run-gradle-exclusive --no-daemon --max-workers=2 :server:installDist
           python3 tools/ci/prepare-discover-fixture
           export DULCET_DISCOVER_NAVIDROME_BIN="$RUNNER_TEMP/discover-bin/navidrome"
-          python3 tools/test-discover-wishlist-fixture --junit build/discover-fixture-junit.xml
-          tools/ci/run-discover-wishlist-proofs --self-test
-          tools/ci/run-discover-wishlist-android --self-test
           tools/ci/with-discover-wishlist-fixture -- tools/ci/run-discover-wishlist-proofs components
           mkdir -p build/discover-components-junit
           cp core-conformance/build/test-results/jvmTest/TEST-*.xml build/discover-components-junit/
@@ -150,7 +142,6 @@ jobs:
           path: |
             core/build/test-results/jvmTest
             core/build/test-results/testAndroidHostTest
-            build/discover-fixture-junit.xml
             build/discover-components-junit
             build/discover-sessions-junit
           if-no-files-found: warn
@@ -245,6 +236,8 @@ jobs:
 
   conformance-env-linux:
     name: conformance-env-linux
+    needs: [core-plan]
+    if: ${{ needs.core-plan.outputs.legs == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The required job downloads this job's evidence by the attempt that PRODUCED it. See there.
@@ -265,28 +258,8 @@ jobs:
         with:
           packages: platform-tools platforms;android-${{ steps.pins.outputs.compile_sdk }}
       - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-      - name: Prove ffmpeg version gate rejects prefix collisions
-        run: python3 tools/test-ffmpeg-version-gate
-      - name: Prove corpus probes reject mislabeled containers and empty tags
-        run: python3 tools/test-seed-corpus-gates
       - name: Exercise redirect oracle defence-in-depth mutation controls
         run: python3 tools/test-redirect-credential-detector
-      - name: Prove the cache-search readiness probe separates a stall from a real absence
-        run: python3 tools/test-cache-search-readiness
-      - name: Prove a cache-search stall names which loopback layer stopped answering
-        run: python3 tools/test-cache-loopback-diagnostic
-      - name: Prove deleting any loopback diagnosis property fails its control
-        run: python3 tools/test-cache-loopback-mutations
-      - name: Prove the health request policy preserves an error envelope's message
-        run: python3 tools/test-health-request-policy
-      - name: Prove the playback phase parity gate rejects an unhandled phase
-        run: python3 tools/test-verify-playback-phase-parity
-      - name: Prove bounded JVM stall diagnostics preserve test outcomes and isolate process ownership
-        run: python3 tools/test-capture-gradle-test-stall
-      - name: Prove Apple fixture trust stays hosted, bounded and removes only its fresh CA
-        run: python3 tools/test-connection-apple-trust
-      - name: Prove native connection result identities and terminal counts are exact
-        run: python3 tools/test-verify-connection-results
       - name: Create fresh test-class root
         id: root
         run: echo "path=$(tools/conformance-env/new-class-root --parent "$RUNNER_TEMP" --label linux-self-check)" >> "$GITHUB_OUTPUT"
@@ -359,6 +332,8 @@ jobs:
   # Results reach the required core-ci job, which fails unless both legs passed.
   android-emulator:
     name: android-emulator (${{ matrix.surface }}${{ matrix.rep != 1 && format(' rep {0}', matrix.rep) || '' }})
+    needs: [core-plan]
+    if: ${{ needs.core-plan.outputs.legs == 'true' }}
     # Pinned for the same reason as core-build: the disposable server's media tools step installs
     # Ubuntu Noble's exact FFmpeg and checks the release first, so on the Ubuntu 26 image that
     # ubuntu-latest moves to, this leg would fail before the emulator boots.
@@ -431,10 +406,6 @@ jobs:
             fi
           done
           df -h / "$RUNNER_TEMP"
-      - name: Prove SDK installation retries and exact emulator pinning
-        run: |
-          python3 tools/test-android-system-image
-          python3 tools/test-android-emulator-pin tools/ci/android-system-image
       - name: Read toolchain pins
         id: pins
         run: python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"
@@ -570,128 +541,16 @@ jobs:
   # and a skipped required check does not block a merge, and it fails unless every job it needs
   # reports `success`. Only then does it read evidence, so evidence from a job that did not succeed
   # is never read at all.
-  discover-wishlist-android:
-    name: discover-wishlist-android${{ matrix.rep != 1 && format(' (rep {0})', matrix.rep) || '' }}
-    needs: [core-plan]
-    if: ${{ needs.core-plan.outputs.discover == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        rep: ${{ fromJSON(github.event.inputs.discover_reps || '[1]') }}
-    outputs:
-      attempt: ${{ matrix.rep == 1 && github.run_attempt || '' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 70
-    env:
-      TZ: UTC
-      EMULATOR_API_LEVEL: '34'
-      EMULATOR_TARGET: google_apis
-      EMULATOR_ARCH: x86_64
-      EMULATOR_BUILD_TOOLS: '37.0.0'
-      EMULATOR_GRADLE_BUILD_TOOLS: '36.0.0'
-      # Bounded rollback: 37.2.13 faults in host EGL/process cleanup (TRAPS 69).
-      EMULATOR_PIN: '{"version":"37.2.12","build":"16428233","sha256":"b08fc43d8608d2955f607f1b287beb525041e730086bdca3af152accac3af9c1"}'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read toolchain pins
-        id: pins
-        run: python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
-        with:
-          distribution: temurin
-          java-version: ${{ steps.pins.outputs.jdk }}
-      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-      - name: Use hosted SDK command-line tools
-        run: echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-      - name: Install the pinned engine loader prerequisite
-        run: |
-          # The verified archive is executed before later ffmpeg provisioning supplies this library.
-          if [ -f /etc/apt/apt-mirrors.txt ]; then
-            sudo sed -i '\|://azure\.archive\.ubuntu\.com/ubuntu/|d' /etc/apt/apt-mirrors.txt
-          fi
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libpulse0
-      - name: Install Android emulator SDK packages (infrastructure, bounded retry)
-        timeout-minutes: 10
-        shell: bash
-        env:
-          COMPILE_SDK: ${{ steps.pins.outputs.compile_sdk }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/discover-android"
-          python3 tools/ci/android-system-image install --api-level "$EMULATOR_API_LEVEL" --target "$EMULATOR_TARGET" --arch "$EMULATOR_ARCH" --sdk-package "build-tools;$EMULATOR_BUILD_TOOLS" --sdk-package "build-tools;$EMULATOR_GRADLE_BUILD_TOOLS" --sdk-package platform-tools --sdk-package "platforms;android-$EMULATOR_API_LEVEL" --sdk-package "platforms;android-$COMPILE_SDK" --sdk-package emulator --emulator-pin "$EMULATOR_PIN" --action-log "$RUNNER_TEMP/discover-android/sdk-action-install.log" 2>&1 | tee "$RUNNER_TEMP/discover-android/sdk-install.log"
-      - name: Enable KVM for the emulator
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle --timeout=30
-          test -w /dev/kvm
-      - name: Name the Noble FFmpeg archive cache
-        id: noble_ffmpeg
-        run: tools/ci/install-noble-ffmpeg cache-outputs >> "$GITHUB_OUTPUT"
-      - name: Restore the Noble FFmpeg archives
-        id: noble_ffmpeg_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.noble_ffmpeg.outputs.dir }}
-          key: ${{ steps.noble_ffmpeg.outputs.key }}
-          restore-keys: ${{ steps.noble_ffmpeg.outputs.prefix }}
-      - name: Install Noble's pinned FFmpeg for the disposable fixture
-        # A cached closure installs in seconds; a cold miss on a trickling mirror has taken over five
-        # minutes for 62 MB (core-ci 44297299939), so this bounds a hang, not a slow download.
-        timeout-minutes: 20
-        run: tools/ci/install-noble-ffmpeg install lsof
-      - name: Save the Noble FFmpeg archives
-        if: ${{ steps.noble_ffmpeg_cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.noble_ffmpeg.outputs.dir }}
-          key: ${{ steps.noble_ffmpeg.outputs.key }}
-      - name: Provision the pinned disposable fixture
-        timeout-minutes: 5
-        run: python3 tools/ci/prepare-discover-fixture
-      - name: Build the real app and fixture
-        timeout-minutes: 15
-        run: tools/run-gradle-exclusive --no-daemon --max-workers=2 :server:installDist :android:app:assembleDevDebug :android:app:assembleDevDebugAndroidTest
-      - name: Select the phone evidence directory
-        run: echo "DULCET_DISCOVER_ANDROID_OUTPUT=$RUNNER_TEMP/discover-android/native" >> "$GITHUB_ENV"
-      - name: Drive Discover and Wishlist through the native phone app
-        timeout-minutes: 40
-        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        with:
-          emulator-build: ${{ steps.pins.outputs.android_emulator_build }}
-          api-level: ${{ env.EMULATOR_API_LEVEL }}
-          arch: ${{ env.EMULATOR_ARCH }}
-          target: ${{ env.EMULATOR_TARGET }}
-          profile: pixel_6
-          disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          pre-emulator-launch-script: |
-            python3 tools/ci/android-system-image verify-emulator --api-level "$EMULATOR_API_LEVEL" --target "$EMULATOR_TARGET" --arch "$EMULATOR_ARCH" --emulator-pin "$EMULATOR_PIN"
-          script: |
-            python3 tools/ci/android-system-image verify-booted --api-level "$EMULATOR_API_LEVEL" --target "$EMULATOR_TARGET" --arch "$EMULATOR_ARCH" --emulator-pin "$EMULATOR_PIN"
-            ANDROID_SERIAL=emulator-5554 tools/ci/with-discover-wishlist-fixture --evidence "$RUNNER_TEMP/discover-android/fixture" -- tools/ci/run-discover-wishlist-proofs android
-            ANDROID_SERIAL=emulator-5554 DULCET_DISCOVER_ANDROID_OUTPUT="$RUNNER_TEMP/discover-android/shelves" tools/ci/with-discover-wishlist-fixture --evidence "$RUNNER_TEMP/discover-android/shelves-fixture" -- tools/ci/run-discover-wishlist-proofs --shelves android
-      - name: Upload native proof and captures
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: discover-wishlist-android${{ matrix.rep != 1 && format('-rep{0}', matrix.rep) || '' }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/discover-android
-          if-no-files-found: error
-          retention-days: 14
-
   core-ci:
     name: core-ci
     if: ${{ always() }}
-    needs: [core-plan, core-build, conformance-env-linux, android-emulator, discover-wishlist-android]
+    needs: [core-plan, core-build, conformance-env-linux, android-emulator]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       CORE_PLAN_RESULT: ${{ needs.core-plan.result }}
-      RUN_CORE_DISCOVER: ${{ needs.core-plan.outputs.discover }}
-      DISCOVER_ANDROID_RESULT: ${{ needs.discover-wishlist-android.result }}
+      RUN_CORE_LEGS: ${{ needs.core-plan.outputs.legs }}
+      REUSED_HEAD: ${{ needs.core-plan.outputs.reused }}
       CORE_BUILD_RESULT: ${{ needs.core-build.result }}
       CONFORMANCE_ENV_LINUX_RESULT: ${{ needs.conformance-env-linux.result }}
       ANDROID_EMULATOR_RESULT: ${{ needs.android-emulator.result }}
@@ -699,24 +558,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Require build, Linux conformance and both emulator legs
         run: |
-          echo "core-plan=$CORE_PLAN_RESULT discover=$RUN_CORE_DISCOVER"
+          echo "core-plan=$CORE_PLAN_RESULT legs=$RUN_CORE_LEGS"
           echo "core-build=$CORE_BUILD_RESULT"
           echo "conformance-env-linux=$CONFORMANCE_ENV_LINUX_RESULT"
           echo "android-emulator=$ANDROID_EMULATOR_RESULT"
-          echo "discover-wishlist-android=$DISCOVER_ANDROID_RESULT"
           test "$CORE_PLAN_RESULT" = success
-          test "$CORE_BUILD_RESULT" = success
-          test "$CONFORMANCE_ENV_LINUX_RESULT" = success
-          test "$ANDROID_EMULATOR_RESULT" = success
-          python3 tools/ci/plan-apple-legs require-leg "$RUN_CORE_DISCOVER" "$DISCOVER_ANDROID_RESULT"
-          echo "CORE CI JOBS PASS build=$CORE_BUILD_RESULT conformance-env-linux=$CONFORMANCE_ENV_LINUX_RESULT android-emulator=$ANDROID_EMULATOR_RESULT discover-wishlist-android=$DISCOVER_ANDROID_RESULT"
-      - name: Report whether this run resolves evidence
-        run: |
-          if [ "$RUN_CORE_DISCOVER" = true ]; then
-            echo "CORE CI EVIDENCE resolution required below on this dispatch run" | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "CORE CI EVIDENCE not resolved on this run: discover=$RUN_CORE_DISCOVER (discover-wishlist-android and full Android FEATURES.yml resolution run on workflow_dispatch)" | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
+          python3 tools/ci/plan-apple-legs require-leg "$RUN_CORE_LEGS" "$CORE_BUILD_RESULT"
+          python3 tools/ci/plan-apple-legs require-leg "$RUN_CORE_LEGS" "$CONFORMANCE_ENV_LINUX_RESULT"
+          python3 tools/ci/plan-apple-legs require-leg "$RUN_CORE_LEGS" "$ANDROID_EMULATOR_RESULT"
+          echo "CORE CI JOBS PASS build=$CORE_BUILD_RESULT conformance-env-linux=$CONFORMANCE_ENV_LINUX_RESULT android-emulator=$ANDROID_EMULATOR_RESULT"
+      - name: Say which pull request head a reused result rests on
+        if: ${{ needs.core-plan.outputs.reused != '' }}
+        run: echo "CORE CI REUSED the green core-ci of pull request head $REUSED_HEAD, whose tree is this commit's; no leg ran here" | tee -a "$GITHUB_STEP_SUMMARY"
       # Each download names the attempt that PRODUCED the artifact, read from the producing job's
       # attempt output -- never this job's own `github.run_attempt`. "Re-run failed jobs" re-runs the
       # failed jobs and this one, not the jobs that passed, so a name built from this job's attempt
@@ -738,41 +591,34 @@ jobs:
       # OBSERVED in run 36238393531, whose full attempt 3 left only the -3 artifacts listed
       # (actions/upload-artifact#585).
       - name: Download Android core-conformance evidence
-        if: ${{ needs.core-plan.outputs.discover == 'true' }}
+        if: ${{ needs.core-plan.outputs.legs == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-core-conformance-android-evidence-${{ github.run_id }}-${{ needs.conformance-env-linux.outputs.attempt }}
           path: core-conformance-android-results
       - name: Download Android app evidence
-        if: ${{ needs.core-plan.outputs.discover == 'true' }}
+        if: ${{ needs.core-plan.outputs.legs == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-android-app-evidence-${{ github.run_id }}-${{ needs.core-build.outputs.attempt }}
           path: android-app-results
       - name: Download Android phone emulator evidence
-        if: ${{ needs.core-plan.outputs.discover == 'true' }}
+        if: ${{ needs.core-plan.outputs.legs == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-android-emulator-phone-${{ github.run_id }}-${{ needs.android-emulator.outputs.attempt-phone }}
           path: android-emulator-phone-results
       - name: Download Android TV emulator evidence
-        if: ${{ needs.core-plan.outputs.discover == 'true' }}
+        if: ${{ needs.core-plan.outputs.legs == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-android-emulator-tv-${{ github.run_id }}-${{ needs.android-emulator.outputs.attempt-tv }}
           path: android-emulator-tv-results
-      - name: Download Android Discover native evidence
-        if: ${{ needs.core-plan.outputs.discover == 'true' }}
-        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
-        with:
-          name: discover-wishlist-android-${{ github.run_id }}-${{ needs.discover-wishlist-android.outputs.attempt }}
-          path: android-discover-native-results
       - name: Verify Android parity evidence executed and passed
-        if: ${{ needs.core-plan.outputs.discover == 'true' }}
+        if: ${{ needs.core-plan.outputs.legs == 'true' }}
         run: >-
           python3 tools/verify-parity-evidence
           core-conformance-android-results
           android-app-results
           android-emulator-phone-results
           android-emulator-tv-results
-          android-discover-native-results

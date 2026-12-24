@@ -17,18 +17,6 @@ public struct DulcetStationKey: Sendable, Hashable {
     }
 }
 
-/// Radio's root. Apple TV has no Radio (§29.4): the destination never reaches it there.
-struct DulcetRadioRoot: View {
-    var body: some View {
-#if os(tvOS)
-        EmptyView()
-#else
-        DulcetRadioView()
-#endif
-    }
-}
-
-#if os(macOS) || os(iOS)
 
 // MARK: - What the Radio page shows (§29.4)
 
@@ -163,13 +151,24 @@ final class DulcetStationStarter {
 enum DulcetRadioMetrics {
     static let cornerRadius: CGFloat = 12
     /// The badge on a tile whose station is playing.
+#if os(tvOS)
+    static let badgeSize: CGFloat = 44
+#else
     static let badgeSize: CGFloat = 30
+#endif
     /// The genres listed at the foot, two across where there is room.
+#if os(tvOS)
+    static let listColumnMinimum: CGFloat = 480
+    static let listRowHeight: CGFloat = 72
+#else
     static let listColumnMinimum: CGFloat = 300
     static let listRowHeight: CGFloat = 48
+#endif
     /// A tile's name at the default text size: Title 2, bold.
 #if os(macOS)
     static let nameSize: CGFloat = 17
+#elseif os(tvOS)
+    static let nameSize: CGFloat = 36
 #else
     static let nameSize: CGFloat = 22
 #endif
@@ -178,6 +177,8 @@ enum DulcetRadioMetrics {
     /// A genre row's name at the default text size: Body.
 #if os(macOS)
     static let rowNameSize: CGFloat = 13
+#elseif os(tvOS)
+    static let rowNameSize: CGFloat = 29
 #else
     static let rowNameSize: CGFloat = 17
 #endif
@@ -215,6 +216,8 @@ enum DulcetRadioMetrics {
 struct DulcetRadioView: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var page = DulcetRadioPageModel()
+    /// How often a streaming service was connected while this page stood open.
+    @State private var newServices = 0
 
     var body: some View {
         DulcetReaderPage(title: DulcetSidebarDestination.radio.windowTitle, sectionSpacing: 0, titleHeadsPage: true) { width in
@@ -226,6 +229,17 @@ struct DulcetRadioView: View {
             if online == true { page.readAgain(in: store.librarySession) }
         }
         .onChange(of: store.librarySession?.answeredReconnects) { _, _ in page.readAgain(in: store.librarySession) }
+        .onChange(of: store.librarySession?.streamingServices?.connections.filter(\.isWorking).map(\.id) ?? []) { old, new in
+            if !Set(new).subtracting(old).isEmpty { newServices += 1 }
+        }
+        .task(id: newServices) {
+            guard newServices > 0 else { return }
+            // Its first songs are found within seconds, and Discovery comes with them.
+            for wait in [8, 15] {
+                guard (try? await Task.sleep(for: .seconds(wait))) != nil else { return }
+                page.read(in: store.librarySession)
+            }
+        }
         .onDisappear { page.close(in: store.librarySession) }
         .dulcetMacRefresh { page.read(in: store.librarySession) }
         .accessibilityIdentifier("dulcet.radio")
@@ -350,6 +364,9 @@ private struct DulcetRadioShelf: View {
             }
             .modifier(DulcetEdgeToEdgeShelf(pageWidth: width))
             .dulcetReleasesFarCovers()
+#if os(tvOS)
+            .focusSection()
+#endif
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dulcet.radio.\(section.id)")
@@ -376,13 +393,15 @@ private struct DulcetRadioTile: View {
                 picture
                     .frame(width: width, height: width)
                     .clipShape(RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous))
-                    .overlay(alignment: .bottomTrailing) { badge.padding(DulcetSpacing.xs) }
+                    .overlay(alignment: .topLeading) { badge.padding(DulcetSpacing.xs) }
+                    .dulcetTVArtworkFocusEffect()
                 // "Gorillaz Station" under "Gorillaz", as Music does; nothing under a name it would only repeat.
                 if station.queueTitle != station.title {
                     Text(station.queueTitle)
                         .font(.subheadline)
                         .dulcetForeground(.primaryTextOnWindow)
                         .lineLimit(textSize.isAccessibilitySize ? nil : 1)
+                        .dulcetTVClearsLiftedArtwork(width: width)
                 }
             }
             .frame(width: width, alignment: .leading)
@@ -464,7 +483,7 @@ struct DulcetRadioArt: View {
     private var symbol: String {
         switch station.kind {
         case "you": "heart.fill"
-        case "unheard": "sparkles"
+        case "discovery", "unheard": "sparkles"
         case "rest": "arrow.forward.circle.fill"
         default: "dot.radiowaves.left.and.right"
         }
@@ -474,6 +493,7 @@ struct DulcetRadioArt: View {
     static func hue(for station: DulcetRadioStation) -> Double {
         switch station.kind {
         case "you": return 0.97
+        case "discovery": return 0.61
         case "unheard": return 0.72
         case "rest": return 0.08
         default:
@@ -523,10 +543,16 @@ private struct DulcetRadioList: View {
                         }
                         .padding(.horizontal, DulcetSpacing.md)
                         .frame(minHeight: DulcetRadioMetrics.listRowHeight)
+#if !os(tvOS)
                         .background(Color.dulcetControl, in: RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous))
+#endif
                         .contentShape(Rectangle())
                     }
+#if os(tvOS)
+                    .buttonStyle(DulcetTVFocusedRowButtonStyle())
+#else
                     .buttonStyle(.plain)
+#endif
                     .accessibilityLabel(station.queueTitle)
                     .accessibilityIdentifier("dulcet.radio.\(section.id).\(index)")
                 }
@@ -537,4 +563,3 @@ private struct DulcetRadioList: View {
         .padding(.bottom, DulcetSpacing.lg)
     }
 }
-#endif

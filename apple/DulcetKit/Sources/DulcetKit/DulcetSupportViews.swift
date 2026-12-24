@@ -303,8 +303,6 @@ private struct DulcetSupportOfferRow: View {
             }
             .contentShape(Rectangle())
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(offer.spokenLine)
 #endif
     }

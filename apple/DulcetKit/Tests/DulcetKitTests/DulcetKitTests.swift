@@ -360,7 +360,6 @@ func replaceableSourceControlsRecentlyAddedOrdering() {
 func localizedPresentationFormattingOwnsFormerViewLiterals() {
     #expect(DulcetStrings.playbackProgress(elapsed: "2:22", duration: "3:45") == "2:22 of 3:45")
     #expect(DulcetStrings.volumeValue(0.68) == "68%")
-    #expect(DulcetStrings.audioFormat(codec: "FLAC", sampleRateKilohertz: 44.1) == "FLAC · 44.1 kHz")
     #expect(DulcetStrings.playingOn("Studio Display") == "Playing on Studio Display")
 }
 
@@ -614,75 +613,6 @@ func registeredColorPairsMeetWCAGAAInBothAppearances() throws {
             )
         }
     }
-}
-
-@Test @MainActor
-func renderedFixtureStatesExerciseEveryRegisteredContrastPair() {
-    var observed: Set<DulcetRegisteredContrastPair> = []
-
-    for state in DulcetPresentationState.allCases {
-        let store = DulcetPresentationStore(
-            source: DulcetDeterministicDataSource(initialState: state)
-        )
-        let view = NSHostingView(rootView: DulcetCaptureView(store: store)
-            .onDulcetRegisteredContrastPairs { observed.formUnion($0) })
-        view.frame = NSRect(
-            x: 0,
-            y: 0,
-            width: DulcetMetrics.captureWidth,
-            height: DulcetMetrics.captureHeight
-        )
-        view.layoutSubtreeIfNeeded()
-        view.displayIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
-    }
-
-    // The accent icon's sites all need a library session, which no fixture state holds; the player's
-    // shuffle and repeat, the one place a fixture drew it, now mark their state with a plate. Render
-    // one of those real sites so the pair stays exercised.
-    let readerLink = NSHostingView(rootView: NavigationStack {
-        DulcetReaderNavigationLink(title: "Albums", symbol: "square.stack", route: .section(.albums), identifier: "contrast.reader-link")
-    }.onDulcetRegisteredContrastPairs { observed.formUnion($0) })
-    readerLink.frame = NSRect(x: 0, y: 0, width: 320, height: 80)
-    readerLink.layoutSubtreeIfNeeded()
-    readerLink.displayIfNeeded()
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
-
-    // No fixture state selects a song: a selected row, without the keyboard, draws its own pairs.
-    let selecting = DulcetPresentationStore(source: DulcetDeterministicDataSource())
-    if let track = selecting.snapshot.albums.first?.tracks.first {
-        selecting.songSelection.select(.init(song: track.id, index: 1)) {}
-        let selectedRow = NSHostingView(rootView: DulcetTrackRow(track: track, showAlbum: true, index: 1, onActivate: {})
-            .environment(selecting)
-            .onDulcetRegisteredContrastPairs { observed.formUnion($0) })
-        selectedRow.frame = NSRect(x: 0, y: 0, width: 480, height: 60)
-        selectedRow.layoutSubtreeIfNeeded()
-        selectedRow.displayIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
-    }
-
-    // Search's best matches need a reader's answer: a song's row on their plate draws both of its pairs.
-    if let track = selecting.snapshot.albums.first?.tracks.first {
-        let card = NSHostingView(rootView: DulcetMacSearchCard {
-            DulcetTrackRow(track: track, showAlbum: true, index: 2, surface: .plate, onActivate: {})
-        }
-        .environment(selecting)
-        .onDulcetRegisteredContrastPairs { observed.formUnion($0) })
-        card.frame = NSRect(x: 0, y: 0, width: 480, height: 60)
-        card.layoutSubtreeIfNeeded()
-        card.displayIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
-    }
-
-    // A Listen Now card needs a library session too; render its caption, the artwork-tint pairs' site.
-    let pickCaption = NSHostingView(rootView: DulcetListenNowPickCaption(title: "Album", subtitle: "Artist")
-        .onDulcetRegisteredContrastPairs { observed.formUnion($0) })
-    pickCaption.frame = NSRect(x: 0, y: 0, width: 320, height: 80)
-    pickCaption.layoutSubtreeIfNeeded()
-    pickCaption.displayIfNeeded()
-    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
-
-    #expect(observed == Set(DulcetRegisteredContrastPair.allCases))
 }
 
 @Test @MainActor

@@ -135,9 +135,22 @@ public protocol DulcetArtworkLoading: AnyObject {
         completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
     ) -> (any DulcetArtworkFetchOperation)?
 
+    /// An artist's photo, or `unavailable` where the server only has another picture standing in for one.
+    @discardableResult
+    func loadPhoto(
+        _ reference: DulcetArtworkReference,
+        sizeBucket: DulcetArtworkSizeBucket,
+        completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
+    ) -> (any DulcetArtworkFetchOperation)?
+
     /// Brings pictures this device has into memory before it returns, as many as `limit` allows, for
     /// a page whose first frame is being made. The server is not asked.
     func bringStoredArtwork(_ pictures: [(reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket)], within limit: Duration)
+    /// The picture shown for `reference`, as it came from the server or was drawn, and what it is
+    /// known by. Of another size where only that one is in memory.
+    func artworkData(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket) -> (key: DulcetArtworkCacheKey, data: Data)?
+    /// Takes in pictures that are already decoded, for the frame being made now.
+    func bringArtwork(_ pictures: [DulcetReadPicture])
 }
 
 /// A fetcher whose stored pictures can be read without the main thread taking part.
@@ -152,7 +165,17 @@ public protocol DulcetArtworkCacheRemoving: AnyObject {
 }
 
 public extension DulcetArtworkLoading {
+    func artworkData(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket) -> (key: DulcetArtworkCacheKey, data: Data)? { nil }
+    func bringArtwork(_ pictures: [DulcetReadPicture]) {}
     func bringStoredArtwork(_ pictures: [(reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket)], within limit: Duration) {}
+    @discardableResult
+    func loadPhoto(
+        _ reference: DulcetArtworkReference,
+        sizeBucket: DulcetArtworkSizeBucket,
+        completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
+    ) -> (any DulcetArtworkFetchOperation)? {
+        loadArtwork(reference, sizeBucket: sizeBucket, completion: completion)
+    }
     func isMadeCover(_ reference: DulcetArtworkReference) -> Bool { false }
     func setArtworkReplacedHandler(_ handler: @escaping @MainActor () -> Void) {}
     func cachedArtwork(
@@ -257,12 +280,14 @@ final class DulcetArtworkMemoryCache {
     /// pictures there too, so a view that then asks ``DulcetStockAlbumImage/isStock(_:)`` or
     /// ``DulcetStockArtistImage/isStock(_:)`` while drawing gets a remembered answer.
     nonisolated static func decodeOffMain(_ data: Data, maximumPixelSize: Int) async -> CGImage? {
-        await Task.detached(priority: .userInitiated) {
-            guard let image = decode(data, maximumPixelSize: maximumPixelSize) else { return nil }
-            _ = DulcetStockAlbumImage.isStock(image)
-            _ = DulcetStockArtistImage.isStock(image)
-            return image
-        }.value
+        await Task.detached(priority: .userInitiated) { decodeForDrawing(data, maximumPixelSize: maximumPixelSize) }.value
+    }
+
+    nonisolated static func decodeForDrawing(_ data: Data, maximumPixelSize: Int) -> CGImage? {
+        guard let image = decode(data, maximumPixelSize: maximumPixelSize) else { return nil }
+        _ = DulcetStockAlbumImage.isStock(image)
+        _ = DulcetStockArtistImage.isStock(image)
+        return image
     }
 
     nonisolated static func decode(

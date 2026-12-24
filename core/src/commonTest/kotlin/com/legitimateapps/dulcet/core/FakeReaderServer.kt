@@ -35,6 +35,9 @@ internal class FakeReaderServer(albumCount: Int = 250, tracksPerAlbum: Int = 2) 
     var purgeMissingAlways = true
     val removedAlbums = mutableSetOf<String>()
 
+    /** By the old id, the album that Dulcet Server names in its place. */
+    val replacedAlbums = mutableMapOf<String, String>()
+
     val log = mutableListOf<Request>()
     val events: MutableList<String> get() = eventLog
     private val eventLog = mutableListOf<String>()
@@ -139,6 +142,7 @@ internal class FakeReaderServer(albumCount: Int = 250, tracksPerAlbum: Int = 2) 
 
     private fun album(id: String): LibraryEndpointResponse {
         val album = albums.firstOrNull { it.id == id }
+        replacedAlbums[id]?.let { return envelope(""""error":{"code":70,"message":"Album not found","dulcetReplacedBy":"$it"}""") }
         if (album == null || id in removedAlbums) {
             if (purgeMissingAlways || album == null) return envelope(failure(70, "Album not found"))
             // The server's default keeps a missing album: ok, songCount unchanged, zero songs.

@@ -32,6 +32,39 @@
 "action.download" = "Download";
 "action.download.remove" = "Remove Download";
 "download.playlist.progress" = "Downloading %1$@ of %2$@";
+"person.you" = "You";
+"playlist.addedBy.you" = "added by you";
+"playlist.addedBy" = "added by %@";
+"playlist.people" = "People";
+"playlist.new.mark" = "New";
+"person.you.inside" = "you";
+"playlist.people.in" = "In This Playlist";
+"playlist.people.addSomeone" = "Add Someone";
+"playlist.people.started" = "Started this playlist";
+"playlist.people.add" = "Add";
+"playlist.people.canChange" = "People here can add, remove and reorder songs. The playlist appears in their library.";
+"playlist.people.inServerLibrary" = "The playlist appears in their library. While it’s in the Server Library, only people who can add playlists there can change its songs.";
+"playlist.people.nobodyElse" = "Nobody else has an account on this server.";
+"playlist.people.stop" = "Stop Sharing";
+"playlist.people.stop.message" = "It leaves everyone else’s library. The songs they added stay.";
+"playlist.people.leave" = "Leave Playlist";
+"playlist.people.leave.message" = "It leaves your library. To get it back, someone has to add you again.";
+"playlist.people.leave.server" = "It leaves your library and stays in the Server Library.";
+"playlist.people.add.named" = "Add %@";
+"playlist.people.remove.named" = "Remove %@";
+"playlist.people.stop.question" = "Stop Sharing “%@”?";
+"playlist.people.leave.question" = "Leave “%@”?";
+"playlist.people.songs.one" = "Added 1 song";
+"playlist.people.songs" = "Added %@ songs";
+"people.comma" = "%1$@, %2$@";
+"people.andOneOther" = "%@ and 1 other";
+"people.andOthers" = "%1$@ and %2$@ others";
+"people.and" = "%1$@ and %2$@";
+"playlist.people.forbidden" = "your account isn’t allowed to do this";
+"playlist.people.add.failed" = "Couldn’t add %1$@ · %2$@";
+"playlist.people.remove.failed" = "Couldn’t remove %1$@ · %2$@";
+"playlist.people.stop.failed" = "Couldn’t stop sharing · %@";
+"playlist.people.leave.failed" = "Couldn’t leave · %@";
 "download.playlist.waiting" = "Waiting to Download";
 "download.unavailableOffline" = "Connect to your server to load the album’s songs.";
 "download.state.waitingForWiFi" = "Downloads on Wi-Fi";
@@ -80,7 +113,7 @@
 "player.playingOnOutput" = "Playing on %@";
 "player.playingFrom" = "Playing from %@";
 "player.progress" = "%1$@ of %2$@";
-"player.audioFormat" = "%1$@ · %2$@ kHz";
+"player.lossless" = "Lossless";
 "player.audioFormatBitrate" = "%1$@ %2$@ kbps";
 "empty.title" = "Your Music, Wherever You Listen";
 "empty.body" = "Connect your music server to browse your library and start listening.";
@@ -359,7 +392,7 @@
 "added.thisYear" = "This Year";
 "find.artists" = "Find in Artists";
 "find.playlist" = "Find in Playlist";
-"find.playlists" = "Find in All Playlists";
+"find.playlists" = "Find in Playlists";
 "reader.section.genres" = "Genres";
 "reader.section.playlists" = "Playlists";
 "reader.section.favorites" = "Favorites";
@@ -509,6 +542,10 @@
 "new.topSongs" = "Top Songs";
 "new.christmas" = "Christmas";
 "new.hiRes" = "In Hi-Res";
+"new.topSongsToday" = "Top Songs Today";
+"new.topAlbumsToday" = "Top Albums Today";
+"new.popularPlaylists" = "Popular Playlists";
+"home.similarArtists" = "Artists You Might Like";
 "new.notOnServer" = "Not on Your Server Yet";
 "new.moreToExplore" = "More to Explore";
 "new.label.album" = "New Album";
@@ -608,7 +645,6 @@
 "libraryDepth.libraryNoReleaseTypes" = "With no server release types, one to six songs appear under Singles & EPs; larger releases appear under Albums.";
 "libraryDepth.libraryServerCatalog" = "Server Catalog";
 "libraryDepth.libraryBrowseHint" = "Browse all music on your server. Use Add to My Library to keep favorites in your personal collection.";
-"libraryDepth.libraryPersonalTitle" = "My Library";
 "libraryDepth.libraryPersonalHint" = "Your personal collection from the server catalog.";
 "libraryDepth.libraryPersonalEmpty" = "My Library is your personal collection. Browse the server catalog, open an album, artist or song, then choose Add to My Library. Adding an album also adds its songs. Downloads and pins are separate and stay on this device.";
 "libraryDepth.libraryShufflePersonal" = "Shuffle My Library";
@@ -653,11 +689,13 @@
 "offline.downloadProgress.waitingForWiFiOnly" = "%@ to download on Wi-Fi";
 
 // Discover and Wishlist
-"discover.discoverCredit" = "Data from MusicBrainz and ListenBrainz";
 "discover.discoverHeld" = "On the server";
 "discover.discoverNotHeld" = "Not on the server";
 "discover.discoverUnknown" = "May be on the server";
 "discover.discoverReadFailed" = "Could not refresh. Your last results are still here.";
+"discover.loadFailed" = "Couldn’t load this page.";
+"discover.songsFailed" = "Couldn’t load the songs.";
+"discover.albumsFailed" = "Couldn’t load the albums.";
 "discover.discoverWaiting" = "Not synced yet";
 "discover.discoverNotSaved" = "Not saved";
 "discover.discoverAddWish" = "Request";
@@ -712,6 +750,7 @@
 "server.lidarr.wrongKey" = "Wrong API key";
 "server.lidarr.notLidarr" = "That isn't Lidarr";
 "server.lidarr.tooOld" = "Lidarr is too old";
+"server.lidarr.noRecycleBin" = "Set a Recycling Bin in Lidarr first";
 "server.lidarr.noAnswer" = "No answer";
 "server.people" = "Can Add Playlists to Server Library";
 "server.password.title" = "Enter Your Password";
@@ -746,23 +785,10 @@
 "account.connections.offline" = "Offline · Your downloads are available";
 "account.connections.privacy" = "Connections use HTTPS. A remote connection may terminate encryption at your server administrator's proxy, which can read authentication and content.";
 /* Discover shelves and destinations. */
-"discover.discoverTitle" = "Discover";
-"discover.discoverTrending" = "Trending on ListenBrainz";
-"discover.discoverForYou" = "For You";
-"discover.discoverSuggestionsCredit" = "Suggestions use ListenBrainz";
-"discover.discoverRecentWishes" = "Recent Requests";
-"discover.discoverRecentWishesEmpty" = "Music you ask for shows up here.";
 "discover.discoverAgeUnavailable" = "Age unavailable";
 "discover.discoverUnavailable" = "Discovery is temporarily unavailable.";
-"discover.discoverLoading" = "Loading";
-"discover.discoverPlaylistSearchPrompt" = "Search public playlists";
-"discover.discoverShowingAllPlaylists" = "Showing all public playlists";
-"discover.discoverLoadMore" = "Load More";
 "discover.discoverDone" = "Done";
-"discover.discoverListens" = "%@ listens";
 "discover.discoverWishFor" = "Request %@";
-"discover.discoverShowingResults" = "Showing results for %@";
-"discover.discoverSongPosition" = "Song %ld";
 
 "account.connections.automatic" = "Automatic · Uses the server administrator’s connection order";
 "account.connections.differentServer" = "Different server · Connection refused";
@@ -780,7 +806,6 @@
 "reader.page.serverUnreachable" = "Can’t reach your server";
 "reader.page.refreshFailed" = "Couldn’t refresh · %@";
 
-"discover.sectionUnavailable" = "Couldn’t load this section.";
 "discover.wishlistEmptyBody" = "Music you ask for shows up here.";
 "discover.wishlistFilters" = "Filter Requests";
 "discover.wishlistRefresh" = "Refresh Requests";

@@ -67,6 +67,10 @@ internal data class LibraryTrack(
     val atmos: Boolean = false,
     val trackGainDb: Double? = null,
     val trackPeak: Double? = null,
+    /** The streaming service that plays it, for a song the server does not have (`dulcetService`). */
+    val service: String? = null,
+    /** Its recording code; what a request for the song names. */
+    val isrc: String? = null,
 )
 
 /**
@@ -536,9 +540,10 @@ private fun LibraryBrowseRequest.endpointCredentials() = AuthenticatedEndpointCr
  * A request that failed, as [error]. [mayHaveArrived] says, for a [DomainError.Transport.Unreachable],
  * that the request may have reached the server although no answer did — the connection was made and
  * then lost — so it proves nothing about whether the server applied it (§18.6). It is false for a
- * request refused unsent, or one whose connection was never made ([provesNeverConnected]).
+ * request refused unsent, or one whose connection was never made ([provesNeverConnected]). [reason] is
+ * the word Dulcet Server's own endpoints give beside the code, such as `rate-limited`.
  */
-internal open class LibraryRequestFailure(val error: DomainError, val mayHaveArrived: Boolean = false) : Exception()
+internal open class LibraryRequestFailure(val error: DomainError, val mayHaveArrived: Boolean = false, val reason: String? = null) : Exception()
 
 internal suspend fun LibraryEndpointTransport.checkedRequest(
     endpoint: String,
@@ -568,7 +573,7 @@ internal fun LibraryEndpointResponse.okPayload(): JsonObject {
         val code = error.int("code") ?: -1
         val message = error?.string("message").orEmpty()
         throw LibraryRequestFailure(
-            AccountConnectionContract.mapSubsonicError(code, message, redactedUrl),
+            AccountConnectionContract.mapSubsonicError(code, message, redactedUrl), reason = error?.string("reason"),
         )
     }
     return envelope.payload
@@ -697,6 +702,10 @@ internal fun JsonObject.songPeak(): Double? =
 // booleanOrNull also accepts quoted booleans. Only a JSON literal advertises a mix.
 internal fun JsonObject.hasAtmosMix(): Boolean = this["atmos"] == JsonPrimitive(true)
 
+/** The recording code of a song from a streaming service, the first where a server names several. */
+internal fun JsonObject.streamedIsrc(): String? = if (string("dulcetService") == null) null else
+    (this["isrc"] as? JsonArray)?.firstNotNullOfOrNull { (it as? JsonPrimitive)?.takeIf { code -> code.isString }?.content?.takeIf(String::isNotBlank) }
+
 /** One OpenSubsonic `song` object as a track; a song without an id or title is malformed. */
 internal fun JsonObject.libraryTrack(providerInstanceId: String): LibraryTrack = LibraryTrack(
     id = ProviderItemId(providerInstanceId, requiredOpaqueId("id")),
@@ -713,6 +722,8 @@ internal fun JsonObject.libraryTrack(providerInstanceId: String): LibraryTrack =
     mediaSourceId = null,
     artworkKey = optionalOpaqueId("coverArt"),
     albumRawId = optionalOpaqueId("albumId"),
+    service = string("dulcetService")?.takeIf(String::isNotBlank),
+    isrc = streamedIsrc(),
 )
 
 private fun JsonObject.libraryAudioContainer(containerKey: String = "suffix"): AudioContainer? {
@@ -845,12 +856,18 @@ internal fun parseReaderPlaylists(body: String): List<CachePlaylistRecord> {
     return container.arrayOrEmpty("playlist").map { (it as? JsonObject ?: malformed()).readerPlaylist() }
 }
 
+internal fun parseReaderPlaylistFolders(body: String): PlaylistFoldersRead =
+    ((parseLibraryEnvelope(body)?.payload ?: malformed())["playlists"] as? JsonObject ?: malformed()).readerPlaylistFolders()
+
 internal fun parseReaderPlaylist(body: String, expectedRawId: String): Pair<CachePlaylistRecord, List<CacheTrackRecord>> {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val playlist = payload["playlist"] as? JsonObject ?: malformed()
     val record = playlist.readerPlaylist()
     if (record.rawId != expectedRawId) malformed()
-    return record to playlist.arrayOrEmpty("entry").map { (it as? JsonObject ?: malformed()).readerTrack(null) }
+    val songs = playlist.arrayOrEmpty("entry").map { it as? JsonObject ?: malformed() }
+    val tracks = songs.map { it.readerTrack(null) }
+    val adders = buildMap { songs.forEachIndexed { at, song -> song.playlistAdder()?.let { put(tracks[at].rawId, it) } } }
+    return record.copy(addedBy = adders) to tracks
 }
 
 /** `getStarred2`, in the server's order: artists, then albums, then songs. */
@@ -909,6 +926,10 @@ internal data class DulcetLibraryPageBody(
     val songCount: Int,
     val entities: CacheEntities,
     val showsEverything: Boolean? = null,
+    /** `dulcetLibrary` version 4: this account may put playlists in the Server Library. */
+    val publishesPlaylists: Boolean = false,
+    /** Version 4: the figure over the playlists this account can see. */
+    val playlistSet: String? = null,
     /** Version 3 only: the figure over the ids of every song in the library. */
     val songSet: String? = null,
     /** Version 3 only: the listed songs that are in through their album alone. */
@@ -919,7 +940,11 @@ internal data class DulcetLibraryPageBody(
 )
 
 /** How much music is on the server that this account may see. */
-internal data class ServerLibraryTotals(val artists: Int, val albums: Int, val songs: Int, val genres: Int, val playlists: Int)
+internal data class ServerLibraryTotals(
+    val artists: Int, val albums: Int, val songs: Int, val genres: Int, val playlists: Int,
+    /** A figure over the albums as their list shows them; null from a server that has none. */
+    val albumSet: String? = null,
+)
 
 /** Null unless the server states all of them: Dulcet Server does since it counts them once for each scan. */
 private fun JsonObject.serverLibraryTotals(): ServerLibraryTotals? {
@@ -931,6 +956,7 @@ private fun JsonObject.serverLibraryTotals(): ServerLibraryTotals? {
         songs = count("songCount") ?: return null,
         genres = count("genreCount") ?: return null,
         playlists = count("playlistCount") ?: return null,
+        albumSet = server.string("albumSet")?.takeIf(String::isNotBlank),
     )
 }
 
@@ -964,6 +990,8 @@ internal fun parseReaderDulcetLibrary(body: String): DulcetLibraryPageBody {
             tracks = library.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) }.distinctBy { it.rawId },
         ),
         showsEverything = showsEverything,
+        publishesPlaylists = library.readerBoolean("publishesPlaylists") == true,
+        playlistSet = library.string("playlistSet")?.takeIf(String::isNotBlank),
         songSet = library.string("songSet")?.takeIf(String::isNotBlank),
         songsByAlbum = songsByAlbum,
         addedAt = addedAt,
@@ -1067,6 +1095,7 @@ internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
         trackGainDb = song.songGainDb(),
         trackPeak = song.songPeak(),
         genre = song.string("genre")?.takeIf(String::isNotBlank),
+        service = song.string("dulcetService")?.takeIf(String::isNotBlank), isrc = song.streamedIsrc(),
         sourceSizeBytes = song.long("size")?.takeIf { it >= 0 },
         artworkKey = lenientId("coverArt"),
         userState = tolerant { song.readerUserState(withPlays = true) } ?: CacheUserState(),
@@ -1171,6 +1200,15 @@ private fun JsonObject.readerPlaylist(): CachePlaylistRecord = CachePlaylistReco
     comment = string("comment"),
     isPublic = readerBoolean("public"),
     readonly = readerBoolean("readonly"),
+    ownerName = string("dulcetOwnerName")?.takeIf(String::isNotBlank),
+    inLibrary = readerBoolean("dulcetInLibrary"),
+    shared = readerBoolean("dulcetShared"),
+    mayRename = readerBoolean("dulcetMayRename"),
+    mayPublish = readerBoolean("dulcetMayPublish"),
+    mayDelete = readerBoolean("dulcetMayDelete"),
+    people = int("dulcetPeople")?.takeIf { it > 1 },
+    peopleNames = playlistPeopleNames(),
+    isNew = readerBoolean("dulcetNew") == true,
 )
 
 /** A JSON boolean; a string or number spelling is not one (null: "not stated"). */

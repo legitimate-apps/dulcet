@@ -12,7 +12,7 @@ extension DulcetReaderRoute {
     /// Whether a sidebar can list this page in its own right.
     var isSidebarPage: Bool {
         switch self {
-        case .myLibrarySection, .serverSection, .downloaded, .wishlist, .playlist, .section(.genres), .section(.favourites): true
+        case .myLibrarySection, .serverSection, .downloaded, .wishlist, .playlist, .playlistFolder, .section(.genres), .section(.favourites): true
         default: false
         }
     }
@@ -20,7 +20,7 @@ extension DulcetReaderRoute {
 
 struct DulcetMacSidebarEntry: Hashable, Identifiable {
     struct ID: Hashable {
-        /// A pinned playlist is in two sections, so a row alone does not name an entry.
+        /// A playlist can be pinned or on the server too, so a row alone does not name an entry.
         let section: DulcetMacSidebarSection.ID
         let row: DulcetMacSidebarRow
     }
@@ -33,15 +33,49 @@ struct DulcetMacSidebarEntry: Hashable, Identifiable {
     var item: DulcetReaderItem?
     /// What stands under this row by name, folding apart from its section.
     var list: List?
+    /// How many rows it stands under.
+    var depth = 0
 
     struct List: Hashable {
         let id: DulcetMacSidebarSection.ID
         var entries: [DulcetMacSidebarEntry]
     }
+
+    /// It and every row under it, in whatever is not `folded`.
+    func listed(folded: Set<DulcetMacSidebarSection.ID>, keeping lit: ID? = nil) -> [DulcetMacSidebarEntry] {
+        guard let list else { return [self] }
+        let under = list.entries.flatMap { $0.listed(folded: folded, keeping: lit) }
+        return [self] + (folded.contains(list.id) ? under.filter { $0.id == lit } : under)
+    }
 }
 
 struct DulcetMacSidebarSection: Hashable, Identifiable {
-    enum ID: String, Hashable, CaseIterable { case places, library, server, pinned, playlists }
+    enum ID: Hashable {
+        case places, library, server, pinned, playlists, serverPlaylists
+        /// What is in one of the folders among the person's playlists.
+        case folder(String)
+
+        /// Whose library its rows belong to.
+        var library: DulcetLibraryPlace { self == .server || self == .serverPlaylists ? .server : .myLibrary }
+
+        var name: String {
+            switch self {
+            case .places: "places"
+            case .library: "library"
+            case .server: "server"
+            case .pinned: "pinned"
+            case .playlists: "playlists"
+            case .serverPlaylists: "serverPlaylists"
+            case let .folder(id): "playlistFolder." + id
+            }
+        }
+
+        /// Any but a folder, by its name.
+        init?(name: String) {
+            guard let list = [Self.places, .library, .server, .pinned, .playlists, .serverPlaylists].first(where: { $0.name == name }) else { return nil }
+            self = list
+        }
+    }
 
     let id: ID
     /// Nil for the places at the top, which have no heading and do not collapse.
@@ -54,12 +88,9 @@ struct DulcetMacSidebarSection: Hashable, Identifiable {
     /// Its rows with those that stand under one of them.
     var listedEntries: [DulcetMacSidebarEntry] { listedEntries(folded: []) }
 
-    /// `keeping` stays listed in a folded list: a tab view loses its page with the lit tab.
-    func listedEntries(folded: Set<ID>, keeping row: DulcetMacSidebarRow? = nil) -> [DulcetMacSidebarEntry] {
-        entries.flatMap { entry in
-            guard let list = entry.list else { return [entry] }
-            return [entry] + (folded.contains(list.id) ? list.entries.filter { $0.id.row == row } : list.entries)
-        }
+    /// `lit` stays listed in a folded list: a tab view loses its page with the lit tab.
+    func listedEntries(folded: Set<ID>, keeping lit: DulcetMacSidebarEntry.ID? = nil) -> [DulcetMacSidebarEntry] {
+        entries.flatMap { $0.listed(folded: folded, keeping: lit) }
     }
 }
 #endif
@@ -89,6 +120,10 @@ struct DulcetMacSidebarOutline<Label: View>: NSViewRepresentable {
     let onCollapse: (DulcetMacSidebarSection.ID, Bool) -> Void
     /// Songs or an album were dropped on a playlist the person can change.
     let onDrop: (DulcetPlaylistAddition, DulcetReaderItem) -> Void
+    /// The person's folders, where playlists can be moved between them.
+    let folders: DulcetPlaylistFolderTree?
+    /// A playlist or a folder was dropped on a folder, or on the row over all playlists (nil).
+    let onMove: (DulcetReaderItem, String?) -> Void
     /// Draws a heading (`entry` nil) or a row, lit when it is the selected one.
     @ViewBuilder let label: (DulcetMacSidebarSection, DulcetMacSidebarEntry?, Bool) -> Label
 
@@ -109,7 +144,7 @@ struct DulcetMacSidebarOutline<Label: View>: NSViewRepresentable {
         outline.delegate = context.coordinator
         outline.target = context.coordinator
         outline.action = #selector(DulcetMacSidebarCoordinator.clicked(_:))
-        outline.registerForDraggedTypes([DulcetMacPlaylistDrag.type])
+        outline.registerForDraggedTypes([DulcetMacPlaylistDrag.type, DulcetMacPlaylistDrag.placeType])
         let scroll = NSScrollView()
         scroll.documentView = outline
         scroll.drawsBackground = false
@@ -124,6 +159,8 @@ struct DulcetMacSidebarOutline<Label: View>: NSViewRepresentable {
         coordinator.onChoose = onChoose
         coordinator.onCollapse = onCollapse
         coordinator.onDrop = onDrop
+        coordinator.folders = folders
+        coordinator.onMove = onMove
         // The whole environment would carry its "accessibility is off" of the first drawing into every
         // row, and VoiceOver would find the rows empty (OBSERVED on macOS 27.3).
         let textSize = context.environment.dynamicTypeSize
@@ -152,6 +189,8 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     fileprivate var onChoose: (DulcetMacSidebarRow, Bool) -> Void = { _, _ in }
     fileprivate var onCollapse: (DulcetMacSidebarSection.ID, Bool) -> Void = { _, _ in }
     fileprivate var onDrop: (DulcetPlaylistAddition, DulcetReaderItem) -> Void = { _, _ in }
+    fileprivate var folders: DulcetPlaylistFolderTree?
+    fileprivate var onMove: (DulcetReaderItem, String?) -> Void = { _, _ in }
     fileprivate var makeLabel: (DulcetMacSidebarSection, DulcetMacSidebarEntry?, Bool) -> AnyView = { _, _, _ in AnyView(EmptyView()) }
 
     private var sections: [DulcetMacSidebarSection] = []
@@ -168,8 +207,10 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     /// The outline is being changed to match the store, so what it reports is not the person's.
     private var isMatching = false
     /// The row that was lit when the mouse button went down: only a click on that one is a second click.
-    private var rowLitBeforeClick = -1
+    private var litBeforeClick: DulcetMacSidebarEntry.ID?
     private var isClicking = false
+    /// The outline has said which row the click under way chose.
+    private var clickWasTaken = false
     /// A chosen row that is lit while its page has not been asked for yet.
     private var awaitedChoice: DispatchWorkItem?
 
@@ -182,13 +223,15 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
         self.rowHeight = rowHeight
         self.headingHeight = headingHeight
         let shape = { (sections: [DulcetMacSidebarSection]) in sections.map { ($0.id, $0.listedEntries.map(\.id)) } }
+        // A row being pressed is lit, but not yet the store's: putting the store's back would lose the click.
+        let pressed = isClicking || awaitedChoice != nil ? node(atRow: outline.selectedRow)?.entryID : nil
         let reshaped = !shape(sections).elementsEqual(shape(updated)) { $0.0 == $1.0 && $0.1 == $1.1 }
         sections = updated
         entries = Dictionary(updated.flatMap(\.listedEntries).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         if reshaped {
             entryNodes = entryNodes.filter { entries[$0.key] != nil }
             sectionNodes = Dictionary(uniqueKeysWithValues: updated.map { ($0.id, $0.entries.map { entryNode($0.id) }) })
-            listNodes = Dictionary(updated.flatMap(\.entries).compactMap { entry in
+            listNodes = Dictionary(updated.flatMap(\.listedEntries).compactMap { entry in
                 entry.list.map { ($0.id, $0.entries.map { entryNode($0.id) }) }
             }, uniquingKeysWith: { first, _ in first })
             topNodes = updated.flatMap { $0.title == nil ? sectionNodes[$0.id] ?? [] : [headingNode($0.id)] }
@@ -198,13 +241,16 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
         }
         for section in updated where section.title != nil {
             match(headingNode(section.id), isOpen: !collapsed.contains(section.id), at: reshaped, in: outline)
-            for entry in section.entries {
+            for entry in section.listedEntries {
                 guard let list = entry.list else { continue }
                 match(entryNode(entry.id), isOpen: !collapsed.contains(list.id), at: reshaped, in: outline)
             }
         }
-        // The store still has the row before the one just chosen.
-        if awaitedChoice == nil || reshaped { select(selection, in: outline) }
+        if let pressed, entries[pressed] != nil {
+            if reshaped { light(outline.row(forItem: entryNode(pressed)), in: outline) }
+        } else {
+            select(selection, in: outline)
+        }
         outline.enumerateAvailableRowViews { view, _ in
             (view.view(atColumn: 0) as? DulcetMacSidebarCell)?.redraw(isLit: view.isSelected)
         }
@@ -221,10 +267,15 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
         let rows = sections.lazy.flatMap(\.listedEntries).filter { $0.id.row == selection }
             .map { outline.row(forItem: self.entryNode($0.id)) }
         // Nothing is lit while the row is folded away, as in Music.
-        guard let row = rows.first(where: { $0 >= 0 }) else {
+        light(rows.first { $0 >= 0 } ?? -1, in: outline)
+    }
+
+    private func light(_ row: Int, in outline: NSOutlineView) {
+        guard row >= 0 else {
             outline.deselectAll(nil)
             return
         }
+        guard outline.selectedRow != row else { return }
         outline.selectRowIndexes([row], byExtendingSelection: false)
         outline.scrollRowToVisible(row)
     }
@@ -278,12 +329,43 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? DulcetMacSidebarNode else { return nil }
-        return DulcetMacSidebarCell(isHeading: node.entryID == nil, hasControls: list(of: node) != nil) { [weak self] isLit in
+        return DulcetMacSidebarCell(isHeading: node.entryID == nil, controls: controls(of: node)) { [weak self] isLit in
             guard let self, let section = self.sections.first(where: { $0.holds(node.sectionID) }) else {
                 return AnyView(EmptyView())
             }
             return self.makeLabel(section, node.entryID.flatMap { self.entries[$0] }, isLit)
         }
+    }
+
+    /// The buttons at the end of its row: an arrow, and a + where all of a library's playlists stand under it.
+    private func controls(of node: DulcetMacSidebarNode) -> Int {
+        guard let list = list(of: node) else { return 0 }
+        if case .folder = list { return 1 }
+        return 2
+    }
+
+    // MARK: Moving a playlist or a folder
+
+    func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> (any NSPasteboardWriting)? {
+        guard folders != nil, let id = (item as? DulcetMacSidebarNode)?.entryID, isInFolders(id.section), let moved = entries[id]?.item else { return nil }
+        return DulcetMacPlaylistDrag.pasteboardItem(moving: moved)
+    }
+
+    private func isInFolders(_ section: DulcetMacSidebarSection.ID) -> Bool {
+        if case .folder = section { true } else { section == .playlists }
+    }
+
+    /// The row that takes what is dropped here, with its folder: a folder, or for a playlist the row it stands under.
+    private func place(at location: NSPoint, in outline: NSOutlineView) -> (node: DulcetMacSidebarNode, folder: String?)? {
+        var node = node(atRow: outline.row(at: outline.convert(location, from: nil)))
+        while let current = node {
+            switch current.entryID.flatMap({ entries[$0]?.list?.id }) {
+            case .playlists: return (current, nil)
+            case let .folder(id): return (current, id)
+            default: node = current.entryID.map { isInFolders($0.section) } == true ? outline.parent(forItem: current) as? DulcetMacSidebarNode : nil
+            }
+        }
+        return nil
     }
 
     // MARK: Dropping on a playlist
@@ -297,6 +379,12 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     /// Between two playlists the drop is the nearer one's, which the outline proposes as its parent's child.
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: any NSDraggingInfo, proposedItem item: Any?,
                      proposedChildIndex index: Int) -> NSDragOperation {
+        if DulcetMacPlaylistDrag.moved(on: info.draggingPasteboard) != nil {
+            guard let place = place(at: info.draggingLocation, in: outlineView),
+                  DulcetMacPlaylistDrag.canMove(into: place.folder, of: folders) != nil else { return [] }
+            outlineView.setDropItem(place.node, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            return .move
+        }
         guard DulcetMacPlaylistDrag.addition(on: info.draggingPasteboard) != nil else { return [] }
         let row = outlineView.row(at: outlineView.convert(info.draggingLocation, from: nil))
         guard let node = node(atRow: row), playlist(node) != nil else { return [] }
@@ -305,6 +393,12 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     }
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
+        if DulcetMacPlaylistDrag.moved(on: info.draggingPasteboard) != nil {
+            guard let place = place(at: info.draggingLocation, in: outlineView),
+                  let moved = DulcetMacPlaylistDrag.canMove(into: place.folder, of: folders) else { return false }
+            onMove(moved, place.folder)
+            return true
+        }
         guard let addition = DulcetMacPlaylistDrag.addition(on: info.draggingPasteboard), let playlist = playlist(item) else { return false }
         DulcetMacPlaylistDrag.begin(nil)
         onDrop(addition, playlist)
@@ -313,11 +407,15 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 
     // MARK: Choosing
 
-    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool { !isHeading(item) }
-
-    /// A click below the last row leaves the page where it is.
+    /// A click on a heading or below the last row leaves the page where it is; the arrow keys pass over
+    /// headings. With this method the outline asks for no row on its own.
     func outlineView(_ outlineView: NSOutlineView, selectionIndexesForProposedSelection proposed: IndexSet) -> IndexSet {
-        proposed.isEmpty ? outlineView.selectedRowIndexes : proposed
+        let lit = outlineView.selectedRowIndexes
+        guard var row = proposed.first, node(atRow: row)?.entryID == nil else { return proposed.isEmpty ? lit : proposed }
+        guard !isClicking, let from = lit.first else { return lit }
+        let step = row > from ? 1 : -1
+        while (0..<outlineView.numberOfRows).contains(row), node(atRow: row)?.entryID == nil { row += step }
+        return node(atRow: row)?.entryID == nil ? lit : [row]
     }
 
     /// Typing a name goes to its row.
@@ -326,14 +424,26 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
     }
 
     fileprivate func clickBegins(in outline: NSOutlineView) {
-        rowLitBeforeClick = outline.selectedRow
+        litBeforeClick = node(atRow: outline.selectedRow)?.entryID
         isClicking = true
+        clickWasTaken = false
     }
 
-    fileprivate func clickEnded() { isClicking = false }
+    fileprivate func clickEnded() {
+        // When its rows were laid out anew under the press, the outline does not say what was chosen.
+        if !clickWasTaken, let entry = outline.flatMap({ node(atRow: $0.selectedRow)?.entryID }), entry != litBeforeClick {
+            choose(entry)
+        }
+        isClicking = false
+    }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isMatching, let outline, let entry = node(atRow: outline.selectedRow)?.entryID else { return }
+        clickWasTaken = true
+        choose(entry)
+    }
+
+    private func choose(_ entry: DulcetMacSidebarEntry.ID) {
         // The row lights up at the press. Its page, which can take long to build, begins once that is on
         // the screen; through a held arrow key only the row it stops on gets one.
         awaitedChoice?.cancel()
@@ -348,7 +458,7 @@ final class DulcetMacSidebarCoordinator: NSObject, NSOutlineViewDataSource, NSOu
 
     /// The end of a click on any row. One on the row that was already lit returns it to its first page.
     @objc fileprivate func clicked(_ sender: NSOutlineView) {
-        guard sender.clickedRow == rowLitBeforeClick, let entry = node(atRow: sender.clickedRow)?.entryID else { return }
+        guard let entry = node(atRow: sender.clickedRow)?.entryID, entry == litBeforeClick else { return }
         awaitedChoice?.cancel()
         awaitedChoice = nil
         onChoose(entry.row, true)
@@ -405,13 +515,13 @@ private final class DulcetMacSidebarRowView: NSTableRowView {
 
 private final class DulcetMacSidebarCell: NSTableCellView {
     private let isHeading: Bool
-    private let hasControls: Bool
+    private let controls: Int
     private let label: (Bool) -> AnyView
     private let host: NSHostingView<AnyView>
 
-    init(isHeading: Bool, hasControls: Bool, label: @escaping (Bool) -> AnyView) {
+    init(isHeading: Bool, controls: Int, label: @escaping (Bool) -> AnyView) {
         self.isHeading = isHeading
-        self.hasControls = hasControls
+        self.controls = controls
         self.label = label
         host = NSHostingView(rootView: label(false))
         super.init(frame: .zero)
@@ -428,8 +538,8 @@ private final class DulcetMacSidebarCell: NSTableCellView {
     /// Clicks on a row are the outline's, but for the buttons at the end of a row that folds. A heading
     /// is a button of its own.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        let buttons = bounds.maxX - 2 * DulcetMetrics.macSidebarControlWidth
-        let isOnButtons = hasControls && convert(point, from: superview).x >= buttons
+        let buttons = bounds.maxX - CGFloat(controls) * DulcetMetrics.macSidebarControlWidth
+        let isOnButtons = controls > 0 && convert(point, from: superview).x >= buttons
         return isHeading || isOnButtons ? super.hitTest(point) : nil
     }
 

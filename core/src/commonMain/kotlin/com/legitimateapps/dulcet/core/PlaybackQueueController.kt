@@ -129,6 +129,9 @@ internal data class PlaybackAutoplayRequest(
     val station: QueueStation? = null,
 )
 
+/** The queue with this device's songs added, and those songs, so the owner can name them. */
+internal class DeviceAutoplayAnswer(val transition: PlaybackQueueTransition, val songs: List<DeviceSong>)
+
 internal data class PlaybackQueueTransition(
     val snapshot: PlaybackQueueSnapshot,
     val startDirective: PlaybackQueueStartDirective?,
@@ -194,6 +197,7 @@ internal class PlaybackQueueController(
     private val playback: PlaybackCoreStateMachine = PlaybackCoreStateMachine(),
     /** Dynamic account reachability/local-file eligibility; never performs a network request. */
     private val canPlayItem: (ProviderItemId) -> Boolean = { true },
+    private val deviceSongs: DeviceAutoplaySource = DeviceAutoplaySource.None,
 ) {
     private data class RegisteredPreload(
         val queueEntryId: QueueEntryId,
@@ -211,6 +215,8 @@ internal class PlaybackQueueController(
     private var takenAutoplayKey: String? = null
     /** A released request keeps the natural-end intent, but may be handed out under its new key. */
     private var retryableAutoplayKey: String? = null
+    /** The request this device had no song for, so its files are not read again on every publication. */
+    private var emptyDeviceAutoplayKey: String? = null
     /** The AutoPlay request last answered, found something or not; it is no longer outstanding. */
     private var answeredAutoplayKey: String? = null
     /**
@@ -414,6 +420,29 @@ internal class PlaybackQueueController(
     }
 
     /**
+     * The next [items] of the list this queue was started from ([PersistentQueueStore.goOn]). Nobody asked
+     * for them just now, so a queue that is gone, or has become a station, is left as it is.
+     */
+    fun goOn(items: List<PlaybackQueueItem>, sourceContext: QueueSourceContext, keptHeard: Int): PlaybackQueueTransition {
+        val serverId = queues.activeServerId() ?: return emptyTransition()
+        val state = queues.load(serverId)
+        val entries = items.filter { it.itemId.providerInstanceId == serverId.value && canPlayItem(it.itemId) }.map { item ->
+            QueueEntry(
+                queueEntryId = nextQueueEntryId(),
+                providerItemId = item.itemId,
+                sourceContext = sourceContext,
+                addedBy = QueueAddedBy.PlayNow,
+                duration = item.duration,
+                albumRawId = item.albumRawId,
+            )
+        }
+        if (entries.isEmpty() || state.entries.isEmpty() || state.station != null) return emptyTransition()
+        val before = state.firstUpcomingAutoplayIndex()?.let { state.entries[it].queueEntryId }
+        queues.goOn(serverId, entries, before, keptHeard, shuffleRandom)
+        return editedTransition()
+    }
+
+    /**
      * The person's AutoPlay setting (§14.8). Turning it off removes the AutoPlay entries that
      * have not played yet; the current one, if AutoPlay chose it, plays on.
      */
@@ -491,6 +520,42 @@ internal class PlaybackQueueController(
         }
         entries.forEach { queues.insert(serverId, it, QueueInsertionMode.Append) }
         return startAwaitedEntry(serverId, awaited) ?: editedTransition()
+    }
+
+    /**
+     * Answers the AutoPlay request the queue has now with songs on this device, for an owner whose
+     * server can't be asked (§14.8). Null when there is no request or no song for it: the request then
+     * stays open, so the server is asked once it answers. A station waits for its server. [isHere] says
+     * whether a song's file plays; an owner whose request just went unanswered still counts as online.
+     */
+    fun answerAutoplayFromDevice(isHere: (ProviderItemId) -> Boolean = canPlayItem): DeviceAutoplayAnswer? {
+        val state = queues.loadActive() ?: return null
+        if (state.station != null) return null
+        val key = state.autoplayKey() ?: return null
+        if (key == emptyDeviceAutoplayKey || key == takenAutoplayKey && key != retryableAutoplayKey) return null
+        val seed = state.entries.last().providerItemId
+        val serverId = seed.providerInstanceId
+        val queued = state.entries.mapTo(mutableSetOf()) { it.providerItemId.rawId }
+        val songs = songsLike(
+            deviceSongs.seed(serverId, seed.rawId),
+            deviceSongs.songs(serverId).filter { it.rawId !in queued },
+            AUTOPLAY_BATCH,
+            shuffleRandom,
+        ) { isHere(ProviderItemId(serverId, it.rawId)) }
+        if (songs.isEmpty()) {
+            emptyDeviceAutoplayKey = key
+            return null
+        }
+        val request = takeAutoplayRequest() ?: return null
+        val items = songs.map {
+            PlaybackQueueItem(ProviderItemId(serverId, it.rawId), it.durationMilliseconds?.milliseconds, it.albumRawId)
+        }
+        return DeviceAutoplayAnswer(appendAutoplay(request.key, items), songs)
+    }
+
+    /** The files on this device, or whether the server can be asked, changed. */
+    fun deviceSongsChanged() {
+        emptyDeviceAutoplayKey = null
     }
 
     /**

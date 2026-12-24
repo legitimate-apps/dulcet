@@ -106,6 +106,10 @@ internal class LibraryReader(
     private val permits = Semaphore(config.serverConcurrency)
     private val handles = mutableListOf<ReaderHandle>()
     internal val lookAhead = DetailLookAhead(this)
+    internal val wholeAlbums = WholeAlbumList(this)
+
+    /** What the server last said it has altogether; null from one that doesn't say. */
+    internal var serverTotals: ServerLibraryTotals? = null
 
     /** One writer per list: two handles on the same list serialize their live operations. */
     private val listLocks = mutableMapOf<String, Mutex>()
@@ -253,6 +257,7 @@ internal class LibraryReader(
         val changed = serverUnreachable != value
         serverUnreachable = value
         if (!online) return
+        if (changed && !value) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
         if (changed && republish) {
             visibleHandles().forEach(ReaderHandle::republish)
             localPlayabilityChanged?.invoke()
@@ -636,11 +641,33 @@ internal class LibraryReader(
         return run
     }
 
+    /** The accepted server identity this session's in-memory readings were made under. */
+    private var readUnderIdentity: String? = null
+
+    /**
+     * The same library under a new server identity (restored, or its database replaced) is read again
+     * in full: nothing read before says "current", even where the server names the same last scan.
+     */
+    private fun noteServerIdentity() {
+        val accepted = cache.depthValue(SERVER_IDENTITY_CATEGORY, SERVER_IDENTITY_KEY).orEmpty()
+        val previous = readUnderIdentity
+        readUnderIdentity = accepted
+        if (previous == null || !ServerIdentityPolicy.isReplacement(previous, accepted)) return
+        sessionEpoch = null
+        firstEpoch = null
+        completedSequence = CompletedSequence(null)
+        liveDetailReads.clear()
+        liveListReads.clear()
+        detailsReadWhileScanning.clear()
+    }
+
     private suspend fun performReconnect(): ReaderConnectionOutcome {
         invalidateExtensions()
         var transitioned = false
         return try {
+            noteServerIdentity()
             val identityFailure = validateIdentity()
+            noteServerIdentity()
             // The real probe answers a cancellation with `Transport.Cancelled` rather than throwing. A run
             // an unreachable report cancelled found out nothing about the server, and a fresh run owns the answer.
             currentCoroutineContext().ensureActive()
@@ -778,6 +805,38 @@ internal class LibraryReader(
         }
     }
 
+    /** The one [readFailedAgain] coming; null when none is. */
+    private var failedReadRetry: Job? = null
+    private var failedReadRetryDelayMillis: Long = config.reconnectRetryInitialMillis
+
+    /** Set by [MyLibrary]: reads it again if its last refresh failed in a way that passes. */
+    internal var myLibraryFailedAgain: (suspend () -> Unit)? = null
+
+    /**
+     * Something open says its last read failed in a way that passes ([automaticRetryFloorMillis]) while the reader stays
+     * online: typically a proxy's 502 while the server restarts. No reconnect follows and the epoch may never change, so
+     * it is read again by itself, after the wait a reconnect starts with and then ever longer, until there is an answer.
+     * Never in the background. While [serverUnreachable], the probe's answer republishes every screen, which asks again.
+     */
+    internal fun readFailedForNow(floorMillis: Long) {
+        if (!online || !foreground || serverUnreachable || failedReadRetry != null) return
+        val base = failedReadRetryDelayMillis
+        failedReadRetryDelayMillis = minOf(base * 2, config.reconnectRetryMaxMillis)
+        failedReadRetry = scope.launch {
+            delay(maxOf(base, floorMillis))
+            failedReadRetry = null
+            readFailedAgain()
+        }
+    }
+
+    private suspend fun readFailedAgain() {
+        if (!online || !foreground || serverUnreachable) return
+        visibleHandles().forEach { it.readFailedAgain() }
+        myLibraryFailedAgain?.invoke()
+        // Whatever failed again has asked for the next one.
+        if (failedReadRetry == null) failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
+    }
+
     /**
      * The in-foreground epoch cadence (§16.11 policy 1): every [LibraryReaderConfig.epochIntervalMillis]
      * while the app is in the foreground and a library screen is open. Nothing reads the epoch in
@@ -800,11 +859,19 @@ internal class LibraryReader(
             reconnectRetry = null
             serverProbe?.cancel()
             serverProbe = null
+            failedReadRetry?.cancel()
+            failedReadRetry = null
             return
         }
+        failedReadRetryDelayMillis = config.reconnectRetryInitialMillis
         if ((!online || serverUnreachable) && reachable) {
             reconnectRetryDelayMillis = config.reconnectRetryInitialMillis
             startReconnect()
+        } else if (failedReadRetry == null) {
+            failedReadRetry = scope.launch {
+                failedReadRetry = null
+                readFailedAgain()
+            }
         }
         periodicEpoch = scope.launch {
             while (true) {
@@ -832,6 +899,7 @@ internal class LibraryReader(
      */
     suspend fun refreshEpoch() {
         checkConfined()
+        noteServerIdentity()
         val previous = sessionEpoch
         val baseline = completedSequence ?: CompletedSequence(previous?.key)
         completedSequence = baseline
@@ -898,6 +966,7 @@ internal class LibraryReader(
         if (!online) return
         changeOnline(false)
         lookAhead.cancelAll()
+        wholeAlbums.stop()
         visibleHandles().forEach { it.republish() }
         revalidateSurfaces()
     }
@@ -930,7 +999,12 @@ internal class LibraryReader(
     fun setNetworkConstrained(constrained: Boolean) {
         checkConfined()
         networkConstrained = constrained
-        if (constrained) lookAhead.cancelAll()
+        if (constrained) {
+            lookAhead.cancelAll()
+            wholeAlbums.stop()
+        } else {
+            wholeAlbums.goOn()
+        }
     }
 
     internal var localCollectionsChanged: (() -> Unit)? = null
@@ -972,6 +1046,13 @@ internal class LibraryReader(
         visibleHandles().filter { it.mentionsAny(rawIds) }.forEach { it.republish() }
     }
 
+    /** Set by [MyLibrary]: null where the server has one list of playlists, or has not said. */
+    var playlistLibraries: () -> PlaylistLibraries? = { null }
+
+    /** What the pictures of these playlists are made of. A server without the two libraries keeps the picture it has for each. */
+    internal fun playlistCovers(rawIds: Collection<String>): Map<String, List<PlaylistCover>> =
+        if (rawIds.isEmpty() || playlistLibraries() == null) emptyMap() else cache.playlistCovers(rawIds)
+
     /**
      * Playlist editing's hook (§18.6): a pending playlist edit must be in the next publication of
      * the playlist list — which may not yet show the playlist at all (a create) — and of every screen
@@ -980,6 +1061,16 @@ internal class LibraryReader(
     fun republishPlaylists(rawIds: Set<String>) {
         checkConfined()
         visibleHandles().filter { it.query.serverList == LibraryQuery.Playlists || it.mentionsAny(rawIds) }.forEach { it.republish() }
+    }
+
+    /** Re-reads the open screens on [query], after its content changed on the server without this device writing it. */
+    internal suspend fun rereadOpen(query: LibraryQuery) {
+        if (online) visibleHandles().filter { it.query == query }.forEach { it.revalidate(RevalidateCause.Refresh) }
+    }
+
+    /** A playlist's songs were read here, and with them the picture its rows and tiles show. */
+    internal fun playlistCoversChanged(rawId: String) {
+        visibleHandles().filter { it.query is LibraryQuery.PlaylistList && it.mentionsAny(setOf(rawId)) }.forEach { it.republish() }
     }
 
     /**
@@ -1063,6 +1154,14 @@ internal class LibraryReader(
         handles += handle
         handle.start()
         return handle
+    }
+
+    /** [ListWindow.readOn], without opening a screen. */
+    suspend fun readOn(
+        query: LibraryQuery, after: List<String>, offset: Int, count: Int, choice: Pair<String, String>? = null,
+    ): LibraryListRun? {
+        checkConfined()
+        return ListWindow(this, query, ListRequestSpec.of(query)) {}.readOn(after, offset, count, choice)
     }
 
     /**
@@ -1427,11 +1526,13 @@ internal class LibraryReader(
      */
     internal suspend fun readAlbumDetail(albumRawId: String): DetailReadResult {
         var seq = 0L
+        var replacement: String? = null
         return try {
             val parameters = mapOf("id" to albumRawId)
             val sent = send("getAlbum", parameters)
             // The sequence is known before the envelope is judged: a not-found is recorded with it.
             seq = sent.issueSeq
+            replacement = sent.replacement()?.takeIf { it != albumRawId }
             sent.requireOk("getAlbum", parameters)
             val scanning = sent.before?.scanning ?: true
             val epochKey = sessionEpoch?.key
@@ -1453,11 +1554,18 @@ internal class LibraryReader(
         } catch (failure: Throwable) {
             val error = failure.asReaderError()
             if (error.isNotFound() && seq > 0) {
+                // Read first: the songs that are in the new album are not gone with this one.
+                val followed = replacement?.let { readAlbumDetail(it) }
+                if (followed is DetailReadResult.Failed || followed == DetailReadResult.Refused) return followed
                 cache.markAlbumNotFound(seq, albumRawId)
                 // A gone album holds no scan-time read to re-read once the scan ends.
                 detailsReadWhileScanning -= albumRawId
                 liveDetailReads[albumRawId] = cache.now()
-                DetailReadResult.Gone
+                when (followed) {
+                    DetailReadResult.Read -> DetailReadResult.Replaced(checkNotNull(replacement))
+                    is DetailReadResult.Replaced -> followed
+                    else -> DetailReadResult.Gone
+                }
             } else {
                 DetailReadResult.Failed(error)
             }
@@ -1489,6 +1597,10 @@ internal class SentResponse(
     val response: LibraryEndpointResponse,
 ) {
     /** Returns this response when its envelope is `ok`; a failure envelope throws its [DomainError]. */
+    /** The album that Dulcet Server says took the place of the one asked for: another release's files came in for it. */
+    fun replacement(): String? = ((parseLibraryEnvelope(response.body)?.payload?.get("error") as? JsonObject)
+        ?.get("dulcetReplacedBy") as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+
     suspend fun requireOk(endpoint: String, parameters: Map<String, String>): SentResponse {
         LibraryEndpointTransport { _, _ -> response }.checkedRequest(endpoint, parameters)
         return this
@@ -1508,6 +1620,9 @@ internal expect fun currentThreadIdentity(): Long
 internal sealed interface DetailReadResult {
     data object Read : DetailReadResult
     data object Gone : DetailReadResult
+
+    /** Gone, and the album in its place, [rawId], was read. */
+    data class Replaced(val rawId: String) : DetailReadResult
     data class Failed(val error: DomainError) : DetailReadResult
 
     /** Not sent: the reader went offline while the read waited ([ReaderSendRefused]). Owed, not failed. */
@@ -1597,6 +1712,10 @@ internal data class LibraryReaderConfig(
     val lookAheadSettleMillis: Long = 300,
     val lookAheadMaxPerViewport: Int = 24,
     val lookAheadInFlight: Int = 2,
+    /** Whether Albums is kept from its first row to its last ([WholeAlbumList]), and when its page counts as still. */
+    val keepsWholeAlbumList: Boolean = false,
+    val wholeAlbumListSettleMillis: Long = 2_000,
+    val wholeAlbumListPageSize: Int = 500,
     /** How often a torn page is re-read before the window is labelled unverified instead. */
     val maxTearRetries: Int = 3,
     /** The in-foreground epoch cadence while a library screen is visible (ASSUMED, §16.11). */
@@ -1624,6 +1743,7 @@ internal data class LibraryReaderConfig(
         require(wholeSongsLimit > 0 && wholeSongsPageSize in 1..500 && wholeSongsInFlight >= 1)
         require(serverConcurrency > 0 && lookAheadInFlight in 1..serverConcurrency)
         require(lookAheadMaxPerViewport >= 0 && lookAheadSettleMillis >= 0 && maxTearRetries > 0)
+        require(wholeAlbumListSettleMillis >= 0 && wholeAlbumListPageSize in 1..500)
         require(epochIntervalMillis > 0)
         require(reconnectRetryInitialMillis > 0 && reconnectRetryMaxMillis >= reconnectRetryInitialMillis)
     }
@@ -1631,9 +1751,12 @@ internal data class LibraryReaderConfig(
 
 // ---- Queries ------------------------------------------------------------------------------------------
 
-/** The query a re-read names: All Playlists and [LibraryQuery.Playlists] are one server list. */
+/** The query a re-read names: every list of playlists is a view of one server list. */
 internal val LibraryQuery.serverList: LibraryQuery
-    get() = if (this == LibraryQuery.PlaylistsPage) LibraryQuery.Playlists else this
+    get() = when (this) {
+        is LibraryQuery.PlaylistList -> LibraryQuery.Playlists
+        else -> this
+    }
 
 /** The closed set of screens of spec §16.9. Search is not here: it is §16.15's. */
 internal sealed interface LibraryQuery {
@@ -1660,10 +1783,15 @@ internal sealed interface LibraryQuery {
     data class Artist(val rawId: String) : LibraryQuery
     /** [downloadedOnly]: Downloaded's view of the album, only the songs downloaded here (§14.5.2). */
     data class Album(val rawId: String, val downloadedOnly: Boolean = false) : LibraryQuery
-    /** Every playlist, in the order All Playlists is in. What is typed there hides nothing here. */
-    data object Playlists : LibraryQuery
-    /** All Playlists itself, with its filter (§18.6). The same server list as [Playlists]. */
-    data object PlaylistsPage : LibraryQuery
+    /** A list of playlists. [isPage]: the page itself, which alone hides what the text typed there doesn't match (§18.6). */
+    sealed interface PlaylistList : LibraryQuery { val isPage: Boolean }
+    /** Every playlist the server answers. */
+    data object Playlists : PlaylistList { override val isPage = false }
+    data object PlaylistsPage : PlaylistList { override val isPage = true }
+    /** In My Library (§29.9): the person's own, those shared with them and those they kept. Where the server has one list, all of it. */
+    data class MyPlaylists(override val isPage: Boolean = false) : PlaylistList
+    /** In the Server Library: what somebody put there for everyone. */
+    data class ServerPlaylists(override val isPage: Boolean = false) : PlaylistList
     data class Playlist(val rawId: String) : LibraryQuery
     data object ShuffleSongs : LibraryQuery
     data object Starred : LibraryQuery
@@ -1757,6 +1885,8 @@ internal data class LibraryPublication(
     val itemsUnavailableReason: LibraryUnavailableReason? = null,
     /** The Songs list only: the order its rows are truly in. Null for every other screen. */
     val songsOrder: LibrarySongsOrder? = null,
+    /** Lists of the person's playlists only: their folders, null where the server keeps none. */
+    val playlistFolders: PlaylistFolderTree? = null,
 )
 
 private const val SONG_SORT_CATEGORY = "server.songSort"
@@ -1925,6 +2055,11 @@ internal sealed interface LibraryItem {
         val genre: String? = null,
         /** When this account last played it, in ISO 8601, as the server last said. */
         val played: String? = null,
+        /** The streaming service that plays it, and its recording code, for a song the server does not have. */
+        val service: String? = null,
+        val isrc: String? = null,
+        /** Only on the page of a playlist that several people share: who put it in. */
+        val addedBy: PlaylistAdder? = null,
     ) : LibraryItem
 
     data class Playlist(
@@ -1949,7 +2084,31 @@ internal sealed interface LibraryItem {
         val pendingChanges: Boolean = false,
         /** Created on this device and not yet on the server: its id is a local one, never sent. */
         val local: Boolean = false,
-    ) : LibraryItem
+        /** What its picture is made of; empty until its songs have been read here, and [artworkKey] stands in. */
+        val covers: List<PlaylistCover> = emptyList(),
+        /** The maker's name as people know them; [owner] is the account's. */
+        val ownerName: String? = null,
+        /** The person signed in made it. */
+        val own: Boolean = false,
+        /** This server keeps playlists in two libraries (§29.9): the person's, and the one everybody has. */
+        val twoLibraries: Boolean = false,
+        /** It is in the person's My Library: theirs, shared with them by name, or kept. Every playlist is, where there is one list. */
+        val inMyLibrary: Boolean = true,
+        /** Somebody else's, which the person can keep in My Library and let go again. */
+        val keepable: Boolean = false,
+        val mayRename: Boolean = false,
+        /** May put it in the Server Library, or take it out if it is there. */
+        val mayPublish: Boolean = false,
+        val mayDelete: Boolean = false,
+        /** How many people are in it, the maker included; null for a playlist nobody shares. */
+        val people: Int? = null,
+        /** The first five of them by name, the maker first; empty where the server doesn't say. */
+        val peopleNames: List<PlaylistPerson> = emptyList(),
+        /** Someone shared it with the person, who hasn't opened it yet. */
+        val isNew: Boolean = false,
+    ) : LibraryItem {
+        val inServerLibrary: Boolean get() = twoLibraries && isPublic == true
+    }
 
     data class Genre(override val rawId: String) : LibraryItem
 }
@@ -2040,6 +2199,9 @@ internal sealed interface ReaderConnectionOutcome {
 
 // ---- Hooks --------------------------------------------------------------------------------------------
 
+/** What this server says of playlists in its two libraries (§29.9). [publishes]: this account may put them in the Server Library. */
+internal data class PlaylistLibraries(val publishes: Boolean)
+
 /** A pending local change to one entity's user state (§16.20). Null fields are not pending. */
 internal data class PendingUserState(val starred: Boolean? = null, val userRating: Int? = null, val inLibrary: Boolean? = null)
 
@@ -2062,6 +2224,12 @@ internal fun interface LibraryMutationOverlay {
  * it is never written into the cache.
  */
 internal interface LibraryPlaylistOverlay {
+    /**
+     * A cached playlist as this account sees it: whose library it is in and what may be done with it. [pending] is an unsent + or its
+     * removal, [covers] what its picture is made of.
+     */
+    fun item(cached: CachedPlaylist, pending: PendingUserState?, covers: List<PlaylistCover>): LibraryItem.Playlist
+
     /** The id a playlist screen reads: a playlist created here resolves to its server id once known. */
     fun resolve(rawId: String): String = rawId
 
@@ -2071,6 +2239,8 @@ internal interface LibraryPlaylistOverlay {
     /** The playlist list with pending creates, deletes and header changes applied. */
     fun overlayList(items: List<LibraryItem>): List<LibraryItem> = items
 
+    fun folders(): PlaylistFolderTree? = null
+
     /**
      * One playlist: its header and entries with pending changes applied. [entries] is null when the
      * server's entries are not cached; the result's entries are null when still unknown.
@@ -2079,7 +2249,9 @@ internal interface LibraryPlaylistOverlay {
         PlaylistOverlayView(header, entries, deletedLocally = false)
 
     companion object {
-        val None: LibraryPlaylistOverlay = object : LibraryPlaylistOverlay {}
+        val None: LibraryPlaylistOverlay = object : LibraryPlaylistOverlay {
+            override fun item(cached: CachedPlaylist, pending: PendingUserState?, covers: List<PlaylistCover>) = cached.toItem().copy(covers = covers)
+        }
     }
 }
 
@@ -2127,6 +2299,12 @@ internal class ReaderDownloads(private val source: DownloadedTrackSource) : Down
     override fun localTrackRawIds(serverId: String): Set<String> =
         if (reading) trackSets(serverId).local else source.localTrackRawIds(serverId)
 
+    override fun localTracks(serverId: String, among: Set<String>): Set<String> = when {
+        among.isEmpty() -> emptySet()
+        reading -> trackSets(serverId).local.intersect(among)
+        else -> source.localTracks(serverId, among)
+    }
+
     override fun downloadedTrackRawIds(serverId: String): Set<String> =
         if (reading) trackSets(serverId).downloaded else source.downloadedTrackRawIds(serverId)
 }
@@ -2136,6 +2314,10 @@ internal fun interface DownloadedTrackSource {
     fun downloadedTrackRawIds(serverId: String): Set<String>
 
     fun localTrackRawIds(serverId: String): Set<String> = downloadedTrackRawIds(serverId)
+
+    /** [localTrackRawIds] for the songs of one page, without checking every other downloaded file. */
+    fun localTracks(serverId: String, among: Set<String>): Set<String> =
+        if (among.isEmpty()) emptySet() else localTrackRawIds(serverId).intersect(among)
 
     /**
      * Both sets from ONE read of the download table and one file check per row. Callers that need
@@ -2172,6 +2354,9 @@ internal fun interface DownloadedTrackSource {
             // The rule lives in one place (OnDeviceMedia); this source is its reader-side view.
             override fun localTrackRawIds(serverId: String): Set<String> = trackSets(serverId).local
 
+            override fun localTracks(serverId: String, among: Set<String>): Set<String> =
+                OnDeviceMedia.localTracks(database, serverId, fileSystem, root, among)
+
             override fun downloadedTrackRawIds(serverId: String): Set<String> =
                 trackSets(serverId).downloaded
 
@@ -2181,13 +2366,14 @@ internal fun interface DownloadedTrackSource {
             override fun downloadedPlaylistRawIds(serverId: String): List<String> {
                 val automatic = (database.offlineLibraryQueries.selectSettings(serverId).executeAsOneOrNull()
                     ?.automatic_downloads ?: 1L) == 1L
-                val intents = database.libraryDepthQueries.selectEntries(serverId).executeAsList()
-                    .filter { it.category == PLAYLIST_DOWNLOAD_CATEGORY }.associate { it.raw_id to (it.value_ == "1") }
+                val projection = OfflineLibraryProjection(database)
+                val intents = projection.playlistDownloadIntents(serverId)
+                val followed = projection.automaticPlaylists(serverId)
                 val listed = database.seenCacheQueries.selectListMembers(serverId, canonicalListKey("getPlaylists", emptyMap()))
                     .executeAsList().filter { it.item_kind == "playlist" }.map { it.raw_id }
                 val downloaded = downloadedTrackRawIds(serverId)
                 if (downloaded.isEmpty()) return emptyList()
-                return (intents.filterValues { it }.keys + listed).distinct().filter { intents[it] ?: automatic }.filter { id ->
+                return (intents.filterValues { it }.keys + listed).distinct().filter { intents[it] ?: (automatic && followed(it)) }.filter { id ->
                     database.seenCacheQueries.selectListMembers(serverId, playlistDetailListKey(id)).executeAsList()
                         .any { it.raw_id in downloaded }
                 }

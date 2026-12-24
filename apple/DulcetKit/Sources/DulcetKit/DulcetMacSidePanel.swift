@@ -170,6 +170,7 @@ struct DulcetMacPanelContent: View {
             )
             .scrollContentBackground(.hidden)
             .dulcetQueueDropTarget(store: store, cornerRadius: DulcetMetrics.artworkCornerRadius)
+            .dulcetSongRequests(for: player.queue)
         } else {
             nothing(DulcetQueueStrings.nothingUpNext)
         }

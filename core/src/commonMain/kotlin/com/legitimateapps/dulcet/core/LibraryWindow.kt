@@ -161,8 +161,31 @@ internal abstract class ReaderHandle(
      */
     protected open fun owedFailure(): DomainError? = null
 
-    protected val hasUnansweredRead: Boolean
-        get() = failure == DomainError.Transport.Unreachable || failure == DomainError.Transport.Timeout
+    /** The last read failed in a way that passes, so however fresh the content is, it is read again. */
+    protected val hasUnansweredRead: Boolean get() = failure?.automaticRetryFloorMillis() != null
+
+    /** The floor under the wait before this screen is read again by itself; null when nothing failed, or only a person can help. */
+    private val retryFloorMillis: Long? get() = (failure ?: owedFailure())?.automaticRetryFloorMillis()
+
+    /** During [readFailedAgain] the screen goes on saying what failed until there is an answer, so its line doesn't come and go. */
+    private var readsFailedAgain = false
+
+    /** Reads this screen again if its last read failed in a way that passes; the reader's timer calls this. */
+    suspend fun readFailedAgain() = guarded {
+        lock.withLock {
+            if (!closed && retryFloorMillis != null) {
+                readsFailedAgain = true
+                try {
+                    performRevalidate(RevalidateCause.Open)
+                } finally {
+                    readsFailedAgain = false
+                }
+            }
+        }
+    }
+
+    /** A read is in flight or coming, and the screen should say so. */
+    private fun saysReading(error: DomainError?): Boolean = (inFlight > 0 || revalidationPending) && !(readsFailedAgain && error != null)
 
     /** Builds the publication from the cache as it stands now. */
     protected abstract fun snapshot(): LibraryPublication
@@ -247,6 +270,7 @@ internal abstract class ReaderHandle(
             )
         }
         emit(publication)
+        if (inFlight == 0 && !revalidationPending) retryFloorMillis?.let(reader::readFailedForNow)
     }
 
     /**
@@ -254,8 +278,10 @@ internal abstract class ReaderHandle(
      * screen's or the reader's: it is dropped here, so it can never abort the step that published —
      * a reconnect, a revalidation, a page (the facade guards its own listeners the same way).
      */
-    private fun emit(publication: LibraryPublication) {
+    private fun emit(built: LibraryPublication) {
         if (closed) return
+        // Folders are the person's own, and only their library is sorted into them.
+        val publication = if (query is LibraryQuery.PlaylistList && query !is LibraryQuery.ServerPlaylists) built.copy(playlistFolders = reader.playlistOverlay.folders()) else built
         // While a reconnect completes, a frame identical to the last one says nothing new, so it is
         // not delivered: the sequence's end publishes each screen once more.
         if (reader.completingReconnect && publication == lastBuilt) return
@@ -331,6 +357,7 @@ internal abstract class ReaderHandle(
         closed = true
         jobs.toList().forEach { it.cancel() }
         reader.lookAhead.windowClosed(this)
+        reader.wholeAlbums.pageClosed(this)
         reader.closed(this)
     }
 
@@ -342,7 +369,7 @@ internal abstract class ReaderHandle(
         return when {
             !reader.online -> LibraryFreshness.Cached(asOfWall, offlineReason())
             // The label follows the read: a read in flight says so, quiet or not.
-            inFlight > 0 || revalidationPending -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Revalidating)
+            saysReading(error) -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Revalidating)
             reader.completingReconnect && quietUntilReconnectEnds -> LibraryFreshness.Cached(asOfWall, offlineReason())
             // Nothing is `live` until a reconnect has run every step (§16.14).
             reader.completingReconnect -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Revalidating)
@@ -381,7 +408,7 @@ internal abstract class ReaderHandle(
                     ReaderStandstill.InternalFailure -> LibraryUnavailableReason.InternalFailure
                 },
             )
-            inFlight > 0 || revalidationPending || reader.completingReconnect -> LibraryFreshness.Loading
+            saysReading(error) || reader.completingReconnect -> LibraryFreshness.Loading
             internalFailure -> LibraryFreshness.Unavailable(LibraryUnavailableReason.InternalFailure)
             error != null -> LibraryFreshness.Unavailable(LibraryUnavailableReason.Failed(error))
             else -> LibraryFreshness.Loading
@@ -402,7 +429,8 @@ internal abstract class ReaderHandle(
     /** Items for rows read in one batch; per-user state is overlaid, never written back. */
     protected fun itemsOf(rows: List<CachedListRow>, dedupe: Boolean): Pair<List<LibraryItem>, List<Int>> {
         val pending = reader.overlay.pending(cache.serverId, rows.mapTo(mutableSetOf()) { CacheListMember(it.kind, it.rawId) })
-        val downloaded = reader.downloads.localTrackRawIds(cache.serverId)
+        val downloaded = reader.downloads.localTracks(cache.serverId, rows.mapNotNullTo(mutableSetOf()) { row -> row.track?.let { row.rawId } })
+        val covers = reader.playlistCovers(rows.mapNotNull { it.playlist?.record?.rawId })
         val seen = mutableSetOf<Pair<CacheItemKind, String>>()
         val items = mutableListOf<LibraryItem>()
         val positions = mutableListOf<Int>()
@@ -414,7 +442,7 @@ internal abstract class ReaderHandle(
             val item: LibraryItem = row.album?.toItem(overlay)
                 ?: row.artist?.toItem(overlay)
                 ?: row.track?.toItem(overlay, reader.trackPlayability(row.rawId, downloaded))
-                ?: row.playlist?.toItem()
+                ?: row.playlist?.let { reader.playlistOverlay.item(it, overlay, covers[row.rawId].orEmpty()) }
                 ?: LibraryItem.Genre(row.rawId)
             items += item
             positions += row.position
@@ -456,9 +484,9 @@ internal data class ListRequestSpec(
                 val artists = parseReaderArtists(it)
                 ParsedList(artists.map { a -> CacheListMember(CacheItemKind.Artist, a.rawId) }, CacheEntities(artists = artists))
             }
-            LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> whole("getPlaylists", emptyMap()) {
+            is LibraryQuery.PlaylistList -> whole("getPlaylists", emptyMap()) {
                 val playlists = parseReaderPlaylists(it)
-                ParsedList(playlists.map { p -> CacheListMember(CacheItemKind.Playlist, p.rawId) }, CacheEntities(playlists = playlists))
+                ParsedList(playlists.map { p -> CacheListMember(CacheItemKind.Playlist, p.rawId) }, CacheEntities(playlists = playlists, playlistFolders = parseReaderPlaylistFolders(it)))
             }
             LibraryQuery.Starred -> whole("getStarred2", emptyMap()) {
                 val entities = parseReaderStarred(it)
@@ -548,6 +576,14 @@ internal data class ListRequestSpec(
         const val SINGLE_PAGE_SIZE = 100
     }
 }
+
+/** What a queue goes on with: the [items] that can play, the rows [passed] to find them, and the place after those. */
+internal class LibraryListRun(val items: List<LibraryItem>, val passed: List<String>, val nextOffset: Int, val ends: Boolean)
+
+/** Rows read again before the place a queue ended at, and the most one request asks for ([ListWindow.readOn]). */
+private const val QUEUE_OVERLAP = 50
+private const val MAX_READ = 500
+private const val QUEUE_READS = 5
 
 internal data class ParsedList(val members: List<CacheListMember>, val entities: CacheEntities)
 
@@ -648,8 +684,16 @@ internal class ListWindow(
 
     // ---- Songs, held whole (§16.9) ------------------------------------------------------------------
 
+    /** The sort and filter of Songs or Albums a queue was started with ([readOn]). The page's may have changed since. */
+    private var queuedChoice: Pair<String, String>? = null
+
     private val songsChoice: Pair<String, String>?
-        get() = (query as? LibraryQuery.Songs)?.let { reader.categoryChoice("songs", it.sort, it.filter) }
+        get() = (query as? LibraryQuery.Songs)?.let { queuedChoice ?: reader.categoryChoice("songs", it.sort, it.filter) }
+
+    private fun arrangeSongs(songs: List<LibraryItem>, keepsOrder: Boolean): List<LibraryItem> {
+        val (sort, filter) = songsChoice ?: return songs
+        return reader.arrangeCategory(songs, "songs", sort, filter, preserveServerTitleOrder = reader.listsSongsByTitle, keepsOrder = keepsOrder)
+    }
 
     /** There are more songs than are sorted here, as far as this device knows. */
     private fun tooManySongs(sorted: ListRequestSpec? = null): Boolean =
@@ -980,7 +1024,26 @@ internal class ListWindow(
     /** A whole (unpaged) list is re-read by every revalidation; a paged one keeps the 60-second rule. */
     override fun readsOnReconnect(): Boolean = !spec.paged || needsRevalidation()
 
-    override fun mentionsAny(rawIds: Set<String>): Boolean = published.any { it.rawId in rawIds }
+    override fun mentionsAny(rawIds: Set<String>): Boolean =
+        published.any { it.rawId in rawIds } || playlistsListed.any { it in rawIds }
+
+    /** Every playlist the server's list has, shown here or not: one kept or put in the Server Library comes into view by that. */
+    private var playlistsListed: Set<String> = emptySet()
+
+    /** What a list of playlists shows of [read], with pending changes: all of it, or one library's (§29.9), sorted and filtered. */
+    private fun playlistsShown(read: List<LibraryItem>): List<LibraryItem> {
+        playlistsListed = read.mapTo(mutableSetOf()) { it.rawId }
+        val all = reader.playlistOverlay.overlayList(read)
+        val shown = when (query) {
+            is LibraryQuery.MyPlaylists -> all.filter { it is LibraryItem.Playlist && it.inMyLibrary }
+            is LibraryQuery.ServerPlaylists -> all.filter { it is LibraryItem.Playlist && it.inServerLibrary }
+            else -> all
+        }
+        return reader.applyCategory(
+            shown, if (query is LibraryQuery.ServerPlaylists) "server.playlists" else "playlists", fallbackSort = "title",
+            hidesNothing = (query as? LibraryQuery.PlaylistList)?.isPage != true,
+        )
+    }
 
     override fun awaitsQuietEpoch(): Boolean = when (cache.listState(spec.listKey)?.coverage) {
         CacheCoverage.UnverifiedChanging -> true
@@ -1587,10 +1650,11 @@ internal class ListWindow(
         viewport = visiblePositions.min()..visiblePositions.max()
         viewportFirstRawId = published.getOrNull(from)?.rawId
         viewportSerial += 1
-        if (query is LibraryQuery.AlbumList && published.isNotEmpty()) {
+        if ((query is LibraryQuery.AlbumList || query is LibraryQuery.PlaylistList) && published.isNotEmpty()) {
             val itemsFrom = firstIndex.coerceIn(0, published.lastIndex)
             val itemsTo = lastIndex.coerceIn(itemsFrom, published.lastIndex)
             reader.lookAhead.viewportChanged(this, published, itemsFrom, itemsTo)
+            if (query == WholeAlbumList.QUERY) reader.wholeAlbums.pageMoved(this)
         }
     }
 
@@ -1614,7 +1678,8 @@ internal class ListWindow(
         val coversLocally = !spec.paged || !reader.online || state?.coverage == CacheCoverage.Complete || allHere ||
             // Only a server that lists songs by title can be searched for a letter.
             (query is LibraryQuery.Songs && !reader.listsSongsByTitle) ||
-            (placement != null && current.isNotEmpty() && windowCoversLetter(current, target, firstOffset, mode, placement))
+            (placement != null && current.isNotEmpty() && windowCoversLetter(current, target, firstOffset, mode, placement) &&
+                (reader.serverUnreachable || hasRowsUnder(localIdx, current, state)))
         if (coversLocally) {
             val effectivePlacement = placement ?: CatalogLetterPlacement.LettersFirst
             val chosen = localIdx ?: fallbackIndexForLetter(current, target, effectivePlacement)
@@ -1659,6 +1724,19 @@ internal class ListWindow(
 
     private fun isLoaded(position: Int): Boolean =
         cache.listState(spec.listKey)?.let { position in it.firstLoadedOffset until it.endLoadedOffset } == true
+
+    /**
+     * A letter goes to the top of the screen only with a screen of rows under it. Where the loaded rows end
+     * sooner, the shell stops short of it, and rows that arrive later no longer bring it up.
+     */
+    private fun hasRowsUnder(index: Int?, rows: List<LibraryItem>, state: CachedListState?): Boolean =
+        index == null || index + ROWS_UNDER_A_LETTER <= rows.size || state?.total?.let { state.endLoadedOffset >= it } == true
+
+    /** [found] is where the letter can begin: its rows are counted from the latest of those places. */
+    private fun withRowsUnder(found: IntRange, total: Int?): IntRange {
+        val last = found.last + ROWS_UNDER_A_LETTER - 1
+        return found.first..(if (total != null) minOf(last, total - 1).coerceAtLeast(found.first) else last)
+    }
 
     /** Reads the window anew around [positions], wherever it stood. Returns whether there is still a screen to go on for. */
     private suspend fun moveWindow(positions: IntRange, epoch: CatalogEpoch): Boolean {
@@ -1713,14 +1791,14 @@ internal class ListWindow(
             val targetRank = catalogTargetRank(target, placement)
             val jumpToStart = (placement == CatalogLetterPlacement.NonLettersFirst && targetRank == 0) ||
                 (placement == CatalogLetterPlacement.LettersFirst && target == "A")
-            val rawOffset = if (jumpToStart) {
-                0
+            val found = if (jumpToStart) {
+                0..0
             } else {
                 locateOffsetForLetter(targetRank, epoch, sizeParameter, mode, placement) ?: return@live
             }
-            val totalKnown = cache.listState(spec.listKey)?.total
-            val targetOffset = if (totalKnown != null && totalKnown > 0) rawOffset.coerceIn(0, totalKnown - 1) else rawOffset
-            if (!moveWindow(targetOffset..targetOffset, epoch)) return@live
+            val totalKnown = cache.listState(spec.listKey)?.total?.takeIf { it > 0 }
+            val places = if (totalKnown != null) found.first.coerceIn(0, totalKnown - 1)..found.last else found
+            if (!moveWindow(withRowsUnder(places, totalKnown), epoch)) return@live
             // If the binary search stopped slightly before the target letter's first item and that
             // item landed on the next page, step forward one page so the target letter is in view.
             val rowsAfter = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
@@ -1730,7 +1808,7 @@ internal class ListWindow(
                 stateAfter != null && stateAfter.coverage != CacheCoverage.Complete &&
                 (stateAfter.total == null || stateAfter.endLoadedOffset < stateAfter.total)
             ) {
-                moveWindow(stateAfter.endLoadedOffset..stateAfter.endLoadedOffset, reader.sessionEpoch ?: epoch)
+                moveWindow(withRowsUnder(stateAfter.endLoadedOffset..stateAfter.endLoadedOffset, stateAfter.total), reader.sessionEpoch ?: epoch)
             }
             val finalRows = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
             val anchorIdx = findLocalIndexForLetter(finalRows, target, mode, placement)
@@ -1794,7 +1872,7 @@ internal class ListWindow(
     }
 
     /**
-     * The first offset at or past [targetRank], to within half a page, from single-row probes
+     * Where the first row at or past [targetRank] can be, to within half a page, from single-row probes
      * (size=1). Three are asked at once, and what earlier jumps found narrows the search: on
      * 44,000 songs a first letter takes about six round trips, a later one fewer.
      */
@@ -1804,7 +1882,7 @@ internal class ListWindow(
         sizeParameter: String,
         mode: LetterJumpMode,
         placement: CatalogLetterPlacement,
-    ): Int? {
+    ): IntRange? {
         suspend fun probeRank(offset: Int): Int? {
             val probe = probeTextAt(offset, sizeParameter, mode) ?: return null
             val text = probe.second ?: return Int.MAX_VALUE // empty page means past end of list
@@ -1843,7 +1921,7 @@ internal class ListWindow(
             }
             steps += 1
         }
-        return minOf(lo, hi)
+        return minOf(lo, hi)..hi
     }
 
     // ---- Presentation -------------------------------------------------------------------------------
@@ -1873,12 +1951,15 @@ internal class ListWindow(
     }
 
     private fun listSnapshot(): LibraryPublication {
+        val restored = query == WholeAlbumList.QUERY && (!reader.online || reader.serverUnreachable) && reader.wholeAlbums.restorePage()
+        // A page read before that no longer fits what the list holds now.
+        if (restored) generation += 1
         val state = cache.listState(spec.listKey)
         filteredSongs(state)?.let { songs ->
             val (sort, filter) = songsChoice ?: ("title" to "all")
             touchShown(spec.listKey)
             return allSongsPublication(
-                state, reader.applyCategory(songs, "songs", sort, filter),
+                state, reader.arrangeCategory(songs, "songs", sort, filter),
                 LibrarySongsOrder(sort, choosable = true, whole = true), sorted = true,
             )
         }
@@ -1892,16 +1973,10 @@ internal class ListWindow(
         // Pending playlist creates, deletes and renames are overlaid like a pending star (§18.6).
         val items = when (val current = query) {
             // Sorted here from the start: `getPlaylists` promises no order, and the list is all here.
-            LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> reader.applyCategory(
-                reader.playlistOverlay.overlayList(read), "playlists", fallbackSort = "title",
-                hidesNothing = query == LibraryQuery.Playlists,
-            )
+            is LibraryQuery.PlaylistList -> playlistsShown(read)
             is LibraryQuery.Artists -> reader.applyCategory(read, "artists", preserveServerTitleOrder = true)
-            is LibraryQuery.AlbumList -> reader.applyCategory(read, "albums", preserveServerTitleOrder = true)
-            is LibraryQuery.Songs -> reader.applyCategory(
-                read, "songs", current.sort, current.filter,
-                preserveServerTitleOrder = reader.listsSongsByTitle, keepsOrder = songsOrder?.whole != true,
-            )
+            is LibraryQuery.AlbumList -> arrangeAlbums(read)
+            is LibraryQuery.Songs -> arrangeSongs(read, keepsOrder = songsOrder?.whole != true)
             else -> read
         }
         if (songsOrder?.whole == true) return allSongsPublication(state, items, songsOrder, sorted = items !== read)
@@ -1910,6 +1985,10 @@ internal class ListWindow(
         publishedPositions = positions
         val current = reader.sessionEpoch
         val liveUnderCurrent = liveThisSession && current != null && state.windowEpoch == current.key
+        if (restored && pendingAnchor == null && published.isNotEmpty()) {
+            val place = items.indexOfFirst { it.rawId == viewportFirstRawId }
+            if (place >= 0) pendingAnchor = LibraryAnchor(items[place].rawId, place)
+        }
         val anchor = pendingAnchor.also { pendingAnchor = null }
         return LibraryPublication(
             query = query,
@@ -2021,19 +2100,16 @@ internal class ListWindow(
                     if (current is LibraryQuery.SongsFound) songs.filter { it.hasEveryWordOf(current.text) } else songs
                 }
                 // Never read, offline: only playlists created on this device can be shown.
-                LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> reader.playlistOverlay.overlayList(emptyList())
+                is LibraryQuery.PlaylistList -> playlistsShown(emptyList())
                 else -> emptyList()
             }
         } else {
             emptyList()
         }
         val local = when (val current = query) {
-            is LibraryQuery.Songs -> reader.applyCategory(rawLocal, "songs", current.sort, current.filter)
-            is LibraryQuery.AlbumList -> reader.applyCategory(rawLocal, "albums")
+            is LibraryQuery.Songs -> songsChoice?.let { (sort, filter) -> reader.arrangeCategory(rawLocal, "songs", sort, filter) } ?: rawLocal
+            is LibraryQuery.AlbumList -> arrangeAlbums(rawLocal)
             is LibraryQuery.Artists -> reader.applyCategory(rawLocal, "artists")
-            LibraryQuery.Playlists, LibraryQuery.PlaylistsPage -> reader.applyCategory(
-                rawLocal, "playlists", fallbackSort = "title", hidesNothing = current == LibraryQuery.Playlists,
-            )
             else -> rawLocal
         }
         publishedPositions = local.indices.toList()
@@ -2065,6 +2141,96 @@ internal class ListWindow(
         val first = (viewport.first / pageSize) * pageSize
         val last = (viewport.last / pageSize) * pageSize
         return (first..last step pageSize).toList().ifEmpty { listOf(0) }
+    }
+
+    /** The server orders albums; only the filter applies. */
+    private fun arrangeAlbums(albums: List<LibraryItem>): List<LibraryItem> =
+        queuedChoice?.let { (sort, filter) -> reader.arrangeCategory(albums, "albums", sort, filter) }
+            ?: reader.applyCategory(albums, "albums", preserveServerTitleOrder = true)
+
+    // ---- Going on with a queue ------------------------------------------------------------------------
+
+    /**
+     * The next songs or albums of this list for a queue that was started from it: those after the row the
+     * queue ends with, until [count] of them can play now. [after] names the rows it holds, the last one
+     * first; where none of them is found, [offset] is the place after them, as last known.
+     *
+     * Nothing of the list's own window is written: a screen that shows another stretch of it keeps that
+     * stretch. Called on a handle that was never started.
+     *
+     * Null when that can't be said now: offline with nothing further here, or a read that failed.
+     */
+    suspend fun readOn(after: List<String>, offset: Int, count: Int, choice: Pair<String, String>?): LibraryListRun? {
+        queuedChoice = choice
+        val epoch = reader.sessionEpoch
+        val shown = listSnapshot()
+        val state = cache.listState(spec.listKey)
+        val isAllHere = shown.songsOrder?.whole == true ||
+            (state != null && state.coverage == CacheCoverage.Complete && state.firstLoadedOffset == 0)
+        if (isAllHere || !reader.online || !spec.paged) {
+            val from = placeAfter(after, shown.items) ?: if (after.isEmpty() && shown.leadingOffset == 0) 0 else return null
+            if (from == shown.items.size && !isAllHere) return null
+            return run(shown.items.drop(from), count, shown.leadingOffset + from, endsHere = isAllHere)
+        }
+        // A server that lists no songs by title is asked for them all by the page, not from here.
+        if (epoch == null || (wantsAllSongs(epoch) && !reader.listsSongsByTitle)) return null
+        val sizeParameter = spec.sizeParameter ?: return null
+        // The list may have moved a little since: begin before the place, so the row itself is in the answer.
+        val start = if (after.isEmpty()) 0 else (offset - QUEUE_OVERLAP).coerceAtLeast(0)
+        val rows = mutableListOf<CacheListMember>()
+        var found: LibraryListRun? = null
+        // Under a filter few rows count. What is not found by then is looked for from there the next time.
+        repeat(QUEUE_READS) {
+            val size = (offset - start + count + QUEUE_OVERLAP - rows.size).coerceIn(count.coerceAtMost(MAX_READ), MAX_READ)
+            val page = try {
+                val parameters = spec.parameters + (sizeParameter to size.toString()) + (spec.offsetParameter to (start + rows.size).toString())
+                val sent = reader.sendChecked(spec.endpoint, parameters)
+                val parsed = spec.parse(sent.response.body)
+                cache.writeEntities(CacheWriteStamp(sent.issueSeq, cache.now(), epoch.key), CacheEntitySource.ListPage, parsed.entities)
+                parsed.members to sent.response.totalCount
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                return null
+            }
+            rows += page.first
+            val ends = page.first.isEmpty() || page.second?.let { start + rows.size >= it } == true
+            val items = itemsOf(rows.mapIndexedNotNull { index, row -> cachedRow(index, row) }, dedupe = true).first
+            val from = placeAfter(after, items) ?: (offset - start).coerceAtMost(items.size)
+            val run = run(items.drop(from), count, start + from, endsHere = ends)
+            if (ends || run.items.size == count) return run
+            found = run
+        }
+        return found
+    }
+
+    private fun cachedRow(index: Int, row: CacheListMember): CachedListRow? = when (row.kind) {
+        CacheItemKind.Track -> cache.track(row.rawId)?.let { CachedListRow(index, row.kind, track = it) }
+        CacheItemKind.Album -> cache.album(row.rawId)?.let { CachedListRow(index, row.kind, album = it) }
+        else -> null
+    }
+
+    private fun placeAfter(after: List<String>, items: List<LibraryItem>): Int? {
+        val places = items.withIndex().associate { it.value.rawId to it.index }
+        return after.firstNotNullOfOrNull(places::get)?.plus(1)
+    }
+
+    private fun run(rows: List<LibraryItem>, count: Int, place: Int, endsHere: Boolean): LibraryListRun {
+        val wanted = when {
+            queuedChoice == null -> null
+            query is LibraryQuery.Songs -> arrangeSongs(rows, keepsOrder = true)
+            query is LibraryQuery.AlbumList -> arrangeAlbums(rows)
+            else -> null
+        }?.mapTo(mutableSetOf()) { it.rawId }
+        val plays = mutableListOf<LibraryItem>()
+        var passed = 0
+        for (row in rows) {
+            if (plays.size == count) break
+            passed += 1
+            val playsNow = row !is LibraryItem.Track || row.playability != LibraryPlayability.UnavailableOffline
+            if (playsNow && wanted?.contains(row.rawId) != false) plays += row
+        }
+        return LibraryListRun(plays, rows.take(passed).map { it.rawId }, place + passed, endsHere && passed == rows.size)
     }
 
     private data class AnchorSource(val firstVisibleIndex: Int, val firstVisiblePosition: Int, val order: List<String>)
@@ -2219,6 +2385,9 @@ private fun fallbackIndexForLetter(items: List<LibraryItem>, target: String, pla
     }
 }
 
+/** More rows than the largest iPad shows at once, in a list or a grid. */
+private const val ROWS_UNDER_A_LETTER = 40
+
 private fun windowCoversLetter(
     items: List<LibraryItem>,
     target: String,
@@ -2257,9 +2426,11 @@ private fun CacheCoverage.toPublic(): LibraryCoverage = when (this) {
  */
 internal class AlbumDetailWindow(
     reader: LibraryReader,
-    private val album: LibraryQuery.Album,
+    asked: LibraryQuery.Album,
     listener: (LibraryPublication) -> Unit,
-) : ReaderHandle(reader, album, listener) {
+) : ReaderHandle(reader, asked, listener) {
+    /** The album asked for, or the one that has taken its place on the server since. */
+    private var album = asked
     private var gone = false
 
     /** Fresh only when its MEMBERSHIP was read under the current epoch (review finding S1). */
@@ -2306,6 +2477,12 @@ internal class AlbumDetailWindow(
                 failure = null
                 internalFailure = false
                 gone = false
+            }
+            is DetailReadResult.Replaced -> {
+                failure = null
+                internalFailure = false
+                gone = false
+                album = album.copy(rawId = result.rawId)
             }
             DetailReadResult.Gone -> {
                 failure = null
@@ -2356,6 +2533,20 @@ internal class AlbumDetailWindow(
         ).onlyDownloaded(downloaded)
     }
 
+    /**
+     * An album known only through its songs, as in My Library, a playlist or a search, has its name
+     * and cover on screen while it is read. An artist is named only where all of those songs agree.
+     */
+    private fun headerFromItsSongs(): LibraryItem.Album? {
+        val songs = cache.allTrackIdsForAlbum(album.rawId).mapNotNull { cache.track(it)?.record }
+        val title = songs.firstNotNullOfOrNull { it.albumTitle } ?: return null
+        val credits = songs.map { it.credits }.distinct().singleOrNull().orEmpty()
+        val genre = songs.mapNotNull { it.genre }.distinct().singleOrNull()
+        val record = CacheAlbumRecord(album.rawId, title, credits, genre = genre, artworkKey = songs.firstNotNullOfOrNull { it.artworkKey })
+        val member = CacheListMember(CacheItemKind.Album, album.rawId)
+        return record.toItem(reader.overlay.pending(cache.serverId, setOf(member))[member], detailComplete = false)
+    }
+
     private fun albumSnapshot(): LibraryPublication {
         val cached = cache.album(album.rawId)
         if (cached == null || cached.row.gone) {
@@ -2385,7 +2576,8 @@ internal class AlbumDetailWindow(
                 else -> emptyFreshness()
             }
             return LibraryPublication(
-                query, 0, freshness, null, null, null, emptyList(),
+                query, 0, freshness, null, null,
+                if (freshness == LibraryFreshness.Loading) headerFromItsSongs() else null, emptyList(),
                 if (freshness == LibraryFreshness.Loading) LibraryItemsState.Loading else LibraryItemsState.Unavailable,
                 LibraryItemsOrder.Server,
             )
@@ -2404,7 +2596,7 @@ internal class AlbumDetailWindow(
         val items: List<LibraryItem>
         val itemsUnavailable: LibraryUnavailableReason?
         if (cached.detailComplete) {
-            val downloaded = reader.downloads.localTrackRawIds(cache.serverId)
+            val downloaded = reader.downloads.localTracks(cache.serverId, tracks.mapTo(mutableSetOf()) { it.rawId })
             items = tracks.map { it.toItem(pending[CacheListMember(CacheItemKind.Track, it.rawId)], reader.trackPlayability(it.rawId, downloaded)) }
             itemsState = LibraryItemsState.Present
             itemsUnavailable = null
@@ -2560,7 +2752,11 @@ internal class CollectionDetailWindow(
             is LibraryQuery.Artist -> cache.artist(rawId)?.takeUnless { it.row.gone }?.toItem(
                 CacheListMember(CacheItemKind.Artist, rawId).let { reader.overlay.pending(cache.serverId, setOf(it))[it] },
             )
-            else -> cache.playlist(rawId)?.takeUnless { it.row.gone }?.toItem()
+            else -> cache.playlist(rawId)?.takeUnless { it.row.gone }?.let { cached ->
+                val member = CacheListMember(CacheItemKind.Playlist, rawId)
+                reader.playlistOverlay.item(cached, reader.overlay.pending(cache.serverId, setOf(member))[member],
+                    reader.playlistCovers(listOf(rawId))[rawId].orEmpty())
+            }
         }
         val state = cache.listState(listKey)
         if (query is LibraryQuery.Playlist) return playlistSnapshot(header as LibraryItem.Playlist?, state)
@@ -2656,6 +2852,7 @@ internal suspend fun LibraryReader.readPlaylistDetail(
     sent.requireOk("getPlaylist", parameters)
     val now = cache.now()
     val listKey = playlistDetailListKey(rawId)
+    val covers = playlistCovers(listOf(rawId))
     // Entries keep their duplicates (§18.6): positions are distinct, ids may repeat.
     val (playlist, entries) = parseReaderPlaylist(sent.response.body, rawId)
     cache.writeWholeList(
@@ -2666,7 +2863,18 @@ internal suspend fun LibraryReader.readPlaylistDetail(
     )
     cache.markPlaylistDetail(sent.issueSeq, rawId)
     liveListReads[listKey] = cache.now()
+    if (playlistCovers(listOf(rawId)) != covers) playlistCoversChanged(rawId)
     return PlaylistDetailRead(playlist, entries, sent.issueSeq)
+}
+
+/** [DetailLookAhead]'s read. What fails here is read when the playlist is opened. */
+internal suspend fun LibraryReader.readPlaylistAhead(rawId: String) {
+    try {
+        listLock(playlistDetailListKey(rawId)).withLock { readPlaylistDetail(rawId, sessionEpoch) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+    }
 }
 
 /** A playlist as one `getPlaylist` read it: its header, entries in the server's order, and issue sequence. */
@@ -2676,26 +2884,28 @@ internal class PlaylistDetailRead(val playlist: CachePlaylistRecord, val entries
 
 // ---- Item mapping -------------------------------------------------------------------------------------
 
-internal fun CachedAlbum.toItem(pending: PendingUserState?): LibraryItem.Album {
-    val artist = record.credits.firstOrNull()
+internal fun CachedAlbum.toItem(pending: PendingUserState?): LibraryItem.Album = record.toItem(pending, detailComplete)
+
+private fun CacheAlbumRecord.toItem(pending: PendingUserState?, detailComplete: Boolean): LibraryItem.Album {
+    val artist = credits.firstOrNull()
     return LibraryItem.Album(
-        rawId = record.rawId,
-        title = record.title,
+        rawId = rawId,
+        title = title,
         artistName = artist?.name,
         artistRawId = artist?.artistRawId,
-        year = record.year,
-        genre = record.genre,
-        durationMilliseconds = record.durationMilliseconds,
-        songCount = record.songCount,
-        artworkKey = record.artworkKey,
-        starred = pending?.starred ?: record.userState.starred,
-        userRating = pending?.userRating ?: record.userState.userRating,
-        playCount = record.userState.playCount,
+        year = year,
+        genre = genre,
+        durationMilliseconds = durationMilliseconds,
+        songCount = songCount,
+        artworkKey = artworkKey,
+        starred = pending?.starred ?: userState.starred,
+        userRating = pending?.userRating ?: userState.userRating,
+        playCount = userState.playCount,
         detailComplete = detailComplete,
-        releaseTypes = record.releaseTypes,
-        originalReleaseDate = record.originalReleaseDate,
-        releaseDate = record.releaseDate,
-        discographyGroup = discographyGroup(record.releaseTypes, record.songCount),
+        releaseTypes = releaseTypes,
+        originalReleaseDate = originalReleaseDate,
+        releaseDate = releaseDate,
+        discographyGroup = discographyGroup(releaseTypes, songCount),
     )
 }
 
@@ -2724,6 +2934,7 @@ internal fun CachedTrack.toItem(pending: PendingUserState?, playability: Library
         atmos = record?.atmos == true,
         trackGainDb = record?.trackGainDb, trackPeak = record?.trackPeak,
         genre = record?.genre, played = userState.played,
+        service = record?.service, isrc = record?.isrc,
         artworkKey = record?.artworkKey,
         starred = pending?.starred ?: userState.starred,
         userRating = pending?.userRating ?: userState.userRating,
@@ -2745,4 +2956,8 @@ internal fun CachedPlaylist.toItem() = LibraryItem.Playlist(
     // Only the server's own `readonly: false`; a server that does not say is decided by the
     // playlist overlay, which knows the account (§18.6).
     editable = record.readonly == false,
+    ownerName = record.ownerName,
+    people = record.people,
+    peopleNames = record.peopleNames,
+    isNew = record.isNew,
 )

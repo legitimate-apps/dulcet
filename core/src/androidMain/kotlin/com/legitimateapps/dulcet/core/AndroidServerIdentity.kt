@@ -35,6 +35,19 @@ public object AndroidServerIdentity {
         val store = DulcetDriverFactory(context.applicationContext).openDulcetDatabase()
         return try { ServerIdentityStore(store.database).read(id).ifEmpty { fallback } } finally { store.close() }
     }
+    /**
+     * Before asking to replace a saved account whose server answers with another identity: null when
+     * it still holds the library this device knows and the identity is accepted (`ServerIdentityGate`),
+     * `ServerIdentityChanged` for another library, any other error when the server did not say.
+     */
+    public suspend fun checkLibrary(context: Context, id: String, savedIdentity: String,
+        request: AccountConnectionRequest): DomainError? {
+        seed(context, id, savedIdentity)
+        val store = DulcetDriverFactory(context.applicationContext).openDulcetDatabase()
+        return try { ServerIdentityGate(store.database, id, request).validate() } finally { store.close() }
+    }
+    /** The person kept the local data of an account whose server holds another library: look afresh next time. */
+    public fun libraryQuestionAnswered(id: String) { OtherLibraries.forget(id) }
     private fun nextGeneration(id: String): Long = ((generations[id] ?: 0) + 1).also { generations[id] = it }
     private val rejected = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val seeded = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()

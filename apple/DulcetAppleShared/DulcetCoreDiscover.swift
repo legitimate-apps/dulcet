@@ -76,7 +76,8 @@ extension DulcetDiscoverItem {
             availability: DulcetDiscoverAvailability(copy: v.availability),
             artistHeld: v.artistHeld,
             artistItem: v.artistItem.map { DulcetDiscoverLibraryRef(copy: $0) },
-            artistTarget: v.artistTarget.map { DulcetDiscoverTarget(copy: $0) }
+            artistTarget: v.artistTarget.map { DulcetDiscoverTarget(copy: $0) },
+            albumTarget: v.albumTarget.map { DulcetDiscoverTarget(copy: $0) }
         )
     }
 }
@@ -286,6 +287,11 @@ extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
     }
     func item(for target: DulcetDiscoverTarget) -> DulcetDiscoverItem? { items.keys.first { $0.target == target } }
     init(reader: AppleLibraryReaderClient) { client = AppleDiscoverClient(reader: reader) }
+    /// `DulcetDiscoverItem.song(isrc:title:artist:)` was made here, so the core has never named it.
+    private func song(_ item: DulcetDiscoverItem) -> AppleDiscoverItem? {
+        guard item.kind == "song", item.id.hasPrefix("isrc:"), item.target?.mbid == item.id else { return nil }
+        return client.song(isrc: String(item.id.dropFirst(5)), title: item.title, artist: item.artist)
+    }
     private func remember(_ item: AppleDiscoverItem) { items[DulcetDiscoverItem(copy: item)] = item }
     private func remember(_ page: AppleDiscoverPage) {
         for index in 0..<page.itemCount { if let item = page.itemAt(index: index) { remember(item) } }
@@ -403,6 +409,18 @@ extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
         }
         return lifetime.operation { operation.cancel(); deliver(.failure(.init(code: "cancelled"))) }
     }
+    func completeAlbum(id: String, completion: @escaping @MainActor (Result<DulcetDiscoverPage, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable {
+        let deliver = lifetime.delivery(completion)
+        guard !closed else { return DulcetDiscoverCancellation {} }
+        let operation = client.completeAlbum(id: id) { [weak self] response in
+            MainActor.assumeIsolated {
+                guard let self, !self.closed else { return }
+                if let value = response.value { self.remember(value) }
+                deliver(self.result(response.value.map { DulcetDiscoverPage(copy: $0) }, response.error))
+            }
+        }
+        return lifetime.operation { operation.cancel(); deliver(.failure(.init(code: "cancelled"))) }
+    }
     func artwork(artworkId: String, completion: @escaping @MainActor (Result<Data, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable {
         let deliver = lifetime.delivery(completion)
         guard !closed else { return DulcetDiscoverCancellation {} }
@@ -417,7 +435,7 @@ extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
     func add(item: DulcetDiscoverItem, source: DulcetWishSource, completion: @escaping @MainActor (Result<DulcetWishEnqueued, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable {
         let deliver = lifetime.delivery(completion)
         guard !closed else { return DulcetDiscoverCancellation {} }
-        guard let coreItem = items[item] else { deliver(.failure(.init(code: "invalid-response"))); return DulcetDiscoverCancellation {} }
+        guard let coreItem = items[item] ?? song(item) else { deliver(.failure(.init(code: "invalid-response"))); return DulcetDiscoverCancellation {} }
         let operation = client.add(item: coreItem, source: AppleWishSource(type: source.type, id: source.id)) { [weak self] response in
             MainActor.assumeIsolated {
                 guard let self, !self.closed else { return }
@@ -485,7 +503,7 @@ extension DulcetCoreLibraryReader: DulcetLibrarySongLookingUp {
 
 extension DulcetDiscoverPlaylistSummary {
     init(copy v: AppleDiscoverPlaylistSummary) {
-        self.init(id: v.id, title: v.title, creator: v.creator, trackCount: v.trackCount?.intValue)
+        self.init(id: v.id, title: v.title, creator: v.creator, trackCount: v.trackCount?.intValue, artworkId: v.artworkId)
     }
 }
 extension DulcetDiscoverPlaylistEntry {

@@ -61,8 +61,9 @@ public object DiscoverWishlistConformanceContract {
                         waitFor {publication?.wishlistSettled==true && publication?.wishlistLoading==false}
                         check(publication!!.access.canSearch && publication!!.access.canAddWish)
                         client.setQuery("Fixture")
-                        waitFor {publication?.groups?.singleOrNull {it.kind=="song"}?.page?.items?.isNotEmpty()==true}
-                        val target=publication!!.groups.single {it.kind=="song"}.page!!.items.first {it.target?.mbid=="00000001-1111-4111-8111-111111111111"}
+                        // The fixture hands requests on, so Search offers albums. The song that arrives later comes from the server's own list.
+                        waitFor {publication?.groups?.singleOrNull()?.takeIf {it.kind=="album"}?.page?.items?.isNotEmpty()==true}
+                        val target=RestDiscoverTransport(dulcet.reader).search(DiscoverKind.Song,"Fixture",null).value().items.first {it.target?.mbid=="00000001-1111-4111-8111-111111111111"}
                         control.scenario("lost-add-receipt")
                         val added=awaitDiscover<WishEnqueued> {client.add(target,WishSource("search",null),it)}.value()
                         waitFor {DiscoverStore(database.primary.database,"discover-session").pendingCount()==1L}
@@ -199,15 +200,14 @@ public object DiscoverWishlistConformanceContract {
                     var publication:DiscoverPublication?=null
                     client.observe {publication=it}
                     suspend fun waitFor(predicate:()->Boolean) {withTimeout(20_000){while(!predicate())delay(10)}}
-                    val shelf=awaitDiscover<DiscoverShelfPage> {client.shelf("trendingSongs",null,it)}.value()
+                    val shelf=awaitDiscover<DiscoverShelfPage> {client.shelf("newReleases",null,it)}.value()
                     check(shelf.items.size==20 && shelf.nextCursor!=null)
-                    check(awaitDiscover<DiscoverShelfPage> {client.shelf("trendingSongs",shelf.nextCursor,it)}.value().items.size==4)
-                    for(id in listOf("trendingArtists","trendingAlbums","newReleases")) check(awaitDiscover<DiscoverShelfPage> {client.shelf(id,null,it)}.value().items.isNotEmpty())
+                    check(awaitDiscover<DiscoverShelfPage> {client.shelf("newReleases",shelf.nextCursor,it)}.value().items.size==4)
+                    // Without a way to ask for music, nothing is read from outside for a chart.
+                    for(id in discoverCharts) check(awaitDiscover<DiscoverShelfPage> {client.shelf(id,null,it)}.value().let {it.items.isEmpty() && it.playlists.isEmpty()})
                     check(awaitDiscover<DiscoverShelfPage> {client.shelf("similarArtists",null,it)}.value().items.isEmpty())
-                    val publicShelf=awaitDiscover<DiscoverShelfPage> {client.shelf("publicPlaylists",null,it)}.value()
-                    check(publicShelf.playlists.size==20 && publicShelf.items.isEmpty())
                     val playlists=awaitDiscover<DiscoverPlaylistList> {client.playlists("",null,it)}.value()
-                    check(playlists.items==publicShelf.playlists && playlists.nextCursor!=null)
+                    check(playlists.items.size==20 && playlists.nextCursor!=null)
                     check(awaitDiscover<DiscoverPlaylistList> {client.playlists("",playlists.nextCursor,it)}.value().items.size==4)
                     val id=playlists.items.first().id
                     val playlist=awaitDiscover<DiscoverPlaylist> {client.playlist(id,null,it)}.value()
@@ -216,35 +216,33 @@ public object DiscoverWishlistConformanceContract {
                     check(playlist.entries[2].item.target==null && !playlist.entries[2].item.wishable)
                     val tail=awaitDiscover<DiscoverPlaylist> {client.playlist(id,playlist.nextCursor,it)}.value()
                     check(tail.entries.map {it.position}==listOf(21,22,23,24))
-                    for((item,source) in listOf(playlist.entries[0].item to WishSource("playlist",id),shelf.items[3] to WishSource("shelf","trendingSongs"))) {
+                    for((item,source) in listOf(playlist.entries[0].item to WishSource("playlist",id),shelf.items[3] to WishSource("shelf","newReleases"))) {
                         awaitDiscover<WishEnqueued> {client.add(item,source,it)}.value()
                         waitFor {DiscoverStore(database.primary.database,"shelves").pendingCount()==0L}
                         check(RestWishlistTransport(parent.reader).snapshot(WishFilter()).value().items.single {it.target==item.target}.source==source)
                     }
                     client.refreshHome()
-                    waitFor {publication?.home?.let {it.shelves.size==6 && it.shelves.none {s -> s.loading} && it.wishesSettled}==true}
-                    check(publication!!.home!!.recentWishes.size==6)
+                    waitFor {publication?.home?.let {it.shelves.size==discoverShelfIds.size && it.shelves.none {s -> s.loading} && it.wishesSettled}==true}
+                    check(publication!!.home!!.recentWishes.isNotEmpty())
                     control.scenario("shelves-empty")
                     check(awaitDiscover<DiscoverShelfPage> {client.shelf("newReleases",null,it)}.value().items.isEmpty())
                     check(awaitDiscover<DiscoverPlaylistList> {client.playlists("",null,it)}.value().items.isEmpty())
                     check(awaitDiscover<DiscoverPlaylist> {client.playlist(id,null,it)}.value().entries.isEmpty())
                     control.scenario("shelves-stale")
-                    val stale=awaitDiscover<DiscoverShelfPage> {client.shelf("trendingArtists",null,it)}.value()
+                    val stale=awaitDiscover<DiscoverShelfPage> {client.shelf("newReleases",null,it)}.value()
                     check(stale.items.isNotEmpty() && stale.age.stale && stale.age.sourceAgeSeconds==7200L)
                     check(awaitDiscover<DiscoverPlaylist> {client.playlist(id,null,it)}.value().age.stale)
                     control.scenario("shelves-unavailable")
-                    val fallback=awaitDiscover<DiscoverShelfPage> {client.shelf("trendingArtists",null,it)}.value()
+                    val fallback=awaitDiscover<DiscoverShelfPage> {client.shelf("newReleases",null,it)}.value()
                     check(fallback.items==stale.items && fallback.age.fromDeviceCache && fallback.refreshError?.code=="upstream-unavailable")
                     val uncached=awaitDiscover<DiscoverPlaylistList> {client.playlists("uncached",null,it)}
                     check(uncached is DiscoverResult.Failed && uncached.error.code=="upstream-unavailable")
                     check(control.call("/control/state").discoverInteger("hits")!!>=2)
                     control.scenario("shelves-mixed");client.refreshHome()
-                    waitFor {publication?.home?.shelves?.let {rows -> rows.none {it.loading} && rows.any {it.id=="trendingSongs" && it.error?.code=="upstream-unavailable"}}==true}
+                    waitFor {publication?.home?.shelves?.let {rows -> rows.none {it.loading} && rows.any {it.id=="topSongs" && it.error?.code=="upstream-unavailable"}}==true}
                     val home=publication!!.home!!
                     check(home.shelves.first {it.id=="similarArtists"}.page!!.items.isEmpty())
-                    check(home.shelves.first {it.id=="trendingAlbums"}.page!!.age.stale)
-                    check(home.shelves.first {it.id=="publicPlaylists"}.page!!.playlists.isNotEmpty())
-                    check(home.shelves.first {it.id=="trendingArtists"}.page!!.items.isNotEmpty())
+                    check(home.shelves.first {it.id=="newReleases"}.page!!.let {it.items.isNotEmpty() && it.age.stale})
                     val effects=control.call("/control/state").discoverRows("effects")
                     check(effects.mapNotNull {it.discoverText("shelf")}.toSet().containsAll(discoverShelfIds))
                     control.scenario("normal")

@@ -19,13 +19,14 @@ class ApiDiscover(private val ctx:ServerContext) {
     private fun ApplicationCall.page()=PageRequest(request.queryParameters["limit"]?.let { it.toIntOrNull() ?: throw ApiProblem(400,"invalid-request") } ?: 20,request.queryParameters["cursor"])
     fun install(route:Route)=with(route) {
         route("/discover") {
+            intercept(ApplicationCallPipeline.Call) { kotlinx.coroutines.withContext(SomebodyWaits()) { proceed() } }
             get("/search") {
                 val p=call.reader()
-                call.send(pageJson(ctx.discover.search(p.user.id,DiscoverKind.parse(call.required("kind")),call.required("q"),call.page()),::itemJson))
+                call.send(pageJson(ctx.discover.search(p.user.id,DiscoverKind.parse(call.required("kind")),call.required("q"),call.page(),call.request.queryParameters["withSongs"]=="true"),::itemJson))
             }
             get("/shelves/{shelfId}") {
                 val p=call.reader();val id=call.parameters["shelfId"]!!
-                if(id=="publicPlaylists")call.send(pageJson(ctx.discover.playlists(p.user.id,"",call.page()),::summaryJson))
+                if(DiscoverService.holdsPlaylists(id))call.send(pageJson(ctx.discover.playlistShelf(p.user.id,id,call.page()),::summaryJson))
                 else call.send(pageJson(ctx.discover.shelf(p.user.id,id,call.page()),::itemJson))
             }
             get("/artists/{mbid}") {val p=call.reader();call.send(artistJson(ctx.discover.artist(p.user.id,call.mbid())))}

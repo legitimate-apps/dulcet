@@ -137,6 +137,7 @@ extension DulcetReaderItem {
         case .album: DulcetStrings.album
         case .track: DulcetStrings.track
         case .playlist: DulcetStrings.searchKindPlaylist
+        case .playlistFolder: ""
         case .genre: DulcetStrings.readerGenres
         }
         return DulcetStrings.searchResultSubtitle(kind: name, detail: kind == .album || kind == .track ? artistName ?? "" : "")
@@ -214,7 +215,7 @@ private struct DulcetSearchedRow: View {
             : AnyLayout(HStackLayout(spacing: DulcetSpacing.xs))
         return HStack(spacing: DulcetSpacing.xs) {
             layout {
-                DulcetArtworkView(artwork: item.artwork, size: metrics.artworkSize, role: item.kind == .artist ? .artist : .cover)
+                DulcetReaderItemArtwork(item: item, size: metrics.artworkSize)
                     .clipShape(item.kind == .artist
                         ? AnyShape(Circle())
                         : AnyShape(RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: metrics.artworkSize), style: .continuous)))

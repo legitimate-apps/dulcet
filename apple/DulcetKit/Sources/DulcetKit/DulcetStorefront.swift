@@ -12,6 +12,8 @@ enum DulcetStorefrontMetrics {
     static let photoCrop: CGFloat = 0.4
     /// How long an artist's photo takes to come up over the album's cover.
     static let photoFade: TimeInterval = 0.25
+    /// How long a card waits to hear of a photo before it shows the album's cover instead.
+    static let photoWait: Duration = .milliseconds(2500)
     /// The album's cover over the corner of its artist's photo.
     static let cornerCoverSize: CGFloat = 48
     /// The shade behind a card's caption: where it starts, and where it is full, at the caption's top.
@@ -161,11 +163,10 @@ struct DulcetStorefrontView: View {
         DulcetShelfPagePictures(page: page, next: store.librarySession?.homePage, width: width)
         DulcetShelfPagePart(page: page, slot: .cards, width: width) { DulcetStorefrontCards(page: page, width: width) }
         DulcetShelfPageState(page: page, shelves: DulcetListenNowShelf.storefront + [.random]) { EmptyView() }
+        DulcetRequestsShelf(page: page, width: width)
         ForEach(DulcetListenNowShelf.storefront) { DulcetListenNowShelfView(page: page, shelf: $0, width: width) }
-        DulcetShelfPagePart(page: page, slot: .notOnServer, width: width) {
-            if let model = page.discover, let releases = page.releases {
-                DulcetStorefrontNotOnServer(model: model, page: releases, width: width)
-            }
+        ForEach([DulcetDiscoverShelf.topSongs, .topAlbums, .newReleases, .topPlaylists], id: \.self) {
+            DulcetOutsideShelf(page: page, shelf: $0, width: width)
         }
         DulcetListenNowShelfView(page: page, shelf: .random, width: width)
         // Where the page's shelves end. Until every one has been decided they may still go on.
@@ -186,10 +187,6 @@ struct DulcetStorefrontView: View {
             }
             DulcetReaderHomeLink(title: DulcetStrings.librarySongs, symbolName: "music.note",
                 identifier: "dulcet.library.songs") { store.pushReaderPage(.songs) }
-            if store.librarySession?.discoverPublication?.access.discoverAvailable == true {
-                DulcetReaderHomeLink(title: DulcetStrings.discoverTitle, symbolName: DulcetSidebarDestination.discover.symbolName,
-                    identifier: "discover.destination") { store.pushReaderPage(.discoverPage(nil)) }
-            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dulcet.new.explore")
@@ -202,8 +199,7 @@ private struct DulcetStorefrontCards: View {
     let width: CGFloat
 
     var body: some View {
-        // Once up they stay for the visit. A photo learned later only takes the place of the album's
-        // cover in its own card, and leads at the next visit.
+        // Once up they stay for the visit. A photo learned later leads at the next visit.
         let cards = page.cards
         if !cards.isEmpty {
             let inset = DulcetLibraryMetrics.horizontalInset(forWidth: width)
@@ -280,8 +276,6 @@ private struct DulcetStorefrontCardView: View {
             .contentShape(Rectangle())
         }
         .dulcetMediaButtonStyle(hover: .lift)
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(spoken)
         .accessibilityIdentifier("dulcet.new.card.\(index)")
         .dulcetReaderItemContextMenu(card.item)
@@ -358,10 +352,7 @@ private struct DulcetArtistPhotoLoad: View {
     private func load() {
         guard let reference = artwork.remoteReference else { return answer(.none) }
         let bucket = DulcetArtworkSizeBucket.containing(pixelSize: size * displayScale)
-        if let image = store.cachedArtwork(reference, sizeBucket: bucket) {
-            return answer(DulcetStockArtistImage.isStock(image) ? .none : .photo(artwork))
-        }
-        operation = store.loadArtwork(reference, sizeBucket: bucket) { outcome in
+        operation = store.loadPhoto(reference, sizeBucket: bucket) { outcome in
             operation = nil
             switch outcome {
             case .loaded, .loadedFromOtherSize:
@@ -385,28 +376,35 @@ private struct DulcetArtistPhotoLoad: View {
 }
 
 /// The artist's photo with the album's cover in its corner, or the cover itself when the server has
-/// no real photo, cut to the same shape over one line of text. Quiet until that is known.
+/// no real photo, cut to the same shape over one line of text. Quiet until that is known, for a moment;
+/// what comes up then stays for the visit, so a card never changes its picture while someone looks at it.
 private struct DulcetStorefrontPicture: View {
+    private enum Picture: Equatable { case cover, photo(DulcetArtwork) }
+
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var kept: Picture?
     let card: DulcetStorefrontCard
     let photo: DulcetArtistPhoto?
     let width: CGFloat
     let height: CGFloat
 
+    private var known: Picture? { photo.map { answer in answer.artwork.map(Picture.photo) ?? .cover } }
+
     var body: some View {
+        let picture = kept ?? known
         ZStack(alignment: .bottomLeading) {
             Group {
-                if let artist = photo?.artwork {
-                    DulcetArtworkView(artwork: artist, size: width, role: .artist, roundsCorners: false)
-                } else {
-                    DulcetArtworkView(artwork: card.item.artwork, size: width, role: .cover, roundsCorners: false)
+                switch picture {
+                case let .photo(artist): DulcetArtworkView(artwork: artist, size: width, role: .artist, roundsCorners: false)
+                case .cover: DulcetArtworkView(artwork: card.item.artwork, size: width, role: .cover, roundsCorners: false)
+                case nil: Rectangle().fill(.fill.tertiary).frame(width: width, height: width)
                 }
             }
             .offset(y: (height - width) * DulcetStorefrontMetrics.photoCrop)
             .frame(width: width, height: height, alignment: .top)
             .clipped()
             .overlay {
-                if captioned {
+                if captioned, picture != nil {
                     LinearGradient(stops: [
                         .init(color: .clear, location: DulcetStorefrontMetrics.shadeStart),
                         .init(color: .black.opacity(DulcetStorefrontMetrics.shadeOpacity), location: DulcetStorefrontMetrics.shadeFull),
@@ -414,15 +412,20 @@ private struct DulcetStorefrontPicture: View {
                 }
             }
             HStack(spacing: DulcetSpacing.sm) {
-                if photo?.artwork != nil {
+                if case .photo = picture {
                     DulcetArtworkView(artwork: card.item.artwork, size: DulcetStorefrontMetrics.cornerCoverSize, showsBorder: true)
                 }
-                if captioned { caption }
+                if captioned, picture != nil { caption }
             }
             .padding(DulcetSpacing.sm)
         }
         .frame(width: width, height: height)
-        .animation(.easeInOut(duration: DulcetStorefrontMetrics.photoFade), value: photo?.artwork)
+        .animation(.easeInOut(duration: DulcetStorefrontMetrics.photoFade), value: picture)
+        .onChange(of: known, initial: true) { _, known in kept = kept ?? known }
+        .task {
+            try? await Task.sleep(for: DulcetStorefrontMetrics.photoWait)
+            if !Task.isCancelled { kept = kept ?? .cover }
+        }
     }
 
     private var captioned: Bool { !dynamicTypeSize.isAccessibilitySize && !card.caption.isEmpty }
@@ -532,8 +535,6 @@ private struct DulcetShelfSongRow: View {
             }
             .buttonStyle(.plain)
             .disabled(!playable)
-            .accessibilityElement(children: .ignore)
-            .accessibilityAddTraits(.isButton)
             .accessibilityLabel(spoken)
             .accessibilityIdentifier("dulcet.listenNow.\(shelf.rawValue).track.\(index)")
             if let target = item.favouriteTarget {
@@ -563,54 +564,6 @@ private struct DulcetShelfSongMenu: ViewModifier {
         } else {
             content
         }
-    }
-}
-
-/// Discover's new releases by artists already on the server, each with its wish button.
-struct DulcetStorefrontNotOnServer: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let model: DulcetDiscoverModel
-    let page: DulcetDiscoverShelfPage
-    let width: CGFloat
-    private var tileWidth: CGFloat {
-        DulcetListenNowShelfMetrics.tileWidth(pageWidth: width, accessibilityText: dynamicTypeSize.isAccessibilitySize)
-    }
-
-    /// Discover's own list is everybody's new releases. The heading here promises artists the listener already has
-    /// and records the server doesn't, so a server that does not say whose artists it holds gets no shelf.
-    static func shown(_ items: [DulcetDiscoverItem]) -> [DulcetDiscoverItem] {
-        items.filter { $0.artistHeld && !["held", "partlyHeld"].contains($0.availability.status) }
-    }
-
-    var body: some View {
-        let shelf = DulcetDiscoverShelf.newReleases
-        let items = Self.shown(page.items)
-        VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-            if !items.isEmpty {
-                let source = DulcetWishSource(type: "shelf", id: shelf.rawValue)
-                DulcetShelfHeader(title: DulcetStrings.newNotOnServer,
-                                  identifier: "dulcet.new.notOnServer.all") {
-                    store.pushReaderPage(.discoverPage(nil))
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
-                        ForEach(items, id: \.id) { item in
-                            DulcetDiscoverShelfItem(model: model, item: item, source: source,
-                                identifier: "dulcet.new.notOnServer.item.\(item.id)", style: .tile, side: tileWidth,
-                                refreshedAt: page.age.fromDeviceCache || page.refreshError != nil ? nil : page.age.receivedAt,
-                                releaseText: DulcetReleaseDay.line(item.releaseDate),
-                                navigate: { store.pushReaderPage(.discoverPage(.metadata($0, source))) },
-                                openLibrary: store.openDiscoverLibrary)
-                        }
-                    }
-                }
-                .modifier(DulcetEdgeToEdgeShelf(pageWidth: width))
-                .padding(.bottom, DulcetSpacing.md)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("dulcet.new.notOnServer")
     }
 }
 #endif

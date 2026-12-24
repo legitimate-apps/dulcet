@@ -1,6 +1,8 @@
 package com.legitimateapps.dulcet.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -12,7 +14,7 @@ internal class RestDiscoverTransport(
 ) : DiscoverTransport {
     private val wire = DiscoverRestWire(reader, wall)
     override suspend fun search(kind: DiscoverKind, query: String, cursor: String?, limit: Int) = wire.result {
-        page(wire.read("searchDulcetDiscover", pageParameters(cursor, limit) + mapOf("kind" to kind.wire, "query" to query)).discoverObj("dulcetDiscover"), "item")
+        page(wire.read("searchDulcetDiscover", pageParameters(cursor, limit) + mapOf("kind" to kind.wire, "query" to query) + if (kind == DiscoverKind.Album) mapOf("withSongs" to "true") else emptyMap()).discoverObj("dulcetDiscover"), "item")
     }
     override suspend fun artist(mbid: String) = wire.result {
         val body = wire.read("getDulcetDiscoverArtist", mapOf("mbid" to mbid)).discoverObj("dulcetDiscoverArtist")
@@ -30,10 +32,13 @@ internal class RestDiscoverTransport(
     override suspend fun albumTracks(mbid: String, releaseId: String, cursor: String?, limit: Int) = wire.result {
         page(wire.read("getDulcetDiscoverAlbumTracks", pageParameters(cursor, limit) + mapOf("mbid" to mbid, "releaseId" to releaseId)).discoverObj("dulcetDiscover"), "song")
     }
+    override suspend fun completeAlbum(id: String) = wire.result {
+        page(wire.read("getDulcetCompleteAlbum", mapOf("id" to id)).discoverObj("dulcetDiscover"), "album")
+    }
     override suspend fun shelf(id: String, cursor: String?, limit: Int) = wire.result {
         if (id !in discoverShelfIds) invalidDiscover()
         val response = wire.read("getDulcetDiscoverShelf", pageParameters(cursor, limit) + ("id" to id))
-        val playlists = id == "publicPlaylists"
+        val playlists = id == "topPlaylists"
         val body = response.discoverObj(if (playlists) "dulcetDiscoverPlaylists" else "dulcetDiscover")
         DiscoverShelfPage(id, if (playlists) emptyList() else body.discoverRows("item").map(::item),
             if (playlists) body.discoverRows("playlist").map(::summary) else emptyList(), body.discoverText("nextCursor"), age(body))
@@ -50,10 +55,12 @@ internal class RestDiscoverTransport(
         }, entries.discoverText("nextCursor"), age(entries))
     }
     private fun summary(body: JsonObject) = DiscoverPlaylistSummary(body.discoverRequired("id"), body.discoverRequired("title"),
-        body.discoverText("creator"), body.discoverInteger("trackCount"))
+        body.discoverText("creator"), body.discoverInteger("trackCount"), body.discoverText("artworkId"))
     private fun age(body: JsonObject) = DiscoverAge(body.discoverTime("fetchedAt"), body.discoverLong("ageSeconds"), wall(), body.discoverFlag("stale") ?: false, false)
+    /** These pictures come to the server from elsewhere and can be slow: they never hold every connection a page needs. */
+    private val artworkSlots = Semaphore(2)
     override suspend fun artwork(artworkId: String): DiscoverResult<ByteArray> = wire.result {
-        val response = reader.sendBinary("getDulcetDiscoverCoverArt", mapOf("id" to artworkId), DISCOVER_ART_LIMIT)
+        val response = artworkSlots.withPermit { reader.sendBinary("getDulcetDiscoverCoverArt", mapOf("id" to artworkId), DISCOVER_ART_LIMIT) }
         val bytes = response.body
         if (response.statusCode == 429) wire.checkStatus(response.statusCode, response.headers.retryAfter)
         when (val envelope = bytes.inspectSubsonicBinaryEnvelope()) {
@@ -192,5 +199,6 @@ internal fun parseDiscoverItem(body: JsonObject, provider: String): DiscoverItem
         body.discoverText("artworkId"),body.discoverInteger("disc"),body.discoverInteger("position"),body.discoverLong("listenCount"),body.discoverText("primaryType"),discoverLinks(body),
         body.discoverFlag("wishable") == true && target != null,parseDiscoverAvailability(body.discoverObj("availability"),provider),
         body.discoverFlag("artistHeld") == true,(body["artistItem"] as? JsonObject)?.let { parseDiscoverRef(it,provider) },
-        if (kind == DiscoverKind.Album.wire) parseDiscoverTarget(body,DiscoverKind.Artist.wire) else null)
+        if (kind == DiscoverKind.Album.wire) parseDiscoverTarget(body,DiscoverKind.Artist.wire) else null,
+        if (kind == DiscoverKind.Song.wire) parseDiscoverTarget(body,DiscoverKind.Album.wire) else null)
 }

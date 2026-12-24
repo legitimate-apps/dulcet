@@ -57,7 +57,7 @@ extension DulcetPresentationStore {
     /// track came from, as the heart is. `published` is what the screens last published for it --
     /// a queued track carries no rating of its own.
     public func nowPlayingRating(for track: DulcetTrack) -> (target: DulcetFavouriteTarget, published: Int?)? {
-        guard let session = librarySession, session.reader != nil,
+        guard track.streamed == nil, let session = librarySession, session.reader != nil,
               track.id.providerInstanceID == session.account?.providerInstanceID else { return nil }
         return (DulcetFavouriteTarget(kind: .track, id: track.id), session.knownRatings[track.id])
     }

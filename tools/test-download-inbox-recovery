@@ -151,6 +151,7 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     func refreshArtworkBudget() {}
     func scheduleDownloadedAssetsSync() {}
     func fillMixes() {}
+    func fetchCover(of rawID: String) {}
     func notifyDownloadStopped(rawID: String) {}
     func scheduleRetry(at: Int64?) {}
     func publish(_ state: DulcetDownloadState, for id: DulcetProviderItemID) {}

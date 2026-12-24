@@ -53,6 +53,9 @@ public enum DulcetQueueEditIntent: Sendable, Hashable {
     case playNext(DulcetQueueAddition)
     /// At the end of the queue. Also starts playback when nothing is queued.
     case playLater(DulcetQueueAddition)
+    /// The next songs of the list the queue was started from, after the person's own; of the songs already
+    /// heard the last `keepingHeard` stay. Nobody asked for it, so nothing is said of it.
+    case goOn(DulcetQueueAddition, keepingHeard: Int)
     /// Moves an entry to `toIndex` in `DulcetNowPlaying.queueEntries` -- the entries the app can
     /// show, which may omit ones the library has not read yet. The controller maps it to the
     /// core queue's position.
@@ -148,6 +151,9 @@ public struct DulcetUpNextModel: Sendable, Hashable {
     /// The entries before the current one, nearest first: the order a history is read in. It is
     /// positional -- an entry jumped over or skipped past is here too (spec §3.1).
     public var recentHistory: [DulcetQueueEntry] { history.reversed() }
+
+    /// Nothing the person queued is left: only AutoPlay's songs come next.
+    public var onlyAutoplayFollows: Bool { upcoming.isEmpty && !autoplay.isEmpty && !isStation }
 
     private var upcomingBase: Int { history.count + (current == nil ? 0 : 1) }
 

@@ -17,7 +17,7 @@ class AndroidDiscoverTest {
         val shelf=mutableListOf<DiscoverResult<DiscoverShelfPage>>()
         val list=mutableListOf<DiscoverResult<DiscoverPlaylistList>>()
         val playlist=mutableListOf<DiscoverResult<DiscoverPlaylist>>()
-        client.shelf("trendingSongs",null){assertSame(mainThread,Thread.currentThread());shelf+=it}
+        client.shelf("topSongs",null){assertSame(mainThread,Thread.currentThread());shelf+=it}
         client.playlists("",null){assertSame(mainThread,Thread.currentThread());list+=it}
         client.playlist("opaque",null){assertSame(mainThread,Thread.currentThread());playlist+=it}
         h.main.drainUntil {shelf.size==1 && list.size==1 && playlist.size==1}

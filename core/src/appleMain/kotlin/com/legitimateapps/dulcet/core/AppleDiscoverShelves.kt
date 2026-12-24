@@ -5,11 +5,12 @@ public class AppleDiscoverPlaylistSummary internal constructor(
     public val id: String,
     public val title: String,
     public val creator: String?,
-    public val trackCount: Int?
+    public val trackCount: Int?,
+    public val artworkId: String?
 ) {
 }
 internal fun DiscoverPlaylistSummary.appleDiscover(): AppleDiscoverPlaylistSummary = AppleDiscoverPlaylistSummary(
-    id, title, creator, trackCount
+    id, title, creator, trackCount, artworkId
 )
 
 public class AppleDiscoverPlaylistEntry internal constructor(

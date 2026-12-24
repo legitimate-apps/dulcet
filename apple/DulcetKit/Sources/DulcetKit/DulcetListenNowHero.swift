@@ -46,12 +46,14 @@ enum DulcetListenNowHeroMetrics {
 /// tinted with its artwork's colours, with a reason over it and a Play that plays it in one tap.
 /// Hidden when nothing personal is known yet; the shelves below still show.
 struct DulcetListenNowHero: View {
+    @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    let picks: [DulcetListenNowPick]
+    let page: DulcetShelfPageModel
     let width: CGFloat
 
     var body: some View {
+        let picks = page.picks
         if !picks.isEmpty {
             let inset = DulcetLibraryMetrics.horizontalInset(forWidth: width)
             let cardWidth = DulcetListenNowHeroMetrics.cardWidth(pageWidth: width, inset: inset,
@@ -70,7 +72,7 @@ struct DulcetListenNowHero: View {
                     // Six cards at most. One whose words need more height at the largest sizes makes the row taller.
                     HStack(alignment: .top, spacing: DulcetLibraryMetrics.shelfTileSpacing) {
                         ForEach(Array(picks.enumerated()), id: \.element.id) { index, pick in
-                            DulcetListenNowPickCard(pick: pick, index: index, width: cardWidth)
+                            DulcetListenNowPickCard(page: page, pick: pick, index: index, width: cardWidth)
                         }
                     }
                     .scrollTargetLayout()
@@ -89,6 +91,7 @@ struct DulcetListenNowHero: View {
                     .opacity(motion ? DulcetListenNowHeroMetrics.scrolledOpacity(offset: offset) : 1)
             }
             .padding(.bottom, DulcetSpacing.lg)
+            .onChange(of: store.librarySession?.isOnline) { _, isOnline in if isOnline == true { page.askAgainForCovers(store) } }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dulcet.listenNow.hero")
         }
@@ -101,11 +104,10 @@ private struct DulcetListenNowPickCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dulcetListenNowZoom) private var zoom
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let page: DulcetShelfPageModel
     let pick: DulcetListenNowPick
     let index: Int
     let width: CGFloat
-    /// Mix covers the server answered with no picture, or its stock image, for.
-    @State private var withoutPicture: Set<DulcetArtworkReference> = []
 
     private var height: CGFloat { width * DulcetListenNowHeroMetrics.heightPerWidth }
 
@@ -131,14 +133,13 @@ private struct DulcetListenNowPickCard: View {
             .frame(width: width)
             .dulcetZoomSource(pick.route, in: zoom)
         }
-        .onChange(of: store.librarySession?.isOnline) { _, _ in withoutPicture = [] }
     }
 
     private var card: some View {
         content
-        // The card's colour is its artwork's: the field the player draws behind the same cover.
+        // The card's colour is that of the cover it shows first: the field the player draws behind it.
         .background {
-            DulcetPlayerBackdrop(artwork: pick.artworks.first ?? DulcetArtwork.derived(seed: pick.id, serverID: String(), artworkKey: nil))
+            DulcetPlayerBackdrop(artwork: pick.covers(withoutPicture: page.coverless).first ?? DulcetArtwork.derived(seed: pick.id, serverID: String(), artworkKey: nil))
         }
         .clipShape(RoundedRectangle(cornerRadius: DulcetListenNowHeroMetrics.cornerRadius, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: DulcetListenNowHeroMetrics.cornerRadius, style: .continuous))
@@ -190,9 +191,7 @@ private struct DulcetListenNowPickCard: View {
     }
 
     @ViewBuilder private var cover: some View {
-        let mosaic = DulcetPlaylistPresentation.mosaicCovers(from: pick.mosaicCandidates, withoutPicture: withoutPicture)
-        // Too few covers with a picture left for four tiles: the first that has one, alone.
-        let artworks = mosaic.count == 4 ? mosaic : Array((mosaic.isEmpty ? pick.artworks : mosaic).prefix(1))
+        let artworks = pick.covers(withoutPicture: page.coverless)
         if artworks.count == 4 {
             // A mix shows four of the albums it plays, each one that has a picture.
             let half = width / 2
@@ -212,7 +211,7 @@ private struct DulcetListenNowPickCard: View {
     }
 
     private func mosaicTile(_ artwork: DulcetArtwork, size: CGFloat) -> some View {
-        DulcetArtworkView(artwork: artwork, size: size, onNoPicture: { withoutPicture.insert($0) })
+        DulcetArtworkView(artwork: artwork, size: size, onNoPicture: { page.passOver($0) })
             .id(artwork) // a reused slot reports its new cover's outcome
     }
 

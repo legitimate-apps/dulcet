@@ -8,7 +8,8 @@ struct DulcetMacGenreColumns: View {
 
     var body: some View {
         DulcetMacListAndPage(items: genres, title: title, find: DulcetStrings.findInGenres,
-                             symbol: "guitars", chooseOne: DulcetStrings.genresChooseOne, identifier: "dulcet.genres.list") { genre, choose in
+                             symbol: "guitars", chooseOne: DulcetStrings.genresChooseOne, identifier: "dulcet.genres.list",
+                             rowContentHeight: DulcetMetrics.rowMinHeight(artwork: true)) { genre, choose in
             Text(genre.displayTitle)
                 .font(.body)
                 .lineLimit(1)

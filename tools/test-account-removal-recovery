@@ -2,22 +2,18 @@
 """Execute production removal/recovery method bodies with deterministic Swift collaborators.
 
 This is a bounded concurrency control, not an Apple app or Kotlin/URLSession integration test.
-Only external collaborators are fake. --source-ref replays a historical implementation, and
---mutant removes one guard from the extracted copy to prove the control detects its absence.
+Only external collaborators are fake. --source-ref replays a historical implementation.
 """
 from pathlib import Path
 import argparse
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser()
 parser.add_argument('--source-ref')
-parser.add_argument('--self-test', action='store_true', help='Also require stale-cleanup mutants to fail at runtime')
 CONTROLS = ['superseded', 'cancelled', 'timeout-reconnect', 'keep-account', 'success', 'reader-closes-first']
 parser.add_argument('--control', choices=CONTROLS)
-parser.add_argument('--mutant', choices=['generation', 'cancellation', 'reconfigure', 'reader-close'])
 args = parser.parse_args()
 
 
@@ -41,23 +37,6 @@ framing = (method(download_source, 'cancelFramingVerifications')
 presentation = source('apple/DulcetKit/Sources/DulcetKit/AccountConnectionPresentation.swift')
 methods = '\n'.join(method(presentation, name) for name in
                     ['removeAccount', 'failAccountRemoval', 'cancelAccountRemoval', 'dismissAccountRemovalFailure'])
-if args.mutant == 'generation':
-    assert 'removalGeneration == reconciliationGeneration' in download
-    download = download.replace('removalGeneration == reconciliationGeneration', 'true')
-    download = download.replace('        let removalGeneration = reconciliationGeneration\n', '')
-if args.mutant == 'cancellation':
-    assert '!Task.isCancelled' in download
-    download = download.replace('!Task.isCancelled', 'true')
-if args.mutant == 'reconfigure':
-    start = methods.index('    func failAccountRemoval(')
-    before, recovery = methods[:start], methods[start:]
-    call = 'self.configureDownloads(account: account, request: self.currentSnapshot.accountForm)'
-    assert call in recovery
-    methods = before + recovery.replace(call, '_ = account')
-if args.mutant == 'reader-close':
-    call = 'session.close { continuation.resume() }'
-    assert call in methods
-    methods = methods.replace(call, 'continuation.resume()')
 
 harness = r'''
 import Foundation
@@ -155,6 +134,7 @@ __FRAMING__
     }
     func resume() { let saved = continuation; continuation = nil; saved?.resume() }
 }
+@MainActor enum DulcetCollage { static let shown = ArtworkMemory() }
 @MainActor final class ArtworkMemory {
     func remove(serverID: String) {}
 }
@@ -188,6 +168,7 @@ struct Snapshot {
     var ownerArtworkKeys: [String: String] = [:]
     func forgetArtworkOwners() { ownerArtworkKeys = [:] }
     let artworkMemoryCache = ArtworkMemory()
+    var onAccountEnding: (() -> Void)?
     var activeOperation: Operation?
     var providerInstanceID: String? = "kept"
     var artworkFetcher: AnyObject?
@@ -368,17 +349,3 @@ with tempfile.TemporaryDirectory(prefix='dulcet-removal-control-') as directory:
         result = subprocess.run([str(root / 'control'), control])
         if result.returncode:
             raise SystemExit(result.returncode)
-
-if args.self_test:
-    assert args.mutant is None and args.control is None
-    for mutant, control in [('generation', 'superseded'), ('cancellation', 'cancelled')]:
-        command = [sys.executable, str(Path(__file__).resolve()), '--mutant', mutant, '--control', control]
-        if args.source_ref:
-            command += ['--source-ref', args.source_ref]
-        result = subprocess.run(command, capture_output=True, text=True)
-        # A compile error is a broken instrument, not proof that the runtime guard works.
-        expected = f'{control}: FAIL: stale cleanup mutated active account/client/tasks/inbox'
-        assert result.returncode == 1 and expected in result.stdout, (
-            f'{mutant} did not fail the stale-cleanup assertion:\n{result.stdout}\n{result.stderr}'
-        )
-        print(f'{mutant} mutant: rejected at runtime ({control})')

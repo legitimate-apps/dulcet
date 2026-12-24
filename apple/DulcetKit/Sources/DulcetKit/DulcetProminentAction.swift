@@ -178,6 +178,7 @@ struct DulcetHeaderPlayAction: View {
                 systemImage: shownSymbol,
                 isEnabled: isEnabled,
                 isDefaultAction: isDefaultAction,
+                fillsWidth: fillsWidth,
                 controlSize: collectionControlSize,
                 action: action
             )
@@ -225,6 +226,9 @@ private struct DulcetCollectionPlayLabelStyle: LabelStyle {
             .hidden()
             .accessibilityHidden(true)
             pair(configuration.icon, configuration.title)
+                // Pause stands where Play did at once: fading, the old mark lay under the new word.
+                .contentTransition(.identity)
+                .transaction { $0.animation = nil }
         }
     }
 

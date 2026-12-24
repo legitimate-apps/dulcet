@@ -81,6 +81,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         let container: DulcetAudioContainer
     }
     var reconcileArtworkCache: (@MainActor (String, DulcetArtworkCacheIntent) async -> Void)?
+    var fetchDownloadedCover: (@MainActor (DulcetPlaybackAccount, String) async -> Void)?
     var syncDownloadedAssets: (@MainActor (DulcetPlaybackAccount, [DulcetDownloadedAssetTarget]) async -> Void)?
     private let databaseName: String
     private let downloadRootURL: URL
@@ -184,6 +185,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     /// Called on the main thread when what the reader's detail warm-up should read has changed.
     var automaticDownloadDetailsChanged: (@MainActor () -> Void)?
     private var reconciled = false
+    private var reconciledWithEnrolledConnections = false
     /// Starts waiting for this device's media to be read after a launch or an account change.
     private var localMediaWaiters: [@MainActor () -> Void] = []
     private var automaticDownloadContactPermitted = false
@@ -577,6 +579,13 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             normalizedBaseUrl: account.normalizedServerURL,
             username: account.username
         ) else { return }
+        // Signing in to the account this launch already read keeps what was read: the files and rows
+        // are the same, and a restored queue goes on finding its songs.
+        // `setAutomaticDownloadContactPermitted` then validates the server and wakes the transfers.
+        if standsReconciled(for: account) {
+            automaticDownloadContactPermitted = false
+            return
+        }
         automaticDownloadContactPermitted = false
         remoteEligible = false
         identityRejected = false
@@ -648,6 +657,20 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                 finishReconciliation(tasks: tasks)
             }
         }
+    }
+
+    /// Whether the reconciled client already belongs to exactly this account: same address, same
+    /// credentials, same media binding, a server identity still accepted, and the same answer to
+    /// whether its connections are enrolled, which decides if restored tasks may go on.
+    private func standsReconciled(for account: DulcetPlaybackAccount) -> Bool {
+        guard reconciled, !identityRejected, let current = self.account, let client else { return false }
+        return current.providerInstanceID == account.providerInstanceID &&
+            current.normalizedServerURL == account.normalizedServerURL &&
+            current.username == account.username && current.password == account.password &&
+            current.allowLocalHTTP == account.allowLocalHTTP &&
+            current.credentialGeneration == account.credentialGeneration &&
+            client.isServerIdentityAccepted && client.isMediaBindingCurrent() &&
+            client.connectionsEnrolled == reconciledWithEnrolledConnections
     }
 
     func requestDownload(_ track: DulcetTrack) {
@@ -1463,7 +1486,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                                      qualityWireName: String,
                                      request: DulcetPlaybackResourceLoadRequest, data: Data,
                                      information: DulcetPlaybackContentInformation) async {
-        guard reconciled, protectedPlayback[token] == track.id.rawID,
+        guard reconciled, track.streamed == nil, protectedPlayback[token] == track.id.rawID,
               track.id.providerInstanceID == account?.providerInstanceID, let client else { return }
         let container = information.container ?? expectedContainer
         let generation = reconciliationGeneration
@@ -1589,6 +1612,17 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
     private func refreshArtworkBudget() {
         guard let serverID = account?.providerInstanceID else { return }
         Task { @MainActor [weak self] in await self?.reconcileArtworkCache?(serverID, .reconcile(reservationBytes: 0, budgetBytesOverride: nil)) }
+    }
+
+    /// The cover of a song that just arrived, ahead of the covers and lyrics other downloads still wait for:
+    /// whoever goes offline in the middle of a long queue has the covers of the songs that are there.
+    private func fetchCover(of rawID: String) {
+        guard reconciled, remoteEligible, !identityRejected, let account, let fetch = fetchDownloadedCover,
+              let asset = client?.downloadedAsset(rawId: rawID) else { return }
+        let keys = [asset.artworkKey, asset.trackArtworkKey].compactMap(\.self).filter { !$0.isEmpty }
+        Task { @MainActor in
+            for key in keys { await fetch(account, key) }
+        }
     }
 
     private func scheduleDownloadedAssetsSync() {
@@ -1776,6 +1810,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         removedTaskIdentifiers.formUnion(removed.map(\.taskIdentifier))
         removed.forEach { $0.cancel() }
         reconciled = true
+        reconciledWithEnrolledConnections = client.connectionsEnrolled
         excludeDownloadRootFromBackup()
         updatePlaybackProtection()
         releaseLocalMediaWaiters()
@@ -2387,6 +2422,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
             stoppedNoticeRawIDs.remove(rawID)
             fillMixes()
             refreshArtworkBudget()
+            fetchCover(of: rawID)
             scheduleDownloadedAssetsSync()
         }
         scheduleNextDownload()

@@ -108,9 +108,10 @@ Do not re-derive the architecture. If the spec is wrong, change it in the same s
 - Every workflow: `concurrency: cancel-in-progress` and per-job `timeout-minutes`.
 - `main` requires `core-ci`, `parity-gate`, `apple-ci`, with `strict` up-to-date and **no required
   review**. Merging one PR invalidates the others; land in dependency order. Detail: `docs/MERGING.md`.
-- **Merge gate** (maintainer, 2026-11-15; spec §21.6): a PR and a push to `main` run the same checks
-  — `core-ci` (`core-build`, `conformance-env-linux` and the phone/TV `android-emulator` playback
-  legs; `discover-wishlist-android` is dispatch-only), `parity-gate`, and `apple-ci`'s merge-gate
+- **Merge gate** (maintainer, 2026-11-15; spec §21.6): a PR runs these checks, and its merge
+  to `main` reuses them when the tree is identical and they were green (`tools/proved_tree.py`),
+  otherwise the push runs them again — `core-ci` (`core-build`, `conformance-env-linux` and the
+  phone/TV `android-emulator` playback legs), `parity-gate`, and `apple-ci`'s merge-gate
   legs (`tools/ci/plan-apple-legs`). When the change has an Apple input, three parallel platform
   legs build every Apple app, run the Kit tests and a UI smoke on their own runners — `apple-platform`
   (iOS: Kit, four iPhone UI tests, the compact shell, and the iPadOS steps only when the
@@ -124,14 +125,14 @@ Do not re-derive the architecture. If the spec is wrong, change it in the same s
   requires each leg whenever its plan output is true. Server sources remain Apple inputs.
 - **Dispatch and release run the full UI suite**: neither `apple-ci` nor `apple-design-tour` runs on
   a `schedule`. A plain `workflow_dispatch` of `apple-ci` plans every leg — the iPadOS steps,
-  `apple-conformance-core`, `apple-conformance-connections` and its three native device jobs, the
-  `apple-conformance-ipad-iphone` matrix and the three Discover/Wishlist jobs — and a plain
-  `workflow_dispatch` of `core-ci` adds `discover-wishlist-android`. Dispatch the full suite on
+  `apple-conformance-core`, `apple-conformance-connections` and its three native device jobs, and the
+  `apple-conformance-ipad-iphone` matrix. Dispatch the full suite on
   demand for server-protocol changes and before a PROD cut; `conformance_only=true` skips the three
   platform legs and `apple-release-compile`. A DEV build requires the merge gate green on its
-  commit; a PROD build requires every leg and every required check green in one full run on its
-  commit (`tools/release_plan.py`). `android-test-soak` stays available for manual dispatch when an
-  Android host test is suspected of flaking.
+  commit or, if the push reused it, on the PR head with the same tree; a PROD build requires every
+  leg and every required check run and green on its own commit: dispatch `apple-ci`, `core-ci` and
+  `parity-gate` there (`tools/release_plan.py`). `android-test-soak` stays available for manual
+  dispatch when an Android host test is suspected of flaking.
 - When several unrelated PRs go red together, check the Darwin conformance environment first: a source
   URL or cache failure in `install-darwin-ffmpeg` fails every run alike (`docs/TRAPS.md` 36).
 - **One Apple test class, on any pushed branch or commit**: dispatch `apple-test-by-hand` (device, tests, `repeat`,
@@ -151,8 +152,8 @@ python3 tools/verify_ci_policy.py
 python3 tools/verify_os_floors.py --configuration-only
 python3 tools/verify_release_policy.py
 python3 tools/verify_design_tokens.py                # view code names tokens; --update-baseline after removing literals
-tools/verify_xcodegen_regeneration --self-test       # macOS: generated Xcode files == pinned XcodeGen output
-tools/typecheck-xcuitest-sources --self-test         # seconds; not a gate
+tools/verify_xcodegen_regeneration                   # macOS: generated Xcode files == pinned XcodeGen output
+tools/typecheck-xcuitest-sources                     # seconds; not a gate
 ```
 
 - 🚨 **`BUILD SUCCESSFUL` is not evidence tests ran.** Read the count from

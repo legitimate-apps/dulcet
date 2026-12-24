@@ -20,25 +20,32 @@ is optional on the first page and opaque thereafter. `mbid` is a canonical Music
 
 | Method | Parameters beyond auth and format | Response child |
 |---|---|---|
-| `searchDulcetDiscover` | required `kind=artist\|album\|song`, `query` (1..500 Unicode code points); `size`, `cursor` | `dulcetDiscover`, `item[]` |
+| `searchDulcetDiscover` | required `kind=artist\|album\|song`, `query` (1..500 Unicode code points); `size`, `cursor`; `withSongs=true` with `kind=album` also names the songs most likely meant, among the albums | `dulcetDiscover`, `item[]` |
 | `getDulcetDiscoverShelf` | required `id`; `size`, `cursor` | `dulcetDiscover`, `item[]`, or `dulcetDiscoverPlaylists`, `playlist[]` |
 | `getDulcetDiscoverArtist` | required `mbid` | `dulcetDiscoverArtist` |
 | `getDulcetDiscoverArtistAlbums` | required `mbid`; `size`, `cursor` | `dulcetDiscover`, `album[]` |
 | `getDulcetDiscoverAlbum` | required `mbid`; optional `releaseId` | `dulcetDiscoverAlbum` |
+| `getDulcetCompleteAlbum` | required `id`, an album in the library | `dulcetDiscover`, `album[]`: the complete album when songs of it are missing here, otherwise empty |
 | `getDulcetDiscoverAlbumTracks` | required `mbid`, `releaseId`; `size`, `cursor` | `dulcetDiscover`, `song[]` |
 | `searchDulcetDiscoverPlaylists` | `query` (empty or omitted allowed); `size`, `cursor` | `dulcetDiscoverPlaylists`, `playlist[]` |
-| `getDulcetDiscoverPlaylist` | required `mbid`; `size`, `cursor` | `dulcetDiscoverPlaylist` |
+| `getDulcetDiscoverPlaylist` | required `mbid`, a playlist summary's `id`; `size`, `cursor` | `dulcetDiscoverPlaylist` |
 | `getDulcetDiscoverCoverArt` | required opaque artwork `id` | binary thumbnail, or ordinary failure envelope |
 
-Shelf ids are `trendingArtists`, `trendingAlbums`, `trendingSongs`, `newReleases`,
-`similarArtists` and `publicPlaylists`. Trending is labelled **Trending on ListenBrainz**, never a
-general chart. Discover carries **Data from MusicBrainz and ListenBrainz**. The similar shelf
+Shelf ids are `topSongs`, `topAlbums`, `topPlaylists`, `newReleases`, `similarArtists`, and for apps
+from before 2026-12-24 `trendingArtists`, `trendingAlbums`, `trendingSongs` and `publicPlaylists`.
+`topSongs` and `topAlbums` are Apple Music's public charts of the country in `charts-country`, each
+entry found in Deezer's catalogue by title and artist; one that isn't found for certain is left out.
+`topPlaylists` are the lists Deezer's editors keep. The three come in one page without a cursor and
+are empty while requests go nowhere. While a chart is first made the server answers
+`upstream-unavailable` with `retryAfterSeconds`; without an answer from outside the last chart stays for
+two days. `newReleases` has nothing dated in the future, no broadcasts, and each title of an artist once.
+The similar shelf
 uses at most five visible artists from My Library, ranked by plays then favourites; without a
 signal it is empty and makes no similarity request. Public responses are cached per seed, then
 assembled for the requesting user; upstreams receive no Dulcet user id or token. `newReleases` is
 everybody's list, sorted for the caller: artists in My Library, then other artists the server holds,
 then the rest, newest date first in each. `artistHeld` says the caller can see one of the item's
-artists on this server (Various Artists never counts); read it as false when absent. `getTopSongs` asks for an artist's popular recordings with the artist's MusicBrainz id only (see `DULCET_LISTENBRAINZ_TOKEN`).
+artists on this server (Various Artists never counts); read it as false when absent. For the order of an artist's songs, ListenBrainz gets the artist's MusicBrainz id and Deezer the artist's name, nothing else (see `DULCET_LISTENBRAINZ_TOKEN`).
 
 ## Data model
 
@@ -57,7 +64,7 @@ XML represents one child per row. No playback media or preview is provided by Di
 | Artist | summary `item`, `albums` page with `album[]`, newest known release date first, unknown dates last |
 | Album | summary `item`, `editions.edition[]`, optional `selectedReleaseId`, `tracks` page with `song[]` |
 | Edition | `releaseId`, optional `releaseDate`; `trackCount`; `links.link[]` |
-| Playlist summary | `id` playlist MBID, `title`, optional `creator`, `trackCount` |
+| Playlist summary | `id` a playlist MBID or `deezer:` and a number, `title`, optional `creator`, `trackCount`, `artworkId` |
 | Playlist | `summary`; `entries` page with `entry[]` |
 | Entry | one-based `position`, `item`; duplicates and source ordering remain intact |
 
@@ -80,7 +87,7 @@ to ordinary library pages. **This isn't it** uses the rejection method in the Wi
 
 ## Cache and paging
 
-Search caches for 1 hour, entity metadata and playlist contents for 24 hours, trending/new releases
+Search caches for 1 hour, entity metadata and playlist contents for 24 hours, trending, charts and new releases
 for 6 hours, similarities for 7 days and thumbnails for 30 days. Negative results cache for 24 hours.
 Valid stale data can be served for up to 90 days when a source fails; its age remains visible. A
 failure never replaces a last good cache entry. An uncached failure is unavailable, not an empty
@@ -142,7 +149,7 @@ Server settings (environment variables, or the corresponding lowercase hyphenate
 | `DULCET_LISTENBRAINZ_URL` | `https://api.listenbrainz.org` | Public ListenBrainz base |
 | `DULCET_LISTENBRAINZ_LABS_URL` | `https://labs.api.listenbrainz.org` | Similar-artists base |
 | `DULCET_MUSICBRAINZ_MIN_GAP_MS` | `1000` | Mirrors may lower the gap; public MusicBrainz cannot go below 1000 ms |
-| `DULCET_LISTENBRAINZ_TOKEN` | absent | The operator's own ListenBrainz user token. Used only for artist popularity (`/1/popularity/top-recordings-for-artist/{artist_mbid}`, which ListenBrainz refuses without one), sent only as `Authorization: Token …` to `DULCET_LISTENBRAINZ_URL`, never to Labs, never on a redirect, never logged. Fetched in the background after each scan and on a request's cache miss; requests read only the stored answer. Absent, `getTopSongs` ranks without popularity. |
+| `DULCET_LISTENBRAINZ_TOKEN` | absent | The operator's own ListenBrainz user token. Used only for artist popularity (`/1/popularity/top-recordings-for-artist/{artist_mbid}`, which ListenBrainz refuses without one), sent only as `Authorization: Token …` to `DULCET_LISTENBRAINZ_URL`, never to Labs, never on a redirect, never logged. Fetched in the background after each scan and on a request's cache miss; requests read only the stored answer. Absent, `getTopSongs` ranks without popularity, and Deezer isn't asked what an artist is known for either. |
 
 Artwork checks every resolved address before connecting, including the configured source and each
 redirect hop, and pins the checked socket address. Private-network artwork mirrors are unsupported.

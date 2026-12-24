@@ -11,6 +11,9 @@ public final class DulcetStoredPages: @unchecked Sendable {
     private var expected: Set<DulcetLibraryQuery>
     private var isDone = false
     private var waiting: [@Sendable () -> Void] = []
+    private var decoded: [DulcetStoredArtwork.Picture] = []
+    private var withoutPicture: Set<DulcetArtworkReference> = []
+    private var libraryCounts: [String: Int] = [:]
 
     public init(_ queries: [DulcetLibraryQuery]) { expected = Set(queries) }
 
@@ -22,6 +25,26 @@ public final class DulcetStoredPages: @unchecked Sendable {
             return expected.isEmpty
         }
     }
+
+    /// Ready to be drawn. Only a page's own file has them.
+    var pictures: [DulcetStoredArtwork.Picture] {
+        get { lock.withLock { decoded } }
+        set { lock.withLock { decoded = newValue } }
+    }
+
+    /// The covers a collage passed over, because there was no picture for them.
+    var coverless: Set<DulcetArtworkReference> {
+        get { lock.withLock { withoutPicture } }
+        set { lock.withLock { withoutPicture = newValue } }
+    }
+
+    /// How many songs of an album were in the Library, by the album's id.
+    var savedSongs: [String: Int] {
+        get { lock.withLock { libraryCounts } }
+        set { lock.withLock { libraryCounts = newValue } }
+    }
+
+    func put(_ window: DulcetLibraryWindow, for query: DulcetLibraryQuery) { lock.withLock { windows[query] = window } }
 
     /// More to read before this is finished, chosen from what came first.
     public func expect(_ queries: [DulcetLibraryQuery]) { lock.withLock { expected.formUnion(queries) } }
@@ -65,9 +88,18 @@ public protocol DulcetStoredPageReading: AnyObject {
     func readStoredPages(_ first: [DulcetLibraryQuery], then second: [DulcetLibraryQuery]) -> (DulcetStoredPages, DulcetStoredPages)
 }
 
+/// A picture read back from this device, ready to be drawn.
+public struct DulcetReadPicture: @unchecked Sendable {
+    let key: DulcetArtworkCacheKey
+    /// Whose picture it is, when the item that shows it doesn't name it.
+    var owner: DulcetArtworkOwner?
+    let data: Data
+    let image: CGImage
+}
+
 /// Collects pictures read on other threads for a main thread that waits for them.
 final class DulcetStoredArtwork: @unchecked Sendable {
-    typealias Picture = (key: DulcetArtworkCacheKey, data: Data, image: CGImage)
+    typealias Picture = DulcetReadPicture
     private let condition = NSCondition()
     private var pictures: [Picture] = []
     private var left: Int

@@ -134,6 +134,21 @@ CREATE TABLE cache_playlist (
   comment TEXT,
   is_public INTEGER,
   readonly INTEGER,
+  -- Added by migrations/22.sqm: what Dulcet Server says of a playlist for the person asking
+  -- (`dulcetLibrary` version 4). NULL is "not stated", as above.
+  owner_name TEXT,
+  in_library INTEGER,
+  shared INTEGER,
+  may_rename INTEGER,
+  may_publish INTEGER,
+  may_delete INTEGER,
+  -- How many people are in it, from two up, and who put each song in (`PlaylistAdder.kt`).
+  people INTEGER,
+  added_by TEXT,
+  -- Added by migrations/23.sqm: the first of those people by name (`PlaylistPeople.kt`), and whether it was
+  -- shared with this account and not opened yet: 1, or 2 once it was opened here and the server isn't told.
+  people_names TEXT,
+  is_new INTEGER,
   PRIMARY KEY (server_id, raw_id)
 );
 
@@ -336,6 +351,13 @@ WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
 selectTrack:
 SELECT * FROM cache_track WHERE server_id = ? AND raw_id = ?;
 
+-- Every song with a file on this device that the cache can name, for AutoPlay without a server (§14.8).
+selectSongsOnDevice:
+SELECT raw_id, title, artist_name, artist_raw_id, album_title, album_raw_id, duration_milliseconds, artwork_key, genre
+FROM cache_track
+WHERE server_id = :serverId AND gone = 0 AND metadata_missing = 0
+  AND raw_id IN (SELECT raw_id FROM download WHERE server_id = :serverId AND state IN ('complete', 'stale'));
+
 selectAlbumTrackIds:
 SELECT raw_id FROM cache_track WHERE server_id = ? AND album_raw_id = ?;
 
@@ -409,23 +431,53 @@ ORDER BY coalesce(album_ordinal, 2147483647), raw_id;
 -- Playlists ---------------------------------------------------------------------------------------
 
 selectPlaylistSequences:
-SELECT issue_seq, detail_issue_seq FROM cache_playlist WHERE server_id = ? AND raw_id = ?;
+SELECT issue_seq, detail_issue_seq, is_new FROM cache_playlist WHERE server_id = ? AND raw_id = ?;
 
 insertPlaylist:
 INSERT INTO cache_playlist(
   server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key,
   detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall,
-  gone, comment, is_public, readonly
+  gone, comment, is_public, readonly, owner_name, in_library, shared, may_rename, may_publish, may_delete,
+  people, added_by, people_names, is_new
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 0, ?, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 updatePlaylist:
 UPDATE cache_playlist SET
   name = :name, song_count = :song_count, duration_milliseconds = :duration_milliseconds,
   owner = :owner, artwork_key = :artwork_key, comment = :comment, is_public = :is_public,
-  readonly = :readonly, fetched_at_wall = :fetched_at_wall,
+  readonly = :readonly, owner_name = :owner_name, in_library = :in_library, shared = :shared,
+  may_rename = :may_rename, may_publish = :may_publish, may_delete = :may_delete,
+  people = :people, added_by = COALESCE(:added_by, added_by), people_names = :people_names, is_new = :is_new,
+  fetched_at_wall = :fetched_at_wall,
   fetched_epoch = :fetched_epoch, issue_seq = :issue_seq, gone = 0
 WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
+
+selectPlaylistAddedBy:
+SELECT added_by FROM cache_playlist WHERE server_id = ? AND raw_id = ?;
+
+-- Adopt-on-echo for a playlist kept in My Library or let go again (§16.20 rule 5).
+adoptPlaylistInLibrary:
+UPDATE cache_playlist SET in_library = :in_library, issue_seq = :issue_seq
+WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
+
+-- The same for who is in it, after its maker changed that here, and for having left it.
+adoptPlaylistPeople:
+UPDATE cache_playlist SET people = :people, people_names = :people_names, issue_seq = :issue_seq
+WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
+
+adoptPlaylistLeft:
+UPDATE cache_playlist SET people = NULL, people_names = NULL, is_new = 0, shared = 0, in_library = 0, issue_seq = :issue_seq
+WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
+
+markPlaylistOpened:
+UPDATE cache_playlist SET is_new = 2 WHERE server_id = ? AND raw_id = ? AND is_new = 1;
+
+selectPlaylistsOpened:
+SELECT raw_id FROM cache_playlist WHERE server_id = ? AND is_new = 2;
+
+adoptPlaylistSeen:
+UPDATE cache_playlist SET is_new = 0, issue_seq = :issue_seq WHERE server_id = :server_id AND raw_id = :raw_id;
 
 markPlaylistDetail:
 UPDATE cache_playlist SET detail_complete = 1, detail_issue_seq = :detail_issue_seq, gone = 0
@@ -503,6 +555,11 @@ WHERE server_id = :server_id AND list_key = :list_key
 insertListMember:
 INSERT OR REPLACE INTO cache_list_member(server_id, list_key, position, item_kind, raw_id)
 VALUES (?, ?, ?, ?, ?);
+
+copyListMembers:
+INSERT OR REPLACE INTO cache_list_member(server_id, list_key, position, item_kind, raw_id)
+SELECT server_id, :to_list, position, item_kind, raw_id FROM cache_list_member
+WHERE server_id = :server_id AND list_key = :from_list;
 
 selectListMembers:
 SELECT position, item_kind, raw_id FROM cache_list_member
@@ -588,6 +645,13 @@ SELECT m.position, t.* FROM cache_list_member AS m
 JOIN cache_track AS t ON t.server_id = m.server_id AND t.raw_id = m.raw_id
 WHERE m.server_id = ? AND m.list_key = ? AND m.item_kind = 'track' AND t.gone = 0
 ORDER BY m.position;
+
+-- What the pictures of lists can be made of: their first songs, with the albums they are on.
+selectListTrackCovers:
+SELECT m.list_key, t.raw_id, t.album_raw_id, t.artwork_key FROM cache_list_member AS m
+JOIN cache_track AS t ON t.server_id = m.server_id AND t.raw_id = m.raw_id
+WHERE m.server_id = ? AND m.list_key IN ? AND m.position < :songs AND m.item_kind = 'track' AND t.gone = 0
+ORDER BY m.list_key, m.position;
 
 selectListPlaylistRows:
 SELECT m.position, p.* FROM cache_list_member AS m

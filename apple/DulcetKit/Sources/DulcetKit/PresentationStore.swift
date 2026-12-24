@@ -140,6 +140,7 @@ public enum DulcetReaderRoute: Hashable, Sendable {
     case artist(DulcetProviderItemID)
     case artistTopSongs(DulcetProviderItemID)
     case playlist(DulcetProviderItemID)
+    case playlistFolder(DulcetProviderItemID)
     case genre(String)
     /// One album list in one order: a home row's "See All".
     case albumList(DulcetAlbumListType)
@@ -155,8 +156,8 @@ public enum DulcetReaderRoute: Hashable, Sendable {
 #if !os(tvOS)
     case wishlist
     case discover(DulcetDiscoverDestination)
-    /// Discover itself (nil) or one of its lists, opened from New.
-    case discoverPage(DulcetDiscoverHomeRoute?)
+    /// All of a shelf whose music comes from outside, or a page opened from one.
+    case discoverPage(DulcetDiscoverHomeRoute)
 #endif
 }
 
@@ -257,6 +258,9 @@ public final class DulcetPresentationStore {
     /// not a flag, so each use is seen by whatever holds the field's focus, however many times
     /// the keyboard has come back between them.
     public private(set) var searchKeyboardDismissals = 0
+    /// The words last sent off with Search or picked from the offered ones. While the field holds others, the person is typing.
+    private var searchedWords = ""
+    var isTypingSearch: Bool { !searchQuery.isEmpty && searchQuery != searchedWords }
     /// The library pages open on top of the grid, outermost first: the Library destination's own
     /// navigation stack.
     ///
@@ -266,6 +270,7 @@ public final class DulcetPresentationStore {
     /// left -- deriving the stack from the snapshot reset it to the grid on every return.
     public private(set) var libraryPath: [DulcetLibraryRoute] = []
     /// The reader's Library stack, outermost first, while the reader draws the library.
+    @ObservationIgnored var discoverSongsPlaying: Task<Void, Never>?
     @ObservationIgnored var discoverLibraryLookup: (any DulcetLibraryReaderCancellable)?
     @ObservationIgnored var discoverLibraryLookupID: UUID?
     public private(set) var myLibrarySection: DulcetMyLibrarySection = .recent
@@ -366,7 +371,6 @@ public final class DulcetPresentationStore {
         discoverNavigation.close()
         searchScope = .server
         wishlistScrollKey = nil
-        if selectedDestination == .discover { selectDestination(.library) }
         let previousWriter = navigationWriter
         navigationWriter = "resetReaderNavigation"
         defer { navigationWriter = previousWriter }
@@ -388,9 +392,14 @@ public final class DulcetPresentationStore {
     public var myLibraryAvailable: Bool { librarySession?.myLibrary.availability == .available }
     /// There are two libraries, the person's own and the server's, so the server's music is named and added apart.
     public var libraryIsPicked: Bool { myLibraryAvailable }
+    /// Server Library has a list of playlists beside My Library's.
+    public var hasServerPlaylists: Bool { myLibraryAvailable && librarySession?.myLibrary.hasServerPlaylists == true }
+    /// The person may put playlists in the Server Library.
+    public var publishesPlaylists: Bool { hasServerPlaylists && librarySession?.myLibrary.publishesPlaylists == true }
 #if os(macOS) || os(iOS)
     /// What is folded in the sidebar and on the Library page, kept on this device.
     var foldedLists = DulcetFoldedLists.saved
+    var openFolders = DulcetFoldedLists.openFolders
 #if os(macOS)
     /// The Mac's sidebar has settled which lists start open, for a person who has not folded any.
     @ObservationIgnored var hasFittedSidebar = false
@@ -423,11 +432,6 @@ public final class DulcetPresentationStore {
     public func destinations(_ base: [DulcetSidebarDestination]) -> [DulcetSidebarDestination] {
         var result: [DulcetSidebarDestination] = []
         for destination in base {
-#if os(tvOS)
-            if destination == .discover || destination == .radio { continue }
-#else
-            if destination == .discover && librarySession?.discoverPublication?.access.discoverAvailable != true { continue }
-#endif
             if !result.contains(destination) { result.append(destination) }
             if destination == .library, !base.contains(.browse) { result.append(.browse) }
         }
@@ -648,6 +652,8 @@ public final class DulcetPresentationStore {
     /// Bumped when a picture already on screen has been replaced, such as a made cover by the real
     /// one; artwork views ask again, and an unchanged picture answers from memory.
     private(set) var artworkRevision = 0
+    /// Counts when the stored cover of the song in the player came in. The mini player may be drawn before it is read.
+    var playerCoverArrivals = 0
 
     /// Bumped whenever the source says a download state may have changed; read by
     /// `downloadState(for:)` so every row showing one is drawn again.
@@ -697,14 +703,6 @@ public final class DulcetPresentationStore {
                 newPath: String(describing: readerPath), outcome: "drop:applyingSourceSnapshot requested=\(destination)")
             return
         }
-#if !os(tvOS)
-        // Discover is a page of New, so a request for it from anywhere opens it there.
-        if destination == .discover {
-            if selectedDestination != .browse { selectDestination(.browse) }
-            if librarySession?.discoverPublication?.access.discoverAvailable == true { readerPath = [.discoverPage(nil)] }
-            return
-        }
-#endif
         leavePlace(for: destination)
         requestedBrowse = destination == .browse
         selectedDestination = destination
@@ -861,18 +859,24 @@ public final class DulcetPresentationStore {
 
     public func removeAccount() {
         guard let session = librarySession, session.reader != nil else {
-            source.send(.removeAccount)
+            removeAccountNow()
             return
         }
         // Changes that have not reached the server are offered first: signing out discards them.
         session.pendingChangeCount { [weak self] pending in
             guard let self else { return }
             if pending.count == 0 {
-                self.source.send(.removeAccount)
+                self.removeAccountNow()
             } else {
                 self.offerSignOut(pending: pending.count, phase: .asking(online: session.isOnline))
             }
         }
+    }
+
+    private func removeAccountNow() {
+        // The names and ids of what it was playing go with it.
+        queueFeeder.stop()
+        source.send(.removeAccount)
     }
 
     /// Keeps the account: the offer's default.
@@ -883,7 +887,7 @@ public final class DulcetPresentationStore {
     /// Signs out, discarding the unsent changes the offer counted.
     public func signOutDiscardingChanges() {
         signOutOffer = nil
-        source.send(.removeAccount)
+        removeAccountNow()
     }
 
     /// Sends the unsent changes, then signs out once none are left. If the server cannot be
@@ -897,7 +901,7 @@ public final class DulcetPresentationStore {
                 guard let self, self.signOutOffer?.phase == .sending else { return }
                 if reached, pending.count == 0 {
                     self.signOutOffer = nil
-                    self.source.send(.removeAccount)
+                    self.removeAccountNow()
                 } else {
                     self.offerSignOut(pending: pending.count, phase: reached ? .asking(online: true) : .sendFailed)
                 }
@@ -932,6 +936,8 @@ public final class DulcetPresentationStore {
     /// control, a jump or a clear. A request that started earlier (a station's first page) plays
     /// only if no choice came after it.
     public private(set) var playbackChoice = 0
+    /// Adds songs to a queue started from a whole list before it runs out.
+    @ObservationIgnored let queueFeeder = DulcetQueueFeeder()
 
     /// A playback choice that sends nothing yet: a station tapped, whose songs are still loading.
     public func notePlaybackChoice() {
@@ -939,18 +945,21 @@ public final class DulcetPresentationStore {
     }
 
     public func playLibrary(shuffle: Bool) {
+        queueFeeder.stop()
         playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.playLibrary(shuffle: shuffle))
     }
 
     public func playAlbum(_ id: DulcetProviderItemID, shuffle: Bool) {
+        queueFeeder.stop()
         playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.playAlbum(id, shuffle: shuffle))
     }
 
     public func activateTrack(albumID: DulcetProviderItemID, trackID: DulcetProviderItemID) {
+        queueFeeder.stop()
         playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.activateTrack(albumID: albumID, trackID: trackID))
@@ -1213,7 +1222,7 @@ public final class DulcetPresentationStore {
     public func nowPlayingFavourite(
         for track: DulcetTrack
     ) -> (target: DulcetFavouriteTarget, published: Bool?)? {
-        guard let session = librarySession, session.reader != nil,
+        guard track.streamed == nil, let session = librarySession, session.reader != nil,
               track.id.providerInstanceID == session.account?.providerInstanceID else { return nil }
         return (
             DulcetFavouriteTarget(kind: .track, id: track.id),
@@ -1265,6 +1274,7 @@ public final class DulcetPresentationStore {
 
     /// Plays tracks a reader screen resolved.
     public func playTracks(_ intent: DulcetPlaybackQueueIntent) {
+        queueFeeder.stop()
         playbackChoice += 1
         dismissedPlaybackFailure = nil
         source.send(.playTracks(intent))
@@ -1297,6 +1307,12 @@ public final class DulcetPresentationStore {
 
     func askForSearchFocus() { searchFocusRequested = true }
 
+    /// Search was pressed: the words are what the person wanted to say.
+    func finishTypingSearch() {
+        searchedWords = searchQuery
+        librarySession?.rememberSearch(searchQuery)
+    }
+
     /// Ask the search field to give up the keyboard: a result was used.
     func dismissSearchKeyboard() {
         searchKeyboardDismissals += 1
@@ -1317,10 +1333,11 @@ public final class DulcetPresentationStore {
     /// Play Next, Play Later, reorder, remove, clear upcoming, and jump to a queue row.
     public func editQueue(_ intent: DulcetQueueEditIntent) {
         switch intent {
-        case .move, .remove: break
+        case .move, .remove, .goOn: break
         // Play Next and Later start playback on an empty player; a jump or clear is a choice too.
         case .playNext, .playLater, .clearUpcoming, .jump: playbackChoice += 1
         }
+        if intent == .clearUpcoming { queueFeeder.stop() }
         source.send(.editQueue(intent))
     }
 
@@ -1339,6 +1356,7 @@ public final class DulcetPresentationStore {
     }
 
     public func activateSearchResult(_ id: DulcetProviderItemID) {
+        queueFeeder.stop()
         dismissedPlaybackFailure = nil
         source.send(.activateSearchResult(id))
     }
@@ -1350,6 +1368,14 @@ public final class DulcetPresentationStore {
     ) -> CGImage? {
         (source as? any DulcetArtworkLoading)?.cachedArtwork(
             reference, sizeBucket: sizeBucket, allowingOtherSizes: allowingOtherSizes)
+    }
+
+    func artworkData(_ reference: DulcetArtworkReference, sizeBucket: DulcetArtworkSizeBucket) -> (key: DulcetArtworkCacheKey, data: Data)? {
+        (source as? any DulcetArtworkLoading)?.artworkData(reference, sizeBucket: sizeBucket)
+    }
+
+    func bringArtwork(_ pictures: [DulcetReadPicture]) {
+        (source as? any DulcetArtworkLoading)?.bringArtwork(pictures)
     }
 
     func bringStoredArtwork(_ pictures: [(reference: DulcetArtworkReference, bucket: DulcetArtworkSizeBucket)], within limit: Duration) {
@@ -1382,6 +1408,18 @@ public final class DulcetPresentationStore {
             return nil
         }
         return loader.loadArtwork(reference, sizeBucket: sizeBucket, completion: completion)
+    }
+
+    func loadPhoto(
+        _ reference: DulcetArtworkReference,
+        sizeBucket: DulcetArtworkSizeBucket,
+        completion: @escaping @MainActor (DulcetArtworkFetchOutcome) -> Void
+    ) -> (any DulcetArtworkFetchOperation)? {
+        guard let loader = source as? any DulcetArtworkLoading else {
+            completion(.unavailable)
+            return nil
+        }
+        return loader.loadPhoto(reference, sizeBucket: sizeBucket, completion: completion)
     }
 
     private func receive(_ snapshot: DulcetSnapshot) {
@@ -1422,6 +1460,31 @@ public final class DulcetPresentationStore {
         accountPassword = snapshot.accountForm.password
         accountAllowLocalHTTP = snapshot.accountForm.allowLocalHTTP
         isApplyingSourceSnapshot = false
+        feedQueue()
+    }
+
+    /// Goes on with the list a queue came from, also after a restart; `defaults` keeps where it is.
+    public func keepQueueGoing(in defaults: UserDefaults) {
+        queueFeeder.remember(in: defaults)
+        feedQueue()
+    }
+
+    private func feedQueue() {
+        guard queueFeeder.isFed, let session = librarySession else { return }
+        let playing = storedSnapshot.nowPlaying
+        let entries = playing?.queueEntries ?? []
+        let index = playing?.currentEntryIndex.flatMap { entries.indices.contains($0) ? $0 : nil }
+        queueFeeder.queueChanged(DulcetQueueFeeder.Queue(
+            songs: index == nil ? [] : entries.filter { !$0.isAutoplay }.map(\.track.id),
+            playing: index.map { entries[...$0].filter { !$0.isAutoplay }.count - 1 } ?? 0,
+            repeatsAll: playing?.repeatMode == .all,
+            stopsAtEnd: playing?.sleepTimer?.choice == .endOfQueue
+        ), in: session) { [weak self] tracks, name in
+            self?.source.send(.editQueue(.goOn(
+                DulcetQueueAddition(tracks: tracks, sourceKind: .library, sourceID: nil, sourceDisplayName: name),
+                keepingHeard: DulcetQueueFeeder.keptHeard
+            )))
+        }
     }
 
     /// Whether `next` differs from `previous` only in the playing track's elapsed time. An

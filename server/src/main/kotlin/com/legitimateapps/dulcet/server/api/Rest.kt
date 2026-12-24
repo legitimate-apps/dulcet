@@ -17,16 +17,18 @@ import io.ktor.server.request.receiveChannel
 import io.ktor.utils.io.readAvailable
 import java.io.ByteArrayOutputStream
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.route
 import io.ktor.http.HttpMethod
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.v1.hasBody
 import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 
 /** A Subsonic error: answered as a `status="failed"` envelope with this code. */
-class SubsonicError(val code: Int, override val message: String, val reason:String?=null, val retryAfterSeconds:Long?=null) : Exception(message) {
+class SubsonicError(val code: Int, override val message: String, val reason:String?=null, val retryAfterSeconds:Long?=null, val replacedBy: String?=null) : Exception(message) {
     companion object {
         fun missing(name: String) = SubsonicError(10, "Required parameter is missing: $name")
         fun notFound(what: String = "Data") = SubsonicError(70, "$what not found")
@@ -81,12 +83,13 @@ object Envelope {
         this["openSubsonic"] = true
     }
 
-    fun error(code: Int, message: String, reason:String?=null, retryAfterSeconds:Long?=null): Node = root("failed").apply {
+    fun error(code: Int, message: String, reason:String?=null, retryAfterSeconds:Long?=null, replacedBy: String?=null): Node = root("failed").apply {
         child("error") {
             this["code"] = code
             this["message"] = message
             this["reason"] = reason
             this["retryAfterSeconds"] = retryAfterSeconds
+            this["dulcetReplacedBy"] = replacedBy
         }
     }
 
@@ -159,7 +162,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         }
         merge(call.request.queryString())
         var body: String? = null
-        if (call.request.httpMethod == HttpMethod.Post) {
+        if (call.request.httpMethod == HttpMethod.Post && call.request.hasBody()) {
             val type = call.request.contentType()
             if (type.match(ContentType.Application.FormUrlEncoded)) {
                 val text = if (directory || lyricSearch) {
@@ -225,7 +228,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             call.respondText("Transcode capacity reached", ContentType.Text.Plain, HttpStatusCode.TooManyRequests)
             return
         } catch (error: SubsonicError) {
-            Envelope.error(error.code, error.message, error.reason, error.retryAfterSeconds)
+            Envelope.error(error.code, error.message, error.reason, error.retryAfterSeconds, error.replacedBy)
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -236,7 +239,20 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             log.error("{} failed: {}", method, error.toString())
             Envelope.error(0, "Internal server error")
         }
-        call.respond(Envelope.render(reply, format, callback))
+        call.respondCompressed(Envelope.render(reply, format, callback))
+    }
+
+    /** A list of 500 albums is 340 KB of text and a fifteenth of that compressed, which counts on mobile data. */
+    private suspend fun ApplicationCall.respondCompressed(content: TextContent) {
+        val plain = content.bytes()
+        if (plain.size < 1024) return respond(content)
+        response.headers.append(io.ktor.http.HttpHeaders.Vary, io.ktor.http.HttpHeaders.AcceptEncoding)
+        val accepted = io.ktor.http.parseHeaderValue(request.headers[io.ktor.http.HttpHeaders.AcceptEncoding]).any { it.value.equals("gzip", ignoreCase = true) && it.quality > 0 }
+        if (!accepted) return respond(content)
+        val packed = ByteArrayOutputStream(plain.size / 8)
+        java.util.zip.GZIPOutputStream(packed).use { it.write(plain) }
+        response.headers.append(io.ktor.http.HttpHeaders.ContentEncoding, "gzip")
+        respondBytes(packed.toByteArray(), content.contentType)
     }
 
     private fun authenticate(parameters: Map<String, List<String>>, peer: String): User {
@@ -267,14 +283,18 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
         private val OUTSIDE = setOf(
             "stream", "download", "getCoverArt", "getTranscodeDecision", "getTranscodeStream", "getLyrics", "getLyricsBySongId",
             "searchDulcetDiscover", "getDulcetDiscoverShelf", "getDulcetDiscoverArtist", "getDulcetDiscoverArtistAlbums", "getDulcetDiscoverAlbum",
-            "getDulcetDiscoverAlbumTracks", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt",
+            "getDulcetDiscoverAlbumTracks", "getDulcetCompleteAlbum", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt",
             // These may read the whole library, on another thread and in transactions of their own.
             "getDulcetPlaylistMaker", "setDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe", "getDulcetPlaylistIngredients",
             "saveDulcetPlaylistRecipe", "removeDulcetPlaylistRecipe", "askDulcetPlaylistQuestions", "makeDulcetPlaylist", "cancelDulcetPlaylist", "undoDulcetPlaylist",
+            // Music Assistant answers these, and may take a minute.
+            "getDulcetStreaming", "orderDulcetStreaming", "disconnectDulcetStreaming", "connectDulcetStreaming", "getDulcetStreamingStep", "answerDulcetStreamingStep",
+            "cancelDulcetStreamingStep", "setDulcetStreamingTaste",
         )
         private val WRITING = setOf(
             "star", "unstar", "setRating", "scrobble", "createPlaylist", "updatePlaylist", "deletePlaylist", "setDulcetLibraryShows",
             "addToDulcetLibrary", "removeFromDulcetLibrary", "addToDulcetWishlist", "removeFromDulcetWishlist", "rejectDulcetDiscoverMatch", "getDulcetConnections",
+            "createDulcetPlaylistFolder", "updateDulcetPlaylistFolder", "deleteDulcetPlaylistFolder", "moveDulcetPlaylists",
         )
     }
 }

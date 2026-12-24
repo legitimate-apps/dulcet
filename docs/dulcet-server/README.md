@@ -5,6 +5,7 @@ The authenticated HTTPS connection directory is described in [`connections.md`](
 The My Library extension is described in [`dulcet-library-extension.md`](dulcet-library-extension.md).
 [Search by lyric](dulcet-lyrics-search-extension.md) describes the local index and its REST response.
 [List every song in another order](dulcet-song-sort-extension.md) describes sorting all songs on the server.
+[Playlist folders](dulcet-playlist-folders-extension.md) describes how a person sorts their playlists.
 
 ## Run it
 
@@ -22,6 +23,8 @@ docker build -f server/Dockerfile -t dulcet-server server/build/install/dulcet-s
 docker run -p 4533:4533 -v /path/to/music:/music:ro -v dulcet-data:/data \
   -e DULCET_ADMIN_USER=admin -e DULCET_ADMIN_PASSWORD=change-me dulcet-server
 ```
+
+What changes daily on Home, New and Radio changes at midnight of the container's clock, which is UTC. Add `-e TZ=Europe/Berlin`, with your own zone, for midnight at home.
 
 ### Upgrading
 
@@ -67,6 +70,42 @@ the server's administrator and serve every user, because their answers are share
 | `integration-artist-images` | `lidarr,jellyfin,emby,lidarr-feed` | The artist-image sources in the order they are asked; `off` asks none. A configured connection left out of the list is not asked for images. Naming a source no configured connection offers stops the server at startup. |
 | `integration-lidarr-image-hosts` | `images.lidarr.audio` | Comma-separated exact host names from which a poster that Lidarr's lookup names may be fetched directly. |
 
+### Songs from streaming services
+
+Radio can mix in songs the server doesn't have. A [Music Assistant](https://www.music-assistant.io) beside the
+server plays them from streaming services; Dulcet Server signs on to it as eight UPnP players and passes each song on
+while it plays. A song is held in memory only, belongs to the person it was found for and can't be downloaded. Off
+until its address and the server's own are set.
+
+Each person connects their own services in the app, and puts the one to ask first on top. Dulcet Server makes a user
+for them at Music Assistant, so nobody plays from somebody else's account. Apple Music has been tried, and SoundCloud
+with a free account: its songs come whole. Spotify (needs Premium), TIDAL, Deezer and Qobuz can be connected too, but
+nobody here has tried them yet: please say how it went. YouTube Music needs a token generator beside Music Assistant; connect it there as its administrator.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `integration-music-assistant-url` | absent | Where Music Assistant runs. A new one is set up by Dulcet Server itself: start both together, and nobody has to open it. |
+| `integration-music-assistant-api-key` | absent | An administrator's token, for a Music Assistant that is already in use. |
+| `integration-music-assistant-player-url` | absent | This server's own address as Music Assistant reaches it, best a fixed IP address: `http://192.0.2.10:4533`. |
+| `integration-music-assistant-users` | nobody | Names of accounts, separated by commas, that may also use what was connected in Music Assistant itself and belongs to nobody there. With one name, what was played lately on such a service also counts for that person's stations, whoever played it. |
+
+```sh
+docker network create dulcet
+docker run -d --name music-assistant --network dulcet -v music-assistant:/data ghcr.io/music-assistant/server:2.11.1
+docker run -d --name dulcet --network dulcet -p 4533:4533 -v /path/to/music:/music:ro -v dulcet-data:/data \
+  -e DULCET_INTEGRATION_MUSIC_ASSISTANT_URL=http://music-assistant:8095 \
+  -e DULCET_INTEGRATION_MUSIC_ASSISTANT_PLAYER_URL=http://192.0.2.10:4533 dulcet-server
+```
+
+Dulcet Server turns off Music Assistant's copying of a connected account's library right after it is connected. A
+deleted account's services are removed from Music Assistant. If another Music Assistant answers at the
+address, say because its data folder is empty, people connect their services there; what they had at the one before is
+used again when that one is back.
+
+Music Assistant calls the players at an address with a secret in it. Calls from outside the home network or through
+a proxy get a 404, and a song is fetched only from where Music Assistant itself says it serves them. Which artists
+are alike is asked of Deezer's public catalogue: the names of artists somebody plays go there, but not who plays them.
+
 ### Requests: albums the server doesn't have
 
 A person can ask for an album that isn't on the server. Where that goes is off until an administrator
@@ -78,6 +117,7 @@ or to Lidarr, which the server can talk to itself.
 | `wish-delivery` | absent | `off`, `worker` or `lidarr`. Absent leaves the choice to an administrator in the app; set, the app only shows it. |
 | `wish-approval` | `off` | `on`: an administrator sees every request first. Read together with `wish-delivery`. |
 | `deezer-url`, `deezer-images-url` | `https://api.deezer.com`, `https://cdn-images.dzcdn.net` | Where the list of albums the server doesn't have, and its covers, come from. |
+| `charts-url`, `charts-country` | `https://rss.marketingtools.apple.com`, `us` | Where the charts in New come from, and which country's they are. |
 | `wish-lidarr-root-folder`, `wish-lidarr-quality-profile`, `wish-lidarr-metadata-profile` | absent | Where Lidarr puts a new artist: a folder path and two profile numbers. |
 
 Lidarr's address and key are `integration-lidarr-url` and `integration-lidarr-api-key`, or entered in the app.
@@ -87,10 +127,20 @@ doesn't have. The server then sends **the words that were searched for** to Deez
 (`api.deezer.com`), and to MusicBrainz when Deezer doesn't answer. Covers in that list are fetched by the
 server from Deezer (`cdn-images.dzcdn.net`), never by the app. The page of such an
 album or its artist is asked for there too. Once someone asks for an album, the server looks it up at MusicBrainz
-by its barcode, or its title and artist; a song by its ISRC, there and at Deezer. Lidarr gets the album's MusicBrainz id. Nothing
-else goes with any of it: no account, no device, nothing of the library. The server doesn't log the words.
-It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off`, or `discover=off`,
-searching in the app's library sends nothing.
+by its barcode, or its title and artist; a song by its ISRC, there and at Deezer. Lidarr gets the album's MusicBrainz id.
+When someone opens an album whose track numbers skip some, the server asks Deezer for **that album's title and artist**
+to find the complete one, and keeps the answer until the album's songs change. It asks Deezer the same about an
+album somebody opens in New when MusicBrainz takes longer than a second to name the songs. Top Songs Today and
+Top Albums Today in New are Apple Music's public charts: the server fetches two lists by **the country in
+`charts-country`** from `rss.marketingtools.apple.com` every six hours, and asks Deezer for each entry by title and
+artist. Popular Playlists and their songs are Deezer's own. The names of the artists under Artists You Might Like go to Deezer too, for their pictures. Nothing
+else goes with any of it: no account, no device, nothing else of the library. The server doesn't log the words.
+It keeps the answers for a while so the same search isn't asked twice. With `wish-delivery=off` the words go to
+MusicBrainz only; with `discover=off` they go nowhere.
+
+**Which songs an artist is known for.** With a ListenBrainz token set up (`listenbrainz-token`) and `discover` on, the
+server sends the names of the artists in the library to Deezer (`api.deezer.com`), each about once a month, to lead with
+the songs most people know, on an artist's page and in Top Songs on Home. Nothing about any account goes with it, and no words anybody typed.
 
 An artist's image is chosen in this order: `artist.jpg`, `artist.jpeg` or `artist.png` in the
 artist's folder (the parent of its album folders), in any letter case, which needs no setting (at
@@ -354,12 +404,16 @@ drive that is the music folder itself has no such gap: an empty music folder cha
 #### Covers are read ahead
 
 After a start and after a scan the server reads the covers it does not know yet, so that the first person
-to open an album does not wait for them: one for every album, then the pictures in all other songs, each
-time those of the newest and the most played albums first. It reads one file at a time and stops while a scan runs or somebody is being answered, so a large library takes
-hours the first time. It goes on after a restart. A file it could not read is tried again after an hour.
+to open an album does not wait for them: every album's cover, then the pictures in all other songs, each
+time those of the newest and the most played albums first. It reads one file at a time and stops while a
+scan runs or somebody is being answered, so a large library takes hours the first time. It goes on after a
+restart. A file it could not read is tried again after an hour.
 The pictures are kept in the data folder, each different one once, and answer both the Dulcet API and
 `getCoverArt` under `/rest`; that one still makes the size an app asks for the first time. A file that
 changed is read anew. Below 2 GB of free space no more are read. `--covers-ahead=off` turns it off.
+
+Songs carry their album's cover (`al-`), so a list opens no music file. Once two songs of an album are found
+to hold different pictures, as in a collection of singles, all its songs carry their own (`mf-`).
 
 #### What a scan holds up
 

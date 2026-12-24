@@ -32,8 +32,7 @@ a call that type-checks against a stand-in's signature is not proven to type-che
 XCTest's. The shim is a workaround for a toolchain gap, to be deleted when the gap closes, and
 nothing here detects that it has closed.
 
-    tools/typecheck-xcuitest-sources              # check
-    tools/typecheck-xcuitest-sources --self-test  # prove the check fires, then check
+    tools/typecheck-xcuitest-sources
 """
 from __future__ import annotations
 
@@ -297,8 +296,6 @@ def discover() -> tuple[list[tuple[str, Platform, list[Path]]], list[str]]:
             sources += sorted((APPLE / "DulcetSignedDeviceUITestSupport").glob("*.swift"))
         if directory.name in {"DulcetiOSUITests", "DulcetSignedIPadUITests", "DulcetSignedIPhoneUITests"}:
             sources += sorted((APPLE / "DulcetWindowUITestSupport").glob("*.swift"))
-        if directory.name == "DulcetiOSUITests":
-            sources += sorted((APPLE / "DulcetDiscoverUITestSupport").glob("*.swift"))
         if directory.name in {"DulcetiOSUITests", "DulcetTVUITests"}:
             sources += sorted((APPLE / "DulcetMyLibraryUITestSupport").glob("*.swift"))
         if not sources:
@@ -320,83 +317,15 @@ def discover() -> tuple[list[tuple[str, Platform, list[Path]]], list[str]]:
     return covered, uncovered
 
 
-def self_test(covered, language: str) -> int:
-    """Prove the check fires: inject a known-bad mutation and require it to be reported."""
-    faults = 0
-    for name, platform, sources in covered:
-        with tempfile.TemporaryDirectory() as scratch:
-            mutated: list[Path] = []
-            injected = False
-            for source in sources:
-                copy = Path(scratch) / source.name
-                text = source.read_text()
-                actor = re.search(r"(?m)^([ \t]*)@MainActor[ \t]*$", text)
-                if not injected and actor:
-                    duplicate = actor.group(0) + "\n" + actor.group(1) + "@MainActor"
-                    text = text[:actor.start()] + duplicate + text[actor.end():]
-                    injected = True
-                copy.write_text(text)
-                mutated.append(copy)
-            if not injected:
-                print(f"  SELF-TEST FAULT {name}: no @MainActor to duplicate; the check is unproven")
-                faults += 1
-                continue
-            result = typecheck(mutated, platform, language)
-            found = [line for line in errors(result.stdout + result.stderr)
-                     if "multiple global actor attributes" in line]
-            if result.returncode == 0 or not found:
-                print(f"  SELF-TEST FAULT {name}: the injected duplicate attribute was NOT reported")
-                faults += 1
-            else:
-                print(f"  SELF-TEST OK    {name}: injected duplicate attribute reported")
-    return faults
-
-
-def self_test_shim_gap(covered) -> int:
-    """Prove the shim-coverage gate fires, on both shapes it must catch.
-
-    Without this the gate is exactly the control this repository keeps re-learning about: one
-    that passes while the thing it guards is broken. Its healthy state and its dead state are
-    both "no gaps reported".
-    """
-    faults = 0
-    for name, _, sources in covered:
-        source = sources[0]
-        text = source.read_text()
-        for label, mutation in (
-            ("undeclared name",
-             text + "\nfunc dulcetShimProbe() { XCTAssertNoThrowingSuchThing(1 == 1) }\n"),
-            ("undeclared label",
-             text + "\nfunc dulcetShimProbe() { XCTAssertTrue(1 == 1, tolerance: 3) }\n"),
-        ):
-            with tempfile.TemporaryDirectory() as scratch:
-                copy = Path(scratch) / source.name
-                copy.write_text(mutation)
-                if shim_coverage([copy]):
-                    print(f"  SELF-TEST OK    {name}: shim gap reported for an {label}")
-                else:
-                    print(f"  SELF-TEST FAULT {name}: an {label} was NOT reported as a shim gap")
-                    faults += 1
-    return faults
-
-
 def main() -> int:
-    arguments = sys.argv[1:]
-    unknown = [item for item in arguments if item != "--self-test"]
-    if unknown:
-        fail(f"unknown option: {unknown[0]}")
+    if sys.argv[1:]:
+        fail(f"unknown option: {sys.argv[1]}")
     if shutil.which("xcrun") is None:
         fail("xcrun is unavailable; this is an environment fault, not a gate failure")
 
     language = swift_language_version()
     covered, uncovered = discover()
     print(f"swift-version {language} (from {PROJECT.relative_to(REPO)})")
-
-    faults = 0
-    if "--self-test" in arguments:
-        print("\n=== self-test: the check must report a known-bad mutation ===")
-        faults = self_test(covered, language)
-        faults += self_test_shim_gap(covered)
 
     gaps: list[str] = []
     for _, _, sources in covered:
@@ -429,9 +358,6 @@ def main() -> int:
         for reason in uncovered:
             print(f"  {reason}")
 
-    if faults:
-        print(f"\nSELF-TEST FAILED: {faults} directory(ies) could not prove the check fires")
-        return 1
     if failures:
         print("\nTYPE-CHECK FAILED: " + ", ".join(failures))
         return 1

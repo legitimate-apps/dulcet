@@ -110,7 +110,8 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                                     trailing: inset - DulcetMetrics.macListRowMargin)
             ScrollViewReader { proxy in
                 List(selection: $selection) {
-                    Group {
+                    // One row, so that every other one is as tall as a song: see defaultMinListRowHeight below.
+                    VStack(alignment: .leading, spacing: 0) {
                         VStack(alignment: .leading, spacing: DulcetSpacing.md) { header(geometry.size.width) }
                             .padding(.vertical, DulcetSpacing.md)
                         if columns.artist != nil, !all.isEmpty { DulcetMacListHeadings(columns: columns) }
@@ -132,8 +133,13 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .environment(\.defaultMinListRowHeight, 0)
+                // What the list takes a row it has not drawn for. Too small, and the scroll bar is wrong and rows slide.
+                .environment(\.defaultMinListRowHeight, DulcetMetrics.rowMinHeight(artwork: true))
                 .background { DulcetMacListKeepsOwnFill() }
+                .background {
+                    DulcetMacListKeepsPlace(ids: rows.map(\.id), rowHeight: DulcetMetrics.rowMinHeight(artwork: true),
+                                            leading: 1, shows: typed)
+                }
                 .focused($hasKeyboard)
                 .coordinateSpace(name: "dulcet.detail.scroll")
                 .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
@@ -171,6 +177,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
             : hasKeyboard && controlActiveState != .inactive ? .selection : .unfocusedSelection
         return DulcetReaderTrackRow(
             item: row.item, index: window.leadingOffset + row.index + 1, showsIndex: false,
+            showsAdder: (window.header?.standing.people ?? 0) > 1,
             macList: DulcetMacListRow(surface: surface, columns: columns, menu: AnyView(menu(for: [row])))
         ) { _ in play(row) }
             .dulcetSongRowSeparator(above: !isFirst, songRowShowingIndex: false, artwork: true)

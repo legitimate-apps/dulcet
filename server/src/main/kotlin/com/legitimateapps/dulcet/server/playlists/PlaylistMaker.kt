@@ -53,7 +53,7 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
 
     // ---- what is stored ----------------------------------------------------------------------------------------
 
-    /** One state of a made playlist: enough to put it back, and to tell what its owner changed by hand. */
+    /** One state of a made playlist: enough to put it back, and to tell what its owner changed by hand. [title] and [description] are what its maker called it, whatever they call it. */
     private class Version(val title: String, val description: String, val request: String, val at: Long, val songs: List<Line>, val missing: JsonArray) {
         class Line(val entry: String, val track: String, val note: String, /** Put in by the owner, so it stays until they take it out. */ val mine: Boolean, /** Who had added it, for a list that is put back. */ val by: String? = null)
         fun json() = j("title" to title, "description" to description, "request" to request, "at" to at, "songs" to songs.map { j("entry" to it.entry, "track" to it.track, "note" to it.note, "mine" to it.mine, "by" to it.by) }, "missing" to missing)
@@ -121,14 +121,15 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
 
     class Change(val title: String?, val request: String?, val seeds: List<PlaylistSeed>?, val maker: String?)
 
-    private fun asked(change: Change) = Recipe(UUID.randomUUID().toString(), "asked", change.title, change.request ?: throw ApiProblem(400, "invalid-request", "request is required"), change.seeds.orEmpty(), null, change.maker, null, null, null, null, emptySet(), 0, clock(), null, null)
+    private fun asked(change: Change, id: String = UUID.randomUUID().toString()) = Recipe(id, "asked", change.title, change.request ?: throw ApiProblem(400, "invalid-request", "request is required"), change.seeds.orEmpty(), null, change.maker, null, null, null, null, emptySet(), 0, clock(), null, null)
     fun create(user: User, change: Change): JsonObject = db.write { asked(change).let { store(user, it); get(user, it.id) } }
     fun change(user: User, id: String, change: Change): JsonObject = db.write {
         if (latest(user.id, id)?.state in ACTIVE) throw ApiProblem(409, "conflict", "This playlist is being made")
         edit(user, id, change); get(user, id)
     }
-    private fun Db.Session.edit(user: User, id: String, change: Change): Recipe {
-        val now = recipe(user.id, id) ?: outline(user, id)?.also { store(user, it) } ?: throw ApiProblem(404, "not-found")
+    private fun Db.Session.edit(user: User, id: String, change: Change, mayBeNew: Boolean = false): Recipe {
+        val new = mayBeNew && change.request != null && runCatching { UUID.fromString(id).toString() }.getOrNull() == id
+        val now = recipe(user.id, id) ?: (outline(user, id) ?: if (new) asked(change, id) else null)?.also { store(user, it) } ?: throw ApiProblem(404, "not-found")
         execute("UPDATE api_playlist_recipe SET title=?,request=?,seeds=?,maker=?,passed=NULL WHERE user_id=? AND id=?", change.title ?: now.title, change.request ?: now.request, (change.seeds ?: now.seeds).let(::written), change.maker ?: now.maker, user.id, id)
         return recipe(user.id, id)!!
     }
@@ -145,10 +146,13 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         tell(user.id, id)
     }
 
-    /** Puts a request in line: a new playlist, or, for one that is made and asked for in the same words, an update. */
+    /**
+     * Puts a request in line: a new playlist, or, for one that is made and asked for in the same words, an update. A new request can come under an id
+     * its client made: asked for again, because the answer was lost on the way, it is still one playlist.
+     */
     fun make(user: User, id: String, change: Change): JsonObject = db.write {
         // Asked again while it is under way, it goes on as it was asked for.
-        if (latest(user.id, id)?.state !in ACTIVE) edit(user, id, change).let {
+        if (latest(user.id, id)?.state !in ACTIVE) edit(user, id, change, mayBeNew = true).let {
             if (it.playlist != null && !ctx.access.playlists.may(user.id, it.playlist, PlaylistAction.ChangeSongs)) throw ApiProblem(403, "permission-denied")
             queue(user, it, if (it.playlist != null && it.made?.request == it.request) "update" else "make")
         }
@@ -177,14 +181,20 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
     /** Puts back the list as it was before the last update, unless its owner has changed it since. */
     fun undo(user: User, id: String): JsonObject = db.write {
         val recipe = recipe(user.id, id) ?: throw ApiProblem(404, "not-found")
-        val before = recipe.previous; val playlist = recipe.playlist
-        if (before == null || playlist == null || ctx.apiUserData.lines(playlist).map { it.second } != recipe.made?.songs?.map { it.track }) throw ApiProblem(409, "conflict", "There is nothing to undo")
+        val before = recipe.previous; val made = recipe.made; val playlist = recipe.playlist
+        if (before == null || made == null || playlist == null || ctx.apiUserData.lines(playlist).map { it.second } != made.songs.map { it.track }) throw ApiProblem(409, "conflict", "There is nothing to undo")
         // A song that has left the library since can't come back.
         val here = ctx.apiUserData.lines(playlist).map { it.second }.toSet(); val songs = before.songs.filter { it.track in here || ctx.access.canReadCatalog(user.id, "track", it.track) }
-        val entries = ctx.apiUserData.put(playlist, user, before.title, before.description, songs.map { it.track }, songs.map { it.entry }, songs.map { it.by })
+        val (title, description) = called(playlist, made, before.title, before.description)
+        val entries = ctx.apiUserData.put(playlist, user, title, description, songs.map { it.track }, songs.map { it.entry }, songs.map { it.by })
         val now = Version(before.title, before.description, before.request, before.at, songs.zip(entries) { line, entry -> Version.Line(entry, line.track, line.note, line.mine, line.by) }, before.missing)
         execute("UPDATE api_playlist_recipe SET made=?,previous=NULL,request=? WHERE user_id=? AND id=?", now.json().toString(), before.request, user.id, id)
         tell(user.id, id); scope.launch { runCatching { recount(user.id) } }; get(user, id)
+    }
+    /** What [playlist] is called once its maker calls it [title] and [description]: a name or a description its owner has given it since it was [made] stays. */
+    private fun Db.Session.called(playlist: String?, made: Version?, title: String, description: String): Pair<String, String> {
+        val now = playlist?.let { single("SELECT name,comment FROM playlist WHERE id=?", it) { row -> row.string("name") to row.stringOrNull("comment").orEmpty() } } ?: return title to description
+        return (if (now.first == made?.title) title else now.first) to (if (now.second == made?.description) description else now.second)
     }
 
     // ---- who is asking -----------------------------------------------------------------------------------------
@@ -372,15 +382,14 @@ class PlaylistMaker(private val ctx: ServerContext, private val clock: () -> Lon
         if (drafted.isEmpty()) return false
         // What was put in meanwhile stays in, and so does a song that can't be heard at the moment, which the model never saw.
         val songs = if (same) keeping(drafted, lines.map { it.second }.filter { it in own || !here(it) }.toSet(), lines.map { it.second }) { track -> made!!.songs.firstOrNull { it.track == track }?.note.orEmpty() } else drafted
-        val now = recipe.playlist?.let { single("SELECT name,comment FROM playlist WHERE id=?", it) { row -> row.string("name") to row.string("comment") } }
-        // What they called it, on the outline or by hand, stays; so does a description of theirs.
-        val title = if (now != null && (now.first != made?.title || same && recipe.title == null)) now.first else recipe.title ?: draft.title
-        val description = if (now != null && now.second != made?.description) now.second else draft.description
+        val title = recipe.title ?: if (same) made!!.title else draft.title
+        val (name, description) = called(recipe.playlist, made, title, draft.description)
         val adders = recipe.playlist?.let { ctx.apiUserData.adders(it) }.orEmpty()
-        val before = if (made == null || now == null) null else Version(now.first, now.second, made.request, made.at, lines.map { (entry, track) -> Version.Line(entry, track, made.songs.firstOrNull { it.entry == entry || it.track == track }?.note.orEmpty(), track in own, adders[entry]) }, made.missing)
+        // With the very songs it had there is nothing to undo.
+        val before = if (made == null || recipe.playlist == null || songs.map { it.first } == lines.map { it.second }) null else Version(made.title, made.description, made.request, made.at, lines.map { (entry, track) -> Version.Line(entry, track, made.songs.firstOrNull { it.entry == entry || it.track == track }?.note.orEmpty(), track in own, adders[entry]) }, made.missing)
         val playlist = recipe.playlist ?: UUID.randomUUID().toString()
-        val entries = ctx.apiUserData.put(playlist, user, title, description, songs.map { it.first }, songs.map { (track) -> lines.firstOrNull { it.second == track }?.first })
-        val next = Version(title, description, recipe.request, clock(), songs.zip(entries) { (track, note), entry -> Version.Line(entry, track, note, same && track in own) }, json(draft.missing.map { (artist, name) -> j("artist" to artist, "title" to name) }).jsonArray)
+        val entries = ctx.apiUserData.put(playlist, user, name, description, songs.map { it.first }, songs.map { (track) -> lines.firstOrNull { it.second == track }?.first })
+        val next = Version(title, draft.description, recipe.request, clock(), songs.zip(entries) { (track, note), entry -> Version.Line(entry, track, note, same && track in own) }, json(draft.missing.map { (artist, name) -> j("artist" to artist, "title" to name) }).jsonArray)
         execute("UPDATE api_playlist_recipe SET playlist_id=?,made=?,previous=?,removed=?,new_songs=0,expires=NULL WHERE user_id=? AND id=?", playlist, next.json().toString(), before?.json()?.toString(), json(if (same) recipe.removed + gone else emptySet()).toString(), user.id, id)
         return true
     }

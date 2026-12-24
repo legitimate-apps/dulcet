@@ -75,6 +75,40 @@ class ReaderReconnectRetryTest {
         return session
     }
 
+    /**
+     * The server restarts behind its proxy: every request gets a 502 while the reader stays online, and afterwards the
+     * library is what it was. The list says what failed until there is an answer, and gets one without a tap.
+     */
+    @Test
+    fun aListThatFailedWhileTheServerRestartedIsReadAgainByItself() = sessionTest { env ->
+        val session = env.session()
+        session.reader.connect()
+        session.reader.setForeground(true)
+        val seen = Recorder<LibraryPublication>(env.server)
+        val list = session.reader.open(grid, seen)
+        runCurrent()
+        assertEquals("Live", seen.last.freshness.label())
+        var asked = 0
+        env.server.base.beforeRespond = {
+            asked += 1
+            throw LibraryRequestFailure(DomainError.Server.HttpStatus(502))
+        }
+        list.refresh()
+        runCurrent()
+        assertEquals("cached(Failed(HttpStatus))", seen.last.freshness.label())
+        val published = seen.all.size
+        val first = asked
+        advanceTimeBy(session.reader.config.reconnectRetryInitialMillis * 3 + 1)
+        runCurrent()
+        assertTrue(asked > first, "not read again by itself")
+        assertEquals(setOf("cached(Failed(HttpStatus))"), seen.all.drop(published).mapTo(mutableSetOf()) { it.value.freshness.label() })
+        env.server.base.beforeRespond = {}
+        advanceTimeBy(session.reader.config.reconnectRetryInitialMillis * 4 + 1)
+        runCurrent()
+        assertEquals("Live", seen.last.freshness.label())
+        session.reader.setForeground(false)
+    }
+
     // ---- A transient failure is retried, in the foreground only ----------------------------------------
 
     /**

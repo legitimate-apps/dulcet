@@ -92,6 +92,32 @@ public class AppleLibraryReaderItem internal constructor(
     public val comment: String? = null,
     /** A playlist's visibility; null when the server did not say. */
     public val isPublic: Boolean? = null,
+    /** A playlist only: its maker's name as people know them; [owner] is the account's. */
+    public val ownerName: String? = null,
+    /** A playlist only: the person signed in made it. */
+    public val own: Boolean = false,
+    /** A playlist only: whose library it is in (§29.9). Where the server has one list, every playlist is in My Library. */
+    public val inMyLibrary: Boolean = false,
+    public val inServerLibrary: Boolean = false,
+    /** A playlist only: somebody else's, which the person can keep in My Library and let go again. */
+    public val keepable: Boolean = false,
+    public val mayRename: Boolean = false,
+    /** A playlist only: may be put in the Server Library, or taken out if it is there. */
+    public val mayPublish: Boolean = false,
+    public val mayDelete: Boolean = false,
+    /** A playlist only: how many people are in it, from two up; 0 for one nobody shares. */
+    public val people: Int = 0,
+    /** A playlist only: the first of them, the maker first, as account id, name and `me` or nothing in turn. */
+    public val peopleNames: List<String> = emptyList(),
+    /** A playlist only: somebody shared it with the person, who hasn't opened it yet. */
+    public val isNew: Boolean = false,
+    /** A song of a playlist several people share: who put it in, by name and account id. Empty where unknown. */
+    public val addedByName: String = "",
+    public val addedById: String = "",
+    /** The person signed in put it in. */
+    public val addedByMe: Boolean = false,
+    /** A playlist only: the songs whose covers make its picture, as track id, album id and artwork key in turn, each empty where unknown. */
+    public val covers: List<String> = emptyList(),
     public val releaseTypes: String = "",
     public val originalReleaseDate: String? = null,
     public val discographyGroup: String = "albums",
@@ -102,6 +128,9 @@ public class AppleLibraryReaderItem internal constructor(
     public val trackPeak: Double? = null,
     /** A track only: when this account last played it, in milliseconds since 1970. */
     public val playedAtMilliseconds: Long? = null,
+    /** A track only: the streaming service that plays it, and its recording code, for a song the server does not have. */
+    public val service: String? = null,
+    public val isrc: String? = null,
 )
 
 /**
@@ -125,6 +154,7 @@ public class AppleLibraryReaderItem internal constructor(
  *   and no letter means a place in it (§16.9). [songsSortable]: whether another sort can be chosen.
  *   [songsSortedByServer]: the orders to choose from are the server's, which has none by release date.
  *   [songsWhole]: every song is here, so the list neither grows nor waits for a letter.
+ * - [playlistFolders]: lists of the person's playlists only: their folders, null where the server keeps none.
  */
 public class AppleLibraryWindowPublication internal constructor(
     public val sequence: Int,
@@ -143,6 +173,7 @@ public class AppleLibraryWindowPublication internal constructor(
     public val songsSortable: Boolean = true,
     public val songsWhole: Boolean = false,
     public val songsSortedByServer: Boolean = false,
+    public val playlistFolders: PlaylistFolderTree? = null,
 )
 
 /**
@@ -410,11 +441,13 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
         artistName = artistName, artistRawId = artistRawId, albumTitle = albumTitle, albumRawId = albumRawId,
         year = null, genre = genre, durationMilliseconds = durationMilliseconds, songCount = null,
         playedAtMilliseconds = played?.let(::parseIsoInstantMillis),
+        service = service, isrc = isrc,
         albumCount = null, discNumber = discNumber, trackNumber = trackNumber,
         atmos = atmos,
         trackGainDb = trackGainDb, trackPeak = trackPeak, sourceContainer = sourceContainer?.appleKind(), artworkKey = artworkKey, owner = null,
         favourite = starred, rating = userRating, playCount = playCount,
         playability = playability.appleKind(), detailComplete = false, metadataMissing = metadataMissing,
+        addedByName = addedBy?.name.orEmpty(), addedById = addedBy?.id.orEmpty(), addedByMe = addedBy?.me == true,
     )
     is LibraryItem.Playlist -> AppleLibraryReaderItem(
         kind = "playlist", providerInstanceId = providerInstanceId, rawId = rawId, title = name,
@@ -424,6 +457,10 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
         artworkKey = artworkKey, owner = owner, favourite = null, rating = null,
         playCount = null, playability = null, detailComplete = false, metadataMissing = false,
         editable = editable, pendingChanges = pendingChanges, local = local, comment = comment, isPublic = isPublic,
+        ownerName = ownerName, own = own, inMyLibrary = inMyLibrary, inServerLibrary = inServerLibrary, keepable = keepable,
+        mayRename = mayRename, mayPublish = mayPublish, mayDelete = mayDelete, people = people ?: 0,
+        peopleNames = peopleNames.flatMap { listOf(it.id, it.name, if (it.me) "me" else "") }, isNew = isNew,
+        covers = covers.flatMap { listOf(it.trackRawId, it.albumRawId.orEmpty(), it.artworkKey.orEmpty()) },
     )
     is LibraryItem.Genre -> AppleLibraryReaderItem(
         kind = "genre", providerInstanceId = providerInstanceId, rawId = rawId, title = rawId,
@@ -474,6 +511,7 @@ internal fun LibraryPublication.toApple(
         songsSortable = songsOrder?.choosable != false,
         songsWhole = songsOrder?.whole == true,
         songsSortedByServer = songsOrder?.byServer == true,
+        playlistFolders = playlistFolders,
     )
 
 internal fun LibrarySearchPublication.toApple(): AppleLibrarySearchPublication {
@@ -571,6 +609,7 @@ internal fun readerFailurePublication(
             songsSortable = previous.songsSortable,
             songsWhole = previous.songsWhole,
             songsSortedByServer = previous.songsSortedByServer,
+            playlistFolders = previous.playlistFolders,
         )
     }
     return AppleLibraryWindowPublication(

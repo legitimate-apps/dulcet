@@ -36,7 +36,7 @@ internal val DiscoverCompass = androidx.compose.ui.graphics.vector.ImageVector.B
         fill = androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.Black))
     .build()
 
-private val shelfIds = listOf("trendingArtists", "trendingAlbums", "trendingSongs", "newReleases", "similarArtists", "publicPlaylists")
+private val shelfIds = listOf("topSongs", "topAlbums", "newReleases", "topPlaylists", "similarArtists")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,20 +73,18 @@ internal fun PhoneDiscoverHome(session: DiscoverWishlistSession, openShelf: (Str
                         retry = session::refreshHome)
                 }
             }
-            item("trending") {
-                Text(stringResource(R.string.discover_trending), Modifier.padding(horizontal = DulcetSpacing.pageGutter),
-                    style = MaterialTheme.typography.titleLarge)
-            }
             for (id in shelfIds) {
                 val state = home?.shelves?.firstOrNull { it.id == id }
                 val page = state?.page
                 if (state != null && page == null && !state.loading) continue
+                // A server that can't ask for music has no chart to show.
+                if (page != null && page.items.isEmpty() && page.playlists.isEmpty()) continue
                 val loading = (state?.loading ?: (home == null)) && page == null
                 val empty = page != null && page.items.isEmpty() && page.playlists.isEmpty()
                 item(id) {
                     val tag = "discover.shelf.$id"
                     val seeAll: (() -> Unit)? = if (page?.nextCursor != null) {
-                        if (id == "publicPlaylists") openPlaylists else ({ openShelf(id) })
+                        ({ openShelf(id) })
                     } else null
                     Column(Modifier.fillMaxWidth().testTag(tag)) {
                         DulcetSectionHeader(shelfTitle(id), onSeeAll = seeAll, seeAllTag = "$tag.all",
@@ -140,8 +138,6 @@ internal fun PhoneDiscoverHome(session: DiscoverWishlistSession, openShelf: (Str
             item("credit") {
                 Column(Modifier.padding(horizontal = DulcetSpacing.pageGutter).padding(top = DulcetSpacing.sectionGap),
                     verticalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
-                    Text(stringResource(R.string.discover_suggestions_credit), Modifier.testTag("discover.suggestionsCredit"),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     ShelfCredit()
                 }
             }
@@ -525,10 +521,10 @@ private fun DiscoverShelfBar(
 @Composable private fun ShelfCredit() { Text(stringResource(R.string.discover_credit), Modifier.testTag("discover.credit"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
 @Composable private fun ShelfMore(tag: String, loading: Boolean, more: () -> Unit) { TextButton(more, Modifier.testTag(tag), enabled = !loading) { Text(stringResource(R.string.discover_more)) } }
 @Composable private fun shelfTitle(id: String) = stringResource(when (id) {
-    "trendingArtists" -> R.string.discover_artists; "trendingAlbums" -> R.string.discover_albums; "trendingSongs" -> R.string.discover_songs
+    "topSongs" -> R.string.discover_top_songs; "topAlbums" -> R.string.discover_top_albums; "topPlaylists" -> R.string.discover_top_playlists
     "newReleases" -> R.string.discover_new_releases; "similarArtists" -> R.string.discover_similar_artists; else -> R.string.discover_public_playlists
 })
 @Composable private fun shelfEmpty(id: String) = stringResource(when (id) {
-    "trendingArtists" -> R.string.discover_empty_trending_artists; "trendingAlbums" -> R.string.discover_empty_trending_albums; "trendingSongs" -> R.string.discover_empty_trending_songs
-    "newReleases" -> R.string.discover_empty_releases; "similarArtists" -> R.string.discover_empty_similar; else -> R.string.discover_empty_playlists
+    "topPlaylists" -> R.string.discover_empty_playlists
+    "similarArtists" -> R.string.discover_empty_similar; else -> R.string.discover_empty_releases
 })

@@ -75,6 +75,7 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             val now = System.currentTimeMillis()
             val client = call.param("c") ?: ""
             db.write {
+                if (submission) ctx.serviceSongs.heard(this, call.user.id, ids, now)
                 ids.forEachIndexed { index, id ->
                     if(catalog.kindOf(id)!=null && !ctx.access.canReadCatalog(call.user.id,"track",id)) throw SubsonicError.notFound()
                     // An id this server does not hold is accepted and dropped, as other servers do.
@@ -121,7 +122,11 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             }
             val readable = ctx.access.playlists.readable(call.user.id, "p")
             val rows = db.read { if (owner != null) playlistRows("p.owner_id = ? AND $readable", owner.id) else playlistRows(readable) }
-            ok { child("playlists") { rows.forEach { add(playlistNode(it, call.user.id,ctx)) } } }
+            ok { child("playlists") {
+                rows.forEach { add(playlistNode(it, call.user.id,ctx)) }
+                emptyList("dulcetFolders")
+                ctx.playlistFolders.list(call.user.id).forEach { add("dulcetFolders") { describe(it) } }
+            } }
         },
         "getPlaylist" to { call ->
             val id = call.required("id")
@@ -234,6 +239,14 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                 val counts = listOf("artist", "album", "song").associateWith { if (it == "song" && songs != null) songs.size else countLibraryRows(ctx.access, userId, it) }
                 val shows = libraryShows(userId)
                 val changed = string("SELECT value FROM meta WHERE key = ?", "library_changed:$userId")
+                val publishes = ctx.access.publishPlaylists(userId)
+                // What getPlaylists says and can change. Of each playlist: itself, whose library it is in, who is in it, and whether it is new to
+                // the caller. Of all of them: what people are called, what the caller may do, and which folders they made.
+                val playlists = query("""SELECT p.id||' '||p.changed||' '||p.public||' '||(${ctx.access.playlists.collected(userId, "p")})||' '||
+                    (SELECT COUNT(*)||' '||COALESCE(SUM(m.added),0)||' '||COALESCE(SUM(m.user_id=? AND m.seen IS NULL),0) FROM playlist_member m WHERE m.playlist_id=p.id) AS state
+                    FROM playlist p WHERE ${ctx.access.playlists.readable(userId, "p")}""", userId) { it.string("state") } +
+                    query("SELECT u.id||' '||u.name||' '||u.is_admin||' '||COALESCE(a.display_name,'') AS person FROM user u LEFT JOIN api_profile a ON a.user_id=u.id") { it.string("person") } +
+                    "publishes $publishes" + ctx.playlistFolders.state(userId)
                 /** When each listed item came into the library, which only version 3 says. */
                 fun List<Node>.dated(itemType: String): List<Node> {
                     if (songs == null || isEmpty()) return this
@@ -247,13 +260,15 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
                         this["songCount"] = counts["song"]
                         this["shows"] = shows
                         changed?.let { this["changed"] = Catalog.iso(it.toLong()) }
-                        if (ctx.access.publishPlaylists(userId)) this["publishesPlaylists"] = true
+                        if (publishes) this["publishesPlaylists"] = true
+                        this["playlistSet"] = songSet(playlists)
                         child("server") {
                             this["artistCount"] = everything.artists
                             this["albumCount"] = everything.albums
                             this["songCount"] = everything.songs
                             this["genreCount"] = everything.genres
                             this["playlistCount"] = publicPlaylists
+                            this["albumSet"] = everything.albumSet
                         }
                         if (songs != null) this["songSet"] = songSet(songs.map { it.id })
                         if (type == null || type == "artist") catalog.artists(userId, "li.added IS NOT NULL$sinceClause", sinceArgs, order = "li.added DESC, ar.id", limit = size, offset = offset).dated("artist").forEach { add(it) }
@@ -362,19 +377,16 @@ internal fun Db.Session.ensureAnnotation(userId: String, type: String, id: Strin
 
 data class PlaylistRow(
     val id: String, val ownerId: String, val owner: String, val name: String, val comment: String?, val public: Boolean,
-    val created: Long, val changed: Long, val songCount: Int, val duration: Double,
+    val created: Long, val changed: Long,
 )
 
 internal fun Db.Session.playlistRows(where: String, vararg args: Any?): List<PlaylistRow> = query(
-    """SELECT p.*, u.name AS owner_name,
-         (SELECT COUNT(*) FROM playlist_track pt JOIN track t ON t.id = pt.track_id WHERE pt.playlist_id = p.id) AS song_count,
-         (SELECT COALESCE(SUM(t.duration), 0) FROM playlist_track pt JOIN track t ON t.id = pt.track_id WHERE pt.playlist_id = p.id) AS total_duration
-       FROM playlist p JOIN user u ON u.id = p.owner_id WHERE $where ORDER BY p.name COLLATE NOCASE, p.id""",
+    "SELECT p.*, u.name AS owner_name FROM playlist p JOIN user u ON u.id = p.owner_id WHERE $where ORDER BY p.name COLLATE NOCASE, p.id",
     *args,
 ) {
     PlaylistRow(
         it.string("id"), it.string("owner_id"), it.string("owner_name"), it.string("name"), it.stringOrNull("comment"), it.bool("public"),
-        it.long("created"), it.long("changed"), it.int("song_count"), it.double("total_duration"),
+        it.long("created"), it.long("changed"),
     )
 }
 
@@ -389,11 +401,14 @@ internal fun playlistNode(row: PlaylistRow, viewerId: String, ctx: ServerContext
     this["owner"] = row.owner
     this["created"] = Catalog.iso(row.created)
     this["changed"] = Catalog.iso(row.changed)
-    this["coverArt"] = "pl-${row.id}"
+    this["coverArt"] = ctx.playlistPictures.coverArt(row.id, viewerId)
     val may = ctx.access.playlists.allowed(viewerId, row.id)
     this["readonly"] = PlaylistAction.ChangeSongs !in may
     ctx.db.read { string("SELECT display_name FROM api_profile WHERE user_id = ?", row.ownerId) }?.let { this["dulcetOwnerName"] = it }
-    if (ctx.db.read { long("SELECT COUNT(*) FROM playlist p WHERE p.id = ? AND ${ctx.access.playlists.collected(viewerId, "p")}", row.id) } > 0) this["dulcetInLibrary"] = true
+    if (ctx.db.read { long("SELECT COUNT(*) FROM playlist p WHERE p.id = ? AND ${ctx.access.playlists.collected(viewerId, "p")}", row.id) } > 0) {
+        this["dulcetInLibrary"] = true
+        ctx.playlistFolders.place(viewerId, row.id)?.let { this["dulcetFolder"] = it }
+    }
     if (PlaylistAction.Leave in may) this["dulcetShared"] = true
     val people = ctx.access.playlists.people(viewerId, row.id)
     if (people.isNotEmpty()) this["dulcetPeople"] = people.size

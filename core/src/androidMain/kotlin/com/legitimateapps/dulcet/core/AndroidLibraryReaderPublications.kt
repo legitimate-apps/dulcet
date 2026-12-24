@@ -246,6 +246,8 @@ public data class AndroidLibraryPublication(
     val itemsUnavailableReason: AndroidLibraryUnavailableReason? = null,
     /** Songs only: the order the rows are in, which is not always the one chosen (§16.9). */
     val songsOrder: AndroidSongsOrder? = null,
+    /** Lists of the person's playlists only: their folders, null where the server keeps none (§29.9). */
+    val playlistFolders: PlaylistFolderTree? = null,
 )
 
 /**
@@ -307,7 +309,7 @@ public data class AndroidLibrarySearchPublication(
 )
 
 /** Something a person can favourite or rate. */
-public enum class AndroidLibraryEntityKind { Artist, Album, Track }
+public enum class AndroidLibraryEntityKind { Artist, Album, Track, Playlist }
 
 public data class AndroidLibraryEntity(val kind: AndroidLibraryEntityKind, val rawId: String)
 
@@ -450,6 +452,7 @@ internal fun LibraryPublication.toAndroid(sequence: Int): AndroidLibraryPublicat
     anchorRawId = anchor?.itemRawId,
     anchorIndex = anchor?.index,
     songsOrder = songsOrder?.let { AndroidSongsOrder(it.shown, it.choosable, it.whole) },
+    playlistFolders = playlistFolders,
     itemsUnavailableReason = if (itemsState == LibraryItemsState.Unavailable) {
         // The core's own reason, or a whole screen's; a list unavailable for no stated reason is the
         // reader's own failure, never "offline".
@@ -552,6 +555,7 @@ internal fun AndroidLibraryEntityKind.toCore(): LibraryEntityKind = when (this) 
     AndroidLibraryEntityKind.Artist -> LibraryEntityKind.Artist
     AndroidLibraryEntityKind.Album -> LibraryEntityKind.Album
     AndroidLibraryEntityKind.Track -> LibraryEntityKind.Track
+    AndroidLibraryEntityKind.Playlist -> LibraryEntityKind.Playlist
 }
 
 internal fun LibraryEntityRef.toAndroid(): AndroidLibraryEntity = AndroidLibraryEntity(
@@ -559,6 +563,7 @@ internal fun LibraryEntityRef.toAndroid(): AndroidLibraryEntity = AndroidLibrary
         LibraryEntityKind.Artist -> AndroidLibraryEntityKind.Artist
         LibraryEntityKind.Album -> AndroidLibraryEntityKind.Album
         LibraryEntityKind.Track -> AndroidLibraryEntityKind.Track
+        LibraryEntityKind.Playlist -> AndroidLibraryEntityKind.Playlist
     },
     rawId,
 )

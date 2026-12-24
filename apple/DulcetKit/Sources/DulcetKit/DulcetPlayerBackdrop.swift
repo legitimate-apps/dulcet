@@ -119,14 +119,15 @@ struct DulcetPlayerBackdrop: View {
         }
         guard drawn else { return [] }
         // Start with a colourful pixel, then choose the most distant colour rather than
-        // several neighbouring pixels from the same hue. Ignore transparent and neutral pixels.
-        let candidates = stride(from: 0, to: 256, by: 4).compactMap { offset -> [Double]? in
+        // several neighbouring pixels from the same hue. Ignore transparent pixels, and
+        // neutral ones unless the cover has nothing else: a black and beige cover keeps its own tones.
+        let opaque = stride(from: 0, to: 256, by: 4).compactMap { offset -> [Double]? in
             let alpha = Double(pixels[offset + 3])
             guard alpha > 127 else { return nil }
-            let rgb = (0..<3).map { min(1, Double(pixels[offset + $0]) / alpha) }
-            guard rgb.max()! - rgb.min()! > 0.08 else { return nil }
-            return rgb
+            return (0..<3).map { min(1, Double(pixels[offset + $0]) / alpha) }
         }
+        let colourful = opaque.filter { $0.max()! - $0.min()! > 0.08 }
+        let candidates = colourful.isEmpty ? opaque : colourful
         guard let first = candidates.max(by: { $0.max()! - $0.min()! < $1.max()! - $1.min()! }) else { return [] }
         let second = candidates.max { lhs, rhs in
             zip(lhs, first).reduce(0) { $0 + pow($1.0 - $1.1, 2) }

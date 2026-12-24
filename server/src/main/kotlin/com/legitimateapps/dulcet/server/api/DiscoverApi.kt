@@ -5,6 +5,7 @@ import com.legitimateapps.dulcet.server.discover.*
 import com.legitimateapps.dulcet.server.v1.ApiProblem
 import io.ktor.http.ContentType
 import io.ktor.server.response.respondBytes
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 
 /** Explicit array names keep the XML and JSON contracts equivalent, including empty pages. */
@@ -34,13 +35,14 @@ internal suspend fun extensionCall(block:suspend()->Reply):Reply=try {block()}
 internal fun Call.discoverPage()=PageRequest(param("size")?.let {it.toIntOrNull() ?: throw SubsonicError(0,"Invalid size","invalid-request")} ?: 20,param("cursor"))
 
 fun discoverHandlers(ctx:ServerContext):Map<String,Handler> {
-    fun handler(block:suspend(Call)->Reply):Handler={call -> extensionCall {if(!ctx.config.discover.enabled)throw SubsonicError.notFound("Discover");block(call)}}
+    fun handler(block:suspend(Call)->Reply):Handler={call -> extensionCall {if(!ctx.config.discover.enabled)throw SubsonicError.notFound("Discover");withContext(SomebodyWaits()) { block(call) }}}
     return mapOf(
-        "searchDulcetDiscover" to handler {c -> extensionReply("dulcetDiscover",pageJson(ctx.discover.search(c.user.id,DiscoverKind.parse(c.required("kind")),c.required("query"),c.discoverPage()),::itemJson))},
-        "getDulcetDiscoverShelf" to handler {c -> val id=c.required("id");if(id=="publicPlaylists")extensionReply("dulcetDiscoverPlaylists",pageJson(ctx.discover.playlists(c.user.id,"",c.discoverPage()),::summaryJson),"playlist") else extensionReply("dulcetDiscover",pageJson(ctx.discover.shelf(c.user.id,id,c.discoverPage()),::itemJson))},
+        "searchDulcetDiscover" to handler {c -> extensionReply("dulcetDiscover",pageJson(ctx.discover.search(c.user.id,DiscoverKind.parse(c.required("kind")),c.required("query"),c.discoverPage(),c.param("withSongs")=="true"),::itemJson))},
+        "getDulcetDiscoverShelf" to handler {c -> val id=c.required("id");if(DiscoverService.holdsPlaylists(id))extensionReply("dulcetDiscoverPlaylists",pageJson(ctx.discover.playlistShelf(c.user.id,id,c.discoverPage()),::summaryJson),"playlist") else extensionReply("dulcetDiscover",pageJson(ctx.discover.shelf(c.user.id,id,c.discoverPage()),::itemJson))},
         "getDulcetDiscoverArtist" to handler {c -> extensionReply("dulcetDiscoverArtist",artistJson(ctx.discover.artist(c.user.id,c.required("mbid"))))},
         "getDulcetDiscoverArtistAlbums" to handler {c -> extensionReply("dulcetDiscover",pageJson(ctx.discover.albums(c.user.id,c.required("mbid"),c.discoverPage()),::itemJson),"album")},
         "getDulcetDiscoverAlbum" to handler {c -> extensionReply("dulcetDiscoverAlbum",albumJson(ctx.discover.album(c.user.id,c.required("mbid"),c.param("releaseId"))))},
+        "getDulcetCompleteAlbum" to handler {c -> extensionReply("dulcetDiscover",pageJson(ctx.discover.completeAlbum(c.user.id,c.required("id")),::itemJson),"album")},
         "getDulcetDiscoverAlbumTracks" to handler {c -> extensionReply("dulcetDiscover",pageJson(ctx.discover.albumTracks(c.user.id,c.required("mbid"),c.required("releaseId"),c.discoverPage()),::itemJson),"song")},
         "searchDulcetDiscoverPlaylists" to handler {c -> extensionReply("dulcetDiscoverPlaylists",pageJson(ctx.discover.playlists(c.user.id,c.param("query").orEmpty(),c.discoverPage()),::summaryJson),"playlist")},
         "getDulcetDiscoverPlaylist" to handler {c -> extensionReply("dulcetDiscoverPlaylist",playlistJson(ctx.discover.playlist(c.user.id,c.required("mbid"),c.discoverPage())))},

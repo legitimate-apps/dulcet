@@ -41,7 +41,6 @@ public enum DulcetPresentationState: String, CaseIterable, Identifiable, Sendabl
 
 public enum DulcetSidebarDestination: String, CaseIterable, Identifiable, Sendable {
     case listenNow
-    case discover
     case library
     case browse
     /// Stations made from the server's music (§29.4). Not on Apple TV.
@@ -261,7 +260,7 @@ public enum DulcetMediaAvailability: String, Sendable, Hashable {
     case metadataOnly
 }
 
-public enum DulcetArtworkPalette: String, Sendable, Hashable, CaseIterable {
+public enum DulcetArtworkPalette: String, Sendable, Hashable, CaseIterable, Codable {
     case indigoCoral
     case mossGold
     case plumIce
@@ -272,7 +271,7 @@ public enum DulcetArtworkPalette: String, Sendable, Hashable, CaseIterable {
     case tealSun
 }
 
-public struct DulcetArtwork: Sendable, Hashable {
+public struct DulcetArtwork: Sendable, Hashable, Codable {
     public let seed: String
     public let palette: DulcetArtworkPalette
     public let remoteReference: DulcetArtworkReference?
@@ -288,7 +287,7 @@ public struct DulcetArtwork: Sendable, Hashable {
     }
 }
 
-public struct DulcetArtworkReference: Sendable, Hashable {
+public struct DulcetArtworkReference: Sendable, Hashable, Codable {
     public let serverID: String
     /// Only a key the server supplied to getCoverArt. Album and artist IDs are metadata lookups.
     public let artworkKey: String?
@@ -323,7 +322,7 @@ public enum DulcetArtworkSizeBucket: Int, Sendable, Hashable, CaseIterable {
     }
 }
 
-public struct DulcetProviderItemID: Sendable, Hashable {
+public struct DulcetProviderItemID: Sendable, Hashable, Codable {
     public let providerInstanceID: String
     public let rawID: String
 
@@ -372,6 +371,36 @@ public struct DulcetArtist: Identifiable, Sendable, Hashable {
     }
 }
 
+/// Where a song the server does not have comes from. It is for listening: it plays through the
+/// server and is not kept, so nothing that keeps, marks or files a song is offered for it.
+public struct DulcetStreamedSong: Sendable, Hashable, Codable {
+    public let service: String
+    /// The recording code a request for the song names; nil when the service gave none.
+    public let isrc: String?
+
+    public init?(service: String?, isrc: String?) {
+        guard let service, !service.isEmpty else { return nil }
+        self.service = service
+        self.isrc = isrc
+    }
+
+    public var serviceName: String { Self.name(of: service) }
+
+    /// The name people know a service by.
+    public static func name(of service: String) -> String {
+        switch service {
+        case "apple_music": "Apple Music"
+        case "spotify": "Spotify"
+        case "tidal": "TIDAL"
+        case "ytmusic": "YouTube Music"
+        case "deezer": "Deezer"
+        case "qobuz": "Qobuz"
+        case "soundcloud": "SoundCloud"
+        default: service.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+}
+
 public struct DulcetTrack: Identifiable, Sendable, Hashable {
     public let id: DulcetProviderItemID
     public let title: String
@@ -394,6 +423,8 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
     public let hasAtmosMix: Bool
     public let trackGainDb: Double?
     public let trackPeak: Double?
+    /// Set for a song the server does not have, which a streaming service of this person's plays.
+    public let streamed: DulcetStreamedSong?
 
     public init(
         id: DulcetProviderItemID,
@@ -412,7 +443,8 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
         albumID: DulcetProviderItemID? = nil,
         hasAtmosMix: Bool = false,
         trackGainDb: Double? = nil,
-        trackPeak: Double? = nil
+        trackPeak: Double? = nil,
+        streamed: DulcetStreamedSong? = nil
     ) {
         self.id = id
         self.title = title
@@ -431,6 +463,7 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
         self.hasAtmosMix = hasAtmosMix
         self.trackGainDb = trackGainDb
         self.trackPeak = trackPeak
+        self.streamed = streamed
     }
 
     public var artistNames: [String] {
@@ -598,7 +631,8 @@ extension DulcetTrack {
             albumID: albumID,
             hasAtmosMix: hasAtmosMix,
             trackGainDb: trackGainDb,
-            trackPeak: trackPeak
+            trackPeak: trackPeak,
+            streamed: streamed
         )
     }
 
@@ -620,7 +654,8 @@ extension DulcetTrack {
             albumID: albumID,
             hasAtmosMix: hasAtmosMix,
             trackGainDb: trackGainDb,
-            trackPeak: trackPeak
+            trackPeak: trackPeak,
+            streamed: streamed
         )
     }
 }
@@ -902,6 +937,11 @@ public struct DulcetAudioFormat: Sendable, Hashable {
     /// The song's Dolby Atmos mix is what plays (spec §29.4): the plan the server accepted asked
     /// for the mix, after any fallback to stereo. Never just the song having one.
     public let isDolbyAtmos: Bool
+
+    /// What plays has lost nothing: a file of one of these kinds, not a smaller copy made from it.
+    var isLossless: Bool {
+        !isDolbyAtmos && ["FLAC", "ALAC", "WAV", "AIFF"].contains(codec.prefix { $0 != " " }.uppercased())
+    }
 
     public init(codec: String, sampleRateKilohertz: Double, isDolbyAtmos: Bool = false) {
         self.codec = codec

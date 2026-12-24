@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.integrations
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.v1.ApiProblem
 import com.legitimateapps.dulcet.server.discover.*
 import com.legitimateapps.dulcet.server.v1.j
 import com.legitimateapps.dulcet.server.wishlist.WishJobs
@@ -17,6 +18,8 @@ import kotlinx.serialization.json.*
  */
 class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
     private val me = WishJobs.Worker("lidarr")
+    private val clock: () -> Long = System::currentTimeMillis
+    private var looked = 0L
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
     private val log = org.slf4j.LoggerFactory.getLogger(LidarrWishes::class.java)
 
@@ -31,26 +34,34 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
     }
     override fun close() { wakeups.close() }
 
-    /** Takes every album that waits now, one after another, then looks again for those Lidarr would leave lying. */
-    suspend fun work() { handOverWaiting(); lookAgain() }
+    /** Takes every album that waits now, one after another, then sees what became of those handed over before. */
+    suspend fun work() { handOverWaiting(); if (clock() - looked >= LOOK_AFTER) { looked = clock(); lookAfter() } }
 
     /**
-     * Lidarr turns down everything that turns up by itself for an artist it doesn't monitor; only a search goes past that.
-     * What is monitored there is the household's own choice and stays, so the one album is searched for again once a day.
+     * Whoever asked sees when nothing is found: an album that isn't on its way after a while is reported so, and it is
+     * looked for all the same. Lidarr turns down everything that turns up by itself for an artist it doesn't monitor; only
+     * a search goes past that. What is monitored there is the household's own choice and stays, so that one album is
+     * searched for again, a day after the request and then each time twice as late, at most eight days apart. An hour tells whether a search found it. For a monitored artist it may take a day.
      */
-    private suspend fun lookAgain() {
-        if (!ctx.config.discover.wishlistEnabled || ctx.wishJobs.delivery().to != WishJobs.LIDARR || !ctx.wishJobs.lookAgain(me)) return
+    internal suspend fun lookAfter() {
+        if (!ctx.config.discover.wishlistEnabled || ctx.wishJobs.delivery().to != WishJobs.LIDARR) return
+        val jobs = ctx.wishJobs.handedOn(me).ifEmpty { return }
         val lidarr = Lidarr.of(ctx.discoverHttp, ctx.wishJobs.connection()) ?: return
         try {
             lidarr.status()
-            for (mbid in ctx.wishJobs.takeLookAgain(me)) {
-                val album = lidarr.album(mbid) ?: continue
-                val artist = album.artistId() ?: continue
-                if (album.monitored() && !album.complete() && !lidarr.artist(artist).monitored()) lidarr.search(album.number("id") ?: continue)
+            for (job in jobs) {
+                val album = lidarr.album(job.mbid); val id = album?.number("id")
+                if (album?.complete() == true) continue
+                if (id != null && lidarr.onItsWay(id)) { report(job.id, "searching"); continue }
+                val byItself = album?.artistId()?.let { lidarr.artist(it).monitored() } == true
+                if (id != null && album.monitored() && !byItself && clock() - job.searched >= (job.searched - job.since).coerceIn(DiscoverCache.DAY, 8 * DiscoverCache.DAY)) { lidarr.search(id); ctx.wishJobs.searchedAgain(me, job.id) }
+                if (clock() - job.since >= if (byItself) DiscoverCache.DAY else DiscoverCache.HOUR) report(job.id, "unavailable")
             }
         } catch (e: CancellationException) { throw e }
-          catch (e: Exception) { log.warn("Lidarr can't look again now: {}", (e as? Lidarr.Refused)?.why ?: "no answer") }
+          catch (e: Exception) { log.warn("Lidarr can't be asked about requests now: {}", (e as? Lidarr.Refused)?.why ?: "no answer") }
     }
+    /** The wish may have been taken back or asked for anew meanwhile; then there is nothing to report. */
+    private fun report(id: String, state: String) { try { ctx.wishJobs.update(me, id, state, null, false) } catch (_: ApiProblem) { } }
 
     private suspend fun handOverWaiting() {
         if (!ctx.config.discover.wishlistEnabled || ctx.wishJobs.delivery().to != WishJobs.LIDARR) return
@@ -60,7 +71,8 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
             val root = connection.rootFolder ?: return; val quality = connection.qualityProfile ?: return; val metadata = connection.metadataProfile ?: return
             if (!ctx.wishJobs.waiting()) return
             // A Lidarr that is away or refuses the key says nothing about an album, so none is taken and none counts as failed.
-            try { lidarr.status() } catch (e: CancellationException) { throw e }
+            // Without a recycle bin what an import replaces is gone for good, so nothing is asked for then.
+            try { lidarr.status(); if (!lidarr.hasRecycleBin()) { log.warn("Lidarr gets no requests: it has no recycle bin"); return } } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { log.warn("Lidarr can't take requests now: {}", (e as? Lidarr.Refused)?.why ?: "no answer"); return }
             val job = ctx.wishJobs.claim(me, "lidarr", "Lidarr") ?: return
             val id = job.getValue("id").jsonPrimitive.content
@@ -100,6 +112,7 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
 
     companion object {
         private const val LOOK_EVERY = 60_000L
+        private const val LOOK_AFTER = 5 * 60_000L
 
         /**
          * The body that adds one album. Lidarr takes nothing later for an album whose artist it doesn't monitor, so a new
@@ -124,6 +137,7 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
                 if (!status.text("appName").equals("Lidarr", true)) return result("not-lidarr")
                 val version = status.text("version")?.takeIf { it.matches(Regex("[0-9.]{1,40}")) }
                 if ((version?.substringBefore('.')?.toIntOrNull() ?: 0) < 1) return result("too-old", version)
+                if (!lidarr.hasRecycleBin()) return result("no-recycle-bin", version)
                 fun profiles(rows: List<JsonObject>) = rows.mapNotNull { row -> row.number("id")?.let { j("id" to it, "name" to row.text("name").orEmpty().take(200)) } }
                 coroutineScope { result(null, version, lidarr.rows("rootfolder").mapNotNull { it.text("path")?.take(500) }, profiles(lidarr.rows("qualityprofile")), profiles(lidarr.rows("metadataprofile"))) }
             } catch (e: CancellationException) { throw e }
@@ -140,12 +154,15 @@ internal class Lidarr private constructor(private val http: PoliteHttp, private 
     private val auth = mapOf("X-Api-Key" to key)
 
     suspend fun status(): JsonObject = parse(ask("GET", "system/status")) as? JsonObject ?: throw Refused("not-lidarr")
+    suspend fun hasRecycleBin(): Boolean = !((parse(ask("GET", "config/mediamanagement")) as? JsonObject)?.text("recycleBin").isNullOrBlank())
     suspend fun rows(what: String, query: Map<String, String> = emptyMap(), timeoutSeconds: Long = 45): List<JsonObject> = (parse(ask("GET", what, query, timeoutSeconds = timeoutSeconds)) as? JsonArray ?: throw Refused("not-lidarr")).mapNotNull { it as? JsonObject }
     suspend fun album(mbid: String): JsonObject? = rows("album", mapOf("foreignAlbumId" to mbid)).firstOrNull { it.text("foreignAlbumId").equals(mbid, true) && (it.number("id") ?: 0) > 0 }
     suspend fun lookup(mbid: String): JsonObject? = rows("album/lookup", mapOf("term" to "lidarr:$mbid")).firstOrNull { it.text("foreignAlbumId").equals(mbid, true) }
     suspend fun add(album: JsonObject) { ask("POST", "album", body = album) }
     suspend fun monitor(ids: List<Int>, on: Boolean) { ask("PUT", "album/monitor", body = j("albumIds" to ids, "monitored" to on)) }
     suspend fun artist(id: Int): JsonObject = parse(ask("GET", "artist/$id")) as? JsonObject ?: throw Refused("not-lidarr")
+    /** Whether the album is downloading or being put in place. A download that got stuck there isn't. */
+    suspend fun onItsWay(id: Int): Boolean = rows("queue/details", mapOf("albumIds" to id.toString())).any { it.number("albumId") == id && it.text("trackedDownloadStatus").let { status -> status == null || status.equals("ok", true) } }
     suspend fun search(id: Int) { ask("POST", "command", body = j("name" to "AlbumSearch", "albumIds" to listOf(id))) }
 
     private suspend fun ask(method: String, path: String, query: Map<String, String> = emptyMap(), body: JsonObject? = null, timeoutSeconds: Long = 45): UpstreamResponse {

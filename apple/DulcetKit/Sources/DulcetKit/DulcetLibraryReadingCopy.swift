@@ -153,7 +153,7 @@ enum DulcetReaderCopy {
         case .artist: .artists
         case .track: .tracks
         case .playlist: .playlists
-        case .genre: .items
+        case .genre, .playlistFolder: .items
         }
     }
 

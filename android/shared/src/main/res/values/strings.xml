@@ -203,6 +203,7 @@
     <string name="playlist_question_waiting">Not on your server yet — waiting for you to say whether it\'s already there.</string>
     <string name="playlist_question_choose">Choose…</string>
     <string name="playlists_empty">No playlists yet.</string>
+    <string name="playlist_folder_empty">No playlists in this folder</string>
     <!-- Lyrics (spec §18.4) -->
     <string name="lyrics_none">No lyrics for this song.</string>
     <string name="lyrics_unavailable">Lyrics couldn\'t be loaded.</string>

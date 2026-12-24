@@ -34,6 +34,8 @@ enum DulcetMetrics {
     static let macArtistListWidth: CGFloat = 256
     static let macArtistRowArtworkSize: CGFloat = 36
     static let macArtistListLargeTextWidth: CGFloat = 340
+    /// What a Mac list in the inset style adds above and below a row's content, together.
+    static let macInsetListRowMargins: CGFloat = 8
     static let macArtistListMinWidth: CGFloat = 180
     /// The width a page's covers are kept near. Music's: four across in a window 1,180 points wide, five
     /// at 1,518, and three in the smallest.
@@ -82,6 +84,14 @@ extension DulcetMetrics {
     static let rowArtworkMaxSize: CGFloat = 88
     /// A playlist's cover in a list of playlists on iPhone and iPad.
     static let playlistRowArtworkSize: CGFloat = 64
+    /// A folder of playlists: the room around and between the covers in its picture, and its symbol while it is empty, as shares of its side.
+    static let folderGapShare: CGFloat = 0.08
+    static let folderSymbolShare: CGFloat = 0.4
+    /// The line around a folder that takes what is dragged over it.
+    static let dropOutlineWidth: CGFloat = 2
+    /// The dots around a playlist nobody has had made yet, and the distance from one to the next.
+    static let outlineDotSize: CGFloat = 3
+    static let outlineDotSpacing: CGFloat = 8
     /// The circle at the top of the page of an artist without a photo.
     static let artistPlainArtworkSize: CGFloat = 140
     /// Play and Shuffle over a list keep to the width of a phone on iPad.
@@ -115,6 +125,17 @@ extension DulcetMetrics {
     /// A song row's download glyph, before Dynamic Type scaling, and the most it grows to.
     static let songRowStatusGlyphSize: CGFloat = 12
     static let songRowStatusGlyphMaxSize: CGFloat = 22
+    /// Who put a song into a shared playlist, at the end of its row, and the initial's share of any person's disc.
+    static let songRowPersonSize: CGFloat = 24
+    static let personInitialShare: CGFloat = 0.46
+    /// A person on the page of who is in a playlist, and in the line that opens it: there the discs lie over
+    /// each other, with a ring of the page around each.
+    static let personRowSize: CGFloat = 40
+    static let personLineSize: CGFloat = 24
+    static let personLineOverlap: CGFloat = 6
+    static let personLineRing: CGFloat = 2
+    /// How much of the screen the page of people takes on a phone before its own height is known.
+    static let peopleSheetShare: CGFloat = 0.7
     /// A context menu's lifted preview: a cover's square, and an artist's circle.
     static let contextMenuCoverPreviewSize: CGFloat = 260
     static let contextMenuArtistPreviewSize: CGFloat = 200
@@ -175,6 +196,8 @@ extension DulcetMetrics {
     static let macSidePanelShare: CGFloat = 0.21
     /// The sheet that picks songs for a playlist on the Mac: room for about eight songs.
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
+    /// The Mac's page of people is as high as what is on it, up to this.
+    static let macPeopleSheetMaxHeight: CGFloat = 640
 
     /// The artist hero's Play glyph frame inside its glass circle, and Shuffle's beside it.
     static let heroPlayGlyphFrame: CGFloat = 40
@@ -231,6 +254,8 @@ extension DulcetMetrics {
     static let detailHeaderStackedArtworkSideRoom: CGFloat = 32
     /// The widest a detail header's Play and Shuffle pair runs.
     static let detailHeaderActionsMaxWidth: CGFloat = 400
+    /// The widest Play runs between the two circles on an album's or a playlist's page.
+    static let detailHeaderPlayMaxWidth: CGFloat = 176
 
     /// The one horizontal content margin, for a page `width` points wide. Every tab root, detail
     /// page, shelf, song row and destination status starts here, so the content sits on the
@@ -286,6 +311,9 @@ extension Color {
     static let dulcetControl = Color(uiColor: .secondarySystemBackground)
     static let dulcetSeparator = Color(uiColor: .separator)
 #elseif os(tvOS)
+    static let dulcetRequest = Color(uiColor: DulcetContrastColor.request)
+    static let dulcetRequested = Color(uiColor: DulcetContrastColor.requested)
+    static let dulcetRequestedFill = Color(uiColor: DulcetContrastColor.requestedFill)
     static let dulcetAccent = Color(uiColor: DulcetContrastColor.accent)
     static let dulcetSecondaryText = Color(uiColor: DulcetContrastColor.secondaryText)
     static let dulcetOffline = Color(uiColor: DulcetContrastColor.offline)
@@ -362,6 +390,14 @@ enum DulcetContrastColor {
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
         }
     }
+
+    /// One of the colors of a person's disc (`DulcetPersonHue`), as 0xRRGGBB.
+    static func person(_ name: String, light: UInt32, dark: UInt32) -> Color {
+        func color(_ rgb: UInt32) -> NSColor {
+            NSColor(red: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        }
+        return Color(nsColor: adaptive(name: "DulcetPerson" + name, light: color(light), dark: color(dark)))
+    }
 #elseif os(iOS) || os(tvOS)
     static let accent = adaptive(
         light: UIColor(red: 0.20, green: 0.34, blue: 0.78, alpha: 1),
@@ -401,6 +437,14 @@ enum DulcetContrastColor {
             traits.userInterfaceStyle == .dark ? dark : light
         }
     }
+
+    /// One of the colors of a person's disc (`DulcetPersonHue`), as 0xRRGGBB.
+    static func person(_ name: String, light: UInt32, dark: UInt32) -> Color {
+        func color(_ rgb: UInt32) -> UIColor {
+            UIColor(red: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        }
+        return Color(uiColor: adaptive(light: color(light), dark: color(dark)))
+    }
 #endif
 }
 
@@ -421,11 +465,9 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     /// is light on the dark accent of light mode and dark on the light accent of dark mode --
     /// the ancestor's primary-text style would otherwise paint it black on blue.
     case labelOnAccentFill = "label/accent-fill"
-#if os(iOS) || os(macOS)
     /// The Request button's mark, before and after the tap.
     case requestIconOnFill = "request-icon/request-fill"
     case requestedIconOnFill = "requested-icon/requested-fill"
-#endif
 #if os(macOS)
     /// The selected song's row while the keyboard is elsewhere.
     case primaryTextOnUnfocusedSelection = "primary-text/unfocused-selection"
@@ -447,6 +489,13 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     /// Text and glyphs on an artwork's colour field (DulcetPlayerBackdrop), as on a Listen Now card.
     case primaryTextOnArtworkTint = "primary-text/artwork-tint"
     case secondaryTextOnArtworkTint = "secondary-text/artwork-tint"
+    /// A person's initial on their disc (`DulcetPersonDisc`).
+    case initialOnBlueDisc = "initial/blue-disc"
+    case initialOnGreenDisc = "initial/green-disc"
+    case initialOnOrangeDisc = "initial/orange-disc"
+    case initialOnPurpleDisc = "initial/purple-disc"
+    case initialOnPinkDisc = "initial/pink-disc"
+    case initialOnTealDisc = "initial/teal-disc"
 #if os(tvOS)
     case accountPromptOnTVWindow = "account-prompt/tv-window"
     case accountPromptOnTVFocus = "account-prompt/tv-focus"
@@ -464,12 +513,10 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             .dulcetAccent
         case .labelOnAccentFill:
             .dulcetWindow
-#if os(iOS) || os(macOS)
         case .requestIconOnFill:
             .white
         case .requestedIconOnFill:
             .dulcetRequested
-#endif
 #if os(macOS)
         case .primaryTextOnUnfocusedSelection, .primaryTextOnPlate:
             .primary
@@ -488,6 +535,9 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             .white
         case .secondaryTextOnArtworkTint:
             .white.opacity(0.88)
+        case .initialOnBlueDisc, .initialOnGreenDisc, .initialOnOrangeDisc, .initialOnPurpleDisc, .initialOnPinkDisc,
+             .initialOnTealDisc:
+            personHue?.letter ?? .primary
 #if os(tvOS)
         case .accountPromptOnTVWindow:
             .primary.opacity(0.75)
@@ -514,12 +564,10 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(.regularMaterial)]
         case .labelOnAccentFill:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetAccent)]
-#if os(iOS) || os(macOS)
         case .requestIconOnFill:
             [AnyShapeStyle(Color.dulcetRequest)]
         case .requestedIconOnFill:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetRequestedFill)]
-#endif
 #if os(macOS)
         case .primaryTextOnUnfocusedSelection, .secondaryTextOnUnfocusedSelection:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetUnfocusedSelection)]
@@ -536,6 +584,9 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetDanger.opacity(0.11))]
         case .primaryTextOnArtworkTint, .secondaryTextOnArtworkTint:
             [AnyShapeStyle(DulcetPlayerBackdrop.brightestField)]
+        case .initialOnBlueDisc, .initialOnGreenDisc, .initialOnOrangeDisc, .initialOnPurpleDisc, .initialOnPinkDisc,
+             .initialOnTealDisc:
+            [AnyShapeStyle(personHue?.disc ?? Color.dulcetWindow)]
 #if os(tvOS)
         case .accountPromptOnTVWindow:
             [AnyShapeStyle(Color.dulcetWindow)]
@@ -544,6 +595,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
 #endif
         }
     }
+
+    private var personHue: DulcetPersonHue? { DulcetPersonHue.allCases.first { $0.pair == self } }
 
     var minimumRatio: Double {
         switch self {

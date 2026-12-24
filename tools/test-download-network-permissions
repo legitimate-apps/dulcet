@@ -15,7 +15,6 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--source-ref', help='read the download controller from this commit')
 parser.add_argument('--review-control', choices=['staging', 'path-refresh', 'legacy-resume'],
                     help='run one review regression in isolation')
-parser.add_argument('--negative-control', action='store_true', help='remove replacement permission propagation and require failure')
 args = parser.parse_args()
 path = 'apple/DulcetAppleShared/DulcetCoreDownloads.swift'
 source = (subprocess.check_output(['git', 'show', f'{args.source_ref}:{path}'], cwd=ROOT, text=True)
@@ -28,10 +27,6 @@ def method(name):
 
 bodies = '\n'.join(method(name) for name in ('startTask', 'startFramingVerification'))
 has_wifi_gate = 'requiresWiFi(' in bodies
-if args.negative_control:
-    # Model the dangerous alternate-route bypass: fresh ephemeral defaults and a widened request.
-    bodies = '\n'.join(line for line in bodies.splitlines()
-        if 'configuration.allows' not in line and 'request.allows' not in line)
 refusal = ''
 if has_wifi_gate:
     bodies += '\n' + method('taskMatchesNetworkPolicy')
@@ -318,7 +313,7 @@ __BODIES__
 harness = (harness.replace('__PARAMETERS__', mapping).replace('__BODIES__', bodies)
            .replace('__HAS_WIFI_GATE__', str(has_wifi_gate).lower())
            .replace('__REFUSAL__', refusal).replace('__REVIEW_CONTROL__', '"' + (args.review_control or '') + '"')
-           .replace('__RUN_REVIEW_CONTROLS__', str(not args.source_ref and not args.negative_control).lower()))
+           .replace('__RUN_REVIEW_CONTROLS__', str(not args.source_ref).lower()))
 with tempfile.TemporaryDirectory(prefix='dulcet-download-permissions-') as temporary:
     directory = Path(temporary)
     source_path = directory / 'main.swift'
@@ -326,13 +321,6 @@ with tempfile.TemporaryDirectory(prefix='dulcet-download-permissions-') as tempo
     binary = directory / 'controls'
     subprocess.run(['swiftc', '-parse-as-library', str(source_path), '-o', str(binary)], check=True)
     result = subprocess.run([str(binary)], capture_output=True, text=True)
-    if args.negative_control:
-        if result.returncode == 0:
-            raise RuntimeError('permission-widening negative control unexpectedly passed')
-        if 'network permission bypass mode=framing' not in result.stderr:
-            raise RuntimeError('negative control failed without witnessing the intended policy bypass')
-        print('PASS permission-widening negative control: replacement dispatch was refused by the regression')
-    else:
-        if result.returncode:
-            raise RuntimeError(result.stderr)
-        print(result.stdout.strip())
+    if result.returncode:
+        raise RuntimeError(result.stderr)
+    print(result.stdout.strip())

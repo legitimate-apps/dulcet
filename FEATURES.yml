@@ -5,13 +5,13 @@
       "id": "library.sync",
       "platform": "android",
       "reason": "The Android apps no longer synchronize the library; they read it live (spec 16.8). The cell stops citing the removed sync app proofs and is n/a until phase R5 retires the row (spec 16.18).",
-      "pr": "#0"
+      "pr": "#653"
     },
     {
       "id": "library.sync",
       "platform": "androidtv",
       "reason": "The Android apps no longer synchronize the library; they read it live (spec 16.8). The cell stops citing the removed sync app proofs and is n/a until phase R5 retires the row (spec 16.18).",
-      "pr": "#0"
+      "pr": "#653"
     },
     {
       "id": "account.connect",
@@ -39,21 +39,87 @@
     },
     {
       "id": "discover.search",
+      "platform": "macos",
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
+    },
+    {
+      "id": "discover.search",
+      "platform": "ios",
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
+    },
+    {
+      "id": "discover.search",
+      "platform": "ipados",
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
+    },
+    {
+      "id": "discover.search",
       "platform": "android",
-      "reason": "The separate search page this cell was proven on is removed and its device tests with it. Search now lists what the server doesn't have; no Android test drives that against a server, so the cell is partial.",
-      "pr": "#0"
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
+    },
+    {
+      "id": "discover.shelves",
+      "platform": "macos",
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
+    },
+    {
+      "id": "discover.shelves",
+      "platform": "android",
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
+    },
+    {
+      "id": "wishlist.add",
+      "platform": "macos",
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
+    },
+    {
+      "id": "wishlist.add",
+      "platform": "ios",
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
+    },
+    {
+      "id": "wishlist.add",
+      "platform": "ipados",
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
     },
     {
       "id": "wishlist.add",
       "platform": "android",
-      "reason": "The device test of the removed search page is deleted. The cell now cites the device proofs that make wishes from Discover's shelves and playlists, and the Robolectric removal test.",
-      "pr": "#0"
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
+    },
+    {
+      "id": "wishlist.fulfil",
+      "platform": "macos",
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
+    },
+    {
+      "id": "wishlist.fulfil",
+      "platform": "ios",
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
+    },
+    {
+      "id": "wishlist.fulfil",
+      "platform": "ipados",
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
     },
     {
       "id": "wishlist.fulfil",
       "platform": "android",
-      "reason": "The device test of the removed search page also drove a wish's arrival after a scan. No test core-ci runs replaces it, so the cell is partial.",
-      "pr": "#0"
+      "reason": "Its app test was removed with the nightly Discover jobs on 2026-12-24.",
+      "pr": "#653"
     }
   ],
   "accepted_promotions": [
@@ -6519,15 +6585,173 @@
         },
         "tvos": {
           "status": "planned",
-          "reason": "Apple TV keeps its sections this round (spec 29.11)."
+          "reason": "Built: Radio was opened from the section bar on an Apple TV 4K simulator against a disposable Dulcet Server and two stations were started with the remote (2026-12-24). No test of it runs on Apple TV yet."
         },
         "android": {
           "status": "planned",
-          "reason": "Android keeps its tabs this round (spec 29.11)."
+          "reason": "Built: on an API 34 phone emulator against a disposable Dulcet Server, Radio was opened from its tab, Your Station and Discovery were started, paused, resumed and carried on after a relaunch, and songs of a connected service played, were sought in and followed one another (2026-12-24). No test drives the page yet."
         },
         "androidtv": {
           "status": "planned",
           "reason": "Android TV keeps its sections this round (spec 29.11)."
+        }
+      }
+    },
+    {
+      "id": "playlists.libraries",
+      "title": "Playlists in My Library and in the Server Library: keep somebody else's, and put one's own there with the right to",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#299-my-library-in-the-apps",
+      "gates": [
+        "account:authenticated",
+        "extension:dulcetLibrary:4"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. Both lists, + and \u2713, the menu's Add to and Remove from Server Library and a new playlist on the server were used in the Mac app against a disposable Dulcet Server, with and without the right to publish; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-libraries-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, put a playlist into the Server Library on this platform, keep it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. Both lists, + and \u2713 and the menu's Add to and Remove from Server Library were used on an iPhone 18 Pro simulator against a disposable Dulcet Server; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-libraries-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, put a playlist into the Server Library on this platform, keep it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "Core: PlaylistLibrariesTest (each library's own list, a server playlist kept and let go, kept without the server and sent on reconnect, one's own put on the server with the right to and taken out without it, a server with one list), PlaylistDownloadTest and PlaylistColumnsMigrationTest in :core:jvmTest. On an iPad Pro 11-inch simulator against a disposable Dulcet Server, both libraries stood in the sidebar, a playlist was opened from it, and somebody's server playlist was kept and let go; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-libraries-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, put a playlist into the Server Library on this platform, keep it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Apple TV keeps one list of every playlist the account may read this round (spec 29.9)."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android keeps one list of every playlist the account may read this round (spec 29.9)."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV keeps one list of every playlist the account may read this round (spec 29.9)."
+        }
+      }
+    },
+    {
+      "id": "playlists.people",
+      "title": "The people of a playlist: its maker adds and removes them, each can leave, and one that somebody shared is new until it is opened",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#299-my-library-in-the-apps",
+      "gates": [
+        "account:authenticated",
+        "extension:dulcetLibrary:4"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Core: PlaylistPeopleTest in :core:jvmTest (someone added is on the page and in the list before the server answers and gone again when it refuses; a shared playlist opened without a connection is new no longer, the server hears it at the next one, and a list read later doesn't bring it back). DulcetKit: thePeopleOfAPlaylistAreNamedInOneLine in PlaylistLibrariesTests (the line of names for two, three and many, with the person first on the page and last in a list). The names on a playlist's page and in the list, New in the list and the sidebar, adding, removing, leaving one that is in the Server Library, the question before stopping, a change the server refuses and the page without a connection were used in the Mac app against a disposable Dulcet Server with made-up accounts, mostly in light, the maker's and the member's page in dark too; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-people-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, add a person to a playlist on this platform, open it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "Core: PlaylistPeopleTest in :core:jvmTest (someone added is on the page and in the list before the server answers and gone again when it refuses; a shared playlist opened without a connection is new no longer, the server hears it at the next one, and a list read later doesn't bring it back). DulcetKit: thePeopleOfAPlaylistAreNamedInOneLine in PlaylistLibrariesTests (the line of names for two, three and many, with the person first on the page and last in a list). The names on a playlist's page and in the list, New and the number on Library's tab, adding, removing, stopping and leaving were used on an iPhone 18 Pro simulator against a disposable Dulcet Server with made-up accounts, in light and dark, and the maker's page with the largest text; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-people-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, add a person to a playlist on this platform, open it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "Core: PlaylistPeopleTest in :core:jvmTest (someone added is on the page and in the list before the server answers and gone again when it refuses; a shared playlist opened without a connection is new no longer, the server hears it at the next one, and a list read later doesn't bring it back). DulcetKit: thePeopleOfAPlaylistAreNamedInOneLine in PlaylistLibrariesTests (the line of names for two, three and many, with the person first on the page and last in a list). The names on a playlist's page and in the list, New in the list, adding, removing, the questions before stopping and leaving, and a change the server refuses were used on an 11-inch iPad Pro simulator against a disposable Dulcet Server with made-up accounts, in light, the maker's and the member's page in dark and with the largest text too, and without a connection in dark; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-people-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server with two accounts, add a person to a playlist on this platform, open it from the other account and leave it again, and read each step back from the server."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "Apple TV names the people and marks a new playlist, and changes nothing about them; not yet run there."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android shows nothing of who is in a playlist yet."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV shows nothing of who is in a playlist yet."
+        }
+      }
+    },
+    {
+      "id": "playlists.folders",
+      "title": "Folders of playlists: a person's own, in one another if they like, made, filled, renamed and deleted with or without a connection; deleting one keeps its playlists",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#299-my-library-in-the-apps",
+      "gates": [
+        "account:authenticated",
+        "extension:dulcetPlaylistFolders:1"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "Server: PlaylistFoldersTest in :server:test. Core: PlaylistFoldersTest in :core:jvmTest (a folder made, filled, renamed, put into another and deleted without a connection is there at once and on the server after the next one, and a move the server refuses is taken back and said). Making one from the File menu and from a folder's page, dragging playlists into it and out of it in the sidebar and onto its tile, a folder in a folder, renaming, deleting a full one, and dropping a song on a playlist inside one were used in the Mac app against a disposable Dulcet Server; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-folders-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, make a folder on this platform, put a playlist into it, delete the folder and read each step back from the server."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "Server: PlaylistFoldersTest in :server:test. Core: PlaylistFoldersTest in :core:jvmTest (a folder made, filled, renamed, put into another and deleted without a connection is there at once and on the server after the next one, and a move the server refuses is taken back and said). Making one, moving playlists and folders by holding them, a new playlist inside one, a shared playlist marked New through its folder and left from inside it, all of it without a connection, across a restart and with another device moving the same folders, were used on an iPhone 18 Pro simulator against a disposable Dulcet Server, in light and dark and with the largest text; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-folders-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, make a folder on this platform, put a playlist into it, delete the folder and read each step back from the server."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "Server: PlaylistFoldersTest in :server:test. Core: PlaylistFoldersTest in :core:jvmTest (a folder made, filled, renamed, put into another and deleted without a connection is there at once and on the server after the next one, and a move the server refuses is taken back and said). Folders in the sidebar and on the page, a folder's own page and moving a playlist by holding it were used on an iPad simulator against a disposable Dulcet Server; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-folders-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, make a folder on this platform, put a playlist into it, delete the folder and read each step back from the server."
+          }
+        },
+        "tvos": {
+          "status": "partial",
+          "reason": "Apple TV opens folders and plays what is in them, and changes nothing about them. The list with folders first, a folder with another in it and a playlist inside were opened on an Apple TV simulator against a disposable Dulcet Server; not yet a UI test.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playlist-folders-ui-proof",
+            "reason": "A UI test must, against a disposable Dulcet Server, open a folder on Apple TV and play a playlist in it."
+          }
+        },
+        "android": {
+          "status": "planned",
+          "reason": "Android opens folders and plays what is in them, and changes nothing about them; not yet run there."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "Android TV opens folders and plays what is in them, and changes nothing about them; not yet run there."
         }
       }
     },
@@ -6543,7 +6767,7 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). Ideas, the request and what goes in were looked at in the Mac app against a disposable Dulcet Server with a real worker; not yet a UI test.",
+          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). Ideas, the request with what goes in, Undo Update and an artist's Essentials were used in the Mac app against a disposable Dulcet Server with a real worker; not yet a UI test.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "playlist-maker-ui-proof",
@@ -6561,7 +6785,7 @@
         },
         "ipados": {
           "status": "partial",
-          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). As iOS, looked at on an iPad simulator; not yet a UI test.",
+          "reason": "Server: PlaylistMakerTest in :server:test. Core: PlaylistMakerTest in :core:jvmTest (a request read with everything the maker said, a new one kept before it is made, one this version cannot read left out, nothing else asked of a server without a maker, outlines there before any request and none for an artist with few songs, a made playlist in the lists once its request says so). On an iPad Pro 11-inch simulator against a disposable Dulcet Server with a real worker, a playlist was made from an idea; not yet a UI test.",
           "promotion_condition": {
             "status": "blocked",
             "blocked_on": "playlist-maker-ui-proof",
@@ -7223,58 +7447,31 @@
       ],
       "platforms": {
         "macos": {
-          "status": "shipped",
-          "evidence": [
-            {
-              "observes": "Typing Everywhere renders incremental artist, album and song groups and ignores an acknowledged late old payload.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetMacDiscoverWishlistAppTest/testEverywhereQueryPagesAndHeldRouting"
-            },
-            {
-              "observes": "A served 429 and stale answer produce the expected notice and age; positive native Navidrome browsing precedes zero feature RPCs.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetMacDiscoverWishlistAppTest/testBusyStaleAndNavidromeControl"
-            }
-          ],
-          "reason": "All six hosted app XCTest identities pass in apple-ci run 40186168478, discover-wishlist-macos job 121147327611, on source 375b991d and arm64 macOS 26.6.2 (25G83), with 25 captures and acknowledged fixture effects. Finalized xcresult and XML agree on six passes with zero failures, errors or skips. SQL/session restart, positive Navidrome control, scope limits and final-head confirmation requirements are recorded in docs/evidence/discover-wishlist-clients.md."
+          "status": "partial",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
+          }
         },
         "ios": {
-          "status": "shipped",
-          "evidence": [
-            {
-              "observes": "Typing Everywhere renders incremental artist, album and song groups and ignores an acknowledged late old payload.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistUITests/testEverywhereQueryPagesAndHeldRouting"
-            },
-            {
-              "observes": "A served 429 and stale answer produce the expected notice and age; positive native Navidrome browsing precedes zero feature RPCs.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistUITests/testBusyStaleAndNavidromeControl"
-            }
-          ],
-          "reason": "All five native XCUITest identities pass in apple-ci run 40186168478, discover-wishlist-iphone job 121147327659, on source 375b991d and iPhone 17, iOS 26.5 (23F77), with 23 captures and acknowledged fixture effects. Finalized xcresult and XML agree on five passes with zero failures, errors or skips. The native player bar, consent Cancel and VoiceOver label, process relaunch, positive Navidrome control, scope limits and final-head confirmation requirements are recorded in docs/evidence/discover-wishlist-clients.md."
+          "status": "partial",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
+          }
         },
         "ipados": {
-          "status": "shipped",
-          "evidence": [
-            {
-              "observes": "Typing Everywhere renders incremental artist, album and song groups and ignores an acknowledged late old payload.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistIPadUITests/testEverywhereQueryPagesAndHeldRouting"
-            },
-            {
-              "observes": "A served 429 and stale answer produce the expected notice and age; positive native Navidrome browsing precedes zero feature RPCs.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistIPadUITests/testBusyStaleAndNavidromeControl"
-            }
-          ],
-          "reason": "All five native XCUITest identities pass in apple-ci run 40186168478, discover-wishlist-ipad job 121149529146, on source 375b991d and iPad (A16), iOS 26.5 (23F77), with 26 captures and acknowledged fixture effects. Finalized xcresult and XML agree on five passes with zero failures, errors or skips. The explicit sidebar, held album, actual compact-window transition and Back/pending-intent retention, native player bar, process relaunch, positive Navidrome control and promotion limits are recorded in docs/evidence/discover-wishlist-clients.md."
+          "status": "partial",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
+          }
         },
         "tvos": {
           "status": "planned",
@@ -7282,25 +7479,11 @@
         },
         "android": {
           "status": "partial",
-          "evidence": [
-            {
-              "observes": "The phone's list of what the server doesn't have, for the search typed, shows the missing album, leaves out the one the server holds, and one tap on Request adds the wish; a Robolectric composition over a fake source, not a device or a server.",
-              "workflow": "core-ci",
-              "job": "core-ci",
-              "test": "PhoneDiscoverTest/whatTheServerDoesNotHaveIsAskedForWithOneTap"
-            },
-            {
-              "observes": "Against Navidrome, a positive library browse precedes a Search with no My Library place, no Wishlist and zero feature RPCs.",
-              "workflow": "core-ci",
-              "job": "core-ci",
-              "test": "AndroidEmulatorDiscoverWishlistProofTest/navidromeControl"
-            }
-          ],
-          "reason": "The Search page these cells were first proven on is gone (its last device run is recorded in docs/evidence/discover-wishlist-clients.md). Search now lists albums the server doesn't have under its own results. The device proof runs in core-ci's discover-wishlist-android on workflow_dispatch; the Robolectric tests run in every core-ci.",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
           "promotion_condition": {
             "status": "blocked",
-            "blocked_on": "android-search-missing-from-server-end-to-end",
-            "reason": "No Android test drives Search from the typed query through a server's searchDulcetDiscover answer to the rows under its results."
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
           }
         },
         "androidtv": {
@@ -7319,75 +7502,30 @@
       ],
       "platforms": {
         "macos": {
-          "status": "shipped",
-          "reason": "Native disposable-server proof executed locally; source, counts, fixture effects and limitations are recorded in docs/evidence/discover-shelves-integration.md. Hosted CI repeats the exact shelf inventory.",
-          "evidence": [
-            {
-              "observes": "Native Discover shows independently loaded shelves, explicit paging, source-aware wishes and a positive Navidrome absence control.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetMacDiscoverWishlistAppTest/testDiscoverShelvesMixedPagingAndShelfWish"
-            }
-          ]
+          "status": "partial",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
+          }
         },
         "ios": {
           "status": "partial",
-          "reason": "The shell and proof compile, but the iPhone and iPad shelf cases have never executed. Hosted apple-ci must pass the exact shelf inventory before this cell can be shipped. See docs/evidence/discover-shelves-integration.md.",
-          "evidence": [
-            {
-              "observes": "Prepared native proof, not yet executed: Native Discover shows independently loaded shelves, explicit paging, source-aware wishes and a positive Navidrome absence control.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistUITests/testIPhoneDiscoverShelvesLargestTextPagesAndSources"
-            }
-          ],
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
           "promotion_condition": {
-            "status": "named",
-            "targets": [
-              {
-                "kind": "job",
-                "workflow": "apple-ci",
-                "name": "discover-wishlist-iphone"
-              },
-              {
-                "kind": "test",
-                "name": "DulcetDiscoverWishlistUITests/testIPhoneDiscoverShelvesLargestTextPagesAndSources"
-              },
-              {
-                "kind": "test",
-                "name": "DulcetDiscoverWishlistUITests/testDiscoverShelvesEmptyCachedFailureAndNavidrome"
-              }
-            ]
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
           }
         },
         "ipados": {
           "status": "partial",
-          "reason": "The shell and proof compile, but the iPhone and iPad shelf cases have never executed. Hosted apple-ci must pass the exact shelf inventory before this cell can be shipped. See docs/evidence/discover-shelves-integration.md.",
-          "evidence": [
-            {
-              "observes": "Prepared native proof, not yet executed: Native Discover shows independently loaded shelves, explicit paging, source-aware wishes and a positive Navidrome absence control.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistIPadUITests/testIPadDiscoverShelvesSidebarCompactResizeAndBack"
-            }
-          ],
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
           "promotion_condition": {
-            "status": "named",
-            "targets": [
-              {
-                "kind": "job",
-                "workflow": "apple-ci",
-                "name": "discover-wishlist-ipad"
-              },
-              {
-                "kind": "test",
-                "name": "DulcetDiscoverWishlistIPadUITests/testIPadDiscoverShelvesSidebarCompactResizeAndBack"
-              },
-              {
-                "kind": "test",
-                "name": "DulcetDiscoverWishlistIPadUITests/testDiscoverShelvesEmptyCachedFailureAndNavidrome"
-              }
-            ]
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
           }
         },
         "tvos": {
@@ -7395,16 +7533,13 @@
           "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
         },
         "android": {
-          "status": "shipped",
-          "reason": "Native disposable-server proof executed locally; source, counts, fixture effects and limitations are recorded in docs/evidence/discover-shelves-integration.md. Hosted CI repeats the exact shelf inventory.",
-          "evidence": [
-            {
-              "observes": "Native Discover shows independently loaded shelves, explicit paging, source-aware wishes and a positive Navidrome absence control.",
-              "workflow": "core-ci",
-              "job": "core-ci",
-              "test": "AndroidEmulatorDiscoverWishlistProofTest/shelvesRoutesAndSourceWishes"
-            }
-          ]
+          "status": "partial",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
+          }
         },
         "androidtv": {
           "status": "planned",
@@ -7423,71 +7558,29 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "evidence": [
-            {
-              "observes": "The native artist and album pages expose editions and tracks, page results and route held music through its scoped local reference.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetMacDiscoverWishlistAppTest/testEverywhereQueryPagesAndHeldRouting"
-            },
-            {
-              "observes": "Public playlist lists and pages preserve source positions and duplicate recordings; missing recording metadata has no wish action, and playlist wishes retain their source.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetMacDiscoverWishlistAppTest/testDiscoverPublicPlaylistPositionsWishKeyboardAndResize"
-            }
-          ],
-          "reason": "All six hosted app XCTest identities pass in apple-ci run 40186168478, discover-wishlist-macos job 121147327611, on source 375b991d and arm64 macOS 26.6.2 (25G83), with 25 captures and acknowledged fixture effects. Finalized xcresult and XML agree on six passes with zero failures, errors or skips. SQL/session restart, positive Navidrome control, scope limits and final-head confirmation requirements are recorded in docs/evidence/discover-wishlist-clients.md. Step 3 adds public playlist metadata and source-aware wishes. Local native shelf proof executed; see docs/evidence/discover-shelves-integration.md.",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
           "promotion_condition": {
             "status": "blocked",
-            "blocked_on": "discover-native-completeness-matrix",
-            "reason": "Public playlist pages are locally proven. The remaining native partial and unknown album completeness matrix still needs explicit proof before this combined pages cell can be shipped."
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
           }
         },
         "ios": {
           "status": "partial",
-          "evidence": [
-            {
-              "observes": "The native artist and album pages expose editions and tracks, page results and route held music through its scoped local reference.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistUITests/testEverywhereQueryPagesAndHeldRouting"
-            },
-            {
-              "observes": "Prepared native proof, not yet executed: Public playlist lists and pages preserve source positions and duplicate recordings; missing recording metadata has no wish action, and playlist wishes retain their source.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistUITests/testIPhoneDiscoverShelvesLargestTextPagesAndSources"
-            }
-          ],
-          "reason": "All five native XCUITest identities pass in apple-ci run 40186168478, discover-wishlist-iphone job 121147327659, on source 375b991d and iPhone 17, iOS 26.5 (23F77), with 23 captures and acknowledged fixture effects. Finalized xcresult and XML agree on five passes with zero failures, errors or skips. The native player bar, consent Cancel and VoiceOver label, process relaunch, positive Navidrome control, scope limits and final-head confirmation requirements are recorded in docs/evidence/discover-wishlist-clients.md. Step 3 adds public playlist metadata and source-aware wishes. Shelf proof sources compile; hosted native execution remains pending. See docs/evidence/discover-shelves-integration.md.",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
           "promotion_condition": {
             "status": "blocked",
-            "blocked_on": "discover-hosted-playlist-proof-and-native-completeness-matrix",
-            "reason": "Hosted iPhone and iPad shelf and playlist cases must execute, and native partial and unknown album completeness states need explicit proof before this combined pages cell can be shipped."
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
           }
         },
         "ipados": {
           "status": "partial",
-          "evidence": [
-            {
-              "observes": "The native artist and album pages expose editions and tracks, page results and route held music through its scoped local reference.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistIPadUITests/testEverywhereQueryPagesAndHeldRouting"
-            },
-            {
-              "observes": "Prepared native proof, not yet executed: Public playlist lists and pages preserve source positions and duplicate recordings; missing recording metadata has no wish action, and playlist wishes retain their source.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistIPadUITests/testIPadDiscoverShelvesSidebarCompactResizeAndBack"
-            }
-          ],
-          "reason": "All five native XCUITest identities pass in apple-ci run 40186168478, discover-wishlist-ipad job 121149529146, on source 375b991d and iPad (A16), iOS 26.5 (23F77), with 26 captures and acknowledged fixture effects. Finalized xcresult and XML agree on five passes with zero failures, errors or skips. The explicit sidebar, held album, actual compact-window transition and Back/pending-intent retention, native player bar, process relaunch, positive Navidrome control and promotion limits are recorded in docs/evidence/discover-wishlist-clients.md. Step 3 adds public playlist metadata and source-aware wishes. Shelf proof sources compile; hosted native execution remains pending. See docs/evidence/discover-shelves-integration.md.",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
           "promotion_condition": {
             "status": "blocked",
-            "blocked_on": "discover-hosted-playlist-proof-and-native-completeness-matrix",
-            "reason": "Hosted iPhone and iPad shelf and playlist cases must execute, and native partial and unknown album completeness states need explicit proof before this combined pages cell can be shipped."
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
           }
         },
         "tvos": {
@@ -7496,19 +7589,11 @@
         },
         "android": {
           "status": "partial",
-          "evidence": [
-            {
-              "observes": "Public playlist lists and pages preserve source positions and duplicate recordings; missing recording metadata has no wish action, and playlist wishes retain their source.",
-              "workflow": "core-ci",
-              "job": "core-ci",
-              "test": "AndroidEmulatorDiscoverWishlistProofTest/shelvesRoutesAndSourceWishes"
-            }
-          ],
-          "reason": "On a device against the disposable server, Discover opens its artist, partial-album and public playlist pages. The Search page these cells were first proven on is gone (its last device run is recorded in docs/evidence/discover-wishlist-clients.md). Step 3 adds public playlist metadata and source-aware wishes; see docs/evidence/discover-shelves-integration.md.",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
           "promotion_condition": {
             "status": "blocked",
-            "blocked_on": "discover-native-completeness-matrix",
-            "reason": "Public playlist pages are locally proven. The remaining native partial and unknown album completeness matrix still needs explicit proof before this combined pages cell can be shipped."
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
           }
         },
         "androidtv": {
@@ -7527,68 +7612,44 @@
       ],
       "platforms": {
         "macos": {
-          "status": "shipped",
-          "evidence": [
-            {
-              "observes": "An offline wish survives closing and recreating the production session and SQL store inside the app host; lost receipt A is removed through a scan and replay, and new B survives another old-A reply.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetMacDiscoverWishlistAppTest/testOfflineWishRelaunchRemoveAndScanArrival"
-            }
-          ],
-          "reason": "All six hosted app XCTest identities pass in apple-ci run 40186168478, discover-wishlist-macos job 121147327611, on source 375b991d and arm64 macOS 26.6.2 (25G83), with 25 captures and acknowledged fixture effects. Finalized xcresult and XML agree on six passes with zero failures, errors or skips. SQL/session restart, positive Navidrome control, scope limits and final-head confirmation requirements are recorded in docs/evidence/discover-wishlist-clients.md."
+          "status": "partial",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
+          }
         },
         "ios": {
-          "status": "shipped",
-          "evidence": [
-            {
-              "observes": "An offline wish survives terminating and relaunching the native app; lost receipt A is removed through a scan and replay, and new B survives another old-A reply.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistUITests/testOfflineWishRelaunchRemoveAndScanArrival"
-            }
-          ],
-          "reason": "All five native XCUITest identities pass in apple-ci run 40186168478, discover-wishlist-iphone job 121147327659, on source 375b991d and iPhone 17, iOS 26.5 (23F77), with 23 captures and acknowledged fixture effects. Finalized xcresult and XML agree on five passes with zero failures, errors or skips. The native player bar, consent Cancel and VoiceOver label, process relaunch, positive Navidrome control, scope limits and final-head confirmation requirements are recorded in docs/evidence/discover-wishlist-clients.md."
+          "status": "partial",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
+          }
         },
         "ipados": {
-          "status": "shipped",
-          "evidence": [
-            {
-              "observes": "An offline wish survives terminating and relaunching the native app; lost receipt A is removed through a scan and replay, and new B survives another old-A reply.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistIPadUITests/testOfflineWishRelaunchRemoveAndScanArrival"
-            }
-          ],
-          "reason": "All five native XCUITest identities pass in apple-ci run 40186168478, discover-wishlist-ipad job 121149529146, on source 375b991d and iPad (A16), iOS 26.5 (23F77), with 26 captures and acknowledged fixture effects. Finalized xcresult and XML agree on five passes with zero failures, errors or skips. The explicit sidebar, held album, actual compact-window transition and Back/pending-intent retention, native player bar, process relaunch, positive Navidrome control and promotion limits are recorded in docs/evidence/discover-wishlist-clients.md."
+          "status": "partial",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
+          }
         },
         "tvos": {
           "status": "planned",
           "reason": "Server contracts and fixture evidence are in docs/evidence/discover-wishlist-server.md. Core transport, native reader/outbox and this app surface belong to later Discover/Wishlist lanes; no app support is claimed from server tests."
         },
         "android": {
-          "status": "shipped",
-          "evidence": [
-            {
-              "observes": "On a device against the disposable server, a wish made offline from a Discover shelf shows Not synced yet, reaches the server after reconnect with its shelf as the source, and a playlist entry's wish reaches it with the playlist as the source.",
-              "workflow": "core-ci",
-              "job": "core-ci",
-              "test": "AndroidEmulatorDiscoverWishlistProofTest/shelvesRoutesAndSourceWishes"
-            },
-            {
-              "observes": "On a device, one account's pending wish never shows in or is sent as a second account, is still there on switching back, and is not sent once the address belongs to a different server.",
-              "workflow": "core-ci",
-              "job": "core-ci",
-              "test": "AndroidEmulatorDiscoverWishlistProofTest/accountSwitchIdentityFence"
-            },
-            {
-              "observes": "Remove in a Wishlist row's menu removes that wish, and still does when the row leaves the screen before the removal is stored; a Robolectric composition over a fake source.",
-              "workflow": "core-ci",
-              "job": "core-ci",
-              "test": "PhoneWishlistTest/tappedRemoveSurvivesWishlistRowDisposalBeforeEnqueue"
-            }
-          ],
-          "reason": "The Search page these cells were first proven on is gone (its last device run is recorded in docs/evidence/discover-wishlist-clients.md). A lost receipt, a re-add after removal and an add racing its removal are no longer driven on a device. The device proof runs in core-ci's discover-wishlist-android on workflow_dispatch; the Robolectric tests run in every core-ci."
+          "status": "partial",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
+          }
         },
         "androidtv": {
           "status": "planned",
@@ -7607,53 +7668,29 @@
       "platforms": {
         "macos": {
           "status": "partial",
-          "evidence": [
-            {
-              "observes": "Native Wishlist shows the same durable pending intent after production session and SQL recreation, then the scanned Arrived result; removal preserves library membership.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetMacDiscoverWishlistAppTest/testOfflineWishRelaunchRemoveAndScanArrival"
-            }
-          ],
-          "reason": "All six hosted app XCTest identities pass in apple-ci run 40186168478, discover-wishlist-macos job 121147327611, on source 375b991d and arm64 macOS 26.6.2 (25G83), with 25 captures and acknowledged fixture effects. Finalized xcresult and XML agree on six passes with zero failures, errors or skips. SQL/session restart, positive Navidrome control, scope limits and final-head confirmation requirements are recorded in docs/evidence/discover-wishlist-clients.md.",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
           "promotion_condition": {
             "status": "blocked",
-            "blocked_on": "wishlist-native-state-filter-matrix",
-            "reason": "The five-state, note/time, unknown, error, history and Discover-off filter matrix still needs native proof."
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
           }
         },
         "ios": {
           "status": "partial",
-          "evidence": [
-            {
-              "observes": "Native Wishlist shows the same durable pending intent after process relaunch, then the scanned Arrived result; removal preserves library membership.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistUITests/testOfflineWishRelaunchRemoveAndScanArrival"
-            }
-          ],
-          "reason": "All five native XCUITest identities pass in apple-ci run 40186168478, discover-wishlist-iphone job 121147327659, on source 375b991d and iPhone 17, iOS 26.5 (23F77), with 23 captures and acknowledged fixture effects. Finalized xcresult and XML agree on five passes with zero failures, errors or skips. The native player bar, consent Cancel and VoiceOver label, process relaunch, positive Navidrome control, scope limits and final-head confirmation requirements are recorded in docs/evidence/discover-wishlist-clients.md.",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
           "promotion_condition": {
             "status": "blocked",
-            "blocked_on": "wishlist-native-state-filter-matrix",
-            "reason": "The five-state, note/time, unknown, error, history and Discover-off filter matrix still needs native proof."
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
           }
         },
         "ipados": {
           "status": "partial",
-          "evidence": [
-            {
-              "observes": "Native Wishlist shows the same durable pending intent after process relaunch, then the scanned Arrived result; removal preserves library membership.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistIPadUITests/testOfflineWishRelaunchRemoveAndScanArrival"
-            }
-          ],
-          "reason": "All five native XCUITest identities pass in apple-ci run 40186168478, discover-wishlist-ipad job 121149529146, on source 375b991d and iPad (A16), iOS 26.5 (23F77), with 26 captures and acknowledged fixture effects. Finalized xcresult and XML agree on five passes with zero failures, errors or skips. The explicit sidebar, held album, actual compact-window transition and Back/pending-intent retention, native player bar, process relaunch, positive Navidrome control and promotion limits are recorded in docs/evidence/discover-wishlist-clients.md.",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
           "promotion_condition": {
             "status": "blocked",
-            "blocked_on": "wishlist-native-state-filter-matrix",
-            "reason": "The five-state, note/time, unknown, error, history and Discover-off filter matrix still needs native proof."
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
           }
         },
         "tvos": {
@@ -7662,25 +7699,11 @@
         },
         "android": {
           "status": "partial",
-          "evidence": [
-            {
-              "observes": "The phone's Wishlist names wanted, requested, searching, unavailable and fulfilled wishes Wanted, Requested, Searching, Not found and Arrived; a Robolectric composition over a fake source.",
-              "workflow": "core-ci",
-              "job": "core-ci",
-              "test": "PhoneWishlistTest/fiveStatesHaveTheApprovedLabels"
-            },
-            {
-              "observes": "On a device, a wish made offline shows Not synced yet in the Wishlist.",
-              "workflow": "core-ci",
-              "job": "core-ci",
-              "test": "AndroidEmulatorDiscoverWishlistProofTest/accountSwitchIdentityFence"
-            }
-          ],
-          "reason": "The Search page these cells were first proven on is gone (its last device run is recorded in docs/evidence/discover-wishlist-clients.md). The device proof runs in core-ci's discover-wishlist-android on workflow_dispatch; the Robolectric tests run in every core-ci.",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
           "promotion_condition": {
             "status": "blocked",
-            "blocked_on": "wishlist-native-state-filter-matrix",
-            "reason": "The five-state, note/time, unknown, error, history and Discover-off filter matrix still needs native proof."
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
           }
         },
         "androidtv": {
@@ -7699,40 +7722,31 @@
       ],
       "platforms": {
         "macos": {
-          "status": "shipped",
-          "evidence": [
-            {
-              "observes": "The fixture completes the tagged scan, the native app refreshes B to Arrived and opens its exact existing local item, and removal retains My Library membership.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetMacDiscoverWishlistAppTest/testOfflineWishRelaunchRemoveAndScanArrival"
-            }
-          ],
-          "reason": "All six hosted app XCTest identities pass in apple-ci run 40186168478, discover-wishlist-macos job 121147327611, on source 375b991d and arm64 macOS 26.6.2 (25G83), with 25 captures and acknowledged fixture effects. Finalized xcresult and XML agree on six passes with zero failures, errors or skips. SQL/session restart, positive Navidrome control, scope limits and final-head confirmation requirements are recorded in docs/evidence/discover-wishlist-clients.md."
+          "status": "partial",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
+          }
         },
         "ios": {
-          "status": "shipped",
-          "evidence": [
-            {
-              "observes": "The fixture completes the tagged scan, the native app refreshes B to Arrived and opens its exact existing local item, and removal retains My Library membership.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistUITests/testOfflineWishRelaunchRemoveAndScanArrival"
-            }
-          ],
-          "reason": "All five native XCUITest identities pass in apple-ci run 40186168478, discover-wishlist-iphone job 121147327659, on source 375b991d and iPhone 17, iOS 26.5 (23F77), with 23 captures and acknowledged fixture effects. Finalized xcresult and XML agree on five passes with zero failures, errors or skips. The native player bar, consent Cancel and VoiceOver label, process relaunch, positive Navidrome control, scope limits and final-head confirmation requirements are recorded in docs/evidence/discover-wishlist-clients.md."
+          "status": "partial",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
+          }
         },
         "ipados": {
-          "status": "shipped",
-          "evidence": [
-            {
-              "observes": "The fixture completes the tagged scan, the native app refreshes B to Arrived and opens its exact existing local item, and removal retains My Library membership.",
-              "workflow": "apple-ci",
-              "job": "apple-ci",
-              "test": "DulcetDiscoverWishlistIPadUITests/testOfflineWishRelaunchRemoveAndScanArrival"
-            }
-          ],
-          "reason": "All five native XCUITest identities pass in apple-ci run 40186168478, discover-wishlist-ipad job 121149529146, on source 375b991d and iPad (A16), iOS 26.5 (23F77), with 26 captures and acknowledged fixture effects. Finalized xcresult and XML agree on five passes with zero failures, errors or skips. The explicit sidebar, held album, actual compact-window transition and Back/pending-intent retention, native player bar, process relaunch, positive Navidrome control and promotion limits are recorded in docs/evidence/discover-wishlist-clients.md."
+          "status": "partial",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
+          }
         },
         "tvos": {
           "status": "planned",
@@ -7740,19 +7754,11 @@
         },
         "android": {
           "status": "partial",
-          "evidence": [
-            {
-              "observes": "A fulfilled wish reads Arrived in the phone's Wishlist and its menu opens the exact library item, adding nothing itself; a Robolectric composition over a fake source.",
-              "workflow": "core-ci",
-              "job": "core-ci",
-              "test": "PhoneWishlistTest/fulfilledArrivalRoutesLocalItemWithoutClientAdd"
-            }
-          ],
-          "reason": "The Search page these cells were first proven on is gone (its last device run is recorded in docs/evidence/discover-wishlist-clients.md). PhoneWishlistIntegrationTest/fulfilledArrivalRoutesLocalItemWithoutClientAdd drives a real scan, fulfilment and My Library membership through the production reader, but it is opt-in and no core-ci job runs it.",
+          "reason": "The app test that proved this went away with its nightly job on 2026-12-24. What the server answers and what the core makes of it stay covered in core-ci; the screens are looked at before a release.",
           "promotion_condition": {
             "status": "blocked",
-            "blocked_on": "android-wish-arrival-not-executed-in-core-ci",
-            "reason": "No test core-ci runs takes an Android wish through a server scan to Arrived and My Library."
+            "blocked_on": "dated-look-at-the-screens-in-docs-evidence",
+            "reason": "Promote after a look at these screens in a test build is written down in docs/evidence with its date and commit."
           }
         },
         "androidtv": {

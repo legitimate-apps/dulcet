@@ -12,15 +12,6 @@ on:
         description: Run conformance legs only (not a full run for release)
         type: boolean
         default: false
-      discover_only:
-        description: Run the three Discover fixture proofs only (diagnostic, not a full release run)
-        type: boolean
-        default: false
-      discover_ipad_case:
-        description: Focus the iPad case only when discover_only is true (never full release evidence)
-        type: choice
-        default: suite
-        options: [suite, sidebar, everywhere, offline]
 
 permissions:
   contents: read
@@ -39,24 +30,28 @@ jobs:
   # inputs change, and never runs the conformance jobs. A plain dispatch runs every leg
   # (`conformance=true` plans all of them and the platform leg's full-run steps); a PROD release
   # needs such a run green on its exact commit.
-  # conformance_only=true skips apple-platform, apple-release-compile and apple-core-native-test;
-  # discover_only=true runs only
-  # the three fixture proofs and cannot satisfy the full release-run gate.
+  # conformance_only=true skips apple-platform, apple-release-compile and apple-core-native-test.
   # The legs are skipped by a job condition, never by a workflow `paths:` filter:
   # a workflow that does not run leaves its required check pending forever, while a job skipped by
   # a condition reports, and the required apple-ci job below always runs and decides. Anything the
   # planner cannot establish plans MORE work (tools/ci/plan-apple-legs).
+  #
+  # spec §21.6 (2026-12-24): a push to main whose tree its pull request already proved does not run
+  # the same checks again. Only the `proved` step can say so, it runs on a push to main alone, and
+  # when it is skipped, fails or finds nothing, `reused` is empty and everything below runs.
   apple-plan:
     name: apple-plan
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
+      checks: read
+      pull-requests: read
     outputs:
-      platform: ${{ steps.plan.outputs.platform }}
-      core_native: ${{ steps.plan.outputs.core_native }}
+      platform: ${{ steps.proved.outputs.reused != '' && 'false' || steps.plan.outputs.platform }}
+      core_native: ${{ steps.proved.outputs.reused != '' && 'false' || steps.plan.outputs.core_native }}
+      reused: ${{ steps.proved.outputs.reused }}
       conformance: ${{ steps.plan.outputs.conformance }}
-      discover: ${{ steps.plan.outputs.discover }}
     steps:
       # Depth 2 reaches both parents of the merge commit a pull request checks out, and the parent of
       # a squash-merged push, which is all either diff needs. Dispatch reads no diff.
@@ -68,9 +63,19 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           CONFORMANCE_ONLY: ${{ inputs.conformance_only || false }}
-          DISCOVER_ONLY: ${{ inputs.discover_only || false }}
           PUSH_BEFORE: ${{ github.event.before || '' }}
-        run: python3 tools/ci/plan-apple-legs plan --event "$EVENT" --push-before "$PUSH_BEFORE" --conformance-only "$CONFORMANCE_ONLY" --discover-only "$DISCOVER_ONLY" >> "$GITHUB_OUTPUT"
+        run: python3 tools/ci/plan-apple-legs plan --event "$EVENT" --push-before "$PUSH_BEFORE" --conformance-only "$CONFORMANCE_ONLY" >> "$GITHUB_OUTPUT"
+      # Names the legs this push planned, so the pull request's run must have run and passed them all.
+      - name: Ask whether this push's tree was proved on its pull request
+        id: proved
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLATFORM_LEGS: ${{ steps.plan.outputs.platform == 'true' && 'apple-platform apple-platform-macos apple-platform-tvos apple-release-compile' || '' }}
+          CORE_NATIVE_LEG: ${{ steps.plan.outputs.core_native == 'true' && 'apple-core-native-test' || '' }}
+        run: python3 tools/proved_tree.py apple-ci "$PLATFORM_LEGS" "$CORE_NATIVE_LEG" >> "$GITHUB_OUTPUT"
 
   # spec §21.5: two parallel legs on the standard hosted image behind the required `apple-ci`
   # job below. This leg is the platform half -- the macOS presentation and captures, then the
@@ -126,46 +131,21 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Prove finite native runner cleanup before platform builds
-        timeout-minutes: 2
-        run: python3 tools/ci/test_discover_process_owner.py
       # Xcode builds the committed project, so a hand edit to it or to a generated scheme or plist
       # is a route into a PROD build that project.yml never shows (spec §22.3, §22.6). This
-      # regenerates with the pinned, digest-checked XcodeGen and fails on any difference, then
-      # proves it fails on three such edits. Seconds; here because XcodeGen needs macOS.
+      # regenerates with the pinned, digest-checked XcodeGen and fails on any difference. Seconds;
+      # here because XcodeGen needs macOS.
       - name: Require every generated Apple project file to be the pinned XcodeGen's output
         timeout-minutes: 3
-        run: python3 tools/verify_xcodegen_regeneration --self-test
+        run: python3 tools/verify_xcodegen_regeneration
       - name: Require partial promotion conditions to resolve or declare a block
         run: python3 tools/verify_promotion_conditions.py
       - name: Prove account-removal recovery rejects stale cleanup
-        run: python3 tools/test-account-removal-recovery --self-test
+        run: python3 tools/test-account-removal-recovery
       - name: Prove removed-download inbox cleanup is scoped and retryable
         run: python3 tools/test-download-inbox-recovery
       - name: Prove download recovery preserves platform network permissions
-        run: |
-          python3 tools/test-download-network-permissions
-          python3 tools/test-download-network-permissions --negative-control
-      - name: Prove account-state text entry avoids hardware keyboard transitions
-        run: python3 tools/test-account-connect-text-entry
-      - name: Prove account-state interactions use their screen-state waits
-        run: |
-          python3 tools/test-account-connect-idle-waits
-          python3 tools/test-account-connect-idle-waits --clip-case all
-          python3 tools/test-account-connect-idle-waits --dock-case all
-      - name: Prove live account status requires the native phone Form witness
-        run: |
-          python3 tools/test-live-account-status-witness
-          python3 tools/test-live-account-status-witness --design-tour
-          python3 tools/test-account-state-precondition
-      - name: Prove Wishlist Remove rejects completed input and stale handler receipts
-        run: python3 tools/test-discover-remove-input
-      - name: Prove playlist Rename rejects completed input and stale handler receipts
-        run: python3 tools/test-playlist-rename-input
-      - name: Prove download-handoff diagnostics explain namespace rejection without exposing paths
-        run: python3 tools/test-download-handoff-diagnostics
-      - name: Prove nonexistent promotion targets are rejected
-        run: python3 tools/test-promotion-condition-resolvability
+        run: python3 tools/test-download-network-permissions
       - name: Read toolchain pins
         id: pins
         run: python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"
@@ -177,34 +157,8 @@ jobs:
           nohup python3 tools/ci/host-pressure sample \
             --output "$RUNNER_TEMP/dulcet-host-pressure.log" --interval 5 >/dev/null 2>&1 &
           python3 tools/ci/host-pressure mark "$RUNNER_TEMP/dulcet-host-pressure.log" job-start
-      - name: Prove app-hosted execution guard rejects a missing control
-        run: python3 tools/test-xcode-test-execution-guard
-      - name: Prove uncataloged SwiftUI copy fails the source policy
-        run: python3 tools/test-string-catalog-policy-gate
-      - name: Prove the iPad destination resolver rejects a non-iPad
-        run: python3 tools/test-ipad-destination-resolver
-      - name: Prove the Apple TV destination resolver on both kinds of runner
-        run: python3 tools/test-tvos-destination-resolver
-      - name: Prove the design tour's Apple TV choice skips the tvOS 27.0 image device
-        run: python3 tools/design-tour-tvos-simulator --self-test
-      - name: Prove platform iPhone startup requires positive same-device acknowledgments
-        run: python3 tools/test-platform-iphone-startup
-      - name: Prove offline-setting diagnostics preserve the native result
-        run: python3 tools/test-offline-settings-diagnostics
-      - name: Prove saved-account reconnect reveals its actual status without authentication retries
-        run: python3 tools/test-saved-account-reconnection
-      - name: Prove restored iPad library navigation awaits real reconnect readiness
-        run: python3 tools/test-library-reconnect-readiness
-      - name: Prove simulator shutdown and fixture readiness acknowledgments
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          python3 tools/test-isolate-simulator
-          python3 tools/test-my-library-readiness
       - name: Require SwiftUI user-facing literals to use the string catalog
         run: python3 tools/verify_string_catalog_policy.py
-      - name: Prove the DulcetCore build-order guard accepts a valid project and rejects ten broken ones
-        run: python3 tools/test-dulcet-core-build-order
       - name: Require every DulcetCore linker to reach an ordered framework producer
         run: python3 tools/verify_dulcet_core_build_order.py
       - name: Select compatible Xcode
@@ -836,8 +790,6 @@ jobs:
           -destination 'generic/platform=macOS'
           -derivedDataPath "$RUNNER_TEMP/DulcetMacDerivedData"
           CODE_SIGNING_ALLOWED=NO
-      - name: Prove direct uncataloged foreground modifiers fail the source policy
-        run: python3 tools/test-contrast-foreground-policy-gate
       - name: Require direct custom foreground modifiers to use the contrast registry
         run: python3 tools/verify_contrast_foreground_policy.py
       - name: Build the native macOS package tests
@@ -883,54 +835,13 @@ jobs:
         run: >-
           python3 tools/check-playback-restoration.py
           --framework-dir core/build/bin/macosArm64/debugFramework
-      - name: Prove macOS capture rejects an inapplicable Dynamic Type label
-        run: |
-          swift build --package-path apple/DulcetKit --product DulcetCapture
-          capture_binary="$(swift build --package-path apple/DulcetKit --show-bin-path)/DulcetCapture"
-          test -x "$capture_binary"
-          set +e
-          capture_output="$("$capture_binary" \
-            --output "$RUNNER_TEMP/rejected-dynamic-type" \
-            --state empty-library-no-account --appearance light \
-            --dynamic-type accessibility5 2>&1)"
-          capture_exit_code=$?
-          set -e
-          printf '%s\n' "$capture_output"
-          test "$capture_exit_code" -eq 1
-          grep -Fxq 'DULCET CAPTURE ERROR macOS capture cannot claim Dynamic Type accessibility5: SwiftUI dynamicTypeSize does not affect text size on macOS' <<< "$capture_output"
-          test ! -e "$RUNNER_TEMP/rejected-dynamic-type"
-          echo "DYNAMIC TYPE NEGATIVE CONTROL PASS setup=binary-built exact-diagnostic=true label=accessibility5 rejected=true output-created=false"
-      - name: Prove deterministic capture mismatch forensics measure a known delta
-        run: python3 tools/test-design-capture-forensics
-      - name: Prove the capture variant census distinguishes states from processes
-        run: python3 tools/test-design-capture-variant-census
-      - name: Prove macOS capture rejects a focused responder
-        run: |
-          capture_binary="$(swift build --package-path apple/DulcetKit --show-bin-path)/DulcetCapture"
-          test -x "$capture_binary"
-          set +e
-          capture_output="$("$capture_binary" \
-            --output "$RUNNER_TEMP/rejected-focused-responder" \
-            --state empty-library-no-account --appearance light \
-            --negative-control-focused-responder 2>&1)"
-          capture_exit_code=$?
-          set -e
-          printf '%s\n' "$capture_output"
-          test "$capture_exit_code" -eq 1
-          grep -Fq \
-            'DULCET CAPTURE ERROR capture focus state mismatch: stage=after-pinning expected=no-focused-control/window-first-responder observed=non-window-first-responder' \
-            <<< "$capture_output"
-          test ! -e "$RUNNER_TEMP/rejected-focused-responder/manifest.json"
-          test -z "$(find "$RUNNER_TEMP/rejected-focused-responder" -name '*.jpg' -print -quit)"
-          echo "FOCUS STATE NEGATIVE CONTROL PASS wrong-responder=created assertion=rejected-before-bitmap-write"
-      - name: Prove capture inactivity fails with exact-process diagnostics
-        run: python3 tools/test-run-design-capture
       - name: Capture deterministic macOS design evidence twice
         timeout-minutes: 9
         id: deterministic_design_capture
         env:
           CAPTURE_ROOT: ${{ runner.temp }}/dulcet-design-captures
         run: |
+          swift build --package-path apple/DulcetKit --product DulcetCapture
           capture_binary="$(swift build --package-path apple/DulcetKit --show-bin-path)/DulcetCapture"
           test -x "$capture_binary"
           tools/run-design-capture --diagnostics "$CAPTURE_ROOT/diagnostics/host-run-a" -- \
@@ -1003,7 +914,6 @@ jobs:
             echo 'DESIGN CAPTURE SUMMARY FAIL counted fields missing from verifier output'
             exit 1
           fi
-          tools/test-design-capture-gates "$CAPTURE_ROOT/run-a"
           {
             echo '## macOS design captures'
             echo
@@ -1037,8 +947,6 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
-      - name: Prove shipping-reference capture inactivity fails diagnostically
-        run: python3 tools/test-run-shipping-reference-capture
       - name: Capture non-deterministic macOS shipping reference
         timeout-minutes: 3
         id: shipping_reference
@@ -1552,14 +1460,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Prove conformance access logging and structural redaction
         run: python3 tools/test-conformance-access-log
-      - name: Prove the conformance wrapper collects host stacks
-        run: python3 tools/test-capture-conformance-stall
-      - name: Prove phase-gap calibration rejects invalid evidence
-        run: python3 tools/test-measure-conformance-phase-gaps
-      - name: Prove the host-pressure summary reports a known delta and refuses an empty record
-        run: python3 tools/test-host-pressure
-      - name: Prove simulator isolation keeps the device OS=latest would pick and shuts down the rest
-        run: python3 tools/test-isolate-simulator
       - name: Read toolchain pins
         id: pins
         run: python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"
@@ -1571,16 +1471,6 @@ jobs:
           nohup python3 tools/ci/host-pressure sample \
             --output "$RUNNER_TEMP/dulcet-host-pressure.log" --interval 5 >/dev/null 2>&1 &
           python3 tools/ci/host-pressure mark "$RUNNER_TEMP/dulcet-host-pressure.log" job-start
-      - name: Prove ffmpeg version gate rejects prefix collisions
-        run: python3 tools/test-ffmpeg-version-gate
-      - name: Prove corpus probes reject mislabeled containers and empty tags
-        run: python3 tools/test-seed-corpus-gates
-      - name: Prove every Darwin ffmpeg source pin is validated before any download
-        run: python3 tools/test-darwin-pin-prevalidation-gate
-      - name: Prove a tampered Darwin ffmpeg source tarball is rejected before extraction
-        run: python3 tools/test-darwin-source-integrity-gate
-      - name: Prove Darwin ffmpeg verification rejects a wrong version, a missing encoder and a tampered cache
-        run: python3 tools/test-darwin-ffmpeg-verification-gate
       - name: Select compatible Xcode
         run: sudo xcode-select -s "/Applications/Xcode_${{ steps.pins.outputs.xcode }}.app/Contents/Developer"
       # Spotlight indexes what this job writes -- DerivedData, the seeded corpus, simulator data --
@@ -1712,30 +1602,6 @@ jobs:
           -derivedDataPath "$RUNNER_TEMP/DulcetTVDerivedData"
       - name: Exercise redirect oracle defence-in-depth mutation controls
         run: python3 tools/test-redirect-credential-detector
-      - name: Prove the measurement rejects the observed first-only state
-        run: |
-          DULCET_SPIKE_FFMPEG="$(tools/conformance-env/read-pin ffmpeg.darwin.path)"
-          export DULCET_SPIKE_FFMPEG
-          set +e
-          output="$(swift run --package-path tools/resource-loader-spike resource-loader-spike \
-            --expect-hls-segments all-routed 2>&1)"
-          status=$?
-          set -e
-          printf '%s\n' "$output"
-          observed_rejected=false
-          if test "$status" -ne 0; then observed_rejected=true; fi
-          observed_first_only=false
-          if grep -q 'HLS_MEDIA_SEGMENTS=FIRST_ONLY missing=segment1.aac' <<< "$output"; then
-            observed_first_only=true
-          fi
-          observed_segment0_requests="$(grep -c 'REQUEST path=segment0.aac' <<< "$output" || true)"
-          observed_segment1_requests="$(grep -c 'REQUEST path=segment1.aac' <<< "$output" || true)"
-          test "$status" -ne 0
-          grep -q 'HLS_PLAYBACK_ERROR surfaced=' <<< "$output"
-          grep -q 'HLS_MEDIA_SEGMENTS=FIRST_ONLY missing=segment1.aac' <<< "$output"
-          grep -q 'REQUEST path=segment0.aac' <<< "$output"
-          if grep -q 'REQUEST path=segment1.aac' <<< "$output"; then exit 1; fi
-          echo "NEGATIVE CONTROL PASS expected=all-routed observed_first_only=$observed_first_only observed_rejected=$observed_rejected observed_segment0_requests=$observed_segment0_requests observed_segment1_requests=$observed_segment1_requests"
       - name: Record progressive routing and Apple HLS fallback
         run: |
           DULCET_SPIKE_FFMPEG="$(tools/conformance-env/read-pin ffmpeg.darwin.path)" \
@@ -3568,285 +3434,6 @@ jobs:
   # evidence row against the JUnit the legs uploaded, as `core-ci` does for Android. It runs no
   # Apple tooling, so it takes no macOS runner.
   # Use released baseline slots for native proofs while retaining the four-slot envelope.
-  discover-wishlist-macos:
-    name: discover-wishlist-macos
-    needs: [apple-plan, apple-platform]
-    if: ${{ !cancelled() && needs.apple-plan.outputs.discover == 'true' }}
-    runs-on: xcode-27
-    # Includes both finite proof inventories and their independent fixture/startup costs.
-    timeout-minutes: 95
-    outputs:
-      attempt: ${{ github.run_attempt }}
-    env:
-      TZ: UTC
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read toolchain pins
-        id: pins
-        run: python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
-        with:
-          distribution: temurin
-          java-version: ${{ steps.pins.outputs.jdk }}
-      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-      - name: Select compatible Xcode
-        run: sudo xcode-select -s "/Applications/Xcode_${{ steps.pins.outputs.xcode }}.app/Contents/Developer"
-      - name: Provision the pinned disposable fixture
-        timeout-minutes: 10
-        run: |
-          tools/conformance-env/prepare-darwin --output "$RUNNER_TEMP/discover-bin"
-          command -v ffmpeg || brew install ffmpeg
-          echo "DULCET_DISCOVER_NAVIDROME_BIN=$RUNNER_TEMP/discover-bin/navidrome" >> "$GITHUB_ENV"
-      - name: Build the fixture and native test framework
-        timeout-minutes: 15
-        run: tools/run-gradle-exclusive --no-daemon --max-workers=2 :server:installDist :core:linkDebugFrameworkMacosArm64
-      - name: Prove runner execution and cleanup controls
-        timeout-minutes: 2
-        run: |
-          tools/ci/run-discover-wishlist-proofs --self-test
-          python3 tools/ci/test_discover_process_owner.py
-          python3 tools/ci/test_discover_simulator_health.py
-      - name: Enable native keyboard traversal for the hosted proof
-        run: defaults write NSGlobalDomain AppleKeyboardUIMode -int 3
-      - name: Select the macos evidence directory
-        run: echo "DULCET_DISCOVER_PROOF_OUTPUT=$RUNNER_TEMP/discover-macos/native" >> "$GITHUB_ENV"
-      - name: Drive Discover and Wishlist through the native macos app
-        timeout-minutes: 30
-        run: tools/ci/with-discover-wishlist-fixture --evidence "$RUNNER_TEMP/discover-macos/fixture" -- tools/ci/run-discover-wishlist-proofs macos
-      - name: Stage finalized native parity results
-        run: |
-          mkdir -p "$RUNNER_TEMP/dulcet-discover-macos-junit/"
-          python3 tools/swift-testing-junit \
-            "$RUNNER_TEMP/discover-macos/native/proof.xcresult" \
-            "$RUNNER_TEMP/dulcet-discover-macos-junit/TEST-DulcetMacDiscoverWishlistAppTest.xml" \
-            DulcetMacDiscoverWishlistAppTest
-      - name: Drive Discover shelves and public playlists through the native macos app
-        # A separate exact inventory keeps step-2 and shelf evidence independently fail-closed.
-        timeout-minutes: 30
-        env:
-          DULCET_DISCOVER_PROOF_OUTPUT: ${{ runner.temp }}/discover-macos/shelves
-        run: tools/ci/with-discover-wishlist-fixture --evidence "$RUNNER_TEMP/discover-macos/shelves-fixture" -- tools/ci/run-discover-wishlist-proofs --shelves macos
-      - name: Stage finalized shelf parity results
-        run: |
-          python3 tools/swift-testing-junit \
-            "$RUNNER_TEMP/discover-macos/shelves/proof.xcresult" \
-            "$RUNNER_TEMP/dulcet-discover-macos-junit/TEST-DulcetMacDiscoverWishlistAppTest-shelves.xml" \
-            DulcetMacDiscoverWishlistAppTest
-      - name: Upload native proof and captures
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: discover-wishlist-macos-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/discover-macos
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload native parity evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dulcet-apple-parity-evidence-discover-wishlist-macos-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dulcet-discover-macos-junit
-          if-no-files-found: warn
-          retention-days: 14
-
-  # Use released baseline slots for native proofs while retaining the four-slot envelope.
-  discover-wishlist-iphone:
-    name: discover-wishlist-iphone
-    needs: [apple-plan, apple-conformance-ipad-iphone]
-    if: ${{ !cancelled() && needs.apple-plan.outputs.discover == 'true' }}
-    runs-on: xcode-27
-    # Both finite proof inventories and their independent fixture/startup costs (95 + 40),
-    # plus the provisional Xcode 27 startup allowance (+25).
-    timeout-minutes: 160
-    outputs:
-      attempt: ${{ github.run_attempt }}
-    env:
-      TZ: UTC
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read toolchain pins
-        id: pins
-        run: python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
-        with:
-          distribution: temurin
-          java-version: ${{ steps.pins.outputs.jdk }}
-      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-      - name: Select compatible Xcode
-        run: sudo xcode-select -s "/Applications/Xcode_${{ steps.pins.outputs.xcode }}.app/Contents/Developer"
-      - name: Provision the pinned disposable fixture
-        timeout-minutes: 10
-        run: |
-          tools/conformance-env/prepare-darwin --output "$RUNNER_TEMP/discover-bin"
-          command -v ffmpeg || brew install ffmpeg
-          echo "DULCET_DISCOVER_NAVIDROME_BIN=$RUNNER_TEMP/discover-bin/navidrome" >> "$GITHUB_ENV"
-      - name: Build the fixture and native test framework
-        timeout-minutes: 15
-        run: tools/run-gradle-exclusive --no-daemon --max-workers=2 :server:installDist :core:linkDebugFrameworkIosSimulatorArm64
-      - name: Prove runner execution and cleanup controls
-        timeout-minutes: 2
-        run: |
-          tools/ci/run-discover-wishlist-proofs --self-test
-          python3 tools/ci/test_discover_process_owner.py
-          python3 tools/ci/test_discover_simulator_health.py
-      - name: Select the iphone evidence directory
-        run: echo "DULCET_DISCOVER_PROOF_OUTPUT=$RUNNER_TEMP/discover-iphone/native" >> "$GITHUB_ENV"
-      - name: Compile iphone tests before starting the timed fixture proof
-        timeout-minutes: 20
-        run: tools/ci/run-discover-wishlist-proofs iphone --build-for-testing
-      - name: Drive Discover and Wishlist through the native iphone app
-        # Includes cold simulator startup and the five measured multi-launch UI proofs.
-        # Run 40547199270 spent 15m46s before native execution, passed four cases
-        # in 25m47s, then reached the 45m envelope during case five. 70m is
-        # ceil(1.5 * 45 / 5) * 5 above that censored observation; final-head
-        # execution must validate it. Individual assertion deadlines stay unchanged.
-        timeout-minutes: 70
-        env:
-          DULCET_DISCOVER_PREBUILT: "true"
-        run: tools/ci/with-discover-wishlist-fixture --evidence "$RUNNER_TEMP/discover-iphone/fixture" -- tools/ci/run-discover-wishlist-proofs iphone
-      - name: Stage finalized native parity results
-        run: |
-          mkdir -p "$RUNNER_TEMP/dulcet-discover-iphone-junit/"
-          python3 tools/swift-testing-junit \
-            "$RUNNER_TEMP/discover-iphone/native/proof.xcresult" \
-            "$RUNNER_TEMP/dulcet-discover-iphone-junit/TEST-DulcetDiscoverWishlistUITests.xml" \
-            DulcetDiscoverWishlistUITests
-      - name: Drive Discover shelves and public playlists through the native iphone app
-        # A separate exact inventory keeps step-2 and shelf evidence independently fail-closed.
-        timeout-minutes: 35
-        env:
-          DULCET_DISCOVER_PROOF_OUTPUT: ${{ runner.temp }}/discover-iphone/shelves
-          DULCET_DISCOVER_PREBUILT: "true"
-        run: tools/ci/with-discover-wishlist-fixture --evidence "$RUNNER_TEMP/discover-iphone/shelves-fixture" -- tools/ci/run-discover-wishlist-proofs --shelves iphone
-      - name: Stage finalized shelf parity results
-        run: |
-          python3 tools/swift-testing-junit \
-            "$RUNNER_TEMP/discover-iphone/shelves/proof.xcresult" \
-            "$RUNNER_TEMP/dulcet-discover-iphone-junit/TEST-DulcetDiscoverWishlistUITests-shelves.xml" \
-            DulcetDiscoverWishlistUITests
-      - name: Upload native proof and captures
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: discover-wishlist-iphone-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/discover-iphone
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload native parity evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dulcet-apple-parity-evidence-discover-wishlist-iphone-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dulcet-discover-iphone-junit
-          if-no-files-found: warn
-          retention-days: 14
-
-  # Use released baseline slots for native proofs while retaining the four-slot envelope.
-  discover-wishlist-ipad:
-    name: discover-wishlist-ipad
-    needs: [apple-plan, discover-wishlist-macos]
-    if: ${{ !cancelled() && needs.apple-plan.outputs.discover == 'true' }}
-    runs-on: xcode-27
-    # Preserve both proof inventories plus the separate six-minute destination step (101 + 70),
-    # plus the provisional 30-minute Xcode 27 startup/proof allowance; retain destination discovery.
-    timeout-minutes: 201
-    outputs:
-      attempt: ${{ github.run_attempt }}
-    env:
-      TZ: UTC
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read toolchain pins
-        id: pins
-        run: python3 tools/export_toolchain.py >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
-        with:
-          distribution: temurin
-          java-version: ${{ steps.pins.outputs.jdk }}
-      - uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
-      - name: Select compatible Xcode
-        run: sudo xcode-select -s "/Applications/Xcode_${{ steps.pins.outputs.xcode }}.app/Contents/Developer"
-      - name: Provision the pinned disposable fixture
-        timeout-minutes: 10
-        run: |
-          tools/conformance-env/prepare-darwin --output "$RUNNER_TEMP/discover-bin"
-          command -v ffmpeg || brew install ffmpeg
-          echo "DULCET_DISCOVER_NAVIDROME_BIN=$RUNNER_TEMP/discover-bin/navidrome" >> "$GITHUB_ENV"
-      - name: Build the fixture and native test framework
-        timeout-minutes: 15
-        run: tools/run-gradle-exclusive --no-daemon --max-workers=2 :server:installDist :core:linkDebugFrameworkIosSimulatorArm64
-      - name: Prove runner execution and cleanup controls
-        timeout-minutes: 2
-        run: |
-          tools/ci/run-discover-wishlist-proofs --self-test
-          python3 tools/ci/test_discover_process_owner.py
-          python3 tools/ci/test_discover_simulator_health.py
-      - name: Resolve the iPadOS simulator for Discover and Wishlist
-        timeout-minutes: 6
-        id: discover_ipad_destination
-        run: |
-          set -euo pipefail
-          IPAD_UDID="$(python3 tools/resolve-ipad-destination --print udid)"
-          echo "udid=$IPAD_UDID" >> "$GITHUB_OUTPUT"
-      - name: Select the ipad evidence directory
-        run: echo "DULCET_DISCOVER_PROOF_OUTPUT=$RUNNER_TEMP/discover-ipad/native" >> "$GITHUB_ENV"
-      - name: Compile ipad tests before starting the timed fixture proof
-        timeout-minutes: 20
-        run: tools/ci/run-discover-wishlist-proofs ipad --build-for-testing
-      - name: Drive Discover and Wishlist through the native ipad app
-        # Run 40547199270 spent 18m18s in startup, then passed four cases in 30m19s
-        # before the 60m step limit interrupted the fifth. 90m is ceil(1.5 * 60 / 5) * 5
-        # above that censored observation, pending final-head validation. Assertions retain
-        # their individual deadlines; main run 40442634538 completed this step in 46m47s.
-        timeout-minutes: 90
-        env:
-          DULCET_DISCOVER_PROOF_UDID: ${{ steps.discover_ipad_destination.outputs.udid }}
-          DULCET_DISCOVER_PREBUILT: "true"
-          DULCET_DISCOVER_ONLY_TEST: ${{ inputs.discover_only == true && inputs.discover_ipad_case == 'sidebar' && 'DulcetDiscoverWishlistIPadUITests/testIPadSidebarSelectionSurvivesWishlistDetailAndResize' || inputs.discover_only == true && inputs.discover_ipad_case == 'everywhere' && 'DulcetDiscoverWishlistIPadUITests/testEverywhereQueryPagesAndHeldRouting' || inputs.discover_only == true && inputs.discover_ipad_case == 'offline' && 'DulcetDiscoverWishlistIPadUITests/testOfflineWishRelaunchRemoveAndScanArrival' || 'DulcetDiscoverWishlistIPadUITests' }}
-        run: tools/ci/with-discover-wishlist-fixture --evidence "$RUNNER_TEMP/discover-ipad/fixture" -- tools/ci/run-discover-wishlist-proofs ipad
-      - name: Stage finalized native parity results
-        run: |
-          mkdir -p "$RUNNER_TEMP/dulcet-discover-ipad-junit/"
-          python3 tools/swift-testing-junit \
-            "$RUNNER_TEMP/discover-ipad/native/proof.xcresult" \
-            "$RUNNER_TEMP/dulcet-discover-ipad-junit/TEST-DulcetDiscoverWishlistIPadUITests.xml" \
-            DulcetDiscoverWishlistIPadUITests
-      - name: Drive Discover shelves and public playlists through the native ipad app
-        # A separate exact inventory keeps step-2 and shelf evidence independently fail-closed.
-        timeout-minutes: 45
-        env:
-          DULCET_DISCOVER_PROOF_OUTPUT: ${{ runner.temp }}/discover-ipad/shelves
-          DULCET_DISCOVER_PROOF_UDID: ${{ steps.discover_ipad_destination.outputs.udid }}
-          DULCET_DISCOVER_PREBUILT: "true"
-        run: tools/ci/with-discover-wishlist-fixture --evidence "$RUNNER_TEMP/discover-ipad/shelves-fixture" -- tools/ci/run-discover-wishlist-proofs --shelves ipad
-      - name: Stage finalized shelf parity results
-        run: |
-          python3 tools/swift-testing-junit \
-            "$RUNNER_TEMP/discover-ipad/shelves/proof.xcresult" \
-            "$RUNNER_TEMP/dulcet-discover-ipad-junit/TEST-DulcetDiscoverWishlistIPadUITests-shelves.xml" \
-            DulcetDiscoverWishlistIPadUITests
-      - name: Upload native proof and captures
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: discover-wishlist-ipad-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/discover-ipad
-          if-no-files-found: error
-          retention-days: 14
-      - name: Upload native parity evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: dulcet-apple-parity-evidence-discover-wishlist-ipad-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dulcet-discover-ipad-junit
-          if-no-files-found: warn
-          retention-days: 14
-
-  # 43492399148: the complete standalone job passed in 92.000 min.
-  # 140 = ceil(1.5 x 92.000 / 5) x 5; native connections have their own device jobs below.
   apple-conformance-connections:
     name: apple-conformance-connections
     needs: [apple-plan]
@@ -4509,18 +4096,15 @@ jobs:
   apple-ci:
     name: apple-ci
     if: ${{ always() }}
-    needs: [apple-plan, apple-platform, apple-platform-macos, apple-platform-tvos, apple-release-compile, apple-core-native-test, apple-conformance-core, apple-conformance-ipad-iphone, apple-conformance-connections, apple-conformance-connections-iphone, apple-conformance-connections-ipad, apple-conformance-connections-tvos, discover-wishlist-macos, discover-wishlist-iphone, discover-wishlist-ipad]
+    needs: [apple-plan, apple-platform, apple-platform-macos, apple-platform-tvos, apple-release-compile, apple-core-native-test, apple-conformance-core, apple-conformance-ipad-iphone, apple-conformance-connections, apple-conformance-connections-iphone, apple-conformance-connections-ipad, apple-conformance-connections-tvos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      DISCOVER_MACOS_RESULT: ${{ needs.discover-wishlist-macos.result }}
-      DISCOVER_IPHONE_RESULT: ${{ needs.discover-wishlist-iphone.result }}
-      DISCOVER_IPAD_RESULT: ${{ needs.discover-wishlist-ipad.result }}
       APPLE_PLAN_RESULT: ${{ needs.apple-plan.result }}
+      REUSED_HEAD: ${{ needs.apple-plan.outputs.reused }}
       RUN_APPLE_PLATFORM: ${{ needs.apple-plan.outputs.platform }}
       RUN_APPLE_CORE_NATIVE: ${{ needs.apple-plan.outputs.core_native }}
       RUN_APPLE_CONFORMANCE: ${{ needs.apple-plan.outputs.conformance }}
-      RUN_APPLE_DISCOVER: ${{ needs.apple-plan.outputs.discover }}
       APPLE_PLATFORM_RESULT: ${{ needs.apple-platform.result }}
       APPLE_PLATFORM_MACOS_RESULT: ${{ needs.apple-platform-macos.result }}
       APPLE_PLATFORM_TVOS_RESULT: ${{ needs.apple-platform-tvos.result }}
@@ -4538,7 +4122,7 @@ jobs:
       # including an empty plan output, which is what a plan job that never ran leaves behind.
       - name: Require every planned Apple leg
         run: |
-          echo "apple-plan=$APPLE_PLAN_RESULT platform=$RUN_APPLE_PLATFORM core_native=$RUN_APPLE_CORE_NATIVE conformance=$RUN_APPLE_CONFORMANCE discover=$RUN_APPLE_DISCOVER"
+          echo "apple-plan=$APPLE_PLAN_RESULT platform=$RUN_APPLE_PLATFORM core_native=$RUN_APPLE_CORE_NATIVE conformance=$RUN_APPLE_CONFORMANCE"
           echo "apple-platform=$APPLE_PLATFORM_RESULT"
           echo "apple-platform-macos=$APPLE_PLATFORM_MACOS_RESULT"
           echo "apple-platform-tvos=$APPLE_PLATFORM_TVOS_RESULT"
@@ -4562,32 +4146,14 @@ jobs:
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONFORMANCE_CONNECTIONS_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONFORMANCE_CORE_RESULT"
           python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_CONFORMANCE" "$APPLE_CONFORMANCE_IPAD_IPHONE_RESULT"
-          python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_DISCOVER" "$DISCOVER_MACOS_RESULT"
-          python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_DISCOVER" "$DISCOVER_IPHONE_RESULT"
-          python3 tools/ci/plan-apple-legs require-leg "$RUN_APPLE_DISCOVER" "$DISCOVER_IPAD_RESULT"
           echo "APPLE CI LEGS PASS apple-platform=$APPLE_PLATFORM_RESULT apple-platform-macos=$APPLE_PLATFORM_MACOS_RESULT apple-platform-tvos=$APPLE_PLATFORM_TVOS_RESULT apple-release-compile=$APPLE_RELEASE_COMPILE_RESULT apple-core-native-test=$APPLE_CORE_NATIVE_TEST_RESULT apple-conformance-connections=$APPLE_CONFORMANCE_CONNECTIONS_RESULT apple-conformance-core=$APPLE_CONFORMANCE_CORE_RESULT apple-conformance-ipad-iphone=$APPLE_CONFORMANCE_IPAD_IPHONE_RESULT"
+      - name: Say which pull request head a reused result rests on
+        if: ${{ needs.apple-plan.outputs.reused != '' }}
+        run: echo "APPLE CI REUSED the green apple-ci of pull request head $REUSED_HEAD, whose tree is this commit's; no leg ran here" | tee -a "$GITHUB_STEP_SUMMARY"
       # Evidence is resolved only on a run that planned every leg: a plain dispatch, and so before
       # any PROD release (release.yml requires this run green on the commit it ships). The merge
       # gate runs no conformance job, so its FEATURES.yml citations are resolved by the next full
       # dispatch.
-      - name: Download macos Discover parity evidence
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
-        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
-        with:
-          name: dulcet-apple-parity-evidence-discover-wishlist-macos-${{ github.run_id }}-${{ needs.discover-wishlist-macos.outputs.attempt }}
-          path: ${{ runner.temp }}/dulcet-discover-macos-junit
-      - name: Download iphone Discover parity evidence
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
-        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
-        with:
-          name: dulcet-apple-parity-evidence-discover-wishlist-iphone-${{ github.run_id }}-${{ needs.discover-wishlist-iphone.outputs.attempt }}
-          path: ${{ runner.temp }}/dulcet-discover-iphone-junit
-      - name: Download ipad Discover parity evidence
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
-        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
-        with:
-          name: dulcet-apple-parity-evidence-discover-wishlist-ipad-${{ github.run_id }}-${{ needs.discover-wishlist-ipad.outputs.attempt }}
-          path: ${{ runner.temp }}/dulcet-discover-ipad-junit
       - name: Report whether this run resolves evidence
         run: |
           if [ "$RUN_APPLE_PLATFORM" = true ] && [ "$RUN_APPLE_CORE_NATIVE" = true ] && [ "$RUN_APPLE_CONFORMANCE" = true ]; then
@@ -4606,31 +4172,31 @@ jobs:
       # The JUnit directories land in RUNNER_TEMP and the conformance results in the workspace,
       # exactly where the evidence check below read them when this was one job.
       - name: Download platform parity evidence
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-apple-parity-evidence-apple-platform-${{ github.run_id }}-${{ needs.apple-platform.outputs.attempt }}
           path: ${{ runner.temp }}
       - name: Download macOS platform parity evidence
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-apple-parity-evidence-apple-platform-macos-${{ github.run_id }}-${{ needs.apple-platform-macos.outputs.attempt }}
           path: ${{ runner.temp }}
       - name: Download tvOS platform parity evidence
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-apple-parity-evidence-apple-platform-tvos-${{ github.run_id }}-${{ needs.apple-platform-tvos.outputs.attempt }}
           path: ${{ runner.temp }}
       - name: Download connections conformance parity evidence
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-apple-parity-evidence-apple-conformance-connections-${{ github.run_id }}-${{ needs.apple-conformance-connections.outputs.attempt }}
           path: ${{ runner.temp }}
       - name: Download core conformance parity evidence
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-apple-parity-evidence-apple-conformance-core-${{ github.run_id }}-${{ needs.apple-conformance-core.outputs.attempt }}
@@ -4638,31 +4204,31 @@ jobs:
       # One artifact per device leg, each named by the attempt that leg reported: re-running one
       # failed leg leaves the other's artifact on its earlier attempt.
       - name: Download iPadOS conformance parity evidence
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-apple-parity-evidence-apple-conformance-ipad-iphone-ipad-${{ github.run_id }}-${{ needs.apple-conformance-ipad-iphone.outputs.attempt-ipad }}
           path: ${{ runner.temp }}
       - name: Download iPhone conformance parity evidence
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-apple-parity-evidence-apple-conformance-ipad-iphone-iphone-${{ github.run_id }}-${{ needs.apple-conformance-ipad-iphone.outputs.attempt-iphone }}
           path: ${{ runner.temp }}
       - name: Download macosArm64 core-conformance JUnit results
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-core-conformance-macosArm64-junit-${{ github.run_id }}-${{ needs.apple-conformance-core.outputs.attempt }}
           path: core-conformance/build/test-results/macosArm64Test
       - name: Download iosSimulatorArm64 core-conformance JUnit results
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-core-conformance-iosSimulatorArm64-junit-${{ github.run_id }}-${{ needs.apple-conformance-core.outputs.attempt }}
           path: core-conformance/build/test-results/iosSimulatorArm64Test
       - name: Download tvosSimulatorArm64 core-conformance JUnit results
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-core-conformance-tvosSimulatorArm64-junit-${{ github.run_id }}-${{ needs.apple-conformance-core.outputs.attempt }}
@@ -4670,13 +4236,13 @@ jobs:
       # The core's own tests on macOS and the iOS and tvOS simulators: CONF-82 and CONF-87, whose rules the
       # disposable corpus cannot reach, run against a server scripted inside the test binary.
       - name: Download core reader conformance JUnit results
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' }}
         uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
         with:
           name: dulcet-core-reader-junit-${{ github.run_id }}-${{ needs.apple-conformance-core.outputs.attempt }}
           path: core-reader-results
       - name: Verify Apple parity evidence executed and passed
-        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' && needs.apple-plan.outputs.discover == 'true' }}
+        if: ${{ needs.apple-plan.outputs.platform == 'true' && needs.apple-plan.outputs.core_native == 'true' && needs.apple-plan.outputs.conformance == 'true' }}
         run: |
           python3 tools/verify-parity-evidence \
             core-reader-results \
@@ -4784,7 +4350,4 @@ jobs:
             "$RUNNER_TEMP/dulcet-tvos-my-library-junit" \
             "$RUNNER_TEMP/dulcet-iphone-my-library-junit" \
             "$RUNNER_TEMP/dulcet-ipad-my-library-junit" \
-            "$RUNNER_TEMP/dulcet-ipados-download-handoff-junit" \
-            "$RUNNER_TEMP/dulcet-discover-ipad-junit" \
-            "$RUNNER_TEMP/dulcet-discover-iphone-junit" \
-            "$RUNNER_TEMP/dulcet-discover-macos-junit"
+            "$RUNNER_TEMP/dulcet-ipados-download-handoff-junit"

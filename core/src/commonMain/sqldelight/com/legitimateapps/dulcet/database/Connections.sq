@@ -49,3 +49,17 @@ deleteEnrollment:
 DELETE FROM connection_enrollment WHERE server_id = ?;
 deleteRoutes:
 DELETE FROM server_route WHERE server_id = ?;
+
+-- The gate accepted a new identity for the same library. The new history counts its directory
+-- revisions afresh, so none held here may outrank them; the current routes stay the current ones.
+followIdentity {
+  UPDATE server_route SET directory_revision = CASE WHEN directory_revision =
+      (SELECT e.directory_revision FROM connection_enrollment AS e WHERE e.server_id = :server_id) THEN 0 ELSE -1 END
+    WHERE server_id = :server_id AND EXISTS (
+      SELECT 1 FROM connection_enrollment AS e WHERE e.server_id = :server_id AND e.server_identity = :old_identity);
+  UPDATE connection_enrollment SET server_identity = :new_identity, directory_revision = 0, generation = generation + 1
+    WHERE server_id = :server_id AND server_identity = :old_identity;
+}
+
+advanceGeneration:
+UPDATE connection_enrollment SET generation = generation + 1 WHERE server_id = ?;

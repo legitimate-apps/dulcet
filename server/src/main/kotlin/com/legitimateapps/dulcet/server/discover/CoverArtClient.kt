@@ -89,7 +89,7 @@ class CoverArtClient(private val http:PoliteHttp,private val cache:DiscoverCache
             // Every DNS answer is checked before selecting the pinned socket address, including
             // the configured origin. Only explicit fixture injection can admit loopback.
             if(addresses.isEmpty() || addresses.any { !publicAddress(it) && !(testingOverride() && it.isLoopbackAddress) }) throw UpstreamUnavailable()
-            val response=http.request(uri,MAX_BYTES,addresses.first())
+            val response=http.request(uri,MAX_BYTES,addresses.first(),pictureMillis=30_000)
             if(response.status !in listOf(301,302,303,307,308)) return response
             if(hop==5) throw UpstreamUnavailable()
             uri=validateRedirect(uri,response.headers["location"]?.singleOrNull() ?: throw UpstreamUnavailable())
@@ -99,8 +99,12 @@ class CoverArtClient(private val http:PoliteHttp,private val cache:DiscoverCache
     suspend fun thumbnail(groupMbid:String,edge:Int=TILE):DiscoverImage = thumbnailAt("/release-group/${canonicalMbid(groupMbid)}/front-$edge")
     /** The front image of one named release: no release-group lookup and redirect before the image. */
     suspend fun releaseThumbnail(releaseMbid:String,edge:Int=TILE):DiscoverImage = thumbnailAt("/release/${canonicalMbid(releaseMbid)}/front-$edge")
-    /** An album's or artist's picture in Deezer's catalogue. */
-    suspend fun openCover(cover:String,ofArtist:Boolean,edge:Int=TILE):DiscoverImage { require(DeezerClient.COVER.matches(cover));return thumbnailAt("/images/${if(ofArtist)"artist" else "cover"}/$cover/${edge}x$edge-000000-80-0-0.jpg",settings.deezerImagesUrl) }
+    /** An album's, artist's or playlist's picture in Deezer's catalogue. */
+    suspend fun openCover(cover:String,ofArtist:Boolean,edge:Int=TILE):DiscoverImage {
+        val name=cover.substringAfter('/');val folder=if(ofArtist)"artist" else cover.substringBefore('/',"cover")
+        require(DeezerClient.COVER.matches(name) && folder in setOf("artist","cover","playlist"))
+        return thumbnailAt("/images/$folder/$name/${edge}x$edge-000000-80-0-0.jpg",settings.deezerImagesUrl)
+    }
     private suspend fun thumbnailAt(path:String,base:String=settings.coverArtArchiveUrl):DiscoverImage {
         try {
             val cached=cache.read(CacheKey(base,path,emptyMap()),30*DiscoverCache.DAY,{ bytes ->
@@ -122,8 +126,12 @@ class DiscoverIdentity(private val db:com.legitimateapps.dulcet.server.db.Db,pri
         if(query("PRAGMA table_info(discover_identity)") { it.string("name") }.none { it=="art_release" }) execute("ALTER TABLE discover_identity ADD COLUMN art_release TEXT")
         execute("CREATE TABLE IF NOT EXISTS discover_open_cover(target TEXT PRIMARY KEY,cover TEXT NOT NULL) WITHOUT ROWID")
     } }
+    /** The albums shown last, by release group: their names find the songs elsewhere when MusicBrainz isn't there. */
+    private val shown=object:LinkedHashMap<String,DiscoverItem>(64,0.75f,true) { override fun removeEldestEntry(eldest:Map.Entry<String,DiscoverItem>)=size>2000 }
+    fun shownAlbum(groupMbid:String):DiscoverItem?=synchronized(shown) { shown[groupMbid] }
     fun register(item:DiscoverItem):DiscoverItem {
         val mbid=item.externalIds[item.kind.registryKey] ?: return item.copy(wishable=false)
+        if(item.kind==DiscoverKind.Album && !item.artist.isNullOrBlank())synchronized(shown) { shown[canonicalMbid(mbid)]=item }
         val release=item.externalIds[ListenBrainzClient.COVER_ART_RELEASE]?.let { runCatching { canonicalMbid(it) }.getOrNull() }
         // Albums always carry an artwork id (their release group has a cover). A song carries one only when
         // its source names a release with a front image; an artist only when an artist image source is configured.
@@ -151,11 +159,18 @@ class DiscoverIdentity(private val db:com.legitimateapps.dulcet.server.db.Db,pri
         if(picture!=null)execute("INSERT INTO discover_open_cover(target,cover) VALUES(?,?) ON CONFLICT(target) DO UPDATE SET cover=excluded.cover WHERE cover<>excluded.cover",target,picture)
         single("SELECT id,artwork_id FROM discover_identity WHERE kind=? AND mbid=?",DiscoverKind.Artist.wire,target) { it.string("id") to if(picture==null)null else it.string("artwork_id") }!!
     }
-    /** An artist's number in Deezer's catalogue can be an album's too, and pictures are kept by name alone. */
-    private companion object { const val OPEN_ARTIST="deezer-artist:" }
+    /** The pictures of playlists. A playlist is no item, so only its picture has an id of ours. */
+    fun registerPlaylists(playlists:List<OpenPlaylist>):List<String?> = db.write { playlists.map { playlist ->
+        val picture=playlist.picture ?: return@map null;val target=OPEN_PLAYLIST+playlist.id
+        execute("INSERT OR IGNORE INTO discover_identity(kind,mbid,id,artwork_id) VALUES(?,?,?,?)",DiscoverKind.Album.wire,target,"di_"+java.util.UUID.randomUUID(),"da_"+java.util.UUID.randomUUID())
+        execute("INSERT INTO discover_open_cover(target,cover) VALUES(?,?) ON CONFLICT(target) DO UPDATE SET cover=excluded.cover WHERE cover<>excluded.cover",target,picture)
+        string("SELECT artwork_id FROM discover_identity WHERE kind=? AND mbid=?",DiscoverKind.Album.wire,target)
+    } }
+    /** An artist's or a playlist's number in Deezer's catalogue can be an album's too, and pictures are kept by name alone. */
+    private companion object { const val OPEN_ARTIST="deezer-artist:";const val OPEN_PLAYLIST="deezer-playlist:" }
     fun item(id:String):Pair<DiscoverKind,String>?=db.read { single("SELECT kind,mbid FROM discover_identity WHERE id=?",id) { DiscoverKind.parse(it.string("kind")) to it.string("mbid") } }
     fun artwork(id:String):ArtworkSource?=db.read { single("SELECT kind,mbid,art_release,(SELECT cover FROM discover_open_cover WHERE target=mbid) AS cover FROM discover_identity WHERE artwork_id=?",id) {
         if(it.string("mbid").startsWith(OPEN_ARTIST))ArtworkSource(null,null,cover=it.stringOrNull("cover"),isArtistCover=true)
-        else if(deezerId(it.string("mbid"))!=null)ArtworkSource(null,null,cover=it.stringOrNull("cover")) else ArtworkSource(it.stringOrNull("art_release"),if(it.string("kind")=="album") it.string("mbid") else null,if(it.string("kind")=="artist") it.string("mbid") else null)
+        else if(deezerId(it.string("mbid"))!=null || it.string("mbid").startsWith(OPEN_PLAYLIST))ArtworkSource(null,null,cover=it.stringOrNull("cover")) else ArtworkSource(it.stringOrNull("art_release"),if(it.string("kind")=="album") it.string("mbid") else null,if(it.string("kind")=="artist") it.string("mbid") else null)
     } }
 }

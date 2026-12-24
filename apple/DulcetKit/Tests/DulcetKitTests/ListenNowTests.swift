@@ -236,11 +236,11 @@ struct StorefrontCardTests {
             DulcetDiscoverItem(id: id, kind: "album", title: id,
                 availability: .init(status: status, completeness: "known"), artistHeld: held)
         }
-        #expect(DulcetStorefrontNotOnServer.shown([
+        #expect(DulcetDiscoverShelf.newReleases.shown([
             release("wanted", "notHeld", held: true), release("already here", "held", held: true),
             release("some songs here", "partlyHeld", held: true), release("somebody else's", "notHeld"),
         ]).map(\.id) == ["wanted"])
-        #expect(DulcetStorefrontNotOnServer.shown([release("older server", "notHeld")]).isEmpty)
+        #expect(DulcetDiscoverShelf.newReleases.shown([release("older server", "notHeld")]).isEmpty)
     }
 
     /// Three shelves once opened on the same three records. A card's album goes last in New Releases and
@@ -303,16 +303,3 @@ struct StorefrontCardTests {
     }
 }
 #endif
-
-struct DiscoverHomeOrderTests {
-    /// Discover opens on artists like the listener's own once there are any; until then on
-    /// trending, with the personal shelf where it was.
-    @Test func personalShelfLeadsOnlyWhenItHasArtists() {
-        #expect(DulcetDiscoverShelf.homeOrder(personalHasItems: false) == DulcetDiscoverShelf.allCases)
-        let order = DulcetDiscoverShelf.homeOrder(personalHasItems: true)
-        #expect(order.first == .similarArtists)
-        #expect(Set(order) == Set(DulcetDiscoverShelf.allCases))
-        #expect(order.count == DulcetDiscoverShelf.allCases.count)
-        #expect(Array(order.dropFirst()) == DulcetDiscoverShelf.allCases.filter { $0 != .similarArtists })
-    }
-}

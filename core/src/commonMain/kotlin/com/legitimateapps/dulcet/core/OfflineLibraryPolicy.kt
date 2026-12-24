@@ -172,6 +172,7 @@ internal class OfflineLibraryPolicy(
         val intent = playlistDownloadIntents(serverId)[playlistId]
         val projection = playlistTracks(serverId) { it == playlistId }
         val listed = playlistId in playlistIds(serverId)
+        val followed = automatic && listed && this.projection.automaticPlaylists(serverId)(playlistId)
         val songs = projection.tracks.keys
         var downloaded = 0
         var pending = 0
@@ -195,8 +196,8 @@ internal class OfflineLibraryPolicy(
             }
         }
         return PlaylistDownloadSummary(
-            wanted = intent ?: (automatic && listed),
-            automatic = intent == null && automatic && listed,
+            wanted = intent ?: followed,
+            automatic = intent == null && followed,
             songCount = songs.size,
             downloadedCount = downloaded,
             pendingCount = pending,
@@ -348,28 +349,32 @@ internal class OfflineLibraryPolicy(
             .asSequence()
             .filter { (it.state == DownloadState.Complete || it.state == DownloadState.Stale) && !isCache(it.identity) }
             .forEach { row ->
-                if (!seen.add(row.identity.rawId)) return@forEach
-                val track = database.seenCacheQueries.selectTrack(serverId, row.identity.rawId).executeAsOneOrNull()
-                val albumArtwork = track?.album_raw_id?.let {
-                    database.seenCacheQueries.selectAlbum(serverId, it).executeAsOneOrNull()?.artwork_key
-                }
-                val artist = database.seenCacheQueries.selectCredits(serverId, "track", row.identity.rawId)
-                    .executeAsList()
-                    .firstOrNull { it.role == "track_artist" }?.name
-                    ?: track?.album_raw_id?.let { albumId ->
-                        database.seenCacheQueries.selectCredits(serverId, "album", albumId)
-                            .executeAsList()
-                            .firstOrNull { it.role == "album_artist" }?.name
-                    }
-                targets += DownloadedTrackAssetTarget(
-                    rawId = row.identity.rawId,
-                    artist = artist,
-                    title = track?.title,
-                    artworkKey = albumArtwork ?: track?.artwork_key,
-                    trackArtworkKey = track?.artwork_key?.takeIf { it != albumArtwork },
-                )
+                if (seen.add(row.identity.rawId)) targets += downloadedAsset(serverId, row.identity.rawId)
             }
         return targets
+    }
+
+    /** What belongs to one song: its cover, and what its lyrics are asked for by. */
+    fun downloadedAsset(serverId: String, rawId: String): DownloadedTrackAssetTarget {
+        val track = database.seenCacheQueries.selectTrack(serverId, rawId).executeAsOneOrNull()
+        val albumArtwork = track?.album_raw_id?.let {
+            database.seenCacheQueries.selectAlbum(serverId, it).executeAsOneOrNull()?.artwork_key
+        }
+        val artist = database.seenCacheQueries.selectCredits(serverId, "track", rawId)
+            .executeAsList()
+            .firstOrNull { it.role == "track_artist" }?.name
+            ?: track?.album_raw_id?.let { albumId ->
+                database.seenCacheQueries.selectCredits(serverId, "album", albumId)
+                    .executeAsList()
+                    .firstOrNull { it.role == "album_artist" }?.name
+            }
+        return DownloadedTrackAssetTarget(
+            rawId = rawId,
+            artist = artist,
+            title = track?.title,
+            artworkKey = albumArtwork ?: track?.artwork_key,
+            trackArtworkKey = track?.artwork_key?.takeIf { it != albumArtwork },
+        )
     }
 
     /** Report actual artwork use before and after trimming, including the copy retained with

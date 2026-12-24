@@ -33,13 +33,15 @@ struct DulcetSearchRestButton: View {
             self.item = item; _model = State(initialValue: DulcetDiscoverModel(reader: reader))
         }
         var body: some View {
-            DulcetRequestButton(item: item, model: model).onAppear { model.open() }.onDisappear { model.close() }
+            // The button is empty until the model is open, and an empty view never appears.
+            ZStack { DulcetRequestButton(item: item, model: model) }.onAppear { model.open() }.onDisappear { model.close() }
         }
     }
 }
 
-/// Which of the answers are missing here, and in what order: whatever is called exactly what was typed
-/// first, then albums, songs and artists, each kind as it was answered.
+/// Which of the answers are missing here, and in what order. A server that can fetch music gives one list with the likeliest
+/// first, songs among the albums; from the others whatever is called exactly what was typed comes first, then albums, songs
+/// and artists, each kind as it was answered.
 enum DulcetSearchMissingItems {
     static let shown = 6
     /// Fewer letters say too little to ask another service about.
@@ -52,6 +54,7 @@ enum DulcetSearchMissingItems {
         let missing = kinds.flatMap { kind in
             (publication.groups.first { $0.kind == kind }?.page?.items ?? []).filter(isMissing)
         }
+        if publication.groups.count == 1 { return missing }
         return missing.filter { folded($0.title) == typed } + missing.filter { folded($0.title) != typed }
     }
 
@@ -74,6 +77,35 @@ enum DulcetSearchMissingItems {
     static func isAnswered(by results: [DulcetSearchResult], query: String) -> Bool {
         let typed = folded(query)
         return results.contains { $0.kind != .track && folded($0.displayTitle) == typed }
+    }
+
+    /// One of the server's own results has every word that was typed, or nearly. Without one they are only alike.
+    static func isMet(by results: [DulcetSearchResult], query: String) -> Bool {
+        let typed = words(query)
+        return results.contains { result in
+            if result.lyricLine != nil { return true }
+            let has = ([result.displayTitle, result.albumTitle ?? ""] + result.credits.map(\.name)).flatMap(words)
+            return typed.allSatisfy { word in has.contains { $0.hasPrefix(word) || isNear(word, $0) } }
+        }
+    }
+
+    private static func words(_ text: String) -> [String] {
+        folded(text).replacingOccurrences(of: "['’.]", with: "", options: .regularExpression)
+            .split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+
+    /// A slip or two in typing.
+    private static func isNear(_ typed: String, _ word: String) -> Bool {
+        let slips = typed.count < 4 ? 0 : typed.count < 8 ? 1 : 2
+        guard slips > 0, abs(typed.count - word.count) <= slips else { return false }
+        let letters = Array(word)
+        var row = Array(0...letters.count)
+        for (i, letter) in typed.enumerated() {
+            var next = [i + 1]
+            for j in letters.indices { next.append(min(next[j] + 1, row[j + 1] + 1, row[j] + (letters[j] == letter ? 0 : 1))) }
+            row = next
+        }
+        return row[letters.count] <= slips
     }
 
     static func isWorthAsking(_ query: String) -> Bool { folded(query).count >= letters }
@@ -106,6 +138,8 @@ struct DulcetSearchMissing: View {
     private let leadsPage: Bool
     /// The server's albums on the page.
     private let shown: Set<String>
+    /// Called with the answer: whether there is anything to show.
+    private let onAnswer: ((Bool) -> Void)?
     @Environment(DulcetSearchRest.self) private var rest: DulcetSearchRest?
     @State private var model: DulcetDiscoverModel
     @State private var showsAll = false
@@ -119,8 +153,9 @@ struct DulcetSearchMissing: View {
     private static var retries: Int { 4 }
     private static var betweenTries: Duration { .milliseconds(1500) }
 
-    init(source: DulcetSearchMissingSource, query: String, leadsPage: Bool = false, shown: Set<String> = []) {
-        self.source = source; self.query = query; self.leadsPage = leadsPage; self.shown = shown
+    init(source: DulcetSearchMissingSource, query: String, leadsPage: Bool = false, shown: Set<String> = [],
+         onAnswer: ((Bool) -> Void)? = nil) {
+        self.source = source; self.query = query; self.leadsPage = leadsPage; self.shown = shown; self.onAnswer = onAnswer
         _model = State(initialValue: DulcetDiscoverModel(reader: source.reader))
     }
 
@@ -130,6 +165,7 @@ struct DulcetSearchMissing: View {
                 places = places.filter(ids.contains) + ids.filter { !places.contains($0) }
             }
             .onChange(of: inResults, initial: true) { _, items in rest?.reader = source.reader; rest?.items = items }
+            .onChange(of: answer, initial: true) { _, found in if let found { onAnswer?(found) } }
             .onAppear { model.open() }
             .onDisappear { model.close() }
             .onChange(of: query) { _, _ in showsAll = false; places = [] }
@@ -143,6 +179,12 @@ struct DulcetSearchMissing: View {
                 }
                 asked = query
             }
+    }
+
+    /// Nil while it is still asked.
+    private var answer: Bool? {
+        if !DulcetSearchMissingItems.items(model.publication, query: query).isEmpty { return true }
+        return DulcetSearchMissingItems.isSettled(model.publication, query: query) && !DulcetSearchMissingItems.isBusy(model.publication, query: query) ? false : nil
     }
 
     private var inResults: [String: DulcetDiscoverItem] {

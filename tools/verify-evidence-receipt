@@ -10,7 +10,7 @@ artifact: one XML file in it must hash to `junit_sha256` and record every receip
 This is for people and release preparation, not the pull-request gate: the artifact expires
 (the signed-host workflow keeps it 7 days) and the check needs the network and a token. An expired
 artifact fails unless --allow-expired-artifact is passed, which verifies the metadata only and says
-so. Runs `gh api` (override with DULCET_GH, which the self-test uses).
+so. Runs `gh api`.
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -34,7 +33,7 @@ class VerifyError(Exception):
 
 
 def gh_api(path: str) -> bytes:
-    command = [os.environ.get("DULCET_GH", "gh"), "api", path]
+    command = ["gh", "api", path]
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     if result.returncode != 0:
         raise VerifyError(f"gh api {path} failed: {result.stderr.decode(errors='replace').strip()}")

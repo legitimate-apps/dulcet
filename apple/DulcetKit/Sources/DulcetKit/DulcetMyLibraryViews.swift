@@ -40,51 +40,29 @@ struct DulcetMyLibraryButton: View {
         case row
         /// A small symbol in a Mac's song rows, no taller than they are.
         case inline
+        /// The bare symbol of a Mac page's toolbar.
+        case toolbar
     }
     var style: Style? = nil
+    /// Draws nothing for what is already in My Library. What is added here keeps its check while on screen.
+    var offersOnlyAdding = false
     var itemTitle: String? = nil
     /// What the last tap asked for, drawn until the Library publishes it: the change is recorded at
     /// once, but the whole Library is read again before it says so.
     @State private var answered: Bool?
+    @State private var addedHere = false
     private static let answerHolds: Duration = .seconds(5)
+#if os(iOS)
+    private static let standsInColumns = false
+#else
+    private static let standsInColumns = true
+#endif
 
     static func title(membership: DulcetMyLibraryMembership, trackHasOnlyAlbumMembership: Bool) -> String {
         if membership == .added {
             return trackHasOnlyAlbumMembership ? DulcetStrings.removeAlbumFromLibrary : DulcetStrings.removeFromLibrary
         }
         return DulcetStrings.addToLibrary
-    }
-
-    @ViewBuilder private func mark(_ style: Style, on: Bool) -> some View {
-        switch style {
-        case .glyph:
-            Image(systemName: on ? "checkmark.circle.fill" : "plus.circle").font(.body.weight(.medium))
-        case .cover:
-            let symbol = Image(systemName: on ? "checkmark" : "plus").font(.footnote.weight(.bold))
-            if on {
-                symbol.dulcetForeground(.labelOnAccentFill)
-                    .frame(width: DulcetMetrics.coverButtonSize, height: DulcetMetrics.coverButtonSize)
-                    .background(Color.dulcetAccent, in: Circle())
-            } else {
-                symbol.dulcetForeground(.primaryTextOnRegularMaterial)
-                    .frame(width: DulcetMetrics.coverButtonSize, height: DulcetMetrics.coverButtonSize)
-                    .background(.regularMaterial, in: Circle())
-                    // On a white cover the disc would otherwise have no edge.
-                    .overlay { Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
-            }
-        case .row:
-            Image(systemName: on ? "checkmark" : "plus").font(.footnote.weight(.bold))
-                .dulcetForeground(.accentIconOnWindow)
-                .frame(width: DulcetMetrics.coverButtonSize, height: DulcetMetrics.coverButtonSize)
-                .background(Color.dulcetControl, in: Circle())
-        case .inline:
-            Image(systemName: on ? "checkmark" : "plus").font(.callout.weight(.medium))
-                .dulcetForeground(on ? .accentIconOnWindow : .secondaryTextOnWindow)
-        }
-    }
-
-    private func targetSize(_ style: Style) -> CGFloat {
-        style == .inline ? DulcetMetrics.macRowMoreButtonSize : DulcetMetrics.minimumTouchTarget
     }
 
     var body: some View {
@@ -100,19 +78,21 @@ struct DulcetMyLibraryButton: View {
             if let style {
                 let shown = answered ?? on
                 let title = answered.map { $0 ? DulcetStrings.removeFromLibrary : DulcetStrings.addToLibrary } ?? title
+                let hidden = offersOnlyAdding && shown && !addedHere
                 Button {
                     guard session.setMyLibraryMembership(target, added: !shown, albumRawID: albumRawID) else { return }
                     DulcetHaptic.library.play()
+                    addedHere = !shown
                     withAnimation(.snappy) { answered = !shown }
                 } label: {
-                    mark(style, on: shown)
-                        // A disc over a cover or at a row's end keeps its size; its name is spoken.
-                        .dynamicTypeSize(...(style == .glyph ? .accessibility5 : .xLarge))
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(minWidth: targetSize(style), minHeight: targetSize(style))
-                        .contentShape(Rectangle())
+                    DulcetLibraryMark(style: style, isOn: shown)
                 }
                 .buttonStyle(.borderless)
+                .opacity(hidden ? 0 : 1)
+                // In a table it keeps its room, so the times above and below it stay in line.
+                .frame(width: hidden && !Self.standsInColumns ? 0 : nil)
+                .disabled(hidden)
+                .accessibilityHidden(hidden)
                 .onChange(of: on) { _, published in if published == answered { answered = nil } }
                 .task(id: answered) {
                     // A change the Library never takes, such as one the server refused, shows as it is.
@@ -134,6 +114,86 @@ struct DulcetMyLibraryButton: View {
                     session.setMyLibraryMembership(target, added: false)
                 }
             }
+        }
+    }
+}
+
+/// + where something can be added to My Library, and a check once it is there.
+struct DulcetLibraryMark: View {
+    let style: DulcetMyLibraryButton.Style
+    let isOn: Bool
+
+    var body: some View {
+        mark
+            // A disc over a cover or at a row's end keeps its size; its name is spoken.
+            .dynamicTypeSize(...(style == .glyph ? .accessibility5 : .xLarge))
+            .contentTransition(.symbolEffect(.replace))
+            .frame(minWidth: targetSize, minHeight: targetSize)
+            .contentShape(Rectangle())
+    }
+
+    private var targetSize: CGFloat {
+        style == .inline ? DulcetMetrics.macRowMoreButtonSize : DulcetMetrics.minimumTouchTarget
+    }
+
+    @ViewBuilder private var mark: some View {
+        switch style {
+        case .glyph:
+            Image(systemName: isOn ? "checkmark.circle.fill" : "plus.circle").font(.body.weight(.medium))
+        case .cover:
+            let symbol = Image(systemName: isOn ? "checkmark" : "plus").font(.footnote.weight(.bold))
+            if isOn {
+                symbol.dulcetForeground(.labelOnAccentFill)
+                    .frame(width: DulcetMetrics.coverButtonSize, height: DulcetMetrics.coverButtonSize)
+                    .background(Color.dulcetAccent, in: Circle())
+            } else {
+                symbol.dulcetForeground(.primaryTextOnRegularMaterial)
+                    .frame(width: DulcetMetrics.coverButtonSize, height: DulcetMetrics.coverButtonSize)
+                    .background(.regularMaterial, in: Circle())
+                    // On a white cover the disc would otherwise have no edge.
+                    .overlay { Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
+            }
+        case .row:
+            Image(systemName: isOn ? "checkmark" : "plus").font(.footnote.weight(.bold))
+                .dulcetForeground(.accentIconOnWindow)
+                .frame(width: DulcetMetrics.coverButtonSize, height: DulcetMetrics.coverButtonSize)
+                .background(Color.dulcetControl, in: Circle())
+        case .inline:
+            Image(systemName: isOn ? "checkmark" : "plus").font(.callout.weight(.medium))
+                .dulcetForeground(isOn ? .accentIconOnWindow : .secondaryTextOnWindow)
+        case .toolbar:
+            Image(systemName: isOn ? "checkmark" : "plus")
+        }
+    }
+}
+
+/// Keeps somebody else's playlist in My Library, or lets it go; it stays their playlist (spec §29.9).
+struct DulcetPlaylistKeepButton: View {
+    @Environment(DulcetPresentationStore.self) private var store
+    let item: DulcetReaderItem
+    /// Nil in a menu.
+    var style: DulcetMyLibraryButton.Style? = nil
+
+    var body: some View {
+        if let target = item.keepTarget, let session = store.librarySession, store.isSessionItem(item.id) {
+            let isKept = item.standing.inMyLibrary
+            let title = isKept ? DulcetStrings.removeFromLibrary : DulcetStrings.addToLibrary
+            Group {
+                if let style {
+                    Button {
+                        guard session.setMyLibraryMembership(target, added: !isKept) else { return }
+                        DulcetHaptic.library.play()
+                    } label: { DulcetLibraryMark(style: style, isOn: isKept) }
+                    .buttonStyle(.borderless)
+                    .animation(.snappy, value: isKept)
+                } else {
+                    Button(title, systemImage: isKept ? "minus.circle" : "plus.circle") {
+                        session.setMyLibraryMembership(target, added: !isKept)
+                    }
+                }
+            }
+            .accessibilityLabel(style == nil ? title : DulcetStrings.readerRowAccessibility(title, item.displayTitle))
+            .accessibilityIdentifier("dulcet.playlist.keep.\(item.id.rawID)")
         }
     }
 }
@@ -181,7 +241,7 @@ struct DulcetMyLibraryStatusLines: View {
                 symbol: "exclamationmark.circle", floats: DulcetAccountBannerStyle.page == .floating, retry: onRetry)
                 .accessibilityLabel(DulcetStrings.myLibraryRefreshFailed(DulcetStrings.readerErrorPhrase(error)))
                 .modifier(DulcetAccountBannerFrame(style: .page))
-        } else if library.syncState == "syncing", library.albums.isEmpty, library.artists.isEmpty, library.songs.isEmpty {
+        } else if library.isFillingFirst, library.albums.isEmpty, library.artists.isEmpty, library.songs.isEmpty {
             // What the device has is on the page already, and a read of the same list says nothing: only the
             // first one, with nothing to show yet, does.
             ProgressView().modifier(DulcetAccountBannerFrame(style: .page))
@@ -323,7 +383,7 @@ struct DulcetMyLibraryCollection: View {
     private func trackRows(_ items: [DulcetReaderItem]) -> some View {
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             DulcetReaderTrackRow(item: item, index: index + 1, showsAlbum: false) { track in
-                store.playSong(track, inSongs: items.compactMap(\.playableTrack), sourceName: DulcetStrings.library)
+                store.playSong(track, inMyLibrary: items.compactMap(\.playableTrack), sourceName: DulcetLibraryPlace.myLibrary.title)
             }
             .dulcetSongRowSeparator(above: index > 0, songRowShowingIndex: true, artwork: true)
         }
@@ -404,10 +464,10 @@ struct DulcetMyLibrarySectionPage: View {
                                 if section == .songs && !library.songs.isEmpty {
                                     let songs = library.songs.compactMap(\.playableTrack).filter { $0.availability == .playable }
                                     DulcetListPlayActions(identifier: "dulcet.myLibrary", isEnabled: !songs.isEmpty) {
-                                        if let first = songs.first { store.playSong(first, inSongs: songs, sourceName: DulcetStrings.library) }
+                                        if let first = songs.first { store.playSong(first, inMyLibrary: songs, sourceName: DulcetLibraryPlace.myLibrary.title) }
                                     } shuffle: {
                                         store.playReaderTracks(songs, shuffle: true, sourceKind: .library, sourceID: nil,
-                                                               sourceName: DulcetStrings.libraryPersonalTitle)
+                                                               sourceName: DulcetLibraryPlace.myLibrary.title)
                                     }
                                     .padding(.bottom, DulcetSpacing.md)
                                 }
@@ -428,6 +488,7 @@ struct DulcetMyLibrarySectionPage: View {
                         if bottom.isFinite { titleAboveViewport = bottom < 0 }
                     }
                     .dulcetRefreshable(store) { refresh() }
+                    .id(store.listOrder("myLibrary.\(section.rawValue)"))
 #else
                     ScrollView {
                         VStack(alignment: .leading, spacing: DulcetSpacing.md) {
@@ -483,13 +544,13 @@ struct DulcetMyLibrarySectionPage: View {
 
     @ViewBuilder private func collection(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
 #if os(macOS)
-        if section == .albums, library.albums.isEmpty, library.syncState != "syncing" {
+        if section == .albums, library.albums.isEmpty, !library.isFillingFirst {
             nothingYet(DulcetStrings.myLibraryAlbumHint, buttonTitle: DulcetStrings.browseServerAlbums,
                        identifier: "dulcet.myLibrary.albums.browse") { store.showServerAlbums() }
-        } else if section == .artists, library.artists.isEmpty, library.syncState != "syncing" {
+        } else if section == .artists, library.artists.isEmpty, !library.isFillingFirst {
             nothingYet(nil, buttonTitle: DulcetStrings.browseServerArtists,
                        identifier: "dulcet.myLibrary.artists.browse") { store.showServerArtists() }
-        } else if section == .songs, library.songs.isEmpty, library.syncState != "syncing" {
+        } else if section == .songs, library.songs.isEmpty, !library.isFillingFirst {
             nothingYet(DulcetStrings.myLibrarySongHint, buttonTitle: DulcetStrings.findMusic,
                        identifier: "dulcet.myLibrary.songs.empty") { store.navigate(to: .browse) }
         } else {
@@ -516,7 +577,7 @@ struct DulcetMyLibrarySectionPage: View {
 #if os(iOS)
     @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat) -> some View {
         if let nothing = nothing(in: library) {
-            if library.syncState != "syncing" {
+            if !library.isFillingFirst {
                 DulcetStateMessage(
                     symbol: section.symbolName,
                     title: nothing,
@@ -546,7 +607,7 @@ struct DulcetMyLibrarySectionPage: View {
 #if !os(tvOS)
         if section == .albums {
             DulcetMyLibraryCollection(library: library, section: section, width: width)
-            if library.albums.count <= 2 && (library.syncState != "syncing" || !library.albums.isEmpty) {
+            if library.albums.count <= 2 && (!library.isFillingFirst || !library.albums.isEmpty) {
                 browseInvitation(
                     DulcetStrings.myLibraryAlbumHint,
                     buttonTitle: DulcetStrings.browseServerAlbums,
@@ -563,13 +624,13 @@ struct DulcetMyLibrarySectionPage: View {
                 .padding(.bottom, DulcetSpacing.sm)
             }
             DulcetMyLibraryCollection(library: library, section: section, width: width)
-            if library.artists.count <= 2 && (library.syncState != "syncing" || !library.artists.isEmpty) {
+            if library.artists.count <= 2 && (!library.isFillingFirst || !library.artists.isEmpty) {
                 browseShortcut(DulcetStrings.browseServerArtists, identifier: "dulcet.myLibrary.artists.browse") {
                     store.showServerArtists()
                 }
                 .padding(.top, DulcetSpacing.md)
             }
-        } else if section == .songs && library.songs.isEmpty && library.syncState != "syncing" {
+        } else if section == .songs && library.songs.isEmpty && !library.isFillingFirst {
             browseInvitation(
                 DulcetStrings.myLibrarySongHint,
                 buttonTitle: DulcetStrings.findMusic,
@@ -578,17 +639,17 @@ struct DulcetMyLibrarySectionPage: View {
                 store.navigate(to: .browse)
             }
         } else if library.albums.isEmpty && library.artists.isEmpty && library.songs.isEmpty {
-            if library.syncState != "syncing" { DulcetMyLibraryEmptyState() }
+            if !library.isFillingFirst { DulcetMyLibraryEmptyState() }
         } else {
             DulcetMyLibraryCollection(library: library, section: section, width: width)
         }
 #else
-        if section == .songs && library.songs.isEmpty && library.syncState != "syncing" {
+        if section == .songs && library.songs.isEmpty && !library.isFillingFirst {
             DulcetStateMessage(symbol: "music.note", title: DulcetStrings.readerEmptyList,
                                accessibilityIdentifier: "dulcet.myLibrary.songs.empty")
                 .embeddedInScrollingPage()
         } else if library.albums.isEmpty && library.artists.isEmpty && library.songs.isEmpty {
-            if library.syncState != "syncing" { DulcetMyLibraryEmptyState() }
+            if !library.isFillingFirst { DulcetMyLibraryEmptyState() }
         } else {
             DulcetMyLibraryCollection(library: library, section: section, width: width)
         }
@@ -664,7 +725,7 @@ enum DulcetLibraryHomeContent: Equatable {
         if playlists == .filled || downloads == .filled {
             return .yourMusic(playlists: playlists == .filled, downloads: downloads == .filled)
         }
-        if library.syncState == "syncing" || playlists == .pending || downloads == .pending { return .waiting }
+        if library.isFillingFirst || playlists == .pending || downloads == .pending { return .waiting }
         return .invitation
     }
 }
@@ -727,7 +788,7 @@ struct DulcetMyLibraryView: View {
     /// when there is none of these. Playlists and downloads are read outside the List: an empty
     /// conditional row inside it never receives the appearance that would start its read.
     private var compactHome: some View {
-        DulcetReaderScreen(query: .playlists) { playlists in
+        DulcetReaderScreen(query: .playlistsIn(.myLibrary)) { playlists in
             DulcetReaderScreen(query: .downloadedAlbums) { downloads in
                 homeList(playlists: playlists.window, downloads: store.downloadsEnabled ? downloads.window : nil)
             }
@@ -936,6 +997,7 @@ struct DulcetMyLibraryView: View {
 }
 /// One section of everything on the server.
 struct DulcetServerSectionPage: View {
+    @Environment(DulcetPresentationStore.self) private var store
     let section: DulcetMyLibrarySection
 
     var body: some View {
@@ -949,7 +1011,11 @@ struct DulcetServerSectionPage: View {
         case .artists: DulcetReaderSectionView(section: .artists)
         case .albums: DulcetReaderSectionView(section: .albums)
         case .songs: DulcetLibrarySongsPage(downloaded: false)
-        case .playlists: DulcetPlaylistsView()
+        // A server with one list has it here too.
+        case .playlists:
+            // After a first sign-in the server says only once it has answered that it has a list of its own, and
+            // a page keeps the list it started with.
+            DulcetPlaylistsView(library: store.hasServerPlaylists ? .server : .myLibrary).id(store.hasServerPlaylists)
         }
     }
 }
@@ -964,7 +1030,7 @@ struct DulcetMyLibraryShuffle: View {
     private var button: some View {
         Button(DulcetStrings.libraryShufflePersonal, systemImage: "shuffle") {
             store.playReaderTracks(songs.compactMap(\.playableTrack).filter { $0.availability == .playable }, shuffle: true,
-                                   sourceKind: .library, sourceID: nil, sourceName: DulcetStrings.libraryPersonalTitle)
+                                   sourceKind: .library, sourceID: nil, sourceName: DulcetLibraryPlace.myLibrary.title)
         }
         .disabled(songs.compactMap(\.playableTrack).allSatisfy { $0.availability != .playable })
         .accessibilityIdentifier("dulcet.myLibrary.shuffleAll")
