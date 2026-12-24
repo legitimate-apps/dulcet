@@ -188,6 +188,9 @@ public enum DulcetReaderItemKind: String, Sendable, Hashable, CaseIterable, Coda
     case track
     case playlist
     case genre
+    /// One of the person's folders among their playlists. The core publishes none as an item: a page makes it of the
+    /// folders that come with a list (`DulcetPlaylistFolderTree`).
+    case playlistFolder
 }
 
 /// What a playlist is to the person looking at it, as their server says it: whose library it is in, and
@@ -286,6 +289,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
     public let streamed: DulcetStreamedSong?
     /// Only for a song of a playlist several people share: who put it in, where the server knows.
     public let addedBy: DulcetPerson?
+    /// Folders only: how many playlists are in it and in its own folders.
+    public let playlistCount: Int?
 
     /// Returns nil for a kind outside the vocabulary: the core never publishes one, and an item
     /// that cannot be named is not drawn as some other kind.
@@ -330,7 +335,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
         streamed: DulcetStreamedSong? = nil,
         standing: DulcetPlaylistStanding? = nil,
         covers: [DulcetArtwork] = [],
-        addedBy: DulcetPerson? = nil
+        addedBy: DulcetPerson? = nil,
+        playlistCount: Int? = nil
     ) {
         guard let itemKind = DulcetReaderItemKind(rawValue: kind) else { return nil }
         self.kind = itemKind
@@ -373,6 +379,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
         self.standing = standing ?? .init(isOwn: self.editable, mayRename: self.editable, mayDelete: self.editable)
         self.covers = covers
         self.addedBy = addedBy
+        self.playlistCount = playlistCount
     }
 
     /// The covers of songs named as the core names them: track, album and picture in turn, empty where unknown.
@@ -406,7 +413,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
         return switch kind {
         case .track: art.forTrack(id, album: albumID, artist: artistID)
         case .album: art.forAlbum(id)
-        case .artist, .playlist, .genre: art
+        case .artist, .playlist, .genre, .playlistFolder: art
         }
     }
 
@@ -417,7 +424,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
         case .artist: targetKind = .artist
         case .album: targetKind = .album
         case .track: targetKind = .track
-        case .playlist, .genre: return nil
+        case .playlist, .genre, .playlistFolder: return nil
         }
         return DulcetFavouriteTarget(kind: targetKind, id: id)
     }
@@ -514,6 +521,8 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     public let anchorIsChosen: Bool
     /// Songs only.
     public let songsOrder: DulcetSongsOrder?
+    /// Lists of the person's playlists only: what they sort them into, nil where the server keeps no folders.
+    public let playlistFolders: DulcetPlaylistFolderTree?
 
     public init(
         sequence: Int,
@@ -528,9 +537,11 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         anchorRawID: String?,
         anchorIndex: Int?,
         anchorIsChosen: Bool = false,
-        songsOrder: DulcetSongsOrder? = nil
+        songsOrder: DulcetSongsOrder? = nil,
+        playlistFolders: DulcetPlaylistFolderTree? = nil
     ) {
         self.songsOrder = songsOrder
+        self.playlistFolders = playlistFolders
         self.sequence = sequence
         self.freshness = freshness
         self.coverage = DulcetReaderCoverage(coreName: coverage)
@@ -556,12 +567,14 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         guard items != self.items else { return self }
         return DulcetLibraryWindow(sequence: sequence, freshness: freshness, coverage: coverage, total: total,
             leadingOffset: leadingOffset, header: header, items: items, itemsState: .present, order: order,
-            anchorID: anchorID, anchorIndex: anchorIndex, anchorIsChosen: anchorIsChosen, songsOrder: songsOrder)
+            anchorID: anchorID, anchorIndex: anchorIndex, anchorIsChosen: anchorIsChosen, songsOrder: songsOrder,
+            playlistFolders: playlistFolders)
     }
 
     private init(sequence: Int, freshness: DulcetReaderFreshness, coverage: DulcetReaderCoverage?, total: Int?,
                  leadingOffset: Int, header: DulcetReaderItem?, items: [DulcetReaderItem], itemsState: DulcetReaderItemsState,
-                 order: DulcetReaderItemsOrder, anchorID: String?, anchorIndex: Int?, anchorIsChosen: Bool, songsOrder: DulcetSongsOrder?) {
+                 order: DulcetReaderItemsOrder, anchorID: String?, anchorIndex: Int?, anchorIsChosen: Bool, songsOrder: DulcetSongsOrder?,
+                 playlistFolders: DulcetPlaylistFolderTree?) {
         self.sequence = sequence
         self.freshness = freshness
         self.coverage = coverage
@@ -575,6 +588,7 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         self.anchorIndex = anchorIndex
         self.anchorIsChosen = anchorIsChosen
         self.songsOrder = songsOrder
+        self.playlistFolders = playlistFolders
     }
 
     /// Whether the list may still grow at its end, so a screen near its end asks for the next page:
@@ -599,6 +613,9 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         guard let total, order == .server, songsOrder?.whole != true, !freshness.isOffline else { return nil }
         return max(total, leadingOffset + items.count)
     }
+
+    /// Whether a list has nothing to draw. One of playlists can hold folders alone.
+    var listsNothing: Bool { items.isEmpty && playlistFolders?.folders.isEmpty != false }
 
     /// Whether the screen has anything of its own to draw.
     public var hasContent: Bool { header != nil || !items.isEmpty }

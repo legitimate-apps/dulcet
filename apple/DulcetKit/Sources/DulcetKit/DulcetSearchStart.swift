@@ -137,6 +137,7 @@ extension DulcetReaderItem {
         case .album: DulcetStrings.album
         case .track: DulcetStrings.track
         case .playlist: DulcetStrings.searchKindPlaylist
+        case .playlistFolder: ""
         case .genre: DulcetStrings.readerGenres
         }
         return DulcetStrings.searchResultSubtitle(kind: name, detail: kind == .album || kind == .track ? artistName ?? "" : "")
