@@ -205,6 +205,10 @@ public class AppleMyLibraryPublication internal constructor(
     public val songs: List<AppleMyLibrarySong>,
     public val showsEverything: Boolean,
     public val canChooseShows: Boolean,
+    /** The server keeps playlists in My Library and in the Server Library; without it there is one list. */
+    public val playlistLibraries: Boolean,
+    /** This account may put playlists in the Server Library. */
+    public val publishesPlaylists: Boolean,
     /** What the server holds, each -1 while it has not said. */
     public val serverArtistCount: Int,
     public val serverAlbumCount: Int,
@@ -369,6 +373,8 @@ internal fun MyLibrarySnapshot.toApple(sequence: Int, reader: LibraryReader? = n
     },
     showsEverything = if (availability == MyLibraryAvailability.Unavailable) false else showsEverything,
     canChooseShows = if (availability == MyLibraryAvailability.Unavailable) false else canChooseShows,
+    playlistLibraries = playlistLibraries != null,
+    publishesPlaylists = playlistLibraries?.publishes == true,
     serverArtistCount = serverTotals?.artists ?: -1,
     serverAlbumCount = serverTotals?.albums ?: -1,
     serverSongCount = serverTotals?.songs ?: -1,

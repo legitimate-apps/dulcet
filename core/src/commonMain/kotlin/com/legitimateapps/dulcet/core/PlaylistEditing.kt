@@ -936,7 +936,7 @@ internal class PlaylistEditor(
         reader.checkConfined()
         return recording(playlistId, { PlaylistEditRecord.NotRecorded }) {
             database.transactionWithResult {
-                when (val target = resolveTarget(playlistId)) {
+                when (val target = resolveTarget(playlistId, PlaylistAct.Delete)) {
                     is Target.Refused -> target.record
                     is Target.Local -> {
                         if (target.row.attempted) {
@@ -961,9 +961,10 @@ internal class PlaylistEditor(
 
     private fun updateDetails(playlistId: String, requested: Map<PlaylistDetailField, String>): PlaylistEditRecord {
         reader.checkConfined()
+        val act = if (PlaylistDetailField.Public in requested) PlaylistAct.Publish else PlaylistAct.Rename
         return recording(playlistId, { PlaylistEditRecord.NotRecorded }) {
             database.transactionWithResult {
-                when (val target = resolveTarget(playlistId)) {
+                when (val target = resolveTarget(playlistId, act)) {
                     is Target.Refused -> target.record
                     is Target.Local -> {
                         var row = target.row
@@ -1065,8 +1066,26 @@ internal class PlaylistEditor(
         data class Refused(val record: PlaylistEditRecord) : Target
     }
 
-    /** Which playlist an edit applies to, and whether this account may edit it (§10.4). */
-    private fun resolveTarget(playlistId: String): Target {
+    /** What a person can do to a playlist. Where the server has one list, whoever may change its songs may do all of it. */
+    private enum class PlaylistAct { Songs, Rename, Delete, Publish }
+
+    /**
+     * Whether this account may do [act] now. Dulcet Server says each by itself (§29.9): somebody a
+     * playlist is shared with changes its songs and not its name, and a maker without the right to
+     * publish can still take theirs out of the Server Library.
+     */
+    private fun may(act: PlaylistAct, record: CachePlaylistRecord): Boolean {
+        if (act == PlaylistAct.Songs || reader.playlistLibraries() == null) return editable(record)
+        val own = isThisAccount(record.owner)
+        return when (act) {
+            PlaylistAct.Rename -> record.mayRename ?: (own && editable(record))
+            PlaylistAct.Delete -> record.mayDelete ?: own
+            else -> record.mayPublish == true
+        }
+    }
+
+    /** Which playlist an edit applies to, and whether this account may do it (§10.4). */
+    private fun resolveTarget(playlistId: String, act: PlaylistAct = PlaylistAct.Songs): Target {
         val id = resolve(playlistId)
         if (id.startsWith(LOCAL_PLAYLIST_PREFIX)) {
             val row = outbox.find(id, PlaylistRowKind.Create) as PendingPlaylistRow.Create?
@@ -1075,7 +1094,7 @@ internal class PlaylistEditor(
         if (outbox.find(id, PlaylistRowKind.Delete) != null) return Target.Refused(PlaylistEditRecord.Deleted)
         val cached = cache.playlist(id) ?: return Target.Refused(PlaylistEditRecord.NotCached)
         if (cached.row.gone) return Target.Refused(PlaylistEditRecord.Deleted)
-        if (!editable(cached.record)) return Target.Refused(PlaylistEditRecord.NotEditable)
+        if (!may(act, cached.record)) return Target.Refused(PlaylistEditRecord.NotEditable)
         return Target.Server(id, cachedEntries(id))
     }
 
@@ -1157,6 +1176,26 @@ internal class PlaylistEditor(
 
     override fun isLocal(rawId: String): Boolean = resolve(rawId).startsWith(LOCAL_PLAYLIST_PREFIX)
 
+    override fun item(cached: CachedPlaylist, pending: PendingUserState?, covers: List<PlaylistCover>): LibraryItem.Playlist {
+        val item = cached.toItem().copy(covers = covers)
+        return guarded(item) {
+            val record = cached.record
+            val own = isThisAccount(record.owner)
+            val twoLibraries = reader.playlistLibraries() != null
+            item.copy(
+                editable = editable(record),
+                own = own,
+                twoLibraries = twoLibraries,
+                // A row read before the server said whose library it is in: one's own always is.
+                inMyLibrary = !twoLibraries || (pending?.inLibrary ?: record.inLibrary ?: own),
+                keepable = twoLibraries && !own && record.shared != true,
+                mayRename = may(PlaylistAct.Rename, record),
+                mayPublish = twoLibraries && may(PlaylistAct.Publish, record),
+                mayDelete = may(PlaylistAct.Delete, record),
+            )
+        }
+    }
+
     override fun overlayList(items: List<LibraryItem>): List<LibraryItem> {
         val rows = guarded(emptyList()) { outbox.all() }
         val byId = rows.groupBy { it.playlistId }
@@ -1184,7 +1223,18 @@ internal class PlaylistEditor(
         if (create != null) return PlaylistOverlayView(localHeader(create), create.songs.map(::trackItem), deletedLocally = false)
         val pendingEntries = entriesAfter(rawId, rows)
         val shownEntries = pendingEntries?.map(::trackItem) ?: entries
-        return PlaylistOverlayView(header?.let { overlayHeader(it, rows, pendingEntries) }, shownEntries, deletedLocally = false)
+        return PlaylistOverlayView(header?.let { overlayHeader(it, rows, pendingEntries) }, withAdders(rawId, header, shownEntries), deletedLocally = false)
+    }
+
+    /** A playlist several people share says who put each song in. One added here that the server has not answered for is one's own. */
+    private fun withAdders(rawId: String, header: LibraryItem.Playlist?, entries: List<LibraryItem>?): List<LibraryItem>? {
+        if (entries == null || header?.people == null) return entries
+        val known = guarded(emptyMap()) { cache.playlistAdders(rawId) }
+        val read = guarded(null) { cachedEntries(rawId) }?.toSet()
+        return entries.map { item ->
+            if (item !is LibraryItem.Track) return@map item
+            item.copy(addedBy = known[item.rawId] ?: PlaylistAdder.Me.takeIf { read != null && item.rawId !in read })
+        }
     }
 
     /** The entries a pending entries row leaves, or null when none is pending (or unknown). */
@@ -1196,16 +1246,19 @@ internal class PlaylistEditor(
     private fun overlayHeader(item: LibraryItem.Playlist, rows: List<PendingPlaylistRow>, entries: List<String>?): LibraryItem.Playlist {
         val details = rows.filterIsInstance<PendingPlaylistRow.Details>().firstOrNull()?.fields.orEmpty()
         val appendOnlyUnknown = rows.filterIsInstance<PendingPlaylistRow.Entries>().firstOrNull()?.takeIf { it.base == null }
-        val record = guarded(null) { cache.playlist(item.rawId)?.record }
         return item.copy(
             name = details[PlaylistDetailField.Name]?.value ?: item.name,
             comment = details[PlaylistDetailField.Comment]?.value?.let { it.ifEmpty { null } } ?: item.comment,
             isPublic = details[PlaylistDetailField.Public]?.value?.toBooleanStrict() ?: item.isPublic,
             songCount = entries?.size ?: appendOnlyUnknown?.let { (item.songCount ?: 0) + it.suffix.size } ?: item.songCount,
             durationMilliseconds = if (entries != null) duration(entries) else item.durationMilliseconds,
-            editable = record?.let(::editable) ?: item.editable,
+            covers = if (entries != null && item.twoLibraries) covers(entries) else item.covers,
             pendingChanges = rows.isNotEmpty(),
         )
+    }
+
+    private fun covers(songs: List<String>): List<PlaylistCover> = guarded(emptyList()) {
+        songs.take(60).mapNotNull { cache.track(it)?.record }.map { PlaylistCover(it.rawId, it.albumRawId, it.artworkKey) }.onePerAlbum()
     }
 
     private fun localHeader(row: PendingPlaylistRow.Create) = LibraryItem.Playlist(
@@ -1215,11 +1268,17 @@ internal class PlaylistEditor(
         durationMilliseconds = duration(row.songs),
         owner = username,
         artworkKey = null,
+        covers = covers(row.songs),
         comment = row.comment,
         isPublic = row.isPublic,
         editable = true,
         pendingChanges = true,
         local = true,
+        own = true,
+        twoLibraries = guarded(null) { reader.playlistLibraries() } != null,
+        mayRename = true,
+        mayPublish = guarded(null) { reader.playlistLibraries() }?.publishes == true,
+        mayDelete = true,
     )
 
     /** The sum of the entries' durations, or null when any is unknown. */

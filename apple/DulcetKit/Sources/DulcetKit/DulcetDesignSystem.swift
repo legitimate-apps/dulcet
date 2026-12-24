@@ -82,6 +82,9 @@ extension DulcetMetrics {
     static let rowArtworkMaxSize: CGFloat = 88
     /// A playlist's cover in a list of playlists on iPhone and iPad.
     static let playlistRowArtworkSize: CGFloat = 64
+    /// The dots around a playlist nobody has had made yet, and the distance from one to the next.
+    static let outlineDotSize: CGFloat = 3
+    static let outlineDotSpacing: CGFloat = 8
     /// The circle at the top of the page of an artist without a photo.
     static let artistPlainArtworkSize: CGFloat = 140
     /// Play and Shuffle over a list keep to the width of a phone on iPad.
@@ -115,6 +118,9 @@ extension DulcetMetrics {
     /// A song row's download glyph, before Dynamic Type scaling, and the most it grows to.
     static let songRowStatusGlyphSize: CGFloat = 12
     static let songRowStatusGlyphMaxSize: CGFloat = 22
+    /// Who put a song into a shared playlist, at the end of its row, and the initial's share of any person's disc.
+    static let songRowPersonSize: CGFloat = 24
+    static let personInitialShare: CGFloat = 0.46
     /// A context menu's lifted preview: a cover's square, and an artist's circle.
     static let contextMenuCoverPreviewSize: CGFloat = 260
     static let contextMenuArtistPreviewSize: CGFloat = 200
@@ -360,6 +366,14 @@ enum DulcetContrastColor {
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
         }
     }
+
+    /// One of the colors of a person's disc (`DulcetPersonHue`), as 0xRRGGBB.
+    static func person(_ name: String, light: UInt32, dark: UInt32) -> Color {
+        func color(_ rgb: UInt32) -> NSColor {
+            NSColor(red: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        }
+        return Color(nsColor: adaptive(name: "DulcetPerson" + name, light: color(light), dark: color(dark)))
+    }
 #elseif os(iOS) || os(tvOS)
     static let accent = adaptive(
         light: UIColor(red: 0.20, green: 0.34, blue: 0.78, alpha: 1),
@@ -398,6 +412,14 @@ enum DulcetContrastColor {
         UIColor { traits in
             traits.userInterfaceStyle == .dark ? dark : light
         }
+    }
+
+    /// One of the colors of a person's disc (`DulcetPersonHue`), as 0xRRGGBB.
+    static func person(_ name: String, light: UInt32, dark: UInt32) -> Color {
+        func color(_ rgb: UInt32) -> UIColor {
+            UIColor(red: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        }
+        return Color(uiColor: adaptive(light: color(light), dark: color(dark)))
     }
 #endif
 }
@@ -445,6 +467,13 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     /// Text and glyphs on an artwork's colour field (DulcetPlayerBackdrop), as on a Listen Now card.
     case primaryTextOnArtworkTint = "primary-text/artwork-tint"
     case secondaryTextOnArtworkTint = "secondary-text/artwork-tint"
+    /// A person's initial on their disc (`DulcetPersonDisc`).
+    case initialOnBlueDisc = "initial/blue-disc"
+    case initialOnGreenDisc = "initial/green-disc"
+    case initialOnOrangeDisc = "initial/orange-disc"
+    case initialOnPurpleDisc = "initial/purple-disc"
+    case initialOnPinkDisc = "initial/pink-disc"
+    case initialOnTealDisc = "initial/teal-disc"
 #if os(tvOS)
     case accountPromptOnTVWindow = "account-prompt/tv-window"
     case accountPromptOnTVFocus = "account-prompt/tv-focus"
@@ -486,6 +515,9 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             .white
         case .secondaryTextOnArtworkTint:
             .white.opacity(0.88)
+        case .initialOnBlueDisc, .initialOnGreenDisc, .initialOnOrangeDisc, .initialOnPurpleDisc, .initialOnPinkDisc,
+             .initialOnTealDisc:
+            personHue?.letter ?? .primary
 #if os(tvOS)
         case .accountPromptOnTVWindow:
             .primary.opacity(0.75)
@@ -534,6 +566,9 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetDanger.opacity(0.11))]
         case .primaryTextOnArtworkTint, .secondaryTextOnArtworkTint:
             [AnyShapeStyle(DulcetPlayerBackdrop.brightestField)]
+        case .initialOnBlueDisc, .initialOnGreenDisc, .initialOnOrangeDisc, .initialOnPurpleDisc, .initialOnPinkDisc,
+             .initialOnTealDisc:
+            [AnyShapeStyle(personHue?.disc ?? Color.dulcetWindow)]
 #if os(tvOS)
         case .accountPromptOnTVWindow:
             [AnyShapeStyle(Color.dulcetWindow)]
@@ -542,6 +577,8 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
 #endif
         }
     }
+
+    private var personHue: DulcetPersonHue? { DulcetPersonHue.allCases.first { $0.pair == self } }
 
     var minimumRatio: Double {
         switch self {
