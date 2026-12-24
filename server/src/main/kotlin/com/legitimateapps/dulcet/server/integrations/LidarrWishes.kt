@@ -71,7 +71,8 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
             val root = connection.rootFolder ?: return; val quality = connection.qualityProfile ?: return; val metadata = connection.metadataProfile ?: return
             if (!ctx.wishJobs.waiting()) return
             // A Lidarr that is away or refuses the key says nothing about an album, so none is taken and none counts as failed.
-            try { lidarr.status() } catch (e: CancellationException) { throw e }
+            // Without a recycle bin what an import replaces is gone for good, so nothing is asked for then.
+            try { lidarr.status(); if (!lidarr.hasRecycleBin()) { log.warn("Lidarr gets no requests: it has no recycle bin"); return } } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { log.warn("Lidarr can't take requests now: {}", (e as? Lidarr.Refused)?.why ?: "no answer"); return }
             val job = ctx.wishJobs.claim(me, "lidarr", "Lidarr") ?: return
             val id = job.getValue("id").jsonPrimitive.content
@@ -136,6 +137,7 @@ class LidarrWishes(private val ctx: ServerContext) : AutoCloseable {
                 if (!status.text("appName").equals("Lidarr", true)) return result("not-lidarr")
                 val version = status.text("version")?.takeIf { it.matches(Regex("[0-9.]{1,40}")) }
                 if ((version?.substringBefore('.')?.toIntOrNull() ?: 0) < 1) return result("too-old", version)
+                if (!lidarr.hasRecycleBin()) return result("no-recycle-bin", version)
                 fun profiles(rows: List<JsonObject>) = rows.mapNotNull { row -> row.number("id")?.let { j("id" to it, "name" to row.text("name").orEmpty().take(200)) } }
                 coroutineScope { result(null, version, lidarr.rows("rootfolder").mapNotNull { it.text("path")?.take(500) }, profiles(lidarr.rows("qualityprofile")), profiles(lidarr.rows("metadataprofile"))) }
             } catch (e: CancellationException) { throw e }
@@ -152,6 +154,7 @@ internal class Lidarr private constructor(private val http: PoliteHttp, private 
     private val auth = mapOf("X-Api-Key" to key)
 
     suspend fun status(): JsonObject = parse(ask("GET", "system/status")) as? JsonObject ?: throw Refused("not-lidarr")
+    suspend fun hasRecycleBin(): Boolean = !((parse(ask("GET", "config/mediamanagement")) as? JsonObject)?.text("recycleBin").isNullOrBlank())
     suspend fun rows(what: String, query: Map<String, String> = emptyMap(), timeoutSeconds: Long = 45): List<JsonObject> = (parse(ask("GET", what, query, timeoutSeconds = timeoutSeconds)) as? JsonArray ?: throw Refused("not-lidarr")).mapNotNull { it as? JsonObject }
     suspend fun album(mbid: String): JsonObject? = rows("album", mapOf("foreignAlbumId" to mbid)).firstOrNull { it.text("foreignAlbumId").equals(mbid, true) && (it.number("id") ?: 0) > 0 }
     suspend fun lookup(mbid: String): JsonObject? = rows("album/lookup", mapOf("term" to "lidarr:$mbid")).firstOrNull { it.text("foreignAlbumId").equals(mbid, true) }

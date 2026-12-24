@@ -58,8 +58,24 @@ class WishFulfilment(private val ctx:ServerContext,private val clock:()->Long=Sy
             else execute("UPDATE wishlist_scan_pending SET next_attempt=? WHERE scan_id=?",clock()+retry!!,pending.scanId)
         }
     }
-    /** Whether the server has what is wished for by now, whichever scan brought it. */
-    internal suspend fun onServer(wish:Wish):Availability? {
+    /** Whether the server has what is wished for, whichever scan brought it and whatever album it is on. */
+    internal suspend fun onServer(wish:Wish):Availability? = byItsName(wish)?.takeIf { it.status=="held" } ?: elsewhere(wish,wish.userId)
+    /** Whether the library holds all of it, also where this person can't see it. */
+    internal suspend fun isInTheHouse(wish:Wish):Boolean = elsewhere(wish,null)!=null
+    /** The song, or every song of the album, is here on other albums of the artist: a second copy could only take the place of one of those. */
+    private suspend fun elsewhere(wish:Wish,userId:String?):Availability? {
+        val artist=wish.snapshot.artist ?: return null
+        if(wish.kind==DiscoverKind.Artist || SongTitles.artists(artist).none(ctx.discoverMatcher.heldArtists(userId)))return null
+        val item=DiscoverItem(kind=wish.kind,title=wish.snapshot.title,artist=artist,externalIds=wish.externalIds)
+        fun on(songs:List<EditionTrack>)=ctx.discoverMatcher.elsewhere(userId,item,songs)?.let { Availability("held",it,"name") }
+        if(wish.kind==DiscoverKind.Song)return on(listOf(EditionTrack(1,1,null,wish.snapshot.title,artist,null)))
+        // An album of the open catalogue is that one edition; of one known at MusicBrainz any edition will do.
+        val open=wish.externalIds[DEEZER_ALBUM]?.let { try { ctx.deezer.album(it).value.songs } catch(_:UpstreamNotFound) { null } }
+        if(open!=null)return on(open)
+        val group=wish.externalIds[DiscoverKind.Album.registryKey] ?: return null
+        return ctx.musicBrainz.editions(group).value.firstNotNullOfOrNull { on(it.tracks) }
+    }
+    private suspend fun byItsName(wish:Wish):Availability? {
         if(wish.kind!=DiscoverKind.Album)return ctx.discoverMatcher.match(wish.userId,DiscoverItem(kind=wish.kind,title=wish.snapshot.title,artist=wish.snapshot.artist,year=wish.snapshot.year,externalIds=wish.externalIds))
         val albums=ctx.db.read { query("SELECT DISTINCT album_id FROM track WHERE mbz_release_group_id=? COLLATE NOCASE OR album=? COLLATE NOCASE",wish.externalIds.getValue(wish.kind.registryKey),wish.snapshot.title) { it.string("album_id") } }.toSet()
         return if(albums.isEmpty())null else evaluate(wish,ScanDelta("",emptySet(),albums,emptySet()))

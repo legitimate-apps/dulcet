@@ -71,10 +71,7 @@ The child command receives:
 | `DULCET_DISCOVER_DISPOSABLE` | `true`; conformance refuses an absent marker |
 
 No tool falls back to a preconfigured server. Android runners reverse the proxy's dynamic TCP port
-before launching the emulator app. `tools/ci/run-discover-wishlist-proofs` implements finite `iphone`, `ipad`, `macos` and `android`
-native modes. Apple modes require finalized xcresult identities, the actual device idiom and
-causal fixture receipts. Android records one JUnit case per instrumentation phase, including
-before/after process death and light/dark/largest-text phases. `components` runs the transport/outbox
+before launching the emulator app. `tools/ci/run-discover-wishlist-proofs components` runs the transport/outbox
 probes; `sessions` runs the production session conformance probes. `DULCET_DISCOVER_GRADLE_RUNNER` can select the caller's
 build-capacity wrapper; otherwise the runner uses `tools/run-gradle-exclusive`.
 
@@ -154,23 +151,7 @@ scan arrival/lost-response removal. The Navidrome case observes the healthy base
 skipped, and no parallel `DiscoverClient` or identity fence substitutes for the production session.
 
 
-## Android phone proofs
-
-Build `:server:installDist` once outside this wrapper. Boot and lease a disposable phone emulator
-separately, source its SDK environment, set `ANDROID_SERIAL` to its explicit `emulator-*` serial,
-and set `DULCET_DISCOVER_GRADLE_RUNNER` to the caller's build-leased Gradle wrapper. Then run:
-
-```sh
-tools/ci/with-discover-wishlist-fixture -- tools/ci/run-discover-wishlist-proofs android
-```
-
-The Android helper builds/installs the real DEV app and instrumentation APK, executes five named
-methods in ten independent phases, and writes terminal-record JUnit XML, redacted fixture traces,
-process-PID evidence and 800-pixel JPEG captures. Light/dark use font scale 1.0; largest uses dark
-appearance and system font scale 2.0. It restores font/night settings, removes its own adb reverse,
-and stops only the DEV app's positively identified PID. The caller owns emulator cleanup.
-`DULCET_DISCOVER_ANDROID_OUTPUT` selects a new evidence directory; the default is unique under
-`build/discover-wishlist-android/`.
+## Android host proof
 
 For the real-reader host proof, use the same fixture with the leased Gradle runner:
 

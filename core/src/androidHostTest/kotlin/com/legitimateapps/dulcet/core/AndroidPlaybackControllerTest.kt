@@ -613,6 +613,30 @@ class AndroidPlaybackControllerTest {
         }
     }
 
+    /** Spec §29.11: a station's song from a streaming service is played, and never kept on the device. */
+    @Test fun aServiceSongIsPlayedWithoutBeingKeptAndALibrarySongIsKept() {
+        val cache = AndroidLocalPlaybackSource { null }
+        fun service(id: String) = song(id).let { answer ->
+            AuthenticatedEndpointResponse(200, answer.body.decodeToString()
+                .replace("\"duration\":40", "\"duration\":40,\"dulcetService\":\"spotify\",\"isrc\":[\"GBAYE0601498\"]").toByteArray(),
+                answer.redactedUrl, answer.headers, answer.requestTrace)
+        }
+        Fixture(localPlans = cache, loadSong = { id -> if (id.startsWith("sv-")) service(id) else song(id) }, resolve = ::resolved).use { f ->
+            // Known only by its id, as after a relaunch: the server's own answer has to say it is a service's.
+            f.controller.playStation(AndroidStationStart(
+                listOf(AndroidTrack(OWNER, "sv-1", "New song"), AndroidTrack(OWNER, "held", "Held")),
+                QueueStation(StationSource.Server, "you", "Your Station", "session", 2)))
+            settle(5)
+            assertEquals(listOf("sv-1"), f.prepared.map { it.itemId.rawId })
+            assertNull(f.controller.streamCache(ProviderItemId(OWNER, "sv-1")), "A service's song is not kept")
+            assertSame(cache, f.controller.streamCache(ProviderItemId(OWNER, "held")), "A library song is")
+            val state = f.controller.state.value
+            assertEquals("spotify" to "GBAYE0601498", state.queue.first().track.let { it.service to it.isrc })
+            assertEquals("New song", state.title, "The answer without a title keeps the station's")
+            assertEquals(AndroidPlayingStation(AndroidStationKey("server", "you"), "Your Station"), state.station)
+        }
+    }
+
     @Test fun aNewSelectionSupersedesAPlayWaitingForIdentityValidation() {
         val release = kotlinx.coroutines.CompletableDeferred<Unit>()
         var open = false

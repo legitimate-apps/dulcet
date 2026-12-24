@@ -50,8 +50,8 @@ class DeezerClient(private val http: PoliteHttp, private val cache: DiscoverCach
     internal suspend fun artistsCalled(name: String): List<String> = rows("/search/artist", mapOf("q" to name, "limit" to "25"))
         .filter { SongTitles.artist(it.text("name").orEmpty()) == SongTitles.artist(name) }.sortedByDescending { it.text("nb_fan")?.toLongOrNull() ?: 0 }
         .mapNotNull { it.text("id")?.takeIf(ID::matches) }
-    /** Titles of the songs an artist is known for, best known first. */
-    internal suspend fun knownSongs(artistId: String): List<String> = rows("/artist/$artistId/top", mapOf("limit" to "100")).mapNotNull { it.text("title")?.take(500) }
+    /** The songs an artist is known for, best known first. */
+    internal suspend fun knownSongs(artistId: String): List<KnownSong> = rows("/artist/$artistId/top", mapOf("limit" to "100")).mapNotNull { row -> row.text("title")?.let { KnownSong(it.take(500), row.text("rank")?.toIntOrNull() ?: 0) } }
     internal suspend fun albumNames(artistId: String): List<String> = rows("/artist/$artistId/albums", mapOf("limit" to "100")).mapNotNull { it.text("title")?.take(500) }
 
     /**

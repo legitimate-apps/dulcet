@@ -12,7 +12,7 @@ accepts nothing it could not establish: every doubt is a NotProved, and the call
       GITHUB_SHA, GITHUB_EVENT_NAME, GITHUB_REF and GITHUB_TOKEN; answers only for a push to main.
 
 apple-ci names its planned legs because a green `apple-ci` alone is not enough: a dispatch
-with conformance_only or discover_only is green on the same head without building any app.
+with conformance_only is green on the same head without building any app.
 """
 
 from __future__ import annotations

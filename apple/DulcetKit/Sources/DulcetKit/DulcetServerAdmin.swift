@@ -313,6 +313,7 @@ extension DulcetServerLidarrTest {
         case "refused-key": DulcetStrings.lidarrWrongKey
         case "not-lidarr": DulcetStrings.lidarrNotLidarr
         case "too-old": DulcetStrings.lidarrTooOld
+        case "no-recycle-bin": DulcetStrings.lidarrNoRecycleBin
         case "unreachable": DulcetStrings.lidarrNoAnswer
         default: DulcetStrings.serverProblemRefused
         }

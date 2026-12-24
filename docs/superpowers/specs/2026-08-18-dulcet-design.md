@@ -7932,8 +7932,8 @@ compact shell opening Now Playing), `apple-release-compile` in parallel (unsigne
 builds of all five app schemes `release.yml` archives), and `apple-core-native-test` in parallel when
 core or Gradle build inputs change (`:core:macosArm64Test` against the native SQLite driver).
 `apple-platform`'s iPadOS steps and its two support-page steps (§18.13, on iPhone and iPad against a
-local `.storekit` file), the conformance, connections and Apple Discover/Wishlist jobs,
-`apple-design-tour`, and `core-ci`'s `discover-wishlist-android` run on `workflow_dispatch` only —
+local `.storekit` file), the conformance and connections jobs and
+`apple-design-tour` run on `workflow_dispatch` only —
 neither `apple-ci` nor `apple-design-tour` carries a `schedule` trigger. The concurrency group includes
 the event name, so a merge cannot cancel a release's full dispatch.
 
@@ -7981,11 +7981,9 @@ the event name, so a merge cannot cancel a release's full dispatch.
    (GitHub Docs, *Troubleshooting required status checks*, fetched 2026-09-29): a workflow skipped by
    path filtering leaves its checks "Pending" and blocks merging, while "a job is skipped by a
    conditional" reports "Success". So the workflow always runs, each leg checks
-   `needs.apple-plan.outputs.<leg> == 'true'` (the sequenced Discover jobs also use `!cancelled()`),
+   `needs.apple-plan.outputs.<leg> == 'true'`,
    and the required job named `apple-ci`
    always runs (`if: always()`) and decides.
-   `discover` follows `conformance`, so a merge-gate run skips all three Discover/Wishlist jobs and
-   a full dispatch runs them; diagnostic Discover-only dispatch remains dispatch-only.
 3. **`apple-ci` checks each leg against the plan:** the plan job must succeed, a planned leg must
    report `success`, and an unplanned leg must report `skipped`. Anything else fails, including an
    empty plan output. It downloads and resolves `FEATURES.yml` evidence only on a run that planned
@@ -8019,13 +8017,11 @@ the event name, so a merge cannot cancel a release's full dispatch.
 5. **`core-ci` runs its merge-gate core and playback legs on every pull request**, including `core-build`,
    `conformance-env-linux` (about 3.5 minutes) and the `android-emulator` phone and TV playback legs,
    and on every push to `main` that does not rest on its pull request (item 1), so Linux and Android live-server conformance and playback
-   still gate every merge. `discover-wishlist-android` runs on `workflow_dispatch` only via
-   `core-plan` (`discover == 'true'`), matching the Apple Discover/Wishlist legs; `core-ci` downloads
-   and resolves Android `FEATURES.yml` parity evidence on that dispatch.
+   still gate every merge. Whenever those legs ran, `core-ci` downloads and resolves Android's
+   `FEATURES.yml` parity evidence.
 
 **What this gives up, stated so it is not rediscovered as a defect.** A pull request can merge with
-a change that breaks Darwin conformance, an iPad layout, a conformance-only
-step, `discover-wishlist-android`, or a
+a change that breaks Darwin conformance, an iPad layout, a conformance-only step, or a
 `FEATURES.yml` citation. The main push does not catch it either: it runs the same merge gate or rests on it, and
 there is no scheduled run to surface it between dispatches. No PROD release can ship without
 a full dispatch and full evidence resolution on its commit; a DEV build needs only the merge gate.
@@ -8813,6 +8809,20 @@ My Library into folders, and folders into folders. Each person's are their own, 
 where each of them put it. Two tables of the server's own hold them, and the tables that were there are as they were: a
 server one version back runs on the same database and shows one flat list, as other OpenSubsonic apps do.
 
+**2026-12-24 — The Discover and Wishlist app tests and their four jobs are gone (§21.6).** `discover-wishlist-macos`,
+`-iphone`, `-ipad` and `-android` ran only by dispatch, took the longest of all, and tested pages that change with every
+round. The server's and the core's side stay in `core-ci` (`run-discover-wishlist-proofs components` and `sessions`). The
+`FEATURES.yml` cells those tests proved say `partial`. `core-ci` now resolves Android's evidence on every run with all its
+legs, since nothing it cites is dispatch-only any more.
+
+**2026-12-24 — Home's Top Songs goes by what most people know, across genres (§18.1, §29.4.1).** It compared artists by
+ListenBrainz's listeners, who prefer rock: Radiohead, Muse and Red Hot Chili Peppers filled its first ten. Deezer gives
+every song a rank that compares songs of different artists, and Dulcet Server now keeps it with the list it already asks
+for, also for artists with one song here. Christmas songs are left out; a song less than a year old stands at most ten
+places above its place by listeners; a song held under two artists' names comes once; at most two songs per artist stay.
+An artist Deezer doesn't know keeps the place its listeners give it. The shelf changes over as a whole, once ranks are in
+for 95 of 100 artists. Search, Radio, albums and the playlist maker still go by listeners.
+
 **2026-12-24 — A slow source is answered for, not waited for (§29.10).** MusicBrainz took 8 to 11 s for an answer
 (**OBSERVED** 2026-12-24) and the server gave up on a connection after 5, so no album from Discover could be opened,
 however often one tried, and nothing was kept for the next time. Now the source gets its time in the background and a
@@ -8899,6 +8909,13 @@ gate, a CI helper, a resolver, a capture tool or a UI-test helper are gone, with
 the controls that guard credentials, release signing and the PROD channel, self-hosted runner access and the
 migration fixtures, and the ones that run the apps' own download and account-removal code. Older entries name
 scripts that no longer exist.
+
+**2026-12-24 — Radio on Android phones (§29.11).** Radio is a fifth tab, between Browse and Search, with the page, the
+stations and the songs of a connected service as on iPhone, and Streaming services is in the account page. A service's
+song is never put in the streaming cache and has the request in the heart's place. A sign-in that a site's cookies end
+opens inside the app and leaves nothing there; every other page opens in a tab of the person's browser. Taste from the
+phone's own library stays Apple's. Listen Now is called Home there, as on iPhone, so five words fit a 360 dp phone and
+still grow with the font scale. Android TV keeps its sections.
 
 **2026-12-24 — Radio on Apple TV (§29.11).** The page, its stations and the songs of a connected service are there as on
 the other Apple platforms, with the request in the heart's place; a service is connected on another device. Its sections
@@ -18332,7 +18349,7 @@ later core/app/conformance controls and pre-PROD conditions.
 
 ### 29.11 Radio in the apps
 
-The Radio tab (iPhone, iPad, Mac, Apple TV) draws `dulcetRadio`'s sections where the server advertises version 1, and
+The Radio tab (iPhone, iPad, Mac, Apple TV, Android phones) draws `dulcetRadio`'s sections where the server advertises version 1, and
 otherwise the same page from plain OpenSubsonic: Artist Stations from the artists of `getAlbumList2` `frequent` then
 `random`, Stations by Genre from `getGenres` (at least 25 songs, the twenty largest; the rest with at least 50 are More
 Genres, A to Z),
