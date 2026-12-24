@@ -111,6 +111,8 @@ struct DulcetMacLibraryArtistAlbum: Identifiable {
     let songs: [DulcetReaderItem]?
     /// Of the whole album, only what is in My Library: a song can be taken out of an added one.
     var isMyLibrary = true
+    /// Under a genre an album says whose it is, under its artist which genre it has.
+    var namesArtist = false
 
     var id: DulcetProviderItemID { item.id }
     var songCount: Int { songs?.count ?? item.songCount ?? 0 }
@@ -191,8 +193,8 @@ struct DulcetMacLibraryArtistAlbumView: View {
         .accessibilityIdentifier("dulcet.myLibrary.artist.album.\(album.id.rawID)")
     }
 
-    private var genreAndYear: String {
-        [album.item.genre, album.item.displayReleaseYear.map(String.init)].compactMap { $0 }.filter { !$0.isEmpty }
+    private var line: String {
+        [album.namesArtist ? album.item.artistName : album.item.genre, album.item.displayReleaseYear.map(String.init)].compactMap { $0 }.filter { !$0.isEmpty }
             .joined(separator: " \u{00B7} ")
     }
 
@@ -203,8 +205,8 @@ struct DulcetMacLibraryArtistAlbumView: View {
                     .font(.title3.weight(.semibold))
                     .lineLimit(2)
                     .accessibilityAddTraits(.isHeader)
-                if !genreAndYear.isEmpty {
-                    Text(genreAndYear)
+                if !line.isEmpty {
+                    Text(line)
                         .font(.subheadline)
                         .dulcetForeground(.secondaryTextOnWindow)
                 }

@@ -46,7 +46,7 @@ struct DulcetMacGenrePage: View {
                     LazyVStack(alignment: .leading, spacing: DulcetSpacing.xl) {
                         ForEach(Array(window.items.enumerated()), id: \.element.id) { index, album in
                             DulcetMacLibraryArtistAlbumView(
-                                album: .init(item: album, songs: nil, isMyLibrary: false),
+                                album: .init(item: album, songs: nil, isMyLibrary: false, namesArtist: true),
                                 width: width - 2 * DulcetLibraryMetrics.horizontalInset(forWidth: width)
                             )
                             .id(album.id)
