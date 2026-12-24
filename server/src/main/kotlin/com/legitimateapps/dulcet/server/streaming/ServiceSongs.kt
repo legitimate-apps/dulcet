@@ -105,19 +105,23 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         val players = players ?: return
         services!!.changed = { userId -> finder!!.again(userId) }
         scope.launch {
+            var said = ""
             while (isActive) {
-                try { services.begin(); services.look() } catch (error: CancellationException) { throw error } catch (error: Exception) { log.warn("the services were not read: {}", reason(error)) }
-                delay(60_000)
+                val trouble = try { services.look(); "" } catch (error: CancellationException) { throw error } catch (error: Exception) { reason(error) }
+                if (trouble != said && trouble != "") log.warn("the services were not read: {}", trouble)
+                said = trouble
+                delay(if (trouble == "") LOOK_MILLIS else AGAIN_MILLIS)
             }
         }
         scope.launch {
             // Ahead of the first song, and again every minute: either side may have started anew.
             var said = ""
             while (isActive) {
-                val now = try { services.begin(); players.signOn(); "${players.ready.size} players signed on" } catch (error: CancellationException) { throw error } catch (error: Exception) { "not signed on: ${reason(error)}" }
+                var signedOn = false
+                val now = try { services.begin(); players.signOn(); signedOn = true; "${players.ready.size} players signed on" } catch (error: CancellationException) { throw error } catch (error: Exception) { "not signed on: ${reason(error)}" }
                 if (now != said) log.info(now)
                 said = now
-                delay(60_000)
+                delay(if (signedOn) LOOK_MILLIS else AGAIN_MILLIS)
             }
         }
     }
@@ -340,11 +344,11 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     private suspend fun start(players: Players, player: Players.Player, song: ServiceSong): OpenSong {
         val asked = System.nanoTime()
         // As the person it is for, so it comes from their account.
-        suspend fun play(): URI {
-            // With that account switched off Music Assistant would play the song from one that belongs to nobody.
-            if (!services!!.isOn(song.instance)) throw SongFailure("its account is switched off")
-            return players.play(player, song.uri) { command, timeout, arguments -> services.ask(song.userId, command, timeout, arguments) }.address
-        }
+        suspend fun play() = players.play(player, song.uri) { command, timeout, arguments ->
+            // Asked last of all: with that account switched off, Music Assistant plays the song from one that belongs to nobody.
+            if (!services!!.works(song.instance)) throw SongFailure("its account is switched off or needs a new sign-in")
+            services.ask(song.userId, command, timeout, arguments)
+        }.address
         val size = size(song, play())
         log.info("{} ready after {} ms", song.service, (System.nanoTime() - asked) / 1_000_000)
         return OpenSong(size, http, scope) { broken ->
@@ -474,6 +478,9 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         private const val AHEAD = 2
         private const val FIRST = 5
         private const val KEEP_MILLIS = 90L * 86_400_000
+        private const val LOOK_MILLIS = 60_000L
+        /** After a power cut Music Assistant takes longer to start than this server. */
+        private const val AGAIN_MILLIS = 10_000L
         private const val NEAR = 5
         private const val SPARE = 3
         private const val QUIET_NANOS = 600_000_000_000L
