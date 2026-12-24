@@ -487,6 +487,14 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         play(session, "decade:$decade", listOf(songs), count, best(songs.picks, OPENERS)) to 0L
     }
 
+    /** The library's part of Discovery, for when new songs run low: Your Station's, or for who has not played enough here for one, everybody's, the better known first. */
+    private fun discovery(library: RadioLibrary, user: String) = Station("discovery", "Discovery") { session, count ->
+        yourStation(library, user).play(session, count).takeIf { it.first.size == count } ?: run {
+            val songs = lane(library.songs.map { it.pick }, HITS, christmas(session.since)) { _, fame -> (fame + 50).pow(FAME) }
+            play(session, "discovery", listOf(songs), count, best(songs.picks, OPENERS)) to 0L
+        }
+    }
+
     // ---- requests ------------------------------------------------------------------------------
 
     /** Null when there is no such station for this caller. */
@@ -504,7 +512,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val station = when {
             wanted != null -> library.artists[wanted]?.let { artistStation(library, it) }
             id == "you" -> yourStation(library, user)
-            id == "discovery" -> yourStation(library, user).let { Station("discovery", "Discovery", it.play) }
+            id == "discovery" -> discovery(library, user)
             id == "unheard" -> unheard(library, user)
             id == "rest" -> rest(library, user)
             id?.startsWith("genre:") == true -> library.genres[id.removePrefix("genre:")]?.let { genreStation(it, library) }

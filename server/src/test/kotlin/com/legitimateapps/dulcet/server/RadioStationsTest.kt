@@ -94,6 +94,13 @@ class RadioStationsTest {
         assertEquals("ar-A8", similar.first(), "as close as the others here, and the best known"); assertEquals("ar-Pop", similar.last()); assertTrue(similar.none { it.startsWith("ar-A2") && it != "ar-A2" }, "$similar")
     }
 
+    @Test fun `Discovery goes on with the library for someone who has played nothing yet`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        rock(8, songs = 12)
+        ready()
+        assertEquals(50, listen(alice, "discovery", "s", pages = 2).toSet().size)
+    }
+
     @Test fun `a hidden folder is in no station or tile for an account without it`() = world {
         val alice = ctx.users.create("alice", "password", false)
         val bob = ctx.users.create("bob", "password", false)
@@ -105,6 +112,7 @@ class RadioStationsTest {
         fun hidden(songs: List<String>) = songs.filter { it.removePrefix("R").substringBefore('/').toInt() >= 20 }
         assertTrue(hidden(listen(alice, "genre:rock", "s", pages = 4)).isNotEmpty(), "control: alice hears the private folder")
         assertEquals(emptyList(), hidden(listen(bob, "genre:rock", "s", pages = 4)))
+        assertEquals(emptyList(), hidden(listen(bob, "discovery", "s", pages = 2)))
         assertEquals(emptyList(), hidden(listen(bob, "artist:ar-A1", "s", pages = 4)))
         assertNull(ctx.radio.station(bob.id, null, "ar-A20", "s", 0, 25, december), "an artist only in the hidden folder")
         assertNotNull(ctx.radio.station(alice.id, null, "ar-A20", "s", 0, 25, december), "control")
