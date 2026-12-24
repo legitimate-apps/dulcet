@@ -74,9 +74,11 @@ data class TrackInfo(
         private val fourDigits = Regex("\\d{4}")
         private fun yearOf(date: String): Int? = fourDigits.find(date)?.value?.toInt()?.takeIf { it >= 1000 }
 
-        /** The year a song first came out, which the files of a reissue say beside their own date. */
-        fun yearOf(tags: ProbedTags): Int? =
-            listOf("originaldate", "originalyear", "tdor", "tory", "date", "year", "tyer", "tdrc").firstNotNullOfOrNull { key -> tags.tag(key)?.let(::yearOf) }
+        /** The year a song first came out, which the files of a reissue say beside their own date. Where they name a later one, their own is right. */
+        fun yearOf(tags: ProbedTags): Int? {
+            fun first(vararg keys: String) = keys.firstNotNullOfOrNull { key -> tags.tag(key)?.let(::yearOf) }
+            return listOfNotNull(first("originaldate", "originalyear", "tdor", "tory"), first("date", "year", "tyer", "tdrc")).minOrNull()
+        }
 
         /** SQL: when song `t` first came out, its edition's date or only the year where that is earlier. */
         const val FIRST_OUT = "CASE WHEN t.year<CAST(substr(t.release_date,1,4) AS INTEGER) THEN CAST(t.year AS TEXT) ELSE COALESCE(t.release_date,CAST(t.year AS TEXT)) END"
