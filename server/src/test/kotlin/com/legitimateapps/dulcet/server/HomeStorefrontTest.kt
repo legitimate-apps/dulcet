@@ -34,9 +34,9 @@ class HomeStorefrontTest {
             execute("INSERT INTO album_artist VALUES(?,?,?,0)", id, "ar-$artist", artist)
             for (n in 1..songs) {
                 execute(
-                    """INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,album_artist,album_artist_id,track_no,release_date,duration,bitrate,sample_rate,bit_depth,suffix,content_type,created,updated,search)
-                        VALUES(?,?,?,?,1,1,?,?,?,?,?,?,?,?,?,?,900,?,?,'flac','audio/flac',1,1,?)""",
-                    "$id/$n", "$id/$n.flac", folder, id, titles(n), id, id, artist, "ar-$artist", artist, "ar-$artist", n, date, seconds(n), if (hiRes) 96000 else 44100, if (hiRes) 24 else 16, fold(titles(n)),
+                    """INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,album,album_id,artist,artist_id,album_artist,album_artist_id,track_no,year,release_date,duration,bitrate,sample_rate,bit_depth,suffix,content_type,created,updated,search)
+                        VALUES(?,?,?,?,1,1,?,?,?,?,?,?,?,?,?,?,?,900,?,?,'flac','audio/flac',1,1,?)""",
+                    "$id/$n", "$id/$n.flac", folder, id, titles(n), id, id, artist, "ar-$artist", artist, "ar-$artist", n, date.take(4).toInt(), date, seconds(n), if (hiRes) 96000 else 44100, if (hiRes) 24 else 16, fold(titles(n)),
                 )
                 execute("INSERT INTO track_artist VALUES(?,'artist',?,?,0)", "$id/$n", "ar-$artist", artist)
                 genre?.let { execute("INSERT INTO track_genre VALUES(?,?)", "$id/$n", it) }

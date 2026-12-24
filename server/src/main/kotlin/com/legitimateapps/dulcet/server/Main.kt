@@ -197,7 +197,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val playlistMaker = com.legitimateapps.dulcet.server.playlists.PlaylistMaker(this)
     val playlistFolders = com.legitimateapps.dulcet.server.playlists.PlaylistFolders(this)
     val scanner = Scanner(db, config.musicFolder, Probe(config.ffprobe), atmosFolder = config.atmosFolder, afterLyricsScan = { lyricsSearch.request(); coversAhead?.request() }, afterCatalogCommit={ delta -> loudness?.request(); wishFulfilment.enqueue(delta); artistPopularity.refreshLibrary(); firstReleases.refresh(); home.prepare(); radio.prepare(); songOrders.prepare() })
-    override fun close() { serviceSongs.close(); playlistMaker.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); coversAhead?.close(); discover.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
+    override fun close() { serviceSongs.close(); playlistMaker.close(); mp3Cache.close(); lyricsSearch.close(); loudness?.close(); firstYears?.close(); coversAhead?.close(); discover.close(); discoverCache.close(); integrations.close();wishFulfilment.close();wishJobs.close();lidarrWishes.close();artistPopularity.close();similarArtists.close();firstReleases.close();discoverHttp.close() }
     val artwork = Artwork(db, config.musicFolder, config.dataFolder.resolve("cache"), config.ffmpeg, access, playlistPictures::covers, integrations.takeIf { it.configured }).also { it.kept = apiMedia::picture }
     val transcoder = Transcoder(config.ffmpeg)
     internal val mp3Cache = com.legitimateapps.dulcet.server.media.Mp3Cache(transcoder)
@@ -205,6 +205,12 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     fun startLoudness() {
         loudness = com.legitimateapps.dulcet.server.media.Loudness(db, config) { scanner.isScanning || transcoder.active }
         loudness?.request()
+    }
+    private var firstYears: com.legitimateapps.dulcet.server.scan.FirstYears? = null
+    fun startFirstYears() {
+        firstYears = com.legitimateapps.dulcet.server.scan.FirstYears(db, config.musicFolder, Probe(config.ffprobe), busy = { scanner.isScanning || transcoder.active }) {
+            home.prepare(); radio.prepare(); songOrders.prepare()
+        }.also { it.start() }
     }
     internal val waiting = com.legitimateapps.dulcet.server.media.WaitingRequests()
     private var coversAhead: com.legitimateapps.dulcet.server.v1.CoversAhead? = null
@@ -361,6 +367,7 @@ private fun serve(ctx: ServerContext) {
     if (ctx.config.scanOnStart) ctx.scanner.startOrJoin { launchBackground(it) }
     ctx.lyricsSearch.request()
     ctx.startLoudness()
+    ctx.startFirstYears()
     ctx.startCoversAhead()
     ctx.playlistMaker.start()
     // Fills the song popularity tables from answers already stored, without waiting for a scan to finish.

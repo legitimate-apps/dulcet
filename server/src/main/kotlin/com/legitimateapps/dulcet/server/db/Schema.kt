@@ -468,9 +468,16 @@ object Schema {
         if (string("SELECT value FROM meta WHERE key='empty_dates_gone'") != null) return@with
         val albums = query("SELECT DISTINCT album_id FROM track WHERE year<1000") { it.string("album_id") } + query("SELECT id FROM album WHERE year<1000") { it.string("id") }
         execute("UPDATE track SET year=NULL,release_date=NULL WHERE year<1000")
-        batch("UPDATE album SET year=(SELECT t.year FROM track t WHERE t.album_id=album.id AND t.year IS NOT NULL ORDER BY t.disc_no,t.track_no,t.path LIMIT 1) WHERE id=?", albums.distinct().map { listOf(it) })
-        if (albums.isNotEmpty()) catalogMoved(this)
+        renewAlbumYears(this, albums.distinct())
         execute("INSERT INTO meta(key,value) VALUES('empty_dates_gone','1')")
+    }
+
+    /** An album has the year of its first song that has one, as a scan gives it. Returns how many changed. */
+    internal fun renewAlbumYears(s: Db.Session, albums: Collection<String>): Int = with(s) {
+        val first = "(SELECT t.year FROM track t WHERE t.album_id=album.id AND t.year IS NOT NULL ORDER BY t.disc_no,t.track_no,t.path LIMIT 1)"
+        val changed = albums.sumOf { execute("UPDATE album SET year=$first WHERE id=? AND year IS NOT $first", it) }
+        if (albums.isNotEmpty()) catalogMoved(this)
+        changed
     }
 
     fun migrate(db: Db) {
@@ -493,6 +500,8 @@ object Schema {
                 execute(playlistChanged("1=1", System.currentTimeMillis().toString()))
             }
             forgetEmptyDates(this)
+            // Without a song yet, there is none with an earlier version's year (`FirstYears`).
+            if (long("SELECT EXISTS(SELECT 1 FROM track)") == 0L) execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,'1')", com.legitimateapps.dulcet.server.scan.FirstYears.DONE)
             if (current < VERSION) execute("PRAGMA user_version = $VERSION")
         }
     }
