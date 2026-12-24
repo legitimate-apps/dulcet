@@ -148,6 +148,34 @@ struct FLACOpeningTests {
         #expect(ahead == audio, "\(source.ranges)")
     }
 
+    /// The next song's beginning is fetched before its turn. The player finds it there, also what is still on
+    /// its way, and the music is the same.
+    @Test(arguments: [Source.Answers.exact, .short, .slow])
+    func theNextSongsBeginningIsReadOnceAndAheadOfThePlayer(answers: Source.Answers) async throws {
+        let file = Self.file([Self.comments, Self.cover], frames: 120), source = Source(file, answers), view = PaddedFLAC(source)
+        await view.readOn()
+        #expect(source.ranges.isEmpty, "a song nobody opened is left alone")
+        _ = await Self.read(view, 0, 2)
+        async let ahead: Void = view.readOn()
+        let music = try await Self.everything(view)
+        await ahead
+        #expect(music == (try await Self.everything(PaddedFLAC(Source(Self.file([], frames: 120), .exact)))))
+        if answers != .short {
+            let starts = source.ranges.map(\.start)
+            #expect(Set(starts).count == starts.count, "\(source.ranges)")
+        }
+    }
+
+    @Test
+    func aSongReadAheadStartsWithoutTheNetwork() async throws {
+        let source = Source(Self.file([Self.comments, Self.cover], frames: 120), .exact), view = PaddedFLAC(source)
+        _ = await Self.read(view, 0, 2)
+        await view.readOn()
+        let trips = source.ranges.count
+        for start in stride(from: 0, to: 900_000, by: 262_144) { _ = await Self.read(view, start, 262_144) }
+        #expect(source.ranges.count == trips)
+    }
+
     private static func read(_ view: PaddedFLAC, _ start: Int, _ count: Int) async -> DulcetPlaybackResourceLoadOutcome {
         await withCheckedContinuation { answer in
             _ = view.load(.init(range: .init(start: Int64(start), endInclusive: Int64(start + count - 1)),
@@ -187,7 +215,7 @@ struct FLACOpeningTests {
     }
 
     final class Source: DulcetPlaybackResourceLoading, @unchecked Sendable {
-        enum Answers: Sendable { case exact, short, wholeAfterTheFirst }
+        enum Answers: Sendable { case exact, short, slow, wholeAfterTheFirst }
         private final class Nothing: DulcetPlaybackResourceLoadOperation { func cancel() {} }
         let description = "FLAC file"
         private let file: Data
@@ -203,11 +231,15 @@ struct FLACOpeningTests {
             let first = lock.withLock { asked.append(request.range); return asked.count == 1 }
             var body = Data(file.dropFirst(Int(request.range.start)).prefix(Int(request.range.length)))
             switch answers {
-            case .exact: break
+            case .exact, .slow: break
             case .short: body = body.prefix(50_000)
             case .wholeAfterTheFirst: if !first { body = file }
             }
-            completion(.loaded(data: body, contentInformation: .init(contentLength: Int64(file.count), supportsByteRanges: true)))
+            let reply = DulcetPlaybackResourceLoadOutcome.loaded(
+                data: body, contentInformation: .init(contentLength: Int64(file.count), supportsByteRanges: true))
+            if answers == .slow {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.02) { completion(reply) }
+            } else { completion(reply) }
             return Nothing()
         }
     }
