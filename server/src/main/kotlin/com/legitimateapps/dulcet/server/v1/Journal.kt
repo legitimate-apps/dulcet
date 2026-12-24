@@ -49,9 +49,11 @@ class Journal(private val db: Db, dataFolder: Path) {
         databaseBinding = hash("$identity|$location|${dataFolder.toRealPath()}")
         instanceId = db.read {
             val saved = if (Files.exists(marker)) Files.readString(marker).split('\n') else emptyList()
-            val continuous = saved.size >= 4 && saved[1] == databaseBinding && saved[2].toLongOrNull() == head(this) && saved[3] == stamp(this)
+            val continuous = saved.size >= 4 && saved[1] == databaseBinding &&
+                "${saved[2]}\n${saved[3]}".let { it == position(this) || it == string("SELECT value FROM meta WHERE key='$OPENED'") }
             (if (continuous) saved[0] else UUID.randomUUID().toString()).also { saveMarker(this, it) }
         }
+        db.write { execute("DELETE FROM meta WHERE key='$OPENED'") }
         // Persist the next committed head before committing SQLite. A crash between these two steps
         // leaves an unprovable timeline and therefore rotates the instance rather than accepting it.
         db.beforeCommit {
@@ -282,10 +284,8 @@ class Journal(private val db: Db, dataFolder: Path) {
         execute("DELETE FROM api_journal_visibility WHERE seq <= ?", floor)
     }
 
-    private fun head(s: Db.Session): Long = maxOf(s.long("SELECT COALESCE(MAX(seq),0) FROM api_journal"), s.long("SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence WHERE name='api_journal'"))
-    private fun stamp(s: Db.Session): String = s.string("SELECT value FROM meta WHERE key='api_journal_stamp'") ?: "empty:${head(s)}"
     private fun saveMarker(s: Db.Session, instance: String) {
-        val proof="$instance\n$databaseBinding\n${head(s)}\n${stamp(s)}\n"
+        val proof="$instance\n$databaseBinding\n${position(s)}\n"
         if(proof != lastProof) { durableWrite(marker,proof.toByteArray()); lastProof=proof }
     }
     private fun sign(payload: String): String = Base64.getUrlEncoder().withoutPadding().encodeToString(Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(key, "HmacSHA256")); doFinal(payload.toByteArray()) })
@@ -310,5 +310,20 @@ class Journal(private val db: Db, dataFolder: Path) {
         private const val DEFAULT_RETENTION = 90L * 24 * 60 * 60 * 1000
         private const val CATALOG_TYPES = "'track','album','artist','genre','source'"
         private const val OVERGROWN_ROWS = 100_000L
+        private const val OPENED = "api_journal_opened"
+
+        /**
+         * Where the journal stood when the database was opened, kept with whatever an update then writes to it before
+         * there is a [Journal] to move the marker along. Without it an update would give the server a new
+         * [instanceId], and every device that knows the server would take it for another one.
+         */
+        internal fun rememberOpened(s: Db.Session) = with(s) {
+            if (long("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('api_journal','meta')") == 2L)
+                execute("INSERT OR IGNORE INTO meta(key,value) VALUES('$OPENED',?)", position(this))
+        }
+
+        private fun position(s: Db.Session) = "${head(s)}\n${stamp(s)}"
+        private fun head(s: Db.Session): Long = maxOf(s.long("SELECT COALESCE(MAX(seq),0) FROM api_journal"), s.long("SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence WHERE name='api_journal'"))
+        private fun stamp(s: Db.Session): String = s.string("SELECT value FROM meta WHERE key='api_journal_stamp'") ?: "empty:${head(s)}"
     }
 }

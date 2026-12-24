@@ -416,6 +416,11 @@ public struct DulcetWishEnqueued: Sendable, Hashable {
     func openDiscover() -> any DulcetDiscoverReading
 }
 
+extension DulcetLibrarySession {
+    /// Asks for songs a streaming service plays. Apple TV has these requests, and none of Discover's pages.
+    var songRequests: (any DulcetDiscoverReading)? { (reader as? any DulcetDiscoverProviding)?.openDiscover() }
+}
+
 public extension DulcetLibrarySession {
     var discover: (any DulcetDiscoverReading)? {
 #if os(tvOS)

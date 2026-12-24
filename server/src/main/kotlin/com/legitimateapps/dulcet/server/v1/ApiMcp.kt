@@ -149,7 +149,7 @@ class ApiMcp(private val ctx: ServerContext, private val clock: () -> Long = Sys
     private fun catalog(p: Principal, type: String, id: String): JsonObject = ctx.apiCatalog.resource(type, id, p) ?: throw ApiProblem(404, "not-found")
 
     private suspend fun execute(p: Principal, name: String, args: JsonObject): JsonObject = when (name) {
-        "search_discover" -> try {pageJson(ctx.discover.search(p.user.id,DiscoverKind.parse(args["kind"]!!.jsonPrimitive.content),args["query"]!!.jsonPrimitive.content,PageRequest(args["limit"]?.jsonPrimitive?.int ?: 20,args["cursor"]?.jsonPrimitive?.content)),::itemJson)}
+        "search_discover" -> try {pageJson(kotlinx.coroutines.withContext(SomebodyWaits()) {ctx.discover.search(p.user.id,DiscoverKind.parse(args["kind"]!!.jsonPrimitive.content),args["query"]!!.jsonPrimitive.content,PageRequest(args["limit"]?.jsonPrimitive?.int ?: 20,args["cursor"]?.jsonPrimitive?.content))},::itemJson)}
             catch(e:UpstreamUnavailable){throw ApiProblem(503,"upstream-unavailable",extra=j("retryAfterSeconds" to ((e.retryAfterMillis ?: 60_000)+999)/1000))}
             catch(e:UpstreamNotFound){throw ApiProblem(404,"not-found")}
         "list_wishes" -> ctx.apiWishlist.page(p,false,args.mapValues {it.value.jsonPrimitive.content})

@@ -954,6 +954,16 @@ struct DulcetAccountConnectionView: View {
                         .dulcetAccessibilityNavigationRowInsets()
                     }
 #if os(iOS)
+                    if let services = store.librarySession?.streamingServices {
+                        Group {
+                            if services.isOffered {
+                                NavigationLink { DulcetStreamingServicesPage(services: services) } label: {
+                                    Label(DulcetStrings.streamingServices, systemImage: "music.note")
+                                }.accessibilityIdentifier("dulcet.account.streaming")
+                                .dulcetAccessibilityNavigationRowInsets()
+                            }
+                        }
+                    }
                     if let admin = store.serverAdmin, admin.isAvailable {
                         NavigationLink { DulcetServerAdminPage(model: admin) } label: {
                             Label(DulcetStrings.serverSettings, systemImage: "server.rack")

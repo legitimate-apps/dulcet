@@ -135,7 +135,9 @@ struct DulcetPlayerNowPlayingFavouriteButton: View {
     static let identifier = "dulcet.now-playing.favorite"
 
     var body: some View {
-        if let favourite = store.nowPlayingFavourite(for: track) {
+        if track.streamed != nil {
+            DulcetStreamedSongRequest(track: track)
+        } else if let favourite = store.nowPlayingFavourite(for: track) {
             DulcetPlayerFavouriteButton(
                 target: favourite.target,
                 published: favourite.published,
@@ -197,7 +199,7 @@ private struct DulcetPlayerToolbarItems: ToolbarContent {
 
     @ViewBuilder
     private var heart: some View {
-        if isAvailable {
+        if isAvailable || track.streamed != nil {
             DulcetPlayerNowPlayingFavouriteButton(track: track, size: .title3)
                 .environment(\.colorScheme, .dark)
         } else {

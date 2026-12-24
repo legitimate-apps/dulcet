@@ -8,6 +8,7 @@ class ListenBrainzClient(private val http:PoliteHttp,private val cache:DiscoverC
         private const val POPULARITY_BYTES=32*1024*1024
         const val COVER_ART_RELEASE="coverArtArchiveReleaseId"; const val SIMILAR_ALGORITHM="session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
     }
+    init { listOf(settings.listenBrainzUrl,settings.listenBrainzLabsUrl).forEach { http.configureOrigin(it,1_000,public=true) } }
     /** ListenBrainz's gateway sometimes answers an API call with a "Verifying your browser" page and status 200. That is
      * a refusal, not an answer that failed to parse: what is stored stays, and the next lookup asks again. */
     private suspend fun fetch(base:String,path:String,query:Map<String,String>,maxBytes:Int=8*1024*1024,authorization:String?=null):UpstreamResponse {

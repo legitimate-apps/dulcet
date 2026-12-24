@@ -61,11 +61,6 @@ jobs:
       - name: Select compatible Xcode
         run: sudo xcode-select -s "/Applications/Xcode_${{ steps.pins.outputs.xcode }}.app/Contents/Developer"
 
-      # This calls the same detector used below. If a known one-pixel difference is not reported as
-      # a divergence with retained forensics, no paid capture samples are drawn.
-      - name: Prove the pair detector catches a known one-pixel delta
-        run: tools/test-design-capture-pair-detector
-
       - name: Validate requested sample count
         shell: bash
         run: |

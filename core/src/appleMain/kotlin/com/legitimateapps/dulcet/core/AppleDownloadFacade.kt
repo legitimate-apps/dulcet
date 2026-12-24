@@ -1204,6 +1204,13 @@ public class AppleDownloadClient(
         }
     } catch (_: Throwable) { emptyList() }
 
+    public fun downloadedAsset(rawId: String): AppleDownloadedTrackAssetDto? = try {
+        requireReconciled()
+        requireNotNull(offline).downloadedAsset(account.providerInstanceId, rawId).let {
+            AppleDownloadedTrackAssetDto(it.rawId, it.artist, it.title, it.artworkKey, it.trackArtworkKey)
+        }
+    } catch (_: Throwable) { null }
+
     public fun isManualDownload(downloadIdentifier: String): Boolean = try {
         requireReconciled()
         requireNotNull(engine).isManualDownload(DownloadId(downloadIdentifier))

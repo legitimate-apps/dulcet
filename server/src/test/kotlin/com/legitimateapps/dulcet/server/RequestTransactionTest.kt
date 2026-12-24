@@ -689,7 +689,8 @@ class RequestTransactionTest {
                 awaitThat("covers are being read") { reading() == 4L }
                 assertEquals("listener", promptly { db.read { string("SELECT name FROM user WHERE id=?", listener.id) } })
             } finally { Files.writeString(go, "") }
-            // Writing does not wait either, and what is written is written once.
+            val covers = answers.map { it.get(60, TimeUnit.SECONDS).json["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content }
+            // Writing does not wait either, not even for the cover in its own answer, and what is written is written once.
             Files.delete(go)
             db.write { execute("DELETE FROM playlist") }
             Files.walk(root.resolve("data")).use { all -> all.filter { "art/embedded" in it.toString() && Files.isRegularFile(it) }.forEach(Files::delete) }
@@ -699,13 +700,12 @@ class RequestTransactionTest {
             val key = java.util.UUID.randomUUID().toString()
             val made = CompletableFuture.supplyAsync({ ask("POST", "/dulcet/v1/playlists", token, j("name" to "New", "itemIds" to listOf(song)), "Idempotency-Key" to key) }, { thread(isDaemon = true, block = it::run) })
             try {
-                awaitThat("the cover is being read or not needed") { made.isDone || Files.list(started).use { it.count() } > 0L }
+                awaitThat("the playlist's cover is being read") { Files.list(started).use { it.count() } > 0L }
                 promptly { db.write { execute("UPDATE meta SET value=value WHERE key='nothing'") } }
             } finally { Files.writeString(go, "") }
             assertEquals(201, made.get(60, TimeUnit.SECONDS).status)
             assertEquals(made.get().text, ask("POST", "/dulcet/v1/playlists", token, j("name" to "New", "itemIds" to listOf(song)), "Idempotency-Key" to key).text)
             assertEquals(1, db.read { long("SELECT COUNT(*) FROM playlist") })
-            val covers = answers.map { it.get(60, TimeUnit.SECONDS).json["artwork"]!!.jsonObject["id"]!!.jsonPrimitive.content }
             assertEquals(200, ask("GET", "/dulcet/v1/artwork/${covers.first()}", token).status)
         }
     }

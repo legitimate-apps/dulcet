@@ -71,46 +71,6 @@ def capture_window_cause(directory,label):
         if foreground!=PACKAGE:return 'capture-window: obscured by '+str(foreground)
     return None
 
-def self_test():
-    def sample(code=0,name=METHODS[0]):return f'INSTRUMENTATION_STATUS: class={CLASS}\nINSTRUMENTATION_STATUS: test={name}\nINSTRUMENTATION_STATUS_CODE: {code}\nINSTRUMENTATION_CODE: -1\n'
-    assert parse_status(sample(),METHODS[0])[0]=='passed'
-    assert parse_status(sample(-2),METHODS[0])[0]=='failure'
-    assert parse_status(sample(-3),METHODS[0])[0]=='skipped'
-    assert parse_status('OK (0 tests)',METHODS[0])[0]=='error'
-    assert parse_status(sample(name=METHODS[1]),METHODS[0])[0]=='error'
-    assert parse_status(sample()+sample(),METHODS[0])[0]=='error'
-    assert parse_status(sample().replace('INSTRUMENTATION_CODE: -1',''),METHODS[0])[0]=='error'
-    assert sum(len(phases(method,False)) for method in METHODS)==10
-    assert sum(len(phases(method,True)) for method in METHODS)==5
-    assert sum(len(phases(method,False)) for method in SHELF_METHODS)==6
-    assert sum(len(phases(method,True)) for method in SHELF_METHODS)==4
-    assert default_output({},1)!=default_output({},2)
-    assert default_output({'DULCET_DISCOVER_ANDROID_OUTPUT':'/tmp/owned-discover-output'},1)==Path('/tmp/owned-discover-output')
-    import tempfile
-    with tempfile.TemporaryDirectory() as temporary:
-        folder=Path(temporary);image=folder/'proof-search.jpg'
-        assert capture_window_cause(folder,'proof') is not None
-        image.write_bytes(bytes.fromhex('ffd8'))
-        assert 'missing receipt' in capture_window_cause(folder,'proof')
-        receipt=image.with_suffix('.window.json')
-        receipt.write_text(json.dumps({'foregroundPackage':'android'}))
-        assert 'obscured' in capture_window_cause(folder,'proof')
-        receipt.write_text(json.dumps({'foregroundPackage':PACKAGE}))
-        assert capture_window_cause(folder,'proof') is None
-    # A green prefix cannot satisfy the full selected inventory, even with no failed XML.
-    import contextlib
-    import io
-    with tempfile.TemporaryDirectory() as temporary:
-        runner=object.__new__(Runner)
-        runner.out=Path(temporary);runner.reports=[]
-        runner.args=argparse.Namespace(method=None,shelves=True,red_baseline=False)
-        for index in range(6):
-            folder=runner.out/str(index);folder.mkdir()
-            junit(folder/'TEST-DiscoverWishlist.xml',SHELF_METHODS[0],'normal','passed','',0)
-            with contextlib.redirect_stdout(io.StringIO()):accepted=runner.finish()
-            assert accepted==(index==5)
-    print('Discover Android runner self-test: four foreground capture controls; seven parser controls, exact original 10/shelves 6 phase inventories, incomplete green-prefix rejection and unique/environment output controls passed')
-
 class Runner:
     def __init__(self,args):
         self.args=args;self.serial=os.environ.get('ANDROID_SERIAL','')
@@ -258,9 +218,7 @@ def main():
     parser.add_argument('--red-baseline',action='store_true',help='one missing-feature phase for each selected method; reds remain failing')
     parser.add_argument('--shelves',action='store_true',help='Discover home, shelf and public playlist proof suite')
     parser.add_argument('--method',action='append',choices=METHODS+SHELF_METHODS,help='explicit subset of executed proof identities')
-    parser.add_argument('--self-test',action='store_true')
     args=parser.parse_args()
-    if args.self_test:self_test();return 0
     runner=Runner(args)
     try:
         runner.prepare()

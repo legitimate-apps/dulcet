@@ -282,6 +282,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
     public let trackPeak: Double?
     /// Tracks only: when this account last played it, as the server last said.
     public let lastPlayed: Date?
+    /// Tracks only: set for a song the server does not have.
+    public let streamed: DulcetStreamedSong?
     /// Only for a song of a playlist several people share: who put it in, where the server knows.
     public let addedBy: DulcetPerson?
 
@@ -325,6 +327,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
         trackGainDb: Double? = nil,
         trackPeak: Double? = nil,
         lastPlayed: Date? = nil,
+        streamed: DulcetStreamedSong? = nil,
         standing: DulcetPlaylistStanding? = nil,
         covers: [DulcetArtwork] = [],
         addedBy: DulcetPerson? = nil
@@ -335,6 +338,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
         self.trackGainDb = trackGainDb
         self.trackPeak = trackPeak
         self.lastPlayed = lastPlayed
+        self.streamed = streamed
         id = DulcetProviderItemID(providerInstanceID: providerInstanceID, rawID: rawID)
         self.title = title
         self.artistName = artistName
@@ -463,7 +467,8 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
             albumID: albumID,
             hasAtmosMix: hasAtmosMix,
             trackGainDb: trackGainDb,
-            trackPeak: trackPeak
+            trackPeak: trackPeak,
+            streamed: streamed
         )
     }
 }

@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.media.LoudnessDecoder
+import com.legitimateapps.dulcet.server.media.NotMeasured
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -56,6 +57,26 @@ class LoudnessDecoderTest {
         check(wrapper.toFile().setExecutable(true))
         LoudnessDecoder(config.copy(ffmpeg = wrapper.toString()), { false }).use {
             assertFails { it.decode("track.flac", 1.0, size, mtime) }
+        }
+    }
+
+    @Test fun shareThatWentAwayIsNotTakenForDamage() = fixture { config, size, mtime ->
+        val wrapper = config.dataFolder.resolve("ffmpeg")
+        fun failing(message: String): NotMeasured? {
+            Files.writeString(wrapper, """#!/bin/sh
+                echo '[in#0/flac @ 0x42] [error] $message' >&2
+                exec "${config.ffmpeg}" "${'$'}@"
+            """)
+            check(wrapper.toFile().setExecutable(true))
+            return LoudnessDecoder(config.copy(ffmpeg = wrapper.toString()), { false }).use { decoder ->
+                runCatching { decoder.decode("track.flac", 1.0, size, mtime, tolerant = true) }.exceptionOrNull()?.cause as NotMeasured?
+            }
+        }
+        assertNull(failing("Error during demuxing: Invalid data found when processing input"))
+        for (words in listOf("Input/output error", "I/O error")) {
+            val refused = assertNotNull(failing("${config.musicFolder.toRealPath()}/track.flac: $words"))
+            assertTrue(refused.unreadable)
+            assertEquals("the file: $words", refused.message!!.substringBefore(';'))
         }
     }
 

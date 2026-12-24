@@ -431,7 +431,7 @@ public final class DulcetPresentationStore {
         var result: [DulcetSidebarDestination] = []
         for destination in base {
 #if os(tvOS)
-            if destination == .discover || destination == .radio { continue }
+            if destination == .discover { continue }
 #else
             if destination == .discover && librarySession?.discoverPublication?.access.discoverAvailable != true { continue }
 #endif
@@ -1231,7 +1231,7 @@ public final class DulcetPresentationStore {
     public func nowPlayingFavourite(
         for track: DulcetTrack
     ) -> (target: DulcetFavouriteTarget, published: Bool?)? {
-        guard let session = librarySession, session.reader != nil,
+        guard track.streamed == nil, let session = librarySession, session.reader != nil,
               track.id.providerInstanceID == session.account?.providerInstanceID else { return nil }
         return (
             DulcetFavouriteTarget(kind: .track, id: track.id),

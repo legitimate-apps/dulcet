@@ -52,7 +52,7 @@ class ArtworkEmbeddedCacheTest {
             }
             artwork=newArtwork()
         }
-        fun newArtwork()=Artwork(ctx.db,ctx.config.musicFolder,cache,executable.toString(),ctx.access)
+        fun newArtwork()=Artwork(ctx.db,ctx.config.musicFolder,cache,executable.toString(),ctx.access,ctx.playlistPictures::covers)
         fun color(rgb:Int) {
             val image=BufferedImage(256,256,BufferedImage.TYPE_INT_RGB)
             for(x in 0..255)for(y in 0..255)image.setRGB(x,y,rgb)

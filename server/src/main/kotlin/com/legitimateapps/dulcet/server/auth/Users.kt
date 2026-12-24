@@ -59,7 +59,7 @@ sealed interface AuthOutcome {
     data object WrongCredentials : AuthOutcome
 }
 
-class Users(private val db: Db, private val vault: PasswordVault, private val clock: () -> Long = System::currentTimeMillis) {
+class Users(private val db: Db, internal val vault: PasswordVault, private val clock: () -> Long = System::currentTimeMillis) {
     init {
         db.write {
             if (query("PRAGMA table_info(user)") { it.string("name") }.none { it == "password_hash" }) execute("ALTER TABLE user ADD COLUMN password_hash TEXT")

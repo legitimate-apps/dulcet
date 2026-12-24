@@ -1182,7 +1182,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // their metadata, as AutoPlay's, so a relaunch names every row.
         let transition = intent.station == nil
             ? queueClient.replaceAndStart(request: request, allowUnavailable: permitsRemoteProbe)
-            : queueClient.replaceAndStart(request: request, account: account, tracks: intent.tracks.map(Self.autoplayTrack),
+            : queueClient.replaceAndStart(request: request, account: account, tracks: Self.remembered(intent.tracks),
                                           allowUnavailable: permitsRemoteProbe)
         guard transition.errorKind == nil else {
             publishFailure()
@@ -1283,12 +1283,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
     }
 
-    /// Upcoming AutoPlay entries a previous process queued as identities alone: the core
-    /// persisted them, but their titles were only ever in that process's memory, so Up Next
-    /// showed nothing for them (§14.8). Read each missing one and merge it into the catalog, then
-    /// refresh Up Next's rows, so the row appears where the queue says it is.
-    /// The person's own upcoming entries are left to the start and preload lookups that already
-    /// name them when playback reaches each one.
+    /// Upcoming entries a previous process queued as identities alone: the core persisted them,
+    /// but their titles were only ever in that process's memory (AutoPlay's, and a station's songs
+    /// from a streaming service, which are never cached), so Up Next showed nothing for them
+    /// (§14.8). Read each missing one and merge it into the catalog, then refresh Up Next's rows,
+    /// so the row appears where the queue says it is.
     /// This starts nothing: no play, and the restored selection, position and paused state are
     /// untouched. A lookup that returns nil leaves its row hidden, as before.
     ///
@@ -1313,8 +1312,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         var missing: [DulcetProviderItemID] = []
-        for entry in snapshot.entries[(currentIndex + 1)...].prefix(Self.queueMetadataFillLimit)
-        where entry.isAutoplay {
+        for entry in snapshot.entries[(currentIndex + 1)...].prefix(Self.queueMetadataFillLimit) {
             let trackID = DulcetProviderItemID(providerInstanceID: entry.providerInstanceId,
                 rawID: entry.rawId)
             // A start, preload or restored-selection lookup already asking for this row is left
@@ -2736,11 +2734,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if let station = outcome.station {
             applyEdit(queueClient.appendStationPage(key: key, items: tracks.map(Self.queueItem),
                                                     returned: Int32(clamping: station.returned), session: station.session,
-                                                    account: account, tracks: tracks.map(Self.autoplayTrack)))
+                                                    account: account, tracks: Self.remembered(tracks)))
             return
         }
         applyEdit(queueClient.appendAutoplay(key: key, items: tracks.map(Self.queueItem), account: account,
-                                             tracks: tracks.map(Self.autoplayTrack)))
+                                             tracks: Self.remembered(tracks)))
+    }
+
+    /// What this device remembers of a station's songs. One from a streaming service is not part of
+    /// the library, so a relaunch asks the server for it again.
+    private static func remembered(_ tracks: [DulcetTrack]) -> [ApplePlaybackAutoplayTrackDto] {
+        tracks.filter { $0.streamed == nil }.map(autoplayTrack)
     }
 
     private static func autoplayTrack(_ track: DulcetTrack) -> ApplePlaybackAutoplayTrackDto {
@@ -4858,6 +4862,7 @@ extension DulcetReaderItem {
             trackGainDb: item.trackGainDb?.doubleValue,
             trackPeak: item.trackPeak?.doubleValue,
             lastPlayed: item.playedAtMilliseconds.map { Date(timeIntervalSince1970: $0.doubleValue / 1_000) },
+            streamed: DulcetStreamedSong(service: item.service, isrc: item.isrc),
             standing: item.kind == "playlist" ? DulcetPlaylistStanding(
                 ownerName: item.ownerName, isOwn: item.own, inMyLibrary: item.inMyLibrary, inServerLibrary: item.inServerLibrary,
                 isKeepable: item.keepable, mayRename: item.mayRename, mayPublish: item.mayPublish, mayDelete: item.mayDelete,

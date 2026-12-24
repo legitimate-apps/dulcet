@@ -32,6 +32,9 @@ internal fun albumGain(blocks: Map<Int, Int>): Double {
     return replayGain(integrated(maxOf(-70.0, integrated(-70.0) - 10)))
 }
 
+/** Strict tries before a refused file may count as damaged. The try after them comes six hours later. */
+private const val STRICT_TRIES = 3
+
 internal class Loudness(
     private val db: Db,
     private val config: Config,
@@ -48,6 +51,7 @@ internal class Loudness(
         private set
     private var requested = false
     private var running = false
+    private val told = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     fun request(): Unit = synchronized(wake) {
         if (closed || config.loudnessWorkers == 0) return
@@ -67,8 +71,9 @@ internal class Loudness(
             }
             val retry = runCatching {
                 runPass()
+                // Only songs the next pass would take: a row left from one that has its level would wake this again and again.
                 if (saturated) 0L else db.read {
-                    long("SELECT coalesce(min(due),0) FROM loudness_retry WHERE attempts < 3")
+                    long("SELECT coalesce(min(r.due),0) FROM loudness_retry r JOIN track t ON t.id=r.track_id WHERE t.measured_track_gain IS NULL AND t.measured_album_gain IS NULL")
                 }
             }.onFailure { if (!closed) log.warn("Loudness pass interrupted", it) }.getOrDefault(0L)
             synchronized(wake) {
@@ -83,7 +88,10 @@ internal class Loudness(
                     running = false
                     return
                 }
-                if (!requested) wake.wait((retry - clock()).coerceIn(1, 120_000))
+                // At least a second, whatever a row says. The clock can be set, so look at it now and then.
+                do {
+                    if (!requested) wake.wait((retry - clock()).coerceIn(1_000, 120_000))
+                } while (!closed && !requested && clock() < retry)
             }
         }
     }
@@ -115,13 +123,15 @@ internal class Loudness(
                             it.long("size"), it.long("mtime"), it.int("attempts"))
                     }
                 }
-                val batch = mutableListOf<Pair<Song, Measurement?>>()
+                val batch = mutableListOf<Outcome>()
                 var started = System.nanoTime()
                 for (song in songs) {
                     while (!closed && busy()) Thread.sleep(250)
                     if (closed || saturated) break
                     val result = try {
-                        decoder.decode(song.path, song.duration, song.size, song.mtime)
+                        decoder.decode(song.path, song.duration, song.size, song.mtime, tolerant = song.attempts >= STRICT_TRIES)
+                            .also { told.remove(song.id) }
+                            .let { Outcome(song, it) }
                     } catch (_: java.util.concurrent.RejectedExecutionException) {
                         // All isolated slots are still stuck. Do not quarantine untried songs.
                         saturated = true
@@ -129,11 +139,14 @@ internal class Loudness(
                         break
                     } catch (e: InterruptedException) {
                         throw e
-                    } catch (_: Exception) {
-                        if (!closed) log.warn("Could not measure track {}", song.id)
-                        null
+                    } catch (e: Exception) {
+                        val reason = reason(e)
+                        // Once for each song and reason, not at every try.
+                        if (!closed && told.put(song.id, reason) != reason)
+                            log.warn("Could not measure the loudness of track {} ({}): {}", song.id, song.path, reason)
+                        Outcome(song, null, damaged = ((e.cause ?: e) as? NotMeasured)?.damaged == true)
                     }
-                    batch.add(song to result)
+                    batch.add(result)
                     if (batch.size == 8 || System.nanoTime() - started >= TimeUnit.SECONDS.toNanos(5)) {
                         count += flush(batch)
                         batch.clear()
@@ -147,16 +160,29 @@ internal class Loudness(
         }
     }
 
-    private fun flush(batch: List<Pair<Song, Measurement?>>): Int {
+    private class Outcome(val song: Song, val measurement: Measurement?, val damaged: Boolean = false)
+
+    private fun reason(e: Exception): String = when (val cause = if (e is java.util.concurrent.ExecutionException) e.cause ?: e else e) {
+        is NotMeasured -> cause.message!!
+        is java.util.concurrent.TimeoutException -> "it took too long"
+        // The message of a file error is the absolute path.
+        else -> cause.javaClass.simpleName
+    }
+
+    private fun flush(batch: List<Outcome>): Int {
         if (closed || batch.isEmpty()) return 0
         return db.write {
             markMeasurementBatch()
             var count = 0
-            for ((song, result) in batch) {
+            for (outcome in batch) {
+                val song = outcome.song
+                val result = outcome.measurement
                 if (result == null) {
-                    val delay = when (song.attempts) {
-                        0 -> 10_000L
-                        1 -> 60_000L
+                    val delay = when {
+                        song.attempts == 0 -> 10_000L
+                        song.attempts == 1 -> 60_000L
+                        // Even without its damaged parts it has no level. Only another file changes that.
+                        outcome.damaged -> TimeUnit.DAYS.toMillis(7)
                         else -> TimeUnit.HOURS.toMillis(6)
                     }
                     val due = clock() + delay + kotlin.random.Random.nextLong(delay / 5)

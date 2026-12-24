@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.db
 
 import com.legitimateapps.dulcet.server.catalogSortKey
+import com.legitimateapps.dulcet.server.v1.Journal
 import java.time.Instant
 
 /**
@@ -448,6 +449,11 @@ object Schema {
         execute("CREATE INDEX IF NOT EXISTS album_artist_order ON album(artist_order, year, name_order, id)")
         execute("CREATE INDEX IF NOT EXISTS artist_name_order ON artist(name_order, id)")
 
+        catalogMoved(this)
+    }
+
+    /** Clients take the scan clock as the sign that the catalogue changed, so a change without a scan moves it too. */
+    private fun catalogMoved(s: Db.Session) = with(s) {
         string("SELECT value FROM meta WHERE key = 'last_scan'")?.let { previous ->
             val prevMillis = runCatching { Instant.parse(previous).toEpochMilli() }.getOrNull()
             val nextMillis = maxOf(System.currentTimeMillis(), (prevMillis ?: 0L) + 1L)
@@ -457,8 +463,19 @@ object Schema {
         }
     }
 
+    /** Takes out years that earlier versions read from an empty date such as "0001-01-01", once. A scan doesn't read unchanged files again. */
+    private fun forgetEmptyDates(s: Db.Session) = with(s) {
+        if (string("SELECT value FROM meta WHERE key='empty_dates_gone'") != null) return@with
+        val albums = query("SELECT DISTINCT album_id FROM track WHERE year<1000") { it.string("album_id") } + query("SELECT id FROM album WHERE year<1000") { it.string("id") }
+        execute("UPDATE track SET year=NULL,release_date=NULL WHERE year<1000")
+        batch("UPDATE album SET year=(SELECT t.year FROM track t WHERE t.album_id=album.id AND t.year IS NOT NULL ORDER BY t.disc_no,t.track_no,t.path LIMIT 1) WHERE id=?", albums.distinct().map { listOf(it) })
+        if (albums.isNotEmpty()) catalogMoved(this)
+        execute("INSERT INTO meta(key,value) VALUES('empty_dates_gone','1')")
+    }
+
     fun migrate(db: Db) {
         db.write {
+            Journal.rememberOpened(this)
             var current = long("PRAGMA user_version").toInt()
             for (version in current until migrations.size) {
                 migrations[version].split(";").map(String::trim).filter(String::isNotEmpty).forEach { execute(it) }
@@ -469,11 +486,13 @@ object Schema {
             if (current < 16) migratePlaylistMembers(this)
             installLyrics(this)
             installJournal(this)
+            com.legitimateapps.dulcet.server.streaming.ServiceSongs.install(this)
             if (current < 16) {
                 publishersKeepTheirSay(this)
                 // Who may change a playlist is decided anew with v16, and part of how it is shown: clients read them all again.
                 execute(playlistChanged("1=1", System.currentTimeMillis().toString()))
             }
+            forgetEmptyDates(this)
             if (current < VERSION) execute("PRAGMA user_version = $VERSION")
         }
     }

@@ -856,6 +856,24 @@ class ScannerTest {
         assertEquals(4L, ctx.db.read { long("SELECT rating FROM annotation WHERE item_id = (SELECT id FROM track)") })
     }
 
+    /** Unchanged files are not read again, so a year 1 an earlier version stored would stay for good. */
+    @Test fun anEmptyDateIsNoYearAndAStoredOneGoes() {
+        Fixtures.track(music.resolve("a/1.flac"), tags = mapOf("title" to "A", "album" to "A", "date" to "0001-01-01", "originaldate" to "1999-05-04"))
+        Fixtures.track(music.resolve("b/1.flac"), tags = mapOf("title" to "B", "album" to "B", "date" to "0001-01-01"))
+        ctx.scanner.scan()
+        fun years(table: String) = ctx.db.read { query("SELECT year FROM $table ORDER BY search") { it.intOrNull("year") } }
+        assertEquals(listOf(1999, null), years("track")); assertEquals(listOf(1999, null), years("album"))
+        ctx.db.write {
+            for (table in listOf("track", "album")) execute("UPDATE $table SET year=1 WHERE year IS NULL")
+            execute("UPDATE track SET release_date='0001-01-01' WHERE year=1"); execute("DELETE FROM meta WHERE key='empty_dates_gone'")
+        }
+        val stamp = ctx.lastScanMillis()
+        com.legitimateapps.dulcet.server.db.Schema.migrate(ctx.db)
+        assertEquals(listOf(1999, null), years("track")); assertEquals(listOf(1999, null), years("album"))
+        assertEquals(1L, ctx.db.read { long("SELECT COUNT(release_date) FROM track") })
+        assertTrue(ctx.lastScanMillis()!! > stamp!!, "clients read the catalogue again")
+    }
+
     @Test fun failedNewFilesCannotCauseTotalCatalogRemoval() {
         Fixtures.track(music.resolve("song.flac"))
         ctx.scanner.scan()

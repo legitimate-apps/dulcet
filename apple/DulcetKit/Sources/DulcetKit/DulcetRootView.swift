@@ -407,12 +407,18 @@ private struct DulcetTVSectionNavigation: View {
                     }
                 }
                 .tabItem {
-                    if destination == .settings {
+                    // Words for the sections and a glass for search, as in Apple's own apps: the bar has no
+                    // room for a symbol beside each word.
+                    if destination == .search {
+                        Image(systemName: destination.symbolName)
+                            .accessibilityLabel(destination.windowTitle)
+                            .accessibilityIdentifier("dulcet.tab.\(destination.rawValue)")
+                    } else if destination == .settings {
                         Image(systemName: "person.crop.circle")
                             .accessibilityLabel(DulcetStrings.accountSection)
                             .accessibilityIdentifier("dulcet.tab.\(destination.rawValue)")
                     } else {
-                        Label(destination.windowTitle, systemImage: destination.symbolName)
+                        Text(destination.windowTitle)
                             .accessibilityIdentifier("dulcet.tab.\(destination.rawValue)")
                     }
                 }
@@ -1257,7 +1263,7 @@ struct DulcetDestinationStack: View {
                                 if items != listenNowShown { listenNowShown = items }
                             }
                     }
-                    else if destination == .radio { DulcetRadioRoot() }
+                    else if destination == .radio { DulcetRadioView() }
                     else { DulcetReaderCollectionRoot(destination: destination) }
                 } else if let displayed = displayedSnapshot {
                     DulcetStateSurface(store: store, libraryAsStackRoot: true,
@@ -1773,7 +1779,7 @@ private struct DulcetStateSurface: View {
         case .listenNow:
             if store.readerOwnsLibrary { DulcetListenNowView() } else { librarySurface }
         case .radio:
-            if store.readerOwnsLibrary { DulcetRadioRoot() } else { librarySurface }
+            if store.readerOwnsLibrary { DulcetRadioView() } else { librarySurface }
         case .library, .browse:
             if store.readerOwnsLibrary {
                 DulcetReaderCollectionRoot(destination: store.selectedDestination)
@@ -1804,6 +1810,8 @@ private struct DulcetStateSurface: View {
                 )
 #if os(macOS)
                 .dulcetPlayerWindowToolbar(store: store, track: player.current)
+                // Outside the toolbar, or its arrow has no list to read.
+                .dulcetSongRequests(for: [player.current])
 #endif
             } else if snapshot.state == .nowPlayingPreparing {
                 DulcetPlaybackPreparingView()

@@ -58,6 +58,7 @@ public actor DulcetArtworkDiskCache {
     private var streamInventoryDates: [String: Date] = [:]
     private var streamOwnershipNeedsRetry: Set<String> = []
     private(set) var directoryEnumerationCount = 0
+    private var roughRead: Set<DulcetArtworkCacheKey> = []
 
     public init(
         rootDirectory: URL? = nil,
@@ -133,6 +134,7 @@ public actor DulcetArtworkDiskCache {
             do {
                 let data = try Data(contentsOf: entry.url)
                 if !data.isEmpty {
+                    if Self.isRough(entry.url, key) { roughRead.insert(key) }
                     return Saved(data: data, isStale: Self.freshUntil(entry.url).map { now() >= $0 } ?? false,
                                  isPhoto: Self.isPhoto(entry.url))
                 }
@@ -147,11 +149,19 @@ public actor DulcetArtworkDiskCache {
             forget(url)
             return nil
         }
+        if Self.isRough(url, key) { roughRead.insert(key) }
         let access = now()
         let isStale = Self.freshUntil(url).map { access >= $0 } ?? false
         try? fileManager.setAttributes([.modificationDate: access], ofItemAtPath: url.path)
         remember(Entry(url: url, byteCount: data.count, lastAccess: access))
         return Saved(data: data, isStale: isStale, isPhoto: Self.isPhoto(url))
+    }
+
+    /// A small cover read from this cache that is from before 24 December 2026, when Dulcet Server shrank
+    /// them roughly. It is shown as it is and fetched once more for the next time. Can go in the summer of
+    /// 2027, when no device has one left.
+    func takeRough(serverID: String) -> DulcetArtworkCacheKey? {
+        roughRead.first { $0.serverID == serverID }.flatMap { roughRead.remove($0) }
     }
 
     /// Persists a full-size cover for a downloaded album outside purgeable `Caches/`, excluded
@@ -239,6 +249,7 @@ public actor DulcetArtworkDiskCache {
             }
             let isPhoto = freshFor.map { !Self.isStandIn(freshFor: $0) } ?? true
             Self.setIsPhoto(isPhoto, url)
+            if Self.isRough(url, key) { Self.setClean(url) }
             try fileManager.setAttributes([.modificationDate: access], ofItemAtPath: url.path)
             let entry = Entry(url: url, byteCount: data.count, lastAccess: access)
             if retained != nil {
@@ -619,6 +630,24 @@ public actor DulcetArtworkDiskCache {
         photoMark(url) ?? (freshUntil(url) == nil ? true : nil)
     }
 
+    private static let cleanAttribute = "com.legitimateapps.dulcet.clean"
+
+    private static func isRough(_ url: URL, _ key: DulcetArtworkCacheKey) -> Bool {
+        guard key.sizeBucket.rawValue <= DulcetArtworkSizeBucket.pixels256.rawValue, !key.isMade else { return false }
+        return url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return false }
+            return getxattr(path, cleanAttribute, nil, 0, 0, 0) < 0
+        }
+    }
+
+    private static func setClean(_ url: URL) {
+        var mark: UInt8 = 1
+        _ = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return Int32(-1) }
+            return setxattr(path, cleanAttribute, &mark, 1, 0, 0)
+        }
+    }
+
     private static let freshUntilAttribute = "com.legitimateapps.dulcet.fresh-until"
 
     /// The lifetime rides in an extended attribute, so the cache's inventory of image files is unchanged.
@@ -666,8 +695,9 @@ public actor DulcetArtworkDiskCache {
     }
 
     private static func digest(_ value: String) -> String {
-        SHA256.hash(data: Data(value.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        // Thousands of names are made while an account's songs download; String(format:) took most of that time.
+        let digits = Array("0123456789abcdef".utf8)
+        return String(decoding: SHA256.hash(data: Data(value.utf8)).flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] },
+                      as: UTF8.self)
     }
 }

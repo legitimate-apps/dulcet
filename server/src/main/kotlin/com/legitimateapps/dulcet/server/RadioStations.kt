@@ -1,5 +1,7 @@
 package com.legitimateapps.dulcet.server
 
+import com.legitimateapps.dulcet.server.streaming.TasteArtist
+import com.legitimateapps.dulcet.server.discover.SongTitles
 import com.legitimateapps.dulcet.server.RadioLibrary.Pick
 import com.legitimateapps.dulcet.server.RadioLibrary.Song
 import com.legitimateapps.dulcet.server.media.RequestFiles
@@ -28,6 +30,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
     companion object {
         /** A personal station needs this many songs to be offered. */
         const val MIN_SONGS = 25
+        private val MIXED = setOf("you", "discovery", "artist", "genre")
         const val MIN_DECADE = 100
         const val MIN_GENRE = 50
         const val SHELF = 20
@@ -46,6 +49,10 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         private const val FAME = 0.8
         /** A station opens on one of this many of its best-known songs. */
         private const val OPENERS = 60
+        private const val ONCE = 0.25
+        private const val OUTSIDE = 20.0
+        private const val SEVERAL = 4
+        private const val HALF_LIFE = 45.0 * 86_400_000
         const val MAX_OFFSET = 100_000
         private const val OWN_ARTISTS = 10
         /** How many of the caller's artists bring similar ones into Your Station. */
@@ -82,7 +89,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
             val library = ctx.db.read {
                 val visible = ctx.access.catalogPredicate(user, "track", "t")
                 val catalog = "${string("SELECT value FROM meta WHERE key='last_scan'")} ${long("SELECT COUNT(*) FROM track")}"
-                val figures = "${long("SELECT SUM(listeners) FROM track_popularity")} ${long("SELECT COUNT(compilation) FROM album_first_release")}"
+                val figures = "${string("SELECT value FROM meta WHERE key='${com.legitimateapps.dulcet.server.discover.SongPopularity.STAMP}'")} ${long("SELECT COUNT(compilation) FROM album_first_release")}"
                 synchronized(held) {
                     held[visible]?.takeIf { it.catalog == catalog && (it.figures == figures || System.currentTimeMillis() - it.at < FIGURES_AGE) }?.let { return@read it.library }
                     building[visible]?.let {
@@ -158,6 +165,12 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
                 }
             }
             liked.forEach { (song, liking) -> if (song !in refused) artists.merge(song.artistId, liking, Double::plus) }
+            // What is known of their listening outside this server says as much about their artists as what they play here.
+            val outside = ctx.serviceSongs.outside(user)
+            if (outside.isNotEmpty()) {
+                val scale = maxOf(OUTSIDE, artists.values.maxOrNull() ?: 0.0) / outside.values.max()
+                library.artists.values.forEach { artist -> outside[SongTitles.artist(artist.name)]?.let { artists.merge(artist.id, it * scale, Double::plus) } }
+            }
             artists.keys.retainAll { it in library.artists && artists.getValue(it) > 0 }
         }
         /** The caller's artists, strongest first. */
@@ -185,6 +198,34 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
     }
 
     private fun answer(library: RadioLibrary, artistId: String): List<String>? = library.artists[artistId]?.mbid?.let(ctx.similarArtists::cached)
+
+    /**
+     * The caller's artists by what they play these days, strongest first: a play counts half as much
+     * for every [HALF_LIFE] since the song was last heard, so what somebody left behind years ago
+     * no longer speaks for them.
+     */
+    internal fun taste(user: String, now: Long = System.currentTimeMillis()): List<TasteArtist> {
+        val library = library(user)
+        val weights = HashMap<String, Double>()
+        val once = HashMap<String, MutableList<Double>>()
+        ctx.db.read {
+            query("SELECT item_id,play_count,COALESCE(played,0) AS played,COALESCE(starred,0) AS starred,rating FROM annotation WHERE user_id=? AND item_type='song'", user) {
+                val song = library.songOf[it.string("item_id")] ?: return@query
+                fun fading(at: Long) = 0.5.pow((now - at).coerceAtLeast(0).toDouble() / HALF_LIFE)
+                if (song.christmas || it.int("rating") in 1..2) return@query
+                val plays = it.int("play_count")
+                val starred = it.long("starred")
+                val weight = (if (plays > 1) sqrt(plays.toDouble()) * fading(it.long("played")) else 0.0) + if (starred > 0) 3 * fading(starred) else 0.0
+                if (weight > 0) weights.merge(song.artistId, weight, Double::plus)
+                else if (plays == 1) once.getOrPut(song.artistId) { ArrayList() }.add(ONCE * fading(it.long("played")))
+            }
+        }
+        // A song heard once was as likely a station's choice as theirs. It counts where they came back to the artist, or heard several of its songs.
+        for ((artist, songs) in once) if (artist in weights || songs.size >= SEVERAL) weights.merge(artist, songs.sum(), Double::plus)
+        val strongest = weights.values.maxOrNull() ?: return emptyList()
+        return weights.entries.filter { it.value >= strongest / 200 }.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
+            .mapNotNull { (id, weight) -> library.artists[id]?.let { TasteArtist(it.name, weight) } }
+    }
 
     // ---- orders --------------------------------------------------------------------------------
 
@@ -361,14 +402,27 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val station = when {
             wanted != null -> library.artists[wanted]?.let { artistStation(library, it) }
             id == "you" -> yourStation(library, user)
+            id == "discovery" -> yourStation(library, user).let { Station("discovery", "Discovery", it.play) }
             id == "unheard" -> unheard(library, user)
             id == "rest" -> rest(library, user)
             id?.startsWith("genre:") == true -> library.genres[id.removePrefix("genre:")]?.let { genreStation(it, library) }
             id?.startsWith("decade:") == true -> id.removePrefix("decade:").toIntOrNull()?.takeIf { decadeSongs(library, it).isNotEmpty() }?.let { decadeStation(library, it) }
             else -> null
         } ?: return null
-        val (songs, similar) = station.play(pinned, offset + size)
-        return Page(station.id, station.title, pinned.text(pinned.similar ?: similar), songs.drop(offset))
+        var similar = 0L
+        fun mine(count: Int) = station.play(pinned, count).also { similar = it.second }.first
+        // Unheard, Keep Going and the decades are the library's own; the others also bring songs from the services, to those who have them.
+        val songs = if (station.id.substringBefore(':') !in MIXED) mine(offset + size).drop(offset)
+            else ctx.serviceSongs.station(user, station.id, "${pinned.random}~${pinned.since}", pinned.seed(station.id, -2), offset, size, { leading(library, station.id) }, ::mine)
+        return Page(station.id, station.title, pinned.text(pinned.similar ?: similar), songs)
+    }
+
+    /** The artists an artist's or a genre's station is about, strongest first. */
+    private fun leading(library: RadioLibrary, station: String): List<TasteArtist> {
+        library.artists[station.removePrefix("artist:")]?.let { return listOf(TasteArtist(it.name, 1.0)) }
+        val genre = library.genres[station.removePrefix("genre:")] ?: return emptyList()
+        return genre.songs.map { it.artistId }.distinct().mapNotNull(library.artists::get).filter { centrality(it, genre) >= 0.4 }
+            .sortedWith(compareByDescending<RadioLibrary.Artist> { centrality(it, genre) * it.fame.pow(0.5) }.thenBy { it.id }).take(12).mapIndexed { place, artist -> TasteArtist(artist.name, 1 / (1 + 0.1 * place)) }
     }
 
     fun page(user: String, now: Long = System.currentTimeMillis()): List<Section> {
@@ -378,7 +432,7 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         val genres = genres(library, listener, season)
         val shown = genres.toSet()
         return listOf(
-            Section("yours", "Made for You", yours(library, listener)),
+            Section("yours", "Made for You", yours(library, listener, user)),
             Section("artists", "Artist Stations", artists(library, listener)),
             Section("genres", "Stations by Genre", genres.map(::tile)),
             Section("decades", "Stations by Decade", library.decades.filter { it.value >= MIN_DECADE }.keys.sortedDescending().map { Tile("decade:$it", "${it}s", "decade") }),
@@ -388,11 +442,15 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
 
     private fun cover(artist: RadioLibrary.Artist) = ctx.catalog.artistCoverArt(artist.id, artist.mbid)
 
-    private fun yours(library: RadioLibrary, listener: Listener): List<Tile> = buildList {
+    private fun yours(library: RadioLibrary, listener: Listener, user: String): List<Tile> = buildList {
         listener.ranked.firstOrNull()?.let(library.artists::get)?.let { top ->
             val beside = similar(library, top, answer(library, top.id)).keys.sumOf { library.artists.getValue(it).songs.size }
-            if (listener.ranked.sumOf { library.artists.getValue(it).songs.size } + beside >= MIN_SONGS) add(Tile("you", "Your Station", "you", cover(top)))
+            if (listener.ranked.sumOf { library.artists.getValue(it).songs.size } + beside >= MIN_SONGS) {
+                add(Tile("you", "Your Station", "you", cover(top)))
+            }
         }
+        // It needs nothing of the library's: whoever is new here has played nothing of it yet.
+        ctx.serviceSongs.discovery(user, MIN_SONGS)?.let { add(Tile("discovery", "Discovery", "discovery", it)) }
         val unheard = unheardSongs(library, listener)
         if (unheard.size >= MIN_SONGS) add(Tile("unheard", "Unheard", "unheard", "al-${unheard.first().albumId}"))
         if (leftSongs(library, listener).size >= MIN_SONGS) add(Tile("rest", "Keep Going", "rest", listener.startedAlbums.maxBy { it.value }.key.let { "al-$it" }))

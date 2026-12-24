@@ -1,0 +1,262 @@
+#if os(iOS) || os(macOS)
+import SwiftUI
+#if os(iOS)
+import SafariServices
+#endif
+
+/// Account > Streaming Services: what Radio plays new songs from.
+struct DulcetStreamingServicesPage: View {
+    @Bindable var services: DulcetStreamingServices
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Form {
+            if !services.connections.isEmpty {
+                Section {
+                    ForEach(services.connections) { connected($0) }
+                        .onMove { services.move(from: $0, to: $1) }
+                        .moveDisabled(services.connections.count < 2)
+                }
+            }
+            if !services.offered.isEmpty {
+                Section { ForEach(services.offered, id: \.self) { offered($0) } }
+            }
+        }
+        .formStyle(.grouped)
+        .dulcetNavigationTitle(DulcetStrings.streamingServices)
+        .accessibilityIdentifier("dulcet.settings.streaming")
+        .modifier(DulcetAccountSheetClose(pushed: true))
+        .task { await services.refresh() }
+        .refreshable { await services.refresh() }
+        .sheet(item: Binding(get: { services.step }, set: { if $0 == nil, services.step != nil { services.cancel() } })) { _ in
+            DulcetStreamingStepSheet(services: services)
+        }
+        .alert(DulcetStrings.streamingNotConnected, isPresented: Binding(get: { services.problem != nil }, set: { if !$0 { services.problem = nil } })) {
+            Button(DulcetStrings.close, role: .cancel) {}
+        } message: { if let problem = services.problem { Text(problem) } }
+    }
+
+    private func row(_ service: String, account: String? = nil, @ViewBuilder trailing: () -> some View) -> some View {
+        HStack(spacing: DulcetSpacing.md) {
+            DulcetStreamingServiceIcon(service: service)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(DulcetStreamedSong.name(of: service)).dulcetForeground(.primaryTextOnWindow)
+                if let account { Text(account).font(.subheadline).dulcetForeground(.secondaryTextOnWindow) }
+            }
+            Spacer(minLength: DulcetSpacing.sm)
+            trailing()
+        }
+    }
+
+    private func connected(_ connection: DulcetStreamingConnection) -> some View {
+        row(connection.service, account: connection.account) {
+            if connection.isWorking || !connection.isOwn {
+                Label {
+                    Text(DulcetStrings.lidarrConnected).dulcetForeground(.secondaryTextOnWindow)
+                } icon: {
+                    Image(systemName: "checkmark").dulcetForeground(.onlineIconOnWindow)
+                }
+                .labelStyle(.titleAndIcon)
+            } else {
+                Button(DulcetStrings.streamingSignInAgain) { services.connect(connection.service) }
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule)
+            }
+        }
+        .contentShape(.rect)
+        .contextMenu { if connection.isOwn { disconnect(connection) } }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) { if connection.isOwn { disconnect(connection) } }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("dulcet.streaming.connected.\(connection.service)")
+    }
+
+    private func disconnect(_ connection: DulcetStreamingConnection) -> some View {
+        Button(DulcetStrings.streamingDisconnect, systemImage: "xmark.circle", role: .destructive) { Task { await services.disconnect(connection) } }
+    }
+
+    private func offered(_ service: String) -> some View {
+        row(service) {
+            if services.connecting == service {
+                ProgressView().controlSize(.small)
+            } else {
+                Button(DulcetStrings.connect) { services.connect(service) }
+                    .fontWeight(.semibold)
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                    .disabled(services.connecting != nil)
+                    .accessibilityLabel(DulcetStrings.streamingConnect(DulcetStreamedSong.name(of: service)))
+                    .accessibilityIdentifier("dulcet.streaming.connect.\(service)")
+            }
+        }
+    }
+}
+
+struct DulcetStreamingServiceIcon: View {
+    let service: String
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 32 // design-token: allow the size of an app icon in Settings
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+            .fill(color)
+            .frame(width: size, height: size)
+            .overlay {
+                Image("service-\(service)", bundle: .module).resizable().scaledToFit().padding(size * 0.2)
+                    .foregroundStyle(.white) // dulcet-contrast-waiver: decorative-artwork-overlay
+            }
+            .accessibilityHidden(true)
+    }
+
+    // The services' own colours.
+    private var color: Color {
+        switch service {
+        case "apple_music": Color(red: 0.98, green: 0.18, blue: 0.29)
+        case "spotify": Color(red: 0.12, green: 0.84, blue: 0.38)
+        case "ytmusic": Color(red: 1, green: 0, blue: 0)
+        case "deezer": Color(red: 0.64, green: 0.22, blue: 1)
+        case "soundcloud": Color(red: 1, green: 0.33, blue: 0)
+        default: .black
+        }
+    }
+}
+
+/// What a service asks before it is connected: a form, its page, or a moment's wait.
+private struct DulcetStreamingStepSheet: View {
+    @Bindable var services: DulcetStreamingServices
+    @State private var typed: [String: String] = [:]
+    /// The service's page shown over this one.
+    private struct Page: Identifiable { let id: URL }
+    @State private var opened: Page?
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch services.step?.kind {
+                case .form where services.step?.isSignIn == true: signIn
+                case .form: form
+                case .open: page
+                default: ProgressView(services.step?.progress ?? "").frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .dulcetNavigationTitle(DulcetStreamedSong.name(of: services.step?.service ?? ""))
+            .toolbarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(DulcetStrings.cancel) { services.cancel() } }
+                if services.step?.kind == .form, services.step?.isSignIn != true {
+                    ToolbarItem(placement: .confirmationAction) {
+                        if services.isSending { ProgressView().controlSize(.small) } else {
+                            Button(DulcetStrings.connect, action: send).disabled(!isComplete).accessibilityIdentifier("dulcet.streaming.send")
+                        }
+                    }
+                }
+            }
+        }
+#if os(macOS)
+        .frame(width: 460, height: services.step?.isSignIn == true ? 640 : 420) // design-token: allow a Mac sheet has a size of its own
+#endif
+        .interactiveDismissDisabled(!typed.isEmpty)
+        .onChange(of: services.step?.url, initial: true) { _, url in if services.step?.kind == .open { show(url) } }
+        .onChange(of: services.step?.fields) { typed = [:] }
+#if os(iOS)
+        .sheet(item: $opened) { DulcetWebPage(url: $0.id).ignoresSafeArea() }
+#endif
+    }
+
+    private func show(_ url: URL?) {
+#if os(iOS)
+        opened = url.map(Page.init)
+#else
+        if let url { openURL(url) }
+#endif
+    }
+
+    private var page: some View {
+        VStack(spacing: DulcetSpacing.lg) {
+            if let code = services.step?.code {
+                Text(code).font(.largeTitle.monospaced().weight(.semibold)).dulcetSelectableText()
+            }
+            Button(DulcetStrings.signIn) { show(services.step?.url) }
+                .buttonStyle(.dulcetProminent).buttonBorderShape(.capsule).controlSize(.large)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// The service's page itself. What was wrong with the last answer stands above it.
+    @ViewBuilder
+    private var signIn: some View {
+        if let step = services.step, let url = step.url {
+            VStack(spacing: 0) {
+                // The words for it are about cookies, which nobody here has seen.
+                if step.error != nil {
+                    Text(DulcetStrings.serverProblemRefused).font(.footnote).dulcetForeground(.dangerIconOnWindow).padding(DulcetSpacing.md)
+                }
+                if services.isSending {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    DulcetServiceSignIn(url: url, cookies: Dictionary(uniqueKeysWithValues: step.fields.compactMap { field in field.cookie.map { (field.id, (name: $0, isRequired: field.isRequired)) } })) { found in
+                        services.answer(found.map { .init(key: $0.key, value: $0.value, isSwitch: false) })
+                    }
+                    .ignoresSafeArea(edges: .bottom)
+                }
+            }
+        }
+    }
+
+    private var form: some View {
+        Form {
+            Section {
+                // What only a specialist needs stays out unless something is wrong with it.
+                ForEach((services.step?.fields ?? []).filter { !$0.isAdvanced || $0.error != nil }) { field($0) }
+            } header: {
+                if let title = services.step?.title { Text(title).textCase(nil) }
+            } footer: {
+                VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+                    if let error = services.step?.error { Text(error).dulcetForeground(.dangerIconOnWindow) }
+                    if let text = services.step?.text { Text(text) }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .disabled(services.isSending)
+    }
+
+    @ViewBuilder
+    private func field(_ field: DulcetStreamingStep.Field) -> some View {
+        let value = Binding(get: { typed[field.id] ?? field.value ?? "" }, set: { typed[field.id] = $0 })
+        VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
+            switch field.kind {
+            case .note: if let label = field.label { Text(label).font(.footnote).dulcetForeground(.secondaryTextOnWindow) }
+            case .switch: Toggle(field.label ?? field.id, isOn: Binding(get: { value.wrappedValue == "true" }, set: { value.wrappedValue = $0 ? "true" : "false" }))
+            case .choice:
+                Picker(field.label ?? field.id, selection: value) { ForEach(field.options, id: \.self) { Text($0.title).tag($0.value) } }
+            case .secret: SecureField(field.label ?? field.id, text: value)
+            case .text:
+                TextField(field.label ?? field.id, text: value).autocorrectionDisabled()
+#if os(iOS)
+                    .textInputAutocapitalization(.never)
+#endif
+            }
+            if let error = field.error { Text(error).font(.footnote).dulcetForeground(.dangerIconOnWindow) }
+            if let link = field.link { Link(DulcetStrings.streamingHelp, destination: link).font(.footnote) }
+        }
+        .accessibilityIdentifier("dulcet.streaming.field.\(field.id)")
+    }
+
+    private var isComplete: Bool {
+        (services.step?.fields ?? []).allSatisfy { !$0.isRequired || $0.kind == .note || !(typed[$0.id] ?? $0.value ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    private func send() {
+        services.answer((services.step?.fields ?? []).filter { $0.kind != .note }.compactMap { field in
+            (typed[field.id] ?? field.value).map { .init(key: field.id, value: field.kind == .secret || field.kind == .text ? $0.trimmingCharacters(in: .whitespacesAndNewlines) : $0, isSwitch: field.kind == .switch) }
+        })
+    }
+}
+
+#if os(iOS)
+
+private struct DulcetWebPage: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
+}
+#endif
+#endif

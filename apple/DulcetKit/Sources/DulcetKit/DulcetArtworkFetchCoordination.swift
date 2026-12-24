@@ -338,6 +338,7 @@ public final class DulcetArtworkFetchPipeline {
     private let coalescer: DulcetArtworkFetchCoalescer<DulcetArtworkTransferKey, DulcetArtworkRemoteTransferOutcome>
     private let reconcileCacheBudget: (@MainActor (String) -> Void)?
     private let startRemoteFetch: RemoteStarter
+    private var isRenewing = false
 
     public init(
         cache: DulcetArtworkDiskCache,
@@ -446,8 +447,47 @@ public final class DulcetArtworkFetchPipeline {
         }, completion: completion)
     }
 
+    /// Fetches the rough covers read so far once more, one after another, so that no cover somebody waits
+    /// for stands behind them. Asked after every load, because at launch covers are read before the server
+    /// may be asked.
+    fileprivate func renewRoughCovers(
+        like request: DulcetArtworkFetchRequest,
+        generation: UInt64,
+        authorizeCacheWrite: @escaping @Sendable () -> Bool,
+        mayFetchRemote: @escaping @MainActor () -> Bool
+    ) {
+        guard !isRenewing, !request.cachedOnly, request.purpose != .made, mayFetchRemote() else { return }
+        isRenewing = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let key = await self.cache.takeRough(serverID: request.reference.serverID) else {
+                self.isRenewing = false
+                return
+            }
+            _ = self.fetchRemoteCoalesced(
+                request: DulcetArtworkFetchRequest(
+                    reference: DulcetArtworkReference(serverID: key.serverID, artworkKey: key.artworkKey),
+                    sizeBucket: key.sizeBucket,
+                    normalizedServerURL: request.normalizedServerURL,
+                    username: request.username,
+                    password: request.password,
+                    allowLocalHTTP: request.allowLocalHTTP
+                ),
+                artworkKey: key.artworkKey,
+                generation: generation,
+                authorizeCacheWrite: authorizeCacheWrite,
+                mayFetchRemote: mayFetchRemote
+            ) { [weak self] _ in
+                self?.isRenewing = false
+                self?.renewRoughCovers(like: request, generation: generation, authorizeCacheWrite: authorizeCacheWrite,
+                                       mayFetchRemote: mayFetchRemote)
+            }
+        }
+    }
+
     /// Stops all in-flight remote transfers for `serverID` without notifying waiters.
     public func drop(serverID: String) {
+        isRenewing = false
         coalescer.drop { $0.serverID == serverID }
     }
 
@@ -508,7 +548,11 @@ private final class PipelineFetchOperation: DulcetArtworkFetchOperation {
     func start() {
         let key = cacheKey
         diskTask = Task { @MainActor in
-            defer { self.diskTask = nil }
+            defer {
+                self.diskTask = nil
+                self.pipeline?.renewRoughCovers(like: self.request, generation: self.generation,
+                                                authorizeCacheWrite: self.authorizeCacheWrite, mayFetchRemote: self.mayFetchRemote)
+            }
             guard let pipeline = self.pipeline else { return }
             guard !Task.isCancelled, !self.cancelled else { return }
             var fallback: DulcetArtworkFetchOutcome?

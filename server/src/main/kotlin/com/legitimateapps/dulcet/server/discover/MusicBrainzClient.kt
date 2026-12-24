@@ -18,7 +18,7 @@ internal fun JsonObject.relationLinks():List<ExternalLink> = (get("relations") a
 }
 
 class MusicBrainzClient(private val http:PoliteHttp,private val cache:DiscoverCache,private val settings:DiscoverSettings) {
-    init { http.configureOrigin(settings.musicBrainzUrl,settings.musicBrainzMinGapMillis) }
+    init { http.configureOrigin(settings.musicBrainzUrl,settings.musicBrainzMinGapMillis,public=true) }
     private suspend fun <T> load(path:String,query:Map<String,String> = emptyMap(),ttl:Long=DiscoverCache.DAY,decode:(JsonObject)->T):Cached<T> {
         val params=query+mapOf("fmt" to "json")
         return cache.read(CacheKey(settings.musicBrainzUrl,path,params),ttl,{ decode(Json.parseToJsonElement(it.decodeToString()).obj()) }) { if(!settings.enabled)throw UpstreamUnavailable(reason=UpstreamFailure.CacheOnly); patiently { http.get(settings.musicBrainzUrl,path,params) } }

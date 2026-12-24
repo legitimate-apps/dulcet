@@ -308,6 +308,9 @@ internal data class CacheTrackRecord(
     val trackGainDb: Double? = null,
     val trackPeak: Double? = null,
     val genre: String? = null,
+    /** Set only while a song from a streaming service is looked up; such a song is never cached. */
+    val service: String? = null,
+    val isrc: String? = null,
 )
 
 internal data class CachePlaylistRecord(

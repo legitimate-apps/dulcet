@@ -1958,6 +1958,9 @@ internal sealed interface LibraryItem {
         val genre: String? = null,
         /** When this account last played it, in ISO 8601, as the server last said. */
         val played: String? = null,
+        /** The streaming service that plays it, and its recording code, for a song the server does not have. */
+        val service: String? = null,
+        val isrc: String? = null,
         /** Only on the page of a playlist that several people share: who put it in. */
         val addedBy: PlaylistAdder? = null,
     ) : LibraryItem
