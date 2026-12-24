@@ -178,12 +178,6 @@ public final class DulcetStreamingServices {
         run(.connect(service))
     }
 
-    /// A service that stopped taking the sign-in is connected anew.
-    public func reconnect(_ connection: DulcetStreamingConnection) async {
-        await disconnect(connection)
-        if problem == nil { connect(connection.service) }
-    }
-
     public func answer(_ answers: [DulcetStreamingAnswer]) {
         guard let step else { return }
         run(.answer(step.id, answers))

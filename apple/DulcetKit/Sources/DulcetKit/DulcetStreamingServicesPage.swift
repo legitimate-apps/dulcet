@@ -58,7 +58,7 @@ struct DulcetStreamingServicesPage: View {
                 }
                 .labelStyle(.titleAndIcon)
             } else {
-                Button(DulcetStrings.streamingSignInAgain) { Task { await services.reconnect(connection) } }
+                Button(DulcetStrings.streamingSignInAgain) { services.connect(connection.service) }
                     .buttonStyle(.bordered).buttonBorderShape(.capsule)
             }
         }
@@ -121,7 +121,9 @@ struct DulcetStreamingServiceIcon: View {
 private struct DulcetStreamingStepSheet: View {
     @Bindable var services: DulcetStreamingServices
     @State private var typed: [String: String] = [:]
-    @State private var opened: URL?
+    /// The service's page shown over this one.
+    private struct Page: Identifiable { let id: URL }
+    @State private var opened: Page?
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -154,7 +156,7 @@ private struct DulcetStreamingStepSheet: View {
         .onChange(of: services.step?.url, initial: true) { _, url in if services.step?.kind == .open { show(url) } }
         .onChange(of: services.step?.fields) { typed = [:] }
 #if os(iOS)
-        .sheet(item: $opened) { DulcetWebPage(url: $0).ignoresSafeArea() }
+        .sheet(item: $opened) { DulcetWebPage(url: $0.id).ignoresSafeArea() }
 #endif
     }
 
@@ -250,7 +252,6 @@ private struct DulcetStreamingStepSheet: View {
 }
 
 #if os(iOS)
-extension URL: @retroactive Identifiable { public var id: String { absoluteString } }
 
 private struct DulcetWebPage: UIViewControllerRepresentable {
     let url: URL
