@@ -3,9 +3,12 @@ package com.legitimateapps.dulcet.server.discover
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.v1.*
 import com.legitimateapps.dulcet.server.wishlist.*
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** Cache public metadata first; visibility, rejected matches and availability are always local. */
 class DiscoverService(private val ctx:ServerContext) {
@@ -139,7 +142,7 @@ class DiscoverService(private val ctx:ServerContext) {
     }
     suspend fun shelf(userId:String,id:String,page:PageRequest):DiscoverPage<DiscoverItem> {
         val matching=ctx.discoverMatcher.session(userId)
-        return page(userId,"shelf:$id",page,{shelves.shelf(userId,id)},::itemJson,{readItem(it.obj())},{project(userId,it,matching=matching)})
+        return page(userId,"shelf:$id",page,{shelves.shelf(userId,id)},::itemJson,{readItem(it.obj())},{project(userId,it,matching=matching)}).also { fetchAhead(it.items) }
     }
     suspend fun playlists(userId:String,query:String,page:PageRequest):DiscoverPage<PlaylistSummary> {
         require(query.codePointCount(0,query.length)<=500)
@@ -180,7 +183,30 @@ class DiscoverService(private val ctx:ServerContext) {
         })
         return DiscoverPlaylistPage(playlist.value.summary,entries)
     }
+    private val pictures=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    private val fetching=ConcurrentHashMap<String,Deferred<DiscoverImage>>()
+    private val waiting=ConcurrentHashMap<String,Int>()
+    private val fetchedAhead=ConcurrentHashMap.newKeySet<String>()
+    private val ahead=Semaphore(3)
+    fun close() { pictures.cancel() }
+    private fun picture(id:String)=fetching.computeIfAbsent(id) { pictures.async { try { readArtwork(id) } finally { fetching.remove(id) } } }
+
+    /**
+     * A picture comes from somebody else's server and can take a minute, while a device has as few as four connections for
+     * everything it asks here. So at most two of a person's requests wait for one, and a second at most. The others hear
+     * "not now" at once, the fetching goes on, and the next request finds the picture.
+     */
     suspend fun artwork(userId:String,id:String):DiscoverImage {
+        val patience=if(waiting.merge(userId,1,Int::plus)!!<=2)1_000L else 100L
+        try { return withTimeoutOrNull(patience) { picture(id).await() } ?: throw UpstreamUnavailable(2_000) }
+        finally { waiting.computeIfPresent(userId) { _,n -> if(n>1)n-1 else null } }
+    }
+    /** What a shelf shows is fetched when the shelf is read, a little before its covers are asked for. */
+    private fun fetchAhead(items:List<DiscoverItem>) {
+        val wanted=items.mapNotNull { it.artworkId }.filter(fetchedAhead::add)
+        for(id in wanted) pictures.launch { ahead.withPermit { try { picture(id).await() } catch(e:Exception) { fetchedAhead.remove(id);currentCoroutineContext().ensureActive() } } }
+    }
+    private suspend fun readArtwork(id:String):DiscoverImage {
         // Artwork remains usable from existing references while discovery is disabled.
         val edge=if(id.endsWith(LARGE))PAGE else CoverArtClient.TILE
         val source=ids.artwork(plainArtwork(id)) ?: throw ApiProblem(404,"not-found")

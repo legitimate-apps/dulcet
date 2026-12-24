@@ -36,7 +36,7 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
         }
     }
 
-    fun requireSong(call: Call, id: String) = catalog.song(call.user.id, id) ?: throw SubsonicError.notFound("Song")
+    fun requireSong(call: Call, id: String) = ctx.serviceSongs.takeIf { it.isId(id) }?.find(call.user.id, id)?.let { ctx.serviceSongs.node(it) } ?: catalog.song(call.user.id, id) ?: throw SubsonicError.notFound("Song")
 
     return mapOf(
         "getDulcetHome" to { call ->
@@ -99,10 +99,11 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
                 call.user.id, if (artist == null) call.required("id") else null, artist, call.required("session").also { if (it.length > 200) throw SubsonicError.missing("session") },
                 number("offset", 0, 0..RadioStations.MAX_OFFSET), number("size", 25, 1..50),
             ) ?: throw SubsonicError.notFound("Station")
+            ctx.serviceSongs.remember(call.user.id, page.songs, more = number("offset", 0, 0..RadioStations.MAX_OFFSET) > 0)
             ok { child("dulcetStation") {
                 this["id"] = page.id; this["title"] = page.title; this["session"] = page.session
                 emptyList("song")
-                catalog.songsById(call.user.id, page.songs, elementName = "song").forEach { add(it) }
+                ctx.serviceSongs.nodes(call.user.id, page.songs, elementName = "song").forEach { add(it) }
             } }
         },
         "ping" to { _ -> ok() },

@@ -46,6 +46,9 @@ object SongTitles {
     /** Whether a title names no edition. */
     fun plain(title: String) = withoutEdition(title) == title.trim()
     fun artist(name: String): String = fold(name.replace(guest, "").ifBlank { name })
+    /** Every name an artist credit holds, folded: the credit itself and each of several named together. */
+    fun artists(credit: String): Set<String> =
+        (listOf(artist(credit)) + (credit.split(guest) + credit.replace(guest, "").split(between)).filter(String::isNotBlank).map(::fold)).filter(String::isNotEmpty).toSet()
     /** The same artist, or one of several named together. */
     fun sameArtist(a: String, b: String): Boolean {
         val one = artist(a); val other = artist(b)

@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.db
 
 import com.legitimateapps.dulcet.server.catalogSortKey
+import com.legitimateapps.dulcet.server.v1.Journal
 import java.time.Instant
 
 /**
@@ -459,6 +460,7 @@ object Schema {
 
     fun migrate(db: Db) {
         db.write {
+            Journal.rememberOpened(this)
             var current = long("PRAGMA user_version").toInt()
             for (version in current until migrations.size) {
                 migrations[version].split(";").map(String::trim).filter(String::isNotEmpty).forEach { execute(it) }
@@ -469,6 +471,7 @@ object Schema {
             if (current < 16) migratePlaylistMembers(this)
             installLyrics(this)
             installJournal(this)
+            com.legitimateapps.dulcet.server.streaming.ServiceSongs.install(this)
             if (current < 16) {
                 publishersKeepTheirSay(this)
                 // Who may change a playlist is decided anew with v16, and part of how it is shown: clients read them all again.

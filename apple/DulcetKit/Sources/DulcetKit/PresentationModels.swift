@@ -372,6 +372,36 @@ public struct DulcetArtist: Identifiable, Sendable, Hashable {
     }
 }
 
+/// Where a song the server does not have comes from. It is for listening: it plays through the
+/// server and is not kept, so nothing that keeps, marks or files a song is offered for it.
+public struct DulcetStreamedSong: Sendable, Hashable, Codable {
+    public let service: String
+    /// The recording code a request for the song names; nil when the service gave none.
+    public let isrc: String?
+
+    public init?(service: String?, isrc: String?) {
+        guard let service, !service.isEmpty else { return nil }
+        self.service = service
+        self.isrc = isrc
+    }
+
+    public var serviceName: String { Self.name(of: service) }
+
+    /// The name people know a service by.
+    public static func name(of service: String) -> String {
+        switch service {
+        case "apple_music": "Apple Music"
+        case "spotify": "Spotify"
+        case "tidal": "TIDAL"
+        case "ytmusic": "YouTube Music"
+        case "deezer": "Deezer"
+        case "qobuz": "Qobuz"
+        case "soundcloud": "SoundCloud"
+        default: service.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+}
+
 public struct DulcetTrack: Identifiable, Sendable, Hashable {
     public let id: DulcetProviderItemID
     public let title: String
@@ -394,6 +424,8 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
     public let hasAtmosMix: Bool
     public let trackGainDb: Double?
     public let trackPeak: Double?
+    /// Set for a song the server does not have, which a streaming service of this person's plays.
+    public let streamed: DulcetStreamedSong?
 
     public init(
         id: DulcetProviderItemID,
@@ -412,7 +444,8 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
         albumID: DulcetProviderItemID? = nil,
         hasAtmosMix: Bool = false,
         trackGainDb: Double? = nil,
-        trackPeak: Double? = nil
+        trackPeak: Double? = nil,
+        streamed: DulcetStreamedSong? = nil
     ) {
         self.id = id
         self.title = title
@@ -431,6 +464,7 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
         self.hasAtmosMix = hasAtmosMix
         self.trackGainDb = trackGainDb
         self.trackPeak = trackPeak
+        self.streamed = streamed
     }
 
     public var artistNames: [String] {
@@ -598,7 +632,8 @@ extension DulcetTrack {
             albumID: albumID,
             hasAtmosMix: hasAtmosMix,
             trackGainDb: trackGainDb,
-            trackPeak: trackPeak
+            trackPeak: trackPeak,
+            streamed: streamed
         )
     }
 
@@ -620,7 +655,8 @@ extension DulcetTrack {
             albumID: albumID,
             hasAtmosMix: hasAtmosMix,
             trackGainDb: trackGainDb,
-            trackPeak: trackPeak
+            trackPeak: trackPeak,
+            streamed: streamed
         )
     }
 }

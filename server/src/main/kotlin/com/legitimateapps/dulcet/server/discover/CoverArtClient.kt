@@ -89,7 +89,7 @@ class CoverArtClient(private val http:PoliteHttp,private val cache:DiscoverCache
             // Every DNS answer is checked before selecting the pinned socket address, including
             // the configured origin. Only explicit fixture injection can admit loopback.
             if(addresses.isEmpty() || addresses.any { !publicAddress(it) && !(testingOverride() && it.isLoopbackAddress) }) throw UpstreamUnavailable()
-            val response=http.request(uri,MAX_BYTES,addresses.first())
+            val response=http.request(uri,MAX_BYTES,addresses.first(),pictureMillis=30_000)
             if(response.status !in listOf(301,302,303,307,308)) return response
             if(hop==5) throw UpstreamUnavailable()
             uri=validateRedirect(uri,response.headers["location"]?.singleOrNull() ?: throw UpstreamUnavailable())

@@ -134,8 +134,8 @@ internal class RequestFiles {
             current?.aborted?.add(action)
         }
 
-        /** A provisional write must roll back before fetching any missing files. */
-        private fun requireReady() {
+        /** A provisional write must roll back before fetching any missing files, and so must a refusal that shows what is there. */
+        fun requireReady() {
             if (current?.pending?.isNotEmpty() == true) throw Missing()
         }
 

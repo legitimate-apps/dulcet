@@ -8,6 +8,12 @@ enum DulcetStrings {
     static let signIn = text("account.signIn", "Sign In")
     static let playbackSettings = text("settings.playback", "Playback")
     static let downloadsStorage = text("settings.downloadsStorage", "Downloads & Storage")
+    static let streamingServices = text("settings.streaming", "Streaming Services")
+    static let streamingNotConnected = text("streaming.notConnected", "Not Connected")
+    static let streamingDisconnect = text("streaming.disconnect", "Disconnect")
+    static let streamingSignInAgain = text("streaming.signInAgain", "Sign In Again")
+    static let streamingHelp = text("streaming.help", "Help")
+    static func streamingConnect(_ service: String) -> String { formatted("streaming.connect", "Connect %@", service) }
     static let serverSettings = text("settings.server", "Server")
     static let serverRequests = text("server.requests", "Requests")
     static let serverSendTo = text("server.requests.sendTo", "Send to")

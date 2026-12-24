@@ -286,6 +286,11 @@ extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
     }
     func item(for target: DulcetDiscoverTarget) -> DulcetDiscoverItem? { items.keys.first { $0.target == target } }
     init(reader: AppleLibraryReaderClient) { client = AppleDiscoverClient(reader: reader) }
+    /// `DulcetDiscoverItem.song(isrc:title:artist:)` was made here, so the core has never named it.
+    private func song(_ item: DulcetDiscoverItem) -> AppleDiscoverItem? {
+        guard item.kind == "song", item.id.hasPrefix("isrc:"), item.target?.mbid == item.id else { return nil }
+        return client.song(isrc: String(item.id.dropFirst(5)), title: item.title, artist: item.artist)
+    }
     private func remember(_ item: AppleDiscoverItem) { items[DulcetDiscoverItem(copy: item)] = item }
     private func remember(_ page: AppleDiscoverPage) {
         for index in 0..<page.itemCount { if let item = page.itemAt(index: index) { remember(item) } }
@@ -429,7 +434,7 @@ extension DulcetCoreLibraryReader: DulcetDiscoverProviding {
     func add(item: DulcetDiscoverItem, source: DulcetWishSource, completion: @escaping @MainActor (Result<DulcetWishEnqueued, DulcetDiscoverFailure>) -> Void) -> any DulcetLibraryReaderCancellable {
         let deliver = lifetime.delivery(completion)
         guard !closed else { return DulcetDiscoverCancellation {} }
-        guard let coreItem = items[item] else { deliver(.failure(.init(code: "invalid-response"))); return DulcetDiscoverCancellation {} }
+        guard let coreItem = items[item] ?? song(item) else { deliver(.failure(.init(code: "invalid-response"))); return DulcetDiscoverCancellation {} }
         let operation = client.add(item: coreItem, source: AppleWishSource(type: source.type, id: source.id)) { [weak self] response in
             MainActor.assumeIsolated {
                 guard let self, !self.closed else { return }

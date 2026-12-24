@@ -59,11 +59,14 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         fun loadOrThrow(): Image? = read()
     }
 
-    /** [image] without the reading, which can take a program or a slow disk and so belongs outside the database. */
+    /**
+     * [image] without the reading, which can take a program or a slow disk and so belongs outside the database.
+     * A playlist that shows no cover has no picture: null.
+     */
     internal fun original(id: String, user: com.legitimateapps.dulcet.server.auth.User): Original? {
         val found = find(id, user) ?: return null
         val source = found.source
-        val key = source?.let(::key) ?: return Original("placeholder", { null }, { placeholder(null) })
+        val key = source?.let(::key) ?: return if (found.ofPlaylist) null else Original("placeholder", { null }, { placeholder(null) })
         return Original(key, { onPictureRead?.invoke(); load(source) }, { (source as? Source.Several)?.covers?.firstNotNullOfOrNull { picture(it, null) } ?: placeholder(null) })
     }
 
@@ -119,7 +122,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
         return if (size == null || size <= 0) original else resized(source, original, size)
     }
 
-    private data class Found(val source: Source?, val cacheSeconds: Long?)
+    private data class Found(val source: Source?, val cacheSeconds: Long?, val ofPlaylist: Boolean)
 
     private fun find(id: String, user: com.legitimateapps.dulcet.server.auth.User?): Found? {
         if(user != null && !access.canReadArtwork(user,id)) return null
@@ -144,7 +147,7 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
             exists("artist", id) -> artistSource(id, user).also { cacheSeconds = it.second }.first
             else -> return null
         }
-        return Found(source, cacheSeconds)
+        return Found(source, cacheSeconds, playlistId != null)
     }
 
     private fun exists(table: String, id: String): Boolean = db.read { long("SELECT COUNT(*) FROM $table WHERE id = ?", id) > 0 }
@@ -210,6 +213,13 @@ class Artwork(private val db: Db, private val musicFolder: Path, private val cac
 
     /** A sized copy of an image from outside the library, through the same resize cache as library art. */
     fun sized(key: String, image: Image, size: Int): Image = resized(Source.Remote(key, image), image, size)
+
+    /** [image] in the size asked for, kept nowhere. */
+    fun shrunk(image: Image, size: Int): Image {
+        val edge = size.coerceIn(16, 2048)
+        val decoded = runCatching { ImageIO.read(ByteArrayInputStream(image.bytes)) }.getOrNull()?.takeIf { it.width > edge || it.height > edge } ?: return image
+        return Image(encodeJpeg(scale(decoded, edge)), "image/jpeg")
+    }
 
     private fun trackPath(trackId: String): Path? = db.read { string("SELECT path FROM track WHERE id = ?", trackId) }?.let(musicFolder::resolve)
 

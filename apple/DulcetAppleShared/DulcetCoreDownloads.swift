@@ -1485,7 +1485,7 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
                                      qualityWireName: String,
                                      request: DulcetPlaybackResourceLoadRequest, data: Data,
                                      information: DulcetPlaybackContentInformation) async {
-        guard reconciled, protectedPlayback[token] == track.id.rawID,
+        guard reconciled, track.streamed == nil, protectedPlayback[token] == track.id.rawID,
               track.id.providerInstanceID == account?.providerInstanceID, let client else { return }
         let container = information.container ?? expectedContainer
         let generation = reconciliationGeneration

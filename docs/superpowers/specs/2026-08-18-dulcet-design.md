@@ -8798,6 +8798,26 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — An update keeps the server's `instanceId`, and nobody waits for a picture from outside (§29.10, §30).**
+Schema 16 writes to the journal while it migrates, before the server compares the journal with its marker. So the
+update looked like a break in the history, the server took a new `instanceId`, and apps that knew it asked to remove
+their downloads and start over. Every update from schema 15 or older to 16 does this without the change made here.
+A picture for Discover comes from the Cover Art Archive or Deezer and can take a minute (**OBSERVED** 2026-12-24: 9
+to 88 s). The server held the request until it was there, and an app has four to six connections to its server in
+all, so a page opened after New stood empty for 25 s. At most two of a person's requests now wait for such a picture,
+a second at most; the others are told to come back at once, and the fetching goes on. The server fetches a shelf's
+pictures when it hands out the shelf. The app sends at most two such requests at a time.
+
+**2026-12-24 — A damaged song that plays gets a loudness, and the log says why one has none (§29.2).** One bad
+frame used to leave a song without a level for good, and the log named only the track. The strict decode still
+comes first, because a share that falters must not leave a wrong value. After three refusals and six hours the
+damaged frames are left out, and the level of the rest counts when it is at least 90% of the song. A file or
+share that could not be read is never taken for damage. Two kinds of undamaged files were refused as well and
+now pass the strict decode: a FLAC with a little more audio than its header declares, and an MP3 without a
+length of its own, whose length in the catalog is a guess from the bitrate. The log gives ffmpeg's first
+error, or the check that refused, once for each song and reason while the server runs. **OBSERVED** in
+`LoudnessPassTest`, `LoudnessDecoderTest` and `LoudnessRecoveryTest`.
+
 **2026-12-24 — Dulcet Server draws a playlist's picture from four covers (§29.9).** It answered with the cover of the
 first song that had one, so a playlist looked one way on its tile and another on its own page until the app had read it.
 The Dulcet API's `Playlist` now carries the `artwork` its schema always had.
@@ -8817,6 +8837,17 @@ gate, a CI helper, a resolver, a capture tool or a UI-test helper are gone, with
 the controls that guard credentials, release signing and the PROD channel, self-hosted runner access and the
 migration fixtures, and the ones that run the apps' own download and account-removal code. Older entries name
 scripts that no longer exist.
+
+**2026-12-23 — Radio plays songs the server doesn't have, from the streaming services each person connects (§29.4.2).** A
+Music Assistant beside the server plays them; Dulcet Server signs on to it as eight UPnP players and passes a song on
+from memory while it plays. Such a song has an id and a table of its own, belongs to one person and is never in
+search, counts, sync or a download; the app writes none of it into its library cache, its list of downloads or its
+streaming cache. Its node carries `dulcetService` and `isrc`, and where a library song has its heart it has the
+request of §30.7. `dulcetStreaming` (docs/dulcet-server/dulcet-streaming-extension.md) lets each person connect their
+own services and put the one to ask first on top; the server makes a user for them at Music Assistant, because a source
+that belongs to nobody there is open to every user (OBSERVED, 2.11.1). An iPhone signs in to Apple Music with the
+system's own question, so the iOS app declares `NSAppleMusicUsageDescription` (§22.3's allowlist); ASSUMED until it has
+been done on a device. Without the setting, or on another server, nothing of this shows.
 
 **2026-12-23 — The people of a playlist, in the app (`dulcetLibrary` v4, §29.9).** Whoever made a playlist and
 may share adds and removes people who have an account on the server, and each of them can leave. The playlist's
@@ -17570,8 +17601,9 @@ for the loudness filter, ashowinfo must report a first timestamp of zero, even o
 shorter than half a second. The worker sums the sample counts, including queued clean
 frames reported after a decoder diagnostic. Trailing junk therefore cannot remove an already decoded final frame.
 
-With a declared sample count, the decoded count must reach the final 0.5 seconds and must
-not exceed the total, even on a successful exit. A timestamp discontinuity before that
+With a declared sample count, the decoded count must reach the final 0.5 seconds. Without any
+error it may also exceed the total by up to 0.5 seconds, because some encoders declare less than
+they wrote. After an error it must not exceed the total. A timestamp discontinuity before that
 boundary withholds the song. Within the tail the worker counts decoded samples in order,
 ignoring timestamp jumps. A FLAC decoder error (including a CRC failure) is tolerated only
 after that much clean audio. Without a declared total, any decoder error withholds the song.
@@ -17592,9 +17624,22 @@ immediately. Completed measurements and tags are unchanged.
 Undefined momentary levels during silence count toward duration but contribute no energy. A finite
 integrated loudness and peak are still required.
 Unrecovered ffmpeg errors, changes to the file and decoded output short by more than the greater of 250 ms
-and 2% of catalog duration leave the song pending. After the pass drains, the worker wakes for
-retries due after 10 seconds and one minute, plus up to 20% jitter. After three failures a later
-startup or catalog pass can retry after a six-hour cooldown with the same jitter. A blocked kernel
+and 2% of catalog duration leave the song pending. The duration does not count where ffmpeg says that it is
+only estimated from the bitrate: a decode without any error has then read all there is. After the pass drains, the worker wakes for
+retries due after 10 seconds, one minute and then six hours, plus up to 20% jitter.
+
+From the fourth try on, a file the strict decode refuses is decoded once more in the same attempt, without
+`-xerror`. `-err_detect` stays, so the FLAC decoder drops a damaged frame and does not hand on the noise it
+may have made of it. It has no such effect on an MP3, where a few frames beside a gap can decode wrongly:
+too short to move the level, but they can peak far above full scale. The peak of a song measured this way is
+therefore stored as at most 2 (6 dB over full scale). The level counts when the decoded audio is at least 90%
+of the catalog duration. If that duration is estimated, the total is that of the file's packets instead.
+An error of the file system in either decode, such as an I/O error or a file that is gone, ends the attempt
+without a value. A file with too little left is tried again after seven days, everything else after six
+hours. Replacing the file starts over with the strict decode. Schema and stored fields are unchanged.
+
+The log names the track, its path below the music folder and the reason: ffmpeg's first error, the check that
+refused, or both. The same reason for the same song is logged once while the server runs. A blocked kernel
 call can outlive cancellation. At most eight isolated I/O tasks can remain occupied, and saturation
 defers submissions without counting unattempted songs as failures. The coordinator checks
 for recovery after five seconds and resumes without needing another scan.
@@ -18167,8 +18212,8 @@ Dulcet Server implements design step 1 in
 [the approved Discover and Wishlist design](2026-10-22-discover-and-wishlist-design.md).
 The independent `discover=on|off` and `wishlist=on|off` switches default on. All four upstream
 bases are settings. MusicBrainz, ListenBrainz and its labs, and Cover Art Archive requests stay
-server-side, use the Dulcet Server/repository User-Agent, serialize per origin and obey
-Retry-After/rate headers. No token, user credentials or account identity reaches an upstream.
+server-side, use the Dulcet Server/repository User-Agent and obey Retry-After/rate headers.
+Requests serialize per origin, except pictures, of which six come from one origin at a time. No token, user credentials or account identity reaches an upstream.
 
 Metadata raw caches are shared across users; visibility, matches and rejected pairs are projected
 locally afterward. Valid stale data survives source failure for at most 90 days, with age/stale
@@ -18325,7 +18370,8 @@ apps use `start=now`, not a snapshot. The OpenSubsonic path keeps every rule it 
   least 90 days of it. A catalog entity needs only its newest row: the feed skips one with a later row
   for the same entity. Keep `instanceId` outside the database, regenerate it whenever journal
   continuity cannot be proven (a restore, a copy, a rollback), and embed it in cursors, revisions
-  and ETags. Mint ids randomly so a restore can never reissue one. Keep the merge mapping for as
+  and ETags. A migration that writes to the journal keeps it: `api_journal_opened` in `meta` holds
+  where the journal stood when the database was opened, until the server has compared it. Mint ids randomly so a restore can never reissue one. Keep the merge mapping for as
   long as the server runs. Signed media URLs live six hours; signed artwork URLs a week.
 - Hold the shared queue per user with its revision, a separate playback record written only by the
   active device, and relay of commands to that device's event stream.

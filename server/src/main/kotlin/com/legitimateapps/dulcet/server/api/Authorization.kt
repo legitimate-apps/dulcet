@@ -9,6 +9,10 @@ internal fun authorizeRest(ctx: ServerContext, call: Call) {
     fun requireVisible(type: String, id: String) {
         if(!ctx.access.canReadCatalog(call.user.id,type,id)) throw SubsonicError.notFound()
     }
+    // A song from a streaming service is no track: its id is good for the person it was found for, to play and to look at, never to download.
+    call.param(if(call.method == "getTranscodeDecision") "mediaId" else "id")?.takeIf(ctx.serviceSongs::isId)?.let { id ->
+        if(call.method in setOf("getSong", "stream", "getCoverArt", "getTranscodeDecision", "getLyricsBySongId")) { ctx.serviceSongs.find(call.user.id, id) ?: throw SubsonicError.notFound("Song"); return }
+    }
     when(call.method) {
         "getSong", "stream", "download", "getLyricsBySongId" -> call.param("id")?.let { requireVisible("track",it) }
         "getAlbum", "getAlbumInfo", "getAlbumInfo2" -> call.param("id")?.let { requireVisible("album",it) }

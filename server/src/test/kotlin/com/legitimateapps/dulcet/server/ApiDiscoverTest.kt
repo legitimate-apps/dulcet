@@ -5,8 +5,11 @@ import com.legitimateapps.dulcet.server.discover.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.server.testing.*
+import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import kotlin.system.measureTimeMillis
 import kotlin.test.*
 
 class ApiDiscoverTest {
@@ -50,6 +53,25 @@ class ApiDiscoverTest {
                 ctx.db.write { execute("DELETE FROM discover_cache") }
                 assertEquals(410,client.get("/dulcet/v1/discover/search") {bearerAuth(token);parameter("kind","artist");parameter("q","a");parameter("cursor",cursor)}.status.value)
                 for(limit in listOf(0,101))assertEquals(400,client.get("/dulcet/v1/discover/search?kind=artist&q=a&limit=$limit") {bearerAuth(token)}.status.value)
+            } finally {ctx.close();ctx.db.close()}
+        }
+    }
+    /** A device has as few as four connections for everything it asks of its server. */
+    @Test fun aSlowPictureKeepsNobodyWaiting() = runBlocking<Unit> {
+        FixtureDiscoverUpstream().use { f -> val ctx=context(f)
+            try {
+                val ids=DiscoverIdentity(ctx.db)
+                val art=(1..6).map { n ->
+                    val group="${n.toString().padStart(8,'0')}-1111-4111-8111-111111111111"
+                    f.respond("/release-group/$group/front-250",body=artworkFixture("png"))
+                    ids.register(DiscoverItem(kind=DiscoverKind.Album,title="Album $n",externalIds=mapOf(DiscoverKind.Album.registryKey to group))).artworkId!!
+                }
+                f.release=CountDownLatch(1)
+                val waited=art.map { async(Dispatchers.IO) { measureTimeMillis { assertFailsWith<UpstreamUnavailable> { ctx.discover.artwork("person",it) } } } }.awaitAll()
+                assertEquals(2,waited.count { it>=900 },"$waited")
+                f.release!!.countDown()
+                withTimeout(9_000) { for(id in art) while(runCatching { ctx.discover.artwork("person",id) }.isFailure) delay(50) }
+                assertEquals(6,f.requests.size,"asked for once each, although nobody waited")
             } finally {ctx.close();ctx.db.close()}
         }
     }

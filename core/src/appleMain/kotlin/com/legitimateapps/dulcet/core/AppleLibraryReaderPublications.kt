@@ -128,6 +128,9 @@ public class AppleLibraryReaderItem internal constructor(
     public val trackPeak: Double? = null,
     /** A track only: when this account last played it, in milliseconds since 1970. */
     public val playedAtMilliseconds: Long? = null,
+    /** A track only: the streaming service that plays it, and its recording code, for a song the server does not have. */
+    public val service: String? = null,
+    public val isrc: String? = null,
 )
 
 /**
@@ -436,6 +439,7 @@ internal fun LibraryItem.toApple(providerInstanceId: String): AppleLibraryReader
         artistName = artistName, artistRawId = artistRawId, albumTitle = albumTitle, albumRawId = albumRawId,
         year = null, genre = genre, durationMilliseconds = durationMilliseconds, songCount = null,
         playedAtMilliseconds = played?.let(::parseIsoInstantMillis),
+        service = service, isrc = isrc,
         albumCount = null, discNumber = discNumber, trackNumber = trackNumber,
         atmos = atmos,
         trackGainDb = trackGainDb, trackPeak = trackPeak, sourceContainer = sourceContainer?.appleKind(), artworkKey = artworkKey, owner = null,
