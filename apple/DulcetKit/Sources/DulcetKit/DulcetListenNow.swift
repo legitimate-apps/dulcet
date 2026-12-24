@@ -228,6 +228,9 @@ enum DulcetListenNowShelfMetrics {
     static func tileWidth(pageWidth width: CGFloat, accessibilityText: Bool) -> CGFloat {
 #if os(tvOS)
         tvTileWidth
+#elseif os(macOS)
+        // Four and a bit across, smaller in a small window, as the cards over them.
+        accessibilityText ? min(260, width - 48) : min(200, max(130, width * 0.215))
 #else
         accessibilityText ? min(260, width - 48) : min(200, max(140, (width - 48) / 2.2))
 #endif

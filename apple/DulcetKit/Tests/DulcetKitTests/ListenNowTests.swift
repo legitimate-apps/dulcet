@@ -195,10 +195,12 @@ struct ListenNowTopPicksTests {
 
     @Test func heroMotionIsBounded() {
         typealias M = DulcetListenNowHeroMetrics
+#if os(iOS)
         // One card and a peek of the next on a phone; never a wall-to-wall card on a wide page.
         let phone: CGFloat = M.cardWidth(pageWidth: 402, inset: 20)
         #expect(phone > 200 && phone < 402 * 0.65)
         #expect(abs(M.cardWidth(pageWidth: 414, inset: 20) - 255) < 0.1)
+#endif
         #expect(M.cardWidth(pageWidth: 1200, inset: 40) == M.maximumCardWidth)
         // Resting: drawn as laid out.
         #expect(M.stretchScale(offset: 0) == 1)

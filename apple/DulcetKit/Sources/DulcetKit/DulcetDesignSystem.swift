@@ -144,6 +144,9 @@ extension DulcetMetrics {
     /// A context menu's lifted preview: a cover's square, and an artist's circle.
     static let contextMenuCoverPreviewSize: CGFloat = 260
     static let contextMenuArtistPreviewSize: CGFloat = 200
+    /// A place at the foot of New and Radio on the Mac: its least width, several across, and its height.
+    static let macPlaceMinimumWidth: CGFloat = 180
+    static let macPlaceHeight: CGFloat = 48
     /// A Mac song row's More button: a borderless glyph shown on hover and selection.
     static let macRowMoreButtonSize: CGFloat = 24
     /// The fill behind the selected song in a Mac list.
