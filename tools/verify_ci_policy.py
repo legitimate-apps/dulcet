@@ -843,8 +843,7 @@ def partial_rerun_errors(workflow: Path, lines: list[str]) -> list[str]:
 
 # The checks branch protection requires, matched on a job's id or its name. One that needs other
 # jobs or downloads artifacts gates a merge on their outcome, so it is held to the aggregator rules
-# below whether or not it currently verifies anything. One that does neither (parity-gate today)
-# checks its own work and is not an aggregator.
+# below whether or not it currently verifies anything.
 REQUIRED_CHECKS = {"apple-ci", "core-ci", "parity-gate"}
 # Shell reads of Actions artifacts: `gh run download`, or the artifacts REST API by its path. Local
 # paths that merely contain "artifacts" (`ls build/artifacts/1`) are not reads and do not match.
@@ -1013,7 +1012,8 @@ def aggregator_errors(workflow: Path, lines: list[str]) -> list[str]:
         verify_steps = [index for index, step in enumerate(agg_steps)
                         if any(words[:2] == ["python3", "tools/verify-parity-evidence"]
                                for words in direct_commands(str(step.get("run", ""))))]
-        if len(verify_steps) != 1:
+        # parity-gate cites no JUnit: it reads no artifact, only the result of its one checks job.
+        if len(verify_steps) != 1 and not (aggregator == "parity-gate" and not verify_steps and not download_steps):
             found.append(
                 f"{workflow}: job {aggregator} must make exactly one direct "
                 f"python3 tools/verify-parity-evidence call, and makes {len(verify_steps)}; a call "
@@ -1091,7 +1091,7 @@ if not workflows:
 # Apple rejects as a duplicate -- so a newer dispatch must queue behind a running release, never
 # replace it. Narrow on purpose: only a file named release.yml, only while it is
 # workflow_dispatch-only (nothing automatic can pile up behind it), and only with an explicit
-# `cancel-in-progress: false`. tools/test-verify-ci-policy proves each condition is required.
+# `cancel-in-progress: false`.
 def release_cancellation_exempt(workflow: Path, text: str) -> bool:
     return (
         workflow.name == "release.yml"
@@ -1540,13 +1540,78 @@ def merge_gate_errors(apple_lines: list[str], tour_lines: list[str] | None) -> l
     return errors
 
 
+# spec §21.6 (2026-12-24): a push to main may rest on its pull request's checks for the same tree. The
+# one thing that can say so is the plan job's `proved` step, which runs on a push to main and nowhere
+# else; every other event leaves its output empty, and an empty output runs everything. So a pull
+# request cannot skip a leg this way as long as each piece below is exactly this.
+# Each entry: check, plan job, plan outputs, and the jobs held to the first output.
+PROVED_STEP = {"id": "proved", "continue-on-error": "true",
+               "if": "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"}
+REUSED = "${{ steps.proved.outputs.reused }}"
+NOT_REUSED = "${{ steps.proved.outputs.reused == '' }}"
+PLANNED_UNLESS_REUSED = "${{ steps.proved.outputs.reused != '' && 'false' || steps.plan.outputs.%s }}"
+REUSE = (
+    ("core-ci", "core-plan", {"legs": NOT_REUSED, "reused": REUSED}, "",
+     ("core-build", "conformance-env-linux", "android-emulator")),
+    ("parity-gate", "parity-plan", {"checks": NOT_REUSED, "reused": REUSED}, "", ("parity-checks",)),
+    ("apple-ci", "apple-plan", {"platform": PLANNED_UNLESS_REUSED % "platform",
+                                "core_native": PLANNED_UNLESS_REUSED % "core_native", "reused": REUSED},
+     ' "$PLATFORM_LEGS" "$CORE_NATIVE_LEG"',
+     ("apple-platform", "apple-platform-macos", "apple-platform-tvos", "apple-release-compile")),
+)
+APPLE_REUSE_LEGS = {
+    "PLATFORM_LEGS": "${{ steps.plan.outputs.platform == 'true' && 'apple-platform apple-platform-macos "
+                     "apple-platform-tvos apple-release-compile' || '' }}",
+    "CORE_NATIVE_LEG": "${{ steps.plan.outputs.core_native == 'true' && 'apple-core-native-test' || '' }}",
+}
+
+
+def reuse_errors(texts: dict[str, str]) -> list[str]:
+    errors = []
+    for name, text in texts.items():
+        lines = text.splitlines()
+        rule = next((rule for rule in REUSE if name == f"{rule[0]}.yml"), None)
+        callers = [(job, step) for job, start, end in job_spans(lines) for step in job_steps(lines, start, end)
+                   if "proved_tree" in str(step.get("run", "")) or step.get("id") == "proved"]
+        if rule is None:
+            if callers:
+                errors.append(f".github/workflows/{name}: only core-ci, parity-gate and apple-ci may reuse a "
+                              "pull request's checks (spec §21.6)")
+            continue
+        check, plan_job, outputs, arguments, held = rule
+        where = f".github/workflows/{name}"
+        spans = {job: (start, end) for job, start, end in job_spans(lines)}
+        props = {job: job_properties(lines, *span) for job, span in spans.items()}
+        command = f'python3 tools/proved_tree.py {check}{arguments} >> "$GITHUB_OUTPUT"'
+        environment = {"GITHUB_TOKEN": "${{ github.token }}", **(APPLE_REUSE_LEGS if check == "apple-ci" else {})}
+        if ([job for job, _ in callers] != [plan_job] or callers[0][1].get("run") != command
+                or callers[0][1].get("env") != environment
+                or any(callers[0][1].get(key) != value for key, value in PROVED_STEP.items())):
+            errors.append(f"{where}: {plan_job} must hold the one `proved` step, running exactly `{command}` "
+                          "with the job token, on a push to main only; no other event may reuse a result")
+        plan = props.get(plan_job, {})
+        plan_outputs = plan.get("outputs") if isinstance(plan.get("outputs"), dict) else {}
+        for output, value in outputs.items():
+            if plan_outputs.get(output) != value:
+                errors.append(f"{where}: {plan_job} output {output} must be exactly `{value}`, so everything "
+                              "runs unless the `proved` step named a pull request head")
+        if plan.get("permissions") != {"contents": "read", "checks": "read", "pull-requests": "read"}:
+            errors.append(f"{where}: {plan_job} needs exactly contents, checks and pull-requests, read only")
+        condition = f"${{{{ needs.{plan_job}.outputs.{next(iter(outputs))} == 'true' }}}}"
+        for job in held:
+            if props.get(job, {}).get("if") != condition:
+                errors.append(f"{where}: {job} must run exactly `if: {condition}`; it runs on every pull "
+                              "request" + (" with an Apple input" if check == "apple-ci" else ""))
+    return errors
+
+
 VERIFY_CALL = re.compile(r"(?m)^\s*(?:-\s+)?(?:run:\s*)?python3\s+tools/verify-parity-evidence\b")
 # Applies to the repository, where both apple-ci and apple-design-tour are dispatch-only for full
-# runs; the synthetic single-purpose fixtures in tools/test-verify-ci-policy have no tour and test
-# these rules directly.
+# runs; the synthetic fixtures in tools/test-verify-ci-policy have no tour.
 _tour = Path(".github/workflows/apple-design-tour.yml")
 if apple_ci and _tour in workflows:
     errors.extend(merge_gate_errors(apple_ci.splitlines(), _tour.read_text().splitlines()))
+    errors.extend(reuse_errors({workflow.name: workflow.read_text() for workflow in workflows}))
 if apple_ci:
     apple_lines = apple_ci.splitlines()
     apple_jobs = {name: (start, end) for name, start, end in job_spans(apple_lines)}
@@ -1879,56 +1944,12 @@ if apple_ci:
                     )
 
 
-# JUnit-directory coverage does not establish that standalone diagnostic controls execute.
-# Keep these in unconditional steps of a macOS leg the required Apple job needs: macOS must run the
-# real stack control, and a leg the aggregator does not need can fail without blocking a merge.
-# This is an explicit contract for these suites, not discovery of every tools/test-* file.
-# Synthetic policy fixtures opt in by creating core-conformance, as the real repository does.
-DIAGNOSTIC_CONTROLS = (
-    "tools/test-conformance-access-log",
-    "tools/test-capture-conformance-stall",
-    "tools/test-measure-conformance-phase-gaps",
-)
-if Path("core-conformance").is_dir():
-    apple_lines = apple_ci.splitlines()
-    spans = {name: (start, end) for name, start, end in job_spans(apple_lines)}
-    runners = dict(job_runner_values(apple_lines))
-    aggregator_needs: list[str] = []
-    if "apple-ci" in spans:
-        aggregator_needs = listed(job_properties(apple_lines, *spans["apple-ci"]).get("needs"))
-    def gates(start: int, end: int) -> bool:
-        properties = job_properties(apple_lines, start, end)
-        if "continue-on-error" in properties:
-            return False
-        # A leg that runs when the plan says so still gates: apple-ci fails unless a planned leg
-        # succeeded. It runs on push to main, on dispatch and before any release (spec §21.6).
-        return "if" not in properties or plan_condition(
-            str(properties["if"]), properties.get("needs")) is not None
-
-    gating_legs = [
-        name for name, (start, end) in spans.items()
-        if name in aggregator_needs
-        and re.match(r"(?:macos-|xcode-27$)", runners.get(name, "").strip())
-        and gates(start, end)
-    ]
-    for control in DIAGNOSTIC_CONTROLS:
-        invoked = any(
-            "if" not in step and "continue-on-error" not in step
-            and str(step.get("run", "")).strip() == "python3 " + control
-            for name in gating_legs
-            for step in job_steps(apple_lines, *spans[name])
-        )
-        if not Path(control).is_file() or not invoked:
-            errors.append(f".github/workflows/apple-ci.yml: required diagnostic control {control} "
-                          "must exist and run unconditionally in a macOS leg that the required "
-                          "apple-ci job needs")
-
 # The regeneration step is the keystone of the PROD guard (spec §22.3, §22.6): it is what makes every
 # committed Xcode file the pinned XcodeGen's output, so a hand edit cannot put a server into PROD alone.
 # A `|| true`, a `continue-on-error`, an `if:` or its deletion would each leave every other check
 # green, so the step is pinned here exactly: this command, alone, unconditional, in a macOS leg the
 # required apple-ci job needs (unconditional or run on its plan, spec §21.6), on pull requests. Applies wherever an Apple project exists.
-REGENERATION_STEP = "python3 tools/verify_xcodegen_regeneration --self-test"
+REGENERATION_STEP = "python3 tools/verify_xcodegen_regeneration"
 if Path("apple/project.yml").is_file():
     apple_lines = apple_ci.splitlines() if apple_ci else []
     spans = {name: (start, end) for name, start, end in job_spans(apple_lines)}

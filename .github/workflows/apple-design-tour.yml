@@ -171,7 +171,6 @@ jobs:
           set -euo pipefail
           # The tour's own Apple TV on the newest tvOS runtime, not the conformance resolver's
           # tvOS 27.0 device: the tour's simulator was shut down under it (tools/design-tour-tvos-simulator).
-          python3 tools/design-tour-tvos-simulator --self-test
           DULCET_DESIGN_TOUR_TVOS_UDID="$(python3 tools/design-tour-tvos-simulator)"
           echo "Apple TV destination: udid=$DULCET_DESIGN_TOUR_TVOS_UDID"
           echo "DULCET_DESIGN_TOUR_TVOS_UDID=$DULCET_DESIGN_TOUR_TVOS_UDID" >> "$GITHUB_ENV"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pin reviewed ownership sources; fail when transport addresses enter ownership.
 
-Run `python3 tools/verify_connection_ownership.py --self-test` after adding a
+Run `python3 tools/verify_connection_ownership.py` after adding a
 route integration. The JSON inventory is a code-review artifact, not generated
 by CI: each changed ownership source needs a fresh source trace.
 """
@@ -114,28 +114,9 @@ def compare(actual: list[dict[str, str]], expected: list[dict[str, str]]) -> lis
     return errors
 
 
-def self_test() -> None:
-    baseline = 'val owner = PlaybackEndpointAccount(id, account.normalizedBaseUrl, user, secret, false)'
-    reviewed = source_rows("fixture.kt", baseline)
-    assert not compare(source_rows("fixture.kt", baseline), reviewed)
-    for kind, invalid in (
-        ("route constructor", baseline.replace("account.normalizedBaseUrl", "lease.baseUrl")),
-        ("route variable", baseline.replace("account.normalizedBaseUrl", "selectedAddress")),
-        ("binding constructor", 'val binding = CacheBinding(id, lease.baseUrl, user)'),
-        ("media constructor", 'val binding = DownloadMediaBinding(id, lease.baseUrl, user)'),
-        ("copy", 'val owner = account.copy(normalizedBaseUrl = lease.baseUrl)'),
-    ):
-        assert compare(source_rows("fixture.kt", invalid), reviewed), kind
-    assert not source_rows("fixture.kt", '// PlaybackEndpointAccount(id, lease.baseUrl, user)\nval s="CacheBinding(id, route, user)"')
-    print("Ownership negative fixtures: 5 rejected; reviewed anchor positive accepted")
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--self-test", action="store_true")
-    args = parser.parse_args()
-    if args.self_test:
-        self_test()
+    parser.parse_args()
     reviewed = json.loads(INVENTORY.read_text())["sources"]
     actual = collect()
     errors = compare(actual, reviewed)

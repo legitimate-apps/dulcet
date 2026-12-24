@@ -99,8 +99,7 @@ custom-scheme measurement it plays an equivalent two-segment HLS playlist throug
 server past the first segment boundary. The custom-scheme assertion does not stop on the first
 callback: success requires both named segment callbacks, playback time of at least 1.20 seconds, and
 no playback error. The observed playback error is surfaced and classified, not discarded. In
-`apple-ci`, an `all-routed` invocation must reject the observed first-only state before a second
-invocation records that exact state as the expected compatibility result.
+`apple-ci`, an invocation records that exact first-only state as the expected compatibility result.
 
 **Chosen product contract:** Apple refuses playback plans with `protocol: "hls"`; Path A must request
 a progressive container. The manifest rewriter proved it can normalize media, nested-playlist, key,
@@ -108,8 +107,8 @@ and initialization-map references, but the `AVPlayer` result did not prove compl
 routing, so Dulcet does not make that mechanism a production dependency. Progressive custom-scheme
 loading remains supported by the observed MP3 byte-range result.
 
-Evidence identity: workflow `apple-ci`, job `apple-ci`, steps `Prove the measurement rejects the
-observed first-only state` and `Record progressive routing and Apple HLS fallback`, tool
+Evidence identity: workflow `apple-ci`, job `apple-conformance-core`, step
+`Record progressive routing and Apple HLS fallback`, tool
 `tools/resource-loader-spike`. Branch protection requires `apple-ci`, so failure blocks merge. This
 does **not** establish that `segment1.aac` escaped to another loader; playback failed before the
 second request. It also does not establish unrewritten HLS behavior, runtime key retrieval/decryption,

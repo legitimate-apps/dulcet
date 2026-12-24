@@ -327,8 +327,8 @@ catalog or string resources.
 
 ### The token lint: `tools/verify_design_tokens.py`
 
-It runs in the `parity-gate` workflow, a required check on every pull request and push to `main`, as two
-steps: `--self-test`, then the gate. Locally, `python3 tools/verify_design_tokens.py` (or
+It runs in the `parity-gate` workflow, a required check on every pull request and push to `main`.
+Locally, `python3 tools/verify_design_tokens.py` (or
 `tools/run-local-gates`, which runs every `parity-gate` step).
 
 - **What it counts:** a raw number other than 0, 0.5 and 1 where a spacing or size goes. A number beside
