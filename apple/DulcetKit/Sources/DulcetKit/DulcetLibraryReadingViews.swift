@@ -2150,7 +2150,7 @@ struct DulcetReaderListBody<Rows: View>: View {
     /// Whether the screen offers Load More under its rows.
     static func offersLoadMore(_ window: DulcetLibraryWindow, displayLimit: Int?) -> Bool {
         displayLimit == nil && window.hasContent && window.growsAtEnd
-            && !window.freshness.isOffline && window.freshness != .loading
+            && !window.freshness.isConnectionFailure && window.freshness != .loading
     }
 
     var body: some View {
@@ -2208,8 +2208,9 @@ extension DulcetLibraryWindow {
 
     /// Whether the server has rows before or after these that this device cannot show while it is away.
     func lacksRows(_ edge: Edge) -> Bool {
-        guard freshness.isOffline, hasContent else { return false }
-        return edge == .above ? leadingOffset > 0 : growsAtEnd
+        guard freshness.isConnectionFailure, hasContent else { return false }
+        // In an order of this device's own, no row stands before the first.
+        return edge == .above ? order == .server && leadingOffset > 0 : growsAtEnd
     }
 }
 
