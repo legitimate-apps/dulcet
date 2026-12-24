@@ -49,7 +49,9 @@ struct MacGroupedSearchHostingTests {
         defer { source.librarySession?.close() }
         let store = DulcetPresentationStore(source: source)
         let link = try #require(DulcetSongLink(title: "Dulcet track 9", artists: ["Fixture"], seconds: 180, songID: "track:9"))
-        let hosting = NSHostingView(rootView: DulcetSongLinkSheet(link: link, onNavigate: {}).environment(store))
+        let model = DulcetSongLinkModel(link: link)
+        defer { model.close() }
+        let hosting = NSHostingView(rootView: DulcetSongLinkSheet(model: model, onNavigate: {}).environment(store))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 560),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
