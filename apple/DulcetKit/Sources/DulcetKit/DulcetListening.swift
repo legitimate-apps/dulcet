@@ -5,6 +5,9 @@ import CoreTransferable
 import GroupActivities
 import Observation
 import OSLog
+#if os(macOS)
+import AppKit
+#endif
 
 /// "Listen to this with me", as the system carries it to the people invited. The song is named only
 /// for the invitation; the queue itself travels inside the session.
@@ -46,6 +49,11 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var arrivals: Task<Void, Never>?
 
+#if os(macOS)
+    /// Knows whether a call or a shared conversation is already on.
+    @ObservationIgnored private let conversation = GroupStateObserver()
+#endif
+
     private static let host = UUID()
     /// How long someone who joins waits for the others' queue before offering their own.
     private static let patience: Duration = .seconds(4)
@@ -72,6 +80,27 @@ public struct DulcetListenActivity: GroupActivity, Transferable {
     public func activity(for track: DulcetTrack?) -> DulcetListenActivity? {
         track.map { DulcetListenActivity(title: $0.title, artist: $0.artistNames.joined(separator: ", "), host: Self.host) }
     }
+
+#if os(macOS)
+    /// Opens the system's sheet for choosing people. A ShareLink inside a menu opens nothing on the Mac.
+    public func invite(for track: DulcetTrack) {
+        guard let activity = activity(for: track) else { return }
+        guard !conversation.isEligibleForGroupSession else {
+            Task { _ = try? await activity.activate() }
+            return
+        }
+        guard let page = (NSApp.keyWindow ?? NSApp.mainWindow)?.contentViewController,
+              let people = try? GroupActivitySharingController(activity) else {
+            Self.log.notice("no sheet to invite with")
+            return
+        }
+        page.presentAsSheet(people)
+        Task {
+            _ = await people.result
+            if people.presentingViewController != nil { page.dismiss(people) }
+        }
+    }
+#endif
 
     /// Leaves; the others go on.
     public func leave() { session?.leave() }

@@ -1,7 +1,7 @@
 #if os(iOS) || os(macOS)
 import SwiftUI
 
-/// Opens the system's share sheet, where SharePlay sends the invitation, or leaves the session.
+/// Opens the system's page for inviting people (the share sheet on iPhone and iPad), or leaves the session.
 struct DulcetListenTogetherMenuItem: View {
     @Environment(DulcetPresentationStore.self) private var store
     let track: DulcetTrack
@@ -11,11 +11,18 @@ struct DulcetListenTogetherMenuItem: View {
             if listening.isOn {
                 Button(DulcetStrings.stopListening, systemImage: "shareplay.slash") { listening.leave() }
                     .accessibilityIdentifier("dulcet.listen.leave")
-            } else if track.streamed == nil, let activity = listening.activity(for: track) {
-                ShareLink(item: activity, preview: SharePreview(track.title)) {
-                    Label(DulcetStrings.listenTogether, systemImage: "shareplay")
+            } else if track.streamed == nil {
+#if os(macOS)
+                Button(DulcetStrings.listenTogether, systemImage: "shareplay") { listening.invite(for: track) }
+                    .accessibilityIdentifier("dulcet.listen.start")
+#else
+                if let activity = listening.activity(for: track) {
+                    ShareLink(item: activity, preview: SharePreview(track.title)) {
+                        Label(DulcetStrings.listenTogether, systemImage: "shareplay")
+                    }
+                    .accessibilityIdentifier("dulcet.listen.start")
                 }
-                .accessibilityIdentifier("dulcet.listen.start")
+#endif
             }
         }
     }
