@@ -38,6 +38,11 @@ internal class WholeAlbumList(private val reader: LibraryReader) {
         }
     }
 
+    /** Reading ahead is allowed again: the page that is still open goes on. */
+    fun goOn() {
+        owner?.let(::pageMoved)
+    }
+
     fun pageClosed(window: ReaderHandle) {
         if (owner !== window) return
         owner = null

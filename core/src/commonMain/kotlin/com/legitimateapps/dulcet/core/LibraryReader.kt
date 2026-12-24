@@ -938,6 +938,8 @@ internal class LibraryReader(
         if (constrained) {
             lookAhead.cancelAll()
             wholeAlbums.stop()
+        } else {
+            wholeAlbums.goOn()
         }
     }
 
