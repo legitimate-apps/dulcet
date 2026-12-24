@@ -1117,6 +1117,7 @@ struct DulcetTrackRow<Trailing: View>: View {
                         target: libraryQuickTarget,
                         albumRawID: store.libraryAlbumID(for: track)?.rawID,
                         style: .inline,
+                        offersOnlyAdding: true,
                         itemTitle: track.title
                     )
                 }
