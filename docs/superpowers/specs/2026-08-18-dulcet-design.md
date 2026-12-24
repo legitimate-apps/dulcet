@@ -8807,8 +8807,9 @@ albums, in Radio and in playlists made by decade. OBSERVED on 138 random albums 
 them another year. `year` now comes from `ORIGINALDATE`, `ORIGINALYEAR`, then `DATE`. The edition's date stays what
 `releaseDate` says, in `/rest` and in the Dulcet API, which adds `originalReleaseDate` to an album where the two differ and
 goes by it for `year`. A scan reads only new and changed files, so an updated server reads the tags of the others once
-more on its own, in the background, going on after a restart (`FirstYears`), and writes all years together at the end.
-Only songs and albums whose year is another one count as changed.
+more on its own, in the background, going on after a restart (`FirstYears`), and writes the years at the end, a few
+hundred songs at a time. A file that isn't there keeps its year until it is, and holds up no other. Only songs and albums
+whose year is another one count as changed.
 
 **2026-12-24 — A song from Search plays alone, and AutoPlay goes on without a server (§14.8).** The search's other
 hits were queued after the song tapped, though they share its words and not its music. Now similar music follows it.
