@@ -206,10 +206,10 @@ private struct DulcetSongShareAnchor: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard window != nil, picker == nil else { return }
-            let cover = share.cover.map { NSImage(cgImage: $0, size: .zero) }
+            let cover = share.cover.map { NSImage(cgImage: $0, size: .zero) } ?? NSApp.applicationIconImage
             let picker = NSSharingServicePicker(items: [NSPreviewRepresentingActivityItem(
                 item: share.link.url as NSURL, title: share.previewTitle,
-                image: cover ?? NSApp.applicationIconImage, icon: NSApp.applicationIconImage)])
+                image: cover, icon: cover)])
             picker.delegate = self
             self.picker = picker
             // In the next turn: the view has its size then, and the menu is gone.
