@@ -6804,7 +6804,7 @@
         },
         "android": {
           "status": "planned",
-          "reason": "Android lists and plays a smart playlist like any other, says Smart Playlist under its name and changes nothing about it; not yet run there."
+          "reason": "Android lists and plays a smart playlist like any other, says Smart Playlist under its name and changes nothing about it. The list and such a playlist's page were opened on an Android phone emulator on 24 December 2026 against a disposable server, and it was played from there; no UI test yet."
         },
         "androidtv": {
           "status": "planned",
