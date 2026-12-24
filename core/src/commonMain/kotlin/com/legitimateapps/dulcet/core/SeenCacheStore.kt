@@ -327,7 +327,7 @@ internal data class CachePlaylistRecord(
     val readonly: Boolean? = null,
     /** The maker's name as people know them; [owner] is the account's. */
     val ownerName: String? = null,
-    /** `dulcetLibrary` version 3, for the person asking; null when the server did not say. */
+    /** `dulcetLibrary` version 4, for the person asking; null when the server did not say. */
     val inLibrary: Boolean? = null,
     /** Someone shared it with this account by name. */
     val shared: Boolean? = null,

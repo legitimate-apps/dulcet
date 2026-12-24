@@ -18,10 +18,10 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
- * Dulcet Server with playlists in both libraries (`dulcetLibrary` version 3): [inner] answers the
+ * Dulcet Server with playlists in both libraries (`dulcetLibrary` version 4): [inner] answers the
  * playlists, and every one of them carries what the server says of it to the person asking.
  */
-private class TwoLibrariesServer(val inner: FakePlaylistServer, var versions: List<Int> = listOf(1, 2, 3)) : LibraryEndpointTransport {
+private class TwoLibrariesServer(val inner: FakePlaylistServer, var versions: List<Int> = listOf(1, 2, 3, 4)) : LibraryEndpointTransport {
     /** This account may put playlists in the Server Library. */
     var publishes = false
     val kept = mutableSetOf<String>()
@@ -44,7 +44,7 @@ private class TwoLibrariesServer(val inner: FakePlaylistServer, var versions: Li
             "getOpenSubsonicExtensions" -> return ok(""","openSubsonicExtensions":[{"name":"dulcetLibrary","versions":$versions}]""")
             "getDulcetLibrary" -> {
                 inner.log += FakePlaylistServer.Request(endpoint, parameters, formPost)
-                val right = if (publishes && 3 in versions) ""","publishesPlaylists":true""" else ""
+                val right = if (publishes && 4 in versions) ""","publishesPlaylists":true""" else ""
                 return ok(""","dulcetLibrary":{"artistCount":0,"albumCount":0,"songCount":0,"shows":"added","changed":"2026-12-23T18:04:${10 + clock}.000Z"$right}""")
             }
             "addToDulcetLibrary", "removeFromDulcetLibrary" -> {
@@ -59,7 +59,7 @@ private class TwoLibrariesServer(val inner: FakePlaylistServer, var versions: Li
             }
         }
         val answer = inner.requestRepeated(endpoint, parameters, formPost)
-        if (3 !in versions || endpoint !in setOf("getPlaylists", "getPlaylist", "createPlaylist")) return answer
+        if (4 !in versions || endpoint !in setOf("getPlaylists", "getPlaylist", "createPlaylist")) return answer
         return answer.copy(body = say(LIBRARY_JSON.parseToJsonElement(answer.body)).toString())
     }
 
@@ -95,7 +95,7 @@ class PlaylistLibrariesTest {
             mutableListOf<LibraryPublication>().also { all -> session.reader.open(query) { all += it } }
     }
 
-    private fun libraries(versions: List<Int> = listOf(1, 2, 3), block: suspend TestScope.(Env) -> Unit) = runTest {
+    private fun libraries(versions: List<Int> = listOf(1, 2, 3, 4), block: suspend TestScope.(Env) -> Unit) = runTest {
         val driver = createTestDriver()
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler) + SupervisorJob())
         try {
@@ -287,7 +287,7 @@ class PlaylistLibrariesTest {
         val mine = env.shown(session, LibraryQuery.MyPlaylists())
         ready(session)
         assertFalse(mine.playlist(mix.id).mayPublish)
-        env.server.versions = listOf(1, 2, 3)
+        env.server.versions = listOf(1, 2, 3, 4)
         session.setOnline(false)
         session.reader.reconnect()
         advanceUntilIdle()

@@ -29,10 +29,10 @@ import kotlinx.coroutines.sync.withLock
  */
 internal const val DULCET_LIBRARY_EXTENSION = "dulcetLibrary"
 internal const val DULCET_IN_LIBRARY_ATTRIBUTE = "dulcetInLibrary"
-private val DULCET_LIBRARY_IMPLEMENTED_VERSIONS = setOf(1, 2, 3)
+private val DULCET_LIBRARY_IMPLEMENTED_VERSIONS = setOf(1, 2, 3, 4)
 
 /** From this version on, playlists are in My Library and in the Server Library as songs are. */
-private const val DULCET_LIBRARY_PLAYLISTS_VERSION = 3
+private const val DULCET_LIBRARY_PLAYLISTS_VERSION = 4
 
 /**
  * The `dulcetLibrary` version this client speaks with the server whose capabilities these are, or

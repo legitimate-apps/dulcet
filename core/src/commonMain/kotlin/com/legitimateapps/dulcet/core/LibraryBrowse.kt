@@ -909,7 +909,7 @@ internal data class DulcetLibraryPageBody(
     val songCount: Int,
     val entities: CacheEntities,
     val showsEverything: Boolean? = null,
-    /** `dulcetLibrary` version 3: this account may put playlists in the Server Library. */
+    /** `dulcetLibrary` version 4: this account may put playlists in the Server Library. */
     val publishesPlaylists: Boolean = false,
     val serverTotals: ServerLibraryTotals? = null,
 )
