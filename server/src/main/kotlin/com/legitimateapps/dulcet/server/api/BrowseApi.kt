@@ -168,16 +168,10 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
             }
         },
         "getGenres" to { call ->
-            val genres = db.read {
-                // (track_id, genre) is PRIMARY KEY on track_genre, so COUNT(g.track_id) == COUNT(DISTINCT g.track_id)
-                // without a second temp B-tree; track_id_album_folder covers the track join.
-                query("SELECT g.genre, COUNT(g.track_id) AS songs, COUNT(DISTINCT t.album_id) AS albums FROM track_genre g JOIN track t ON t.id = g.track_id WHERE ${ctx.access.catalogPredicate(call.user.id,"track","t")} GROUP BY g.genre ORDER BY g.genre COLLATE NOCASE") {
-                    Triple(it.string("genre"), it.int("songs"), it.int("albums"))
-                }
-            }
+            val genres = ctx.catalogCounts.genres(call.user.id)
             ok {
                 child("genres") {
-                    genres.forEach { (name, songs, albums) -> add("genre") { this["songCount"] = songs; this["albumCount"] = albums; value = name } }
+                    genres.forEach { add("genre") { this["songCount"] = it.songs; this["albumCount"] = it.albums; value = it.name } }
                 }
             }
         },
@@ -359,6 +353,7 @@ private suspend fun withListens(ctx: ServerContext, songs: List<Node>) {
 }
 
 private suspend fun search(ctx: ServerContext, call: Call, container: String): Reply {
+    call.param("dulcetSort")?.let { return sortedSongs(ctx, call, container, it) }
     val raw = (call.param("query") ?: "").trim().removeSurrounding("\"").trim()
     val words = nameWords(raw)
     val userId = call.user.id
