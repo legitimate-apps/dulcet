@@ -218,8 +218,9 @@ everyone whose playlists in My Library change: kept or let go, made or deleted, 
 or taken back from everyone.
 
 `getDulcetLibrary` carries `playlistSet`, a figure over the playlists the caller can see as they are now. It is
-another one after a playlist came, went, was changed or changed library, so a client reads `getPlaylists` again
-then, and not for every album added. It says nothing else; compare it only with the last one.
+another one after a playlist came, went, was changed or changed library, after the people in one or their names
+changed, and after the caller's own rights did. A client reads `getPlaylists` again then, and not for every album
+added. The figure says nothing else; compare it only with the last one.
 
 `getDulcetLibrary` carries `publishesPlaylists: true` when the calling account has the right to publish.
 Administrators always have it. For everyone else it is off until an administrator turns it on, over Dulcet

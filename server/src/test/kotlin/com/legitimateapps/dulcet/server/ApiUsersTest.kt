@@ -64,7 +64,10 @@ class ApiUsersTest {
             assertEquals(409, assertFailsWith<ApiProblem> { ctx.apiUsers.update(admin.id, j("roles" to emptyList<String>())) }.status)
             val listener = ctx.apiUsers.create(j("username" to "listener", "password" to "test-listener-password", "sourceIds" to emptyList<String>()))
             val id = listener["id"]!!.jsonPrimitive.content
-            ctx.db.write { execute("INSERT INTO now_playing VALUES(?,?,?,?)", id, "device", "track", 1) }
+            ctx.db.write {
+                execute("INSERT INTO now_playing VALUES(?,?,?,?)", id, "device", "track", 1)
+                execute("INSERT INTO library_item VALUES(?,?,?,?)", id, "album", "album", 1)
+            }
             ctx.apiUsers.remove(id)
             ctx.apiUsers.remove(id)
             assertNull(ctx.users.byId(id))
