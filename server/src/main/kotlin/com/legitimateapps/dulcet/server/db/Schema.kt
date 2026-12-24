@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.db
 
 import com.legitimateapps.dulcet.server.catalogSortKey
+import com.legitimateapps.dulcet.server.v1.Journal
 import java.time.Instant
 
 /**
@@ -474,6 +475,7 @@ object Schema {
 
     fun migrate(db: Db) {
         db.write {
+            Journal.rememberOpened(this)
             var current = long("PRAGMA user_version").toInt()
             for (version in current until migrations.size) {
                 migrations[version].split(";").map(String::trim).filter(String::isNotEmpty).forEach { execute(it) }

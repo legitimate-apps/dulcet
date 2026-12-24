@@ -17,7 +17,7 @@ import javax.net.ssl.SSLSocketFactory
 /** Connect to the address already checked by redirect policy, retaining TLS hostname verification. */
 internal object PinnedImageHttp {
     private val deadlines=Timer("dulcet-image-deadlines",true)
-    suspend fun get(uri:URI,address:InetAddress,maxBytes:Int,userAgent:String):UpstreamResponse = withContext(Dispatchers.IO) {
+    suspend fun get(uri:URI,address:InetAddress,maxBytes:Int,userAgent:String,timeoutMillis:Long):UpstreamResponse = withContext(Dispatchers.IO) {
         val socket=Socket()
         // Cancellation closes the blocking socket promptly; the IO worker owns normal cleanup.
         val guard=CoroutineScope(coroutineContext).launch(Dispatchers.IO,start=CoroutineStart.UNDISPATCHED) {
@@ -25,12 +25,12 @@ internal object PinnedImageHttp {
         }
         val timedOut=java.util.concurrent.atomic.AtomicBoolean(false)
         val deadline=object:TimerTask(){override fun run(){timedOut.set(true);runCatching { socket.close() }}}
-        deadlines.schedule(deadline,10_000)
+        deadlines.schedule(deadline,timeoutMillis)
         try {
             socket.use {
                 val origin=UpstreamOrigin.of(uri)
                 val port=origin.port
-                socket.connect(InetSocketAddress(address,port),5000);socket.soTimeout=10_000
+                socket.connect(InetSocketAddress(address,port),5000);socket.soTimeout=timeoutMillis.toInt()
                 val wire=if(origin.scheme=="https") (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(socket,uri.host,port,true) else socket
                 wire.use {
                     if(wire is SSLSocket) { wire.sslParameters=wire.sslParameters.apply { endpointIdentificationAlgorithm="HTTPS" };wire.startHandshake() }
