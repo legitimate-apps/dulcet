@@ -294,11 +294,20 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
     fileprivate func show(_ error: any Error) {
         Self.log.error("car action failed: \(String(describing: error), privacy: .public)")
         guard !(error is CancellationError) else { return }
-        // CarPlay's own errors name its parts; only ours are written for a person.
-        let text = (error as? DulcetSystemActions.Failure)?.errorDescription ?? "That didn't work. Try again."
-        controller?.presentTemplate(CPAlertTemplate(titleVariants: [text], actions: [CPAlertAction(title: "OK", style: .default) { [weak self] _ in
+        // CarPlay's own errors name its parts, and "Open Dulcet" is no help to somebody who has it open.
+        let text = switch error as? DulcetSystemActions.Failure {
+        case nil, .unavailable: DulcetSystemActions.shared.store?.librarySession?.isOnline == false ? "Can't reach your server" : "That didn't work. Try again."
+        case let failure?: failure.errorDescription ?? "That didn't work. Try again."
+        }
+        let alert = CPAlertTemplate(titleVariants: [text], actions: [CPAlertAction(title: "OK", style: .default) { [weak self] _ in
             self?.controller?.dismissTemplate(animated: true) { _, _ in }
-        }]), animated: true) { _, _ in }
+        }])
+        controller?.presentTemplate(alert, animated: true) { _, _ in }
+        // Nobody has to tap it away while driving.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            if self?.controller?.presentedTemplate === alert { self?.controller?.dismissTemplate(animated: true) { _, _ in } }
+        }
     }
 }
 
