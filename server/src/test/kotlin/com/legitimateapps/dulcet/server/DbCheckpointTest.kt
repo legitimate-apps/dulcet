@@ -34,6 +34,29 @@ class DbCheckpointTest {
         Db.open(file).use { assertEquals(restoredInstance, Journal(it, root).instanceId) }
     }
 
+    /** What an update writes to the journal, before there is a [Journal], must not make the server another one: devices would ask to delete their downloads. */
+    @Test fun anUpdateThatWritesToTheJournalKeepsTheServersId() {
+        val root = createTempDirectory("dulcet-update")
+        val file = root.resolve("library.db")
+        val instance = Db.open(file).use { db ->
+            Journal(db, root).instanceId.also { db.write { execute("INSERT INTO music_folder VALUES(1,'Before','music')") } }
+        }
+        repeat(2) { update ->
+            Db.open(file).use { db ->
+                val head = db.read { long("SELECT MAX(seq) FROM api_journal") }
+                db.write { execute("UPDATE music_folder SET name=?", "Update $update") }
+                assertTrue(db.read { long("SELECT MAX(seq) FROM api_journal") } > head)
+                assertEquals(instance, Journal(db, root).instanceId)
+            }
+        }
+        // Written by something that had the marker out of its sight: still another timeline.
+        val marker = root.resolve("api-timeline")
+        val older = Files.readString(marker)
+        Db.open(file).use { db -> Journal(db, root); db.write { execute("UPDATE music_folder SET name='Later'") } }
+        Files.writeString(marker, older)
+        Db.open(file).use { assertNotEquals(instance, Journal(it, root).instanceId) }
+    }
+
     @Test fun inMemoryCheckpointCanBeReplacedAndRestored() {
         val backup = createTempDirectory("dulcet-checkpoint").resolve("checkpoint.db")
         Db.temporary().use { db ->

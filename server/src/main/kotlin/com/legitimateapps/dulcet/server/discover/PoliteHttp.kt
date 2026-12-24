@@ -3,7 +3,9 @@ package com.legitimateapps.dulcet.server.discover
 import com.legitimateapps.dulcet.server.USER_AGENT
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import java.net.URI
 import java.net.URLEncoder
 import java.net.http.HttpClient
@@ -35,7 +37,9 @@ class UpstreamUnavailable(val retryAfterMillis: Long? = null, val reason: Upstre
 class PoliteHttp(private val clock: DiscoverClock = SystemDiscoverClock, private val userAgent: String = USER_AGENT, private val diagnostics: DiscoverDiagnostics = DiscoverDiagnostics.shared) : AutoCloseable {
     private class Gate {
         val mutex = Mutex(); val waiting = AtomicInteger()
-        var lastStart: Long? = null; var blockedUntil = 0L; var gapMillis = 1000L
+        var lastStart: Long? = null; @Volatile var blockedUntil = 0L; var gapMillis = 1000L
+        /** Pictures have no gap between them: the Cover Art Archive sets no rate, and each can take many seconds. */
+        val pictures = Semaphore(6)
     }
     private val gates = ConcurrentHashMap<UpstreamOrigin,Gate>()
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build()
@@ -82,7 +86,8 @@ class PoliteHttp(private val clock: DiscoverClock = SystemDiscoverClock, private
           catch(_: Exception) { throw UpstreamUnavailable(reason=UpstreamFailure.Transport) }
     }
     suspend fun pause(millis: Long) = clock.sleepMillis(millis)
-    internal suspend fun request(uri: URI, maxBytes: Int, pinned: java.net.InetAddress? = null, credentials: Map<String,String> = emptyMap(), authorization: String? = null): UpstreamResponse {
+    /** With [pinned] it is a picture, and [pictureMillis] is how long its source may take over it. */
+    internal suspend fun request(uri: URI, maxBytes: Int, pinned: java.net.InetAddress? = null, credentials: Map<String,String> = emptyMap(), authorization: String? = null, pictureMillis: Long = 10_000): UpstreamResponse {
         require(credentials.keys.all { it in CREDENTIAL_HEADERS } && credentials.values.all { v -> v.isNotEmpty() && v.all { it.code in 0x21..0x7e } })
         // Credentials go only to an operator origin over the ordinary client, never to a pinned image host.
         require((credentials.isEmpty() && authorization==null) || pinned==null)
@@ -98,21 +103,21 @@ class PoliteHttp(private val clock: DiscoverClock = SystemDiscoverClock, private
             throw UpstreamUnavailable(reason=UpstreamFailure.WaitingCap)
         }
         try {
-            return g.mutex.withLock {
+            suspend fun send(): UpstreamResponse {
                 if(closed) throw UpstreamUnavailable(reason=UpstreamFailure.Closed)
                 fun checkBackoff() {
                     val remaining=g.blockedUntil-clock.monotonicNanos()
                     if(remaining>0) throw UpstreamUnavailable((remaining+999_999)/1_000_000,UpstreamFailure.Backoff)
                 }
                 checkBackoff()
-                g.lastStart?.let { start ->
+                if(pinned==null) g.lastStart?.let { start ->
                     val remaining=g.gapMillis*1_000_000-(clock.monotonicNanos()-start)
                     if(remaining>0) clock.sleepMillis((remaining+999_999)/1_000_000)
                 }
                 currentCoroutineContext().ensureActive(); checkBackoff()
                 g.lastStart=clock.monotonicNanos(); sent=true; onRequest?.invoke()
-                try {
-                    val response=if(pinned!=null) PinnedImageHttp.get(uri,pinned,maxBytes,userAgent) else withContext(Dispatchers.IO) {
+                return try {
+                    val response=if(pinned!=null) PinnedImageHttp.get(uri,pinned,maxBytes,userAgent,pictureMillis) else withContext(Dispatchers.IO) {
                         val req=HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10)).header("User-Agent",userAgent).header("Accept","application/json, image/*").apply { credentials.forEach { (k,v) -> header(k,v) }; if(authorization!=null) header("Authorization",authorization) }.GET().build()
                         val sending=client.sendAsync(req,HttpResponse.BodyHandler { info -> status=info.statusCode(); BoundedBody(maxBytes) })
                         val future=sending.copy().orTimeout(10,java.util.concurrent.TimeUnit.SECONDS)
@@ -144,6 +149,7 @@ class PoliteHttp(private val clock: DiscoverClock = SystemDiscoverClock, private
                       throw UpstreamUnavailable(reason=(cause as? UpstreamUnavailable)?.reason ?: if(timeout) UpstreamFailure.Timeout else UpstreamFailure.Transport)
                   }
             }
+            return if(pinned!=null) g.pictures.withPermit { send() } else g.mutex.withLock { send() }
         } catch(e:CancellationException) { outcome=UpstreamFailure.Cancelled; throw e }
           catch(e:UpstreamUnavailable) { outcome=e.reason; throw e }
           finally {

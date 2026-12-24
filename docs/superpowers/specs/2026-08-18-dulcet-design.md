@@ -8798,6 +8798,16 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2026-12-24 — An update keeps the server's `instanceId`, and nobody waits for a picture from outside (§29.10, §30).**
+Schema 16 writes to the journal while it migrates, before the server compares the journal with its marker. So the
+update looked like a break in the history, the server took a new `instanceId`, and apps that knew it asked to remove
+their downloads and start over. Every update from schema 15 or older to 16 does this without the change made here.
+A picture for Discover comes from the Cover Art Archive or Deezer and can take a minute (**OBSERVED** 2026-12-24: 9
+to 88 s). The server held the request until it was there, and an app has four to six connections to its server in
+all, so a page opened after New stood empty for 25 s. At most two of a person's requests now wait for such a picture,
+a second at most; the others are told to come back at once, and the fetching goes on. The server fetches a shelf's
+pictures when it hands out the shelf. The app sends at most two such requests at a time.
+
 **2026-12-24 — A merge does not run its pull request's checks a second time (§21.6).** `main` takes only
 up-to-date branches, so a squash merge commits the tree the pull request's checks already ran on, and the push
 used to run all of them again. The three required workflows now look first. If the pushed commit has the identical
@@ -18153,8 +18163,8 @@ Dulcet Server implements design step 1 in
 [the approved Discover and Wishlist design](2026-10-22-discover-and-wishlist-design.md).
 The independent `discover=on|off` and `wishlist=on|off` switches default on. All four upstream
 bases are settings. MusicBrainz, ListenBrainz and its labs, and Cover Art Archive requests stay
-server-side, use the Dulcet Server/repository User-Agent, serialize per origin and obey
-Retry-After/rate headers. No token, user credentials or account identity reaches an upstream.
+server-side, use the Dulcet Server/repository User-Agent and obey Retry-After/rate headers.
+Requests serialize per origin, except pictures, of which six come from one origin at a time. No token, user credentials or account identity reaches an upstream.
 
 Metadata raw caches are shared across users; visibility, matches and rejected pairs are projected
 locally afterward. Valid stale data survives source failure for at most 90 days, with age/stale
@@ -18311,7 +18321,8 @@ apps use `start=now`, not a snapshot. The OpenSubsonic path keeps every rule it 
   least 90 days of it. A catalog entity needs only its newest row: the feed skips one with a later row
   for the same entity. Keep `instanceId` outside the database, regenerate it whenever journal
   continuity cannot be proven (a restore, a copy, a rollback), and embed it in cursors, revisions
-  and ETags. Mint ids randomly so a restore can never reissue one. Keep the merge mapping for as
+  and ETags. A migration that writes to the journal keeps it: `api_journal_opened` in `meta` holds
+  where the journal stood when the database was opened, until the server has compared it. Mint ids randomly so a restore can never reissue one. Keep the merge mapping for as
   long as the server runs. Signed media URLs live six hours; signed artwork URLs a week.
 - Hold the shared queue per user with its revision, a separate playback record written only by the
   active device, and relay of commands to that device's event stream.
